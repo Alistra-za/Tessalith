@@ -304,6 +304,98 @@ fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
     );
 }
 
+/// The Create tab in the wide layout with a settled result (cards, plugin, removed, saving and warning rows): a frame
+/// formats no row (T19-03).
+#[test]
+fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+    use vfs::archive::{CreateOptions, CreateReport, LeftOut, Mode};
+    use vfs::pack::{ArchiveSummary, PackReport};
+
+    let tmp = tempfile::tempdir().unwrap();
+    app_harness::redirect_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let dest = tmp.path().join("Mod packed");
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(dest.clone()),
+        ..CreateDraft::default()
+    };
+    let archive = |name: &str| ArchiveSummary {
+        file_name: name.into(),
+        bytes: 4096,
+        files: 9,
+        lz4: 3,
+        stored: 6,
+        archive_flags: 0x7,
+        file_flags: 0x1,
+    };
+    a.land_create(
+        CreateOptions {
+            input: tmp.path().join("Mod"),
+            name: "Mod".into(),
+            dest,
+            max_size: 2_000_000_000,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        },
+        Ok(CreateReport {
+            pack: PackReport {
+                archives: vec![archive("Mod.bsa"), archive("Mod1.bsa")],
+                plugins: vec!["Mod1.esp".into()],
+                removed: vec!["Old.bsa".into()],
+                packed_loose_bytes: 8192,
+                packed_archive_bytes: 4096,
+                warnings: vec!["Mod.esp is already there and was kept".into()],
+                ..PackReport::default()
+            },
+            replaced: Vec::new(),
+            left_out: LeftOut::default(),
+        }),
+    );
+    app_harness::quiet(&mut h);
+    for text in ["Wrote Mod1.esp", "Removed Old.bsa"] {
+        assert!(
+            h.query_by_label_contains(text).is_some(),
+            "{text:?} is not drawn, so the frame would not measure it"
+        );
+    }
+    let open = h.get_by_role_and_label(Role::Button, "Open Mod.bsa").rect();
+    let create = h
+        .get_by_role_and_label(Role::Button, sdc_gui::ui::archives::CREATE_BUTTON)
+        .rect();
+    assert!(open.min.x > create.max.x, "the layout is not the wide one");
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled wide Create result frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= CREATE_RESULT_FRAME_CALLS,
+        "a settled wide Create result frame made {largest} allocation calls, budget {CREATE_RESULT_FRAME_CALLS}"
+    );
+}
+
+// Measured 2026-12-06, 5 frames: 646 calls in each. 646 * 1.10 = 711, rounded up to two significant figures.
+const CREATE_RESULT_FRAME_CALLS: u64 = 720;
+
 // Measured 2026-12-06, 5 frames: 536 calls in each. 536 * 1.10 = 590.
 const CREATE_OUTCOME_FRAME_CALLS: u64 = 590;
 

@@ -224,6 +224,32 @@ fn loader_tick(d: &CreateDraft) -> Option<String> {
     })
 }
 
+struct Spelling {
+    dest: PathBuf,
+    name: String,
+    note: String,
+}
+
+impl Spelling {
+    /// The Name as the run's first archive spells it (a record from an earlier run can keep another case than the Name typed).
+    fn of(options: &CreateOptions, r: &CreateReport) -> Option<Spelling> {
+        let file = &r.pack.archives.first()?.file_name;
+        let stem = file.strip_suffix(".bsa")?;
+        let n = options.name.len();
+        let spelled = stem
+            .get(..n)
+            .filter(|s| s.eq_ignore_ascii_case(&options.name))
+            .unwrap_or(&options.name);
+        Some(Spelling {
+            dest: options.dest.clone(),
+            name: spelled.to_owned(),
+            note: format!(
+                "An earlier run in this folder wrote {spelled}.bsa, so Create keeps that spelling."
+            ),
+        })
+    }
+}
+
 /// The lines of the Create page's "Will write" column, from the Name and Destination (Note IN18). The base plugin line is
 /// shown only while the loader tick is on; the numbered plugins are requested whatever the tick says, and a plugin that
 /// Tessalith did not write is kept, so the last line promises no layout.
@@ -246,7 +272,7 @@ fn will_write(d: &CreateDraft) -> Option<WillWrite> {
     Some(WillWrite {
         archive: format!("{n}.bsa in {dest}"),
         plugin: format!("{n}.esp, which loads it. A {n}.esp that Tessalith did not write is kept, with a warning after the run"),
-        more: format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Each numbered set gets its own plugin, {n}1.esp and on; one that Tessalith did not write is kept, with a warning."),
+        more: format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Create asks for a plugin for each numbered set, {n}1.esp and on; one that Tessalith did not write is kept, with a warning."),
     })
 }
 
@@ -1745,6 +1771,13 @@ pub struct ArchivesModel {
     warning_rows: Vec<String>,
     /// One `created_text` per archive a Create wrote, formatted when the result lands.
     created_rows: Vec<String>,
+    /// The shown Create result's `Wrote`, `Removed` and saving lines, formatted when it lands.
+    wrote_rows: Vec<String>,
+    removed_rows: Vec<String>,
+    saving_row: Option<String>,
+    /// The Name spelling the last successful Create wrote in its destination, which a rerun there keeps whatever the
+    /// case of the new Name (the pack record is compared ASCII case-insensitively).
+    spelling: Option<Spelling>,
     pub(crate) replaced_summary: Option<String>,
     /// The shown result's mark, headline and details, built when it lands (`land_extract`, `land_create`).
     band: Option<Band>,
@@ -3316,6 +3349,36 @@ impl ArchivesModel {
         }
     }
 
+    pub fn wrote_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.wrote_rows,
+            _ => &[],
+        }
+    }
+
+    pub fn removed_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.removed_rows,
+            _ => &[],
+        }
+    }
+
+    pub fn saving_row(&self) -> Option<&str> {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => self.saving_row.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Said under the Name when it differs only in case from what the last Create wrote in this destination.
+    pub fn spelling_note_for(&self, d: &CreateDraft) -> Option<&str> {
+        let s = self.spelling.as_ref()?;
+        (d.dest.as_deref() == Some(s.dest.as_path())
+            && d.name != s.name
+            && d.name.eq_ignore_ascii_case(&s.name))
+        .then_some(s.note.as_str())
+    }
+
     /// How many files the result's Overwrite replaces; 0 hides it.
     pub fn offered(&self) -> usize {
         match self.job {
@@ -3504,6 +3567,25 @@ impl ArchivesModel {
             Ok(r) => r.pack.archives.iter().map(created_text).collect(),
             Err(_) => Vec::new(),
         };
+        (self.wrote_rows, self.removed_rows, self.saving_row) = match &result {
+            Ok(r) => (
+                r.pack
+                    .plugins
+                    .iter()
+                    .map(|p| format!("Wrote {p}"))
+                    .collect(),
+                r.pack
+                    .removed
+                    .iter()
+                    .map(|n| format!("Removed {n}"))
+                    .collect(),
+                r.saving_line(),
+            ),
+            Err(_) => (Vec::new(), Vec::new(), None),
+        };
+        if let Ok(r) = &result {
+            self.spelling = Spelling::of(&options, r);
+        }
         self.warning_rows = match &result {
             Ok(r) => r
                 .pack

@@ -753,14 +753,20 @@ fn archives_create(_dir: &Path) -> Frame {
     let tabs = rect_of(&h, "Browse and extract tab");
     let choose = rect_of(&h, "Choose the folder to pack");
     let last = rect_of(&h, "textures\\architecture\\stone\\wall_test.dds");
-    shot(
-        &mut h,
-        Rect::from_min_max(
-            // 4 px above the tabs, below the page heading.
-            Pos2::new(tabs.left(), tabs.top() + 12.0),
-            Pos2::new(choose.right(), last.bottom()),
-        ),
-    )
+    // The wide layout's second column, which the crop must hold.
+    let will = rect_of(&h, sdc_gui::ui::archives::WILL_WRITE);
+    let base = rect_of(&h, "StoneWork.bsa in D:\\Mods\\StoneWork packed");
+    let more = rect_of(&h, "If it grows past the limit, more archives follow: StoneWork - Textures.bsa for textures, then numbered archives (StoneWork1.bsa, StoneWork1 - Textures.bsa and on). Create asks for a plugin for each numbered set, StoneWork1.esp and on; one that Tessalith did not write is kept, with a warning.");
+    let crop = Rect::from_min_max(
+        // 4 px above the tabs, below the page heading.
+        Pos2::new(tabs.left(), tabs.top() + 12.0),
+        Pos2::new(choose.right().max(more.right()), last.bottom()),
+    );
+    assert!(
+        crop.contains_rect(will) && crop.contains_rect(base) && crop.contains_rect(more),
+        "the crop {crop:?} misses the Will write column: {will:?} {base:?} {more:?}"
+    );
+    shot(&mut h, crop)
 }
 
 fn set_key(m: &AppModel, id: &str) -> String {

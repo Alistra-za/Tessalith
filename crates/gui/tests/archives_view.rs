@@ -7964,7 +7964,7 @@ fn esp_line(name: &str) -> String {
 }
 
 fn more_line(n: &str) -> String {
-    format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Each numbered set gets its own plugin, {n}1.esp and on; one that Tessalith did not write is kept, with a warning.")
+    format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Create asks for a plugin for each numbered set, {n}1.esp and on; one that Tessalith did not write is kept, with a warning.")
 }
 
 /// The Create tab in a window `width` wide, `input` chosen and `<fx>\out` as the destination.
@@ -8121,7 +8121,11 @@ fn after_a_create_the_archives_are_cards_with_open() {
     let warning = h
         .get_by_label_contains("Warning: MyMod.esp is already there and was kept")
         .rect();
-    assert!(warning.max.y <= open.rect().min.y, "{warning:?}");
+    let first_card = h.get_by_label_contains("MyMod.bsa  ").rect();
+    assert!(
+        warning.max.y <= first_card.min.y,
+        "{warning:?} {first_card:?}"
+    );
     assert!(h.query_by_label(WILL_WRITE).is_none());
     open.click();
     wait(&mut h, "the created archive", done);
@@ -8147,14 +8151,10 @@ fn a_narrow_window_keeps_one_column() {
     assert!(h.query_by_label(WILL_WRITE).is_none());
 }
 
-/// The second column starts where the page is `FORM_WIDTH + 360` wide: found by bisection, then pinned to the page's
-/// own margins.
-#[test]
-fn the_second_column_starts_at_the_threshold() {
-    let fx = Fx::new();
-    let input = my_mod(&fx);
+/// The narrowest window width (whole points, found by bisection) at which the second column shows.
+fn column_edge(fx: &Fx, input: &Path) -> f32 {
     let wide = |width: f32| {
-        let (h, _) = create_tab_at(&fx, &input, width);
+        let (h, _) = create_tab_at(fx, input, width);
         h.query_by_label(WILL_WRITE).is_some()
     };
     assert!(!wide(1100.0) && wide(1200.0));
@@ -8167,6 +8167,156 @@ fn the_second_column_starts_at_the_threshold() {
             lo = mid;
         }
     }
+    hi
+}
+
+/// T19-01: the Name editor keeps its focus, and typing goes on, as one window crosses the threshold both ways.
+#[test]
+fn crossing_the_threshold_keeps_the_focus_in_name() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let edge = column_edge(&fx, &input);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    let mut typed = String::from("MyMod");
+    for (width, wide) in [
+        (edge - 1.0, false),
+        (edge, true),
+        (edge - 1.0, false),
+        (1400.0, true),
+    ] {
+        h.set_size(egui::vec2(width, 800.0));
+        h.run_steps(3);
+        assert_eq!(h.query_by_label(WILL_WRITE).is_some(), wide, "{width}");
+        let name = h.get_by_role_and_label(Role::TextInput, "Name");
+        assert!(name.is_focused(), "Name lost the focus at {width}");
+        name.type_text("x");
+        typed.push('x');
+        h.run_steps(2);
+        assert_eq!(h.state().create.name, typed, "at {width}");
+    }
+}
+
+/// T19-02: on the first frame after a key, the wide column and the tick name only the new Name; an empty Name clears them.
+#[test]
+fn a_wide_name_edit_shows_only_the_new_name_on_its_first_frame() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.state_mut().create.loader_plugin = true;
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Name").focus();
+    h.run_steps(2);
+    h.key_press(Key::End);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Name")
+        .type_text("2");
+    h.step();
+    let shown = h
+        .get_by_role_and_label(Role::TextInput, "Name")
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains('2'),
+        "premise: the field shows the key: {shown:?}"
+    );
+    let on_page: Vec<String> = h
+        .query_all_by_label_contains("MyMod")
+        .filter_map(|n| node_text(&n))
+        .filter(|t| {
+            t.starts_with("Also write") || t.starts_with("MyMod") || t.starts_with("If it grows")
+        })
+        .collect();
+    assert_eq!(on_page.len(), 4, "{on_page:?}");
+    for t in &on_page {
+        assert!(
+            t.contains("MyMod2")
+                && !t.contains("MyMod.")
+                && !t.contains("MyMod - ")
+                && !t.contains("MyMod1."),
+            "an old name on the first frame: {t}"
+        );
+    }
+    retype(&mut h, Role::TextInput, "Name", &[""]);
+    for gone in ["which loads it", "Also write", "If it grows", ".bsa in"] {
+        assert!(h.query_by_label_contains(gone).is_none(), "{gone}");
+    }
+    h.get_by_label(WILL_WRITE);
+}
+
+const SPELLING_KEPT: &str =
+    "An earlier run in this folder wrote MyMod.bsa, so Create keeps that spelling.";
+
+/// T19-05: after a run, the same destination with the Name in another case keeps the first spelling, and the preview
+/// says so before the run does.
+#[test]
+fn a_case_only_rerun_says_the_existing_spelling_is_kept() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    assert!(h.query_by_label_contains("keeps that spelling").is_none());
+    run_create(&mut h);
+    assert!(names_in(&dest).contains(&"MyMod.bsa".to_owned()));
+    assert!(h.query_by_label_contains("keeps that spelling").is_none());
+    retype(&mut h, Role::TextInput, "Name", &["mymod"]);
+    h.get_by_label(SPELLING_KEPT);
+    // The run keeps the recorded spelling.
+    h.get_by_role_and_label(Role::Button, DISMISS_NAME).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    wait(&mut h, "the rerun or its question", |m| {
+        is_asked(m) || created(m)
+    });
+    if is_asked(h.state()) {
+        h.get_by_role_and_label(Role::Button, REPLACE_ONE).click();
+        wait(&mut h, "the rerun", created);
+    }
+    let bsas: Vec<String> = names_in(&dest)
+        .into_iter()
+        .filter(|n| n.to_ascii_lowercase().ends_with(".bsa"))
+        .collect();
+    assert_eq!(bsas, ["MyMod.bsa"]);
+    assert_eq!(create_ok(h.state()).pack.archives[0].file_name, "MyMod.bsa");
+}
+
+/// A directory at the numbered plugin's name is kept like a foreign file: the archives are still written.
+#[test]
+fn a_folder_at_the_numbered_plugin_is_kept_and_warned() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("two").join("MyMod");
+    std::fs::create_dir_all(input.join("meshes").join("a")).unwrap();
+    for (n, seed) in [("a.nif", 1), ("b.nif", 2)] {
+        std::fs::write(input.join("meshes").join("a").join(n), noise(5000, seed)).unwrap();
+    }
+    let (mut h, dest) = create_tab(&fx, &input);
+    std::fs::create_dir(dest.join("MyMod1.esp")).unwrap();
+    h.state_mut().create.max_size_text = "0.000008".into();
+    h.run();
+    h.get_by_label(&more_line("MyMod"));
+    run_create(&mut h);
+    let written: Vec<String> = create_ok(h.state())
+        .pack
+        .archives
+        .iter()
+        .map(|a| a.file_name.clone())
+        .collect();
+    assert_eq!(written, ["MyMod.bsa", "MyMod1.bsa"]);
+    assert!(dest.join("MyMod1.esp").is_dir());
+    assert!(create_ok(h.state()).pack.plugins.is_empty());
+    h.get_by_label_contains("Warning: MyMod1.esp is already there and was kept");
+}
+
+/// The second column starts where the page is `FORM_WIDTH + 360` wide, pinned to the page's own margins.
+#[test]
+fn the_second_column_starts_at_the_threshold() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let wide = |width: f32| {
+        let (h, _) = create_tab_at(&fx, &input, width);
+        h.query_by_label(WILL_WRITE).is_some()
+    };
+    let hi = column_edge(&fx, &input);
     let threshold = sdc_gui::ui::archives::WIDE_AT;
     assert!(
         (0.0..=48.0).contains(&(hi - threshold)),

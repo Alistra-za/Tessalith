@@ -976,11 +976,7 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             let wide = is_wide(ui.available_width());
             // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
             let mut d = std::mem::take(&mut m.create);
-            if wide {
-                create_columns(ui, m, &mut d, act, viewport);
-            } else {
-                create_form(ui, m, &mut d, act, false);
-            }
+            create_columns(ui, m, &mut d, act, viewport, wide);
             m.create = d;
             if !wide {
                 created(ui, m, act, viewport, false);
@@ -988,29 +984,39 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
         });
 }
 
-/// Whether a page `width` wide has room for the archives beside the form.
 fn is_wide(width: f32) -> bool {
     width >= WIDE_AT
 }
 
-/// The form at its width, and beside it what will be written, or after a Create what it wrote.
+/// The form, and when `wide` a second column beside it. The form sits under the same two ancestor uis at every width:
+/// its widgets' automatic ids come from them, so crossing the threshold must not change them (the focused Name keeps
+/// its focus).
 fn create_columns(
     ui: &mut egui::Ui,
     m: &ArchivesModel,
     d: &mut CreateDraft,
     act: &mut Option<Act>,
     viewport: egui::Rect,
+    wide: bool,
 ) {
     let content_top = ui.max_rect().top();
     ui.horizontal_top(|ui| {
+        let form_width = if wide {
+            FORM_WIDTH
+        } else {
+            ui.available_width()
+        };
         ui.allocate_ui_with_layout(
-            egui::vec2(FORM_WIDTH, 0.0),
+            egui::vec2(form_width, 0.0),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.set_width(FORM_WIDTH);
-                create_form(ui, m, d, act, true);
+                ui.set_width(form_width);
+                create_form(ui, m, d, act, wide);
             },
         );
+        if !wide {
+            return;
+        }
         ui.add_space(COLUMN_GAP);
         let width = (ui.available_width() - ROW_MARGIN).max(0.0);
         ui.allocate_ui_with_layout(
@@ -1125,8 +1131,13 @@ fn create_form(
         if let Some(tick) = m.loader_tick_for(d) {
             ui.checkbox(&mut d.loader_plugin, tick.as_ref());
         }
-        if let Some(line) = m.output_line_for(d).filter(|_| !wide) {
-            ui.weak(line.as_ref());
+        if !wide {
+            if let Some(line) = m.output_line_for(d) {
+                ui.weak(line.as_ref());
+            }
+        }
+        if let Some(note) = m.spelling_note_for(d) {
+            ui.weak(note);
         }
         match left_out_line {
             Some(line) => sentence(ui, "outcome-left-out", line, ui.visuals().weak_text_color()),
@@ -1486,10 +1497,7 @@ fn archive_rows(ui: &mut egui::Ui, rows: &[String]) {
         });
 }
 
-/// The last create's result while its details are open: under the form, or (`wide`) in the second column. Each archive
-/// with its Open, the plugins, the removed files, the saving line and the warnings (the warnings first when `wide`),
-/// or the files in the way, or a failure's whole text; then every loose file with its reason. The band at the top of
-/// the tab holds the headline, Open folder and the dismiss.
+/// The last create's result while its details are open, under the form or (`wide`) in the second column.
 fn created(
     ui: &mut egui::Ui,
     m: &ArchivesModel,
@@ -1512,7 +1520,6 @@ fn created(
     match result {
         Ok(r) => {
             let p = &r.pack;
-            // Not colour alone: the words say it too.
             if wide {
                 for w in m.warning_rows() {
                     ui.colored_label(warn, w.as_str());
@@ -1532,16 +1539,16 @@ fn created(
                     });
                 }
             }
-            for plugin in &p.plugins {
-                ui.label(format!("Wrote {plugin}"));
+            for row in m.wrote_rows() {
+                ui.label(row.as_str());
             }
             if let Some(summary) = m.replaced_summary.as_deref() {
                 ui.label(summary);
             }
-            for name in &p.removed {
-                ui.label(format!("Removed {name}"));
+            for row in m.removed_rows() {
+                ui.label(row.as_str());
             }
-            if let Some(line) = r.saving_line() {
+            if let Some(line) = m.saving_row() {
                 ui.label(line);
             }
             if !wide {
@@ -1585,7 +1592,6 @@ fn created(
     }
 }
 
-/// A created archive's Open, which shows it in Browse.
 fn open_created(ui: &mut egui::Ui, file_name: &str, act: &mut Option<Act>) {
     let b = ui.button("Open");
     // Rule 8.4: each Open names its archive.
