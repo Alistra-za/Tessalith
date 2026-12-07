@@ -195,7 +195,31 @@ fn random_block_builds_valid_nonconstant_blocks_in_every_mode() {
 #[test]
 fn each_mutation_still_changes_its_witnesses() {
     mutation_cases::check();
+    mutation_cases::check_repick();
     crate::bc6h::search::check_final_with_stale_score();
+}
+
+#[test]
+fn the_repick_item_is_honoured_by_the_items_entry_points() {
+    assert_eq!(ITEM_REPICK, 0x10);
+    for &(name, seed) in REPICK_MOVER_VALUE {
+        let (base, src) = generated(seed);
+        let src = src.map(|rgb| rgb.map(h2f));
+        assert_ne!(
+            refine_value_block_items(&src, &base, ITEM_REPICK | ITEM_JOINT),
+            refine_value_block_items(&src, &base, ITEM_JOINT),
+            "{name}"
+        );
+    }
+    for &(name, seed) in REPICK_MOVER_HDR {
+        let (base, src) = generated(seed);
+        let peak = block_peak(&src);
+        assert_ne!(
+            refine_hdr_block_items(&src, &base, peak, ITEM_REPICK | ITEM_NEIGH | ITEM_JOINT),
+            refine_hdr_block_items(&src, &base, peak, ITEM_NEIGH | ITEM_JOINT),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -234,7 +258,10 @@ fn witness_lists_hold_every_named_case() {
 
 mod mutation_cases {
     use super::*;
-    use crate::bc6h::search::{mutate_hdr, mutate_value, Mutation};
+    use crate::bc6h::repick::RepickKnobs;
+    use crate::bc6h::search::{
+        hdr_search, mutate_hdr, mutate_value, value_search, Mutation, Observation,
+    };
 
     pub(super) fn check() {
         for (mutation, seeds) in [
@@ -314,9 +341,99 @@ mod mutation_cases {
         }
     }
 
+    /// The `0x18`/`0x1A` bytes with one re-pick knob or switch off production's.
+    fn repick_variant(
+        route_hdr: bool,
+        seed: u32,
+        mutation: Option<Mutation>,
+        knobs: Option<RepickKnobs>,
+    ) -> [u8; 16] {
+        let (base, src) = generated(seed);
+        let mut observation = Observation {
+            mutation,
+            knobs,
+            ..Observation::default()
+        };
+        if route_hdr {
+            hdr_search(
+                &src,
+                &base,
+                block_peak(&src),
+                ITEM_REPICK | ITEM_NEIGH | ITEM_JOINT,
+                &mut observation,
+            )
+        } else {
+            value_search(
+                &src.map(|rgb| rgb.map(h2f)),
+                &base,
+                ITEM_REPICK | ITEM_JOINT,
+                &mut observation,
+            )
+        }
+    }
+
+    pub(super) fn check_repick() {
+        let knobs = |parts, ptop, polish| {
+            Some(RepickKnobs {
+                parts,
+                ptop,
+                polish,
+            })
+        };
+        let variants = [
+            (
+                "polish every seed",
+                POLISH_EVERY_VALUE,
+                POLISH_EVERY_HDR,
+                knobs(8, usize::MAX, 3),
+            ),
+            (
+                "2 polish sweeps",
+                POLISH_TWO_VALUE,
+                POLISH_TWO_HDR,
+                knobs(8, 8, 2),
+            ),
+            (
+                "polish the lowest 7",
+                PTOP_SEVEN_VALUE,
+                PTOP_SEVEN_HDR,
+                knobs(8, 7, 3),
+            ),
+            (
+                "7 partitions",
+                PARTS_SEVEN_VALUE,
+                PARTS_SEVEN_HDR,
+                knobs(7, 8, 3),
+            ),
+        ];
+        // Hand value: these knobs move one step off production's.
+        assert_eq!((REPICK_PARTS, REPICK_PTOP, REPICK_POLISH), (8, 8, 3));
+        for (what, value, hdr, knobs) in variants {
+            for (route_hdr, seeds) in [(false, value), (true, hdr)] {
+                assert!(!seeds.is_empty(), "{what}");
+                for &(name, seed) in seeds {
+                    assert_ne!(
+                        repick_variant(route_hdr, seed, None, knobs),
+                        repick_variant(route_hdr, seed, None, None),
+                        "{name}: {what}"
+                    );
+                }
+            }
+        }
+        assert!(!POLISHED_ONLY_HDR.is_empty());
+        for &(name, seed) in POLISHED_ONLY_HDR {
+            assert_ne!(
+                repick_variant(true, seed, Some(Mutation::PolishedOnly), None),
+                repick_variant(true, seed, None, None),
+                "{name}"
+            );
+        }
+    }
+
     pub(super) fn check_lists(value: &[ValueCase], hdr: &[HdrCase]) {
         for &(name, seed) in [CURRENT_MODEL_VALUE, TIE_VALUE, &[SEED_0_CONTROL_VALUE]]
             .into_iter()
+            .chain(REPICK_VALUE)
             .flatten()
         {
             let (base, src) = generated(seed);
@@ -357,6 +474,7 @@ mod mutation_cases {
             &[SEED_0_CONTROL_HDR],
         ]
         .into_iter()
+        .chain(REPICK_HDR)
         .flatten()
         {
             let (base, src) = generated(seed);

@@ -596,7 +596,7 @@ fn finish(v: u32) -> u16 {
 }
 
 /// An endpoint's decoded half: `(unquantise(code) * 31) >> 6`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn finished(code: u16, epb: u8) -> u16 {
     finish(unquantise(u32::from(code), epb))
 }

@@ -68,6 +68,96 @@ pub const MOVE_ORDER_HDR: &[(&str, u32)] = &[
     ("move_order_hdr_9", 9),
 ];
 
+// Re-pick witnesses (Task 11 scratch search over generated seeds 0..512 in order, first four of each). Movers: `0x18`
+// (`0x1A`) writes other bytes than `0x08` (`0x0A`). The rest change the `0x18`/`0x1A` bytes when one knob moves off
+// the combo trial's: polish every seed, 2 polish sweeps, the lowest 7 polished, 7 partitions, and (HDR only) offering
+// only the polished seeds. On the value route an unpolished seed can win only on an exact tie with an earlier seed,
+// since polishing never raises a seed's error and nothing refuses a seed; no value seed below 40,000 showed one.
+pub const REPICK_MOVER_VALUE: &[(&str, u32)] = &[
+    ("repick_mover_value_0", 0),
+    ("repick_mover_value_1", 1),
+    ("repick_mover_value_2", 2),
+    ("repick_mover_value_3", 3),
+];
+pub const REPICK_MOVER_HDR: &[(&str, u32)] = &[
+    ("repick_mover_hdr_0", 0),
+    ("repick_mover_hdr_1", 1),
+    ("repick_mover_hdr_2", 2),
+    ("repick_mover_hdr_3", 3),
+];
+pub const POLISH_EVERY_VALUE: &[(&str, u32)] = &[
+    ("polish_every_value_9", 9),
+    ("polish_every_value_12", 12),
+    ("polish_every_value_30", 30),
+    ("polish_every_value_42", 42),
+];
+pub const POLISH_EVERY_HDR: &[(&str, u32)] = &[
+    ("polish_every_hdr_9", 9),
+    ("polish_every_hdr_30", 30),
+    ("polish_every_hdr_36", 36),
+    ("polish_every_hdr_42", 42),
+];
+pub const POLISH_TWO_VALUE: &[(&str, u32)] = &[
+    ("polish_two_value_0", 0),
+    ("polish_two_value_18", 18),
+    ("polish_two_value_21", 21),
+    ("polish_two_value_24", 24),
+];
+pub const POLISH_TWO_HDR: &[(&str, u32)] = &[
+    ("polish_two_hdr_0", 0),
+    ("polish_two_hdr_12", 12),
+    ("polish_two_hdr_15", 15),
+    ("polish_two_hdr_21", 21),
+];
+pub const PTOP_SEVEN_VALUE: &[(&str, u32)] = &[
+    ("ptop_seven_value_9", 9),
+    ("ptop_seven_value_51", 51),
+    ("ptop_seven_value_168", 168),
+    ("ptop_seven_value_183", 183),
+];
+pub const PTOP_SEVEN_HDR: &[(&str, u32)] = &[
+    ("ptop_seven_hdr_114", 114),
+    ("ptop_seven_hdr_160", 160),
+    ("ptop_seven_hdr_166", 166),
+    ("ptop_seven_hdr_241", 241),
+];
+pub const PARTS_SEVEN_VALUE: &[(&str, u32)] = &[
+    ("parts_seven_value_12", 12),
+    ("parts_seven_value_187", 187),
+    ("parts_seven_value_333", 333),
+    ("parts_seven_value_378", 378),
+];
+pub const PARTS_SEVEN_HDR: &[(&str, u32)] = &[
+    ("parts_seven_hdr_42", 42),
+    ("parts_seven_hdr_48", 48),
+    ("parts_seven_hdr_114", 114),
+    ("parts_seven_hdr_117", 117),
+];
+pub const POLISHED_ONLY_HDR: &[(&str, u32)] = &[
+    ("polished_only_hdr_42", 42),
+    ("polished_only_hdr_117", 117),
+    ("polished_only_hdr_159", 159),
+    ("polished_only_hdr_183", 183),
+];
+
+/// Every value re-pick witness list.
+pub const REPICK_VALUE: [&[(&str, u32)]; 5] = [
+    REPICK_MOVER_VALUE,
+    POLISH_EVERY_VALUE,
+    POLISH_TWO_VALUE,
+    PTOP_SEVEN_VALUE,
+    PARTS_SEVEN_VALUE,
+];
+/// Every HDR re-pick witness list.
+pub const REPICK_HDR: [&[(&str, u32)]; 6] = [
+    REPICK_MOVER_HDR,
+    POLISH_EVERY_HDR,
+    POLISH_TWO_HDR,
+    PTOP_SEVEN_HDR,
+    PARTS_SEVEN_HDR,
+    POLISHED_ONLY_HDR,
+];
+
 /// A stored RGB whose pre-select double sums tie on G halves 0 and 1 (with equal R and B decodes): G scales to
 /// 32641 * 2^-32, one unit nearer half 1, and a large R difference swamps the G squares.
 pub const FALLBACK_SOURCE: [f32; 3] = [1.0, f32::from_bits(0x3300_0101), 0.0];
@@ -203,6 +293,7 @@ pub fn value_cases() -> Vec<ValueCase> {
     cases.extend(
         [CURRENT_MODEL_VALUE, TIE_VALUE, &[SEED_0_CONTROL_VALUE]]
             .into_iter()
+            .chain(REPICK_VALUE)
             .flatten()
             .map(|&(name, seed)| {
                 let (base, src) = generated(seed);
@@ -265,6 +356,7 @@ pub fn hdr_cases() -> Vec<HdrCase> {
             &[SEED_0_CONTROL_HDR],
         ]
         .into_iter()
+        .chain(REPICK_HDR)
         .flatten()
         .map(|&(name, seed)| {
             let (base, src) = generated(seed);

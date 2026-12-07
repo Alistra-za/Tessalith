@@ -249,7 +249,15 @@ fn value_diagnostic_follows_the_evaluating_metric() {
         accumulator: Some(ValueAccumulator::Grid),
         ..Observation::default()
     };
-    let _ = refine(&WideValue, &sp, &base, None, ITEM_JOINT, &mut observed);
+    let _ = refine(
+        &WideValue,
+        &sp,
+        &base,
+        None,
+        ITEM_JOINT,
+        None,
+        &mut observed,
+    );
     assert_eq!(observed.accumulator, Some(ValueAccumulator::Wide));
 }
 

@@ -12,11 +12,14 @@
 //! only avx2, the dumps' path), SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default
 //! `<bench>/bc6h-max/refine-data`), SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS
 //! (Rayon workers, default Rayon's), SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue and MaxPeak
-//! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`), and for `time`:
-//! SDC_BC6H_ARM=control|max (control = `Effort::Default`: L6 value or L5 peak, ISPC only) and SDC_BC6H_REPS (default 3).
+//! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`),
+//! SDC_BC6H_ARM=control|max|max-repick (default max; control = `Effort::Default`: L6 value or L5 peak, ISPC only, `time`
+//! only; max-repick = Max plus the re-pick with production's skip, the combo trial's `--refine 0x18` and `0x1A`, which
+//! needs SDC_BC6H_REFINE=rust until the kernel re-picks) and for `time` SDC_BC6H_REPS (default 3).
 //! `parity` checks the live tone table, then each image's fresh ISPC base against the archived dump, then refines and
 //! compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the scratch
-//! folder, and fails on any difference, naming the image and block.
+//! folder, and fails on any difference, naming the image and block. The payloads are compared with the trial's CSVs
+//! outside the runner.
 //! `refine-parity` encodes each image at Max twice on the target, with the kernel refine and with the Rust refine, and
 //! compares the two bases, block observations and payloads. It needs no dumps or trial data. It writes both payloads
 //! per image and `refine-parity.csv` (differing blocks per image), then fails on any difference, naming the first
@@ -43,6 +46,8 @@ const QMASK_LIST_SHA256: &str = "3a8e512719bc94d0e7051eb14b05152814e18e830ca628e
 /// The production knobs written into the headers: they are fixed in `rrefine`, and the payload comparison is what
 /// proves them equal to the trial's.
 const KNOBS: &str = "sweeps 8 wide 4,8,16 parts 8 polish 2";
+/// The combo trial's knobs (`maxplus-combo` `pc2-candidates.cmds`), written for the `max-repick` arm.
+const REPICK_KNOBS: &str = "sweeps 8 wide 4,8,16 parts 8 polish 3 ptop 8 skip-rel 0.5";
 const HALF_MAX: f32 = 65504.0;
 
 fn sha(bytes: &[u8]) -> String {
@@ -103,9 +108,25 @@ impl Cfg {
     fn options(&self) -> Bc6hProbeOptions {
         Bc6hProbeOptions {
             rust_refine: self.rust_refine,
+            repick: self.arm().1,
             target: Some(self.target),
             ..Default::default()
         }
+    }
+
+    /// `SDC_BC6H_ARM`'s effort and whether it adds the re-pick.
+    fn arm(&self) -> (Effort, bool) {
+        let arm = match self.arm.as_str() {
+            "control" => (Effort::Default, false),
+            "max" => (Effort::Max, false),
+            "max-repick" => (Effort::Max, true),
+            other => panic!("SDC_BC6H_ARM {other}: control, max or max-repick"),
+        };
+        assert!(
+            !arm.1 || self.rust_refine,
+            "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the kernel has no re-pick yet"
+        );
+        arm
     }
 }
 
@@ -443,9 +464,12 @@ impl Labels {
     }
 }
 
-fn labels(route: Bc6hRoute) -> Labels {
+/// `repick`: the `max-repick` arm, whose Rust items the combo trial ran as `0x18` and `0x1A`.
+fn labels(route: Bc6hRoute, repick: bool) -> Labels {
     let (header_level, level, flags, refine) = match route {
+        Bc6hRoute::MaxValue if repick => ("7 (max_value)", "max_value", "0x200000", "0x18"),
         Bc6hRoute::MaxValue => ("7 (max_value)", "max_value", "0x200000", "0x08"),
+        Bc6hRoute::MaxPeak if repick => ("veryslow_peak", "veryslow_peak", "0x00", "0x1A"),
         Bc6hRoute::MaxPeak => ("veryslow_peak", "veryslow_peak", "0x00", "0x0A"),
         Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue) => {
             ("6 (veryslow_value)", "veryslow_value", "0x00", "0x00")
@@ -481,7 +505,8 @@ fn headers(
     dumps_source: &str,
     tone: &str,
 ) -> String {
-    let l = labels(route);
+    let repick = c.arm().1;
+    let l = labels(route, repick);
     let mut h = String::new();
     let mut w = |s: String| writeln!(h, "{s}").unwrap();
     w("# tool bc6h_corpus (engine test runner)".into());
@@ -498,7 +523,10 @@ fn headers(
         "# refine-path {}",
         if c.rust_refine { "rust" } else { "kernel" }
     ));
-    w(format!("# knobs {KNOBS}"));
+    w(format!(
+        "# knobs {}",
+        if repick { REPICK_KNOBS } else { KNOBS }
+    ));
     w(dumps_source.into());
     w(format!("# engine-commit {}", c.commit));
     w(format!("# build profile {}", build_profile()));
@@ -514,6 +542,12 @@ fn parity(c: &Cfg) {
         c.target,
         IspcTarget::Avx2,
         "parity compares with the trial's AVX2 dumps"
+    );
+    let (effort, repick) = c.arm();
+    assert_eq!(
+        effort,
+        Effort::Max,
+        "parity compares Max with the trial: SDC_BC6H_ARM max or max-repick"
     );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
@@ -609,7 +643,7 @@ fn parity(c: &Cfg) {
         let payload_sha = sha(&o.payload);
         let base_sha = sha(o.base.as_ref().expect("captured base"));
         std::fs::write(payloads.join(s.dump_name()), &o.payload).unwrap();
-        let l = labels(o.route);
+        let l = labels(o.route, repick);
         let row = if s.kind == Kind::Hdr {
             let trial = trial_masks(c, &s.image);
             let mut mask_sha = Sha256::new();
@@ -716,6 +750,10 @@ fn refine_parity(
     c: &Cfg,
     encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync,
 ) {
+    assert!(
+        !c.arm().1,
+        "refine-parity has no max-repick arm: the kernel has no re-pick yet"
+    );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     let pool = pool(c.workers);
@@ -863,11 +901,7 @@ fn secs(d: Duration) -> f64 {
 }
 
 fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync) {
-    let effort = match c.arm.as_str() {
-        "control" => Effort::Default,
-        "max" => Effort::Max,
-        other => panic!("SDC_BC6H_ARM {other}: control or max"),
-    };
+    let (effort, repick) = c.arm();
     let t = Instant::now();
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     let tone_init = secs(t.elapsed());
@@ -958,7 +992,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
             }
             _ => (0, 0, 0),
         };
-        let l = labels(obs.route);
+        let l = labels(obs.route, repick);
         let level = if s.domain == Domain::Hdr {
             l.level_col()
         } else {
@@ -1268,6 +1302,112 @@ fn timing_rejects_a_mixed_route_list() {
     let c = fixture_cfg(scratch.path(), "time");
     std::fs::write(&c.images, "gen odd-4x4\ngen oddhdr-4x4\n").unwrap();
     timing(&c, fixture_encode);
+}
+
+/// `SDC_BC6H_ARM=max-repick` encodes at Max with the re-pick on every encode of a timing run, and the header and rows
+/// carry the combo trial's item masks and knobs, on both routes.
+#[test]
+fn timing_passes_the_repick_arm_to_every_encode() {
+    for (image, level, flags) in [
+        ("odd-4x4", "max_value", "0x200000+r0x18"),
+        ("oddhdr-4x4", "veryslow_peak+r0x1A", "0x00+r0x1A"),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut c = fixture_cfg(scratch.path(), "time");
+        c.arm = "max-repick".into();
+        c.rust_refine = true;
+        std::fs::write(&c.images, format!("gen {image}\n")).unwrap();
+        // An HDR header hashes the qualifying-mask list.
+        std::fs::create_dir_all(c.data.join("qmask")).unwrap();
+        let (calls, other) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        timing(&c, |s, effort, options| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            if effort != Effort::Max || !options.repick || !options.rust_refine {
+                other.fetch_add(1, Ordering::Relaxed);
+            }
+            fixture_encode(s, effort, options)
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 401, "{image}");
+        assert_eq!(
+            other.load(Ordering::Relaxed),
+            0,
+            "{image}: encodes without the arm"
+        );
+        let csv = std::fs::read_to_string(c.out.join("time-max-repick.csv")).unwrap();
+        let refine = if image == "odd-4x4" { "0x18" } else { "0x1A" };
+        for line in [
+            format!("\n# refine {refine}\n"),
+            "\n# knobs sweeps 8 wide 4,8,16 parts 8 polish 3 ptop 8 skip-rel 0.5\n".into(),
+            "\n# arm max-repick workers 1\n".into(),
+            format!(",{level},{flags},"),
+        ] {
+            assert!(csv.contains(&line), "{image}: no {line:?} in {csv}");
+        }
+    }
+}
+
+/// The engine's `repick` hook re-picks from the same ISPC base on both routes; asked for without `rust_refine` it panics
+/// rather than encode without the re-pick.
+#[test]
+fn the_repick_hook_moves_blocks_from_the_same_base() {
+    for name in ["odd-16x16", "oddhdr-16x16"] {
+        let s = gen_source(name);
+        let options = Bc6hProbeOptions {
+            rust_refine: true,
+            capture_base: true,
+            ..Default::default()
+        };
+        let max = encode(&s, Effort::Max, options);
+        let repick = encode(
+            &s,
+            Effort::Max,
+            Bc6hProbeOptions {
+                repick: true,
+                ..options
+            },
+        );
+        assert_eq!(repick.route, max.route, "{name}");
+        assert_eq!(repick.base, max.base, "{name}: the bases");
+        assert_ne!(repick.payload, max.payload, "{name}: no block re-picked");
+        let kernel = std::panic::catch_unwind(|| {
+            encode(
+                &s,
+                Effort::Max,
+                Bc6hProbeOptions {
+                    repick: true,
+                    ..Default::default()
+                },
+            )
+            .payload
+        })
+        .expect_err("the kernel encoded without the re-pick");
+        assert_eq!(
+            panic_text(kernel.as_ref()),
+            "Bc6hProbeOptions::repick needs rust_refine: the kernel has no re-pick yet"
+        );
+    }
+}
+
+#[test]
+fn the_repick_arm_needs_the_rust_refine() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.arm = "max-repick".into();
+    let panic = std::panic::catch_unwind(|| c.options()).expect_err("max-repick ran on the kernel");
+    assert_eq!(
+        panic_text(panic.as_ref()),
+        "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the kernel has no re-pick yet"
+    );
+}
+
+#[test]
+#[should_panic(expected = "parity compares Max with the trial: SDC_BC6H_ARM max or max-repick")]
+fn parity_refuses_the_control_arm() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "parity");
+    c.arm = "control".into();
+    std::fs::write(&c.images, "A1k missing.png\n").unwrap();
+    parity(&c);
 }
 
 #[test]

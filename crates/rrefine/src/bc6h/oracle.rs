@@ -5,7 +5,10 @@ use super::metric::{Hdr, InRange, Metric};
 use crate::Rgb;
 
 pub use super::guard::guard_floors;
-pub use super::search::{refine_hdr_block_items, refine_value_block_items, ITEM_JOINT, ITEM_NEIGH};
+pub use super::repick::{REPICK_PARTS, REPICK_POLISH, REPICK_PTOP};
+pub use super::search::{
+    refine_hdr_block_items, refine_value_block_items, ITEM_JOINT, ITEM_NEIGH, ITEM_REPICK,
+};
 
 pub mod witness;
 

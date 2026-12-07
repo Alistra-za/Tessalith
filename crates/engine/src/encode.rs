@@ -648,6 +648,10 @@ pub struct Bc6hProbeOptions {
     /// MaxValue and MaxPeak refine every block with `rrefine`'s per-block search (the kernel's oracle) instead of the
     /// kernel.
     pub rust_refine: bool,
+    /// MaxValue and MaxPeak add the re-pick (items `0x18` and `0x1A`) on every block the production skip keeps
+    /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`, from a first pass over its ISPC bases).
+    /// Only with `rust_refine`: the kernel has no re-pick yet, and an encode asking for it panics.
+    pub repick: bool,
     /// Sets `EncodeCtx::cancel`, which must be given, at that point of the run.
     pub cancel_at: Option<Bc6hCancelAt>,
 }
@@ -776,6 +780,69 @@ fn bc6h_block<T: Copy>(pixels: &[T], w: usize, h: usize, x: usize, y: usize) -> 
     std::array::from_fn(|i| pixels[(y + i / 4).min(h - 1) * w + (x + i % 4).min(w - 1)])
 }
 
+/// MaxValue's source for block `x` of band `band`: the stored values before half rounding where the mip has them
+/// (`reference`, `w` x `h`, unpadded), else the band's padded halves (`rows`, `width` wide) widened.
+fn bc6h_value_block(
+    reference: Option<&[[f32; 3]]>,
+    (w, h): (u32, u32),
+    rows: &[[u16; 4]],
+    width: usize,
+    band: usize,
+    x: usize,
+) -> [[f32; 3]; 16] {
+    if let Some(reference) = reference {
+        bc6h_block(reference, w as usize, h as usize, x * 4, band * 4)
+    } else {
+        bc6h_block(rows, width, 4, x * 4, 0)
+            .map(|[r, g, b, _]| [r, g, b].map(|h| half::f16::from_bits(h).to_f32()))
+    }
+}
+
+/// The re-pick test hook's first pass (plan D8): each block's `natural` on a fresh ISPC base of the padded mip, in
+/// raster order, and the mip's skip threshold. Encodes every base a second time; test hook only.
+#[cfg(feature = "test-hooks")]
+fn bc6h_repick_skips(
+    padded: &[[u16; 4]],
+    (w, h, pw): (u32, u32, u32),
+    level: Bc6hLevel,
+    route: Bc6hRoute,
+    reference: Option<&[[f32; 3]]>,
+    target: Option<IspcTarget>,
+) -> (Vec<Option<f64>>, f64) {
+    let width = pw as usize;
+    let mut bases = vec![0; padded.len()];
+    bases
+        .par_chunks_mut(width * 4)
+        .zip(padded.par_chunks(width * 4))
+        .for_each(|(o, rows)| match target {
+            Some(target) => bc6h_compress_rows_on(rows, pw, 4, o, level, target),
+            None => bc6h_compress_rows(rows, pw, 4, o, level),
+        });
+    let naturals: Vec<Option<f64>> = bases
+        .chunks(width * 4)
+        .zip(padded.chunks(width * 4))
+        .enumerate()
+        .flat_map(|(band, (o, rows))| {
+            o.as_chunks::<16>()
+                .0
+                .iter()
+                .enumerate()
+                .map(move |(x, base)| match route {
+                    Bc6hRoute::MaxValue => rrefine::bc6h::value_natural(
+                        &bc6h_value_block(reference, (w, h), rows, width, band, x),
+                        base,
+                    ),
+                    _ => rrefine::bc6h::hdr_natural(
+                        &bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]),
+                        base,
+                    ),
+                })
+        })
+        .collect();
+    let threshold = rrefine::bc6h::skip_threshold(naturals.iter().copied());
+    (naturals, threshold)
+}
+
 fn encode_bc6h_mip(
     halves: &[[u16; 4]],
     w: u32,
@@ -785,7 +852,7 @@ fn encode_bc6h_mip(
     cancelled: &(dyn Fn() -> bool + Sync),
     #[cfg(feature = "test-hooks")] probe: Option<&Bc6hProbe>,
 ) -> Result<Vec<u8>, Cancelled> {
-    use rrefine::bc6h::{mip_peak, peak_qmask, refine_value_block};
+    use rrefine::bc6h::{mip_peak, peak_qmask};
     #[cfg(feature = "test-hooks")]
     use std::time::{Duration, Instant};
 
@@ -816,6 +883,23 @@ fn encode_bc6h_mip(
 
     let width = pw as usize;
     let band_bytes = width * 4;
+    #[cfg(feature = "test-hooks")]
+    let repick = probe
+        .filter(|p| p.options.repick && run_refine && !matches!(route, Bc6hRoute::Ispc(_)))
+        .map(|p| {
+            assert!(
+                p.options.rust_refine,
+                "Bc6hProbeOptions::repick needs rust_refine: the kernel has no re-pick yet"
+            );
+            bc6h_repick_skips(
+                &padded,
+                (w, h, pw),
+                level,
+                route,
+                reference,
+                p.options.target,
+            )
+        });
     // shortcut: no Max block re-picks yet; the plan's Part 2 (Tasks 12 and 15) sets these per block.
     let no_repick = if run_refine && !matches!(route, Bc6hRoute::Ispc(_)) {
         vec![true; width / 4]
@@ -868,16 +952,18 @@ fn encode_bc6h_mip(
         #[cfg(not(feature = "test-hooks"))]
         let rust_refine = false;
 
+        // The test hook's per-block Rust items: the re-pick unless the mip's skip leaves the block out.
+        #[cfg(feature = "test-hooks")]
+        let repick_items = |x: usize, sweeps: u32| match &repick {
+            Some((naturals, threshold))
+                if !rrefine::bc6h::skips_repick(naturals[band * (width / 4) + x], *threshold) =>
+            {
+                rrefine::bc6h::oracle::ITEM_REPICK | sweeps
+            }
+            _ => sweeps,
+        };
         if run_refine && route == Bc6hRoute::MaxValue {
-            // The stored values before half rounding where the mip has them, else the band's halves.
-            let block_rgb = |x: usize| {
-                if let Some(reference) = reference {
-                    bc6h_block(reference, w as usize, h as usize, x * 4, band * 4)
-                } else {
-                    bc6h_block(rows, width, 4, x * 4, 0)
-                        .map(|[r, g, b, _]| [r, g, b].map(|h| half::f16::from_bits(h).to_f32()))
-                }
-            };
+            let block_rgb = |x: usize| bc6h_value_block(reference, (w, h), rows, width, band, x);
             #[cfg(feature = "test-hooks")]
             if let Some(observations) = observations.as_mut() {
                 use rrefine::bc6h::ValueAccumulator::{Grid, Wide};
@@ -890,7 +976,15 @@ fn encode_bc6h_mip(
             }
             if rust_refine {
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                    *base = refine_value_block(&block_rgb(x), base);
+                    #[cfg(feature = "test-hooks")]
+                    let refined = rrefine::bc6h::oracle::refine_value_block_items(
+                        &block_rgb(x),
+                        base,
+                        repick_items(x, rrefine::bc6h::oracle::ITEM_JOINT),
+                    );
+                    #[cfg(not(feature = "test-hooks"))]
+                    let refined = rrefine::bc6h::refine_value_block(&block_rgb(x), base);
+                    *base = refined;
                 }
             } else {
                 refine_value_band(rows, pw, o, block_rgb, &no_repick, target);
@@ -900,16 +994,28 @@ fn encode_bc6h_mip(
             let block_rgb =
                 |x: usize| bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
             if rust_refine {
-                // The oracle qualifies each block once, inside `rrefine`; its guard setup counts as mask time.
+                // The oracle qualifies each block once, inside `rrefine`; its guard setup counts as mask time. The
+                // re-pick reference has no diagnostics, so there it counts as refine time.
                 #[cfg(feature = "test-hooks")]
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                    let (bytes, mask, guard_time) =
+                    use rrefine::bc6h::oracle::{refine_hdr_block_items, ITEM_JOINT, ITEM_NEIGH};
+                    let src = block_rgb(x);
+                    let (bytes, mask, guard_time) = if repick.is_some() {
+                        let items = repick_items(x, ITEM_NEIGH | ITEM_JOINT);
+                        let mask = rrefine::bc6h::unpacks(base).then(|| peak_qmask(&src));
+                        (
+                            refine_hdr_block_items(&src, base, peak, items),
+                            mask,
+                            Duration::ZERO,
+                        )
+                    } else {
                         rrefine::bc6h::refine_hdr_block_with_diagnostics(
-                            &block_rgb(x),
+                            &src,
                             base,
                             peak,
                             phase_times.is_some(),
-                        );
+                        )
+                    };
                     *base = bytes;
                     mask_time += guard_time;
                     if let Some(observations) = observations.as_mut() {
