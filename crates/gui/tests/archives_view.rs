@@ -6959,7 +6959,7 @@ fn a_folded_options_error_still_shows() {
 #[test]
 fn no_name_hides_the_plugin_and_names_lines() {
     let fx = Fx::new();
-    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    let (mut h, _dest) = create_tab_at(&fx, &my_mod(&fx), ONE_COLUMN);
     h.get_by_role_and_label(Role::CheckBox, "Also write MyMod.esp so the game loads the archives. A MyMod.esp that Tessalith did not write is kept.");
     h.get_by_label_contains("Writes MyMod.bsa in ");
     retype(&mut h, Role::TextInput, "Name", &[""]);
@@ -6975,7 +6975,7 @@ fn no_name_hides_the_plugin_and_names_lines() {
 #[test]
 fn the_output_line_names_the_destination_and_the_pairs() {
     let fx = Fx::new();
-    let (h, dest) = create_tab(&fx, &my_mod(&fx));
+    let (h, dest) = create_tab_at(&fx, &my_mod(&fx), ONE_COLUMN);
     h.get_by_label(&format!(
         "Writes MyMod.bsa in {}. Past the size limit, more archives follow (MyMod - Textures.bsa, MyMod1.bsa and so on), with a numbered plugin such as MyMod1.esp to load each numbered set.",
         dest.display()
@@ -6986,7 +6986,7 @@ fn the_output_line_names_the_destination_and_the_pairs() {
 #[test]
 fn a_name_edit_shows_only_the_new_name_on_its_first_frame() {
     let fx = Fx::new();
-    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    let (mut h, _dest) = create_tab_at(&fx, &my_mod(&fx), ONE_COLUMN);
     h.get_by_role_and_label(Role::TextInput, "Name").focus();
     h.run_steps(2);
     h.key_press(Key::End);
@@ -7928,4 +7928,230 @@ fn an_empty_recent_list_is_written_as_an_empty_array() {
     let path = fx.dir.path().join("gui.toml");
     GuiSettings::default().save(&path).unwrap();
     assert_eq!(raw_recent(&path), Vec::<String>::new());
+}
+
+// ---- Create beside its archives (Task 19, Note IN) ----
+
+/// A window too narrow for the second column (the page is under `FORM_WIDTH + 360`).
+const ONE_COLUMN: f32 = 900.0;
+const WILL_WRITE: &str = "Will write";
+
+fn tick_text(name: &str) -> String {
+    format!("Also write {name}.esp so the game loads the archives. A {name}.esp that Tessalith did not write is kept.")
+}
+
+fn esp_line(name: &str) -> String {
+    format!("{name}.esp, which loads it. A {name}.esp that Tessalith did not write is kept, with a warning after the run")
+}
+
+fn more_line(n: &str) -> String {
+    format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Each numbered set gets its own plugin, {n}1.esp and on; one that Tessalith did not write is kept, with a warning.")
+}
+
+/// The Create tab in a window `width` wide, `input` chosen and `<fx>\out` as the destination.
+fn create_tab_at(fx: &Fx, input: &Path, width: f32) -> (H, PathBuf) {
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let mut h = harness_at(ArchivesModel::default(), width);
+    let m = h.state_mut();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input.to_path_buf());
+    m.create.dest = Some(dest.clone());
+    h.run();
+    wait(&mut h, "the count", count_settled);
+    (h, dest)
+}
+
+/// The names of the files in `dir`, sorted.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_wide_window_shows_what_will_be_written() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    h.get_by_label(WILL_WRITE);
+    h.get_by_label(&format!("MyMod.bsa in {}", dest.display()));
+    h.get_by_label(&more_line("MyMod"));
+    // The one-line form of the same facts is for the narrow page.
+    assert!(h.query_by_label_contains("Writes MyMod.bsa in").is_none());
+    assert!(
+        h.query_by_label_contains("MyMod.esp, which loads it")
+            .is_none(),
+        "the tick is off"
+    );
+    h.get_by_role_and_label(Role::CheckBox, &tick_text("MyMod"))
+        .click();
+    h.run();
+    h.get_by_label(&esp_line("MyMod"));
+    h.get_by_role_and_label(Role::CheckBox, &tick_text("MyMod"))
+        .click();
+    h.run();
+    assert!(h
+        .query_by_label_contains("MyMod.esp, which loads it")
+        .is_none());
+    // A new Name is on the first frame it shows.
+    retype(&mut h, Role::TextInput, "Name", &["Other"]);
+    h.get_by_label(&format!("Other.bsa in {}", dest.display()));
+    h.get_by_label(&more_line("Other"));
+}
+
+#[test]
+fn the_preview_matches_a_run_that_keeps_a_foreign_plugin() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    let sentinel = noise(48, 11);
+    std::fs::write(dest.join("MyMod.esp"), &sentinel).unwrap();
+    h.state_mut().create.loader_plugin = true;
+    h.run();
+    h.get_by_label(&esp_line("MyMod"));
+    run_create(&mut h);
+    assert_eq!(std::fs::read(dest.join("MyMod.esp")).unwrap(), sentinel);
+    assert!(create_ok(h.state()).pack.plugins.is_empty());
+    assert!(
+        h.state()
+            .warning_rows()
+            .iter()
+            .any(|w| w.starts_with("Warning: MyMod.esp is already there and was kept")),
+        "{:?}",
+        h.state().warning_rows()
+    );
+    h.get_by_label_contains("Warning: MyMod.esp is already there and was kept");
+}
+
+#[test]
+fn the_preview_matches_a_split_pair() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("two").join("MyMod");
+    std::fs::create_dir_all(input.join("meshes").join("a")).unwrap();
+    for (n, seed) in [("a.nif", 1), ("b.nif", 2)] {
+        std::fs::write(input.join("meshes").join("a").join(n), noise(5000, seed)).unwrap();
+    }
+    let (mut h, dest) = create_tab(&fx, &input);
+    let sentinel = noise(48, 12);
+    std::fs::write(dest.join("MyMod1.esp"), &sentinel).unwrap();
+    h.state_mut().create.max_size_text = "0.000008".into();
+    h.run();
+    // What the page says before the run.
+    let before = [
+        format!("MyMod.bsa in {}", dest.display()),
+        more_line("MyMod"),
+    ];
+    for line in &before {
+        h.get_by_label(line);
+    }
+    run_create(&mut h);
+    // The cap split the two meshes, and the run wrote the names the preview describes.
+    let written: Vec<String> = create_ok(h.state())
+        .pack
+        .archives
+        .iter()
+        .map(|a| a.file_name.clone())
+        .collect();
+    assert_eq!(written, ["MyMod.bsa", "MyMod1.bsa"]);
+    // `_sdc` holds Create's record.
+    let files: Vec<String> = names_in(&dest)
+        .into_iter()
+        .filter(|n| n != "_sdc")
+        .collect();
+    assert_eq!(files, ["MyMod.bsa", "MyMod1.bsa", "MyMod1.esp"]);
+    let preview = before.join(" ");
+    for name in &written {
+        assert!(
+            preview.contains(name.as_str()),
+            "{name} is not in the preview"
+        );
+    }
+    // The numbered set's plugin is the foreign one: kept, with its warning, and no plugin the preview did not name.
+    assert_eq!(std::fs::read(dest.join("MyMod1.esp")).unwrap(), sentinel);
+    assert!(create_ok(h.state()).pack.plugins.is_empty());
+    assert!(preview.contains("MyMod1.esp"));
+    h.get_by_label_contains("Warning: MyMod1.esp is already there and was kept");
+}
+
+#[test]
+fn after_a_create_the_archives_are_cards_with_open() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    std::fs::write(dest.join("MyMod.esp"), noise(48, 13)).unwrap();
+    h.state_mut().create.loader_plugin = true;
+    h.run();
+    run_create(&mut h);
+    let create = h.get_by_role_and_label(Role::Button, CREATE_BUTTON).rect();
+    let open = h.get_by_role_and_label(Role::Button, "Open MyMod.bsa");
+    let card = h
+        .get_by_label_contains("MyMod.bsa  ")
+        .value()
+        .unwrap_or_default();
+    assert!(
+        card.contains("  7 files (3 LZ4, 4 stored) · flags "),
+        "{card}"
+    );
+    // The card is beside the form, and the warning is above it.
+    assert!(
+        open.rect().min.x > create.max.x,
+        "{:?} {create:?}",
+        open.rect()
+    );
+    let warning = h
+        .get_by_label_contains("Warning: MyMod.esp is already there and was kept")
+        .rect();
+    assert!(warning.max.y <= open.rect().min.y, "{warning:?}");
+    assert!(h.query_by_label(WILL_WRITE).is_none());
+    open.click();
+    wait(&mut h, "the created archive", done);
+    assert_eq!(h.state().tab, PageTab::Browse);
+    assert_eq!(open_of(&h).archive.path(), dest.join("MyMod.bsa"));
+}
+
+#[test]
+fn a_narrow_window_keeps_one_column() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab_at(&fx, &my_mod(&fx), ONE_COLUMN);
+    assert!(h.query_by_label(WILL_WRITE).is_none());
+    h.get_by_label(&format!(
+        "Writes MyMod.bsa in {}. Past the size limit, more archives follow (MyMod - Textures.bsa, MyMod1.bsa and so on), with a numbered plugin such as MyMod1.esp to load each numbered set.",
+        dest.display()
+    ));
+    run_create(&mut h);
+    let create = h.get_by_role_and_label(Role::Button, CREATE_BUTTON).rect();
+    let open = h
+        .get_by_role_and_label(Role::Button, "Open MyMod.bsa")
+        .rect();
+    assert!(open.min.y > create.max.y, "{open:?} {create:?}");
+    assert!(h.query_by_label(WILL_WRITE).is_none());
+}
+
+/// The second column starts where the page is `FORM_WIDTH + 360` wide: found by bisection, then pinned to the page's
+/// own margins.
+#[test]
+fn the_second_column_starts_at_the_threshold() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let wide = |width: f32| {
+        let (h, _) = create_tab_at(&fx, &input, width);
+        h.query_by_label(WILL_WRITE).is_some()
+    };
+    assert!(!wide(1100.0) && wide(1200.0));
+    let (mut lo, mut hi) = (1100.0_f32, 1200.0_f32);
+    while hi - lo > 1.0 {
+        let mid = ((lo + hi) / 2.0).floor();
+        if wide(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let threshold = sdc_gui::ui::archives::WIDE_AT;
+    assert!(
+        (0.0..=48.0).contains(&(hi - threshold)),
+        "wide from {hi}, threshold {threshold}"
+    );
+    assert!(!wide(hi - 1.0) && wide(hi));
 }

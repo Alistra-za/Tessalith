@@ -3,8 +3,8 @@
 //! file I/O, and draws only the rows on screen.
 use super::pack_dialog::loose_rows;
 use crate::model::archives::{
-    created_text, ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened,
-    PageTab, RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
+    ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened, PageTab,
+    RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
 use crate::model::picker::BUSY_HOVER;
@@ -81,6 +81,12 @@ pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
 
 /// The Create tab's fields at most this wide, so each Choose… stays beside its path in a wide window.
 const FORM_WIDTH: f32 = 760.0;
+/// The page width from which Create's archives show in a second column beside the form (Note IN18).
+pub const WIDE_AT: f32 = FORM_WIDTH + 360.0;
+/// Between the form and the second column.
+const COLUMN_GAP: f32 = 24.0;
+/// The second column's heading.
+pub const WILL_WRITE: &str = "Will write";
 /// The Create form's label column, as wide as Pack's: a longer label wraps, so every value starts at one x.
 const LABEL_COLUMN: f32 = 80.0;
 const TREE_MIN: f32 = 160.0;
@@ -967,16 +973,88 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             if matches!(m.job, Job::Created { .. }) {
                 band(ui, m, act);
             }
+            let wide = is_wide(ui.available_width());
             // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
             let mut d = std::mem::take(&mut m.create);
-            create_form(ui, m, &mut d, act);
+            if wide {
+                create_columns(ui, m, &mut d, act, viewport);
+            } else {
+                create_form(ui, m, &mut d, act, false);
+            }
             m.create = d;
-            created(ui, m, act, viewport);
+            if !wide {
+                created(ui, m, act, viewport, false);
+            }
         });
 }
 
-/// Each field is on unless a job runs, so a picker answer always has a draft to land in.
-fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
+/// Whether a page `width` wide has room for the archives beside the form.
+fn is_wide(width: f32) -> bool {
+    width >= WIDE_AT
+}
+
+/// The form at its width, and beside it what will be written, or after a Create what it wrote.
+fn create_columns(
+    ui: &mut egui::Ui,
+    m: &ArchivesModel,
+    d: &mut CreateDraft,
+    act: &mut Option<Act>,
+    viewport: egui::Rect,
+) {
+    let content_top = ui.max_rect().top();
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(FORM_WIDTH, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(FORM_WIDTH);
+                create_form(ui, m, d, act, true);
+            },
+        );
+        ui.add_space(COLUMN_GAP);
+        let width = (ui.available_width() - ROW_MARGIN).max(0.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                if matches!(m.job, Job::Created { .. }) && m.details_open() {
+                    // `loose_rows` measures from the top of the ui it is given; the viewport is the page's.
+                    let shift = egui::vec2(0.0, content_top - ui.max_rect().top());
+                    created(ui, m, act, viewport.translate(shift), true);
+                } else {
+                    will_write_column(ui, m, d);
+                }
+            },
+        );
+    });
+}
+
+/// What the form will write, from its Name and Destination; the plugin line only while the loader tick asks for it.
+fn will_write_column(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft) {
+    ui.label(egui::RichText::new(WILL_WRITE).strong());
+    let Some(w) = m.will_write_for(d) else {
+        ui.skip_ahead_auto_ids(2);
+        return;
+    };
+    ui.add(egui::Label::new(w.archive.as_str()).wrap());
+    if d.loader_plugin {
+        ui.add(egui::Label::new(w.plugin.as_str()).wrap());
+    } else {
+        ui.skip_ahead_auto_ids(1);
+    }
+    ui.add(egui::Label::new(w.more.as_str()).wrap());
+}
+
+/// Each field is on unless a job runs, so a picker answer always has a draft to land in. In the wide layout (`wide`)
+/// the output line is not drawn: the second column says it in full.
+fn create_form(
+    ui: &mut egui::Ui,
+    m: &ArchivesModel,
+    d: &mut CreateDraft,
+    act: &mut Option<Act>,
+    wide: bool,
+) {
     let warn = ui.visuals().warn_fg_color;
     let busy = m.picker.busy();
     let not_chosen = Path::new(NOT_CHOSEN);
@@ -1040,7 +1118,7 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         if let Some(tick) = m.loader_tick_for(d) {
             ui.checkbox(&mut d.loader_plugin, tick.as_ref());
         }
-        if let Some(line) = m.output_line_for(d) {
+        if let Some(line) = m.output_line_for(d).filter(|_| !wide) {
             ui.weak(line.as_ref());
         }
         match left_out_line {
@@ -1368,39 +1446,51 @@ fn archive_rows(ui: &mut egui::Ui, rows: &[String]) {
         });
 }
 
-/// The last create's result under the form while its details are open: each archive with its Open, the plugins, the
-/// removed files, the saving line and the warnings, or the files in the way, or a failure's whole text; then every
-/// loose file with its reason. The band at the top of the tab holds the headline, Open folder and the dismiss.
-fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport: egui::Rect) {
+/// The last create's result while its details are open: under the form, or (`wide`) in the second column. Each archive
+/// with its Open, the plugins, the removed files, the saving line and the warnings (the warnings first when `wide`),
+/// or the files in the way, or a failure's whole text; then every loose file with its reason. The band at the top of
+/// the tab holds the headline, Open folder and the dismiss.
+fn created(
+    ui: &mut egui::Ui,
+    m: &ArchivesModel,
+    act: &mut Option<Act>,
+    viewport: egui::Rect,
+    wide: bool,
+) {
     let Job::Created { result, .. } = &m.job else {
         return;
     };
     if !m.details_open() {
         return;
     }
-    ui.separator();
+    if !wide {
+        ui.separator();
+    }
     let error = ui.visuals().error_fg_color;
     let warn = ui.visuals().warn_fg_color;
     let mut loose = &[][..];
     match result {
         Ok(r) => {
             let p = &r.pack;
-            for a in &p.archives {
-                ui.horizontal(|ui| {
-                    let b = ui.button("Open");
-                    // Rule 8.4: each Open names its archive.
-                    b.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::Role::Button,
-                            true,
-                            format!("Open {}", a.file_name),
-                        )
+            // Not colour alone: the words say it too.
+            if wide {
+                for w in m.warning_rows() {
+                    ui.colored_label(warn, w.as_str());
+                }
+            }
+            for (a, text) in p.archives.iter().zip(m.created_rows()) {
+                if wide {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(text.as_str()).wrap());
+                        open_created(ui, &a.file_name, act);
                     });
-                    if b.clicked() {
-                        *act = Some(Act::OpenCreated(a.file_name.clone()));
-                    }
-                    ui.add(egui::Label::new(created_text(a)).truncate());
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        open_created(ui, &a.file_name, act);
+                        ui.add(egui::Label::new(text.as_str()).truncate());
+                    });
+                }
             }
             for plugin in &p.plugins {
                 ui.label(format!("Wrote {plugin}"));
@@ -1414,9 +1504,10 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
             if let Some(line) = r.saving_line() {
                 ui.label(line);
             }
-            // Not colour alone: the words say it too.
-            for w in m.warning_rows() {
-                ui.colored_label(warn, w.as_str());
+            if !wide {
+                for w in m.warning_rows() {
+                    ui.colored_label(warn, w.as_str());
+                }
             }
             loose = &p.loose;
         }
@@ -1451,6 +1542,18 @@ fn created(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>, viewport
     let failed_empty = result.is_err() && loose.is_empty();
     if !failed_empty {
         loose_rows(ui, loose, viewport);
+    }
+}
+
+/// A created archive's Open, which shows it in Browse.
+fn open_created(ui: &mut egui::Ui, file_name: &str, act: &mut Option<Act>) {
+    let b = ui.button("Open");
+    // Rule 8.4: each Open names its archive.
+    b.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Open {file_name}"))
+    });
+    if b.clicked() {
+        *act = Some(Act::OpenCreated(file_name.to_owned()));
     }
 }
 
@@ -1879,7 +1982,7 @@ fn table_keys(ui: &egui::Ui, table_id: egui::Id, filter_id: egui::Id, act: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_chars, fitted, progress_text};
+    use super::{fit_chars, fitted, is_wide, progress_text, FORM_WIDTH, WIDE_AT};
     use crate::model::export::{fmt_duration, Pace};
     use std::time::{Duration, Instant};
     use vfs::archive::Progress;
@@ -1898,6 +2001,15 @@ mod tests {
         assert_eq!(chars, Some(5));
         assert_eq!(fit_chars(path, |_| false), Some(path.chars().count()));
     }
+    /// The switch is exactly at the form's width plus 360, not a point either side.
+    #[test]
+    fn the_second_column_starts_at_exactly_form_width_plus_360() {
+        assert_eq!(WIDE_AT, FORM_WIDTH + 360.0);
+        assert!(is_wide(WIDE_AT));
+        assert!(!is_wide(WIDE_AT - 0.5));
+        assert!(is_wide(WIDE_AT + 0.5));
+    }
+
     /// T17-R2-01: what a row of `room` points shows of `full`; `界` is 14 points wide and `…` 10.
     fn shown(full: &str, room: usize) -> String {
         let width =

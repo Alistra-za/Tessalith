@@ -224,12 +224,39 @@ fn loader_tick(d: &CreateDraft) -> Option<String> {
     })
 }
 
+/// The lines of the Create page's "Will write" column, from the Name and Destination (Note IN18). The base plugin line is
+/// shown only while the loader tick is on; the numbered plugins are requested whatever the tick says, and a plugin that
+/// Tessalith did not write is kept, so the last line promises no layout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WillWrite {
+    pub archive: String,
+    pub plugin: String,
+    pub more: String,
+}
+
+fn will_write(d: &CreateDraft) -> Option<WillWrite> {
+    if d.name.is_empty() {
+        return None;
+    }
+    let n = &d.name;
+    let dest = d
+        .dest
+        .as_deref()
+        .map_or_else(|| "the destination".to_owned(), |p| p.display().to_string());
+    Some(WillWrite {
+        archive: format!("{n}.bsa in {dest}"),
+        plugin: format!("{n}.esp, which loads it. A {n}.esp that Tessalith did not write is kept, with a warning after the run"),
+        more: format!("If it grows past the limit, more archives follow: {n} - Textures.bsa for textures, then numbered archives ({n}1.bsa, {n}1 - Textures.bsa and on). Each numbered set gets its own plugin, {n}1.esp and on; one that Tessalith did not write is kept, with a warning."),
+    })
+}
+
 /// The Create form's sentences for the draft they were made from (`ArchivesModel::refresh_check`).
 struct FormText {
     draft: CreateDraft,
     summary: String,
     output: Option<String>,
     tick: Option<String>,
+    will_write: Option<WillWrite>,
 }
 
 impl FormText {
@@ -239,6 +266,7 @@ impl FormText {
             summary: options_summary(d),
             output: output_line(d),
             tick: loader_tick(d),
+            will_write: will_write(d),
         }
     }
 }
@@ -1700,6 +1728,8 @@ pub struct ArchivesModel {
     foreign_rows: Vec<String>,
     /// A created result's rule warnings, formatted when it lands.
     warning_rows: Vec<String>,
+    /// One `created_text` per archive a Create wrote, formatted when the result lands.
+    created_rows: Vec<String>,
     pub(crate) replaced_summary: Option<String>,
     /// The shown result's mark, headline and details, built when it lands (`land_extract`, `land_create`).
     band: Option<Band>,
@@ -2686,6 +2716,16 @@ impl ArchivesModel {
         }
     }
 
+    /// The "Will write" lines for `d`, as `output_line_for`.
+    pub fn will_write_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, WillWrite>> {
+        match &self.form_text {
+            Some(t) if t.draft.name == d.name && t.draft.dest == d.dest => {
+                t.will_write.as_ref().map(std::borrow::Cow::Borrowed)
+            }
+            _ => will_write(d).map(std::borrow::Cow::Owned),
+        }
+    }
+
     /// The loader tick's text for `d`, as `output_line_for`.
     pub fn loader_tick_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
         match &self.form_text {
@@ -3242,6 +3282,14 @@ impl ArchivesModel {
         }
     }
 
+    /// The shown Create result's archives as `created_text` lines, in the order the report lists them.
+    pub fn created_rows(&self) -> &[String] {
+        match self.job {
+            Job::Created { result: Ok(_), .. } => &self.created_rows,
+            _ => &[],
+        }
+    }
+
     /// How many files the result's Overwrite replaces; 0 hides it.
     pub fn offered(&self) -> usize {
         match self.job {
@@ -3425,6 +3473,10 @@ impl ArchivesModel {
                 Some(format!("Replaced: {}", report.replaced.join(", ")))
             }
             _ => None,
+        };
+        self.created_rows = match &result {
+            Ok(r) => r.pack.archives.iter().map(created_text).collect(),
+            Err(_) => Vec::new(),
         };
         self.warning_rows = match &result {
             Ok(r) => r

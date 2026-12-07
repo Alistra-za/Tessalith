@@ -122,10 +122,10 @@ A next job replaces the result; files listed for **Overwrite** hold the next ext
 ### Creating archives
 
 1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. A line under it counts the files (`9 files can be packed, in textures, source, interface and 3 more`). <!-- D:IM2,IN16,IN17 -->
-2. **Output:** one line says what is written where, another what is left out; the tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15 -->
+2. **Output:** one line says what is written where (a wide window shows **Will write** beside the form), another what is left out; the tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15,IN18 -->
 3. **Options**, folded to a line like `LZ4 · split at 2 GB`: **Split archives at** in GB (2 at most; a file too big for an empty archive stops the run and gives a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 
-![The Create tab with a folder chosen, two leave-out patterns, one still-pack pattern and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
+![The Create tab with a folder and patterns chosen.](../img/gui/GUI-Main-Window/archives-create.png)
 
 "Writes `<Name>.bsa` in `<destination>`. Past the size limit, more archives follow (`<Name> - Textures.bsa`, `<Name>1.bsa` and so on), with a numbered plugin such as `<Name>1.esp` to load each numbered set." With a separate **Destination** and the tick off, ship a plugin named like the archive. A file directly in the folder, or one Create can't store, stays loose ([the rules](CLI-Reference.md#sdc-bsa-create)).
 
