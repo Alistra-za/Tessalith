@@ -6,6 +6,9 @@ This file holds 2.x rulings only. Rulings archived before 2.0 are in `.claude/DE
 
 ## Note FM — Tessalith 2.0 (main team, 2026-11-02)
 
+ARCHIVED (wording before the edit; superseded in part by Note IP4, 2026-12-07)
+  - **A PBR normal's alpha (audit trap).** Only the `add(AlphaPbrNormalDropped, ..)` call is deleted. The `st != Subtype::PbrNormal` test around `LOSS-ALPHA-DATA` stays, so a `pbr_normal` with vanilla specular alpha still raises no `LOSS-ALPHA-DATA` (P25). `near_opaque_alpha_still_resolves_opaque`, `pbr_normal_alpha_drop_is_silent_not_a_block` and the golden `near_opaque_normal_alpha_is_removed_silently` pin it; `inferred_remove_on_diffuse_and_vanilla_normal_still_block` pins the other side.
+
 ARCHIVED (wording before the edit; superseded in part by Note GJ3, 2026-11-03)
 - **FM27 GUI test seams sit behind a `test-hooks` feature (plan task 16, 2026-11-03).** No encoded byte changes and `identity.json` is untouched.
   - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default. Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
