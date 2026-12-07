@@ -1,21 +1,26 @@
-//! Opt-in BC6H Max corpus runner: full-corpus parity with the frozen trial and timing of the production mip path
-//! (Note NG). It feeds stored RGB through the same preparation and band encode as the ordinary encoder, using the
-//! `test-hooks` entry, so what it writes is what the engine writes.
+//! Opt-in BC6H Max corpus runner: full-corpus parity with the frozen trial, parity of the kernel refine with the Rust
+//! refine, and timing of the production mip path (Note NG). It feeds stored RGB through the same preparation and band
+//! encode as the ordinary encoder, using the `test-hooks` entry, so what it writes is what the engine writes.
 //!
 //! Run (release, one image list and an empty output directory per run):
-//!   SDC_BC6H_CORPUS=parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list> SDC_BC6H_OUT=<scratch folder>
-//!   cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
+//!   SDC_BC6H_CORPUS=parity|refine-parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list>
+//!   SDC_BC6H_OUT=<scratch folder> cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
 //! The list holds `<set> <image>` lines: `A1k` and `B512` (in-range, `Effort::Max` takes MaxValue), `hdr_real`
-//! (linear HDR, takes MaxPeak) and, in `time` mode only, `gen <name>` for the generated mips. A timing list
+//! (linear HDR, takes MaxPeak) and, outside `parity` mode, `gen <name>` for the generated mips. A timing list
 //! can contain only one BC6H route.
-//! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
-//! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
-//! SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue and MaxPeak with `rrefine`'s per-block search,
-//! the kernel's oracle, recorded in the headers as `# refine-path`), and for `time`: SDC_BC6H_ARM=control|max (control =
-//! `Effort::Default`: L6 value or L5 peak, ISPC only) and SDC_BC6H_REPS (default 3).
-//! `parity` forces AVX2, checks the live tone table, then each image's fresh ISPC base against the archived dump, then
-//! refines and compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the
-//! scratch folder, and fails on any difference, naming the image and block.
+//! Optional: SDC_BC6H_TARGET=sse2|avx2|avx512 (the ISPC path every encode is forced to, default avx2; `parity` takes
+//! only avx2, the dumps' path), SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default
+//! `<bench>/bc6h-max/refine-data`), SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS
+//! (Rayon workers, default Rayon's), SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue and MaxPeak
+//! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`), and for `time`:
+//! SDC_BC6H_ARM=control|max (control = `Effort::Default`: L6 value or L5 peak, ISPC only) and SDC_BC6H_REPS (default 3).
+//! `parity` checks the live tone table, then each image's fresh ISPC base against the archived dump, then refines and
+//! compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the scratch
+//! folder, and fails on any difference, naming the image and block.
+//! `refine-parity` encodes each image at Max twice on the target, with the kernel refine and with the Rust refine, and
+//! compares the two bases, block observations and payloads. It needs no dumps or trial data. It writes both payloads
+//! per image and `refine-parity.csv` (differing blocks per image), then fails on any difference, naming the first
+//! image and block.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -90,6 +95,7 @@ struct Cfg {
     arm: String,
     reps: usize,
     rust_refine: bool,
+    target: IspcTarget,
 }
 
 impl Cfg {
@@ -97,8 +103,27 @@ impl Cfg {
     fn options(&self) -> Bc6hProbeOptions {
         Bc6hProbeOptions {
             rust_refine: self.rust_refine,
+            target: Some(self.target),
             ..Default::default()
         }
+    }
+}
+
+/// `SDC_BC6H_TARGET`'s value: unset means AVX2, the path the trial and the timings ran.
+fn parse_target(name: Option<&str>) -> IspcTarget {
+    match name {
+        None | Some("avx2") => IspcTarget::Avx2,
+        Some("sse2") => IspcTarget::Sse2,
+        Some("avx512") => IspcTarget::Avx512,
+        Some(other) => panic!("SDC_BC6H_TARGET {other}: sse2, avx2 or avx512"),
+    }
+}
+
+fn build_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
     }
 }
 
@@ -137,6 +162,14 @@ fn cfg() -> Option<Cfg> {
             None | Some("kernel") => false,
             Some("rust") => true,
             Some(other) => panic!("SDC_BC6H_REFINE {other}: kernel or rust"),
+        },
+        target: {
+            let target = parse_target(var("SDC_BC6H_TARGET").as_deref());
+            assert!(
+                target.supported(),
+                "this CPU cannot run the {target:?} path"
+            );
+            target
         },
         mode,
         bench,
@@ -330,10 +363,7 @@ fn encode(s: &Source, effort: Effort, options: Bc6hProbeOptions) -> Bc6hProbeOut
         s.h,
         s.domain,
         effort,
-        Bc6hProbeOptions {
-            target: Some(IspcTarget::Avx2),
-            ..options
-        },
+        options,
         &EncodeCtx::default(),
     )
     .unwrap()
@@ -457,7 +487,7 @@ fn headers(
     w("# tool bc6h_corpus (engine test runner)".into());
     w(format!("# level {}", l.header_level));
     w(format!("# flags {}", l.flags));
-    w("# isa avx2".into());
+    w(format!("# isa {}", c.target.name()));
     w(if kind == Kind::Hdr {
         format!("# threads {} reps {reps}", c.workers)
     } else {
@@ -471,14 +501,7 @@ fn headers(
     w(format!("# knobs {KNOBS}"));
     w(dumps_source.into());
     w(format!("# engine-commit {}", c.commit));
-    w(format!(
-        "# build profile {}",
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        }
-    ));
+    w(format!("# build profile {}", build_profile()));
     if kind == Kind::Hdr {
         w(format!("# tone-table sha256 {tone}"));
         w(format!("# qmask sha256 {}", qmask_list_sha(c)));
@@ -487,6 +510,11 @@ fn headers(
 }
 
 fn parity(c: &Cfg) {
+    assert_eq!(
+        c.target,
+        IspcTarget::Avx2,
+        "parity compares with the trial's AVX2 dumps"
+    );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     std::fs::write(c.out.join("tone-table.txt"), format!("{tone}\n")).unwrap();
@@ -616,9 +644,10 @@ fn parity(c: &Cfg) {
                 ));
             }
             format!(
-                "hdr_real,{},{},avx2,{},{payload_sha},{base_sha},{},{mismatches}\n",
+                "hdr_real,{},{},{},{},{payload_sha},{base_sha},{},{mismatches}\n",
                 s.image,
                 l.level_col(),
+                c.target.name(),
                 s.clamped,
                 hex::encode(mask_sha.finalize())
             )
@@ -680,6 +709,147 @@ fn parity(c: &Cfg) {
         "{} HDR block masks differ from the trial's; first: {}",
         mask_failures.len(),
         mask_failures[0]
+    );
+}
+
+fn refine_parity(
+    c: &Cfg,
+    encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync,
+) {
+    let srcs = sources(c);
+    let tone = sha(&bc6h_tone_table_bytes_for_test());
+    let pool = pool(c.workers);
+    let target = c.target.name();
+    let arms = ["kernel", "rust"];
+    let dirs = arms.map(|arm| c.out.join("payloads").join(arm));
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (mut rows, mut inputs, mut failures) = (String::new(), String::new(), Vec::new());
+    let mut differing = 0;
+    for s in &srcs {
+        let [kernel, rust] = [false, true].map(|rust_refine| {
+            pool.install(|| {
+                encode(
+                    s,
+                    Effort::Max,
+                    Bc6hProbeOptions {
+                        observe_blocks: true,
+                        capture_base: true,
+                        rust_refine,
+                        ..c.options()
+                    },
+                )
+            })
+        });
+        let key = format!("{}/{}", s.set, s.image);
+        assert_eq!(kernel.route, rust.route, "{key}: the two refines' routes");
+        let kernel_base = kernel.base.as_deref().expect("captured base");
+        let rust_base = rust.base.as_deref().expect("captured base");
+        let base_equal = kernel_base == rust_base;
+        if !base_equal {
+            failures.push(block_report(
+                "base",
+                s,
+                kernel_base,
+                rust_base,
+                ("kernel", "rust"),
+            ));
+        }
+        let observations_equal = kernel.blocks == rust.blocks;
+        if !observations_equal {
+            let (k, r) = (
+                kernel.blocks.as_deref().unwrap_or_default(),
+                rust.blocks.as_deref().unwrap_or_default(),
+            );
+            let i = k
+                .iter()
+                .zip(r)
+                .position(|(a, b)| a != b)
+                .unwrap_or(k.len().min(r.len()));
+            failures.push(format!(
+                "FAIL observations key={key} block={i} kernel {:?} rust {:?} (lengths {} and {})",
+                k.get(i),
+                r.get(i),
+                k.len(),
+                r.len()
+            ));
+        }
+        let diffs: Vec<usize> = if kernel.payload.len() == rust.payload.len() {
+            let pairs = kernel.payload.chunks(16).zip(rust.payload.chunks(16));
+            pairs
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            (0..kernel.payload.len().max(rust.payload.len()).div_ceil(16)).collect()
+        };
+        if !diffs.is_empty() {
+            failures.push(block_report(
+                "refine",
+                s,
+                &kernel.payload,
+                &rust.payload,
+                ("kernel", "rust"),
+            ));
+        }
+        differing += usize::from(!(diffs.is_empty() && base_equal && observations_equal));
+        for (dir, o) in dirs.iter().zip([&kernel, &rust]) {
+            std::fs::write(dir.join(s.dump_name()), &o.payload).unwrap();
+        }
+        let bw = (s.w as usize).div_ceil(4);
+        let first = diffs
+            .first()
+            .map_or(",,".into(), |i| format!("{i},{},{}", i % bw, i / bw));
+        writeln!(
+            rows,
+            "{},{},{},{},{:?},{target},{},{},{first},{base_equal},{observations_equal},{},{},{}",
+            s.set,
+            s.image,
+            s.w,
+            s.h,
+            kernel.route,
+            kernel.payload.len() / 16,
+            diffs.len(),
+            sha(&kernel.payload),
+            sha(&rust.payload),
+            sha(kernel_base),
+        )
+        .unwrap();
+        writeln!(
+            inputs,
+            "# input {} {} {} {}",
+            s.set, s.image, s.input_sha, s.path
+        )
+        .unwrap();
+        eprintln!("{key}: {} differing blocks", diffs.len());
+    }
+    let mut head = String::new();
+    for line in [
+        "# tool bc6h_corpus (engine test runner)".to_string(),
+        "# mode refine-parity: the kernel refine against rrefine's per-block search, each on its own fresh base"
+            .into(),
+        format!("# isa {target}"),
+        format!("# workers {}", c.workers),
+        format!("# engine-commit {}", c.commit),
+        format!("# build profile {}", build_profile()),
+        format!("# tone-table sha256 {tone}"),
+    ] {
+        writeln!(head, "{line}").unwrap();
+    }
+    let cols = "set,image,w,h,route,target,blocks,differing_blocks,first_block,first_x,first_y,base_equal,observations_equal,kernel_payload_sha256,rust_payload_sha256,base_sha256";
+    std::fs::write(
+        c.out.join("refine-parity.csv"),
+        format!("{head}{inputs}{cols}\n{rows}"),
+    )
+    .unwrap();
+    std::fs::write(c.out.join("refine-failures.txt"), failures.join("\n")).unwrap();
+    assert!(
+        failures.is_empty(),
+        "{differing} of {} images differ between the kernel and the Rust refine; first: {}",
+        srcs.len(),
+        failures[0]
     );
 }
 
@@ -796,12 +966,13 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         };
         writeln!(
             rows,
-            "{},{},{},{},{level},{},avx2,{:.6},{timed_hash},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
+            "{},{},{},{},{level},{},{},{:.6},{timed_hash},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
             s.set,
             s.image,
             s.w,
             s.h,
             l.tagged(l.flags),
+            c.target.name(),
             median(totals.clone()),
             median(prep),
             median(peak),
@@ -855,9 +1026,144 @@ fn fixture_cfg(scratch: &Path, mode: &str) -> Cfg {
         arm: "max".into(),
         reps: 1,
         rust_refine: false,
+        target: IspcTarget::Avx2,
     };
     std::fs::create_dir(&c.out).unwrap();
     c
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_target_variable_names_the_three_paths() {
+    assert_eq!(parse_target(None), IspcTarget::Avx2);
+    assert_eq!(parse_target(Some("sse2")), IspcTarget::Sse2);
+    assert_eq!(parse_target(Some("avx2")), IspcTarget::Avx2);
+    assert_eq!(parse_target(Some("avx512")), IspcTarget::Avx512);
+    let other = std::panic::catch_unwind(|| parse_target(Some("avx")))
+        .expect_err("an unknown target was accepted");
+    assert_eq!(
+        panic_text(other.as_ref()),
+        "SDC_BC6H_TARGET avx: sse2, avx2 or avx512"
+    );
+}
+
+/// The chosen target reaches every encode of a timing run and its header and rows.
+#[test]
+fn timing_forces_the_chosen_target_on_every_encode() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    let others = AtomicUsize::new(0);
+    timing(&c, |s, effort, options| {
+        if options.target != Some(IspcTarget::Sse2) {
+            others.fetch_add(1, Ordering::Relaxed);
+        }
+        fixture_encode(s, effort, options)
+    });
+    assert_eq!(others.load(Ordering::Relaxed), 0, "encodes on another path");
+    let csv = std::fs::read_to_string(c.out.join("time-max.csv")).unwrap();
+    assert!(csv.contains("\n# isa sse2\n"), "{csv}");
+    assert!(csv.contains(",sse2,"), "{csv}");
+    assert!(!csv.contains("avx2"), "{csv}");
+}
+
+#[test]
+#[should_panic(expected = "parity compares with the trial's AVX2 dumps")]
+fn parity_refuses_another_target() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "parity");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "A1k missing.png\n").unwrap();
+    parity(&c);
+}
+
+/// A two-image refine-parity run whose Rust refine differs from the kernel's in blocks 2 and 3 of the first image: the
+/// run writes both images' rows and payloads, then fails naming block 2.
+#[test]
+fn refine_parity_reports_a_differing_block() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "refine-parity");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "gen odd-8x8\ngen odd-12x4\n").unwrap();
+    let wrong = AtomicUsize::new(0);
+    let encode = |s: &Source, effort: Effort, options: Bc6hProbeOptions| {
+        let ok = effort == Effort::Max
+            && options.target == Some(IspcTarget::Sse2)
+            && options.observe_blocks
+            && options.capture_base
+            && !options.base_only;
+        if !ok {
+            wrong.fetch_add(1, Ordering::Relaxed);
+        }
+        let blocks = (s.w / 4 * (s.h / 4)) as usize;
+        let base: Vec<u8> = (0..blocks * 16).map(|i| i as u8).collect();
+        let mut payload: Vec<u8> = base.iter().map(|b| b ^ 0x80).collect();
+        if options.rust_refine && s.image == "odd-8x8" {
+            payload[2 * 16] ^= 1;
+            payload[3 * 16 + 5] ^= 1;
+        }
+        Bc6hProbeOutput {
+            route: Bc6hRoute::MaxValue,
+            payload,
+            base: Some(base),
+            blocks: Some(vec![
+                Some(Bc6hBlockObservation::Value(
+                    ValueAccumulator::Grid
+                ));
+                blocks
+            ]),
+            phases: None,
+        }
+    };
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refine_parity(&c, encode)))
+            .expect_err("refine-parity passed a differing block");
+    assert_eq!(
+        wrong.load(Ordering::Relaxed),
+        0,
+        "an encode with other options"
+    );
+    let text = panic_text(panic.as_ref());
+    assert!(text.starts_with("1 of 2 images differ"), "{text}");
+    assert!(
+        text.contains("FAIL refine key=gen/odd-8x8 block=2 x=0 y=1 kernel "),
+        "{text}"
+    );
+    let csv = std::fs::read_to_string(c.out.join("refine-parity.csv")).unwrap();
+    assert!(csv.contains("\n# isa sse2\n"), "{csv}");
+    let rows: Vec<&str> = csv.lines().filter(|l| l.starts_with("gen,")).collect();
+    assert_eq!(rows.len(), 2, "{csv}");
+    assert!(
+        rows[0].starts_with("gen,odd-8x8,8,8,MaxValue,sse2,4,2,2,0,1,true,true,"),
+        "{csv}"
+    );
+    assert!(
+        rows[1].starts_with("gen,odd-12x4,12,4,MaxValue,sse2,3,0,,,,true,true,"),
+        "{csv}"
+    );
+    for arm in ["kernel", "rust"] {
+        let dir = c.out.join("payloads").join(arm);
+        assert_eq!(
+            std::fs::read(dir.join("gen_odd-8x8_8x8.bin"))
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(
+            std::fs::read(dir.join("gen_odd-12x4_12x4.bin"))
+                .unwrap()
+                .len(),
+            48
+        );
+    }
 }
 
 #[test]
@@ -968,13 +1274,14 @@ fn timing_rejects_a_mixed_route_list() {
 fn bc6h_max_corpus_parity_and_timing() {
     let Some(c) = cfg() else {
         eprintln!(
-            "skipped: set SDC_BC6H_CORPUS=parity|time with SDC_BC6H_BENCH, SDC_BC6H_IMAGES and SDC_BC6H_OUT"
+            "skipped: set SDC_BC6H_CORPUS=parity|refine-parity|time with SDC_BC6H_BENCH, SDC_BC6H_IMAGES and SDC_BC6H_OUT"
         );
         return;
     };
     match c.mode.as_str() {
         "parity" => parity(&c),
+        "refine-parity" => refine_parity(&c, encode),
         "time" => timing(&c, encode),
-        other => panic!("SDC_BC6H_CORPUS {other}: parity or time"),
+        other => panic!("SDC_BC6H_CORPUS {other}: parity, refine-parity or time"),
     }
 }
