@@ -1,0 +1,6 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+JC1	JC		back	NN		partial	2026-12-07		goes: the SSE2 path on Intel was not measured (BC6H bases differ on forced SSE2 too, NN3); stays: the rest
+NG1	NG		back	NN		partial	2026-12-07		goes: the Rust joint and neighbour searches run the Max routes (the kernel runs them, Wide MaxValue blocks stay on rrefine, NN1); stays: the rest
+NG2	NG		back	NN		partial	2026-12-07		goes: production corpus parity and timing are measured separately (NN3, NN4); stays: the rest
+NG3	NG		back	NN		partial	2026-12-07		goes: each MaxPeak block captures its guard floors and a per-block search rewrites the band (host mask, kernel floors and one kernel call per band, NN1); stays: the rest
+NK1	NK		back	NN		partial	2026-12-07		goes: Rust Max over the base (the kernel refines it, NN1); stays: the rest

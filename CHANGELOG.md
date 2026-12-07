@@ -20,6 +20,7 @@
   - A BC7 output an earlier Tessalith wrote reads as an older encode, and plain `if-changed` keeps it. To encode those outputs again, run `sdc convert . --recursive --on-existing if-changed --ev --property bc7`.
   - A record's `bc7e_fixes` names its route: `bc7e-r1-nm` for the weighted routes, `bc7e-r1-pdm` for a BC7 `rmaos`, `rfaos` or `_m` (encoded as before, so they can get their own encode later) and `bc7e-r1-std` for the rest.
   - Tessalith now compares the encoder tags `bc7e_patch`, `bc7e_fixes` and `rgbcx_patch` by name only, so a kernel change that only makes encoding faster no longer marks outputs as older.
+- **Faster BC6H Max.** The Max refinement runs in Tessalith's ISPC kernel instead of Rust. On one thread in the test VM, the sRGB-encoded colour set (at or below 1.0) encodes at Max in 0.83 of 3.3's time and the HDR set in 0.69. You get the bytes 3.3 wrote on the same CPU, so your existing Max outputs stay current and need no re-encode. [Benchmark results](docs/research/encoder-benchmark.md#refine-in-the-ispc-kernel-2026-12-07-note-nn)
 
 ## 3.3.0
 

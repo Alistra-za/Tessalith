@@ -1050,7 +1050,43 @@ Against both HDR controls, peak-texel failures fell from 22 to 16, with zero inc
 
 The timed path starts with stored RGB and includes reference preparation, peak scanning and masking where applicable, and both encode passes. The MaxValue s/MP figures exclude the linear-to-sRGB transfer. A generated in-range mip with dark off-grid values took 1.19× its on-grid sibling's time on the VM. The peak memory samples also started with stored RGB. On the one-worker VM, the in-range 1 MP MaxValue sample used 12.5 MB more peak memory than the L6 `slowest` control, while HDR was within sampling noise. Both arms initialized the HDR tone table before measurement, so the reported HDR difference excludes the table's roughly 3.15 MiB of first-use resident memory.
 
-**Known limits.** The Rust trial's VM ratios are estimates: the Intel VM refined ISPC blocks recorded on the AMD PC, and the effect of that substitution on timing was not measured on its own. The production VM ratios use the VM's own ISPC blocks and start from stored RGB. Exact production payload parity was checked on AMD AVX2 only; full-corpus production parity on SSE2 and AVX-512 is unmeasured (Intel bytes differ by Note JC).
+**Known limits.** The Rust trial's VM ratios are estimates: the Intel VM refined ISPC blocks recorded on the AMD PC, and the effect of that substitution on timing was not measured on its own. The production VM ratios use the VM's own ISPC blocks and start from stored RGB. Payload parity with the frozen trial was checked on AMD AVX2 only. On the other paths and on Intel the refine is checked against the Rust refine from the same base ([next section](#refine-in-the-ispc-kernel-2026-12-07-note-nn)).
+
+#### Refine in the ISPC kernel (2026-12-07, Note NN)
+
+Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the same blocks, so the quality figures above still hold. Measured at `d7a6ab8aa` against the production Max at `fd3aabe96`, each built as the corpus runner.
+
+**Parity.** Each image is encoded at Max twice on one forced path, once with the kernel and once with the Rust refine, from the same fresh ISPC base:
+
+| Machine | Paths | In range: 115 images, 2,531,328 blocks | HDR: 18 images, 589,824 blocks |
+|---|---|---|---|
+| AMD Ryzen 7 9800X3D | SSE2, AVX2, AVX-512 | 0 differing blocks | 0 differing blocks |
+| Intel i9-13900K, Linux VM under Wine (no AVX-512) | SSE2, AVX2 | 0 differing blocks | 0 differing blocks |
+
+- On AMD AVX2 the payloads also equal the frozen trial's, 115/115 and 18/18.
+- Across paths and machines the payloads differ on every image, because the ISPC bases do. On forced SSE2 the Intel bases differ from the AMD ones on all 133 images, as they do on AVX2 (Note JC).
+- The 106 identity and RDO fixtures write the same bytes as before on forced SSE2, AVX2 and AVX-512.
+
+**Time.** Linux VM (i9-13900K, Wine 11.0), forced AVX2, one worker, median of three per image, summed over the set. The new and the 3.3 runner ran in both orders.
+
+| Route | New / 3.3 Max, order 1 and 2 | Refine phase, new / 3.3 | Max / Default, 3.3 and new |
+|---|---|---|---|
+| MaxValue (A1k + B512, 115 images) | 0.8262, 0.8263 | 0.773 | 5.63× and 4.65× (L6) |
+| MaxPeak (`hdr_real`, 18 images) | 0.6901, 0.6907 | 0.675 | 21.62× and 14.94× (L5) |
+
+- Per image, MaxValue ranges from 0.585 (PaintedBricks004) to 0.991 (Fabric084) and MaxPeak from 0.658 to 0.711.
+- The Default (ISPC-only) control timed within 1 % between the two runners on both sets, and every arm wrote the same payloads.
+- The MaxPeak refine-phase ratio is not like for like: the 3.3 runner counts the guard setup in its mask phase.
+
+**How the speed-up was reached.** The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time.
+- With the same block in all eight AVX2 lanes it took 0.90 to 0.92 of scalar Rust's time per block. The assembly points at the 64-bit compares and carries ISPC emulates for the metric, and the spills around them; the derived cost is about seven times the scalar work per lane. Timing did not separate them from the multiplies.
+- With real bands, lanes wait for the slowest block's sweeps and for the union of their region and partition work, which multiplied the time by 2.1 to 2.65 on two diagnostic image lists.
+
+Two fixes followed:
+- **Exact pre-select,** specified in the Rust refine first. Each entry gets a double sum of its three exact squares, and only the winner and entries within 8 doubles of it are scored exactly, so the pick is the exhaustive pick (Note NN2). The exact fallback ran on 0.00205 % of picks or fewer on the two lists.
+- **Band grouping,** in the Rust wrapper around the kernel. Each band's blocks reach the kernel ordered by region count and partition, then go back to raster order. It costs 0.034 % of the refine time.
+
+MaxValue then took 0.835× the 3.3 Max time on the same 115 images, and the peak route was ported after it.
 
 #### Trial history
 

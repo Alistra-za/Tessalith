@@ -676,7 +676,7 @@ The first 0009 (`31b5b5585fbbd061e9baaa383305b6edfd2d95fd`) also held a temporar
 integration (`be908ecf88a9093305fc7b47c823fcb9a744803c`) retired it, and the cut's patch is the L7-only revision, made
 against `d9d2a07040ff9b41ccf23ee30d962f003493fb7a`.
 
-The engine uses L5 `VeryslowPeak` as its MaxPeak base and applies the Rust search after ISPC.
+The engine uses L5 `VeryslowPeak` as its MaxPeak base and refines it after ISPC ("Refine", below).
 `tests/bc6h.rs` retains the AMD level pins, including `RECORDED_PEAK` and `RECORDED_MAX_VALUE`,
 and the L7 and narrow-span L6 witness blocks.
 
@@ -691,7 +691,7 @@ file's own `clamp`, and `block_quant` and `opt_endpoints`, which no BC6H path ca
 SSE2, AVX2 and AVX-512 once line markers and blank lines were stripped (deleting one active BC6H line made that check
 fail). The three Intel target objects changed bytes; see "Object hash history".
 
-Refine (plan 3.4-bc6h-ispc-refine, Note N?): one section after `CompressBlocksBC6H_ispc`, every name in it starting with
+Refine (plan 3.4-bc6h-ispc-refine, Note NN): one section after `CompressBlocksBC6H_ispc`, every name in it starting with
 `bc6r_` apart from the exports, ports `crates/rrefine`'s BC6H Max metric bit for bit on every target. The value metric is
 integer arithmetic on the f32 difference's bits, the HDR and luminance sums keep Rust's order and association, and every
 inexact product feeding an add or subtract has a runtime zero (`fp_barrier`, always 0 from the host) ORed into its bits,
@@ -705,7 +705,7 @@ fallback, the four joint move families from the current model, up to 8 sweeps, t
 code out of the mode's range is refused, never clamped. The re-index ranks each texel's palette entries by a double
 sum of exact squares in a pinned order (`(R + G) + B`, barriers on the squares and the partial sum), scores the winner
 exactly, and scores exactly in index order only the entries within 8 doubles of it (bar a later entry with its
-decode), so it picks what the exhaustive exact score picks (plan D11). `tests/bc6h_refine.rs` measures its blocks equal
+decode), so it picks what the exhaustive exact score picks (Note NN2). `tests/bc6h_refine.rs` measures its blocks equal
 to `rrefine`'s on SSE2, AVX2 and AVX-512. On the peak route (items 0x02 and 0x08) the refine runs `rrefine`'s MaxPeak
 search: per sweep the neighbour moves (one endpoint channel by -1, +1, -2, +2), then the joint moves, each re-indexing
 the moved regions by the first least HDR error (no pre-select: that metric is f64, summed in Rust's order with the
@@ -713,7 +713,11 @@ products barred), accepting a candidate that beats the current error by the 2^-4
 qualifying texel and the block peak at or above the guard floors of the base's decode, and packs; then the final
 re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. The engine
 refines in-range Grid MaxValue blocks through the value route and MaxPeak blocks through the peak route, both of
-which write the blocks `rrefine` writes, so no BC6H output byte changed.
+which write the blocks `rrefine` writes, so no BC6H output byte changed. The wrapper hands the kernel each band's blocks
+grouped by region count and partition and puts them back in raster order. On the Max corpora (133 images, 3,121,152
+blocks) the refine wrote `rrefine`'s blocks from the same base on forced SSE2, AVX2 and AVX-512 on an AMD CPU and on
+forced SSE2 and AVX2 on an Intel CPU, and the 106 identity and RDO fixtures kept their bytes on all three paths. On the
+test VM a Max encode takes 0.83 (MaxValue) and 0.69 (MaxPeak) of the time it took with the Rust refine (Note NN3, NN4).
 
 ## rgbcx patch history
 
