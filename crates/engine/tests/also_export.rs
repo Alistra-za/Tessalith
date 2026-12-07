@@ -2165,3 +2165,22 @@ fn a_bc5_pbr_n_leaves_the_vanilla_n_bc7_with_its_specular_alpha() {
         "the specular alpha and every byte are the preset's"
     );
 }
+
+/// Note IP2 (T1-R2-02): a format aimed at the Vanilla output's own folded path (the PBR source does not match it) is
+/// the destination's choice, so an acknowledged BC5 is written there.
+#[test]
+fn a_format_aimed_at_the_vanilla_n_alone_is_written() {
+    use engine::dds::{read_dds, DdsPixelFormat};
+    let (_d, m, loc) = project(steel);
+    let mut r = request(&m, &loc.join("Mod PBR"));
+    r.overrides
+        .push(parse_set("file:textures/arm/steel_n.png.format=bc5").unwrap());
+    r.allow.extend([
+        engine::codes::Code::FmtBc5Normal,
+        engine::codes::Code::LossAlphaData,
+    ]);
+    let s = also(r, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+    assert!(s.error.is_none(), "{s:#?}");
+    let van = std::fs::read(loc.join("Mod Vanilla/textures/arm/steel_n.dds")).unwrap();
+    assert_eq!(read_dds(&van).unwrap().format, DdsPixelFormat::Bc5);
+}

@@ -713,7 +713,7 @@ fn a_grass_stack_on_an_opaque_albedo_keeps_its_spec_alpha() {
     let c = DeriveCandidate {
         set_key: "k".into(),
         input,
-        inherits: false,
+        inherits: None,
         job: job.clone(),
         notes: vec![],
         resized: None,
@@ -1909,4 +1909,33 @@ fn a_derived_diffuse_requested_as_bc3_with_remove_writes_marked_bc1() {
     );
     let dds = read_dds(&std::fs::read(out.join(key)).unwrap()).unwrap();
     assert_eq!(dds.format, engine::dds::DdsPixelFormat::Bc1 { srgb: false });
+}
+
+/// Note IP2 (T1-R2-02): a `color.tag` that matches only the derived output's own folded path is the destination's
+/// own choice, even beside an inherited BC6H format dropped from the source: it keeps its CFG-INVALID.
+#[test]
+fn a_tag_aimed_at_the_vanilla_output_alone_keeps_its_diagnostic() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    )
+    .unwrap();
+    let tweak = |r: &mut BatchRequest, d: Option<&mut DeriveRequest>| {
+        if d.is_some() {
+            r.overrides = vec![parse_set("file:textures/arm/steel.png.color.tag=n/a").unwrap()];
+        }
+    };
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+    let diffuse = out_job(&p, "textures/arm/steel.dds").expect("the derived diffuse");
+    assert_eq!(
+        diffuse.profile.format,
+        Format::Bc7,
+        "{:?}",
+        diffuse.warnings
+    );
+    assert!(has(diffuse, Code::CfgInvalid), "{:?}", diffuse.warnings);
 }

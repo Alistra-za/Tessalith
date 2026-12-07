@@ -1495,3 +1495,40 @@ fn a_packed_rfaos_keeps_its_own_invalid_format_and_says_so() {
         b.warnings
     );
 }
+
+/// Note IP2 (T1-R2-01): a borrower never changes the lender's resolve. Lent to an Eye set (which retypes a
+/// `pbr_normal` to `msn`), the lender keeps its type, its BC5 profile and every warning of the unshared run, and gains
+/// FMT-BC5-NORMAL. The RED is the type.
+#[test]
+fn a_borrower_that_retypes_the_n_leaves_the_lenders_resolve_alone() {
+    use engine::shader::Shader;
+    let run = |share: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = req(
+            d.path(),
+            &["subtype:pbr_normal.format=bc5", "subtype:msn.format=bc7"],
+        );
+        let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
+        normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+        gray(d.path(), &format!("{lender}_d.png"), 100);
+        gray(d.path(), &format!("{borrower}_d.png"), 100);
+        r.set_shaders.insert(lender.into(), Shader::Pbr);
+        r.set_shaders.insert(borrower.into(), Shader::Eye);
+        if share {
+            r.borrowed_normal.insert(borrower.into(), lender.into());
+        }
+        let (p, _) = plan(r);
+        let n = job(&p, "02/cloak_n.png");
+        let mut c = codes(n);
+        c.sort();
+        (n.profile.subtype, n.profile.format, c)
+    };
+    let (st, f, mut control) = run(false);
+    assert_eq!((st, f), (Subtype::PbrNormal, Format::Bc5));
+    assert!(!control.contains(&Code::FmtBc5Normal));
+    let (st, f, shared) = run(true);
+    assert_eq!((st, f), (Subtype::PbrNormal, Format::Bc5));
+    control.push(Code::FmtBc5Normal);
+    control.sort();
+    assert_eq!(shared, control);
+}

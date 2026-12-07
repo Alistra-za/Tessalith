@@ -175,8 +175,31 @@ fn copy_settings_writes_bc5_and_renormalize_onto_a_keep_normal() {
         Some(json!("renormalize"))
     );
     let report = m.bulk.report.clone().unwrap_or_default();
+    let lines: Vec<&str> = report.lines().collect();
+    assert_eq!(lines.len(), 2, "{report}");
     assert!(
-        report.lines().all(|l| l.contains("written to 1 of 1")),
+        lines.iter().all(|l| l.contains("written to 1 of 1")),
         "{report}"
     );
+}
+
+/// A destination retyped `normal` whose plan has not landed: the write guard (which reads the document's type)
+/// refuses BC5 there inside the batch, and the report counts only the texture that took it.
+#[test]
+fn a_bulk_report_counts_only_what_the_guard_let_through() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), None, false);
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrNormal));
+    idle(&mut m);
+    m.decide(LEAF, Answer::Subtype(Subtype::Normal));
+    m.apply_bulk_edit(
+        &[N.to_string(), LEAF.to_string()],
+        "format",
+        BulkOp::Set(json!(["bc5", "unorm"])),
+    );
+    idle(&mut m);
+    assert_eq!(file(&m, N, "format"), Some(json!("bc5")));
+    assert_eq!(file(&m, LEAF, "format"), None);
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(report.contains("written to 1 of 2"), "{report}");
 }

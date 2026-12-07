@@ -641,7 +641,7 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false, false).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, false, None).map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -653,7 +653,7 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true, false).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, true, None).map(|(p, prov, ..)| (p, prov))
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
@@ -693,14 +693,14 @@ fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
     })
 }
 
-/// `inherited` is true only for a derived job whose source has another sub-type (Note IP2): it does not take a
-/// per-file format its own type forbids, nor the tag that went with it.
+/// `inherited` is the source file of a derived job whose source has another sub-type (Note IP2): a per-file format
+/// that matched that source's own key and that this job's type forbids is not taken, nor is the tag that went with it.
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
     ignore_alpha_rules: bool,
-    inherited: bool,
+    inherited: Option<&InputFile>,
 ) -> Result<Layered, PresetError> {
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
@@ -896,13 +896,27 @@ fn layered_profile_with(
     // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
     // `pbr_normal`'s), so one this job's own type forbids is not inherited, and neither is a tag the preset's format
     // cannot take (BC6H's `n/a`).
-    let drops_format = inherited
-        && overrides.iter().any(|o| {
-            o.field == "format"
-                && own_scope(o)
-                && override_applies(ctx, o, Some(st), f, &forms)
-                && !format_is_allowed_for(ctx.target, st, &o.value)
-        });
+    let source_forms = LazyForms::new();
+    let source_facts = inherited.map(|input| FileFacts {
+        input,
+        suffix: f.suffix,
+        alias: f.alias,
+        set: f.set,
+        analysis: f.analysis,
+        info: f.info,
+    });
+    let from_source = |o: &SetOverride| {
+        own_scope(o)
+            && source_facts
+                .as_ref()
+                .is_some_and(|s| override_applies(ctx, o, Some(st), s, &source_forms))
+    };
+    let drops_format = overrides.iter().any(|o| {
+        o.field == "format"
+            && from_source(o)
+            && override_applies(ctx, o, Some(st), f, &forms)
+            && !format_is_allowed_for(ctx.target, st, &o.value)
+    });
     for o in overrides {
         if override_applies(ctx, o, Some(st), f, &forms) {
             let reach = match o.scope {
@@ -911,7 +925,7 @@ fn layered_profile_with(
                 Scope::File(_) | Scope::Path(_) => FILE,
                 Scope::Set(_) => unreachable!("set scopes never apply to a file"),
             };
-            if inherited && own_scope(o) {
+            if from_source(o) {
                 let drop = match o.field.as_str() {
                     "format" => !format_is_allowed_for(ctx.target, st, &o.value),
                     "color.tag" => {
@@ -2876,16 +2890,16 @@ fn suggest_grass(ctx: &ResolveCtx, f: &FileFacts, d: &mut SubtypeDecision) {
 /// Resolve a file whose sub-type is decided, by `decide_subtype` or by a packing recipe (spec §6.4): layered
 /// profile, §10 checks and status.
 pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> ResolvedJob {
-    resolve_decided_inheriting(ctx, f, d, false)
+    resolve_decided_inheriting(ctx, f, d, None)
 }
 
-/// [`resolve_decided`] for a derived job (Note IP2). `inherited` is true when its source file has another sub-type, so
-/// the per-file format and tag in that file's `[files]` entry are the source's own and a forbidden one is dropped.
+/// [`resolve_decided`] for a derived job (Note IP2). `inherited` is its source file when that has another sub-type, so
+/// the per-file format and tag that matched the source are the source's own and a forbidden one is dropped.
 pub fn resolve_decided_inheriting(
     ctx: &ResolveCtx,
     f: &FileFacts,
     d: SubtypeDecision,
-    inherited: bool,
+    inherited: Option<&InputFile>,
 ) -> ResolvedJob {
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
@@ -3107,6 +3121,34 @@ pub fn resolve_decided_inheriting(
         hdr_source,
     }
 }
+
+/// Note IP2: a BC5 `pbr_normal` of a lender set that a set which is not PBR also reads through a shared Normal slot
+/// raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does. The job was resolved under its own set's pick, so
+/// the borrower changes nothing else; the acknowledgement and the status are settled again here.
+pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
+    let p = &job.profile;
+    if p.subtype != Subtype::PbrNormal
+        || p.format != Format::Bc5
+        || p.target != Target::Cs
+        || job.warnings.iter().any(|w| w.code == Code::FmtBc5Normal)
+        || !matches!(job.status, JobStatus::Ready | JobStatus::Blocked { .. })
+    {
+        return;
+    }
+    let mut w = Warning::new(Code::FmtBc5Normal, BC5_SHARED_READ);
+    if allowed(ctx, f, Code::FmtBc5Normal) {
+        w.severity = Severity::Warning;
+    }
+    job.warnings.push(w);
+    let blocking = codes_at(&job.warnings, Severity::Blocking);
+    job.status = if blocking.is_empty() {
+        JobStatus::Ready
+    } else {
+        JobStatus::Blocked { codes: blocking }
+    };
+}
+
+const BC5_SHARED_READ: &str = "BC5 on a pbr_normal is read only by a PBR shader, and a set that is not PBR shares this normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost";
 
 #[cfg(test)]
 mod tests {
