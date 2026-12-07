@@ -111,25 +111,25 @@ The files go to the path after **to**: `<archive name> extracted` beside the arc
 
 ![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
-The result is a band in the row under **Extract**: a dot (green done, amber with files left out, red failed or cancelled), a sentence (files **already there**, **not written**), **Open folder**, a details toggle (**Show 3 files**) that opens them over the table, and an **x** that clears it. A running job shows a progress bar in that row; **Cancel** at its right end stops before the next [batch](CLI-Reference.md#sdc-bsa-extract), and written files stay. <!-- D:IN7 -->
+The result is a band in the row under **Extract**: a dot (green done, amber with files left out, red failed or cancelled), a sentence (files **already there**, **not written**), **Open folder**, a details toggle (**Show 1 file**) that opens them over the table, and an **x** that clears it. A running job shows a progress bar in that row; **Cancel** at its right end stops before the next [batch](CLI-Reference.md#sdc-bsa-extract), and written files stay. <!-- D:IN7 -->
 
 **Not written** lists each file kept off your disk and why: an unsafe name, two entries for one path, a link or folder in the way, a different file there ([the CLI's rules](CLI-Reference.md#sdc-bsa-extract) are the same).
 
-A different file there is never replaced on its own. **Overwrite 3 files** replaces exactly the listed ones, from the result's archive (**From** in the details), only while each still has the size and time Tessalith saw.
+A different file there is never replaced on its own. **Overwrite 3 files** replaces exactly the listed ones, from the result's archive (**From** in the details), only while each still has the size and time Tessalith saw; a file whose time can't be read isn't offered.
 
-A next job replaces the result; files listed for **Overwrite** hold the next extract until you overwrite or dismiss them. <!-- D:IN6 --> Closing the window mid-job asks **Stop and close** or **Keep going**.
+A next job replaces the result; files listed for **Overwrite** hold the next extract until you overwrite or dismiss them. <!-- D:IN6 -->
 
 ### Creating archives
 
 1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. A line under it counts the files. <!-- D:IM2,IN16,IN17 -->
-2. **Output:** **Name** must be ASCII (it names every archive and plugin). **Name** and **Destination** follow the folder until you edit them; a second folder then keeps what you typed and says so. <!-- D:IK2,IM2 --> The output line reads "Writes `<Name>.bsa` in `<destination>`. Past the size limit, more archives follow (`<Name> - Textures.bsa`, `<Name>1.bsa` and so on), with a numbered plugin such as `<Name>1.esp` to load each numbered set." (a wide window adds **Will write** beside the form), then what is left out; the tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15,IN18 -->
-3. **Options**, folded to one line: **Split archives at** in GB (2 at most; a file too big for an archive stops the run and names a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
+2. **Output:** **Name** must be ASCII (it names every archive and plugin). **Name** and **Destination** follow the folder until you edit them; a second folder then keeps what you typed and says so. <!-- D:IK2,IM2 --> A line under **Output**, or the **Will write** column in a wide window, shows `<Name>.bsa` in the destination and, past the size limit, `<Name> - Textures.bsa`, `<Name>1.bsa` and so on, with a plugin for each numbered set; the next line counts what is left out. The tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15,IN18 -->
+3. **Options**, folded to one line: **Split archives at** in GB (2 at most; a file too big for an **empty** archive stops the run and names a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 
 ![The Create tab with a folder and patterns chosen.](../img/gui/GUI-Main-Window/archives-create.png)
 
-With a separate **Destination** and the tick off, ship a plugin named like the archive. A file directly in the folder, or one Create can't store, stays loose ([the rules](CLI-Reference.md#sdc-bsa-create)).
+A file directly in the folder, or one Create can't store, stays loose ([the rules](CLI-Reference.md#sdc-bsa-create)).
 
-**Leave out** takes one pattern per line: `*.psd` matches a file name in any folder, `source\**` everything below `source` (a folder needs its `\**`; the box hints it). **But still pack** packs files a pattern matched anyway. **Create archives** saves both lists in `gui.toml`; each box shows its patterns' file counts, or why none. **Leave out a file…** drops one picked file for the next run only, even from a still-pack pattern; **×** takes it back. <!-- D:IM8 -->
+**Leave out** takes one pattern per line: `*.psd` matches a file name in any folder, `source\**` everything below `source` (a folder needs its `\**`; the box hints it). **But still pack** packs files a pattern matched anyway. **Create archives** saves both lists in `gui.toml`; each box shows its patterns' file counts, or why none. **Leave out a file…** drops one picked file for the next run only, even from a still-pack pattern; **×** takes it back, and a file directly in the folder is refused. <!-- D:IM8 -->
 
 Create asks first when an archive name is taken: a panel names the folder and gives each archive's size, date, fate and reason. **Replace N archives** approves; **Don't replace** writes nothing, and so does **Esc** while a button has the focus. <!-- D:IL9,IN19 -->
 

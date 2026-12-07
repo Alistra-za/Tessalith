@@ -3671,6 +3671,76 @@ fn escape_on_a_page_tab_leaves_the_question() {
     assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
 }
 
+/// T23-03: an Escape on the frame the first question lands is not an answer to a question nobody has seen.
+#[test]
+fn an_escape_on_the_frame_a_question_lands_leaves_it() {
+    let fx = Fx::new();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Create tab").focus();
+    h.run_steps(2);
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), question_files(&fx, 1));
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Escape,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    h.run_steps(3);
+    assert!(is_asked(h.state()), "the Escape declined a new question");
+}
+
+/// T23-05: a fallback font that changes a row's wrapping, with the primary font's metrics the same, re-measures the
+/// rows.
+#[test]
+fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
+    let fx = Fx::new();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    let mut files = question_files(&fx, 300);
+    for f in &mut files {
+        f.also_listed_by = vec![format!("pack-{}.json", "😀".repeat(200))];
+    }
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), files);
+    h.run_steps(4);
+    let between = |h: &H| question_node(h, 200).1.min.y - question_node(h, 100).1.min.y;
+    let before = between(&h);
+    let mut defs = h.ctx.fonts(|f| f.definitions().clone());
+    for (name, data) in defs.font_data.iter_mut() {
+        if name.starts_with("segui") && name != "segoeui" {
+            std::sync::Arc::make_mut(data).tweak.scale = 2.0;
+        }
+    }
+    let probe = |h: &H| {
+        h.ctx.fonts_mut(|f| {
+            f.layout_no_wrap(
+                "😀😀😀".into(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::WHITE,
+            )
+            .size()
+            .x
+        })
+    };
+    let w0 = probe(&h);
+    h.ctx.set_fonts(defs);
+    h.run_steps(4);
+    assert!(
+        probe(&h) > w0,
+        "premise: the tweak widens the fallback glyphs"
+    );
+    assert!(
+        between(&h) > before + 100.0,
+        "100 rows went from {before} to {} after the emoji font doubled",
+        between(&h)
+    );
+}
+
 /// T20B-R2-05: Shift+Tab from the Create tab, which registers before the panel, ends on the question's Replace and
 /// stays there on the pass after (no queued move to the tab before it).
 #[test]

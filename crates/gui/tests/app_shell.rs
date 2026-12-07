@@ -2851,12 +2851,66 @@ fn escape_with_a_picker_open_leaves_the_replace_question() {
     h.run_steps(3);
     assert!(h.state().archives.asked(), "Escape declined the question");
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+    // T23-04: Enter on the focused Don't replace is a click the button would take; the picker has the keyboard.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Don't replace")
+        .focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().archives.asked(), "Enter declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
     release.send(()).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while h.state().model.picker.busy() {
         assert!(std::time::Instant::now() < end, "the picker never closed");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// T23-01: Shift+Tab from the shared header's Archives tab, which registers before the page, lands on Replace and
+/// stays there on the pass after (no queued move to the Meshes tab).
+#[test]
+fn shift_tab_from_the_header_tab_enters_the_question_and_stays() {
+    use egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _archive) = asked_app(d.path());
+    h.get_by_role_and_label(Role::Button, "Archives view")
+        .focus();
+    h.run_steps(2);
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Archives view")
+        .is_focused());
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    h.step();
+    h.step();
+    assert!(
+        support::widget(&h, Role::Button, "Replace 1 archive").is_focused(),
+        "the focus did not stay on Replace"
+    );
+}
+
+/// T23-02: Ctrl+K with the close prompt up opens no palette, and Enter then answers the prompt.
+#[test]
+fn ctrl_k_leaves_the_close_prompt_its_keyboard() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    assert!(h.state_mut().archives.blocks_close());
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(3);
+    assert!(h.state().model.nav.palette.is_none(), "the palette opened");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().archives.close_question, "Enter did not answer");
+    assert!(h.state().archives.asked(), "the question was answered");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
 /// T20B-02: with the window's close prompt up, the keys answer it, not the question.

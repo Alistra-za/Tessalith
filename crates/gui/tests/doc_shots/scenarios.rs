@@ -464,9 +464,39 @@ fn wiki(name: &str) -> &str {
     name
 }
 
+/// The instant whose local date and time read `civil` (`YYYY-MM-DD HH:MM`) on this machine, so the picture shows the
+/// same text in every time zone.
+fn at_local(civil: &str) -> std::time::SystemTime {
+    let base = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    (-18 * 60..=18 * 60)
+        .map(|m: i64| {
+            if m < 0 {
+                base - Duration::from_secs(m.unsigned_abs() * 60)
+            } else {
+                base + Duration::from_secs(m.unsigned_abs() * 60)
+            }
+        })
+        .find(|t| sdc_gui::model::archives::local_date_time(*t).as_deref() == Some(civil))
+        .unwrap_or_else(|| panic!("no instant reads {civil} locally"))
+}
+
+/// The texts painted this frame, in paint order.
+fn painted_texts(h: &H) -> Vec<String> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The harness for the Create shots: the Archives view on its Create tab with the StoneWork folder set by hand (a name
-/// only, so no walk starts) and the survey it would have counted, so the counts read the same on every machine.
-fn create_tab(options_open: bool) -> H {
+/// only, so no walk starts) and the survey it would have counted, so the counts read the same on every machine. With
+/// `ran`, the form is what the run of `stonework_options(true)` started from: the loader tick on, a split cap that
+/// makes the textures archive separate, and no picked file (a start clears the picks).
+fn create_tab(options_open: bool, ran: bool) -> H {
     use sdc_gui::model::archives::{CreateDraft, PageTab};
     let mut h = harness(AppModel::new(settings(), None, support::session()));
     // Just past the wide layout's threshold, so the second column does not stretch the picture (D2).
@@ -484,7 +514,13 @@ fn create_tab(options_open: bool) -> H {
         dest: Some(PathBuf::from("D:\\Mods\\StoneWork packed")),
         exclude_text: "*.psd\nsource\\**".into(),
         except_text: "source\\keep.txt".into(),
-        exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
+        exclude_files: if ran {
+            Vec::new()
+        } else {
+            vec!["textures\\architecture\\stone\\wall_test.dds".into()]
+        },
+        max_size_text: if ran { "0.025".into() } else { "2".into() },
+        loader_plugin: ran,
         ..CreateDraft::default()
     };
     // `set_survey` rebuilds the rule rows, so the counts show under their boxes.
@@ -497,7 +533,7 @@ fn create_tab(options_open: bool) -> H {
         eligible: 186,
         at_root: 1,
         by_pattern: 14,
-        picked: 1,
+        picked: usize::from(!ran),
         top_folders: vec![
             ("textures".into(), 120),
             ("meshes".into(), 40),
@@ -513,15 +549,16 @@ fn create_tab(options_open: bool) -> H {
     h
 }
 
-/// What the StoneWork Create runs with, for the result and the question.
-fn stonework_options() -> vfs::archive::CreateOptions {
+/// What the StoneWork Create runs with: for the result (`ran`) the form of `create_tab(_, true)`, for the question the
+/// form of `create_tab(_, false)`.
+fn stonework_options(ran: bool) -> vfs::archive::CreateOptions {
     vfs::archive::CreateOptions {
         input: PathBuf::from("D:\\Mods\\StoneWork"),
         name: "StoneWork".into(),
         dest: PathBuf::from("D:\\Mods\\StoneWork packed"),
-        max_size: 2_000_000_000,
+        max_size: if ran { 25_000_000 } else { 2_000_000_000 },
         mode: vfs::archive::Mode::Lz4,
-        loader_plugin: true,
+        loader_plugin: ran,
         exclude: vec!["*.psd".into(), "source\\**".into()],
         exclude_except: vec!["source\\keep.txt".into()],
         exclude_files: vec!["textures\\architecture\\stone\\wall_test.dds".into()],
@@ -626,7 +663,6 @@ fn archives_view(dir: &Path) -> Frame {
             .is_none(),
         "the header still has the extract folder button"
     );
-    // The header of Note IN12: the three view tabs and Settings…, and none of the project's controls.
     let header = support::panel(&h.ctx, "header");
     for name in ["Textures view", "Meshes view", "Archives view", "Settings…"] {
         let rect = h.get_by_label(name).rect();
@@ -641,7 +677,6 @@ fn archives_view(dir: &Path) -> Frame {
             "the header still has {gone}"
         );
     }
-    // The filter box holds the text, and the footer's two pills carry the shown count and the selection's size.
     let filter = h.get_by_role_and_label(Role::TextInput, sdc_gui::ui::archives::FILTER_NAME);
     assert_eq!(
         filter.accesskit_node().value().as_deref(),
@@ -654,7 +689,6 @@ fn archives_view(dir: &Path) -> Frame {
         h.query_by_label("Archives").is_none(),
         "the page has the generic Archives title"
     );
-    // The whole facts line: seven files, the archive's real length, and the wiki's literal LZ4.
     let len = std::fs::metadata(dir.join("StoneWork.bsa")).unwrap().len();
     h.get_by_label(&format!(
         "StoneWork.bsa · 7 files · {} · {}",
@@ -662,8 +696,11 @@ fn archives_view(dir: &Path) -> Frame {
         wiki("LZ4")
     ));
     h.get_by_label(wiki("Details"));
-    // The wiki says a heading sorts and a Folder cell opens its folder.
-    wiki("Folder");
+    assert!(
+        painted_texts(&h).iter().any(|t| t == wiki("Folder")),
+        "no table heading paints {}",
+        wiki("Folder")
+    );
     for c in sdc_gui::model::archives::Column::ALL {
         h.get_by_label(c.sort_name());
     }
@@ -727,7 +764,6 @@ fn archives_result(dir: &Path) -> Frame {
             }],
         }),
     );
-    // The landing-time headline and mark, and the toggle that opens the rows.
     let (mark, headline) = a.result_headline().expect("a result shows");
     assert_eq!(mark, Mark::Partial, "one file is not written");
     assert_eq!(
@@ -739,7 +775,6 @@ fn archives_result(dir: &Path) -> Frame {
     a.toggle_details();
     settle(&mut h, 6);
     let first = h.get_by_label(&headline).rect();
-    // The whole row: the stored name and the reason's words, not a prefix of either.
     let row = h
         .query_all_by_label_contains("textures\\plants\\fern.dds")
         .find(|n| {
@@ -782,7 +817,7 @@ fn archives_result(dir: &Path) -> Frame {
 /// the Created summary's `not compressed` count in `archives_created`.
 fn archives_create(_dir: &Path) -> Frame {
     use sdc_gui::model::archives::ArchivesModel;
-    let mut h = create_tab(true);
+    let mut h = create_tab(true, false);
     let a = &mut h.state_mut().archives;
     // Asserted before the render, so a wording drift fails here and not in a screenshot nobody reads.
     let rows = |a: &ArchivesModel, k| {
@@ -809,36 +844,37 @@ fn archives_create(_dir: &Path) -> Frame {
     ] {
         h.get_by_label(label);
     }
-    // The wiki's step 2 and 3 names, on the rendered page.
     h.get_by_role_and_label(Role::TextInput, wiki("Name"));
     h.get_by_label(wiki("Create archives"));
     h.get_by_role_and_label(Role::Button, wiki("Options"));
     h.get_by_label(wiki("Split archives at"));
     h.get_by_label(wiki("Leave out a file…"));
-    // The buttons read **Choose…** and are named for what they choose.
-    wiki("Choose…");
+    h.get_by_label(wiki("Will write"));
+    // The Choose… buttons are named for what they choose, so the painted caption is what meets the wiki's.
+    let painted = painted_texts(&h);
     assert_eq!(
-        h.query_all_by_label_contains("Choose ").count(),
+        painted.iter().filter(|t| *t == wiki("Choose…")).count(),
         2,
-        "the folder and destination rows have no Choose… button"
+        "the folder and destination rows do not paint {}",
+        wiki("Choose…")
     );
-    // The three sections: each one's heading is on the page, and the folded line is not.
     for label in ["Mod folder", "Output", "Left out this run"] {
         h.get_by_label(label);
     }
     assert!(h.query_by_label_contains("split at").is_none());
-    // The Compression line under Options: sound, scripts and interface files are stored as they are.
+    // The Compression line names every folder kind that stays uncompressed.
     let stored = h
         .query_by_label_contains("never compressed")
         .expect("the Compression line is not drawn");
-    assert!(
-        stored
-            .accesskit_node()
-            .value()
-            .or_else(|| stored.accesskit_node().label())
-            .is_some_and(|t| t.contains("scripts")),
-        "the line does not name scripts"
-    );
+    let line = stored
+        .accesskit_node()
+        .value()
+        .or_else(|| stored.accesskit_node().label())
+        .unwrap_or_default()
+        .to_lowercase();
+    for kind in ["sound", "music", "scripts", "interface"] {
+        assert!(line.contains(kind), "the line does not name {kind}: {line}");
+    }
     // `crop` adds 16 px around the rect.
     let tabs = rect_of(&h, "Browse and extract tab");
     let choose = rect_of(&h, "Choose the folder to pack");
@@ -868,7 +904,7 @@ fn archives_created(_dir: &Path) -> Frame {
     use sdc_gui::model::archives::Mark;
     use vfs::archive::{CreateReport, LeftOut};
     use vfs::pack::{ArchiveSummary, PackReport};
-    let mut h = create_tab(false);
+    let mut h = create_tab(false, true);
     let archive = |name: &str, bytes, files, lz4, stored| ArchiveSummary {
         file_name: name.into(),
         bytes,
@@ -880,7 +916,7 @@ fn archives_created(_dir: &Path) -> Frame {
     };
     let a = &mut h.state_mut().archives;
     a.land_create(
-        stonework_options(),
+        stonework_options(true),
         Ok(CreateReport {
             pack: PackReport {
                 archives: vec![
@@ -896,11 +932,16 @@ fn archives_created(_dir: &Path) -> Frame {
             left_out: LeftOut::default(),
         }),
     );
-    // The landing-time headline and mark.
     let (mark, headline) = a.result_headline().expect("a result shows");
     assert_eq!(mark, Mark::Done, "nothing is left out of the result");
     assert_eq!(headline, CREATED_HEADLINE);
     settle(&mut h, 6);
+    // The form shows what the run started from.
+    h.get_by_label("14 files left out by your patterns");
+    assert!(
+        h.query_by_label_contains("left out by hand").is_none(),
+        "a picked file is left in the form after the run"
+    );
     let open = wiki("Open");
     let buttons: Vec<Rect> = ["StoneWork.bsa", "StoneWork - Textures.bsa"]
         .iter()
@@ -911,8 +952,22 @@ fn archives_created(_dir: &Path) -> Frame {
         .collect();
     h.get_by_label("Result: done");
     h.get_by_label("Wrote StoneWork.esp");
-    // The card of the first archive counts its stored files apart from its LZ4 ones.
     h.get_by_label_contains("(40 LZ4, 26 not compressed)");
+    // The split cap the form shows is below the 26.5 MiB the archives add up to, which is why textures are apart.
+    h.get_by_label_contains("split at 0.025 GB");
+    let tick = h
+        .query_all_by_role(Role::CheckBox)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Also write StoneWork.esp"))
+        })
+        .expect("the loader tick is not drawn");
+    assert_eq!(
+        tick.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "the loader tick is off beside a written plugin"
+    );
     let create = h
         .get_by_role_and_label(Role::Button, sdc_gui::ui::archives::CREATE_BUTTON)
         .rect();
@@ -970,8 +1025,8 @@ fn archives_empty(_dir: &Path) -> Frame {
 /// facts asserted on each row below.
 fn archives_replace(_dir: &Path) -> Frame {
     use vfs::archive::{Fate, ForeignFile, ForeignWhy, Seen};
-    let mut h = create_tab(false);
-    let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let mut h = create_tab(false, false);
+    let modified = at_local("2023-11-14 14:13");
     let dest = PathBuf::from("D:\\Mods\\StoneWork packed");
     let file = |name: &str, len, fate, why| ForeignFile {
         fate: Some(fate),
@@ -986,7 +1041,7 @@ fn archives_replace(_dir: &Path) -> Frame {
     };
     let a = &mut h.state_mut().archives;
     a.show_question_for_tests(
-        stonework_options(),
+        stonework_options(false),
         vec![
             file(
                 "StoneWork.bsa",
@@ -1003,22 +1058,11 @@ fn archives_replace(_dir: &Path) -> Frame {
         ],
     );
     settle(&mut h, 6);
-    // The question's own words: the wiki's two buttons, the destination, and each row's size, date and writer.
-    let date = sdc_gui::model::archives::local_date_time(modified).expect("the local time");
     h.get_by_label("D:\\Mods\\StoneWork packed already holds 2 archives");
+    // The wiki's caption with the question's count in place of N.
     let replace = h
-        .query_all_by_role(Role::Button)
-        .find(|n| {
-            n.accesskit_node()
-                .label()
-                .is_some_and(|l| l.starts_with("Replace ") && l.ends_with(" archives"))
-        })
-        .expect("Replace N archives is not drawn")
+        .get_by_role_and_label(Role::Button, &wiki("Replace N archives").replace('N', "2"))
         .rect();
-    assert!(
-        WIKI.contains("**Replace N archives**"),
-        "the wiki does not name **Replace N archives**"
-    );
     let no = h
         .get_by_role_and_label(Role::Button, wiki("Don't replace"))
         .rect();
@@ -1034,7 +1078,7 @@ fn archives_replace(_dir: &Path) -> Frame {
             })
             .find(|t| t.starts_with(name) && t.contains("will be replaced"))
             .unwrap_or_else(|| panic!("no question row for {name}"));
-        for fact in [size, date.as_str(), writer] {
+        for fact in [size, "2023-11-14 14:13", writer] {
             assert!(row.contains(fact), "{fact:?} is not in the row {row:?}");
         }
     }

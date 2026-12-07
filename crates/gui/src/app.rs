@@ -680,16 +680,25 @@ impl eframe::App for SdcApp {
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
             // Textures, then the view; no project line and no "no project" banner.
-            crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
+            // The window's close prompt has the keyboard: no shortcut opens a palette over it.
+            crate::ui::actions::keys(
+                &ctx,
+                &mut self.model,
+                self.state.drops.pending.is_some() || self.archives.close_question,
+            );
+            let modal = |s: &Self| {
+                s.model.nav.palette.is_some()
+                    || s.model.nav.sheet
+                    || s.model.dialog.is_some()
+                    || s.model.picker.busy()
+            };
+            // Before the shared header registers: a focused header tab queues its neighbour as the Tab target.
+            self.archives.set_modal_above(modal(self));
+            crate::ui::archives::question_keys(&ctx, &self.archives);
             crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::scan_feedback(ui, &mut self.meshes);
             crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
-            self.archives.set_modal_above(
-                self.model.nav.palette.is_some()
-                    || self.model.nav.sheet
-                    || self.model.dialog.is_some()
-                    || self.model.picker.busy(),
-            );
+            self.archives.set_modal_above(modal(self));
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {

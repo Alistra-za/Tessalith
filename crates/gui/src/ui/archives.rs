@@ -301,7 +301,7 @@ fn show_page(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     if m.tab == PageTab::Create {
         // Checks the draft only when a field changed since the last frame.
         m.refresh_check();
-        question_keys(ui, m);
+        question_keys(ui.ctx(), m);
     }
     super::panel_ids::top(ui, "archives-bar").show(ui, |ui| bar(ui, m, &mut act));
     if m.tab == PageTab::Create {
@@ -1055,16 +1055,17 @@ fn question_stops_slot() -> egui::Id {
 
 /// Tab inside the replace question, read before the bar and the form register their controls: a control that holds
 /// the focus queues the move to its neighbour when it registers, and a request made after that leaves the queued move
-/// standing for the next pass. With a modal layer open or the close prompt up the question reads no key.
-fn question_keys(ui: &egui::Ui, m: &ArchivesModel) {
-    if !m.asked() || m.modal_above() || m.close_question {
+/// standing for the next pass. The app calls it before the shared header registers too. With a modal layer open or the
+/// close prompt up the question reads no key.
+pub fn question_keys(ctx: &egui::Context, m: &ArchivesModel) {
+    if m.tab != PageTab::Create || !m.asked() || m.modal_above() || m.close_question {
         return;
     }
-    let [replace, no] = ui
+    let [replace, no] = ctx
         .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(question_stops_slot()))
         .unwrap_or_default();
     if let Some(no) = no {
-        question_tabs(ui, replace, no);
+        question_tabs(ctx, replace, no);
     }
 }
 
@@ -1094,7 +1095,11 @@ fn question_panel(
             ui.data_mut(|d| d.insert_temp(owed_slot, true));
         }
     }
-    let held_before = ui.data(|d| d.get_temp::<bool>(held_slot)).unwrap_or(false);
+    // Escape clears the focus before the pass runs, so the buttons' focus on the pass before counts, but only for this
+    // question: a new one that lands on an Escape frame has not been seen.
+    let held_before = ui
+        .data(|d| d.get_temp::<(u64, bool)>(held_slot))
+        .is_some_and(|(serial, held)| held && serial == q.serial);
     let mut holds_focus = false;
     ui.add_enabled_ui(!close, |ui| {
         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -1113,13 +1118,16 @@ fn question_panel(
                 } else {
                     super::disabled_reason(replace, REPLACE_NEEDS_TIME)
                 };
-                if accent_write_click(ui, &replace) {
+                if live && accent_write_click(ui, &replace) {
                     *act = Some(Act::AnswerReplace(true));
                 }
                 let no = ui.button(DONT_REPLACE);
-                if no.clicked() {
+                // Under a modal layer (a native picker included) a key reaches a focused button as a click.
+                if live && no.clicked() {
                     *act = Some(Act::AnswerReplace(false));
                 }
+                // Sampled before the default focus below, which would otherwise answer for the user's.
+                holds_focus = no.has_focus() || (q.can_replace && replace.has_focus());
                 // Under a modal layer or the close prompt the focus is not ours to take, and the claim on it
                 // (a new question, the prompt answered) waits for the first pass that is.
                 if live {
@@ -1133,11 +1141,11 @@ fn question_panel(
                         ui.memory_mut(|m| m.request_focus(no.id));
                     }
                 }
-                holds_focus = no.has_focus() || (q.can_replace && replace.has_focus());
+                let held = no.has_focus() || (q.can_replace && replace.has_focus());
                 ui.data_mut(|d| {
                     *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(question_stops_slot()) =
                         [q.can_replace.then_some(replace.id), Some(no.id)];
-                    d.insert_temp(held_slot, holds_focus);
+                    d.insert_temp(held_slot, (q.serial, held));
                 });
             });
         });
@@ -1151,8 +1159,9 @@ fn question_panel(
 }
 
 /// What a row's measured height depends on besides the question, its width and its font: the display scale, the row
-/// gap, and the font's own row height and widest glyph (a changed font definition moves them).
-type RowGeometry = [u32; 4];
+/// gap, the font's own row height and widest glyph, and the font definitions themselves (a fallback font can change a
+/// wrapped row while those two stay put).
+type RowGeometry = [u64; 5];
 
 /// The rows' tops for one question at one width and font (the last entry is the total) and each row's text for the
 /// accessibility tree, laid out once.
@@ -1209,13 +1218,20 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 ui.visuals().weak_text_color(),
                 ui.visuals().warn_fg_color,
             ];
-            let [row_height, glyph] =
-                ui.fonts_mut(|f| [f.row_height(&font), f.glyph_width(&font, 'W')]);
+            // The definitions are one allocation that `set_fonts` replaces, so their address names the generation.
+            let [row_height, glyph, fonts] = ui.fonts_mut(|f| {
+                [
+                    f.row_height(&font).to_bits() as u64,
+                    f.glyph_width(&font, 'W').to_bits() as u64,
+                    std::ptr::from_ref(f.definitions()) as usize as u64,
+                ]
+            });
             let geometry = [
-                ui.ctx().pixels_per_point().to_bits(),
-                gap.to_bits(),
-                row_height.to_bits(),
-                glyph.to_bits(),
+                ui.ctx().pixels_per_point().to_bits() as u64,
+                gap.to_bits() as u64,
+                row_height,
+                glyph,
+                fonts,
             ];
             let key = (q.serial, width.round() as i32, font.clone(), geometry);
             let slot = egui::Id::unique("archives-question-layout");
@@ -1287,14 +1303,14 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
 /// Tab and Shift+Tab move between Replace (while it is on) and Don't replace and stop there. It runs before the
 /// buttons are drawn and clears the move egui read from the key, so neither a fresh focus record nor a Tab on every
 /// frame in a row can carry the focus out. A Tab with neither button focused (after a click elsewhere) lands on one.
-fn question_tabs(ui: &egui::Ui, replace: Option<egui::Id>, no: egui::Id) {
+fn question_tabs(ctx: &egui::Context, replace: Option<egui::Id>, no: egui::Id) {
     use egui::{Key, Modifiers as M};
     // Shift first: a pattern without Shift also matches the key pressed with it.
-    let back = ui.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
-    if !back && !ui.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
+    let back = ctx.input_mut(|i| i.consume_key(M::SHIFT, Key::Tab));
+    if !back && !ctx.input_mut(|i| i.consume_key(M::NONE, Key::Tab)) {
         return;
     }
-    let to = ui.memory(|m| {
+    let to = ctx.memory(|m| {
         if m.has_focus(no) {
             replace.unwrap_or(no)
         } else if replace.is_some_and(|r| m.has_focus(r)) {
@@ -1305,11 +1321,12 @@ fn question_tabs(ui: &egui::Ui, replace: Option<egui::Id>, no: egui::Id) {
             no
         }
     });
-    ui.memory_mut(|m| {
+    ctx.memory_mut(|m| {
         m.move_focus(egui::FocusDirection::None);
         m.request_focus(to);
     });
 }
+
 fn is_wide(width: f32) -> bool {
     width >= WIDE_AT
 }
