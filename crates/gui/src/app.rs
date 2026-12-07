@@ -401,6 +401,7 @@ impl SdcApp {
     /// The window regained focus: the place to look for source files that changed meanwhile.
     fn focus_regained(&mut self) {
         self.model.check_sources();
+        self.archives.recheck_project_export();
     }
 
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
@@ -626,13 +627,8 @@ impl eframe::App for SdcApp {
         self.meshes.poll();
         self.archives
             .page_shown(crate::ui::header::archives_view_active(&ctx));
-        // Without a project the settings' export folder is not a mod's, so Create offers none.
-        self.archives.set_project_export(
-            self.model
-                .root
-                .as_ref()
-                .and_then(|_| self.model.export_folder_ref()),
-        );
+        self.archives
+            .set_project_export(self.model.project_export_ref());
         self.archives.poll();
         // Note IN14: saved in whichever view the open lands, as the rules are on a Create.
         // A path the file cannot hold is not remembered: it would send every later merge down its fallback.

@@ -1724,9 +1724,9 @@ pub struct ArchivesModel {
     filled: (String, Option<PathBuf>),
     /// Set when a new folder left a typed Name or Destination alone.
     kept: Option<Kept>,
-    /// The open project's export folder, set by `SdcApp::ui` only when it changes (`set_project_export`).
+    /// The open project's own export folder (`set_project_export`).
     pub project_export: Option<PathBuf>,
-    /// Whether `project_export` is a folder, looked up when it changes and when the Create tab comes up, never per frame.
+    /// Whether `project_export` is a folder, looked up when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
     project_export_there: bool,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
@@ -2174,7 +2174,8 @@ impl ArchivesModel {
         }
     }
 
-    /// `SdcApp::ui` hands over the open project's export folder (none without a project) when it changes.
+    /// `SdcApp::ui` hands over the open project's own export folder (none without a usable project document) every
+    /// frame; a steady frame only compares paths, with no clone and no stat.
     pub fn set_project_export(&mut self, export: Option<&Path>) {
         if self.project_export.as_deref() == export {
             return;
@@ -2191,15 +2192,22 @@ impl ArchivesModel {
     }
 
     /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
+    /// A folder that has gone since the last look changes nothing and hides the link; so does an open dialog, whose
+    /// later answer would undo this choice.
     pub fn use_project_export(&mut self) {
+        if self.picker.busy() {
+            return;
+        }
+        self.recheck_project_export();
         if let Some(folder) = self.project_export_link().map(Path::to_owned) {
             self.set_create_input(folder);
         }
     }
 
-    /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop.
+    /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop;
+    /// nothing while a dialog is open, whose later answer would undo it.
     pub fn drop_folders(&mut self, paths: &[PathBuf]) {
-        if self.tab != PageTab::Create {
+        if self.tab != PageTab::Create || self.picker.busy() {
             return;
         }
         if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
@@ -2220,7 +2228,7 @@ impl ArchivesModel {
     }
 
     /// The export folder may have been made or removed since it was last looked up.
-    fn recheck_project_export(&mut self) {
+    pub fn recheck_project_export(&mut self) {
         self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
     }
 

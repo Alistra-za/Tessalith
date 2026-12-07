@@ -1868,6 +1868,15 @@ impl AppModel {
         self.export_folder_ref().map(Path::to_owned)
     }
 
+    /// The open project's own export folder: nothing without a usable project document, whose `gui.toml` fallback
+    /// belongs to no mod.
+    pub(crate) fn project_export_ref(&self) -> Option<&Path> {
+        self.sets_doc
+            .as_ref()
+            .filter(|d| !d.read_only())
+            .and_then(|d| d.export_folder_ref())
+    }
+
     pub(crate) fn export_folder_ref(&self) -> Option<&Path> {
         match self.sets_doc.as_ref().filter(|d| !d.read_only()) {
             Some(d) => d.export_folder_ref(),

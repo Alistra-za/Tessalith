@@ -989,7 +989,7 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
         }
         ui.weak(FOLDER_HINT);
         if m.project_export_link().is_some() {
-            if ui.link(USE_EXPORT).clicked() {
+            if ui.add_enabled(!busy, egui::Link::new(USE_EXPORT)).clicked() {
                 *act = Some(Act::UseExport);
             }
         } else {
