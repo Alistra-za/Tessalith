@@ -229,7 +229,7 @@ fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
 }
 
 /// `disabled_alpha` on this page in the light theme: egui's 0.5 leaves a disabled field's text at a contrast of 2.7
-/// and a replace question's dimmed form (faded twice) at 1.6 (Note IN20).
+/// (Note IN20).
 const LIGHT_DISABLED_ALPHA: f32 = 0.85;
 
 /// The centre of the Archives view, under the shared header.
@@ -247,20 +247,53 @@ pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     }
 }
 
-/// A text edit whose box has an edge in the light theme, where the theme's `inactive.bg_stroke` is none. Only text
-/// edits take it: a button reads the same stroke.
+/// A text edit whose box has an edge in the light theme, where the theme's `inactive.bg_stroke` is none and a button
+/// reads the same stroke. The edge is painted over the box rather than set in the style, so nothing is cloned per
+/// field; egui's own hover and focus strokes stay while the field is on. It is at least one physical pixel wide:
+/// below that epaint fades the line a second time and the edge drops under 1.5:1 at 80 % zoom.
 fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
-    if ui.visuals().dark_mode {
-        return ui.add(edit);
-    }
-    let outer = std::sync::Arc::clone(ui.style());
-    let edge = ui.visuals().widgets.noninteractive.bg_stroke;
-    ui.style_mut().visuals.widgets.inactive.bg_stroke = edge;
     let r = ui.add(edit);
-    ui.set_style(outer);
+    if !ui.visuals().dark_mode && !(ui.is_enabled() && (r.hovered() || r.has_focus())) {
+        let edge = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        let width = 1.0_f32.max(1.0 / ui.ctx().pixels_per_point());
+        ui.painter().rect_stroke(
+            r.rect,
+            ui.visuals().widgets.inactive.corner_radius,
+            egui::Stroke::new(width, edge),
+            egui::StrokeKind::Inside,
+        );
+    }
     r
 }
 
+/// Whether the light theme draws helper copy in the normal text colour: a faded section, where the weak colour would
+/// be faded a second time and read at about 2:1.
+fn quiet_is_normal(ui: &egui::Ui) -> bool {
+    !ui.visuals().dark_mode && !ui.is_enabled()
+}
+
+fn quiet_color(ui: &egui::Ui) -> egui::Color32 {
+    if quiet_is_normal(ui) {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    }
+}
+
+/// `ui.weak`, except in a faded section of the light theme (Note IN20).
+fn quiet(ui: &mut egui::Ui, text: impl Into<egui::RichText>) -> egui::Response {
+    if quiet_is_normal(ui) {
+        ui.label(text.into().color(ui.visuals().text_color()))
+    } else {
+        ui.weak(text)
+    }
+}
+
+/// Whether a form section is on. While a replace question is up the whole form is already faded by its own guard,
+/// and in the light theme a second fade from the running job would take the text under 3:1.
+fn form_on(ui: &egui::Ui, m: &ArchivesModel) -> bool {
+    !m.job_running() || (!ui.visuals().dark_mode && !ui.is_enabled())
+}
 fn show_page(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     let mut act = None;
     // The filter's new text, kept apart from `act` so a click in the same frame cannot drop it.
@@ -1357,14 +1390,14 @@ fn create_form(
     let warn = ui.visuals().warn_fg_color;
     let busy = m.picker.busy();
     let not_chosen = Path::new(NOT_CHOSEN);
-    ui.add_enabled_ui(!m.job_running(), |ui| {
+    ui.add_enabled_ui(form_on(ui, m), |ui| {
         ui.set_max_width(ui.available_width().min(FORM_WIDTH));
         ui.label(egui::RichText::new("Mod folder").strong());
         let input = d.input.as_deref().unwrap_or(not_chosen);
         if path_row(ui, None, "Folder", input, "Choose the folder to pack", busy) {
             *act = Some(Act::PickInput);
         }
-        ui.weak(FOLDER_HINT);
+        quiet(ui, FOLDER_HINT);
         if m.project_export_link().is_some() {
             if ui.add_enabled(!busy, egui::Link::new(USE_EXPORT)).clicked() {
                 *act = Some(Act::UseExport);
@@ -1392,11 +1425,7 @@ fn create_form(
         };
         match folder_line {
             Some(row) => {
-                let color = if row.warn {
-                    warn
-                } else {
-                    ui.visuals().weak_text_color()
-                };
+                let color = if row.warn { warn } else { quiet_color(ui) };
                 ui.label(egui::RichText::new(row.text.as_str()).color(color));
             }
             // Each sentence's label takes one auto id when it is there, so the fields after it keep theirs (and their
@@ -1440,21 +1469,21 @@ fn create_form(
         }
         if !wide {
             if let Some(line) = m.output_line_for(d) {
-                ui.weak(line.as_ref());
+                quiet(ui, line.as_ref());
             }
         }
         if let Some(note) = m.spelling_note_for(d) {
-            ui.weak(note);
+            quiet(ui, note);
         }
         match left_out_line {
             Some(line) => {
-                ui.label(egui::RichText::new(line).color(ui.visuals().weak_text_color()));
+                ui.label(egui::RichText::new(line).color(quiet_color(ui)));
             }
             None => ui.skip_ahead_auto_ids(1),
         }
     });
     create_button(ui, m, d, act);
-    ui.add_enabled_ui(!m.job_running(), |ui| {
+    ui.add_enabled_ui(form_on(ui, m), |ui| {
         ui.set_max_width(ui.available_width().min(FORM_WIDTH));
         options(ui, m, d, act);
     });
@@ -1491,7 +1520,7 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
             *act = Some(Act::ToggleOptions);
         }
         if !open {
-            ui.weak(m.options_summary());
+            quiet(ui, m.options_summary());
         }
     });
     if !open {
@@ -1525,7 +1554,7 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
         ui.radio_value(&mut d.mode, Mode::Stored, "Not compressed");
     });
     if d.mode == Mode::Lz4 {
-        ui.weak(STORED_LINE);
+        quiet(ui, STORED_LINE);
     }
     rule_boxes(ui, m, d);
     exclude_files(ui, m, d, act);
@@ -1724,7 +1753,7 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
         let frame = ui.ctx().cumulative_frame_nr();
         ui.data_mut(|data| data.insert_temp(egui::Id::unique(OUTCOME_HIDDEN), frame));
     }
-    ui.weak(RULE_EXAMPLES);
+    quiet(ui, RULE_EXAMPLES);
 }
 
 /// A rule row or the count's status: a warning in the warning colour (the words say it too), the rest weak.
@@ -1732,7 +1761,7 @@ fn rule_row(ui: &mut egui::Ui, row: &RuleRow, warn: egui::Color32) {
     if row.warn {
         ui.colored_label(warn, row.text.as_str());
     } else {
-        ui.weak(row.text.as_str());
+        quiet(ui, row.text.as_str());
     }
 }
 
@@ -1762,7 +1791,7 @@ fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
             ui.add(egui::Label::new(key.as_str()).truncate());
         });
         if m.excepted(i) {
-            ui.weak(EXCEPTED);
+            quiet(ui, EXCEPTED);
         }
     }
     if let Some(note) = &m.exclude_note {

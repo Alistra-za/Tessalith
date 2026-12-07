@@ -1049,8 +1049,9 @@ struct Blocked {
 }
 
 impl Blocked {
-    /// The reason, naming the earlier entry's stored name. Two entries that fold to one name are the archive holding
-    /// the same name twice; two different names on one destination are an alias (a Windows short name).
+    /// The reason. Two entries whose stored names fold to one name are the archive holding that name twice, and the row
+    /// names the earlier one; two different names on one destination are a physical alias (a Windows short name), which
+    /// has no earlier name to give.
     fn why(&self, archive: &Archive, item: usize) -> Why {
         let first = archive.stored_name(self.first);
         match self.kind {

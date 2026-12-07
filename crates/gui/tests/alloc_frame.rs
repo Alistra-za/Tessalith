@@ -314,6 +314,53 @@ fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
     );
 }
 
+/// The Create tab in the light theme with Options open (four text boxes with painted edges, the page's own style
+/// override): a settled frame is not dearer than the dark one by a style clone per field (T22-05).
+#[test]
+fn a_settled_light_create_page_with_options_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    h.ctx.set_theme(eframe::egui::Theme::Light);
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.options_open = true;
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(tmp.path().join("Mod packed")),
+        ..CreateDraft::default()
+    };
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Split archives at")
+            .is_some(),
+        "Options are not open, so the frame would not measure the boxes"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled light Create frame with Options: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= LIGHT_CREATE_OPTIONS_FRAME_CALLS,
+        "a settled light Create frame made {largest} allocation calls, budget {LIGHT_CREATE_OPTIONS_FRAME_CALLS}"
+    );
+}
+
 /// The Create tab in the wide layout with a settled result (cards, plugin, removed, saving and warning rows): a frame
 /// formats no row (T19-03).
 #[test]
@@ -503,6 +550,8 @@ const CREATE_RESULT_FRAME_CALLS: u64 = 720;
 // them out through its galley cache; the label copies each text). 544 * 1.10 = 599, rounded up to two significant
 // figures.
 const CREATE_OUTCOME_FRAME_CALLS: u64 = 600;
+/// Measured 777 on 2026-12-07 (light theme, Options open, five settled frames).
+const LIGHT_CREATE_OPTIONS_FRAME_CALLS: u64 = 800;
 
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
