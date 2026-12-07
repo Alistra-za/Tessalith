@@ -687,7 +687,8 @@ impl eframe::App for SdcApp {
             self.archives.set_modal_above(
                 self.model.nav.palette.is_some()
                     || self.model.nav.sheet
-                    || self.model.dialog.is_some(),
+                    || self.model.dialog.is_some()
+                    || self.model.picker.busy(),
             );
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.

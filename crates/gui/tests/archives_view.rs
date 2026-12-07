@@ -3601,6 +3601,236 @@ fn consecutive_shift_tabs_stay_in_the_question() {
     );
 }
 
+/// T20B-R2-01: Tab from Stop and close lands on Keep going, and Enter there keeps going with the question still up.
+#[test]
+fn tab_from_stop_and_close_reaches_keep_going() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    assert!(h.state_mut().blocks_close());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Stop and close")
+        .focus();
+    h.run_steps(2);
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Stop and close")
+        .is_focused());
+    h.key_press(Key::Tab);
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Keep going")
+            .is_focused(),
+        "Tab from Stop and close did not reach Keep going"
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(!h.state().close_question, "Enter did not keep going");
+    assert!(is_asked(h.state()), "Enter answered the question");
+}
+
+/// T20B-R2-02: a question that lands while the close prompt is up leaves the prompt's focus alone.
+#[test]
+fn a_question_arriving_under_the_close_prompt_leaves_its_focus() {
+    let fx = Fx::new();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), question_files(&fx, 1));
+    h.run_steps(3);
+    assert!(h.state_mut().blocks_close());
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Keep going")
+            .is_focused(),
+        "premise: the prompt has the focus"
+    );
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), question_files(&fx, 2));
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Keep going")
+            .is_focused(),
+        "the new question took the prompt's focus"
+    );
+}
+
+/// T20B-R2-03: Escape on the focused Create tab is not an answer to the question.
+#[test]
+fn escape_on_a_page_tab_leaves_the_question() {
+    let fx = Fx::new();
+    let (mut h, path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, "Create tab").focus();
+    h.run_steps(2);
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Create tab")
+        .is_focused());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(is_asked(h.state()), "Escape on the tab declined Create");
+    assert_eq!(std::fs::read(&path).unwrap(), OLD_ARCHIVE);
+}
+
+/// T20B-R2-05: Shift+Tab from the Create tab, which registers before the panel, ends on the question's Replace and
+/// stays there on the pass after (no queued move to the tab before it).
+#[test]
+fn shift_tab_from_the_page_tab_enters_the_question_and_stays() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    start_and_wait_for_question(&mut h);
+    h.get_by_role_and_label(Role::Button, "Create tab").focus();
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    h.step();
+    h.step();
+    h.step();
+    assert!(
+        h.get_by_role_and_label(Role::Button, REPLACE_ONE)
+            .is_focused(),
+        "the focus did not stay on Replace"
+    );
+}
+
+fn question_options(fx: &Fx) -> vfs::archive::CreateOptions {
+    vfs::archive::CreateOptions {
+        input: fx.dir.path().join("Mod"),
+        name: "Mod".into(),
+        dest: fx.dir.path().join("Mod packed"),
+        max_size: 2_000_000_000,
+        mode: vfs::archive::Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    }
+}
+
+/// `n` archives `Mod0.bsa`.. that a Create would replace.
+fn question_files(fx: &Fx, n: usize) -> Vec<vfs::archive::ForeignFile> {
+    use vfs::archive::{Fate, ForeignFile, ForeignWhy, Seen};
+    (0..n)
+        .map(|i| ForeignFile {
+            fate: Some(Fate::ReplacedOrRemoved),
+            name: format!("Mod{i}.bsa"),
+            path: fx.dir.path().join("Mod packed").join(format!("Mod{i}.bsa")),
+            seen: Some(Seen {
+                len: 4096,
+                modified: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                ),
+            }),
+            why: ForeignWhy::NotOurs,
+            also_listed_by: vec!["pack-other.json".into()],
+        })
+        .collect()
+}
+
+/// The numbers of the question rows that are painted this frame.
+fn painted_question_rows(h: &H) -> Vec<usize> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.job.text.contains("will be replaced") => t
+                .galley
+                .job
+                .text
+                .strip_prefix("Mod")?
+                .split_once(".bsa")?
+                .0
+                .parse()
+                .ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The id and rect of the one accessibility node that is archive `i`'s row (its painted text runs are other nodes).
+fn question_node(h: &H, i: usize) -> (String, egui::Rect) {
+    let name = format!("Mod{i}.bsa");
+    let rows: Vec<_> = h
+        .query_all_by_label_contains(&name)
+        .filter(|n| n.accesskit_node().role() == Role::Label)
+        .filter(|n| node_text(n).is_some_and(|t| t.starts_with(&name)))
+        .map(|n| (format!("{:?}", n.accesskit_node().id()), n.rect()))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row node for {name}");
+    rows.into_iter().next().unwrap()
+}
+
+fn question_node_id(h: &H, i: usize) -> String {
+    question_node(h, i).0
+}
+
+/// T20B-R2-06: every archive of a long question is in the accessibility tree under one id for good, while only the
+/// rows near the viewport are painted.
+#[test]
+fn every_question_row_is_exposed_under_a_stable_id_and_few_are_painted() {
+    let fx = Fx::new();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), question_files(&fx, 300));
+    h.run_steps(4);
+    let painted = painted_question_rows(&h);
+    assert!(
+        !painted.is_empty() && painted.len() < 100,
+        "painted rows: {}",
+        painted.len()
+    );
+    let ids: Vec<_> = (0..300).map(|i| question_node_id(&h, i)).collect();
+    assert_eq!(
+        ids.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        300,
+        "two archives share an id"
+    );
+    h.event(egui::Event::PointerMoved(question_node(&h, 0).1.center()));
+    h.run_steps(2);
+    for _ in 0..4 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    let after = painted_question_rows(&h);
+    assert!(
+        !after.is_empty() && after.iter().all(|i| !painted.contains(i)),
+        "the wheel did not move the list: {painted:?} then {after:?}"
+    );
+    let again: Vec<_> = (0..300).map(|i| question_node_id(&h, i)).collect();
+    assert_eq!(ids, again, "a row changed its id as the list scrolled");
+}
+
+/// T20B-R2-07: the row tops are measured again when the row gap changes.
+#[test]
+fn the_question_rows_are_measured_again_when_the_row_gap_changes() {
+    let fx = Fx::new();
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().set_tab(PageTab::Create);
+    h.state_mut()
+        .show_question_for_tests(question_options(&fx), question_files(&fx, 300));
+    h.run_steps(4);
+    let between = |h: &H| question_node(h, 200).1.min.y - question_node(h, 100).1.min.y;
+    let before = between(&h);
+    h.ctx.all_styles_mut(|s| s.spacing.item_spacing.y += 6.0);
+    h.run_steps(4);
+    let grown = between(&h) - before;
+    assert!(
+        (grown - 600.0).abs() < 1.0,
+        "100 rows grew by {grown}, not by 100 gaps of 6"
+    );
+}
+
 /// T20B-04: the wheel over the dimmed form moves nothing, and the wide window's second column is off too.
 #[test]
 fn the_dimmed_form_does_not_scroll_and_the_wide_column_is_off() {

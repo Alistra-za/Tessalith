@@ -2815,6 +2815,50 @@ fn escape_in_the_palette_leaves_the_replace_question() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
+/// T20B-R2-04: a native folder picker the palette opened has the keyboard; its Escape is not the question's.
+#[test]
+fn escape_with_a_picker_open_leaves_the_replace_question() {
+    use sdc_gui::model::picker::{PickerBackend, PickerSpec};
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl PickerBackend for Held {
+        fn pick(&self, _: &PickerSpec) -> Option<std::path::PathBuf> {
+            let _ = self.0.lock().unwrap().recv();
+            None
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    let (release, gate) = std::sync::mpsc::channel();
+    h.state()
+        .model
+        .picker
+        .set_backend(std::sync::Arc::new(Held(std::sync::Mutex::new(gate))));
+    palette_search(&mut h, "Open folder");
+    let row = "Open folder…   ";
+    let mut rows: Vec<_> = h
+        .query_all_by_label_contains(row)
+        .filter(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with(row))
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "the palette's Open folder… row");
+    rows.pop().unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().model.picker.busy(), "premise: the dialog is open");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().archives.asked(), "Escape declined the question");
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+    release.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.state().model.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// T20B-02: with the window's close prompt up, the keys answer it, not the question.
 #[test]
 fn the_close_prompt_has_the_keyboard_over_the_replace_question() {

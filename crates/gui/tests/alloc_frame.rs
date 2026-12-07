@@ -457,10 +457,23 @@ fn a_settled_replace_question_with_many_rows_stays_within_its_allocation_budget(
         files,
     );
     app_harness::quiet(&mut h);
+    let painted = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|c| {
+            matches!(&c.shape, eframe::egui::Shape::Text(t)
+                if t.galley.job.text.contains("will be replaced"))
+        })
+        .count();
+    assert!(
+        (1..100).contains(&painted),
+        "{painted} rows are painted, so the frame would not measure a virtualized list"
+    );
     assert!(
         h.query_by_label_contains("Mod0.bsa").is_some()
-            && h.query_by_label_contains("Mod299.bsa").is_none(),
-        "the first rows are drawn and the last are not, so the frame would not measure the list"
+            && h.query_by_label_contains("Mod299.bsa").is_some(),
+        "every archive is in the accessibility tree, painted or not (T20B-R2-06)"
     );
     let calls: Vec<u64> = (0..5)
         .map(|_| {
@@ -478,9 +491,10 @@ fn a_settled_replace_question_with_many_rows_stays_within_its_allocation_budget(
     );
 }
 
-// Measured 2026-12-07, 5 frames: 1195 calls in each (the panel with its visible rows and the dimmed form). 1195 * 1.10 =
-// 1315, rounded up to two significant figures.
-const QUESTION_FRAME_CALLS: u64 = 1_400;
+// Measured 2026-12-07, 5 frames: 1757 calls in each (the panel with its visible rows, the dimmed form, and an
+// accessibility node for each of the 300 archives, about 2 calls a row, which the harness has on: 1195 calls before
+// the off-screen rows were exposed, T20B-R2-06). 1757 * 1.10 = 1933, rounded up to two significant figures.
+const QUESTION_FRAME_CALLS: u64 = 2_000;
 
 // Measured 2026-12-06, 5 frames: 646 calls in each. 646 * 1.10 = 711, rounded up to two significant figures.
 const CREATE_RESULT_FRAME_CALLS: u64 = 720;

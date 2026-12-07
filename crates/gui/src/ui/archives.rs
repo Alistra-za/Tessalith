@@ -268,6 +268,7 @@ fn show_page(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     if m.tab == PageTab::Create {
         // Checks the draft only when a field changed since the last frame.
         m.refresh_check();
+        question_keys(ui, m);
     }
     super::panel_ids::top(ui, "archives-bar").show(ui, |ui| bar(ui, m, &mut act));
     if m.tab == PageTab::Create {
@@ -1014,11 +1015,33 @@ pub const DONT_REPLACE: &str = "Don't replace";
 /// Why Replace is off while a row's time could not be read.
 const REPLACE_NEEDS_TIME: &str = "Replace needs every archive's date and time to show.";
 
+/// Where the question's two buttons leave their ids for `question_keys`: Replace (while it is on) and Don't replace.
+fn question_stops_slot() -> egui::Id {
+    egui::Id::unique("archives-question-stops")
+}
+
+/// Tab inside the replace question, read before the bar and the form register their controls: a control that holds
+/// the focus queues the move to its neighbour when it registers, and a request made after that leaves the queued move
+/// standing for the next pass. With a modal layer open or the close prompt up the question reads no key.
+fn question_keys(ui: &egui::Ui, m: &ArchivesModel) {
+    if !m.asked() || m.modal_above() || m.close_question {
+        return;
+    }
+    let [replace, no] = ui
+        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(question_stops_slot()))
+        .unwrap_or_default();
+    if let Some(no) = no {
+        question_tabs(ui, replace, no);
+    }
+}
+
 /// The replace question (IL9, Note IN19): the destination folder, a row for each archive and the two answers, above the
 /// form, which stays below it dimmed and off while the job waits. Don't replace takes the focus when each question
-/// comes up, answers on Enter and on Escape, and Tab never leaves the two buttons. While a modal layer is open
-/// (`quiet`) or the window's close prompt is up (`close`), the panel reads no key, and with the close prompt up its
-/// buttons are off, so the prompt has the keyboard; the focus comes back to Don't replace when that prompt is answered.
+/// comes up, answers on Enter, and on Escape while one of the two buttons holds the focus (or held it on the pass
+/// before, which Escape's own focus loss hides); Tab never leaves the two buttons. While a modal layer is open
+/// (`quiet`) or the window's close prompt is up (`close`), the panel reads no key and takes no focus, and with the
+/// close prompt up its buttons are off, so the prompt has the keyboard; the focus comes back to Don't replace when that
+/// prompt is answered.
 fn question_panel(
     ui: &mut egui::Ui,
     q: &Question,
@@ -1027,22 +1050,19 @@ fn question_panel(
     close: bool,
 ) {
     let focused_for = egui::Id::unique("archives-question-focus");
-    let stops_slot = egui::Id::unique("archives-question-stops");
+    let owed_slot = egui::Id::unique("archives-question-focus-owed");
+    let held_slot = egui::Id::unique("archives-question-held");
     let close_slot = egui::Id::unique("archives-question-close");
+    let live = !quiet && !close;
     let was_close = ui.data(|d| d.get_temp::<bool>(close_slot)).unwrap_or(false);
     if was_close != close {
         ui.data_mut(|d| d.insert_temp(close_slot, close));
-    }
-    // Before any button registers for traversal: egui has already read this frame's Tab into a move that the
-    // registration would carry out.
-    if !quiet {
-        let [replace, no] = ui
-            .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(stops_slot))
-            .unwrap_or_default();
-        if let Some(no) = no {
-            question_tabs(ui, replace, no);
+        if was_close {
+            ui.data_mut(|d| d.insert_temp(owed_slot, true));
         }
     }
+    let held_before = ui.data(|d| d.get_temp::<bool>(held_slot)).unwrap_or(false);
+    let mut holds_focus = false;
     ui.add_enabled_ui(!close, |ui| {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1067,31 +1087,46 @@ fn question_panel(
                 if no.clicked() {
                     *act = Some(Act::AnswerReplace(false));
                 }
-                let first = ui.data_mut(|d| {
-                    let last = d.get_temp::<u64>(focused_for);
-                    d.insert_temp(focused_for, q.serial);
-                    last != Some(q.serial)
-                });
-                if first || (was_close && !close) {
-                    ui.memory_mut(|m| m.request_focus(no.id));
+                // Under a modal layer or the close prompt the focus is not ours to take, and the claim on it
+                // (a new question, the prompt answered) waits for the first pass that is.
+                if live {
+                    let take = ui.data_mut(|d| {
+                        let last = d.get_temp::<u64>(focused_for);
+                        d.insert_temp(focused_for, q.serial);
+                        let owed = d.remove_temp::<bool>(owed_slot).unwrap_or(false);
+                        last != Some(q.serial) || owed
+                    });
+                    if take {
+                        ui.memory_mut(|m| m.request_focus(no.id));
+                    }
                 }
+                holds_focus = no.has_focus() || (q.can_replace && replace.has_focus());
                 ui.data_mut(|d| {
-                    *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(stops_slot) =
-                        [q.can_replace.then_some(replace.id), Some(no.id)]
+                    *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(question_stops_slot()) =
+                        [q.can_replace.then_some(replace.id), Some(no.id)];
+                    d.insert_temp(held_slot, holds_focus);
                 });
             });
         });
     });
-    if !quiet && !close && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    if live
+        && (held_before || holds_focus)
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         *act = Some(Act::AnswerReplace(false));
     }
 }
 
-/// The rows' tops for one question at one width and font (the last entry is the total), laid out once.
+/// What a row's measured height depends on besides the question, its width and its font: the display scale, the row
+/// gap, and the font's own row height and widest glyph (a changed font definition moves them).
+type RowGeometry = [u32; 4];
+
+/// The rows' tops for one question at one width and font (the last entry is the total) and each row's text for the
+/// accessibility tree, laid out once.
 struct QuestionLayout {
-    key: (u64, i32, egui::FontId),
+    key: (u64, i32, egui::FontId, RowGeometry),
     tops: Vec<f32>,
+    texts: Vec<String>,
 }
 
 /// One row as a single label: name, size and date, fate and reason, with a foreign reason in the warning colour and
@@ -1123,8 +1158,9 @@ fn question_job(
     job
 }
 
-/// The rows of the question in a list. Their heights are measured once per question, width and font, and only the rows
-/// that meet the viewport are built and drawn; the space of the others is left empty, so the scroll bar is exact.
+/// The rows of the question in a list. Their heights are measured once per question, width, font and geometry, and only
+/// the rows that meet the viewport are laid out and painted. Every row, painted or not, is a widget under an id of its
+/// own row number, so the accessibility tree lists every archive and a row keeps its id as the list scrolls.
 fn question_rows(ui: &mut egui::Ui, q: &Question) {
     let height = ui.ctx().content_rect().height() * super::dialogs::DIALOG_LIST_SHARE;
     egui::ScrollArea::vertical()
@@ -1133,7 +1169,6 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
         .auto_shrink([false, true])
         .show_viewport(ui, |ui, viewport| {
             let gap = ui.spacing().item_spacing.y;
-            ui.spacing_mut().item_spacing.y = 0.0;
             let width = ui.available_width();
             let font = egui::TextStyle::Body.resolve(ui.style());
             let colors = [
@@ -1141,23 +1176,33 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 ui.visuals().weak_text_color(),
                 ui.visuals().warn_fg_color,
             ];
-            let key = (q.serial, width.round() as i32, font.clone());
+            let [row_height, glyph] =
+                ui.fonts_mut(|f| [f.row_height(&font), f.glyph_width(&font, 'W')]);
+            let geometry = [
+                ui.ctx().pixels_per_point().to_bits(),
+                gap.to_bits(),
+                row_height.to_bits(),
+                glyph.to_bits(),
+            ];
+            let key = (q.serial, width.round() as i32, font.clone(), geometry);
             let slot = egui::Id::unique("archives-question-layout");
             let kept: Option<std::sync::Arc<QuestionLayout>> = ui.data(|d| d.get_temp(slot));
             let layout = match kept {
                 Some(k) if k.key == key => k,
                 _ => {
                     let mut tops = Vec::with_capacity(q.rows.len() + 1);
+                    let mut texts = Vec::with_capacity(q.rows.len());
                     let mut y = 0.0;
                     for row in &q.rows {
                         tops.push(y);
                         let galley = ui
                             .painter()
                             .layout_job(question_job(row, &font, colors, width));
+                        texts.push(galley.text().to_owned());
                         y += galley.size().y + gap;
                     }
                     tops.push(y);
-                    let built = std::sync::Arc::new(QuestionLayout { key, tops });
+                    let built = std::sync::Arc::new(QuestionLayout { key, tops, texts });
                     ui.data_mut(|d| d.insert_temp(slot, built.clone()));
                     built
                 }
@@ -1169,12 +1214,40 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 .saturating_sub(1)
                 .min(n);
             let last = layout.tops.partition_point(|&t| t < viewport.max.y).min(n);
-            ui.add_space(layout.tops[first]);
-            for row in &q.rows[first..last] {
-                ui.add(egui::Label::new(question_job(row, &font, colors, width)));
-                ui.add_space(gap);
+            let (_, content) = ui.allocate_space(egui::vec2(width, layout.tops[n]));
+            let enabled = ui.is_enabled();
+            // Like a label's: the text can be selected and copied, and the drag does not take the Tab focus.
+            let mut select = egui::Sense::click_and_drag();
+            select -= egui::Sense::FOCUSABLE;
+            for i in 0..n {
+                let rect = egui::Rect::from_min_size(
+                    content.min + egui::vec2(0.0, layout.tops[i]),
+                    egui::vec2(width, layout.tops[i + 1] - layout.tops[i] - gap),
+                );
+                let painted = (first..last).contains(&i);
+                let sense = if painted {
+                    select
+                } else {
+                    egui::Sense::hover()
+                };
+                let response = ui.interact(rect, ui.scope_id().with(i), sense);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Label, enabled, layout.texts[i].as_str())
+                });
+                if painted {
+                    let galley = ui
+                        .painter()
+                        .layout_job(question_job(&q.rows[i], &font, colors, width));
+                    egui::text_selection::LabelSelectionState::label_text_selection(
+                        ui,
+                        &response,
+                        rect.min,
+                        galley,
+                        colors[0],
+                        egui::Stroke::NONE,
+                    );
+                }
             }
-            ui.add_space(layout.tops[n] - layout.tops[last]);
         });
 }
 
