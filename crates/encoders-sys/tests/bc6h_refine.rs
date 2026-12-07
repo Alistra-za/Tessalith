@@ -985,7 +985,13 @@ fn generated_value(seed: u32) -> ValueBlock {
 #[test]
 fn value_refine_matches_rust_on_witnesses() {
     let cases = value_cases();
-    for prefix in ["current_model_value_", "tie_value_", "seed_0_control_value"] {
+    for prefix in [
+        "current_model_value_",
+        "tie_value_",
+        "seed_0_control_value",
+        "fallback_",
+        "texel0_lower_",
+    ] {
         assert!(
             cases.iter().any(|c| c.name.starts_with(prefix)),
             "no {prefix} witness"

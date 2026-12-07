@@ -412,15 +412,18 @@ fn the_lower_half_fallback_has_its_own_candidates() {
     assert_eq!(lower.0, 7);
     let mut terr = [0; 16];
     let mut indexed = model;
+    let mut hooks = SelectHooks::default();
     assert!(reindex_regions(
         &InRange,
         &sp,
         &mut indexed,
         &mut terr,
         1,
-        &mut SelectHooks::default()
+        &mut hooks
     ));
     assert_eq!((indexed.idx[0], terr[0]), lower);
+    // 16 texels, then texel 0 again over the lower half: a texel 0 limited to the lower half from the start makes 16.
+    assert_eq!(hooks.counts.selects, 17);
 
     let mut no_fallback = SelectHooks {
         mutation: Some(Mutation::NoFallback),

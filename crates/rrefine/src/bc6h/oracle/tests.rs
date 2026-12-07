@@ -275,6 +275,23 @@ mod mutation_cases {
                 );
             }
         }
+        assert!(!TEXEL0_LOWER_VALUE.is_empty());
+        for witness in TEXEL0_LOWER_VALUE {
+            let (base, src) = fallback_block(witness);
+            let exact = refine_value_block(&src, &base);
+            for mutation in [
+                Mutation::NoLowerRetry,
+                Mutation::LowerFirst,
+                Mutation::LowerNoFallback,
+            ] {
+                assert_ne!(
+                    mutate_value(&src, &base, mutation),
+                    exact,
+                    "{} {mutation:?}",
+                    witness.name
+                );
+            }
+        }
         for (mutation, seeds) in [
             (Mutation::StaleStart, CURRENT_MODEL_HDR),
             (Mutation::TieLe, TIE_HDR),
@@ -307,15 +324,22 @@ mod mutation_cases {
             assert_eq!(case.base, base, "{name}");
             assert_eq!(case.src, src.map(|rgb| rgb.map(h2f)), "{name}");
         }
-        assert!(!FALLBACK_VALUE.is_empty());
-        for witness in FALLBACK_VALUE {
+        assert!(!FALLBACK_VALUE.is_empty() && !TEXEL0_LOWER_VALUE.is_empty());
+        for (witness, prefix) in FALLBACK_VALUE
+            .iter()
+            .map(|w| (w, "fallback_"))
+            .chain(TEXEL0_LOWER_VALUE.iter().map(|w| (w, "texel0_lower_")))
+        {
             let name = witness.name;
-            assert!(name.starts_with("fallback_"), "{name}");
+            assert!(name.starts_with(prefix), "{name}");
             let (base, src) = fallback_block(witness);
             let case = value.iter().find(|case| case.name == name).expect(name);
             assert_eq!((case.base, case.src), (base, src), "{name}");
             assert_eq!(unpack(&base).unwrap().mode, witness.mode, "{name}");
-            assert!(witness.texel != 0 && src[witness.texel] == FALLBACK_SOURCE);
+            assert!(src[witness.texel] == FALLBACK_SOURCE, "{name}");
+            // FALLBACK_VALUE plants away from the anchor; TEXEL0_LOWER_VALUE at region 0's anchor, texel 0.
+            assert_eq!(witness.texel == 0, prefix == "texel0_lower_", "{name}");
+            assert!(prefix == "fallback_" || !witness.red_only, "{name}");
             // In range (every stored half at most 1.0) and on the Grid, so production refines it with `InRange`.
             assert!(
                 src.iter()

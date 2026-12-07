@@ -3062,11 +3062,12 @@ export void CompressBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 ds
 //
 // Ports crates/rrefine's unsigned BC6H search (plan 3.4-bc6h-ispc-refine D1 and D4). Its tests measure the output
 // equal to rrefine's on SSE2, AVX2 and AVX-512; a difference would be reported with its quality effect, not refused
-// (BI-C8). The value metric is integer arithmetic; the HDR and luminance sums keep Rust's order and association;
-// every inexact product feeding an add or subtract passes bc6r_bar or bc6r_barf, which OR the
-// export's fp_barrier (the host always passes 0) into its bits: an identity the compiler cannot prove, so the backend
-// cannot fuse the product into an FMA on AVX2 and AVX-512 as it otherwise does. No floating-point division, sqrt, rcp,
-// rsqrt or stdlib half conversion.
+// (BI-C8). The value metric is integer arithmetic (the re-index's double pre-select, D11, only ranks entries); the
+// HDR and luminance sums and the pre-select's double sums keep Rust's order and association; every inexact product
+// feeding an add or subtract, and each of the pre-select's squares and partial sums, passes bc6r_bar or bc6r_barf,
+// which OR the export's fp_barrier (the host always passes 0) into its bits: an identity the compiler cannot prove,
+// so the backend cannot fuse the product into an FMA on AVX2 and AVX-512 as it otherwise does, nor reassociate a
+// barred sum. No floating-point division, sqrt, rcp, rsqrt or stdlib half conversion.
 
 // One per block, 112 bytes, no implicit padding (the shim and the Rust mirror assert the layout).
 struct bc6h_refine_probe
@@ -3672,11 +3673,99 @@ inline void bc6r_value_errors(uint64 elo[16], uint64 ehi[16], const varying bc6r
     }
 }
 
+// D11's double error of one palette entry e for the scaled source s (metric.rs double_sum): the f32 differences
+// widened to f64, squared, summed (R + G) + B. On the Grid a difference has at most 24 significant bits, so each square
+// is exact; the barriers on the squares and on the partial sum keep fast-math from fusing or reassociating it, so the
+// sum is bit-identical to Rust's on every target.
+inline double bc6r_double_sum(const float s[], const float e[], uniform int64 fp_barrier)
+{
+    double q[3];
+    for (uniform int c = 0; c < 3; c++)
+    {
+        double diff = (double)(s[c] - e[c]);
+        q[c] = bc6r_bar(diff * diff, fp_barrier);
+    }
+    return bc6r_bar(q[0] + q[1], fp_barrier) + q[2];
+}
+
+// D11's pre-select (metric.rs InRange::select) for the scaled source s over palette entries 0 .. lim of d0, or of d1
+// on r1 lanes (each scaled as bc6r_value_texel scales a decode). w, the first entry with the least double sum, is
+// scored exactly. An entry whose sum lies at most 8 doubles above w's is a candidate, unless it comes after w and
+// decodes as w (its exact error equals w's, so it never wins); with a candidate the pick is the exact first of the
+// least over w and the candidates in index order. The double sums are within two roundings of the exact errors, so
+// the pick is the exhaustive one. Returns the entry and its exact error in err (low, high). Cost: lim double sums and
+// one exact score per call; the slow path (any candidate) adds one exact score per candidate and w's again.
+inline int bc6r_preselect(uint64 err[2], const float s[], const float d0[], const float d1[], bool r1, int lim,
+    uniform int64 fp_barrier)
+{
+    double dk[16];
+    int w = 0;
+    double dw = 0;
+    for (uniform int k = 0; k < 16; k++)
+    {
+        if (k < lim)
+        {
+            float e[3];
+            for (uniform int c = 0; c < 3; c++) e[c] = r1 ? d1[3 * k + c] : d0[3 * k + c];
+            dk[k] = bc6r_double_sum(s, e, fp_barrier);
+            if (k == 0 || dk[k] < dw)
+            {
+                w = k;
+                dw = dk[k];
+            }
+        }
+    }
+    float wd[3];
+    for (uniform int c = 0; c < 3; c++) wd[c] = r1 ? d1[3 * w + c] : d0[3 * w + c];
+    // Non-negative doubles order as their bits.
+    uint64 limit = intbits(dw) + 8;
+    uint32 cand = 0;
+    for (uniform int k = 0; k < 16; k++)
+    {
+        if (k < lim && k != w && intbits(dk[k]) <= limit)
+        {
+            bool twin = k > w;
+            for (uniform int c = 0; c < 3; c++)
+                twin = twin && intbits(r1 ? d1[3 * k + c] : d0[3 * k + c]) == intbits(wd[c]);
+            if (!twin) cand |= (uint32)1 << k;
+        }
+    }
+    err[0] = 0;
+    err[1] = 0;
+    for (uniform int c = 0; c < 3; c++) bc6r_add_square(err, bc6r_units(s[c] - wd[c]));
+    int best = w;
+    if (cand != 0)
+    {
+        cand |= (uint32)1 << w;
+        bool first = true;
+        for (uniform int k = 0; k < 16; k++)
+        {
+            if (((cand >> k) & 1) != 0)
+            {
+                uint64 acc[2];
+                acc[0] = 0;
+                acc[1] = 0;
+                for (uniform int c = 0; c < 3; c++)
+                    bc6r_add_square(acc, bc6r_units(s[c] - (r1 ? d1[3 * k + c] : d0[3 * k + c])));
+                if (first || bc6r_less(acc, err))
+                {
+                    best = k;
+                    err[0] = acc[0];
+                    err[1] = acc[1];
+                    first = false;
+                }
+            }
+        }
+    }
+    return best;
+}
+
 // rrefine's reindex_regions (search.rs) on the Grid value metric: each texel of a region in rmask takes its best palette
-// entry by the true error, the first of equal errors, and its error in (elo, ehi); then normalise_anchors. Region 0's
-// anchor (texel 0) takes the upper half only through the swap; when that swap breaks a delta, texel 0 falls back to its
-// best lower-half entry. False when no anchor form is valid; m is then unspecified. Cost: one palette per region in
-// rmask, then per re-indexed texel 16 (one region) or 8 (two) entries of three squares.
+// entry by the true error, the first of equal errors (bc6r_preselect), and its error in (elo, ehi); then
+// normalise_anchors. Region 0's anchor (texel 0) takes the upper half only through the swap; when that swap breaks a
+// delta, texel 0 is selected again over the lower half alone. False when no anchor form is valid; m is then
+// unspecified. Cost: one palette per region in rmask, then one pre-select per re-indexed texel over 16 (one region) or
+// 8 (two) entries, and a second one of texel 0 over the lower half when the first normalise fails.
 inline bool bc6r_reindex(varying bc6r_model* uniform m, uint64 elo[16], uint64 ehi[16], const float sv[48],
     uniform int rmask, uniform int64 fp_barrier)
 {
@@ -3694,46 +3783,15 @@ inline bool bc6r_reindex(varying bc6r_model* uniform m, uint64 elo[16], uint64 e
             for (uniform int i = 0; i < 48; i++) dp[r][i] = bc6r_barf(bc6r_h2f(pal[i]) * 255.0f, fp_barrier);
         }
     }
-    int lower_k = 0;
-    uint64 lower_lo = 0;
-    uint64 lower_hi = 0;
     for (uniform int t = 0; t < 16; t++)
     {
         int r = bc6r_region_of(m, t);
         if (((rmask >> r) & 1) != 0)
         {
-            int best = 0;
-            uint64 blo = 0;
-            uint64 bhi = 0;
-            for (uniform int k = 0; k < 16; k++)
-            {
-                if (k < n)
-                {
-                    uint64 acc[2];
-                    acc[0] = 0;
-                    acc[1] = 0;
-                    for (uniform int c = 0; c < 3; c++)
-                    {
-                        float d = r == 0 ? dp[0][3 * k + c] : dp[1][3 * k + c];
-                        bc6r_add_square(acc, bc6r_units(sv[3 * t + c] - d));
-                    }
-                    if (k == 0 || acc[1] < bhi || (acc[1] == bhi && acc[0] < blo))
-                    {
-                        best = k;
-                        blo = acc[0];
-                        bhi = acc[1];
-                    }
-                    if (t == 0 && k + 1 == half)
-                    {
-                        lower_k = best;
-                        lower_lo = blo;
-                        lower_hi = bhi;
-                    }
-                }
-            }
-            m->idx[t] = best;
-            elo[t] = blo;
-            ehi[t] = bhi;
+            uint64 acc[2];
+            m->idx[t] = bc6r_preselect(acc, &sv[3 * t], dp[0], dp[1], r != 0, n, fp_barrier);
+            elo[t] = acc[0];
+            ehi[t] = acc[1];
         }
     }
     // Normalised into nm: bc6r_normalise_anchors leaves its output unspecified on failure, and the fallback starts from
@@ -3742,9 +3800,11 @@ inline bool bc6r_reindex(varying bc6r_model* uniform m, uint64 elo[16], uint64 e
     bool ok = bc6r_normalise_anchors(&nm, m);
     if (!ok && (rmask & 1) != 0 && m->idx[0] >= half)
     {
-        m->idx[0] = lower_k;
-        elo[0] = lower_lo;
-        ehi[0] = lower_hi;
+        // Texel 0 is in region 0; the lower half gets its own winner and candidates.
+        uint64 acc[2];
+        m->idx[0] = bc6r_preselect(acc, &sv[0], dp[0], dp[1], false, half, fp_barrier);
+        elo[0] = acc[0];
+        ehi[0] = acc[1];
         ok = bc6r_normalise_anchors(&nm, m);
     }
     if (ok) *m = nm;

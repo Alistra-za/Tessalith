@@ -113,7 +113,19 @@ pub const FALLBACK_VALUE: &[FallbackWitness] = &[
     fw("fallback_m2_s128_t9", 128, 2, 9, true),
 ];
 
-/// The base and stored source of a `FALLBACK_VALUE` witness.
+// Blocks whose final bytes depend on texel 0's lower-half fallback in the Grid re-index: they change when a failed
+// first `normalise_anchors` refuses the move, when texel 0 is limited to the lower half from the start, and when the
+// fallback's own pre-select skips its slow path. From a search of 2^16 seeds in order, each over the 14 modes with
+// `FALLBACK_SOURCE` at texel 0 (917,504 blocks): 439,467 changed under the first, 297,265 under the second, 809 under
+// the third and 627 under all three; kept: the first one-region and the first three two-region blocks of those 627.
+pub const TEXEL0_LOWER_VALUE: &[FallbackWitness] = &[
+    fw("texel0_lower_m13_s168", 168, 13, 0, false),
+    fw("texel0_lower_m4_s342", 342, 4, 0, false),
+    fw("texel0_lower_m4_s811", 811, 4, 0, false),
+    fw("texel0_lower_m6_s2509", 2509, 6, 0, false),
+];
+
+/// The base and stored source of a `FALLBACK_VALUE` or `TEXEL0_LOWER_VALUE` witness.
 pub fn fallback_block(witness: &FallbackWitness) -> ([u8; 16], [[f32; 3]; 16]) {
     let base = random_block(witness.seed, witness.mode);
     let decoded = decode(&unpack(&base).unwrap());
@@ -197,14 +209,19 @@ pub fn value_cases() -> Vec<ValueCase> {
                 value_case(name, base, src)
             }),
     );
-    cases.extend(FALLBACK_VALUE.iter().map(|witness| {
-        let (base, src) = fallback_block(witness);
-        ValueCase {
-            name: witness.name,
-            src,
-            base,
-        }
-    }));
+    cases.extend(
+        FALLBACK_VALUE
+            .iter()
+            .chain(TEXEL0_LOWER_VALUE)
+            .map(|witness| {
+                let (base, src) = fallback_block(witness);
+                ValueCase {
+                    name: witness.name,
+                    src,
+                    base,
+                }
+            }),
+    );
     cases
 }
 

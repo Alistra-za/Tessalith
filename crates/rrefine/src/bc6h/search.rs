@@ -41,6 +41,12 @@ pub(super) enum Mutation {
     NoFallback,
     /// The Grid pre-select skips a later entry whose R alone equals the double winner's decode.
     DuplicateRedOnly,
+    /// A failed first `normalise_anchors` refuses the move: texel 0 never falls back to the lower half.
+    NoLowerRetry,
+    /// Texel 0 is selected over the lower half from the start, so it never takes the upper half through the swap.
+    LowerFirst,
+    /// Texel 0's lower-half fallback takes its double winner and skips the slow path.
+    LowerNoFallback,
 }
 
 #[derive(Default)]
@@ -96,14 +102,35 @@ fn reindex_regions<M: Metric>(
         if rmask & (1 << r) == 0 {
             continue;
         }
-        (m.idx[t], terr[t]) = metric.select(&sp[t], &dp[r][..n], hooks);
+        let entries = &dp[r][..n];
+        #[cfg(test)]
+        let entries = if t == 0 && hooks.mutation == Some(Mutation::LowerFirst) {
+            &dp[r][..half]
+        } else {
+            entries
+        };
+        (m.idx[t], terr[t]) = metric.select(&sp[t], entries, hooks);
     }
     if let Some(nm) = normalise_anchors(m) {
         *m = nm;
         return true;
     }
+    #[cfg(test)]
+    if hooks.mutation == Some(Mutation::NoLowerRetry) {
+        return false;
+    }
     if rmask & 1 != 0 && usize::from(m.idx[0]) >= half {
+        #[cfg(test)]
+        let saved = hooks.mutation;
+        #[cfg(test)]
+        if saved == Some(Mutation::LowerNoFallback) {
+            hooks.mutation = Some(Mutation::NoFallback);
+        }
         (m.idx[0], terr[0]) = metric.select(&sp[0], &dp[0][..half], hooks);
+        #[cfg(test)]
+        {
+            hooks.mutation = saved;
+        }
         if let Some(nm) = normalise_anchors(m) {
             *m = nm;
             return true;

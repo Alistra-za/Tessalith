@@ -399,6 +399,26 @@ fn the_slow_path_reaches_one_representable_value_higher() {
     assert_eq!((counts.slow, counts.exact_scores), (1, 2));
 }
 
+#[test]
+fn the_window_holds_eight_doubles_and_not_nine() {
+    // Hand values (t5a review): zero source, winner [1, 0, 0] with double sum 1 (ulp 2^-52). [1, 2^-25, 2^-25] sums to
+    // 1 + 8 * 2^-52, the window's last double, so it is scored exactly; [1, 3 * 2^-26, 0] sums to 1 + 9 * 2^-52, just
+    // outside. Both have a larger exact error, so the winner stays.
+    let s = [0.0; 3];
+    let w = [1.0, 0.0, 0.0];
+    for (other, gap, exact_scores) in [
+        ([1.0, 2f32.powi(-25), 2f32.powi(-25)], 8, 2),
+        ([1.0, 3.0 * 2f32.powi(-26), 0.0], 9, 1),
+    ] {
+        let entries = [w, other];
+        let [dw, dx] = entries.map(|d| double_sum(&s, &d).to_bits());
+        assert_eq!(dx - dw, gap);
+        let (pick, counts) = grid_select(&s, &entries);
+        assert_eq!(pick, (0, InRange.texel(&s, &w)));
+        assert_eq!(counts.exact_scores, exact_scores, "gap {gap}");
+    }
+}
+
 /// A grid value within a few thousand units of `x` at a random scale, at least 0.
 fn near(rng: &mut Rng, x: f32) -> f32 {
     let width = rng.below(13);
