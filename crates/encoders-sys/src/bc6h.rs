@@ -297,8 +297,10 @@ impl Bc6hRefineItems {
 
 /// BC6H Max refine of one 4-row band of a `width`-wide RGBA16F mip (raw half bits, row-major): `out` holds the band's
 /// ISPC base blocks in raster order and is rewritten in place. A block that does not unpack (a reserved mode) is left.
-/// On the value route every block that unpacks and is not kept takes `rrefine`'s MaxValue joint search; the peak route
-/// makes no move yet (the `shortcut:` in `RefineBlocksBC6H_ispc`), so its blocks keep their bytes. The kernel takes
+/// On the value route every block that unpacks and is not kept takes `rrefine`'s MaxValue joint search; on the peak
+/// route every block that unpacks takes `rrefine`'s MaxPeak search (neighbour, then joint moves, with peak admission
+/// against `qmask`). The re-pick is not run yet (the
+/// `shortcut:` in `RefineBlocksBC6H_ispc`), so `MaxRepick` writes what `Max` writes. The kernel takes
 /// the blocks grouped by region count and partition (`bc6h_band_key`), which writes the bytes raster order writes.
 /// Panics when `width` is not a positive multiple of 4, a slice has the wrong length (`rgba_f16` 4 rows, `out` 16 bytes
 /// per block, `tones` 0x7C00 rows, every other slice one entry per block), a peak-route source RGB half exceeds
@@ -346,8 +348,8 @@ pub enum Bc6hBandOrder {
 }
 
 /// Test only. `bc6h_refine_band_on` with any item mask, returning the kernel's per-block report: the error of the block
-/// it wrote (the value error on the value route, the HDR error and the guard floors on the peak route), status 1 for a
-/// block that does not unpack, and `pack(unpack(base))`. A kept block's report is all zero, also when its base does not
+/// it wrote (the value error on the value route, the HDR error on the peak route), on the peak route the guard floors
+/// of the base's decode that admission used, status 1 for a block that does not unpack, and `pack(unpack(base))`. A kept block's report is all zero, also when its base does not
 /// unpack.
 #[cfg(feature = "test-hooks")]
 pub fn bc6h_refine_band_probe_on(
@@ -416,6 +418,29 @@ pub fn bc6h_band_order(blocks: &[u8], keep: &[bool], no_repick: &[bool]) -> Vec<
 pub fn bc6h_band_permuted_flags(blocks: &[u8], keep: &[bool], no_repick: &[bool]) -> Vec<u8> {
     let flags = hook_flags(blocks, keep, no_repick);
     permuted(&flags, &band_order(blocks, &flags))
+}
+
+/// Test only. What one refine kernel call was handed: the flag bytes and the blocks (16 bytes each), in the order the
+/// kernel reads them.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bc6hKernelCall {
+    pub flags: Vec<u8>,
+    pub blocks: Vec<u8>,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static KERNEL_CALLS: std::cell::RefCell<Option<Vec<Bc6hKernelCall>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test only. Runs `f` and returns every refine kernel call it made on this thread, in order.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_record_kernel_calls(f: impl FnOnce()) -> Vec<Bc6hKernelCall> {
+    KERNEL_CALLS.with(|calls| *calls.borrow_mut() = Some(Vec::new()));
+    f();
+    KERNEL_CALLS.with(|calls| calls.borrow_mut().take().unwrap_or_default())
 }
 
 #[cfg(feature = "test-hooks")]
@@ -699,6 +724,15 @@ fn call_kernel(
     if let Some(probe) = &probe {
         assert_eq!(probe.len(), blocks, "one probe per block");
     }
+    #[cfg(feature = "test-hooks")]
+    KERNEL_CALLS.with(|calls| {
+        if let Some(calls) = calls.borrow_mut().as_mut() {
+            calls.push(Bc6hKernelCall {
+                flags: flags.to_vec(),
+                blocks: out.to_vec(),
+            });
+        }
+    });
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
     // `out` holds 16 bytes per block, which the kernel reads and rewrites; `flags` one byte per block; on the value
     // route `value_src` holds 48 floats per block and `tones` and `qmask` are null, which the kernel does not read

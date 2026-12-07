@@ -3909,20 +3909,253 @@ inline bool bc6r_value_search(varying bc6r_model* uniform cur, uint64 bytes[2], 
     return write;
 }
 
+// The neighbour moves in rrefine's order (search.rs Search::neigh), k in 0 .. BC6R_NEIGH_MOVES: endpoint (k / 12) % 2
+// of region k / 24 on channel (k / 4) % 3 by bc6r_deltas[k % 4], re-indexing that region. Per sweep a two-region block
+// tries 48 candidates and a one-region block 24 (hand values).
+#define BC6R_NEIGH_MOVES 48
+inline uniform bc6r_move bc6r_neigh(uniform int k)
+{
+    uniform bc6r_move mv;
+    uniform int r = k / 24;
+    for (uniform int q = 0; q < 4; q++) mv.sign[q] = 0;
+    mv.sign[2 * r + (k / 12) % 2] = 1;
+    mv.channels = 1 << ((k / 4) % 3);
+    mv.d = bc6r_deltas[k & 3];
+    mv.rmask = 1 << r;
+    mv.regions = r + 1;
+    return mv;
+}
+
+// The 39 tones of the halves h[0 .. 3] (R, G, B; each at most 0x7BFF) into p, channel-major: p[13 * c + exposure].
+inline void bc6r_tones(double p[], uniform const double tones[], const uint32 h[])
+{
+    for (uniform int c = 0; c < 3; c++)
+        for (uniform int x = 0; x < 13; x++) p[13 * c + x] = tones[h[c] * 13 + x];
+}
+
+// One texel's HDR error (metric.rs Hdr::texel) from prepared tones (bc6r_tones) of the source s and a decode d, in
+// bc6r_hdr_texel's order: exposures outer, channels inner, one running f64 sum from 0.
+inline double bc6r_hdr_pre(const double s[], const double d[], uniform int64 fp_barrier)
+{
+    double acc = 0;
+    for (uniform int x = 0; x < 13; x++)
+        for (uniform int c = 0; c < 3; c++)
+        {
+            double diff = s[13 * c + x] - d[13 * c + x];
+            acc = acc + bc6r_bar(diff * diff, fp_barrier);
+        }
+    return acc;
+}
+
+// rrefine's first_least (metric.rs, the HDR metric's select): the first of palette entries 0 .. lim of pp (39 prepared
+// tones each) with the least HDR error against the prepared source texel s; that error in e.
+inline int bc6r_hdr_select(double &e, const double s[], const double pp[], int lim, uniform int64 fp_barrier)
+{
+    int best = 0;
+    double least = 0;
+    for (uniform int k = 0; k < 16; k++)
+    {
+        if (k < lim)
+        {
+            double ek = bc6r_hdr_pre(s, &pp[39 * k], fp_barrier);
+            if (k == 0 || ek < least)
+            {
+                best = k;
+                least = ek;
+            }
+        }
+    }
+    e = least;
+    return best;
+}
+
+// rrefine's fold (metric.rs) of 16 HDR texel errors: ((0 + e0) + e1) + ... + e15.
+inline double bc6r_hdr_fold(const double terr[16])
+{
+    double acc = 0;
+    for (uniform int t = 0; t < 16; t++) acc = acc + terr[t];
+    return acc;
+}
+
+// rrefine's Hdr::better (metric.rs): lower, and at most old * (1 - 2^-40) (the constant is exact; the product only
+// feeds a compare).
+inline bool bc6r_hdr_better(double now, double old, uniform int64 fp_barrier)
+{
+    uniform double margin = doublebits((uniform unsigned int64)0x3FEFFFFFFFFFE000);
+    return now < old && now <= bc6r_bar(old * margin, fp_barrier);
+}
+
+// rrefine's PeakGuard::admits (guard.rs) of m's decode: every texel of qmask at or above its floor, and the block's
+// peak luminance at or above max_floor.
+inline bool bc6r_admits(const varying bc6r_model* uniform m, const float floors[16], float max_floor, uint32 qmask,
+    uniform int64 fp_barrier)
+{
+    uint32 d[48];
+    bc6r_decode(d, m);
+    bool ok = true;
+    float peak = 0;
+    for (uniform int t = 0; t < 16; t++)
+    {
+        float v = bc6r_lum(&d[3 * t], fp_barrier);
+        if (((qmask >> t) & 1) != 0 && v < floors[t]) ok = false;
+        peak = max(peak, v);
+    }
+    return ok && peak >= max_floor;
+}
+
+// rrefine's reindex_regions (search.rs) on the HDR metric: each texel of a region in rmask takes the first of its palette
+// entries with the least HDR error (bc6r_hdr_select) and that error in terr; then normalise_anchors, with texel 0's
+// lower-half retry as in bc6r_reindex. sp: the block's 16 source texels, 39 prepared tones each. False when no anchor
+// form is valid; m is then unspecified. The regions take turns in one prepared palette (pp), region 0 last, so its
+// entries are still there for the retry. Cost: per region in rmask, n x 39 tone loads, then n HDR texel errors per
+// re-indexed texel (n = 16 entries on one region, 8 on two).
+inline bool bc6r_hdr_reindex(varying bc6r_model* uniform m, double terr[16], const double sp[],
+    uniform const double tones[], uniform int rmask, uniform int64 fp_barrier)
+{
+    bool two = bc6r_regions[m->mode] == 2;
+    int n = two ? 8 : 16;
+    int half = n >> 1;
+    double pp[16 * 39];
+    for (uniform int r = 1; r >= 0; r--)
+    {
+        if (((rmask >> r) & 1) != 0 && (r == 0 || two))
+        {
+            uint32 pal[48];
+            bc6r_palette(pal, m, r);
+            for (uniform int k = 0; k < 16; k++)
+                if (k < n) bc6r_tones(&pp[39 * k], tones, &pal[3 * k]);
+            for (uniform int t = 0; t < 16; t++)
+                if (bc6r_region_of(m, t) == r) m->idx[t] = bc6r_hdr_select(terr[t], &sp[39 * t], pp, n, fp_barrier);
+        }
+    }
+    bc6r_model nm;
+    bool ok = bc6r_normalise_anchors(&nm, m);
+    if (!ok && (rmask & 1) != 0 && m->idx[0] >= half)
+    {
+        m->idx[0] = bc6r_hdr_select(terr[0], &sp[0], pp, half, fp_barrier);
+        ok = bc6r_normalise_anchors(&nm, m);
+    }
+    if (ok) *m = nm;
+    return ok;
+}
+
+// rrefine's try_move (search.rs) on the peak route, on lanes where live: the delta pre-filter of bc6r_try_move, the HDR
+// re-index, a block error better than err by Hdr::better's margin, admission by the guard floors (of the base's decode),
+// then pack; the candidate then becomes the current model with its texel errors, error and bytes. Returns whether it
+// did.
+inline bool bc6r_hdr_try_move(varying bc6r_model* uniform cur, double terr[16], double &err, uint64 bytes[2],
+    varying bc6r_model* uniform cand, bool live, uniform int rmask, const double sp[], uniform const double tones[],
+    const float floors[16], float max_floor, uint32 qmask, uniform int64 fp_barrier)
+{
+    bool ok = live;
+    if (ok)
+    {
+        bc6r_model swapped = *cand;
+        for (uniform int c = 0; c < 3; c++)
+        {
+            swapped.ep[0][0][c] = cand->ep[0][1][c];
+            swapped.ep[0][1][c] = cand->ep[0][0][c];
+        }
+        ok = bc6r_delta_fits(cand) || ((rmask & 1) != 0 && bc6r_delta_fits(&swapped));
+    }
+    double nerr[16];
+    if (ok)
+    {
+        for (uniform int t = 0; t < 16; t++) nerr[t] = terr[t];
+        ok = bc6r_hdr_reindex(cand, nerr, sp, tones, rmask, fp_barrier);
+    }
+    double e = 0;
+    if (ok)
+    {
+        e = bc6r_hdr_fold(nerr);
+        ok = bc6r_hdr_better(e, err, fp_barrier);
+    }
+    if (ok) ok = bc6r_admits(cand, floors, max_floor, qmask, fp_barrier);
+    uint64 packed[2];
+    if (ok) ok = bc6r_pack(packed, cand);
+    if (ok)
+    {
+        *cur = *cand;
+        for (uniform int t = 0; t < 16; t++) terr[t] = nerr[t];
+        err = e;
+        bytes[0] = packed[0];
+        bytes[1] = packed[1];
+    }
+    return ok;
+}
+
+// rrefine's MaxPeak search after unpack (search.rs refine with the peak guard) on lanes where live: up to 8 sweeps of the
+// neighbour moves (items 0x02) then the joint moves (items 0x08), each candidate from the current model, until a sweep
+// accepts none. s: the block's source halves; floors and max_floor: the guard floors of the base's decode for qmask
+// (bc6r_floors). Returns whether the search's bytes are written: they differ from base and a fresh score of their decode
+// is better than the base's error e0 by Hdr::better (search.rs finish); cur is then the written model. Per block: the
+// source's 624 tones once, then up to 8 sweeps of 48 + 76 (two regions) or 24 + 32 (one region) candidates.
+inline bool bc6r_hdr_search(varying bc6r_model* uniform cur, uint64 bytes[2], const uint64 base[2], bool live,
+    const uint32 s[48], const float floors[16], float max_floor, uint32 qmask, uniform const double tones[],
+    uniform int items, uniform int64 fp_barrier)
+{
+    double sp[16 * 39];
+    for (uniform int t = 0; t < 16; t++) bc6r_tones(&sp[39 * t], tones, &s[3 * t]);
+    uint32 d[48];
+    bc6r_decode(d, cur);
+    double terr[16];
+    for (uniform int t = 0; t < 16; t++) terr[t] = bc6r_hdr_texel(tones, &s[3 * t], &d[3 * t], fp_barrier);
+    double e0 = bc6r_hdr_fold(terr);
+    double err = e0;
+    bytes[0] = base[0];
+    bytes[1] = base[1];
+    bool active = live;
+    for (uniform int sweep = 0; sweep < 8; sweep++)
+    {
+        if (!any(active)) break;
+        bool accepted = false;
+        // One call site for both move lists, so bc6r_hdr_reindex is inlined once.
+        for (uniform int k = 0; k < BC6R_NEIGH_MOVES + BC6R_JOINT_MOVES; k++)
+        {
+            uniform bool neigh = k < BC6R_NEIGH_MOVES;
+            if ((items & (neigh ? 0x02 : 0x08)) == 0) continue;
+            uniform bc6r_move mv;
+            if (neigh)
+                mv = bc6r_neigh(k);
+            else
+                mv = bc6r_joint_move(k - BC6R_NEIGH_MOVES);
+            bc6r_model cand;
+            bool valid = active && bc6r_regions[cur->mode] >= mv.regions;
+            if (valid) valid = bc6r_moved(&cand, cur, &mv);
+            if (bc6r_hdr_try_move(cur, terr, err, bytes, &cand, valid, mv.rmask, sp, tones, floors, max_floor, qmask,
+                    fp_barrier))
+                accepted = true;
+        }
+        active = accepted;
+    }
+    bool write = live && (bytes[0] != base[0] || bytes[1] != base[1]);
+    if (write)
+    {
+        uint32 f[48];
+        bc6r_decode(f, cur);
+        double fresh = 0;
+        for (uniform int t = 0; t < 16; t++) fresh = fresh + bc6r_hdr_texel(tones, &s[3 * t], &f[3 * t], fp_barrier);
+        write = bc6r_hdr_better(fresh, e0, fp_barrier);
+    }
+    return write;
+}
+
 // The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
 // flags[b]: bit 0 leaves block b (no search, its probe all zero); bit 1 (Part 2) no re-pick for block b. items: 0x02
 // neighbour, 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block,
 // and runs the joint search when items has 0x08; the peak route scores the band's halves (each at most 0x7BFF) through
-// tones, with qmask (one per block) and mip_peak for the guard floors. probe may be NULL; otherwise per block: the error
-// of the block written (value_err on the value route, hdr_err, floor and max_floor on the peak route), status 1 for a
-// block that does not unpack (the rest of its probe 0), and pack(unpack(base)).
+// tones, guards the qualifying texels of qmask (one per block) with mip_peak, and runs the neighbour moves when items
+// has 0x02 and the joint moves when it has 0x08. probe may be NULL; otherwise per block: the error of the block written
+// (value_err on the value route, hdr_err on the peak route), on the peak route the guard floors of the base's decode
+// (floor, max_floor), status 1 for a block that does not unpack (the rest of its probe 0), and pack(unpack(base)).
 export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 blocks[], uniform const uint8 flags[],
     uniform bool peak, uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
     uniform float mip_peak, uniform int items, uniform int64 fp_barrier, uniform bc6h_refine_probe probe[])
 {
-    // shortcut: the value route reads only 0x08 and the peak route makes no move yet; the plan's Tasks 6 and 12 add
-    // the neighbour moves, the peak route's joint search and the re-pick.
+    // shortcut: the value route reads only 0x08 (production passes no other move bit there) and neither route runs the
+    // re-pick (0x10) yet; the plan's Task 12 adds it.
     uniform bool joint = !peak && (items & 0x08) != 0;
+    uniform bool moves = peak && (items & 0x0A) != 0;
     foreach (xx = 0 ... src->width / 4)
     {
         bool keep = (flags[xx] & 1) != 0;
@@ -3950,15 +4183,34 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
                 fin = m;
         }
 
+        // The peak route's source halves and the guard floors of the base's decode, for admission and the probe.
+        uint32 s[48];
+        float floors[16];
+        for (uniform int t = 0; t < 16; t++) floors[t] = 0;
+        float max_floor = 0;
+        if (peak && live)
+        {
+            bc6r_load(s, src, xx);
+            uint32 d[48];
+            bc6r_decode(d, &m);
+            max_floor = bc6r_floors(floors, s, d, qmask[xx], mip_peak, fp_barrier);
+            if (moves)
+            {
+                uint64 bytes[2];
+                if (bc6r_hdr_search(&fin, bytes, base, live, s, floors, max_floor, qmask[xx], tones, items, fp_barrier))
+                    for (uniform int i = 0; i < 16; i++)
+                        blocks[xx * 16 + i] = (uint8)(bytes[i >> 3] >> (8 * (i & 7)));
+                else
+                    fin = m;
+            }
+        }
+
         if (probe != NULL)
         {
             uint64 value[2];
             value[0] = 0;
             value[1] = 0;
             double hdr = 0;
-            float floors[16];
-            for (uniform int t = 0; t < 16; t++) floors[t] = 0;
-            float max_floor = 0;
             if (live)
             {
                 uint32 d[48];
@@ -3974,12 +4226,9 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
                 }
                 else
                 {
-                    uint32 s[48];
-                    bc6r_load(s, src, xx);
                     // rrefine's fold: ((0 + e0) + e1) + ... + e15.
                     for (uniform int t = 0; t < 16; t++)
                         hdr = hdr + bc6r_hdr_texel(tones, &s[3 * t], &d[3 * t], fp_barrier);
-                    max_floor = bc6r_floors(floors, s, d, qmask[xx], mip_peak, fp_barrier);
                 }
             }
             probe[xx].value_err[0] = value[0];

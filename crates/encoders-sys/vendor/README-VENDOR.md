@@ -164,6 +164,18 @@ and the header did not change.
 | encoders_avx512skx.obj | 630,202 | a5c0144f93bc9fd0d721470b2ff9d129f3019f2c405b5d26d91f75deb078f448 |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
+The refine's MaxPeak neighbour and joint search ("BC6H patch history", "Refine") rebuilt the same five files the same
+way, with a verify run giving five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and
+the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine peak) | SHA-256 (refine peak) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 1,370,005 | a2172a1145bd3b1f9d3473f8bba35788925895bc60c046b8eb70a64343012d27 |
+| encoders_avx2.obj | 1,074,497 | 37168389197cef1bbe56b926de07185e3bad6afa7c4fabcd7b7778bbf8f48efa |
+| encoders_avx512skx.obj | 777,550 | 0bda5df9378eccd3aca306644b8342c441bfab8671bf3c38d1329f964a52746f |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -694,8 +706,14 @@ code out of the mode's range is refused, never clamped. The re-index ranks each 
 sum of exact squares in a pinned order (`(R + G) + B`, barriers on the squares and the partial sum), scores the winner
 exactly, and scores exactly in index order only the entries within 8 doubles of it (bar a later entry with its
 decode), so it picks what the exhaustive exact score picks (plan D11). `tests/bc6h_refine.rs` measures its blocks equal
-to `rrefine`'s on SSE2, AVX2 and AVX-512. The peak route makes no move yet. The engine refines in-range Grid MaxValue
-blocks through the value route, which writes the blocks `rrefine` writes, so no BC6H output byte changed.
+to `rrefine`'s on SSE2, AVX2 and AVX-512. On the peak route (items 0x02 and 0x08) the refine runs `rrefine`'s MaxPeak
+search: per sweep the neighbour moves (one endpoint channel by -1, +1, -2, +2), then the joint moves, each re-indexing
+the moved regions by the first least HDR error (no pre-select: that metric is f64, summed in Rust's order with the
+products barred), accepting a candidate that beats the current error by the 2^-40 relative margin, keeps every
+qualifying texel and the block peak at or above the guard floors of the base's decode, and packs; then the final
+re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. The engine
+refines in-range Grid MaxValue blocks through the value route, which writes the blocks `rrefine` writes, and does not
+call the peak route yet, so no BC6H output byte changed.
 
 ## rgbcx patch history
 

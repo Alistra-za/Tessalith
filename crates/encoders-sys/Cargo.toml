@@ -26,6 +26,8 @@ half.workspace = true
 image.workspace = true
 # The Rust reference the BC6H refine kernel is tested against (tests/bc6h_refine.rs).
 rrefine = { workspace = true, features = ["test-hooks"] }
+# A refine kernel call on a Rayon worker's stack, as the engine makes it (tests/bc6h_refine.rs).
+rayon.workspace = true
 
 # The example's unit tests (metrics, CSV, compare) run with `cargo test`, so the gate covers them.
 [[example]]
