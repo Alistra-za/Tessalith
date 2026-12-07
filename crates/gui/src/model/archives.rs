@@ -19,7 +19,8 @@ use vfs::archive::{
     LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
 };
 use vfs::pack::{
-    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, PackError, DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, LooseReason, PackError,
+    DEFAULT_MAX_SIZE,
 };
 
 /// Files whose sizes go to the page in one message.
@@ -423,12 +424,18 @@ impl From<CreateError> for CreateFailure {
                 warnings,
                 left_out,
                 ..
-            } => CreateFailure::NothingToPack {
-                message,
-                loose,
-                warnings,
-                left_out,
-            },
+            } => {
+                let refused = loose
+                    .iter()
+                    .filter(|l| !matches!(l.reason, LooseReason::Excluded | LooseReason::AtRoot))
+                    .count();
+                CreateFailure::NothingToPack {
+                    message: nothing_to_pack_text(left_out.by_pattern, left_out.picked, refused),
+                    loose,
+                    warnings,
+                    left_out,
+                }
+            }
             CreateError::Moved { .. } => CreateFailure::Moved(message),
             CreateError::Pack(_) => CreateFailure::Other {
                 message,
@@ -510,6 +517,33 @@ struct Outcome {
 /// Shown when the folder has no file in any sub-folder.
 pub const NOTHING_IN_SUBFOLDERS: &str = "Nothing to pack. This folder has no sub-folders with files - choose the folder that holds meshes, textures and so on.";
 
+/// Why nothing can be packed, from what was left out by patterns and by hand and what cannot be packed; the one
+/// sentence the survey and a run that packed nothing both say.
+fn nothing_to_pack_text(patterns: usize, hand: usize, refused: usize) -> String {
+    if patterns + hand + refused == 0 {
+        return NOTHING_IN_SUBFOLDERS.to_owned();
+    }
+    let mut left = Vec::new();
+    if patterns > 0 {
+        left.push(format!("{patterns} by patterns"));
+    }
+    if hand > 0 {
+        left.push(format!("{hand} by hand"));
+    }
+    let mut text = String::from("Nothing to pack: every file ");
+    if !left.is_empty() {
+        let _ = write!(text, "is left out ({})", left.join(", "));
+        if refused > 0 {
+            text.push_str(" or ");
+        }
+    }
+    if refused > 0 {
+        let _ = write!(text, "cannot be packed ({refused})");
+    }
+    text.push('.');
+    text
+}
+
 fn files_text(n: usize) -> String {
     match n {
         1 => "1 file".into(),
@@ -521,31 +555,11 @@ impl Outcome {
     fn of(s: &Survey) -> Outcome {
         let (patterns, hand, refused) = (s.by_pattern, s.picked, s.refused);
         if s.eligible == 0 {
-            let text = if patterns + hand + refused == 0 {
-                NOTHING_IN_SUBFOLDERS.to_owned()
-            } else {
-                let mut left = Vec::new();
-                if patterns > 0 {
-                    left.push(format!("{patterns} by patterns"));
-                }
-                if hand > 0 {
-                    left.push(format!("{hand} by hand"));
-                }
-                let mut text = String::from("Nothing to pack: every file ");
-                if !left.is_empty() {
-                    let _ = write!(text, "is left out ({})", left.join(", "));
-                    if refused > 0 {
-                        text.push_str(" or ");
-                    }
-                }
-                if refused > 0 {
-                    let _ = write!(text, "cannot be packed ({refused})");
-                }
-                text.push('.');
-                text
-            };
             return Outcome {
-                folder: Some(RuleRow { text, warn: true }),
+                folder: Some(RuleRow {
+                    text: nothing_to_pack_text(patterns, hand, refused),
+                    warn: true,
+                }),
                 output: None,
             };
         }
@@ -730,10 +744,10 @@ fn same_folder(a: &Path, b: &Path) -> Option<bool> {
     Some(std::fs::canonicalize(a).ok()? == std::fs::canonicalize(b).ok()?)
 }
 
-/// One archive of a Create result: `<file name>  <size>  <n> files (<a> LZ4, <b> stored) · flags … · file flags …`.
+/// One archive of a Create result: `<file name>  <size>  <n> files (<a> LZ4, <b> not compressed) · flags … · file flags …`.
 pub fn created_text(a: &ArchiveSummary) -> String {
     format!(
-        "{}  {}  {} ({} LZ4, {} stored) · flags {} · file flags {}",
+        "{}  {}  {} ({} LZ4, {} not compressed) · flags {} · file flags {}",
         a.file_name,
         super::out_size::human(a.bytes),
         plural(a.files, "file", "files"),
@@ -1061,11 +1075,7 @@ fn extract_band(
     }
     if not_written != 0 {
         band.not_written_heading = counted("Not written", not_written);
-        band.not_written_rows = r
-            .not_written
-            .iter()
-            .map(|nw| not_written_text(nw, &request.dest))
-            .collect();
+        band.not_written_rows = r.not_written.iter().map(not_written_text).collect();
     }
     band
 }
@@ -1346,15 +1356,12 @@ pub fn overwrite_text(k: usize) -> String {
 pub const NOT_OFFERED: &str =
     " (its time cannot be read, so it is not offered here; sdc bsa extract --overwrite replaces it)";
 
-/// One "Not written" row: `<path or stored name> - <reason>`.
-pub fn not_written_text(n: &NotWritten, dest: &std::path::Path) -> String {
-    let label = match &n.rel {
-        Some(rel) => dest.join(rel).display().to_string(),
-        None => n.stored.clone(),
-    };
+/// One "Not written" row: `<stored name>: <reason>`, the archive's own name first whatever folder it would go to.
+pub fn not_written_text(n: &NotWritten) -> String {
     let not_offered = matches!(&n.why, Why::Exists(s) if s.modified.is_none());
     format!(
-        "{label} - {}{}",
+        "{}: {}{}",
+        n.stored,
         n.why,
         if not_offered { NOT_OFFERED } else { "" }
     )

@@ -2358,7 +2358,7 @@ fn a_different_file_is_listed_then_overwritten_by_a_click() {
         dest.display()
     ));
     h.get_by_label("Not written (1)");
-    h.get_by_label(&format!("{} - a different file is there", t1.display()));
+    h.get_by_label("textures\\t1.dds: a different file is there");
     assert_eq!(std::fs::read(&t1).unwrap(), noise(300, 99), "kept");
     h.get_by_role_and_label(Role::Button, "Overwrite 1 file")
         .click();
@@ -2726,11 +2726,7 @@ fn the_outcome_is_the_runs_report() {
     h.run();
     h.get_by_label("Not written (1)");
     let a = dest.join("m").join("a");
-    h.get_by_label(&format!(
-        "{} - {} is a link or a folder",
-        a.display(),
-        a.display()
-    ));
+    h.get_by_label(&format!("m\\a: {} is a link or a folder", a.display()));
     assert_eq!(std::fs::read(a.join("x.nif")).unwrap(), b"xx");
 }
 
@@ -2999,7 +2995,7 @@ fn create_writes_the_archive_and_shows_the_summary() {
     assert_eq!(summary(create_ok(h.state())), mymod_only(7, 3, 4));
     let line = h.get_by_label_contains("MyMod.bsa  ").value().unwrap();
     assert!(
-        line.contains("  7 files (3 LZ4, 4 stored) · flags "),
+        line.contains("  7 files (3 LZ4, 4 not compressed) · flags "),
         "{line}"
     );
     h.get_by_label("readme.txt (not in a folder)");
@@ -3227,7 +3223,7 @@ fn not_compressed_stores_everything() {
     );
     run_create(&mut h);
     assert_eq!(summary(create_ok(h.state())), mymod_only(7, 0, 7));
-    h.get_by_label_contains("7 files (0 LZ4, 7 stored)");
+    h.get_by_label_contains("7 files (0 LZ4, 7 not compressed)");
 }
 
 #[test]
@@ -4568,8 +4564,8 @@ fn nothing_to_pack_shows_the_reasons() {
         }
         e => panic!("want nothing to pack, got {e:?}"),
     };
-    assert!(message.starts_with("nothing to pack: "), "{message}");
-    h.get_by_label(&message);
+    assert_eq!(message, "Nothing to pack: every file cannot be packed (1).");
+    assert!(h.query_all_by_label(&message).count() >= 1);
     h.get_by_label("Loose: 2 files");
     h.get_by_label("readme.txt (not in a folder)");
 }
@@ -6171,7 +6167,7 @@ fn the_overwrite_offer_names_its_source_before_the_click() {
         h.get_by_label(&from_a);
         inside(h, &from_a);
         inside(h, &format!("To {}", dest.display()));
-        inside(h, &format!("{} - a different file is there", t1.display()));
+        inside(h, "textures\\t1.dds: a different file is there");
         inside(h, OVERWRITE_FIRST);
     };
     // While A is the open archive, and again once B is; a try to collapse the offer changes nothing.
@@ -8556,7 +8552,7 @@ fn after_a_create_the_archives_are_cards_with_open() {
         .value()
         .unwrap_or_default();
     assert!(
-        card.contains("  7 files (3 LZ4, 4 stored) · flags "),
+        card.contains("  7 files (3 LZ4, 4 not compressed) · flags "),
         "{card}"
     );
     // The card is beside the form, and the warning is above it.
@@ -8763,6 +8759,200 @@ fn the_spelling_note_compares_folders_not_spellings() {
     h.state_mut().create.dest = Some(elsewhere);
     h.run_steps(3);
     assert!(h.query_by_label_contains("keeps that spelling").is_none());
+}
+
+/// An open `five.bsa` whose page shows a hand-set extract result with `not_written` rows.
+fn extract_with_rows(
+    fx: &Fx,
+    written: usize,
+    unchanged: usize,
+    not_written: Vec<vfs::archive::NotWritten>,
+) -> (H, PathBuf) {
+    let mut h = open_done(five(fx));
+    let Browse::Open(o) = &h.state().browse else {
+        panic!("the archive did not open");
+    };
+    let archive = o.archive.clone();
+    let dest = fx.dir.path().join("out");
+    h.state_mut().land_extract(
+        sdc_gui::model::archives::ExtractRequest {
+            archive,
+            dest: dest.clone(),
+            scope: Scope::All,
+        },
+        false,
+        Ok(ExtractReport {
+            written,
+            replaced: 0,
+            unchanged,
+            bytes: 0,
+            not_written,
+        }),
+    );
+    h.run_steps(3);
+    (h, dest)
+}
+
+/// B17: every Not written row starts with the archive's stored name, whatever folder it would have gone to, and a
+/// clash says what happened to the file.
+#[test]
+fn the_not_written_rows_lead_with_the_stored_name() {
+    use vfs::archive::{NotWritten, Seen, UnsafeName, Why};
+    let fx = Fx::new();
+    let seen = Seen {
+        len: 300,
+        modified: Some(std::time::SystemTime::UNIX_EPOCH),
+    };
+    let (mut h, _dest) = extract_with_rows(
+        &fx,
+        2,
+        0,
+        vec![
+            NotWritten {
+                item: 1,
+                stored: "textures\\t1.dds".into(),
+                rel: Some("textures\\t1.dds".into()),
+                why: Why::Exists(seen),
+            },
+            NotWritten {
+                item: 4,
+                stored: "textures\\T2.DDS".into(),
+                rel: Some("textures\\T2.DDS".into()),
+                why: Why::SamePath("textures\\t2.dds".into()),
+            },
+            NotWritten {
+                item: 0,
+                stored: "..\\x".into(),
+                rel: None,
+                why: Why::Unsafe(UnsafeName::Dots),
+            },
+        ],
+    );
+    let rows = [
+        "textures\\t1.dds: a different file is there",
+        "textures\\T2.DDS: skipped, the archive holds another file with this name",
+        "..\\x: the stored name is not safe to write (a . or .. part)",
+    ];
+    assert_eq!(h.state().not_written_text().1, rows);
+    h.state_mut().toggle_details();
+    h.run_steps(3);
+    for row in rows {
+        h.get_by_label(row);
+    }
+}
+
+/// B21, GUI half: an extract result counts what was already there and what was not written in one shape.
+#[test]
+fn counts_read_already_there_and_not_written() {
+    use vfs::archive::{NotWritten, Why};
+    let fx = Fx::new();
+    let (h, dest) = extract_with_rows(
+        &fx,
+        2,
+        1,
+        vec![NotWritten {
+            item: 1,
+            stored: "textures\\t1.dds".into(),
+            rel: None,
+            why: Why::Appeared,
+        }],
+    );
+    h.get_by_label(&format!(
+        "Extracted 2 files (0 B) to {} · 1 already there · 1 not written",
+        dest.display()
+    ));
+    assert!(h.query_by_label_contains("Unchanged").is_none());
+}
+
+/// The loader warning of a Create run says when the game loads the archives.
+#[test]
+fn the_loader_warning_says_when_the_game_loads_them() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.state_mut().create.loader_plugin = false;
+    h.run();
+    run_create(&mut h);
+    h.get_by_label("Warning: The game loads these archives only if a plugin named MyMod.esp (or .esm, .esl) is active.");
+    assert!(h.query_by_label_contains("load only beside").is_none());
+}
+
+/// I2: a run that packed nothing says why from its own counts, and the draft changing while it shows changes nothing.
+#[test]
+fn an_empty_run_says_why_from_its_own_counts() {
+    const SAID: &str = "Nothing to pack: every file is left out (1 by patterns, 1 by hand) or cannot be packed (1).";
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Left");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    for name in ["a.psd", "b.nif", "\u{e9}.nif"] {
+        std::fs::write(input.join("meshes").join(name), b"x").unwrap();
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    {
+        let c = &mut h.state_mut().create;
+        c.exclude_text = "*.psd".into();
+        c.exclude_files = vec!["meshes\\b.nif".into()];
+    }
+    h.run();
+    run_create(&mut h);
+    match create_err(h.state()) {
+        CreateFailure::NothingToPack { message, .. } => assert_eq!(message, SAID),
+        e => panic!("want nothing to pack, got {e:?}"),
+    }
+    h.get_by_label(SAID);
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir_all(other.join("meshes")).unwrap();
+    std::fs::write(other.join("meshes").join("c.nif"), b"x").unwrap();
+    h.state_mut().create.exclude_text.clear();
+    h.state_mut().set_create_input(other);
+    h.run_steps(3);
+    h.get_by_label(SAID);
+}
+
+/// Every label of the page whose text, in lower case, holds one of `words`.
+fn labels_with<S>(h: &Harness<'static, S>, words: &[&str]) -> Vec<String> {
+    h.query_all_by_role(Role::Label)
+        .filter_map(|n| node_text(&n))
+        .filter(|t| {
+            let t = t.to_lowercase();
+            words.iter().any(|w| t.contains(w))
+        })
+        .collect()
+}
+
+/// B21: the GUI says `LZ4` and `not compressed` where it means compression: the facts line, the Compressed column,
+/// Create's choice and Create's result. Never `stored` or `as is`.
+#[test]
+fn one_term_for_compression() {
+    let fx = Fx::new();
+    let h = open_done(five(&fx));
+    let facts: Vec<String> = h
+        .query_all_by_label_contains(" · 5 files · ")
+        .filter_map(|n| n.value())
+        .collect();
+    assert_eq!(facts.len(), 1);
+    assert!(
+        facts[0].to_lowercase().contains("lz4") || facts[0].contains("not compressed"),
+        "{facts:?}"
+    );
+    assert_eq!(
+        row_cells(&h, "textures\\t1.dds").last().map(String::as_str),
+        Some("LZ4")
+    );
+    assert_eq!(
+        row_cells(&h, "meshes\\a\\one.nif")
+            .last()
+            .map(String::as_str),
+        Some("not compressed")
+    );
+    assert_eq!(labels_with(&h, &["stored", "as is"]), Vec::<String>::new());
+
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    ensure_options(&mut h);
+    h.get_by_role_and_label(Role::RadioButton, "LZ4");
+    h.get_by_role_and_label(Role::RadioButton, "Not compressed");
+    run_create(&mut h);
+    h.get_by_label_contains("7 files (3 LZ4, 4 not compressed)");
+    assert_eq!(labels_with(&h, &["stored", "as is"]), Vec::<String>::new());
 }
 
 /// A directory at the numbered plugin's name is kept like a foreign file: the archives are still written.

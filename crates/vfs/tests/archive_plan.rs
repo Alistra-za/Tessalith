@@ -2,7 +2,9 @@ mod common;
 
 use common::{build, compressible, noise, Rec};
 use std::path::PathBuf;
-use vfs::archive::{plan_extract, safe_rel, Archive, Claim, NotWritten, Scope, UnsafeName, Why};
+use vfs::archive::{
+    plan_extract, safe_rel, Archive, Claim, NotWritten, Scope, Seen, UnsafeName, Why,
+};
 
 fn rel(parts: &[&str]) -> PathBuf {
     parts.iter().collect()
@@ -166,15 +168,57 @@ fn an_unsafe_entry_does_not_claim_its_path() {
     assert_eq!(n[0].stored, "meshes\\..\\x\\a.nif");
 }
 
+/// Every reason and every unsafe-name text, as the GUI and the CLI print them: no code quotes in words for a modder.
+#[test]
+fn no_reason_text_holds_a_backtick() {
+    let unsafe_names = [
+        UnsafeName::Empty,
+        UnsafeName::Dots,
+        UnsafeName::Rooted,
+        UnsafeName::Separator,
+        UnsafeName::Reserved,
+        UnsafeName::Control,
+        UnsafeName::Trailing,
+        UnsafeName::Device("CON.dds".into()),
+        UnsafeName::TooLong,
+    ];
+    let seen = Seen {
+        len: 1,
+        modified: None,
+    };
+    let mut texts: Vec<String> = unsafe_names
+        .iter()
+        .flat_map(|u| [u.to_string(), Why::Unsafe(u.clone()).to_string()])
+        .collect();
+    for why in [
+        Why::Exists(seen),
+        Why::Appeared,
+        Why::SamePath("a\\b".into()),
+        Why::Blocked("blocked".into()),
+        Why::Corrupt("corrupt".into()),
+        Why::Io("io".into()),
+    ] {
+        texts.push(why.to_string());
+    }
+    for t in &texts {
+        assert!(!t.contains('`'), "{t}");
+    }
+    assert_eq!(UnsafeName::Dots.to_string(), "a . or .. part");
+    assert_eq!(
+        UnsafeName::Device("CON.dds".into()).to_string(),
+        "CON.dds is a Windows device name"
+    );
+}
+
 #[test]
 fn why_reads_the_agreed_sentences() {
     assert_eq!(
         Why::Unsafe(UnsafeName::Dots).to_string(),
-        "the stored name is not safe to write (a `.` or `..` part)"
+        "the stored name is not safe to write (a . or .. part)"
     );
     assert_eq!(
         Why::SamePath("a\\b".into()).to_string(),
-        "a\\b extracts to the same path"
+        "skipped, the archive holds another file with this name"
     );
     assert_eq!(
         Why::Appeared.to_string(),

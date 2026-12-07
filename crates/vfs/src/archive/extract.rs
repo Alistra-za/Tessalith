@@ -16,7 +16,7 @@ use tempfile::NamedTempFile;
 pub enum UnsafeName {
     #[error("an empty path part")]
     Empty,
-    #[error("a `.` or `..` part")]
+    #[error("a . or .. part")]
     Dots,
     #[error("starts with a separator")]
     Rooted,
@@ -28,7 +28,7 @@ pub enum UnsafeName {
     Control,
     #[error("a part ends with a dot or a space")]
     Trailing,
-    #[error("`{0}` is a Windows device name")]
+    #[error("{0} is a Windows device name")]
     Device(String),
     #[error("a part longer than 255 characters")]
     TooLong,
@@ -134,7 +134,9 @@ impl std::fmt::Display for Why {
             Why::Exists(_) => f.write_str("a different file is there"),
             Why::Appeared => f.write_str("a file appeared there during this run"),
             Why::Unsafe(e) => write!(f, "the stored name is not safe to write ({e})"),
-            Why::SamePath(s) => write!(f, "{s} extracts to the same path"),
+            Why::SamePath(_) => {
+                f.write_str("skipped, the archive holds another file with this name")
+            }
             Why::Blocked(t) | Why::Corrupt(t) | Why::Io(t) => f.write_str(t),
         }
     }

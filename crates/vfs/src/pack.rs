@@ -1628,9 +1628,10 @@ fn pack_impl(
             .any(|e| dir.join(format!("{base}.{e}")).is_file())
     };
     if !job.loader_plugin && !has_plugin(&input) && !has_plugin(&dirs.dest) {
-        warnings.push(format!(
-            "these archives load only beside a plugin named {base}.esp, .esm or .esl"
-        ));
+        warnings.push(match job.recipe {
+            Recipe::Create(_) => format!("The game loads these archives only if a plugin named {base}.esp (or .esm, .esl) is active."),
+            Recipe::Pack => format!("these archives load only beside a plugin named {base}.esp, .esm or .esl"),
+        });
     }
     if same {
         let mut warning = format!(

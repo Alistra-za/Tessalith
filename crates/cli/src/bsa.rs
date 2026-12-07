@@ -345,10 +345,10 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     let pack = &rep.pack;
     for ar in &pack.archives {
         out!(
-            "{}  {:.1} MiB  {} files ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
+            "{}  {:.1} MiB  {} ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
             ar.file_name,
             ar.bytes as f64 / MIB,
-            ar.files,
+            files(ar.files),
             ar.lz4,
             ar.stored,
             ar.archive_flags,
@@ -364,7 +364,7 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     for r in &pack.removed {
         out!("removed {r}");
     }
-    out!("loose: {} files", pack.loose.len());
+    out!("loose: {}", files(pack.loose.len()));
     for l in &pack.loose {
         out!(
             "{}",
@@ -495,10 +495,15 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
     }
 }
 
+/// `1 file`, `3 files`.
+fn files(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
+}
+
 fn summary(rep: &ExtractReport, dest: &Path) {
     out!(
-        "extracted {} files ({:.1} MiB) to {}",
-        rep.written + rep.replaced,
+        "extracted {} ({:.1} MiB) to {}",
+        files(rep.written + rep.replaced),
         rep.bytes as f64 / MIB,
         dest.display()
     );

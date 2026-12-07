@@ -1095,6 +1095,36 @@ fn a_rerun_with_fewer_archives_removes_its_own() {
     assert_eq!(fx.record_files(), ["X.bsa"]);
 }
 
+/// Create says when the game loads the archives; Pack's own warning keeps its bytes (Pack never changes).
+#[test]
+fn create_and_pack_word_the_loader_warning_apart() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\n.nif", &noise(1000, 1));
+    let r = run(&fx.opts()).unwrap();
+    assert_eq!(
+        r.pack.warnings,
+        ["The game loads these archives only if a plugin named X.esp (or .esm, .esl) is active."]
+    );
+
+    let pack_in = fx.root.join("PackMod");
+    let p = pack_in.join(r"textures\p\a.dds");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, noise(1000, 2)).unwrap();
+    let po = PackOptions {
+        input: pack_in,
+        name: "X".into(),
+        dest: fx.root.join("packed"),
+        max_size: DEFAULT_MAX_SIZE,
+        keep_main_free: false,
+        loader_plugin: false,
+    };
+    let r = pack(&po, &|| false, &mut |_| {}).unwrap();
+    assert_eq!(
+        r.warnings,
+        ["these archives load only beside a plugin named X.esp, .esm or .esl"]
+    );
+}
+
 #[test]
 fn create_and_pack_share_one_record() {
     let fx = Fx::new();
@@ -1956,7 +1986,7 @@ fn rule_warnings_lead_and_the_run_leaves_out_what_it_says() {
         r.pack.warnings,
         [
             TEXTURES_WARNING,
-            "these archives load only beside a plugin named X.esp, .esm or .esl"
+            "The game loads these archives only if a plugin named X.esp (or .esm, .esl) is active."
         ]
     );
     let out: Vec<(String, LooseReason)> = rows(&r.pack.loose)

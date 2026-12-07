@@ -245,13 +245,10 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     j.play(&[r#"{"op":"click","at":{"label":"Show 15 files"}}"#]);
     j.h.run();
     j.h.get_by_label_contains(
-        r"..\..\escape\evil.txt - the stored name is not safe to write (a `.` or `..` part)",
+        r"..\..\escape\evil.txt: the stored name is not safe to write (a . or .. part)",
     );
     // The list draws only the rows in view: a later refusal shows once the list scrolls to it.
-    let Job::Extracted {
-        request, result, ..
-    } = &j.page().job
-    else {
+    let Job::Extracted { result, .. } = &j.page().job else {
         unreachable!("the result stays");
     };
     let texts: Vec<String> = result
@@ -259,7 +256,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
         .unwrap()
         .not_written
         .iter()
-        .map(|n| sdc_gui::model::archives::not_written_text(n, &request.dest))
+        .map(sdc_gui::model::archives::not_written_text)
         .collect();
     let last = texts.last().unwrap().clone();
     // A text widget carries its words as the value.
@@ -268,7 +265,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
         a.label().or_else(|| a.value())
     };
     let drawn = |h: &app_harness::H| -> Vec<String> {
-        h.query_all_by_label_contains(" - ")
+        h.query_all_by_label_contains(": ")
             .filter_map(|n| text(&n))
             .collect()
     };
@@ -277,7 +274,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
             break;
         }
         let anchor =
-            j.h.query_all_by_label_contains(" - ")
+            j.h.query_all_by_label_contains(": ")
                 .find(|n| text(n).is_some_and(|l| texts.contains(&l)))
                 .expect("a refusal row is drawn");
         anchor.scroll_down();

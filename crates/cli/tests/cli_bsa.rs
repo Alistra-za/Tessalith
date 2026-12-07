@@ -211,6 +211,7 @@ fn extract_writes_the_files() {
     let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out)]);
     assert_eq!(code, 0, "{err}");
     assert!(so.starts_with("extracted 0 files"), "{so}");
+    // B21's CLI guard: the CLI keeps `unchanged`, where the GUI says "already there".
     assert!(so.contains("unchanged: 3"), "{so}");
     assert!(!so.contains("replaced"), "{so}");
 }
@@ -236,8 +237,9 @@ fn extract_keeps_a_different_file_and_exits_1() {
 
     let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out), "--overwrite"]);
     assert_eq!(code, 0, "{so}\n{err}");
-    assert!(so.starts_with("extracted 1 files"), "{so}");
+    assert!(so.starts_with("extracted 1 file ("), "{so}");
     assert!(so.contains("replaced: 1"), "{so}");
+    // B21's CLI guard, as above.
     assert!(so.contains("unchanged: 2"), "{so}");
     assert!(err.is_empty(), "{err}");
     assert_eq!(std::fs::read(&mine).unwrap(), b"mesh bytes a");
@@ -253,7 +255,7 @@ fn extract_lists_an_unsafe_name() {
     let out = fx.out();
     let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out)]);
     assert_eq!(code, 1, "{so}\n{err}");
-    assert!(so.starts_with("extracted 1 files"), "{so}");
+    assert!(so.starts_with("extracted 1 file ("), "{so}");
     assert!(err.contains("Not written (1):"), "{err}");
     assert!(
         err.contains(r"  ..\x: the stored name is not safe to write"),
@@ -509,10 +511,32 @@ fn create_writes_one_archive_and_prints_the_summary() {
     assert!(line.contains("7 files (3 LZ4, 4 stored)"), "{line}");
     assert!(line.contains("flags 0x7"), "{line}");
     assert!(line.contains("file flags 0x1B"), "{line}");
-    assert!(so.contains("loose: 1 files"), "{so}");
+    assert!(so.contains("loose: 1 file\n"), "{so}");
     assert!(so.contains("  readme.txt (not in a folder)"), "{so}");
     let archive = fx.out().join("MyMod.bsa");
     assert_eq!(names_listed(&archive).len(), 7);
+}
+
+/// B5: a count of one reads "1 file". The CLI keeps `stored` (its reference defines it), `unchanged: N` and
+/// `Not written (N):`, which B21 leaves to the CLI alone (see `extract_writes_the_files`).
+#[test]
+fn one_file_reads_singular() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    let mesh = input.join("meshes");
+    std::fs::create_dir_all(&mesh).unwrap();
+    std::fs::write(mesh.join("a.nif"), compressible(300, 1)).unwrap();
+    std::fs::write(input.join("readme.txt"), b"notes").unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let line = so.lines().find(|l| l.starts_with("MyMod.bsa")).expect(&so);
+    assert!(line.contains("  1 file (1 LZ4, 0 stored)  "), "{line}");
+    assert!(so.contains("loose: 1 file\n"), "{so}");
+
+    let a = fx.archive(&[rec(b"meshes", b"only.nif", b"one", false)]);
+    let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&fx.dir.path().join("x"))]);
+    assert_eq!(code, 0, "{err}");
+    assert!(so.starts_with("extracted 1 file ("), "{so}");
 }
 
 #[test]
