@@ -75,6 +75,109 @@ fn keys_follow_schema_order() {
     );
 }
 
+/// The git blob id of `bytes` (`blob <len>\0` + bytes, SHA-1), the id `gh api` and `git hash-object` give a vendored file.
+fn git_blob_id(bytes: &[u8]) -> String {
+    let mut data = format!("blob {}\0", bytes.len()).into_bytes();
+    data.extend_from_slice(bytes);
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xEFCD_AB89,
+        0x98BA_DCFE,
+        0x1032_5476,
+        0xC3D2_E1F0,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bit_len.to_be_bytes());
+    for block in data.chunks(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+/// Note IO1: the embedded PGPatcher schemas are the upstream files at tag 2.5.0, byte for byte (the blob ids `gh api`
+/// reports for `schema/pbr.schema.json` and `schema/complex_material.schema.json`).
+#[test]
+fn the_embedded_pgpatcher_schemas_are_the_2_5_0_blobs() {
+    assert_eq!(
+        git_blob_id(b"test content\n"),
+        "d670460b4b4aece5915caf5c68d12f560a9fe3e4",
+        "the hash itself, against git's own value for this text"
+    );
+    assert_eq!(
+        git_blob_id(SCHEMA_JSON.as_bytes()),
+        "9defd09f940285f34a777b3769c2021ad15daf30",
+        "pbr.schema.json"
+    );
+    assert_eq!(
+        git_blob_id(CM_SCHEMA_JSON.as_bytes()),
+        "fc322c389bed168510c5212b64107f54833888ed",
+        "complex_material.schema.json"
+    );
+}
+
+/// Note IO3: the embedded XPMF profile schema is upstream's `schema/profile.schema.json` at 0.9.0 (commit 348df5b9a).
+#[test]
+fn the_embedded_xpmf_schema_is_the_0_9_0_blob() {
+    assert_eq!(
+        git_blob_id(XPMF_SCHEMA_JSON.as_bytes()),
+        "b273360701e25a134da61ac0e716b4c7fbfb3e44"
+    );
+}
+
+/// Note IO1: PGPatcher 2.5.0 rejects `cubemap` and `lock_cubemap`; a document supplied as it is fails and names the
+/// key's path, while `match5` and `slot5` stay valid.
+#[test]
+fn a_supplied_document_with_a_removed_cubemap_key_fails_naming_its_path() {
+    for (key, value) in [
+        ("cubemap", json!("textures\\cubemaps\\x.dds")),
+        ("lock_cubemap", json!(true)),
+    ] {
+        let doc = json!({ "default": {}, "entries": [
+            { "match_diffuse": "a" },
+            { "match_diffuse": "b", key: value }
+        ] });
+        let errs = validate(&doc).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.contains(&format!("entries[1].{key}"))),
+            "{key}: {errs:?}"
+        );
+    }
+    let ok = json!({ "default": {}, "entries": [
+        { "match_diffuse": "a", "match5": "textures\\cubemaps\\x_e.dds", "slot5": "textures\\black.dds" }
+    ] });
+    assert_eq!(validate(&ok), Ok(()));
+}
+
 #[test]
 fn kinds_match_the_owner_rules() {
     for k in ["emissive", "parallax", "subsurface"] {

@@ -114,7 +114,7 @@ fn group_title(g: Group) -> &'static str {
         Group::Vertex => "Vertex colours and depth",
         Group::Alpha => "NiAlphaProperty",
         Group::Locks => "Texture locks",
-        Group::Uv => "UV and cubemap",
+        Group::Uv => "UV",
         Group::Slots => "Slots",
     }
 }

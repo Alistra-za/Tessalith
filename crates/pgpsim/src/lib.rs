@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 
 /// What In game (simulated) models, said once (Note GD7): the edit panel's hover and first line read it.
 pub const SIMULATED_AS: &str =
-    "Simulated as PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan";
+    "Simulated as PGPatcher 2.3.1, slot 5 as 2.5.0: loose JSON only, no modrules priority, read at the last scan";
 
 pub struct SimInput<'a> {
     /// One PGPatcher entry exactly as sdc writes it (`pgp::writer::entry_node(..).to_value()`).
@@ -33,7 +33,7 @@ pub struct SimInput<'a> {
     pub source: &'a MaterialState,
     /// Does a texture exist in the VFS / will sdc produce it? Called with lower-cased PGPatcher-form paths for
     /// EVERY non-empty slot after the slot pass (01 §1.4, TP:348-375): the new `textures\pbr\…` paths, `slotN`
-    /// overrides, the cubemap, and untouched source slots (which may live in BSAs).
+    /// overrides, and untouched source slots (which may live in BSAs).
     pub exists: &'a dyn Fn(&str) -> bool,
 }
 

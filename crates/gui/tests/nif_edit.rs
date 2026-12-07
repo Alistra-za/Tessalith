@@ -12596,6 +12596,53 @@ fn notes(m: &MeshesModel, b: u32) -> Vec<String> {
     rows.into_iter().find(|(id, _, _)| id.0 == b).unwrap().2
 }
 
+/// Note IO1: a loose mod JSON that still has 2.4's `cubemap` and `lock_cubemap` in its `default` is read as it is
+/// (the reader keeps the keys and the file never changes), and the simulation applies the supported default, ignores
+/// the cubemap and clears slot 5.
+#[test]
+fn a_loose_json_with_the_removed_keys_in_its_default_is_simulated_without_them() {
+    let d = pg_files();
+    let text = br#"{"default": {"roughness_scale": 0.5, "cubemap": "textures\\cubemaps\\legacy_e.dds", "lock_cubemap": false},
+        "entries": [{"match_diffuse": "white"}]}"#;
+    let rel = "mods/A/PBRNifPatcher/legacy_cube.json";
+    put(d.path(), rel, Some(text));
+    let before = std::fs::read(d.path().join(rel)).unwrap();
+    let inst = modscan::mo2::Instance::load(d.path(), Some("Default")).unwrap();
+    let file = pg_entries(&inst)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.file.ends_with("legacy_cube.json"))
+        .expect("the reader keeps the file");
+    let mut source = nif::material::MaterialState::builtin_default();
+    for (i, s) in [
+        r"textures\white.dds",
+        r"textures\white_n.dds",
+        "",
+        "",
+        r"textures\cubemaps\shiny_e.dds",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        source.set_slot_raw(i, s);
+    }
+    let pgpsim::SimResult::Patched { material, .. } = pgpsim::simulate_file(
+        &file.entries,
+        &serde_json::Value::Null,
+        r"meshes\x.nif",
+        &source,
+        &|_| true,
+    ) else {
+        panic!("patched");
+    };
+    assert_eq!(
+        material.params.specular_strength, 0.5,
+        "the default applies"
+    );
+    assert_eq!(material.slots[4].raw, "", "the cubemap is ignored");
+    assert_eq!(std::fs::read(d.path().join(rel)).unwrap(), before);
+}
+
 #[test]
 fn in_game_mode_applies_pgpatcher_json_from_mods() {
     let d = pg_files();
@@ -15007,10 +15054,9 @@ fn string_extra_value_keeps_its_document_shape() {
 /// GD7: "In game (simulated)" says what it simulates, from the one const: on hover and as the first line under it.
 #[test]
 fn in_game_label_reads_simulated_as() {
-    // GE7: the text names 2.3.1.
     assert_eq!(
         pgpsim::SIMULATED_AS,
-        "Simulated as PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan"
+        "Simulated as PGPatcher 2.3.1, slot 5 as 2.5.0: loose JSON only, no modrules priority, read at the last scan"
     );
     let (_d, mut m) = pg_session();
     let (shape, _) = lit_shape(m.edit.as_ref().unwrap());

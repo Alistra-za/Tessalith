@@ -352,7 +352,7 @@ fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEn
 
 fn save_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
     // Note FC8: a focused text field may hold the only unsaved edit, so Save is live while one has the focus.
-    let unsaved = model.unsaved();
+    let unsaved = model.save_pending();
     let r = ui.add_enabled(
         unsaved || super::actions::text_field_focused(ui.ctx()),
         egui::Button::new("Save").min_size(size),
@@ -367,7 +367,7 @@ fn save_button(ui: &mut egui::Ui, model: &mut AppModel, size: egui::Vec2) {
     // and the bottom panel drawing before the central fields (`blur_on_press` runs first); `after_commit` covers a
     // press and release in one frame.
     super::commit_click(ui, &r, model, |m| {
-        if m.unsaved() {
+        if m.save_pending() {
             // A failed save raises its own dialog.
             let _ = m.save();
         }

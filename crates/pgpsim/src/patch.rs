@@ -329,3 +329,70 @@ pub(crate) fn run(
         badges,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::cell::RefCell;
+
+    const CUBE: &str = "textures\\cubemaps\\shiny_e.dds";
+
+    fn source() -> MaterialState {
+        let mut m = MaterialState::builtin_default();
+        m.set_slot_raw(0, "textures\\landscape\\rock01_d.dds");
+        m.set_slot_raw(4, CUBE);
+        m
+    }
+
+    /// IO2: PGPatcher 2.5.0 has no guard on an empty `matchedPath`, so the slot pass runs for the texture check and
+    /// for the written material alike. The source's slot 5 never survives; `slot5` alone sets it.
+    #[test]
+    fn an_empty_prefix_runs_the_slot_pass_in_the_check_and_the_final_material() {
+        for (entry, want) in [
+            (json!({}), ""),
+            (json!({"cubemap": "x_e.dds", "lock_cubemap": true}), ""),
+            (json!({"slot5": "Fx\\Black.dds"}), "textures\\fx\\black.dds"),
+        ] {
+            let e = entry.as_object().unwrap().clone();
+            let seen = RefCell::new(Vec::new());
+            let exists = |p: &str| {
+                seen.borrow_mut().push(p.to_string());
+                true
+            };
+            let SimResult::Patched { material, .. } =
+                run(&[(&e, String::new())], &source(), &exists)
+            else {
+                panic!("{entry}: patched");
+            };
+            let seen = seen.into_inner();
+            assert!(seen.contains(&".dds".to_string()), "{entry}: {seen:?}");
+            assert!(!seen.contains(&CUBE.to_string()), "{entry}: {seen:?}");
+            assert_eq!(material.slots[4].raw, want, "{entry}");
+            assert_eq!(material.slots[0].raw, ".dds", "{entry}");
+        }
+    }
+
+    /// The explicit `slot5` path takes part in the texture check: with it alone missing the shape is skipped, with it
+    /// present the final material holds it. (`rename: ""` would not give this empty prefix: preprocessing turns it into
+    /// a single backslash in both PGPatcher and `prep`, so the prefix is injected here.)
+    #[test]
+    fn the_slot5_path_of_an_empty_prefix_entry_is_checked_and_then_written() {
+        let e = json!({"slot5": "Fx\\Black.dds"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let missing = "textures\\fx\\black.dds";
+        let without = |p: &str| p != missing;
+        assert_eq!(
+            run(&[(&e, String::new())], &source(), &without),
+            SimResult::Skip(format!("{missing} missing"))
+        );
+        let SimResult::Patched { material, .. } =
+            run(&[(&e, String::new())], &source(), &|_: &str| true)
+        else {
+            panic!("patched");
+        };
+        assert_eq!(material.slots[4].raw, missing);
+    }
+}

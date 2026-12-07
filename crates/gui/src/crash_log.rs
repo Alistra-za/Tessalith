@@ -796,8 +796,14 @@ pub enum Recovery {
 impl RecoveryFound {
     /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
+        self.kind_of(&self.text, file, doc_text)
+    }
+
+    /// [`Self::kind`] for `text` standing in for the chosen text (a recovery with the retired keys taken out, Note
+    /// IO1): the file chosen is still the one an `Empty` verdict discards.
+    pub fn kind_of(&self, text: &str, file: &Path, doc_text: Option<&str>) -> Recovery {
         let on_disk = std::fs::read_to_string(file).ok();
-        let norm = lf(&self.text);
+        let norm = lf(text);
         if norm.trim().is_empty()
             || [on_disk.as_deref(), doc_text]
                 .into_iter()
@@ -806,7 +812,7 @@ impl RecoveryFound {
         {
             Recovery::Empty
         } else {
-            Recovery::Pending(self.text.clone())
+            Recovery::Pending(text.to_string())
         }
     }
 }
@@ -826,6 +832,12 @@ pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
 /// when there are none, or none can be read. An unindexed file is the user's and is never offered. `held` skips the
 /// age test: the document was read-only while the file waited, and fixing it by hand made it newer than the file.
 pub fn recovery_text_held(file: &Path, held: bool) -> Option<RecoveryFound> {
+    recovery_text_skipping(file, held, &[])
+}
+
+/// [`recovery_text_held`] without the files in `skip`: the ones a load already examined and could not remove, so the
+/// next eligible one is found instead of the same one again.
+pub fn recovery_text_skipping(file: &Path, held: bool, skip: &[PathBuf]) -> Option<RecoveryFound> {
     // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
     // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
     // exact-name `.recovery` read-only, never deleting it.
@@ -833,6 +845,7 @@ pub fn recovery_text_held(file: &Path, held: bool) -> Option<RecoveryFound> {
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let mut found: Vec<Candidate> = candidates(file, &index.index)
         .into_iter()
+        .filter(|c| !skip.contains(&c.path))
         .filter(|c| held || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d)))
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));

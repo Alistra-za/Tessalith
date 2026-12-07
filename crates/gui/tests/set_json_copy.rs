@@ -474,7 +474,6 @@ fn the_rows_are_material_values_only() {
         ("match2", json!("landscape/rock01_n")),
         ("rename", json!("stone")),
         ("lock_diffuse", json!(true)),
-        ("cubemap", json!("textures\\cube.dds")),
         ("slot3", json!("textures\\x_g.dds")),
     ] {
         set(&mut m, ROCK, k, v);
@@ -551,7 +550,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/rock01_n")),
         ("rename", json!("stone")),
         ("lock_diffuse", json!(true)),
-        ("cubemap", json!("textures\\cube.dds")),
         ("slot3", json!("textures\\x_g.dds")),
     ] {
         set(&mut m, ROCK, k, v);
@@ -565,7 +563,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/leaf_n")),
         ("rename", json!("maple")),
         ("lock_diffuse", json!(false)),
-        ("cubemap", json!("textures\\leafcube.dds")),
         ("slot3", json!("textures\\leaf_g.dds")),
     ] {
         set(&mut m, LEAF, k, v);
@@ -600,7 +597,6 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
         ("match2", json!("landscape/leaf_n")),
         ("rename", json!("maple")),
         ("lock_diffuse", json!(false)),
-        ("cubemap", json!("textures\\leafcube.dds")),
         ("slot3", json!("textures\\leaf_g.dds")),
     ] {
         assert_eq!(leaf.settings.get(k), Some(&v), "{k} is leaf's own");
@@ -693,63 +689,73 @@ fn skin_values_copy_exactly_without_pruning() {
 #[test]
 fn xpmf_values_copy_within_bounds_and_each_profile_keeps_its_own() {
     use sdc_gui::model::xpmf_json::{is_landscape, prepare, profile};
-    let d = tempfile::tempdir().unwrap();
-    let mut m = pbr_opened(d.path());
-    m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
-    idle(&mut m);
-    assert!(
-        is_landscape(&view(&m, ROCK)) && is_landscape(&view(&m, LEAF)),
-        "premise: both sets are landscape sets"
-    );
-    let block = |v: Value| v.as_object().cloned();
-    m.edit_docs("seed XPMF blocks", None, false, |_, s| {
-        s.set_xpmf(
-            ROCK,
-            block(
-                json!({"shelterFade": 32, "shelterRandomness": 500, "editorIds": ["Rock*"],
-                "name": "rock", "diffuseTexture": "textures\\r.dds", "pbr": false}),
-            ),
+    // Each tile size is the only one in bounds in turn, so neither can be dropped for the other's sake.
+    for (material, detail, copied, absent, value) in [
+        (80.0, 0.0, "materialUVScale", "detailUVScale", 80.0),
+        (0.0, 20.5, "detailUVScale", "materialUVScale", 20.5),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
+        idle(&mut m);
+        assert!(
+            is_landscape(&view(&m, ROCK)) && is_landscape(&view(&m, LEAF)),
+            "premise: both sets are landscape sets"
         );
-        s.set_xpmf(
-            LEAF,
-            block(json!({"editorIds": ["Leaf*"], "name": "leaf",
-                "diffuseTexture": "textures\\l.dds", "pbr": true})),
+        let block = |v: Value| v.as_object().cloned();
+        m.edit_docs("seed XPMF blocks", None, false, |_, s| {
+            s.set_xpmf(
+                ROCK,
+                block(
+                    json!({"shelterFade": 32, "shelterRandomness": 500, "editorIds": ["Rock*"],
+                    "name": "rock", "diffuseTexture": "textures\\r.dds", "pbr": false,
+                    "materialUVScale": material, "detailUVScale": detail}),
+                ),
+            );
+            s.set_xpmf(
+                LEAF,
+                block(json!({"editorIds": ["Leaf*"], "name": "leaf",
+                    "diffuseTexture": "textures\\l.dds", "pbr": true})),
+            );
+        });
+        idle(&mut m);
+        let rows = m.json_rows(ROCK);
+        let mut xpmf: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.group == JsonGroup::Xpmf)
+            .map(|r| r.key.as_str())
+            .collect();
+        xpmf.sort_unstable();
+        let mut want = [copied, "shelterFade"];
+        want.sort_unstable();
+        assert_eq!(
+            xpmf, want,
+            "the tile size inside its bounds copies; neither the out-of-range numbers (shelterRandomness 500, {absent} 0) nor pbr"
         );
-    });
-    idle(&mut m);
-    let rows = m.json_rows(ROCK);
-    let xpmf: Vec<&str> = rows
-        .iter()
-        .filter(|r| r.group == JsonGroup::Xpmf)
-        .map(|r| r.key.as_str())
-        .collect();
-    assert_eq!(
-        xpmf,
-        ["shelterFade"],
-        "neither the out-of-range number nor pbr"
-    );
-    m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
-    idle(&mut m);
-    let leaf = entry(&m, LEAF).unwrap();
-    let p = profile(&m, &leaf).unwrap_or_else(|e| panic!("leaf's profile is refused: {e}"));
-    assert_eq!(p["shelterFade"].as_f64(), Some(32.0));
-    assert_eq!(p["editorIds"], json!(["Leaf*"]));
-    assert_eq!(p["name"], json!("leaf"));
-    assert_eq!(p["diffuseTexture"], json!("textures\\l.dds"));
-    assert_eq!(p["pbr"], json!(true));
-    let pending = prepare(&m).expect("profiles to write");
-    let file = |n: &str| format!("SKSE/Plugins/XPMF/tessalith_{n}.json");
-    assert!(
-        pending.files.iter().any(|f| f.0 == file("leaf")),
-        "{pending:?}"
-    );
-    assert!(!pending.refused.contains(&file("leaf")), "{pending:?}");
-    assert!(
-        pending.refused.contains(&file("rock01")),
-        "rock's own profile is refused over its 500: {pending:?}"
-    );
+        m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+        idle(&mut m);
+        let leaf = entry(&m, LEAF).unwrap();
+        let p = profile(&m, &leaf).unwrap_or_else(|e| panic!("leaf's profile is refused: {e}"));
+        assert_eq!(p["shelterFade"].as_f64(), Some(32.0));
+        assert_eq!(p[copied].as_f64(), Some(value));
+        assert!(p.get(absent).is_none());
+        assert_eq!(p["editorIds"], json!(["Leaf*"]));
+        assert_eq!(p["name"], json!("leaf"));
+        assert_eq!(p["diffuseTexture"], json!("textures\\l.dds"));
+        assert_eq!(p["pbr"], json!(true));
+        let pending = prepare(&m).expect("profiles to write");
+        let file = |n: &str| format!("SKSE/Plugins/XPMF/tessalith_{n}.json");
+        assert!(
+            pending.files.iter().any(|f| f.0 == file("leaf")),
+            "{pending:?}"
+        );
+        assert!(!pending.refused.contains(&file("leaf")), "{pending:?}");
+        assert!(
+            pending.refused.contains(&file("rock01")),
+            "rock's own profile is refused over its 500: {pending:?}"
+        );
+    }
 }
-
 /// The `shared` fixture of `txst_map.rs`: `x_normal`, `x_sk` and `x_wet` under `textures/s`, `textures/s/x` marked
 /// Advanced skin.
 fn shared_skin(dir: &Path) -> AppModel {

@@ -230,10 +230,12 @@ fn the_slot_menu_toggles_the_pgpatcher_lock_in_one_undo_step() {
 }
 
 #[test]
-fn the_cubemap_lock_is_labelled_as_the_clear_it_is() {
-    // No card has slot 5, so no menu offers it; the Texture locks group names what lock_cubemap does.
-    let k = sdc_gui::pgp::schema::spec("lock_cubemap").unwrap();
-    assert_eq!(k.label, "Clear cubemap");
+fn the_removed_cubemap_keys_are_not_offered() {
+    // Note IO1: PGPatcher 2.5.0 dropped both keys; no card has slot 5, so no menu offers a lock for it either.
+    for key in ["cubemap", "lock_cubemap"] {
+        assert!(sdc_gui::pgp::schema::spec(key).is_none(), "{key}");
+        assert!(sdc_gui::pgp::schema::REMOVED.contains(&key), "{key}");
+    }
     assert!(!SlotKind::ALL.iter().any(|k| k.slot_number() == Some(5)));
 }
 

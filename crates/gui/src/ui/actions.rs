@@ -247,7 +247,7 @@ pub static ACTIONS: &[Action] = &[
             // A failed save raises its own dialog.
             let _ = m.save();
         }),
-        AppModel::is_dirty,
+        |m| m.is_dirty() || m.migration_pending(),
     ),
     when(
         a("export", "Export", Global, &[], |m, _| m.header_export_clicked()),
@@ -722,7 +722,7 @@ pub fn keys(ctx: &egui::Context, model: &mut AppModel, set_modal: bool) -> Optio
             .any(|s| ctx.input_mut(|i| i.consume_key(s.mods, s.key)))
         {
             super::after_commit(ctx, model, |m| {
-                if m.unsaved() {
+                if m.save_pending() {
                     // A failed save raises its own dialog.
                     let _ = m.save();
                 }
