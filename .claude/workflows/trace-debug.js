@@ -1,84 +1,145 @@
 export const meta = {
   name: 'trace-debug',
   description: 'Systematic trace debugging: per-section tracers find bugs, each finding gets its own skeptical reviewer, confirmed ones become fix briefs',
-  whenToUse: 'Whole-repo or multi-crate bug hunt in Tessalith. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], rounds: 1, maxReviews: 80, minorBriefs: false, out: "<report dir>", target: "<cargo build dir>"}',
+  whenToUse: 'Whole-repo or multi-crate bug hunt in Tessalith. Section IDs are the ones in SECTIONS; a `sections` list saved against a revision before 96e141c50 names other code. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], rounds: 1, maxReviews: 80, minorBriefs: false, out: "<report dir>", target: "<cargo build dir>"}',
   phases: [
     { title: 'Scout', detail: 'map every crates/*/src file to a section; flag unassigned files' },
     { title: 'Trace', detail: 'one tracer per section, entry point to sink' },
-    { title: 'Review', detail: 'one skeptical reviewer per finding, defaults to refuted' },
+    { title: 'Review', detail: 'one skeptical reviewer per finding, defaults to refuted', model: 'claude-sonnet-5-5' },
     { title: 'Handoff', detail: 'fix brief per confirmed bug, then one report file' },
   ],
 }
 
 // Sections are sized for one agent's context: about 6-8k lines of source each (~10 tokens per line of Rust),
 // leaving room for grep output, neighbours' signatures, tests and the agent's own reasoning. Tests are grepped,
-// never read wholesale. Sizes are line counts on release/3.0 609c30a1 (2026-11-10); the Scout
-// re-checks coverage. quality-audit.js carries the same table: change both together.
+// never read wholesale. Sizes are line counts on main 7b01082a5 (2026-12-07); the Scout
+// re-checks coverage. A `single` section is one file over the budget that cannot be split. quality-audit.js carries
+// the same table: change both together.
 const SECTIONS = [
-  { id: 'E1', name: 'Engine: batch API, discovery, grouping, manifest, plan checks', lines: 7900,
-    paths: ['crates/engine/src/api.rs', 'discover.rs', 'group.rs', 'sets.rs', 'manifest.rs', 'events.rs', 'reports.rs', 'checks.rs', 'lib.rs'],
-    entry: 'plan/convert entry points in api.rs (BatchRequest -> plan -> jobs -> run), discovery of inputs, set grouping, manifest load/append/compaction, if-changed; batch-level plan checks' },
-  { id: 'E2', name: 'Engine: policy, config, presets, overrides, suggestions', lines: 8000,
-    paths: ['crates/engine/src/policy.rs', 'overrides.rs', 'presets.rs', 'config.rs', 'suggest.rs', 'codes.rs', 'schemas.rs', 'migrate.rs'],
-    entry: 'profile resolution for one file: preset chain -> config -> rules -> [files] -> --set; sub-type suggestion; warning codes; schema generation' },
-  { id: 'E3', name: 'Engine: pixel pipeline (load, ops, mips, coverage, memory)', lines: 6600, hot: true,
-    paths: ['crates/engine/src/pipeline.rs', 'load.rs', 'decode.rs', 'psd.rs', 'image.rs', 'ops.rs', 'dilate.rs', 'resize.rs', 'filter.rs', 'mips.rs', 'coverage.rs', 'quantize.rs', 'sysmem.rs'],
-    entry: 'one job: load a source (PNG/PSD/EXR/DDS) -> preprocess ops -> resize -> mip chain -> coverage preservation -> quantize; memory admission' },
-  { id: 'E4', name: 'Engine: encode, DDS write/patch, validation, cubemaps; encoders-sys', lines: 5200, hot: true,
-    paths: ['crates/engine/src/encode.rs', 'dds.rs', 'analyse.rs', 'crates/engine/src/validate/', 'crates/engine/src/cube/', 'crates/encoders-sys/src/'],
-    entry: 'mip chain -> BCn/encoder choice -> fixups -> DDS header + write_atomic; validation of written files; cube layouts/latlong sampling/filtering -> six-face DDS; FFI into the vendored encoders' },
-  { id: 'E5', name: 'Engine: shaders, packing, helper fills, bake, grass', lines: 7000,
+  { id: 'E1', name: 'Engine: batch API (api.rs, one file)', lines: 9500, single: true,
+    paths: ['crates/engine/src/api.rs'],
+    entry: 'plan/convert entry points in api.rs: BatchRequest -> plan -> jobs -> run, if-changed, cancellation, the event stream; batch preflight, the memory budget and admission (admit_all)' },
+  { id: 'E2', name: 'Engine: discovery, grouping, manifest, events, artist checks, codes, schemas, migration', lines: 7600,
+    paths: ['crates/engine/src/lib.rs', 'discover.rs', 'group.rs', 'sets.rs', 'manifest.rs', 'events.rs', 'reports.rs', 'checks.rs', 'ev_scope.rs', 'profile.rs',
+      'codes.rs', 'schemas.rs', 'migrate.rs'],
+    entry: 'discovery of inputs, set grouping, manifest load/append/compaction, per-image artist-check statistics, warning codes, schema generation, config migration' },
+  { id: 'E3', name: 'Engine: policy, config, presets, overrides, suggestions', lines: 7500,
+    paths: ['crates/engine/src/policy.rs', 'overrides.rs', 'presets.rs', 'config.rs', 'suggest.rs'],
+    entry: 'profile resolution for one file: preset chain -> config -> rules -> [files] -> --set; sub-type suggestion' },
+  { id: 'E4', name: 'Engine: pixel pipeline and texcore loaders (load, ops, resize, coverage)', lines: 6900, hot: true,
+    paths: ['crates/engine/src/pipeline.rs', 'ops.rs', 'dilate.rs', 'resize.rs', 'coverage.rs', 'quantize.rs', 'sysmem.rs', 'crates/texcore/src/load.rs',
+      'decode.rs', 'psd.rs', 'image.rs', 'transfer.rs', 'lib.rs'],
+    entry: 'one job: load a source (PNG/PSD/EXR/DDS) -> preprocess ops -> resize -> coverage preservation -> quantize; sRGB and game-gamma curves; pixel buffer sizes and the system-memory query' },
+  { id: 'E5', name: 'Engine: mips, filters, cubemaps (engine and texcore)', lines: 6500, hot: true,
+    paths: ['crates/engine/src/mips.rs', 'filter.rs', 'crates/engine/src/cube/', 'crates/texcore/src/cube/'],
+    entry: 'mip chain and its filters (Kaiser and the others); cube layouts, latlong sampling, RGBE, filtering -> six-face DDS and the cube marker' },
+  { id: 'E6', name: 'Engine: encode, DDS write, validation, publish', lines: 7700, hot: true,
+    paths: ['crates/engine/src/encode.rs', 'crates/engine/src/encode/', 'crates/engine/src/analyse.rs', 'crates/engine/src/validate/', 'crates/texcore/src/dds.rs',
+      'crates/engine/src/publish.rs'],
+    entry: 'mip chain -> BCn/encoder choice (A1 weights) -> fixups -> DDS header -> engine::publish (observe, claim, no-clobber or owned replace, remove_if, rename_noclobber); validation of written files' },
+  { id: 'E7', name: 'Engine: shaders, packing, helper fills, bake, grass', lines: 7900,
     paths: ['crates/engine/src/shader.rs', 'grass.rs', 'crates/engine/src/pack/', 'crates/engine/src/helper/', 'crates/engine/src/bake/'],
     entry: 'set shader pick (explicit/auto rules/mesh votes) -> member re-typing -> helper roles and fills -> pack recipes (_rmaos/_rfaos/_m/_orm) -> bakes -> complex grass stacking' },
-  { id: 'E6', name: 'Engine: derived and extra outputs; session, fast re-plan, analysis cache', lines: 5000, hot: true,
+  { id: 'E8', name: 'Engine: derived and extra outputs; session, fast re-plan, analysis cache', lines: 5700, hot: true,
     paths: ['crates/engine/src/derive/', 'crates/engine/src/also/', 'crates/engine/src/session.rs', 'skeleton.rs', 'analysis_store.rs'],
-    entry: 'derived outputs (_m, recipes) planned and assembled; extra outputs written beside a job; a session\'s cached analysis in memory and in the on-disk store (keys, read-back, prune); the fast re-plan that patches the last full plan for changed [files] keys or falls back to a full plan' },
-  { id: 'G1', name: 'GUI core: app shell, model root, settings, worker', lines: 8600, gui: true,
-    paths: ['crates/gui/src/app.rs', 'main.rs', 'lib.rs', 'worker.rs', 'crash_log.rs', 'project.rs', 'settings.rs', 'fonts.rs', 'layout.rs', 'crates/gui/src/settings/',
-      'crates/gui/src/model/mod.rs', 'history.rs', 'shell.rs'],
-    entry: 'frame loop -> AppModel::poll -> worker results -> re-plan; open folder; edit -> undo/redo -> dirty/rev -> save/reload/recovery; gui.toml settings and window layout memory' },
-  { id: 'G2', name: 'GUI model: sets, sets doc, set groups, items, navigation, helpers', lines: 8300, gui: true,
-    paths: ['crates/gui/src/sets_doc.rs', 'crates/gui/src/model/sets.rs', 'set_groups.rs', 'sections.rs', 'items.rs', 'nav.rs', 'picker.rs', 'pack_fills.rs', 'helpers.rs', 'crates/gui/src/ui/helper_panel.rs'],
-    entry: 'set views and column items built from the plan + sets doc; set groups in sdc-project.toml; keyboard navigation and palette search; helper roles and pack fills written to sdc.toml/sdc-project.toml' },
-  { id: 'G3', name: 'GUI exports: PGPatcher JSON, CS PBR records, complex material, XPMF, CS skin, presets, pgp/', lines: 8500, gui: true,
-    paths: ['crates/gui/src/model/pbr_export.rs', 'cs_pbr.rs', 'cs_pbr_export.rs', 'cm_json.rs', 'xpmf_json.rs', 'cs_skin_json.rs', 'json_finish.rs', 'export.rs', 'crates/gui/src/model/presets.rs', 'skin.rs', 'crates/gui/src/pgp/', 'crates/gui/src/ui/xpmf.rs'],
-    entry: 'Export click -> DDS batch -> JSON blocks (PGPatcher, CS PBRTextureSets/MaterialObjects, _m.json, XPMF profiles, .csskin.json) -> the shared guarded finisher -> hash records -> overwrite guards; preset creator save/load' },
-  { id: 'G4', name: 'GUI preview: 2D preview, 3D viewport model, set preview, heatmaps', lines: 7800, gui: true, hot: true,
-    paths: ['crates/gui/src/model/viewport3d.rs', 'set_preview.rs', 'crates/gui/src/model/preview.rs', 'texture_view.rs', 'view.rs', 'heatmap.rs', 'inspector.rs', 'crates/gui/src/render/'],
-    entry: 'select a texture/set -> preview source decode -> GPU upload -> 3D render thread messages -> device loss handling; DDS header inspector/patch' },
-  { id: 'G5', name: 'GUI main window UI: header, columns, Sets column, actions, centre tabs', lines: 8400, gui: true, hot: true,
-    paths: ['crates/gui/src/ui/mod.rs', 'header.rs', 'columns.rs', 'sets_column.rs', 'actions.rs', 'drawer.rs', 'centre_tabs.rs', 'thumbs.rs', 'messages.rs', 'path_picker.rs', 'color.rs'],
-    entry: 'keyboard shortcuts and focus guards; drag-and-drop between columns and in the Sets column; centre tabs and pop-out windows; thumbnail cache eviction' },
-  { id: 'G6', name: 'GUI panels UI: JSON editor, settings, presets, PGPatcher fields, CS PBR, preview/3D panels', lines: 8100, gui: true, hot: true,
-    paths: ['crates/gui/src/ui/json_editor.rs', 'settings_panel.rs', 'crates/gui/src/ui/presets.rs', 'crates/gui/src/ui/preview.rs', 'pgp_fields.rs', 'crates/gui/src/ui/cs_pbr.rs', 'crates/gui/src/ui/viewport3d.rs', 'crates/gui/src/ui/set_preview.rs', 'cm_card.rs', 'skin_card.rs'],
-    entry: 'widget -> model edit paths (each control must write exactly one undoable edit); text boxes that parse numbers/paths; immediate viewports' },
-  { id: 'G7', name: 'GUI review, problems, export scope, Also export, target mod, TXST map, cubemaps', lines: 7900, gui: true, hot: true,
-    paths: ['crates/gui/src/model/review.rs', 'checks.rs', 'messages.rs', 'code_text.rs', 'bottom.rs', 'labels.rs', 'sets_filter.rs', 'also.rs', 'export_scope.rs', 'target_mod.rs', 'txst_map.rs', 'cube_cross.rs', 'marker.rs',
-      'crates/gui/src/ui/review.rs', 'problems.rs', 'bottom.rs', 'status.rs', 'group.rs', 'dialogs.rs', 'cube_section.rs', 'marker_dialog.rs'],
-    entry: 'plan -> Problems/Review rows and the export gate (non-modal review, acknowledgements, write-time checks); export scope (set, group, N sets) and what a run leaves out; the target mod and sets mapped to TXST records; dialogs that write documents; cube section, cross preview and marker cubes' },
-  { id: 'G8', name: 'GUI edits: bulk edit, rename, input names, fields, follow rules, set editor, Advanced drawer', lines: 8500, gui: true,
-    paths: ['crates/gui/src/model/bulk.rs', 'rename.rs', 'input_name.rs', 'fields.rs', 'auto_flags.rs', 'auto_record.rs', 'encoding_follow.rs', 'pbr_follow.rs', 'reencode.rs',
-      'crates/gui/src/ui/set_editor.rs', 'bulk_panel.rs', 'rename_dialog.rs', 'input_name.rs', 'slot_commands.rs', 'type_picker.rs', 'advanced.rs'],
-    entry: 'multi-select bulk edits; input/output rename with regex; field edits and the values that follow them, written to sdc.toml as one undo step; decisions recorded automatically; set editor cards, the type picker and the Advanced drawer' },
-  { id: 'S1', name: 'Scan and mesh evidence: modscan + GUI mesh views', lines: 8800, hot: true,
-    paths: ['crates/modscan/src/', 'crates/gui/src/model/meshes.rs', 'used_by.rs', 'known_paths.rs', 'out_size.rs', 'readout.rs', 'crates/gui/src/ui/meshes.rs'],
-    entry: 'MO2 instance -> modlist/BSAs -> parallel parse -> SQLite store (cache reuse, derived PGPatcher copies, winners) -> GUI queries (mesh votes, alpha, used-by, plugin overrides)' },
-  { id: 'S2', name: 'NIF editing in the GUI: edit document, controllers, export, PG entries', lines: 8300, gui: true,
-    paths: ['crates/gui/src/model/meshes/', 'crates/gui/src/ui/meshes/'],
+    entry: 'derived outputs (_m, recipes) planned and assembled; Also export\'s PBR, Vanilla and CM phases into sibling roots; a session\'s cached analysis in memory and in the on-disk store (keys, read-back, prune); the fast re-plan that patches the last full plan or falls back to a full plan' },
+  { id: 'B1', name: 'Encoders: bcenc BC1 (rgbcx port)', lines: 8600, hot: true,
+    paths: ['crates/bcenc/src/bc1/', 'crates/bcenc/src/lib.rs', 'hits.rs', 'path.rs'],
+    entry: '4x4 block -> initial endpoints -> fit and refine -> selectors (SSE2/AVX2 paths with one result) -> packed BC1; the order tables' },
+  { id: 'B2', name: 'Encoders: bcenc BC4/BC5, BC6H refine (rrefine)', lines: 6200, hot: true,
+    paths: ['crates/bcenc/src/bc4.rs', 'crates/bcenc/src/bc4/', 'crates/bcenc/src/coverage_tests.rs', 'crates/rrefine/src/'],
+    entry: 'BC4/BC5 block search and bounds; BC6H block refine: metric, guard, search' },
+  { id: 'B3', name: 'Encoders: RDO (bcrdo, engine rdo), encoders-sys FFI', lines: 5200, hot: true,
+    paths: ['crates/bcrdo/src/', 'crates/engine/src/rdo/', 'crates/encoders-sys/src/'],
+    entry: 'RDO level -> cost model (LZ4 entry rule) -> smoothing/prefilter -> guard against quality loss; FFI into the vendored bc7e and ISPC TC objects' },
+  { id: 'G1', name: 'GUI core: app shell, worker, project, settings, recovery, undo history, file dialogs', lines: 8100, gui: true,
+    paths: ['crates/gui/src/app.rs', 'main.rs', 'lib.rs', 'worker.rs', 'crash_log.rs', 'project.rs', 'settings.rs', 'layout.rs', 'crates/gui/src/settings/',
+      'crates/gui/src/model/history.rs', 'shell.rs', 'picker.rs'],
+    entry: 'frame loop -> worker results; open folder; edit -> undo/redo -> dirty/rev -> save/reload/crash recovery; ProjectDoc (sdc.toml); gui.toml settings, two-window merge and window layout memory; the file-dialog worker and Explorer requests' },
+  { id: 'G2', name: 'GUI model root: AppModel (model/mod.rs, one file)', lines: 8100, gui: true, single: true,
+    paths: ['crates/gui/src/model/mod.rs'],
+    entry: 'AppModel::poll -> re-plan; selection, view switches and the state every view reads; recovery apply' },
+  { id: 'G3', name: 'GUI sets doc, set groups, items, navigation, helpers', lines: 7100, gui: true,
+    paths: ['crates/gui/src/sets_doc.rs', 'crates/gui/src/model/set_groups.rs', 'items.rs', 'nav.rs', 'pack_fills.rs', 'helpers.rs', 'set_json_copy.rs',
+      'new_set_note.rs', 'crates/gui/src/ui/helper_panel.rs'],
+    entry: 'SetsDoc (sdc-project.toml) read/write; set groups; column items; keyboard navigation and palette search; helper roles and pack fills; copying a set\'s JSON' },
+  { id: 'G4', name: 'GUI set views: model/sets.rs, shared alpha', lines: 6900, gui: true,
+    paths: ['crates/gui/src/model/sets.rs', 'shared_alpha.rs', 'borrowed_unused.rs'],
+    entry: 'set views built from the plan + sets doc; a shared normal\'s alpha kept across sets; Tessalith\'s own DDS files that a borrowed texture displaced' },
+  { id: 'G5', name: 'GUI exports: PGPatcher JSON, CS PBR records, complex material, XPMF, CS skin; Files drawer', lines: 7500, gui: true,
+    paths: ['crates/gui/src/model/pbr_export.rs', 'cs_pbr.rs', 'cs_pbr_export.rs', 'cm_json.rs', 'xpmf_json.rs', 'cs_skin_json.rs', 'json_finish.rs', 'export.rs',
+      'skin.rs', 'crates/gui/src/ui/drawer.rs'],
+    entry: 'Export click -> DDS batch -> JSON blocks (PGPatcher, CS PBRTextureSets/MaterialObjects, _m.json, XPMF profiles, .csskin.json) -> pbr_export::finish for TruePBR, json_finish::finish_guarded for the other four -> hash records -> overwrite guards; the drawer\'s Files tab with the export report' },
+  { id: 'G6', name: 'GUI PGPatcher schema and fields, XPMF, CS PBR and card UIs, JSON editor', lines: 6200, gui: true,
+    paths: ['crates/gui/src/pgp/', 'crates/gui/src/model/sections.rs', 'crates/gui/src/ui/pgp_fields.rs', 'xpmf.rs', 'cs_pbr.rs', 'cm_card.rs', 'skin_card.rs',
+      'json_editor.rs'],
+    entry: 'PGPatcher keys, prefixes, schema validation and writer; the field widgets that edit them; PGPatcher delete entries; XPMF and CS PBR panels; the JSON editor' },
+  { id: 'G7', name: 'GUI preview: 2D preview, set preview, pixel readouts, GPU upload', lines: 7600, gui: true, hot: true,
+    paths: ['crates/gui/src/model/preview.rs', 'set_preview.rs', 'view.rs', 'heatmap.rs', 'readout.rs', 'crates/gui/src/render/', 'crates/gui/src/ui/preview.rs',
+      'set_preview.rs'],
+    entry: 'select a texture/set -> preview source decode -> GPU upload -> heatmaps; pixel readouts from the preview\'s CPU images' },
+  { id: 'G8', name: 'GUI Sets column UI', lines: 6300, gui: true, hot: true,
+    paths: ['crates/gui/src/ui/sets_column.rs', 'thumbs.rs', 'crates/gui/src/model/sets_filter.rs'],
+    entry: 'drag-and-drop in the Sets column; set filters; thumbnail cache eviction' },
+  { id: 'G9', name: 'GUI main window UI: shell, header, columns, actions, centre tabs, fonts, look', lines: 8000, gui: true, hot: true,
+    paths: ['crates/gui/src/ui/mod.rs', 'header.rs', 'columns.rs', 'actions.rs', 'centre_tabs.rs', 'path_picker.rs', 'color.rs', 'panel_ids.rs', 'motion.rs',
+      'crates/gui/src/model/texture_view.rs', 'crates/gui/src/fonts.rs', 'look.rs'],
+    entry: 'keyboard shortcuts and focus guards; modal drop guard; header view tabs and Save; columns, column filtering and panel layout; centre tabs and pop-out windows; the reduced-motion switch; fonts and visuals' },
+  { id: 'G10', name: 'GUI texture settings panel, Settings tab, presets, inspector', lines: 8100, gui: true,
+    paths: ['crates/gui/src/ui/settings_panel.rs', 'settings_tab.rs', 'presets.rs', 'group.rs', 'inspector_section.rs', 'crates/gui/src/model/presets.rs',
+      'panel_groups.rs', 'likely.rs', 'inspector.rs', 'out_size.rs'],
+    entry: 'the texture settings panel (its groups, likely types, output size from the engine\'s format and mip rules, the inspector\'s provenance of resolved preset fields); the Settings tab -> gui.toml app preferences; preset creator save/load' },
+  { id: 'G11', name: 'GUI review, problems, messages, bottom bar', lines: 8600, gui: true, hot: true,
+    paths: ['crates/gui/src/model/review.rs', 'checks.rs', 'messages.rs', 'code_text.rs', 'bottom.rs', 'crates/gui/src/ui/review.rs', 'problems.rs', 'bottom.rs',
+      'status.rs', 'messages.rs'],
+    entry: 'plan -> Problems/Review rows and the export gate (non-modal review, acknowledgements, write-time checks); the Messages tab; the bottom bar, which hands the Files tab to the drawer (G5)' },
+  { id: 'G12', name: 'GUI export scope, Also, target mod, TXST map, cubemaps, dialogs', lines: 4300, gui: true,
+    paths: ['crates/gui/src/model/also.rs', 'export_scope.rs', 'target_mod.rs', 'txst_map.rs', 'cube_cross.rs', 'marker.rs', 'crates/gui/src/ui/also_tab.rs',
+      'dialogs.rs', 'about.rs', 'cube_section.rs', 'marker_dialog.rs'],
+    entry: 'export scope (set, group, N sets) and what a run leaves out; the Also export tab; the target mod and sets mapped to TXST records; dialogs that write documents; the About dialog\'s licence and build-source links; cube section, cross preview and marker cubes' },
+  { id: 'G13', name: 'GUI field edits: bulk edit, rename, input names, fields, follow rules', lines: 7600, gui: true,
+    paths: ['crates/gui/src/model/bulk.rs', 'rename.rs', 'input_name.rs', 'fields.rs', 'labels.rs', 'auto_flags.rs', 'auto_record.rs', 'encoding_follow.rs',
+      'pbr_follow.rs', 'normal_follow.rs', 'reencode.rs', 'format_rule.rs'],
+    entry: 'multi-select bulk edits; input/output rename with regex; field edits, their labels and the values that follow them, written to sdc.toml as one undo step; decisions recorded automatically' },
+  { id: 'G14', name: 'GUI set editor UI: set editor, bulk panel, rename and input-name dialogs, type picker', lines: 4700, gui: true,
+    paths: ['crates/gui/src/ui/set_editor.rs', 'row_reveal.rs', 'bulk_panel.rs', 'rename_dialog.rs', 'input_name.rs', 'slot_commands.rs', 'type_picker.rs',
+      'number_input.rs'],
+    entry: 'widget -> model edit paths (each control must write exactly one undoable edit); set editor cards and row reveal, slot commands and the type picker' },
+  { id: 'G15', name: 'GUI Archives page and Pack dialog', lines: 7300, gui: true,
+    paths: ['crates/gui/src/model/archives.rs', 'pack.rs', 'crates/gui/src/ui/archives.rs', 'pack_dialog.rs'],
+    entry: 'open a BSA -> table, filter, sort, keyboard -> Extract (scope, destination, Overwrite rows); Create (survey, rules, replace question, loader plugin) -> vfs; Pack dialog' },
+  { id: 'S1', name: 'Scan store and its GUI queries: modscan, used-by, known paths', lines: 5500, hot: true,
+    paths: ['crates/modscan/src/', 'crates/gui/src/model/used_by.rs', 'known_paths.rs'],
+    entry: 'MO2 instance -> modlist/BSAs -> parallel parse -> SQLite store (cache reuse, derived PGPatcher copies, winners) -> GUI queries (used-by, known paths)' },
+  { id: 'S2', name: 'GUI Meshes view and 3D viewport model', lines: 7000, gui: true, hot: true,
+    paths: ['crates/gui/src/model/meshes.rs', 'viewport3d.rs', 'crates/gui/src/ui/meshes.rs', 'viewport3d.rs'],
+    entry: 'Meshes view: mesh votes, alpha, plugin overrides; 3D viewport model -> render thread messages -> device loss handling' },
+  { id: 'S3', name: 'NIF editing model: edit document, controllers, export, PG entries', lines: 6300, gui: true,
+    paths: ['crates/gui/src/model/meshes/'],
     entry: 'mesh selection -> NIF edit document (fields, extra data, controllers, curves) -> undo -> export to the Textures export folder with orphan cleanup; PGPatcher entries per mesh' },
-  { id: 'R1', name: 'render3d core: scene, device, shader compile, textures, draw', lines: 8500, hot: true,
-    paths: ['crates/render3d/src/lib.rs', 'scene.rs', 'device.rs', 'compile.rs', 'permutation.rs', 'cbuffer.rs', 'includes.rs', 'source.rs', 'bundled.rs', 'parse.rs', 'cache.rs', 'builtin.rs', 'material.rs', 'textures.rs', 'glint_noise.rs', 'mesh.rs', 'draw.rs', 'pool.rs'],
-    entry: 'NIF bytes -> parse -> material state -> shader permutation compile/cache (the bundled CS tree) -> texture upload (BC, mips, cubes, the glint noise map) -> draw; device loss' },
+  { id: 'S4', name: 'NIF editing UI: edit panel, fields, extra data, controllers, curves', lines: 4900, gui: true,
+    paths: ['crates/gui/src/ui/meshes/'],
+    entry: 'edit panel widgets -> NIF edit document; curve editor; skin and TXST previews' },
+  { id: 'R1', name: 'render3d core: scene, device, shader compile', lines: 7300, hot: true,
+    paths: ['crates/render3d/src/lib.rs', 'scene.rs', 'device.rs', 'compile.rs', 'pool.rs', 'permutation.rs', 'cbuffer.rs', 'includes.rs', 'source.rs',
+      'bundled.rs', 'parse.rs', 'cache.rs', 'builtin.rs'],
+    entry: 'NIF bytes -> parse -> scene -> shader permutation compile (background queue) and cache (the bundled CS tree) -> device; device loss' },
   { id: 'R2', name: 'Readers: nif, esp', lines: 8600,
     paths: ['crates/nif/src/', 'crates/esp/src/'],
     entry: 'hostile input files (NIF/ESP from the internet) -> bounded parsers; NIF write-back of edited blocks' },
-  { id: 'R3', name: 'render3d extras: CS settings, replay, HDRI, compositing, golden, debug', lines: 3900,
-    paths: ['crates/render3d/src/cs_settings.rs', 'replay.rs', 'hdri.rs', 'background.rs', 'composite.rs', 'golden.rs', 'debug.rs'],
-    entry: 'CS settings profile -> shader defines; frame replay and golden comparison; HDRI backdrop and compositing; debug views' },
-  { id: 'R4', name: 'BSA, PGPatcher sim, CLI: vfs, pgpsim, cli', lines: 4700,
-    paths: ['crates/vfs/src/', 'crates/pgpsim/src/', 'crates/cli/src/'],
-    entry: 'hostile BSA archives -> bounded reader; PGPatcher simulation; CLI verbs -> exit codes and stdout/JSON' },
+  { id: 'R3', name: 'render3d draw path and extras: materials, textures, draw, shadows, CS settings, replay, HDRI', lines: 7300, hot: true,
+    paths: ['crates/render3d/src/material.rs', 'textures.rs', 'glint_noise.rs', 'mesh.rs', 'draw.rs', 'floor.rs', 'shadow.rs', 'convert.rs', 'cs_settings.rs',
+      'replay.rs', 'hdri.rs', 'background.rs', 'composite.rs', 'golden.rs', 'debug.rs'],
+    entry: 'material state -> texture upload (BC, mips, cubes, the glint noise map) -> draw, floor and shadows; CS settings profile -> shader defines; frame replay and golden comparison; HDRI backdrop and compositing; debug views' },
+  { id: 'R4', name: 'BSA read, extract and pack: vfs, lz4f', lines: 8000,
+    paths: ['crates/vfs/src/', 'crates/lz4f/src/'],
+    entry: 'hostile BSA archives -> bounded reader -> extract (rules, aliases, publish); pack/create -> archive and plugin publish; LZ4 frames' },
+  { id: 'R5', name: 'CLI and PGPatcher sim: cli, pgpsim', lines: 6800,
+    paths: ['crates/cli/src/', 'crates/pgpsim/src/'],
+    entry: 'CLI verbs -> exit codes and stdout/JSON; PGPatcher simulation (slots, matching, patch)' },
 ]
+// Test-only research harnesses (#[cfg(test)] modules of engine): left out of every section on purpose.
+const NOT_TRACED = ['crates/engine/src/kaiser_timing.rs', 'mip_compare.rs', 'mip_corpus.rs', 'mip_metrics.rs', 'mip_quality.rs', 'mip_render.rs', 'profile_fixture.rs']
 // The Scout reports anything unassigned.
 
 const FINDINGS = {
@@ -134,14 +195,20 @@ const BRIEF = {
 // Skills each agent loads with the Skill tool before starting. Rust CLI Skills (plugin `rust-cli-skills`) are optional:
 // loaded only when the Skill tool lists them, so the workflow runs the same without the plugin.
 const RUST = n => `rust-cli-skills:rust-${n}`
+const SKEPTIC = 'workflow-skeptic'
 const SECTION_SKILLS = {
-  E1: [RUST('concurrency'), RUST('filesystem'), RUST('errors')],   // threads, manifest lock, atomic writes
-  E3: [RUST('memory'), RUST('errors')],                             // memory admission, big buffers
-  E4: [RUST('filesystem'), RUST('errors')],                         // write_atomic
-  E6: [RUST('concurrency'), RUST('filesystem')],                    // session caches, the on-disk analysis store
+  E1: [RUST('concurrency'), RUST('errors')],                        // batch threads, cancellation
+  E2: [RUST('concurrency'), RUST('filesystem'), RUST('errors')],   // manifest lock and compaction
+  E4: [RUST('memory'), RUST('errors')],                             // pixel buffers, system-memory query
+  E6: [RUST('filesystem'), RUST('errors')],                         // engine::publish
+  E8: [RUST('concurrency'), RUST('filesystem')],                    // session caches, the on-disk analysis store
+  G15: [RUST('filesystem'), RUST('concurrency')],                   // extract and create workers, destination writes
   S1: [RUST('concurrency'), RUST('filesystem')],                    // SQLite store, parallel scan
-  R1: [RUST('memory')],                                             // GPU buffers, texture uploads
-  R2: [RUST('io'), RUST('errors'), RUST('cli-testing')],            // hostile NIF/ESP/BSA parsers, CLI exit codes and streams
+  R1: [RUST('memory')],                                             // GPU buffers
+  R2: [RUST('io'), RUST('errors')],                                 // hostile NIF/ESP parsers
+  R3: [RUST('memory')],                                             // texture uploads
+  R4: [RUST('io'), RUST('errors'), RUST('filesystem')],             // hostile BSA reader, extract and pack publish
+  R5: [RUST('errors'), RUST('cli-testing')],                        // CLI exit codes and streams
 }
 const skillLine = (required, optional) =>
   `Before anything else, load these skills with the Skill tool and follow them: ${required.join(', ')}.` +
@@ -171,7 +238,7 @@ log(`Planned: 1 scout + ${pick.length * ROUNDS} tracers + up to ${MAX_REVIEWS} r
 
 phase('Scout')
 const scout = await agent(
-  `List every .rs file under crates/*/src with \`git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs'\`. Here is the section table (a path ending in / means the whole folder; a bare file name belongs to the folder of the previous full path in the same list):\n${JSON.stringify(SECTIONS.map(s => ({ id: s.id, paths: s.paths })), null, 1)}\nReport files that match no section, and for each the section it fits best by subsystem. Report every section path that no longer exists (renamed or deleted). Also report each section's real line count today (wc -l of its files). ${RULES_TRACE}`,
+  `List every .rs file under crates/*/src with \`git ls-files 'crates/*/src/*.rs' 'crates/*/src/**/*.rs'\`. Here is the section table (a path ending in / means the whole folder; a bare file name belongs to the folder of the previous full path in the same list):\n${JSON.stringify(SECTIONS.map(s => ({ id: s.id, paths: s.paths })), null, 1)}\nThese test-only files are in no section on purpose; do not report them: ${JSON.stringify(NOT_TRACED)} (same folder rule).\nReport files that match no section, and for each the section it fits best by subsystem. Report every section path that no longer exists (renamed or deleted). Also report each section's real line count today (wc -l of its files). ${RULES_TRACE}`,
   { label: 'scout:coverage', schema: {
     type: 'object',
     properties: {
@@ -186,7 +253,7 @@ for (const u of (scout && scout.unassigned) || []) (extra[u.section] = extra[u.s
 if (scout && scout.unassigned.length) log(`Scout: ${scout.unassigned.length} unassigned files added to their nearest section`)
 if (scout && scout.missing.length) log(`STALE SECTION TABLE: ${scout.missing.length} paths no longer exist (${scout.missing.map(m => m.section + ':' + m.path).join(', ')}). Update SECTIONS in trace-debug.js and quality-audit.js.`)
 for (const l of (scout && scout.lines) || []) {
-  if (l.lines > 9000) log(`Section ${l.id} is ${l.lines} lines: over one agent's comfortable budget; split it in SECTIONS`)
+  if (l.lines > 9000 && !(SECTIONS.find(s => s.id === l.id) || {}).single) log(`Section ${l.id} is ${l.lines} lines: over one agent's comfortable budget; split it in SECTIONS`)
 }
 
 // Dedup across sections and rounds: same file within 6 lines AND overlapping titles (half the words) counts as seen.
@@ -239,10 +306,13 @@ Failing case: ${f.failing_case}
 Evidence: ${f.evidence}
 Check: does the traced path really reach that line with that input? Is there a guard elsewhere (caller validation, earlier return, type invariant)? Is it intended (.claude/DECISIONS.md ruling, a \`shortcut:\` comment within its limit)? Is the failing case reachable by a real user? Reproduce if a targeted existing test or a tiny probe can show it; set reproduced=true only if you saw it fail. Re-grade severity honestly.
 ${RULES}`,
-          { label: `review:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Review', schema: VERDICT, effort: 'high' })
+          { label: `review:${s.id}:${f.file.split('/').pop()}:${f.line}`, phase: 'Review', schema: VERDICT, effort: 'high', agentType: SKEPTIC })
           .then(v => ({ f, s: s.id, v }))))
     },
-    async reviews => {
+    async (reviews, s) => {
+      // Counts thrown reviews and reviews with no verdict.
+      const lost = (reviews || []).filter(r => !r || !r.v).length
+      if (lost) log(`${s.id}: ${lost} reviews returned no verdict (is .claude/agents/${SKEPTIC}.md loaded?)`)
       for (const r of (reviews || []).filter(Boolean)) {
         if (!r.v || r.v.refuted || r.v.duplicate_of) { refuted.push(r); continue }
         if (r.v.severity === 'minor' && !MINOR_BRIEFS) {
