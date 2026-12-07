@@ -641,7 +641,7 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, false, false).map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -653,7 +653,7 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, true, false).map(|(p, prov, ..)| (p, prov))
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
@@ -682,11 +682,22 @@ pub fn resolve_bc3_storage(profile: &mut Profile) -> Option<bool> {
     Some(std::mem::take(&mut profile.encoder.bc1_alpha))
 }
 
+/// False when `value` (a format id, or a `[format, tag]` pair) names a format that `allowed_encodings` lists for no
+/// tag of `st`. A value that does not parse is left to the profile's own error.
+fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
+    let named = value.as_array().and_then(|a| a.first()).unwrap_or(value);
+    serde_json::from_value::<Format>(named.clone()).map_or(true, |f| {
+        allowed_encodings(st, target).iter().any(|e| e.0 == f)
+    })
+}
+
+/// `recipe` is true for a job a recipe decided (provenance `recipe:<kind>`: a derived job).
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
     ignore_alpha_rules: bool,
+    recipe: bool,
 ) -> Result<Layered, PresetError> {
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
@@ -885,6 +896,15 @@ fn layered_profile_with(
                 Scope::File(_) | Scope::Path(_) => FILE,
                 Scope::Set(_) => unreachable!("set scopes never apply to a file"),
             };
+            // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
+            // `pbr_normal`'s), so one this job's own type forbids is not inherited.
+            if recipe
+                && o.field == "format"
+                && matches!(o.scope, Scope::File(_) | Scope::Path(_))
+                && !format_is_allowed_for(ctx.target, st, &o.value)
+            {
+                continue;
+            }
             apply(
                 &mut doc,
                 &mut prov,
@@ -1840,8 +1860,12 @@ fn encoding_warnings(
             "UNORM on PBR colour looks washed out with linear lighting off".into(),
         );
     }
-    // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt.
-    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) {
+    // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt. Note IP: CS PR 3385 also
+    // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5. It does not cover coat,
+    // projected-material or model-space normals; `resolve_decided` keeps BC5 blocked where the set is not TruePBR.
+    let pbr_bc5 = st == Subtype::PbrNormal && format == Format::Bc5 && target == Target::Cs;
+    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !pbr_bc5
+    {
         add(
             FmtBc5Normal,
             "BC4/BC5/R8/RG8 on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost".into(),
@@ -2361,8 +2385,10 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         && bc6h_fault.is_none()
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
-        // A PBR normal's vanilla specular alpha is dropped silently (no code); anything else blocks.
-        if st != Subtype::PbrNormal {
+        // A PBR normal's vanilla specular alpha is dropped silently (no code), except an explicit `data` that BC5
+        // cannot keep (Note IP4); anything else blocks.
+        let bc5_data = p.format == Format::Bc5 && p.alpha.policy == AlphaPolicy::Data;
+        if st != Subtype::PbrNormal || bc5_data {
             add(
                 LossAlphaData,
                 "non-constant alpha would be discarded".into(),
@@ -2877,7 +2903,13 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         range_peak,
         format_from_preset,
         bc1_alpha_before_storage,
-    ) = match layered_profile_with(ctx, f, subtype, false) {
+    ) = match layered_profile_with(
+        ctx,
+        f,
+        subtype,
+        false,
+        matches!(d.provenance, Provenance::Recipe(_)),
+    ) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
@@ -2969,6 +3001,21 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         f,
         alpha_policy_explicit(ctx, &provenance),
     ));
+    // Note IP1: CS rebuilds a two-channel normal's Z only under TRUE_PBR, so a `pbr_normal` of any other pick (an
+    // Advanced Skin set's `_n`) keeps the block. No pick is no evidence: the type's own rule holds.
+    if profile.subtype == Subtype::PbrNormal
+        && profile.format == Format::Bc5
+        && profile.target == Target::Cs
+        && ctx
+            .shaders
+            .get(&f.set.key)
+            .is_some_and(|p| !p.shader.is_pbr_family())
+    {
+        warnings.push(Warning::new(
+            Code::FmtBc5Normal,
+            "BC5 on a pbr_normal is read only by a PBR shader (the set is not PBR): Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+        ));
+    }
     warnings.extend(green_conflict(ctx, &profile, &provenance));
     if available && profile.subtype == Subtype::PbrEmissive {
         warnings.push(hdr_source_notice(ctx, &profile, f, &provenance));

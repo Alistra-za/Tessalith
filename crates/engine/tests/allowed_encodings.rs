@@ -114,6 +114,34 @@ fn owner_rules_hold() {
     }
 }
 
+/// Note IP: CS rebuilds a PBR normal's Z from a two-channel map, so a `pbr_normal` is offered BC5 (UNORM only: BC5 has
+/// no _SRGB form). The other normal types, and BC4, R8 and RG8 on a `pbr_normal`, stay refused.
+#[test]
+fn a_pbr_normal_is_offered_bc5_and_no_other_xy_format() {
+    use Subtype::*;
+    let pbr = allowed_encodings(PbrNormal, Target::Cs);
+    assert!(
+        pbr.contains(&(Format::Bc5, ColorTag::Unorm)),
+        "pbr_normal: {}",
+        pairs(&pbr)
+    );
+    assert!(!pbr.contains(&(Format::Bc5, ColorTag::Srgb)));
+    for f in [Format::Bc4, Format::R8, Format::Rg8] {
+        assert!(!pbr.iter().any(|(x, _)| *x == f), "{f:?}: {}", pairs(&pbr));
+    }
+    for st in [CoatNormal, Normal, LandscapeNormal, DetailNormal, Msn] {
+        for t in [Target::Cs, Target::Vanilla] {
+            let a = allowed_encodings(st, t);
+            assert!(
+                !a.iter().any(|(f, _)| *f == Format::Bc5),
+                "{st:?} {t:?}: {}",
+                pairs(&a)
+            );
+        }
+    }
+    assert!(allowed_encodings(PbrNormal, Target::Vanilla).is_empty());
+}
+
 /// Note FM37: a Gray map is BC4 or R8, linear UNORM, under every target, grey source or not.
 #[test]
 fn gray_allows_bc4_and_r8_only() {

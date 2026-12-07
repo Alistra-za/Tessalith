@@ -3399,6 +3399,8 @@ impl Engine {
             }) && !pack::plan::chosen_skin(&ctx, set)
                 && !fuzz_map
                 && !with_f
+                // Note IP1: whether BC5 passes depends on the set's pick, which pass 1 did not have.
+                && !(old.profile.subtype == Subtype::PbrNormal && old.profile.format == Format::Bc5)
             {
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);

@@ -1721,6 +1721,50 @@ fn an_own_plain_normal_feeds_the_also_legacy_n() {
     );
 }
 
+/// Note IP2 (agent ruling): a per-file `format = "bc5"` on a TruePBR set's `_n` is the `pbr_normal`'s, not its Also ->
+/// Vanilla `legacy_n`'s (a `normal`, which BC5 would block and which stores the specular in alpha). The twin takes the
+/// preset's format; only the format the type forbids is dropped. The RED is the `legacy_n` status assertion.
+#[test]
+fn a_bc5_pbr_n_does_not_hand_its_format_to_the_legacy_n() {
+    for via_files in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+        let tweak = |r: &mut BatchRequest, _: Option<&mut DeriveRequest>| {
+            if !via_files {
+                r.overrides = vec![parse_set("file:**/steel_n.png.format=bc5").unwrap()];
+            }
+        };
+        if via_files {
+            std::fs::write(
+                inputs.join("sdc.toml"),
+                "[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n",
+            )
+            .unwrap();
+        }
+        let mut r = request(&inputs, &d.path().join("pbr"), Target::Cs);
+        tweak(&mut r, None);
+        let (cs, _) = plan(r);
+        let own = out_job(&cs, "textures/pbr/arm/steel_n.dds").expect("the pbr _n");
+        assert_eq!(
+            (own.profile.subtype, own.profile.format),
+            (Subtype::PbrNormal, Format::Bc5),
+            "files {via_files}: {:?}",
+            own.warnings
+        );
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+        let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+        assert_eq!(twin.profile.subtype, Subtype::Normal, "files {via_files}");
+        assert_eq!(
+            (twin.profile.format, twin.status.clone()),
+            (Format::Bc7, JobStatus::Ready),
+            "files {via_files}: {:?}",
+            twin.warnings
+        );
+        assert!(!has(twin, Code::FmtBc5Normal), "{:?}", twin.warnings);
+    }
+}
+
 /// N-8 (Note JS4): with a `pbr_normal` and a plain normal in one PBR set, `legacy_n` reads the `pbr_normal` whichever
 /// sorts first. Before the role widens only the `pbr_normal` fills `_n`, so this passes then too (a pin).
 #[test]

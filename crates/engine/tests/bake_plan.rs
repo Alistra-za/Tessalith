@@ -5,7 +5,7 @@ use engine::codes::{Code, Severity};
 use engine::config::*;
 use engine::events::*;
 use engine::overrides::parse_set;
-use engine::policy::{AcceptSuggestions, ResolvedJob};
+use engine::policy::{AcceptSuggestions, JobStatus, ResolvedJob};
 use engine::sets::SetEdit;
 use image::{ImageBuffer, Luma, Rgb, Rgba};
 use std::path::Path;
@@ -867,8 +867,24 @@ fn a_blocked_bc5_n_still_bakes_from_its_source() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
     rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
-    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc5"]));
+    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc4"]));
     assert!(codes(job(&p, "iron_n.png")).contains(&Code::FmtBc5Normal));
+    assert!(job(&p, "iron_rmaos.png").bake.is_some());
+}
+
+/// Note IP: BC5 is allowed for a `pbr_normal` in a PBR set (the RED is the first assertion), and the bake still reads
+/// the `_n` source whatever the `_n` is written as (R9).
+#[test]
+fn a_bc5_pbr_n_is_ready_and_still_bakes_from_its_source() {
+    let d = tempfile::tempdir().unwrap();
+    normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
+    rough(d.path(), "textures/pbr/iron_rmaos.png", 64, 64);
+    let (p, _) = plan(req(d.path(), &["file:**/iron_n.png.format=bc5"]));
+    let n = job(&p, "iron_n.png");
+    assert_eq!(n.profile.subtype, Subtype::PbrNormal);
+    assert_eq!(n.profile.format, Format::Bc5);
+    assert!(!codes(n).contains(&Code::FmtBc5Normal), "{:?}", n.warnings);
+    assert_eq!(n.status, JobStatus::Ready, "{:?}", n.warnings);
     assert!(job(&p, "iron_rmaos.png").bake.is_some());
 }
 

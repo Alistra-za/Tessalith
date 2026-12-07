@@ -1085,3 +1085,74 @@ fn picking_tent_over_a_kaiser_fallback_writes_tent() {
         Some(serde_json::json!("tent"))
     );
 }
+
+/// Note IP: the Format picker lists BC5 for a `pbr_normal` (the RED) and not for a coat normal; a Keep normal is not
+/// offered it (Note IP3), though a current BC5 stays listed.
+#[test]
+fn a_pbr_normal_is_offered_bc5_and_a_coat_normal_is_not() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let has_bc5 = |p: &Profile| {
+        format_choices(Target::Cs, p)
+            .iter()
+            .any(|((f, _), _)| *f == Format::Bc5)
+    };
+    let pbr = reg.base_profile(Target::Cs, Subtype::PbrNormal);
+    assert!(has_bc5(&pbr), "{:?}", format_choices(Target::Cs, &pbr));
+    for st in [Subtype::CoatNormal, Subtype::Normal] {
+        assert!(!has_bc5(&reg.base_profile(Target::Cs, st)), "{st:?}");
+    }
+    let mut keep = pbr.clone();
+    keep.mips.normal_base = NormalBase::Keep;
+    assert!(!has_bc5(&keep));
+    assert!(format_choices(Target::Cs, &keep)
+        .iter()
+        .any(|((f, _), _)| *f == Format::Bc7));
+    keep.format = Format::Bc5;
+    assert!(has_bc5(&keep), "the current format stays listed");
+}
+
+/// Note IP: a BC5 write is kept on a `pbr_normal` and refused on a plain normal; a `pbr_normal` that keeps its normal
+/// length refuses it too (Note IP3). The RED is the first read-back.
+#[test]
+fn a_bc5_format_write_is_kept_on_a_pbr_normal_only() {
+    use sdc_gui::model::Answer;
+    const N: &str = "landscape/rock01_normal.png";
+    let wait = |m: &mut sdc_gui::model::AppModel| {
+        assert!(
+            m.wait_idle(std::time::Duration::from_secs(120)),
+            "planning did not finish"
+        );
+    };
+    let format = |m: &sdc_gui::model::AppModel| m.project.as_ref().unwrap().file_value(N, "format");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_format(N, Format::Bc5, ColorTag::Unorm);
+    wait(&mut m);
+    assert_eq!(format(&m), Some(serde_json::json!("bc5")));
+    let job = m.item(N).unwrap().job.as_ref().unwrap();
+    assert_eq!(
+        (job.profile.subtype, job.profile.format),
+        (Subtype::PbrNormal, Format::Bc5)
+    );
+    assert!(
+        !matches!(job.status, engine::policy::JobStatus::Blocked { .. }),
+        "{:?}",
+        job.warnings
+    );
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_field(N, "mips.normal_base", serde_json::json!("keep"));
+    wait(&mut m);
+    m.set_format(N, Format::Bc5, ColorTag::Unorm);
+    wait(&mut m);
+    assert_eq!(format(&m), None, "a Keep normal is not written XY-only");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.decide(N, Answer::Subtype(Subtype::Normal));
+    wait(&mut m);
+    m.set_format(N, Format::Bc5, ColorTag::Unorm);
+    wait(&mut m);
+    assert_eq!(format(&m), None, "BC5 is refused on a plain normal");
+}

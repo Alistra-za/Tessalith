@@ -32,7 +32,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.3.0";
 /// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
-/// branch. No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -88,11 +88,12 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // above, the per-type BC7 settings (Note LR, LR8).
         Subtype::Normal
         | Subtype::LandscapeNormal
-        | Subtype::PbrNormal
         | Subtype::CoatNormal
         | Subtype::Rmaos
         | Subtype::SkinRfaos
         | Subtype::ComplexMaterial => "3.2.0",
+        // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
+        Subtype::PbrNormal => ENGINE_VERSION,
     }
 }
 
@@ -922,7 +923,10 @@ mod tests {
             // cubemap, whose faces use their own area resize) to the current version.
             // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2), and
             // `max` changes `hdr_sky`'s BC6H bytes (the BC6H max levels).
-            let want = if matches!(
+            // 3.4 allows BC5 for `pbr_normal` under cs (Note IP), which changes its verdict.
+            let want = if st == Subtype::PbrNormal {
+                ENGINE_VERSION
+            } else if matches!(
                 st,
                 Subtype::PbrEmissive
                     | Subtype::Diffuse
@@ -942,7 +946,6 @@ mod tests {
                 st,
                 Subtype::Normal
                     | Subtype::LandscapeNormal
-                    | Subtype::PbrNormal
                     | Subtype::Rmaos
                     | Subtype::SkinDetail
                     | Subtype::DetailNormal
