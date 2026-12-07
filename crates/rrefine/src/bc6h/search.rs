@@ -7,7 +7,11 @@ use super::block::{
     decode, delta_fits, normalise_anchors, pack, palette, region_of, unpack, Model, MODES,
 };
 use super::guard::PeakGuard;
-use super::metric::{fold, prepare_value, Hdr, InRange, Metric, PreparedValue, WideValue};
+#[cfg(feature = "test-hooks")]
+use super::metric::PreselectCounts;
+use super::metric::{
+    fold, prepare_value, Hdr, InRange, Metric, PreparedValue, SelectHooks, WideValue,
+};
 use crate::Rgb;
 
 pub const ITEM_NEIGH: u32 = 0x02;
@@ -33,6 +37,10 @@ pub(super) enum Mutation {
     NoFinalCheck,
     NoMargin,
     JointFirst,
+    /// The Grid pre-select takes the double winner and skips its slow path.
+    NoFallback,
+    /// The Grid pre-select skips a later entry whose R alone equals the double winner's decode.
+    DuplicateRedOnly,
 }
 
 #[derive(Default)]
@@ -49,6 +57,8 @@ struct Observation {
     qmask: Option<u16>,
     #[cfg(feature = "test-hooks")]
     guard_time: Option<std::time::Duration>,
+    #[cfg(feature = "test-hooks")]
+    preselect: PreselectCounts,
 }
 /// Region 0's swapped orientation: `normalise_anchors` swaps region 0 when its anchor's index has the top bit set.
 pub(super) fn swap0(m: &Model) -> Model {
@@ -57,17 +67,17 @@ pub(super) fn swap0(m: &Model) -> Model {
     s
 }
 
-/// Re-indexes the texels of the regions in `rmask` (bit r = region r) to their best palette entry by the true error,
-/// then `normalise_anchors`. Region 0's anchor (texel 0) takes the upper half only through the swap; when that swap
-/// breaks a delta, it is limited to the lower half. Updates `terr` for the re-indexed texels. `false`: no valid
-/// anchor form.
+/// Re-indexes the texels of the regions in `rmask` (bit r = region r) to their best palette entry by the true error
+/// (`Metric::select`), then `normalise_anchors`. Region 0's anchor (texel 0) takes the upper half only through the
+/// swap; when that swap breaks a delta, it is limited to the lower half, selected on its own. Updates `terr` for the
+/// re-indexed texels. `false`: no valid anchor form.
 fn reindex_regions<M: Metric>(
     metric: &M,
     sp: &[M::SrcPre; 16],
     m: &mut Model,
     terr: &mut [M::Err; 16],
     rmask: u8,
-    #[cfg(test)] tie_le: bool,
+    hooks: &mut SelectHooks,
 ) -> bool {
     let two = MODES[m.mode as usize].regions == 2;
     let n = if two { 8 } else { 16 };
@@ -81,36 +91,19 @@ fn reindex_regions<M: Metric>(
             }
         }
     }
-    // texel 0's best lower-half entry, for the fallback
-    let mut lower0 = (0u8, M::Err::default());
     for t in 0..16 {
         let r = region_of(m, t);
         if rmask & (1 << r) == 0 {
             continue;
         }
-        let mut best = (0u8, metric.texel(&sp[t], &dp[r][0]));
-        for (k, prepared) in dp[r][..n].iter().enumerate().skip(1) {
-            let e = metric.texel(&sp[t], prepared);
-            let better = e < best.1;
-            #[cfg(test)]
-            let better = if tie_le { e <= best.1 } else { better };
-            if better {
-                best = (k as u8, e);
-            }
-            if t == 0 && k + 1 == half {
-                lower0 = best;
-            }
-        }
-        m.idx[t] = best.0;
-        terr[t] = best.1;
+        (m.idx[t], terr[t]) = metric.select(&sp[t], &dp[r][..n], hooks);
     }
     if let Some(nm) = normalise_anchors(m) {
         *m = nm;
         return true;
     }
     if rmask & 1 != 0 && usize::from(m.idx[0]) >= half {
-        m.idx[0] = lower0.0;
-        terr[0] = lower0.1;
+        (m.idx[0], terr[0]) = metric.select(&sp[0], &dp[0][..half], hooks);
         if let Some(nm) = normalise_anchors(m) {
             *m = nm;
             return true;
@@ -181,20 +174,23 @@ impl<M: Metric> Search<'_, M> {
             return false;
         }
         let mut terr = self.terr;
-        #[cfg(not(test))]
-        let indexed = reindex_regions(self.metric, self.sp, &mut cand, &mut terr, rmask);
+        let mut hooks = SelectHooks::default();
         #[cfg(test)]
+        {
+            hooks.mutation = self.observation.mutation;
+        }
         let indexed = reindex_regions(
             self.metric,
             self.sp,
             &mut cand,
             &mut terr,
             rmask,
-            self.observation.mutation == Some(Mutation::TieLe),
+            &mut hooks,
         );
         #[cfg(feature = "test-hooks")]
         {
             self.observation.accumulator = M::VALUE_ACCUMULATOR;
+            self.observation.preselect += hooks.counts;
         }
         if !indexed {
             return false;
@@ -345,6 +341,17 @@ pub fn refine_value_block_with_accumulator(
     let mut observation = Observation::default();
     let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
     (bytes, observation.accumulator)
+}
+
+/// `refine_value_block` and the Grid pre-select's counts over the whole search (zero on a Wide block).
+#[cfg(feature = "test-hooks")]
+pub fn refine_value_block_with_preselect_counts(
+    src: &[[f32; 3]; 16],
+    base: &[u8; 16],
+) -> ([u8; 16], PreselectCounts) {
+    let mut observation = Observation::default();
+    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
+    (bytes, observation.preselect)
 }
 
 /// Returns the qualifying mask used by the guarded search, if the base was valid.

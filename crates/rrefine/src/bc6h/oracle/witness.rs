@@ -1,6 +1,6 @@
 //! Deterministic inputs shared by Rust and kernel tests.
 
-use super::super::block::{anchors, decode, pack, Model, MODES};
+use super::super::block::{anchors, decode, pack, unpack, Model, MODES};
 use super::super::block::{delta_fits, palette, region_of};
 use super::super::search::swap0;
 use crate::{h2f, Rgb};
@@ -67,6 +67,60 @@ pub const MOVE_ORDER_HDR: &[(&str, u32)] = &[
     ("move_order_hdr_8", 8),
     ("move_order_hdr_9", 9),
 ];
+
+/// A stored RGB whose pre-select double sums tie on G halves 0 and 1 (with equal R and B decodes): G scales to
+/// 32641 * 2^-32, one unit nearer half 1, and a large R difference swamps the G squares.
+pub const FALLBACK_SOURCE: [f32; 3] = [1.0, f32::from_bits(0x3300_0101), 0.0];
+
+/// A `random_block` of `mode` from `seed` whose source is its own decode, with halves capped at 1.0 so production
+/// takes MaxValue, and texel `texel` set to `FALLBACK_SOURCE`.
+pub struct FallbackWitness {
+    pub name: &'static str,
+    pub seed: u64,
+    pub mode: u8,
+    pub texel: usize,
+    /// The final bytes also move when the pre-select skips a later entry whose R alone equals the double winner's.
+    pub red_only: bool,
+}
+
+const fn fw(
+    name: &'static str,
+    seed: u64,
+    mode: u8,
+    texel: usize,
+    red_only: bool,
+) -> FallbackWitness {
+    FallbackWitness {
+        name,
+        seed,
+        mode,
+        texel,
+        red_only,
+    }
+}
+
+// Blocks whose final bytes change when the Grid pre-select skips its slow path, from a search of 2^16 tries (seeds
+// in order, each over the 14 modes and `generated`, texel 1 + seed % 15): 1691 changed, 995 of them also with the
+// R-only twin skip; none came from `generated`.
+pub const FALLBACK_VALUE: &[FallbackWitness] = &[
+    fw("fallback_m13_s0_t1", 0, 13, 1, false),
+    fw("fallback_m0_s10_t11", 10, 0, 11, false),
+    fw("fallback_m2_s10_t11", 10, 2, 11, false),
+    fw("fallback_m4_s10_t11", 10, 4, 11, false),
+    fw("fallback_m11_s15_t1", 15, 11, 1, true),
+    fw("fallback_m12_s15_t1", 15, 12, 1, true),
+    fw("fallback_m13_s15_t1", 15, 13, 1, true),
+    fw("fallback_m2_s128_t9", 128, 2, 9, true),
+];
+
+/// The base and stored source of a `FALLBACK_VALUE` witness.
+pub fn fallback_block(witness: &FallbackWitness) -> ([u8; 16], [[f32; 3]; 16]) {
+    let base = random_block(witness.seed, witness.mode);
+    let decoded = decode(&unpack(&base).unwrap());
+    let mut src = decoded.map(|rgb| rgb.map(|h| h2f(h.min(0x3c00))));
+    src[witness.texel] = FALLBACK_SOURCE;
+    (base, src)
+}
 
 // Ordinary seed-0 controls. They cannot detect a skipped final re-score: skipping it changed no output of a valid
 // search in 8192 seeds per route; `stale_score_case` exercises the re-score.
@@ -143,6 +197,14 @@ pub fn value_cases() -> Vec<ValueCase> {
                 value_case(name, base, src)
             }),
     );
+    cases.extend(FALLBACK_VALUE.iter().map(|witness| {
+        let (base, src) = fallback_block(witness);
+        ValueCase {
+            name: witness.name,
+            src,
+            base,
+        }
+    }));
     cases
 }
 

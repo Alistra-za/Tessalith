@@ -255,6 +255,26 @@ mod mutation_cases {
                 );
             }
         }
+        assert!(
+            FALLBACK_VALUE.iter().any(|witness| witness.red_only),
+            "no witness for the R-only twin skip"
+        );
+        for witness in FALLBACK_VALUE {
+            let (base, src) = fallback_block(witness);
+            let exact = refine_value_block(&src, &base);
+            let mut mutations = vec![Mutation::NoFallback];
+            if witness.red_only {
+                mutations.push(Mutation::DuplicateRedOnly);
+            }
+            for mutation in mutations {
+                assert_ne!(
+                    mutate_value(&src, &base, mutation),
+                    exact,
+                    "{} {mutation:?}",
+                    witness.name
+                );
+            }
+        }
         for (mutation, seeds) in [
             (Mutation::StaleStart, CURRENT_MODEL_HDR),
             (Mutation::TieLe, TIE_HDR),
@@ -286,6 +306,24 @@ mod mutation_cases {
             let case = value.iter().find(|case| case.name == name).expect(name);
             assert_eq!(case.base, base, "{name}");
             assert_eq!(case.src, src.map(|rgb| rgb.map(h2f)), "{name}");
+        }
+        assert!(!FALLBACK_VALUE.is_empty());
+        for witness in FALLBACK_VALUE {
+            let name = witness.name;
+            assert!(name.starts_with("fallback_"), "{name}");
+            let (base, src) = fallback_block(witness);
+            let case = value.iter().find(|case| case.name == name).expect(name);
+            assert_eq!((case.base, case.src), (base, src), "{name}");
+            assert_eq!(unpack(&base).unwrap().mode, witness.mode, "{name}");
+            assert!(witness.texel != 0 && src[witness.texel] == FALLBACK_SOURCE);
+            // In range (every stored half at most 1.0) and on the Grid, so production refines it with `InRange`.
+            assert!(
+                src.iter()
+                    .flatten()
+                    .all(|&v| half::f16::from_f32(v).to_bits() <= 0x3c00),
+                "{name}"
+            );
+            assert!(value_grid_source(&src).is_some(), "{name}");
         }
         for &(name, seed) in [
             CURRENT_MODEL_HDR,

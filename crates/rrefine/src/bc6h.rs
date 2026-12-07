@@ -10,11 +10,11 @@ pub use metric::{tone_table, value_grid_source};
 pub use search::{refine_hdr_block, refine_value_block};
 
 #[cfg(feature = "test-hooks")]
-pub use metric::{tone_table_bytes, ValueAccumulator};
+pub use metric::{tone_table_bytes, PreselectCounts, ValueAccumulator};
 #[cfg(feature = "test-hooks")]
 pub use search::{
     refine_hdr_block_with_diagnostics, refine_hdr_block_with_mask,
-    refine_value_block_with_accumulator,
+    refine_value_block_with_accumulator, refine_value_block_with_preselect_counts,
 };
 
 #[cfg(any(test, feature = "test-hooks"))]

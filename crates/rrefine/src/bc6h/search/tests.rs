@@ -28,7 +28,7 @@ fn reindex<M: Metric>(metric: &M, src: &[M::Src; 16], model: &mut Model) -> M::E
         model,
         &mut errors,
         0b11,
-        false
+        &mut SelectHooks::default()
     ));
     fold(&errors)
 }
@@ -390,6 +390,44 @@ fn the_lower_half_fallback_keeps_the_block_valid() {
     assert!(
         InRange.block(&value, &texcore_block(&out)) < InRange.block(&value, &texcore_block(&base))
     );
+}
+
+#[test]
+fn the_lower_half_fallback_has_its_own_candidates() {
+    // Hand values: D3D mode 14 (16-bit codes, 4-bit deltas). Palette entries 4 to 7 share R half 1, G is half 0 up to
+    // entry 6 and half 1 from entry 7, and entries 5 to 7 share B half 2; R keeps rising above entry 7. Every texel
+    // has the D11 fixture's source, so entries 5 to 7 have equal double sums and entry 7 the least exact error. B's
+    // delta of -8 cannot swap to +8, so texel 0 falls back to the lower half.
+    let mut model = flat(13, 0);
+    model.ep[0] = [[1, 0, 9], [8, 6, 1]];
+    let sp = [InRange.src_pre(&[1.0, f32::from_bits(0x3300_0101), 0.0]); 16];
+    let dp = palette(&model, 0).map(|p| InRange.dec_pre(&p));
+
+    let mut first = model;
+    first.idx = std::array::from_fn(|t| InRange.select_exhaustive(&sp[t], &dp).0);
+    assert!(first.idx[0] >= 8, "{:?}", first.idx);
+    assert_eq!(normalise_anchors(&first), None);
+
+    let lower = InRange.select_exhaustive(&sp[0], &dp[..8]);
+    assert_eq!(lower.0, 7);
+    let mut terr = [0; 16];
+    let mut indexed = model;
+    assert!(reindex_regions(
+        &InRange,
+        &sp,
+        &mut indexed,
+        &mut terr,
+        1,
+        &mut SelectHooks::default()
+    ));
+    assert_eq!((indexed.idx[0], terr[0]), lower);
+
+    let mut no_fallback = SelectHooks {
+        mutation: Some(Mutation::NoFallback),
+        ..SelectHooks::default()
+    };
+    let (argmin_double, _) = InRange.select(&sp[0], &dp[..8], &mut no_fallback);
+    assert_eq!(argmin_double, 5);
 }
 
 #[test]
