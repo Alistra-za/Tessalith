@@ -2439,6 +2439,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)
 - **IN15** Every label sits in one 104 px column, a path is cut in the middle only to the row's free width, and a pick of a file directly in the folder adds nothing and shows a warning, as Create never packs one.
 
 ARCHIVED (wording before the edit; superseded in part by Note IN17, 2026-12-06)
+- **IM7** While a folder and a destination are set, the Create tab shows on a shown page and no job runs or shows (`Job::Idle`), `ArchivesModel::poll` runs `vfs::archive::survey` on one `archive-survey` thread with only the accepted rule lines, keyed on the folder, the destination, the accepted Exclude and Except lines and the picked files, and `survey_shown()` returns `Off`, `Counting(n)`, `Ready` or `Failed` for the draft as it stands, never an earlier key's result; a failed count never turns Create off.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN17, 2026-12-06)
 - **IM7** While a folder and a destination are set, the Create tab shows on a shown page, no job runs or shows (`Job::Idle`) and `check_exclude` accepts at least one rule line, `ArchivesModel::poll` runs `vfs::archive::survey` on one `archive-survey` thread with only the accepted lines, keyed on the folder, the destination, the accepted Exclude and Except lines and the picked files, and `survey_shown()` returns `Off`, `Counting(n)`, `Ready` or `Failed` for the draft as it stands, never an earlier key's result; a failed count never turns Create off.
 
 ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)

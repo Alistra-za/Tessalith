@@ -604,8 +604,23 @@ pub enum SurveyShown<'a> {
 
 enum SurveyState {
     Counting(usize),
-    Ready(Survey),
+    Ready(Box<Counted>),
     Failed(String),
+}
+
+/// A finished count with the sentences it makes, built once when it lands.
+struct Counted {
+    survey: Survey,
+    outcome: Outcome,
+}
+
+impl Counted {
+    fn new(survey: Survey) -> Box<Counted> {
+        Box::new(Counted {
+            outcome: Outcome::of(&survey),
+            survey,
+        })
+    }
 }
 
 /// The count of one key, kept until the draft no longer matches it.
@@ -1767,11 +1782,10 @@ pub struct ArchivesModel {
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
     surveys_started: u64,
-    /// The rows under the leave-out and still-pack boxes, the count's status line and the outcome sentences, built when
+    /// The rows under the leave-out and still-pack boxes, and the count's status line, built when
     /// the check or the count changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
     rule_rows: [Vec<RuleRow>; 2],
     rule_status: Option<RuleRow>,
-    outcome: Outcome,
     rows_wanted: bool,
     /// Set by `page_shown(false)`; the default, false, counts as shown.
     page_hidden: bool,
@@ -1785,6 +1799,10 @@ pub struct ArchivesModel {
     /// Tests: the next survey worker adds one for each directory entry it takes.
     #[cfg(feature = "test-hooks")]
     pub survey_reads: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    /// Tests: the next survey worker panics at once when it runs on this thread (the UI thread's), instead of
+    /// blocking it in a hold.
+    #[cfg(feature = "test-hooks")]
+    pub survey_not_on: Option<std::thread::ThreadId>,
     /// Tests: how many times the rows were built.
     #[cfg(feature = "test-hooks")]
     rows_built: u64,
@@ -2281,7 +2299,7 @@ impl ArchivesModel {
         match &self.survey {
             Some(e) if e.key.is_for(d, &self.check) => match &e.state {
                 SurveyState::Counting(n) => SurveyShown::Counting(*n),
-                SurveyState::Ready(s) => SurveyShown::Ready(s),
+                SurveyState::Ready(c) => SurveyShown::Ready(&c.survey),
                 SurveyState::Failed(m) => SurveyShown::Failed(m),
             },
             _ => SurveyShown::Counting(0),
@@ -2304,10 +2322,16 @@ impl ArchivesModel {
     /// The sentence under the Mod folder row (the count's status while it runs or after it failed, else what the folder
     /// holds) and the one under Output, for draft `d` (Note IN17).
     pub fn outcome_text(&self, d: &CreateDraft) -> (Option<&RuleRow>, Option<&str>) {
-        if !matches!(self.survey_shown_for(d), SurveyShown::Ready(_)) {
-            return (self.rule_status.as_ref(), None);
+        if matches!(self.survey_shown_for(d), SurveyShown::Ready(_)) {
+            if let Some(SurveyEntry {
+                state: SurveyState::Ready(c),
+                ..
+            }) = &self.survey
+            {
+                return (c.outcome.folder.as_ref(), c.outcome.output.as_deref());
+            }
         }
-        (self.outcome.folder.as_ref(), self.outcome.output.as_deref())
+        (self.rule_status.as_ref(), None)
     }
 
     /// The rows and status are a cache of `check`, the survey and `survey_wanted()`: call this after any of them
@@ -2317,12 +2341,8 @@ impl ArchivesModel {
         {
             self.rows_built += 1;
         }
-        let (exclude, except, status, outcome) = {
+        let (exclude, except, status) = {
             let shown = self.survey_shown();
-            let outcome = match &shown {
-                SurveyShown::Ready(s) => Outcome::of(s),
-                _ => Outcome::default(),
-            };
             let hits = |k: RuleKind| match &shown {
                 SurveyShown::Ready(s) => Some(match k {
                     RuleKind::Exclude => s.hits.exclude.as_slice(),
@@ -2350,12 +2370,10 @@ impl ArchivesModel {
                     hits(RuleKind::Except),
                 ),
                 status,
-                outcome,
             )
         };
         self.rule_rows = [exclude, except];
         self.rule_status = status;
-        self.outcome = outcome;
         self.rows_wanted = self.survey_wanted();
     }
 
@@ -2372,7 +2390,7 @@ impl ArchivesModel {
         if let Some(key) = SurveyKey::of(&self.create, &self.check) {
             self.survey = Some(SurveyEntry {
                 key,
-                state: SurveyState::Ready(s),
+                state: SurveyState::Ready(Counted::new(s)),
             });
         }
         self.rebuild_rows();
@@ -2439,7 +2457,7 @@ impl ArchivesModel {
                             }
                             SurveyMsg::Done(r) => {
                                 e.state = match r {
-                                    Ok(s) => SurveyState::Ready(s),
+                                    Ok(s) => SurveyState::Ready(Counted::new(s)),
                                     Err(m) => SurveyState::Failed(m),
                                 };
                                 rebuild = true;
@@ -2516,7 +2534,15 @@ impl ArchivesModel {
         let (tx, rx) = std::sync::mpsc::channel();
         #[cfg(feature = "test-hooks")]
         let reads = self.survey_reads.take();
+        #[cfg(feature = "test-hooks")]
+        let not_on = self.survey_not_on.take();
         let work = move || {
+            #[cfg(feature = "test-hooks")]
+            assert_ne!(
+                not_on,
+                Some(std::thread::current().id()),
+                "the count ran on the UI thread"
+            );
             let mut hold = hold;
             let cancelled = || stop.load(Ordering::Relaxed);
             let mut progress = |n| {

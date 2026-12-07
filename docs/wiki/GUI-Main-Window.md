@@ -103,13 +103,13 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ![The Archives view with two files selected.](../img/gui/GUI-Main-Window/archives-view.png)
 
-The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there; **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
 ![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
-The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. A running job shows a progress bar, **Cancel** at its right end. <!-- D:IN7 -->
+The result is a band in the facts line's row: a dot (green done, amber with files left out, red failed or cancelled), one sentence (files **already there**, files **not written**), **Open folder**, a details toggle (**Show 3 files**) and an **x** that clears it. Details open over the table. A running job shows a progress bar, **Cancel** at its right end. <!-- D:IN7 -->
 
 **Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract); written files stay.
 
@@ -121,7 +121,7 @@ A next job replaces the result; files listed for **Overwrite** hold the next ext
 
 ### Creating archives
 
-1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. A line under it counts the files (`9 files can be packed, in textures, source, interface and 3 more`). <!-- D:IM2,IN16,IN17 -->
+1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. A line under it counts the files. <!-- D:IM2,IN16,IN17 -->
 2. **Output:** one line says what is written where (a wide window shows **Will write** beside the form), another what is left out; the tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15,IN18 -->
 3. **Options**, folded to a line like `LZ4 · split at 2 GB`: **Split archives at** in GB (2 at most; a file too big for an empty archive stops the run and gives a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 

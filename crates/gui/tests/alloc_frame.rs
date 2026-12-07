@@ -247,6 +247,66 @@ fn a_settled_empty_archives_page_stays_within_its_allocation_budget() {
     );
 }
 
+/// The Create tab with a ready count (both outcome sentences drawn): a settled frame copies no sentence (T18-02).
+#[test]
+fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    app_harness::redirect_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(tmp.path().join("Mod packed")),
+        ..CreateDraft::default()
+    };
+    a.set_survey(vfs::archive::Survey {
+        eligible: 9,
+        at_root: 1,
+        by_pattern: 2,
+        refused: 1,
+        top_folders: vec![("textures".into(), 3), ("source".into(), 2)],
+        folder_count: 5,
+        ..vfs::archive::Survey::default()
+    });
+    app_harness::quiet(&mut h);
+    for text in [
+        "9 files can be packed, in textures, source and 3 more",
+        "2 files left out by your patterns",
+    ] {
+        assert!(
+            h.query_by_label_contains(text).is_some(),
+            "{text:?} is not drawn, so the frame would not measure it"
+        );
+    }
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled Create frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= CREATE_OUTCOME_FRAME_CALLS,
+        "a settled Create frame made {largest} allocation calls, budget {CREATE_OUTCOME_FRAME_CALLS}"
+    );
+}
+
+// Measured 2026-12-06, 5 frames: 536 calls in each. 536 * 1.10 = 590.
+const CREATE_OUTCOME_FRAME_CALLS: u64 = 590;
+
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
 

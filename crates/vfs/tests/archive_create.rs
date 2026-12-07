@@ -2254,6 +2254,18 @@ fn top_folders_tie_by_name_and_keep_their_spelling() {
     assert_eq!(s.folder_count, 4);
 }
 
+/// T18-04: a stop raised by the final progress call still cancels when no folder has an eligible file.
+#[test]
+fn a_stop_in_the_final_progress_call_cancels_a_root_only_survey() {
+    let fx = Fx::new();
+    fx.add("readme.txt", b"x");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let r = vfs::archive::survey(&fx.opts(), &|| stop.load(Ordering::SeqCst), &mut |_| {
+        stop.store(true, Ordering::SeqCst)
+    });
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+}
+
 /// The ranking pass checks the cancel flag too: after the walk's own checks, one at its first folder and one at the
 /// 1,025th. 1,100 folders of one file each: the walk makes 1 + 1,100 pops and 2,200 entries, so 3,301 checks.
 #[test]
@@ -2262,14 +2274,25 @@ fn a_survey_stops_while_it_ranks_the_folders() {
     for i in 0..1100 {
         fx.add(&format!("f{i:04}\\a.bin"), b"x");
     }
-    let calls = AtomicUsize::new(0);
+    // Armed by the walk's final progress call (2,200 entries); from then on only the ranking pass checks, and the
+    // second of its checks (at folder 1,024) cancels.
+    let armed = std::sync::atomic::AtomicBool::new(false);
+    let checks = AtomicUsize::new(0);
     let r = vfs::archive::survey(
         &fx.opts(),
-        &|| calls.fetch_add(1, Ordering::SeqCst) >= 3302,
-        &mut |_| {},
+        &|| armed.load(Ordering::SeqCst) && checks.fetch_add(1, Ordering::SeqCst) >= 1,
+        &mut |n| {
+            if n == 2200 {
+                armed.store(true, Ordering::SeqCst);
+            }
+        },
     );
     assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
-    assert!(calls.load(Ordering::SeqCst) >= 3303);
+    assert_eq!(
+        checks.load(Ordering::SeqCst),
+        2,
+        "folder 0 and folder 1,024"
+    );
     let s = survey_of(&fx.opts());
     assert_eq!(s.folder_count, 1100);
     assert_eq!(s.top_folders.len(), 3);

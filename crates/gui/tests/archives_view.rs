@@ -1897,7 +1897,7 @@ fn files_below(dir: &std::path::Path) -> BTreeSet<String> {
 fn answered<S: Page>(h: &mut Harness<'static, S>) {
     wait(h, "the dialog's answer", |m| !m.picker.busy());
     // An answer that changes the draft starts a count, and its sentences move what is under them.
-    wait(h, "the count", count_settled);
+    wait(h, "the count", count_done);
 }
 
 /// Task 1's `bsa/clean.bsa`: 7 files, the textures LZ4, the rest stored.
@@ -2848,7 +2848,7 @@ fn create_tab(fx: &Fx, input: &Path) -> (H, PathBuf) {
     m.set_create_input(input.to_path_buf());
     m.create.dest = Some(dest.clone());
     h.run();
-    wait(&mut h, "the count", count_settled);
+    wait(&mut h, "the count", count_done);
     (h, dest)
 }
 
@@ -2894,15 +2894,15 @@ fn excluded_rows(r: &CreateReport) -> Vec<String> {
         .collect()
 }
 
-/// The count has not just started: when it lands, the sentences under the fields move the Create button, and a click
-/// presses where the button was.
-fn count_settled(m: &ArchivesModel) -> bool {
-    !matches!(m.survey_shown(), SurveyShown::Counting(0))
+/// No count is running (it is `Ready`, `Failed` or not wanted): a landing count adds sentences that move the Create
+/// button, and a click presses where the button was. Not for a held count, which never lands.
+fn count_done(m: &ArchivesModel) -> bool {
+    !matches!(m.survey_shown(), SurveyShown::Counting(_))
 }
 
 /// Clicks Create, then steps until the run's result is on the page.
 fn run_create<S: Page>(h: &mut Harness<'static, S>) {
-    wait(h, "the count", count_settled);
+    wait(h, "the count", count_done);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(h, "the create", created);
 }
@@ -2914,7 +2914,6 @@ fn held_create<S: Page>(
 ) -> Sender<()> {
     let (release, hold) = channel();
     hold_on(h.state_mut(), hold);
-    wait(h, "the count", count_settled);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(
         h,
@@ -3385,7 +3384,7 @@ fn is_asked(m: &ArchivesModel) -> bool {
 }
 
 fn start_and_wait_for_question<S: Page>(h: &mut Harness<'static, S>) {
-    wait(h, "the count", count_settled);
+    wait(h, "the count", count_done);
     h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
     wait(h, "a replacement question or result", |m| {
         is_asked(m) || created(m)
@@ -4682,7 +4681,7 @@ fn app_create(path: &Path, input: &Path, dest: &Path) -> Ha {
     a.set_create_input(input.to_path_buf());
     a.create.dest = Some(dest.to_path_buf());
     h.run_steps(3);
-    wait(&mut h, "the count", count_settled);
+    wait(&mut h, "the count", count_done);
     h
 }
 
@@ -5061,7 +5060,10 @@ fn a_root_only_folder_says_choose_another() {
     h.run();
     let warn = h.ctx.global_style().visuals.warn_fg_color;
     assert_eq!(
-        says(&h, sdc_gui::model::archives::NOTHING_IN_SUBFOLDERS),
+        says(
+            &h,
+            "Nothing to pack. This folder has no sub-folders with files - choose the folder that holds meshes, textures and so on."
+        ),
         Some(warn)
     );
     assert!(h.query_by_label_contains("can be packed").is_none());
@@ -5162,6 +5164,8 @@ fn the_count_runs_off_the_ui_thread() {
     {
         let m = h.state_mut();
         m.hold_survey = Some(hold);
+        // The worker panics when it runs on this thread, instead of blocking the frames in its hold.
+        m.survey_not_on = Some(std::thread::current().id());
         m.set_tab(PageTab::Create);
         m.set_create_input(rules_mod(&fx));
         m.create.dest = Some(dest);
@@ -6862,7 +6866,7 @@ fn ensure_options<S>(h: &mut Harness<'static, S>) {
 
 /// Leave out a file…, with the Options section open.
 fn leave_out_file<S: Page>(h: &mut Harness<'static, S>) {
-    wait(h, "the count", count_settled);
+    wait(h, "the count", count_done);
     ensure_options(h);
     h.get_by_role_and_label(Role::Button, EXCLUDE_FILE).click();
 }
@@ -7209,6 +7213,12 @@ fn an_edited_rule_never_shows_the_old_count_under_it() {
     wait(&mut h, "the count", ready);
     h.run();
     h.get_by_label("source\\** - 2 files");
+    let (folder, left_out) = (
+        "4 files can be packed, in meshes, scripts, textures",
+        "2 files left out by your patterns",
+    );
+    h.get_by_label(folder);
+    h.get_by_label(left_out);
     h.get_by_role_and_label(Role::MultilineTextInput, EXCLUDE_NAME)
         .type_text("x");
     h.step();
@@ -7224,6 +7234,10 @@ fn an_edited_rule_never_shows_the_old_count_under_it() {
         !painted(&h, "source\\** - 2 files"),
         "the old count shows under the edited rule"
     );
+    // T18-01: the sentences above the boxes were drawn before the keystroke, from the old rules.
+    for old in [folder, left_out] {
+        assert!(!painted(&h, old), "{old:?} shows for the edited rule");
+    }
 }
 
 /// T17-02: the still-pack count depends on the leave-out rules, so it goes with the old text of either box.
@@ -7830,21 +7844,26 @@ fn the_fifth_recent_link_scrolls_into_reach_in_a_short_window() {
     h.state_mut().archives.set_tab(PageTab::Browse);
     h.set_size(egui::vec2(1400.0, 520.0));
     h.run_steps(4);
-    // The drawer's collapse button sits inside its top edge, so a link above the button is above the drawer.
-    let drawer_top = h.get_by_label("▼").rect().top();
+    let drawer_top = |h: &Ha| {
+        sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "bottom")
+            .unwrap()
+            .top()
+    };
     let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
     assert!(
-        last.rect().bottom() > drawer_top,
-        "premise: the fifth link is behind the drawer ({:?}, drawer at {drawer_top})",
-        last.rect()
+        last.rect().bottom() > drawer_top(&h),
+        "premise: the fifth link is behind the drawer ({:?}, drawer at {})",
+        last.rect(),
+        drawer_top(&h)
     );
     last.scroll_to_me();
     h.run_steps(4);
     let last = h.get_by_role_and_label(Role::Link, "a5.bsa");
     assert!(
-        last.rect().bottom() <= drawer_top,
-        "{:?} is behind the drawer at {drawer_top}",
-        last.rect()
+        last.rect().bottom() <= drawer_top(&h),
+        "{:?} is behind the drawer at {}",
+        last.rect(),
+        drawer_top(&h)
     );
     last.click();
     wait(&mut h, "the archive", done);
@@ -7958,7 +7977,7 @@ fn create_tab_at(fx: &Fx, input: &Path, width: f32) -> (H, PathBuf) {
     m.set_create_input(input.to_path_buf());
     m.create.dest = Some(dest.clone());
     h.run();
-    wait(&mut h, "the count", count_settled);
+    wait(&mut h, "the count", count_done);
     (h, dest)
 }
 

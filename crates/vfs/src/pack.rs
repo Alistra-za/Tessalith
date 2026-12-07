@@ -2636,7 +2636,8 @@ fn survey_impl(
     if seen == 0 || !seen.is_multiple_of(256) {
         progress(seen);
     }
-    // The ranking pass is cancellable too: it checks the flag every 1,024 folders.
+    // A tree of very many top-level folders must stay cancellable after the walk, and a stop raised by the last
+    // progress call must not return a count.
     s.folder_count = folders.len();
     // (count, key, spelling), best first.
     let mut top: Vec<(usize, &str, &str)> = Vec::with_capacity(4);
@@ -2655,6 +2656,9 @@ fn survey_impl(
         .into_iter()
         .map(|(n, _, spelt)| (spelt.to_owned(), n))
         .collect();
+    if cancelled() {
+        return Err(PackError::Cancelled);
+    }
     Ok(s)
 }
 
