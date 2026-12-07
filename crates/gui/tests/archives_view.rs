@@ -8857,6 +8857,261 @@ fn the_spelling_note_compares_folders_not_spellings() {
     assert!(h.query_by_label_contains("keeps that spelling").is_none());
 }
 
+/// What a frame painted for the Name field, read from the tessellated shapes (Note IN20).
+struct NamePaint {
+    /// The glyph colour after the override or fallback and `opacity_factor`, over the field and the panel behind it.
+    text_over_fill: (egui::Color32, egui::Color32),
+    /// The frame's stroke as painted, and its fill over the panel.
+    stroke: egui::Stroke,
+    fill: egui::Color32,
+}
+
+fn flat_shapes<'a>(
+    shape: &'a egui::Shape,
+    clip: &'a egui::epaint::ClippedShape,
+    out: &mut Vec<(&'a egui::epaint::ClippedShape, &'a egui::Shape)>,
+) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| flat_shapes(s, clip, out)),
+        s => out.push((clip, s)),
+    }
+}
+
+/// `src` (premultiplied) over the opaque `dst`.
+fn over(src: egui::Color32, dst: egui::Color32) -> egui::Color32 {
+    let k = 255 - u16::from(src.a());
+    let mix = |s: u8, d: u8| (u16::from(s) + (u16::from(d) * k + 127) / 255).min(255) as u8;
+    egui::Color32::from_rgb(
+        mix(src.r(), dst.r()),
+        mix(src.g(), dst.g()),
+        mix(src.b(), dst.b()),
+    )
+}
+
+/// WCAG contrast ratio of two opaque colours.
+fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+    let lum = |c: egui::Color32| {
+        let lin = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+fn name_paint(h: &H) -> NamePaint {
+    let field = h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    let mut flat = Vec::new();
+    for c in &h.output().shapes {
+        flat_shapes(&c.shape, c, &mut flat);
+    }
+    let (clip, text) = flat
+        .iter()
+        .rev()
+        .find_map(|(clip, s)| match s {
+            egui::Shape::Text(t) if field.contains(t.pos) && t.galley.job.text == "MyMod" => {
+                Some((*clip, t))
+            }
+            _ => None,
+        })
+        .expect("the Name field's text was not painted");
+    let frame = flat
+        .iter()
+        .rev()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r)
+                if r.fill.a() > 0
+                    && r.rect.expand(4.0).contains_rect(field)
+                    && field.expand(4.0).contains_rect(r.rect) =>
+            {
+                Some(r)
+            }
+            _ => None,
+        })
+        .expect("the Name field's frame was not painted");
+    let tessellated = h.ctx.tessellate(
+        vec![egui::epaint::ClippedShape {
+            clip_rect: clip.clip_rect,
+            transform_after_tessellation: clip.transform_after_tessellation,
+            shape: egui::Shape::Text(text.clone()),
+        }],
+        h.ctx.pixels_per_point(),
+    );
+    let glyph = tessellated
+        .iter()
+        .find_map(|p| match &p.primitive {
+            egui::epaint::Primitive::Mesh(m) => m
+                .vertices
+                .iter()
+                .map(|v| v.color)
+                .filter(|c| c.a() > 0)
+                .max_by_key(|c| c.a()),
+            egui::epaint::Primitive::Callback(_) => None,
+        })
+        .expect("the Name field's text tessellated to nothing");
+    let panel = h.ctx.global_style().visuals.panel_fill;
+    let fill = over(frame.fill, panel);
+    NamePaint {
+        text_over_fill: (glyph, fill),
+        stroke: frame.stroke,
+        fill,
+    }
+}
+
+/// The Create tab in `theme` with Options open, and a Create held running so the fields are off.
+fn themed_held_create(theme: egui::Theme) -> (H, Sender<()>, Fx) {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.ctx.set_theme(theme);
+    ensure_options(&mut h);
+    let release = held_create(&mut h, hold_page);
+    h.run_steps(3);
+    assert!(disabled(&h, Role::TextInput, "Name"));
+    (h, release, fx)
+}
+
+/// The context's style for `theme` is `pin_036_style`'s on egui's default, with egui's own `disabled_alpha`.
+fn assert_style_is_the_apps(h: &H, theme: egui::Theme) {
+    let mut want = theme.default_style();
+    sdc_gui::look::pin_036_style(&mut want);
+    let have = h.ctx.style_of(theme);
+    assert!(have.visuals.widgets == want.visuals.widgets);
+    assert_eq!(have.visuals.disabled_alpha, want.visuals.disabled_alpha);
+}
+
+fn glyph_contrast(p: &NamePaint) -> f32 {
+    let (glyph, fill) = p.text_over_fill;
+    contrast(over(glyph, fill), fill)
+}
+
+fn stroke_contrast(p: &NamePaint) -> f32 {
+    let s = p.stroke;
+    contrast(over(s.color, p.fill), p.fill)
+}
+
+/// Light theme, a Create running. Before the change (disabled_alpha 0.5) the Name text painted as #1E1E1E at alpha
+/// 128 over #FCFCFC: contrast 2.68.
+#[test]
+fn light_theme_disabled_text_has_more_contrast() {
+    let (h, _release, _fx) = themed_held_create(egui::Theme::Light);
+    let p = name_paint(&h);
+    eprintln!(
+        "MEASURE disabled text {:?} contrast {}",
+        p.text_over_fill,
+        glyph_contrast(&p)
+    );
+    assert!(glyph_contrast(&p) >= 3.0, "{:?}", p.text_over_fill);
+}
+
+/// Light theme: the box has an edge when the field is on and when it is off. Before the change an enabled Name box
+/// painted a stroke of width 0.
+#[test]
+fn light_theme_text_boxes_have_a_visible_border() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.ctx.set_theme(egui::Theme::Light);
+    h.run_steps(3);
+    assert!(!disabled(&h, Role::TextInput, "Name"));
+    let on = name_paint(&h);
+    eprintln!(
+        "MEASURE enabled stroke {:?} contrast {}",
+        on.stroke,
+        stroke_contrast(&on)
+    );
+    assert!(
+        on.stroke.width >= 1.0 && on.stroke.color.a() > 0,
+        "{:?}",
+        on.stroke
+    );
+    assert!(stroke_contrast(&on) >= 1.5, "{:?}", on.stroke);
+    let (h, _release, _fx) = themed_held_create(egui::Theme::Light);
+    let off = name_paint(&h);
+    eprintln!(
+        "MEASURE disabled stroke {:?} contrast {}",
+        off.stroke,
+        stroke_contrast(&off)
+    );
+    assert!(
+        off.stroke.width >= 1.0 && off.stroke.color.a() > 0,
+        "{:?}",
+        off.stroke
+    );
+    assert!(stroke_contrast(&off) >= 1.5, "{:?}", off.stroke);
+}
+
+/// The dim form under a replace question (Task 20b) stays readable in the light theme. Before the change the Name text
+/// painted as #0F0F0F at alpha 64 over #FAFAFA (contrast 1.57), in a box with a stroke of width 0.
+#[test]
+fn light_theme_form_under_a_question_stays_readable() {
+    let fx = Fx::new();
+    let (mut h, _path) = with_existing_archive(&fx);
+    h.ctx.set_theme(egui::Theme::Light);
+    h.run_steps(3);
+    start_and_wait_for_question(&mut h);
+    h.run_steps(3);
+    assert!(disabled(&h, Role::TextInput, "Name"));
+    let p = name_paint(&h);
+    eprintln!(
+        "MEASURE question text {:?} contrast {} stroke {:?} {}",
+        p.text_over_fill,
+        glyph_contrast(&p),
+        p.stroke,
+        stroke_contrast(&p)
+    );
+    assert!(glyph_contrast(&p) >= 3.0, "{:?}", p.text_over_fill);
+    assert!(stroke_contrast(&p) >= 1.5, "{:?}", p.stroke);
+}
+
+/// The override stays on the page: the context's style is the app's, and a button has no new edge.
+#[test]
+fn light_theme_override_stays_on_the_page() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.ctx.set_theme(egui::Theme::Light);
+    h.run_steps(3);
+    assert_style_is_the_apps(&h, egui::Theme::Light);
+    let button = h
+        .get_by_role_and_label(Role::Button, "Choose the folder to pack")
+        .rect();
+    let mut flat = Vec::new();
+    for c in &h.output().shapes {
+        flat_shapes(&c.shape, c, &mut flat);
+    }
+    let frame = flat
+        .iter()
+        .rev()
+        .find_map(|(_, s)| match s {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && r.rect.expand(4.0).contains_rect(button) => {
+                Some(r)
+            }
+            _ => None,
+        })
+        .expect("the button's frame was not painted");
+    assert_eq!(frame.stroke.width, 0.0, "{:?}", frame.stroke);
+}
+
+/// Dark theme: what the Name field painted before the change (text #5A5A5A at alpha 128 over #121212, no stroke), so
+/// the light-theme override leaves it alone.
+#[test]
+fn dark_theme_is_unchanged() {
+    let (h, _release, _fx) = themed_held_create(egui::Theme::Dark);
+    assert_style_is_the_apps(&h, egui::Theme::Dark);
+    let p = name_paint(&h);
+    eprintln!("MEASURE dark {:?} {:?}", p.text_over_fill, p.stroke);
+    let glyph = egui::Color32::from_rgba_premultiplied(90, 90, 90, 128);
+    assert_eq!(
+        p.text_over_fill,
+        (glyph, egui::Color32::from_rgb(18, 18, 18))
+    );
+    assert_eq!(p.stroke, egui::Stroke::NONE);
+}
+
 /// An open `five.bsa` whose page shows a hand-set extract result with `not_written` rows.
 fn extract_with_rows(
     fx: &Fx,

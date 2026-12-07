@@ -228,8 +228,40 @@ fn accent_write_click(ui: &mut egui::Ui, r: &egui::Response) -> bool {
     clicked
 }
 
+/// `disabled_alpha` on this page in the light theme: egui's 0.5 leaves a disabled field's text at a contrast of 2.7
+/// and a replace question's dimmed form (faded twice) at 1.6 (Note IN20).
+const LIGHT_DISABLED_ALPHA: f32 = 0.85;
+
 /// The centre of the Archives view, under the shared header.
 pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
+    // The override lives on this `Ui` and is put back below; the context's style, and with it every other page, is
+    // untouched. The dark theme paints what egui's style gives.
+    let outer = (!ui.visuals().dark_mode).then(|| {
+        let outer = std::sync::Arc::clone(ui.style());
+        ui.style_mut().visuals.disabled_alpha = LIGHT_DISABLED_ALPHA;
+        outer
+    });
+    show_page(ui, m);
+    if let Some(outer) = outer {
+        ui.set_style(outer);
+    }
+}
+
+/// A text edit whose box has an edge in the light theme, where the theme's `inactive.bg_stroke` is none. Only text
+/// edits take it: a button reads the same stroke.
+fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    if ui.visuals().dark_mode {
+        return ui.add(edit);
+    }
+    let outer = std::sync::Arc::clone(ui.style());
+    let edge = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.style_mut().visuals.widgets.inactive.bg_stroke = edge;
+    let r = ui.add(edit);
+    ui.set_style(outer);
+    r
+}
+
+fn show_page(ui: &mut egui::Ui, m: &mut ArchivesModel) {
     let mut act = None;
     // The filter's new text, kept apart from `act` so a click in the same frame cannot drop it.
     let mut filter = None;
@@ -1302,7 +1334,8 @@ fn create_form(
         ui.label(egui::RichText::new("Output").strong());
         ui.horizontal(|ui| {
             let l = field_label(ui, "Name", LABEL_COLUMN);
-            ui.add(
+            text_box(
+                ui,
                 egui::TextEdit::singleline(&mut d.name)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("the archive name")
@@ -1400,7 +1433,8 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
     }
     ui.horizontal(|ui| {
         let l = field_label(ui, SIZE_LABEL, LABEL_COLUMN);
-        ui.add(
+        text_box(
+            ui,
             egui::TextEdit::singleline(&mut d.max_size_text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(64.0),
@@ -1583,7 +1617,8 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                         .id_salt(name)
                         .max_height(tall)
                         .show(ui, |ui| {
-                            let r = ui.add(
+                            let r = text_box(
+                                ui,
                                 egui::TextEdit::multiline(text)
                                     .margin(crate::look::TEXT_EDIT_MARGIN)
                                     .desired_rows(4)
@@ -1862,7 +1897,8 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     // Edited out of place, so the rows are rebuilt by `set_filter` and never by a frame.
     let mut text = std::mem::take(&mut o.filter);
-    let r = ui.add(
+    let r = text_box(
+        ui,
         egui::TextEdit::singleline(&mut text)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text("Filter: part of a path")
