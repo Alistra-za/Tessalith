@@ -57,7 +57,7 @@ fn a1_a_second_folder_packs_under_its_own_name() {
         r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
     ]);
     j.until("the folder to fill Create", |a| a.create.name == "mixed");
-    j.play(&[r#"{"op":"click","at":{"label":"Create"}}"#]);
+    j.play(&[r#"{"op":"click","at":{"label":"Create archives"}}"#]);
     j.until("the first create to end", |a| {
         matches!(a.job, Job::Created { .. })
     });
@@ -86,7 +86,7 @@ fn a1_a_second_folder_packs_under_its_own_name() {
         c.dest.as_deref().and_then(|d| d.file_name()),
         Some(std::ffi::OsStr::new("texonly packed"))
     );
-    j.play(&[r#"{"op":"click","at":{"label":"Create"}}"#]);
+    j.play(&[r#"{"op":"click","at":{"label":"Create archives"}}"#]);
     j.until("the second create to end", |a| {
         matches!(a.job, Job::Created { .. })
     });
@@ -112,8 +112,9 @@ fn a4_a_folder_rule_says_it_matched_nothing() {
     ]);
     j.until("the folder to fill Create", |a| a.create.name == "mixed");
     j.play(&[
-        r#"{"op":"click","at":{"label":"Exclude rules","role":"MultilineTextInput"}}"#,
-        r#"{"op":"type","text":"*.psd\ntextures","at":{"label":"Exclude rules","role":"MultilineTextInput"}}"#,
+        r#"{"op":"click","at":{"label":"Options"}}"#,
+        r#"{"op":"click","at":{"label":"Leave-out patterns","role":"MultilineTextInput"}}"#,
+        r#"{"op":"type","text":"*.psd\ntextures","at":{"label":"Leave-out patterns","role":"MultilineTextInput"}}"#,
     ]);
     j.until("the survey", |a| {
         matches!(a.survey_shown(), SurveyShown::Ready(_))

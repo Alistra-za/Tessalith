@@ -86,7 +86,7 @@ pub struct MeshesSettings {
     pub folder: Option<PathBuf>,
 }
 
-/// `[archives]`: the Create tab's Exclude and Except boxes (owner, 2026-12-01), one entry per non-blank line, and the
+/// `[archives]`: the Create tab's leave-out and still-pack boxes (owner, 2026-12-01), one entry per non-blank line, and the
 /// archives the Browse tab opened last. Files picked by hand are never kept here.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]

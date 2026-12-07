@@ -6,6 +6,7 @@ use super::export::Pace;
 use super::picker::{PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER};
 use eframe::egui;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -43,20 +44,23 @@ pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
 pub const NO_INPUT: &str = "Choose a folder to pack";
 pub const NO_DEST: &str = "Choose where the archives go";
-/// The Largest archive field's two errors.
+/// The Split archives at field's two errors.
 pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
 pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
-/// The field's label, and the name its messages call it by.
-pub const SIZE_LABEL: &str = "Largest archive";
+/// The size field's label, and the name its messages call it by.
+pub const SIZE_LABEL: &str = "Split archives at";
 /// What Browse says for an archive opened in a running Create's destination.
 pub const BEING_CREATED: &str =
     "Archives are being created in this folder. Open it when the run is done.";
-/// The Exclude file… answers that add nothing.
+/// The Leave out a file… answers that add nothing.
 pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be excluded";
-/// A picked file's row when an Except rule matches it.
+/// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
+pub const ROOT_LEVEL_PICK: &str =
+    "Files directly in the folder are never packed; no need to leave this one out.";
+/// A picked file's row when a still-pack pattern matches it.
 pub const EXCEPTED: &str = "an exception rule matches this file; it is still left out";
 
-/// The Largest archive field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
+/// The Split archives at field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
 /// less a margin). 1 GB is 1,073,741,824 bytes. In order: the text is trimmed and read with `str::parse::<f64>` (so
 /// `.` is the decimal point and an exponent is allowed; `2,5` fails); a parse failure, a value that is not finite, or
 /// one not above 0 is `SIZE_FORMAT`. Then, on the GB value before any conversion, above 2 is `SIZE_OVER`. Then the
@@ -95,7 +99,7 @@ fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
     })
 }
 
-/// Create's too-big message in the field's unit. `cap_text` is the Largest archive text the run started with, so a
+/// Create's too-big message in the field's unit. `cap_text` is the Split archives at text the run started with, so a
 /// later edit of the field does not change it.
 pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
     let needs = vfs::pack::too_big_needs(name, packed);
@@ -104,11 +108,11 @@ pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
         .clone()
         .unwrap_or_else(|| format!("{:.2}", needs as f64 / (1u64 << 30) as f64));
     let fix = match fit {
-        Some(v) => format!("Set {SIZE_LABEL} to {v} or more, or exclude that file."),
+        Some(v) => format!("Set \"{SIZE_LABEL}\" to {v} or more, or exclude that file."),
         None => "No archive the game loads can hold it; exclude that file.".to_owned(),
     };
     format!(
-        "{name} needs {own} GB on its own, more than {SIZE_LABEL} ({} GB). No archive was written. {fix}",
+        "{name} needs {own} GB on its own, more than the \"{SIZE_LABEL}\" size ({} GB). No archive was written. {fix}",
         cap_text.trim()
     )
 }
@@ -166,6 +170,77 @@ pub fn rule_lines(text: &str) -> Vec<String> {
 
 fn rule_iter(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// The folded Options line: the compression, the split size as typed, then the patterns and picked files that are set.
+fn options_summary(d: &CreateDraft) -> String {
+    let mode = match d.mode {
+        Mode::Lz4 => "LZ4",
+        Mode::Stored => "Not compressed",
+    };
+    let mut s = format!("{mode} · split at {} GB", d.max_size_text.trim());
+    let mut part = |n: usize, one: &str, many: &str| {
+        let _ = match n {
+            0 => Ok(()),
+            1 => write!(s, " · 1 {one}"),
+            n => write!(s, " · {n} {many}"),
+        };
+    };
+    part(
+        rule_iter(&d.exclude_text).count(),
+        "leave-out pattern",
+        "leave-out patterns",
+    );
+    part(
+        rule_iter(&d.except_text).count(),
+        "still-pack pattern",
+        "still-pack patterns",
+    );
+    part(d.exclude_files.len(), "picked file", "picked files");
+    s
+}
+
+/// What Create writes and where, from the Name and Destination (Note IN15). Create asks for the numbered pair's plugin
+/// whatever the loader tick says, and keeps one that is not Tessalith's, so the line promises no more than that.
+fn output_line(d: &CreateDraft) -> Option<String> {
+    if d.name.is_empty() {
+        return None;
+    }
+    let n = &d.name;
+    let dest = d
+        .dest
+        .as_deref()
+        .map_or_else(|| "the destination".to_owned(), |p| p.display().to_string());
+    Some(format!(
+        "Writes {n}.bsa in {dest}. Past the size limit, textures go to {n} - Textures.bsa, and more files to numbered archives ({n}1.bsa, {n}1 - Textures.bsa) with a {n}1.esp to load them."
+    ))
+}
+
+/// The loader tick's text; `None` until the Name is set.
+fn loader_tick(d: &CreateDraft) -> Option<String> {
+    let n = &d.name;
+    (!n.is_empty()).then(|| {
+        format!("Also write {n}.esp so the game loads the archives. A {n}.esp that Tessalith did not write is kept.")
+    })
+}
+
+/// The Create form's sentences for the draft they were made from (`ArchivesModel::refresh_check`).
+struct FormText {
+    draft: CreateDraft,
+    summary: String,
+    output: Option<String>,
+    tick: Option<String>,
+}
+
+impl FormText {
+    fn new(d: &CreateDraft) -> FormText {
+        FormText {
+            draft: d.clone(),
+            summary: options_summary(d),
+            output: output_line(d),
+            tick: loader_tick(d),
+        }
+    }
 }
 
 /// What the draft's text fields say, kept with the texts it was made from, so a frame reads it without checking again.
@@ -1547,14 +1622,18 @@ pub struct ArchivesModel {
     pub create: CreateDraft,
     /// The Create button's click, taken by `SdcApp::ui` (`take_create_request`), which saves the rules first.
     pub create_request: bool,
-    /// What the last Exclude file… answer could not add, shown under the picked files.
+    /// What the last Leave out a file… answer could not add, shown under the picked files.
     pub exclude_note: Option<String>,
     /// The draft's text fields checked, for the frames (`refresh_check`).
     check: DraftCheck,
-    /// Moves when another folder is chosen and when a start is accepted: an Exclude file… answer for an older draft
+    /// The Options summary and the output line, made with `check`.
+    form_text: Option<FormText>,
+    /// The Create tab's Options section is open. This session only.
+    pub options_open: bool,
+    /// Moves when another folder is chosen and when a start is accepted: a Leave out a file… answer for an older draft
     /// adds nothing.
     draft_id: u64,
-    /// The pick generation an Exclude file… dialog was opened in.
+    /// The pick generation a Leave out a file… dialog was opened in.
     exclude_pending: Option<u64>,
     /// The Name and Destination `set_create_input` last filled in; a field still equal to it follows the next folder.
     filled: (String, Option<PathBuf>),
@@ -1569,7 +1648,7 @@ pub struct ArchivesModel {
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
     surveys_started: u64,
-    /// The rows under the Exclude and Except boxes and the count's status line, built when the check or the count
+    /// The rows under the leave-out and still-pack boxes and the count's status line, built when the check or the count
     /// changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
     rule_rows: [Vec<RuleRow>; 2],
     rule_status: Option<RuleRow>,
@@ -1615,7 +1694,7 @@ pub struct ArchivesModel {
 }
 
 impl ArchivesModel {
-    /// The view as the app first builds it: the Create tab's Exclude and Except boxes hold the saved rules.
+    /// The view as the app first builds it: the Create tab's leave-out and still-pack boxes hold the saved rules.
     pub fn from_settings(s: &crate::settings::ArchivesSettings) -> ArchivesModel {
         let mut model = ArchivesModel::default();
         model.create.exclude_text = s.exclude.join("\n");
@@ -2381,19 +2460,24 @@ impl ArchivesModel {
             fresh = DraftCheck::new(&self.create);
             &fresh
         };
-        self.problem_with(check).map(str::to_owned)
+        self.problem_with(check, &self.create).map(str::to_owned)
     }
 
     /// `create_problem` from the check `refresh_check` last made: what the Create button reads each frame.
     pub fn create_off(&self) -> Option<&str> {
-        self.problem_with(&self.check)
+        self.problem_with(&self.check, &self.create)
     }
 
-    fn problem_with<'a>(&'a self, c: &'a DraftCheck) -> Option<&'a str> {
-        if self.create.input.is_none() {
+    /// `create_off` for the draft the frame is editing, which the page takes out of `create` while the form draws.
+    pub fn create_off_for(&self, d: &CreateDraft) -> Option<&str> {
+        self.problem_with(&self.check, d)
+    }
+
+    fn problem_with<'a>(&'a self, c: &'a DraftCheck, d: &CreateDraft) -> Option<&'a str> {
+        if d.input.is_none() {
             return Some(NO_INPUT);
         }
-        if self.create.dest.is_none() {
+        if d.dest.is_none() {
             return Some(NO_DEST);
         }
         c.name_error
@@ -2411,9 +2495,40 @@ impl ArchivesModel {
             self.check = DraftCheck::new(&self.create);
             self.rebuild_rows();
         }
+        if self
+            .form_text
+            .as_ref()
+            .is_none_or(|t| t.draft != self.create)
+        {
+            self.form_text = Some(FormText::new(&self.create));
+        }
     }
 
-    /// The errors under the Name, Largest archive, Exclude and Except fields, from the last `refresh_check`.
+    /// The folded Options line, as of the last `refresh_check`.
+    pub fn options_summary(&self) -> &str {
+        self.form_text.as_ref().map_or("", |t| &t.summary)
+    }
+
+    /// The line that says what Create writes and where; `None` until the Name is set.
+    pub fn output_line(&self) -> Option<&str> {
+        self.form_text.as_ref()?.output.as_deref()
+    }
+
+    /// The loader tick's text; `None` until the Name is set.
+    pub fn loader_tick(&self) -> Option<&str> {
+        self.form_text.as_ref()?.tick.as_deref()
+    }
+
+    /// Whether the rows under the `kind` box were built for `text`. They are not on the frame an edit first shows:
+    /// `refresh_check` rebuilds them at the start of the next one, and the old count must not stand under the new rule.
+    pub fn rows_current(&self, kind: RuleKind, text: &str) -> bool {
+        match kind {
+            RuleKind::Exclude => self.check.exclude_text == text,
+            RuleKind::Except => self.check.except_text == text,
+        }
+    }
+
+    /// The errors under the Name, Split archives at and pattern fields, from the last `refresh_check`.
     pub fn name_error(&self) -> Option<&str> {
         self.check.name_error.as_deref()
     }
@@ -2430,7 +2545,7 @@ impl ArchivesModel {
         self.check.except_error.as_deref()
     }
 
-    /// Whether an Except rule matches the picked file at `i` (it is still left out), from the last `refresh_check`.
+    /// Whether a still-pack pattern matches the picked file at `i` (it is still left out), from the last `refresh_check`.
     pub fn excepted(&self, i: usize) -> bool {
         self.check.excepted.get(i).copied().unwrap_or(false)
     }
@@ -2469,7 +2584,7 @@ impl ArchivesModel {
             .request(ctx, PickerPurpose::ArchiveCreateDest(g), None, spec)
     }
 
-    /// Exclude file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs, or when a
+    /// Leave out a file…: one file, opened at the folder to pack. False with no folder chosen, while a job runs, or when a
     /// dialog is open already.
     pub fn pick_create_exclude(&mut self, ctx: &egui::Context) -> bool {
         let Some(input) = self.create.input.clone() else {
@@ -2568,7 +2683,7 @@ impl ArchivesModel {
         })
     }
 
-    /// An Exclude file… answer: for the current draft and generation, while no job runs, a file below the
+    /// A Leave out a file… answer: for the current draft and generation, while no job runs, a file below the
     /// folder is added once as its `exclude_key`; another file, or a name `exclude_key` refuses, only leaves a note.
     fn exclude_picked(&mut self, id: u64, path: Option<PathBuf>) {
         let asked = self.exclude_pending.take();
@@ -2590,6 +2705,11 @@ impl ArchivesModel {
             self.exclude_note = Some(OUTSIDE_INPUT.into());
             return;
         };
+        // Create packs nothing that sits directly in the folder, so a pick there would be a rule that never matches.
+        if rel.components().count() == 1 {
+            self.exclude_note = Some(ROOT_LEVEL_PICK.into());
+            return;
+        }
         match exclude_key(&rel.to_string_lossy()) {
             Ok(key) => {
                 if !self.create.exclude_files.contains(&key) {
@@ -2608,7 +2728,7 @@ impl ArchivesModel {
         }
     }
 
-    /// The Create button's request, for `SdcApp::ui`: the Exclude and Except boxes' rules when the draft passes the
+    /// The Create button's request, for `SdcApp::ui`: the leave-out and still-pack boxes' rules when the draft passes the
     /// tab's checks (the app saves them, then calls `start_create`), else `None` and nothing to save.
     pub fn take_create_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         if !std::mem::take(&mut self.create_request) || self.create_problem().is_some() {

@@ -668,7 +668,7 @@ fn archives_result(dir: &Path) -> Frame {
     )
 }
 
-/// GUI-Main-Window: the Archives view's Create tab (Note IL4) with a folder chosen, two Exclude rules, one Except rule
+/// GUI-Main-Window: the Archives view's Create tab (Note IL4) with a folder chosen, two leave-out patterns, one still-pack pattern
 /// and one picked file. The draft is set, not picked, so its paths read the same on every machine; no run starts.
 fn archives_create(_dir: &Path) -> Frame {
     use sdc_gui::model::archives::{CreateDraft, PageTab};
@@ -679,6 +679,7 @@ fn archives_create(_dir: &Path) -> Frame {
     settle(&mut h, 3);
     let a = &mut h.state_mut().archives;
     a.set_tab(PageTab::Create);
+    a.options_open = true;
     a.create = CreateDraft {
         input: Some(PathBuf::from("D:\\Mods\\StoneWork")),
         name: "StoneWork".into(),
@@ -728,16 +729,26 @@ fn archives_create(_dir: &Path) -> Frame {
     ] {
         h.get_by_label(label);
     }
-    // The inner tabs to the Create button, as wide as the fields (`crop` adds 16 px around the rect).
+    // The three sections: each one's heading and its Create archives are on the page, and the folded line is not.
+    for label in [
+        "Mod folder",
+        "Output",
+        sdc_gui::ui::archives::CREATE_BUTTON,
+        "Left out this run",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(h.query_by_label_contains("split at").is_none());
+    // The inner tabs to the picked file's row, as wide as the fields (`crop` adds 16 px around the rect).
     let tabs = rect_of(&h, "Browse and extract tab");
     let choose = rect_of(&h, "Choose the folder to pack");
-    let create = rect_of(&h, sdc_gui::ui::archives::CREATE_BUTTON);
+    let last = rect_of(&h, "textures\\architecture\\stone\\wall_test.dds");
     shot(
         &mut h,
         Rect::from_min_max(
             // 4 px above the tabs, below the page heading.
             Pos2::new(tabs.left(), tabs.top() + 12.0),
-            Pos2::new(choose.right(), create.bottom()),
+            Pos2::new(choose.right(), last.bottom()),
         ),
     )
 }

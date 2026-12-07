@@ -2412,3 +2412,15 @@ ARCHIVED (wording before the edit; superseded in part by Note IN12, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN12, 2026-12-06)
 - **IN12** In Archives Review's Export and a Problems row's Undo are not drawn, and a click on a Files row shows its texture in Textures.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)
+- **IL4** The Create tab (Task C6) edits a `CreateDraft` (folder, name, destination, Largest archive in GB read by `max_size_from_gb`, where over 2 is an error and 2 gives Pack's default cap 2,115,271,393, LZ4 or not compressed, the loader plugin, the Exclude and Except boxes, and the files Exclude file… picked, kept as their `exclude_key` below the folder) and runs `vfs::archive::create` on the "archive-create" thread as the page's one job: its progress bar and Cancel show on both inner tabs, its result shows on Create as a band at the top of the tab (IN7) whose details hold each archive with Open, the plugins, removed files, saving line, warnings and loose rows, or the files in the way or the error text ("Cancelled" only from `create`'s own `Cancelled`), and either tab shows a line pointing to the other tab's unclosed result.
+- **IL4** Create is off with its reason until a folder and a destination are chosen and the name, the size and every rule check, and while a job runs or a file dialog is open; it acts on a pointer or AccessKit click only (FC5); its fields are off while a job runs, and a folder answer applies only for the current pick generation (an Exclude file… answer also for the current draft id, which moves when another folder is chosen or a start is accepted) while no job runs (IN6).
+
+ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)
+- **IL8** Opening another **Exclude file…** dialog before the first answer is handled can cause the older answer to consume the newer pick.
+- **IN6** A start (Extract, Create, Exclude file…, a folder or destination answer, Remove) is held only while an extract or create runs or a file dialog is open, never by a shown result: a started job drops the earlier result of either kind and with it any Overwrite offer, and the Create form and its counts stay live while a result shows.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN15, 2026-12-06)
+- **IN13** The accent (`ui::accent_fill`, the selection fill, two rows tall like the header's Review button, which keeps its own conditional accent) goes to one control per state: Open archive… while no archive is open (Open another… after a failed open, IN14), Extract once one is, Create on the Create tab and Replace in the replacement question (also outlined red), each with a 2 px focus ring, and a result's details toggle is outlined, not filled, so no second control has the accent.
+- **IN13** Enter or Space on a focused Extract, Create or Replace still writes nothing (Note FC5) and shows "Click to run: Enter does not start a write" beside it for 3 s of the frame clock, with a repaint requested only for its expiry, while Open archive… takes Enter as any picker button does.

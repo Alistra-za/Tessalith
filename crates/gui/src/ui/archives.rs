@@ -1,7 +1,7 @@
 //! The Archives view (Note IL4): a Skyrim SE archive's contents and the extract job (the Browse and extract tab), and
 //! the Create tab. Runs every frame: it reads the model's cached rows, tree, totals, draft check and job state, does no
 //! file I/O, and draws only the rows on screen.
-use super::pack_dialog::{field_label, loose_rows, path_row, text_row};
+use super::pack_dialog::{field_label_width, loose_rows};
 use crate::model::archives::{
     created_text, ArchivesModel, Browse, Column, CreateDraft, CreateFailure, Job, Mark, Opened,
     PageTab, RecentRow, RuleRow, SizeCell, EXCEPTED, NO_INPUT, OVERWRITE_FIRST, SIZE_LABEL,
@@ -42,7 +42,7 @@ pub const CLOSE_QUESTION: &str = "An archive job is still running.";
 pub const DEST_NAME: &str = "Extract destination: ";
 /// The tick beside the destination.
 pub const OPEN_WHEN_DONE: &str = "Open folder when done";
-/// The inner tabs: what each shows and its accessible name (rule 8.4: the Create button is "Create").
+/// The inner tabs: what each shows and its accessible name (rule 8.4: no tab shares the name of Create archives).
 pub const TABS: [(PageTab, &str, &str); 2] = [
     (
         PageTab::Browse,
@@ -52,21 +52,26 @@ pub const TABS: [(PageTab, &str, &str); 2] = [
     (PageTab::Create, "Create", "Create tab"),
 ];
 /// The Create tab's write button.
-pub const CREATE_BUTTON: &str = "Create";
+pub const CREATE_BUTTON: &str = "Create archives";
 /// A path field before its folder is chosen.
 pub const NOT_CHOSEN: &str = "(not chosen)";
-/// The Largest archive field's hover.
+/// The Split archives at field's hover.
 pub const SIZE_HOVER: &str =
     "The game cannot load an archive over 2 GB. 2 leaves a small safety margin.";
 /// Under the compression choice while LZ4 is chosen.
 pub const STORED_LINE: &str =
-    "Files under sound, music, scripts, interface, strings, seq and shadersfx are stored as \
-                               they are, the way the game's own archives hold them.";
-/// The accessible names of the Exclude and Except boxes.
-pub const EXCLUDE_NAME: &str = "Exclude rules";
-pub const EXCEPT_NAME: &str = "Exclude exceptions";
+    "Sound, music, scripts and interface files are never compressed, as in the game's own archives.";
+/// The accessible names of the leave-out and still-pack boxes.
+pub const EXCLUDE_NAME: &str = "Leave-out patterns";
+pub const EXCEPT_NAME: &str = "Still-pack patterns";
 /// The button that picks one file to leave out.
-pub const EXCLUDE_FILE: &str = "Exclude file…";
+pub const EXCLUDE_FILE: &str = "Leave out a file…";
+/// The Options section's disclosure button.
+pub const OPTIONS_NAME: &str = "Options";
+/// Under the Mod folder row.
+pub const FOLDER_HINT: &str = "The folder that holds meshes, textures, scripts and so on";
+/// Under the pattern boxes.
+pub const RULE_EXAMPLES: &str = "For example *.psd or source\\** under Leave out; under But still pack, thismodsupports.json packs that file although a pattern matches it. Files left out are listed after packing.";
 /// A refused Create's last line (its first is the band's headline, `IN_THE_WAY`).
 pub const MOVE_THEM: &str = "They cannot be replaced: move them and create again.";
 /// The running Create's Cancel, once pressed.
@@ -74,6 +79,8 @@ pub const CREATE_STOPPING_HOVER: &str = "The create is already stopping";
 
 /// The Create tab's fields at most this wide, so each Choose… stays beside its path in a wide window.
 const FORM_WIDTH: f32 = 760.0;
+/// The Create form's label column, wide enough for its longest label, so every value starts at one x.
+const LABEL_COLUMN: f32 = 104.0;
 const TREE_MIN: f32 = 160.0;
 const TREE_DEFAULT: f32 = 260.0;
 /// Each tree level's indent.
@@ -137,6 +144,7 @@ enum Act {
     OpenFolder(std::path::PathBuf),
     CloseResult,
     ToggleDetails,
+    ToggleOptions,
     /// The close question's answer: Stop and close (true) or Keep going.
     Resolve(bool),
     Tab(PageTab),
@@ -399,6 +407,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
         Some(Act::CloseResult) => m.dismiss_result(),
         Some(Act::ToggleDetails) => m.toggle_details(),
+        Some(Act::ToggleOptions) => m.options_open = !m.options_open,
         Some(Act::Resolve(stop)) => m.resolve_close(stop),
         Some(Act::Tab(tab)) => m.set_tab(tab),
         Some(Act::PickInput) => {
@@ -683,15 +692,7 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             // An offer's details stay open while Overwrite can act.
             if let (Some(toggle), 0) = (m.details_toggle(), m.offered()) {
                 let open = m.details_open();
-                // `selected` names the state to AccessKit; its fill is the accent, which the page's one action holds, so
-                // the class is cleared and an open one has an outline.
-                let mut b = egui::Button::new(toggle).selected(open);
-                egui::class::HasClasses::set_class(&mut b, egui::Button::CLASS_SELECTED, false);
-                if open {
-                    b = b.stroke(egui::Stroke::new(1.0, ui.visuals().selection.stroke.color));
-                }
-                let r = ui.add(b);
-                if r.clicked() {
+                if disclosure(ui, toggle, open).clicked() {
                     *act = Some(Act::ToggleDetails);
                 }
             }
@@ -946,8 +947,84 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             let mut d = std::mem::take(&mut m.create);
             create_form(ui, m, &mut d, act);
             m.create = d;
-            let off = m.create_off();
-            ui.horizontal(|ui| {
+            created(ui, m, act, viewport);
+        });
+}
+
+/// The form's three sections: Mod folder, Output (with the Create button) and the folded Options. Each field is on
+/// unless a job runs, so a picker answer always has a draft to land in.
+fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
+    let warn = ui.visuals().warn_fg_color;
+    let busy = m.picker.busy();
+    let not_chosen = Path::new(NOT_CHOSEN);
+    ui.add_enabled_ui(!m.job_running(), |ui| {
+        ui.set_max_width(ui.available_width().min(FORM_WIDTH));
+        ui.label(egui::RichText::new("Mod folder").strong());
+        let input = d.input.as_deref().unwrap_or(not_chosen);
+        if path_row(ui, None, "Folder", input, "Choose the folder to pack", busy) {
+            *act = Some(Act::PickInput);
+        }
+        ui.weak(FOLDER_HINT);
+        if let Some(note) = m.kept_note(d) {
+            ui.colored_label(warn, note);
+        }
+        ui.add_space(ui.spacing().item_spacing.y);
+        ui.label(egui::RichText::new("Output").strong());
+        ui.horizontal(|ui| {
+            let l = field_label_width(ui, "Name", LABEL_COLUMN);
+            ui.add(
+                egui::TextEdit::singleline(&mut d.name)
+                    .margin(crate::look::TEXT_EDIT_MARGIN)
+                    .hint_text("the archive name")
+                    .desired_width(260.0),
+            )
+            .labelled_by(l.id);
+        });
+        // An empty name before any folder is chosen is not news.
+        if let Some(e) = m
+            .name_error()
+            .filter(|_| d.input.is_some() || !d.name.is_empty())
+        {
+            ui.colored_label(warn, e);
+        }
+        let dest = d.dest.as_deref().unwrap_or(not_chosen);
+        let dest_row = path_row(
+            ui,
+            Some("Destination"),
+            "Destination",
+            dest,
+            "Choose where the archives go",
+            busy,
+        );
+        if dest_row {
+            *act = Some(Act::PickDest);
+        }
+        // Both lines name the Name; with none there is nothing true to say.
+        if !d.name.is_empty() {
+            if let Some(tick) = m.loader_tick() {
+                ui.checkbox(&mut d.loader_plugin, tick);
+            }
+            if let Some(line) = m.output_line() {
+                ui.weak(line);
+            }
+        }
+    });
+    create_button(ui, m, d, act);
+    ui.add_enabled_ui(!m.job_running(), |ui| {
+        ui.set_max_width(ui.available_width().min(FORM_WIDTH));
+        options(ui, m, d, act);
+    });
+}
+
+/// The accent Create archives, at the bottom right of the Output section.
+fn create_button(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mut Option<Act>) {
+    let off = m.create_off_for(d);
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(FORM_WIDTH));
+        egui::Sides::new().height(super::accent_height(ui)).show(
+            ui,
+            |_| {},
+            |ui| {
                 let r = ui.add_enabled(off.is_none(), accent(ui, CREATE_BUTTON));
                 let r = match off {
                     Some(why) => super::disabled_reason(r, why),
@@ -957,73 +1034,154 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
                 if accent_write_click(ui, &r) {
                     *act = Some(Act::Create);
                 }
-            });
-            created(ui, m, act, viewport);
-        });
-}
-
-/// The fields, each on unless a job runs, so a picker answer always has a draft to land in.
-fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
-    let warn = ui.visuals().warn_fg_color;
-    let busy = m.picker.busy();
-    let not_chosen = Path::new(NOT_CHOSEN);
-    ui.add_enabled_ui(!m.job_running(), |ui| {
-        ui.set_max_width(FORM_WIDTH);
-        let input = d.input.as_deref().unwrap_or(not_chosen);
-        if path_row(ui, "Folder", input, "Choose the folder to pack", busy) {
-            *act = Some(Act::PickInput);
-        }
-        if let Some(note) = m.kept_note(d) {
-            ui.colored_label(warn, note);
-        }
-        text_row(ui, "Name", &mut d.name, "the archive name");
-        // An empty name before any folder is chosen is not news.
-        if let Some(e) = m
-            .name_error()
-            .filter(|_| d.input.is_some() || !d.name.is_empty())
-        {
-            ui.colored_label(warn, e);
-        }
-        let dest = d.dest.as_deref().unwrap_or(not_chosen);
-        if path_row(ui, "Destination", dest, "Choose where the archives go", busy) {
-            *act = Some(Act::PickDest);
-        }
-        ui.horizontal(|ui| {
-            let l = field_label(ui, SIZE_LABEL);
-            ui.add(
-                egui::TextEdit::singleline(&mut d.max_size_text)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .desired_width(64.0),
-            )
-            .labelled_by(l.id)
-            .on_hover_text(SIZE_HOVER);
-            ui.label("GB");
-        });
-        if let Some(e) = m.size_error() {
-            ui.colored_label(warn, e);
-        }
-        ui.horizontal(|ui| {
-            field_label(ui, "Compression");
-            ui.radio_value(&mut d.mode, Mode::Lz4, "LZ4");
-            ui.radio_value(&mut d.mode, Mode::Stored, "Not compressed");
-        });
-        if d.mode == Mode::Lz4 {
-            ui.weak(STORED_LINE);
-        }
-        ui.checkbox(
-            &mut d.loader_plugin,
-            format!("Add a loader plugin ({}.esp)", d.name),
+            },
         );
-        let n = &d.name;
-        ui.weak(format!(
-            "Fills {n}.bsa first; textures that do not fit go to {n} - Textures.bsa, then {n}1.bsa and so on."
-        ));
-        rule_boxes(ui, m, d);
-        exclude_files(ui, m, d, act);
     });
 }
 
-/// Exclude and Except side by side, each about four lines tall with its own scroll bar, its rule error under it.
+/// The disclosure and, open, the split size, the compression, the pattern boxes and this run's picked files; folded,
+/// its values in one line, and the first error a folded field would otherwise hide.
+fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut Option<Act>) {
+    let warn = ui.visuals().warn_fg_color;
+    let open = m.options_open;
+    ui.horizontal(|ui| {
+        if disclosure(ui, OPTIONS_NAME, open).clicked() {
+            *act = Some(Act::ToggleOptions);
+        }
+        if !open {
+            ui.weak(m.options_summary());
+        }
+    });
+    if !open {
+        let hidden = m
+            .size_error()
+            .or_else(|| m.exclude_error())
+            .or_else(|| m.except_error());
+        if let Some(e) = hidden {
+            ui.colored_label(warn, e);
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        let l = field_label_width(ui, SIZE_LABEL, LABEL_COLUMN);
+        ui.add(
+            egui::TextEdit::singleline(&mut d.max_size_text)
+                .margin(crate::look::TEXT_EDIT_MARGIN)
+                .desired_width(64.0),
+        )
+        .labelled_by(l.id)
+        .on_hover_text(SIZE_HOVER);
+        ui.label("GB");
+    });
+    if let Some(e) = m.size_error() {
+        ui.colored_label(warn, e);
+    }
+    ui.horizontal(|ui| {
+        field_label_width(ui, "Compression", LABEL_COLUMN);
+        ui.radio_value(&mut d.mode, Mode::Lz4, "LZ4");
+        ui.radio_value(&mut d.mode, Mode::Stored, "Not compressed");
+    });
+    if d.mode == Mode::Lz4 {
+        ui.weak(STORED_LINE);
+    }
+    rule_boxes(ui, m, d);
+    exclude_files(ui, m, d, act);
+}
+
+/// A toggle for a section or a result's details: an open one has an outline. Not `selectable`, whose fill is the
+/// accent the page's one action holds, so the selected class is cleared (it still names the state to AccessKit).
+fn disclosure(ui: &mut egui::Ui, text: &str, open: bool) -> egui::Response {
+    let mut b = egui::Button::new(text).selected(open);
+    egui::class::HasClasses::set_class(&mut b, egui::Button::CLASS_SELECTED, false);
+    if open {
+        b = b.stroke(egui::Stroke::new(1.0, ui.visuals().selection.stroke.color));
+    }
+    ui.add(b)
+}
+
+/// A path row: the label (when it has one) in the label column, the path cut in the middle only as far as the row's
+/// free width needs, its whole text on hover and in its accessible name, and its Choose… button.
+fn path_row(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    what: &str,
+    path: &Path,
+    choose: &str,
+    busy: bool,
+) -> bool {
+    let full = path.display().to_string();
+    let id = ui.scope_id().with(what);
+    let (_, clicked) = egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            if let Some(label) = label {
+                field_label_width(ui, label, LABEL_COLUMN);
+            }
+            let shown = fit_path(ui, id, &full, ui.available_width() - ROW_MARGIN);
+            let r = ui.add(egui::Label::new(shown.as_ref()).truncate());
+            super::name_input(r, &format!("{what}: {full}")).on_hover_ui(|ui| {
+                ui.label(&full);
+            });
+        },
+        |ui| {
+            let r = super::name_input(ui.add_enabled(!busy, egui::Button::new("Choose…")), choose);
+            if busy {
+                super::disabled_reason(r, BUSY_HOVER);
+                false
+            } else {
+                r.clicked()
+            }
+        },
+    );
+    clicked
+}
+
+/// `full` cut in the middle (`header::elide_middle`) to the most characters that fit `room`. The count is kept for the
+/// path and width it was measured for, so a steady frame lays out no text.
+fn fit_path<'a>(
+    ui: &egui::Ui,
+    id: egui::Id,
+    full: &'a str,
+    room: f32,
+) -> std::borrow::Cow<'a, str> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    full.hash(&mut hasher);
+    let key = (hasher.finish(), room.floor() as i32);
+    let total = full.chars().count();
+    let cached = ui.data(|d| d.get_temp::<((u64, i32), usize)>(id));
+    let chars = match cached {
+        Some((k, chars)) if k == key => chars,
+        _ => {
+            let font = egui::TextStyle::Body;
+            let chars = if !is_cut(ui, full, font.clone(), room) {
+                total
+            } else {
+                let (mut fits, mut over) = (4, total);
+                while over - fits > 1 {
+                    let mid = (fits + over) / 2;
+                    let cut = super::header::elide_middle(full, mid);
+                    if is_cut(ui, &cut, font.clone(), room) {
+                        over = mid;
+                    } else {
+                        fits = mid;
+                    }
+                }
+                fits
+            };
+            ui.data_mut(|d| d.insert_temp(id, (key, chars)));
+            chars
+        }
+    };
+    if chars >= total {
+        std::borrow::Cow::Borrowed(full)
+    } else {
+        std::borrow::Cow::Owned(super::header::elide_middle(full, chars))
+    }
+}
+
+/// The two pattern boxes side by side, each about four lines tall with its own scroll bar, its rows under it, then
+/// the examples.
 fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
     let warn = ui.visuals().warn_fg_color;
     let gap = ui.spacing().item_spacing.x;
@@ -1034,22 +1192,20 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
         + 4.0;
     let boxes = [
         (
-            "Exclude (one rule per line)",
+            "Leave out (one pattern per line)",
             EXCLUDE_NAME,
             &mut d.exclude_text,
-            "*.psd\nsource\\**",
-            m.rule_rows(RuleKind::Exclude),
+            RuleKind::Exclude,
         ),
         (
-            "Except (packed although a rule matches)",
+            "But still pack",
             EXCEPT_NAME,
             &mut d.except_text,
-            "thismodsupports.json",
-            m.rule_rows(RuleKind::Except),
+            RuleKind::Except,
         ),
     ];
     ui.horizontal_top(|ui| {
-        for (title, name, text, hint, rows) in boxes {
+        for (title, name, text, kind) in boxes {
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1063,22 +1219,29 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                             let r = ui.add(
                                 egui::TextEdit::multiline(text)
                                     .margin(crate::look::TEXT_EDIT_MARGIN)
-                                    .hint_text(hint)
                                     .desired_rows(4)
                                     .desired_width(f32::INFINITY),
                             );
                             super::name_input(r, name);
                         });
-                    for row in rows {
-                        rule_row(ui, row, warn);
+                    // The rows are the old text's until `refresh_check` runs on the next frame.
+                    if m.rows_current(kind, text) {
+                        for row in m.rule_rows(kind) {
+                            rule_row(ui, row, warn);
+                        }
+                    } else {
+                        ui.ctx().request_repaint();
                     }
                 },
             );
         }
     });
-    if let Some(status) = m.rule_status() {
+    let current = m.rows_current(RuleKind::Exclude, &d.exclude_text)
+        && m.rows_current(RuleKind::Except, &d.except_text);
+    if let Some(status) = m.rule_status().filter(|_| current) {
         rule_row(ui, status, warn);
     }
+    ui.weak(RULE_EXAMPLES);
 }
 
 /// A rule row or the count's status: a warning in the warning colour (the words say it too), the rest weak.
@@ -1090,10 +1253,11 @@ fn rule_row(ui: &mut egui::Ui, row: &RuleRow, warn: egui::Color32) {
     }
 }
 
-/// Exclude file…, then each picked file with its Remove (and a note when an Except rule matches it), then what the last
-/// pick could not add.
+/// Under "Left out this run": the file picker's button, then each picked file with its × (and a note when a still-pack
+/// pattern matches it), then what the last pick could not add, in the warning colour.
 fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mut Option<Act>) {
     let busy = m.picker.busy();
+    ui.label(egui::RichText::new("Left out this run").small());
     let off = if d.input.is_none() {
         Some(NO_INPUT)
     } else {
@@ -1110,10 +1274,14 @@ fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
     let enabled = ui.is_enabled();
     for (i, key) in d.exclude_files.iter().enumerate() {
         ui.horizontal(|ui| {
-            let r = ui.button("Remove");
-            // Rule 8.4: each Remove names its file.
+            let r = ui.button("×");
+            // Rule 8.4: each × names its file.
             r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("Remove {key}"))
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    enabled,
+                    format!("Stop leaving out {key}"),
+                )
             });
             if r.clicked() {
                 *act = Some(Act::Remove(i));
@@ -1125,7 +1293,7 @@ fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
         }
     }
     if let Some(note) = &m.exclude_note {
-        ui.weak(note.as_str());
+        ui.colored_label(ui.visuals().warn_fg_color, note.as_str());
     }
 }
 

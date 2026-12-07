@@ -44,7 +44,7 @@ pub struct SdcApp {
     pub meshes: crate::model::meshes::MeshesModel,
     /// The Archives view (Note IL4).
     pub archives: crate::model::archives::ArchivesModel,
-    /// The last loaded or saved text of the Exclude and Except boxes.
+    /// The last loaded or saved text of the leave-out and still-pack boxes.
     last_archive_rule_text: (String, String),
     pub state: crate::ui::State,
     /// The GPU state, `None` when eframe found no usable adapter (the preview is then off).
@@ -95,7 +95,7 @@ impl SdcApp {
             meshes.v3.set_saved_hdri(p.clone());
             set3d.v3.set_saved_hdri(p);
         }
-        // The Create tab's Exclude and Except boxes start with the saved rules.
+        // The Create tab's leave-out and still-pack boxes start with the saved rules.
         let archives =
             crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
