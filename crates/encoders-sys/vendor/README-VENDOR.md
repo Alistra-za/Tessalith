@@ -712,8 +712,8 @@ the moved regions by the first least HDR error (no pre-select: that metric is f6
 products barred), accepting a candidate that beats the current error by the 2^-40 relative margin, keeps every
 qualifying texel and the block peak at or above the guard floors of the base's decode, and packs; then the final
 re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. The engine
-refines in-range Grid MaxValue blocks through the value route, which writes the blocks `rrefine` writes, and does not
-call the peak route yet, so no BC6H output byte changed.
+refines in-range Grid MaxValue blocks through the value route and MaxPeak blocks through the peak route, both of
+which write the blocks `rrefine` writes, so no BC6H output byte changed.
 
 ## rgbcx patch history
 

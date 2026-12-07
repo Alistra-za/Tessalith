@@ -645,7 +645,8 @@ pub struct Bc6hProbeOptions {
     /// (`rrefine::bc6h::value_grid_source`) or MaxPeak's qualification mask.
     pub observe_blocks: bool,
     pub time_phases: bool,
-    /// MaxValue refines every block with `rrefine`'s per-block search (the kernel's oracle) instead of the kernel.
+    /// MaxValue and MaxPeak refine every block with `rrefine`'s per-block search (the kernel's oracle) instead of the
+    /// kernel.
     pub rust_refine: bool,
     /// Sets `EncodeCtx::cancel`, which must be given, at that point of the run.
     pub cancel_at: Option<Bc6hCancelAt>,
@@ -784,7 +785,7 @@ fn encode_bc6h_mip(
     cancelled: &(dyn Fn() -> bool + Sync),
     #[cfg(feature = "test-hooks")] probe: Option<&Bc6hProbe>,
 ) -> Result<Vec<u8>, Cancelled> {
-    use rrefine::bc6h::{mip_peak, refine_hdr_block, refine_value_block};
+    use rrefine::bc6h::{mip_peak, peak_qmask, refine_hdr_block, refine_value_block};
     #[cfg(feature = "test-hooks")]
     use std::time::{Duration, Instant};
 
@@ -815,8 +816,8 @@ fn encode_bc6h_mip(
 
     let width = pw as usize;
     let band_bytes = width * 4;
-    // shortcut: no MaxValue block re-picks yet; the plan's Part 2 (Tasks 12 and 15) sets these per block.
-    let no_repick = if run_refine && route == Bc6hRoute::MaxValue {
+    // shortcut: no Max block re-picks yet; the plan's Part 2 (Tasks 12 and 15) sets these per block.
+    let no_repick = if run_refine && !matches!(route, Bc6hRoute::Ispc(_)) {
         vec![true; width / 4]
     } else {
         Vec::new()
@@ -862,6 +863,10 @@ fn encode_bc6h_mip(
         let start_refine = phase_times.map(|_| Instant::now());
         #[cfg(feature = "test-hooks")]
         let mut mask_time = Duration::ZERO;
+        #[cfg(feature = "test-hooks")]
+        let rust_refine = probe.is_some_and(|p| p.options.rust_refine);
+        #[cfg(not(feature = "test-hooks"))]
+        let rust_refine = false;
 
         if run_refine && route == Bc6hRoute::MaxValue {
             // The stored values before half rounding where the mip has them, else the band's halves.
@@ -883,10 +888,6 @@ fn encode_bc6h_mip(
                     })
                 }));
             }
-            #[cfg(feature = "test-hooks")]
-            let rust_refine = probe.is_some_and(|p| p.options.rust_refine);
-            #[cfg(not(feature = "test-hooks"))]
-            let rust_refine = false;
             if rust_refine {
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                     *base = refine_value_block(&block_rgb(x), base);
@@ -895,24 +896,48 @@ fn encode_bc6h_mip(
                 refine_value_band(rows, pw, o, block_rgb, &no_repick, target);
             }
         } else if let Some(peak) = peak {
-            for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                let rgb = bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
+            // The canonical padded halves: the kernel reads the same band as its source.
+            let block_rgb =
+                |x: usize| bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
+            if rust_refine {
                 #[cfg(feature = "test-hooks")]
-                if observations.is_some() || phase_times.is_some() {
-                    let (bytes, mask, elapsed) = rrefine::bc6h::refine_hdr_block_with_diagnostics(
-                        &rgb,
-                        base,
-                        peak,
-                        phase_times.is_some(),
-                    );
-                    *base = bytes;
-                    mask_time += elapsed;
-                    if let Some(observations) = observations.as_mut() {
-                        observations.push(mask.map(Bc6hBlockObservation::Peak));
-                    }
-                    continue;
+                if let Some(observations) = observations.as_mut() {
+                    observations.extend(o.as_chunks::<16>().0.iter().enumerate().map(
+                        |(x, base)| {
+                            rrefine::bc6h::unpacks(base)
+                                .then(|| Bc6hBlockObservation::Peak(peak_qmask(&block_rgb(x))))
+                        },
+                    ));
                 }
-                *base = refine_hdr_block(&rgb, base, peak);
+                for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    *base = refine_hdr_block(&block_rgb(x), base, peak);
+                }
+            } else {
+                #[cfg(feature = "test-hooks")]
+                let start_mask = phase_times.map(|_| Instant::now());
+                let qmask: Vec<u16> = (0..width / 4).map(|x| peak_qmask(&block_rgb(x))).collect();
+                #[cfg(feature = "test-hooks")]
+                if let Some(start) = start_mask {
+                    mask_time = start.elapsed();
+                }
+                #[cfg(feature = "test-hooks")]
+                if let Some(observations) = observations.as_mut() {
+                    observations.extend(o.as_chunks::<16>().0.iter().zip(&qmask).map(
+                        |(base, &mask)| {
+                            rrefine::bc6h::unpacks(base).then_some(Bc6hBlockObservation::Peak(mask))
+                        },
+                    ));
+                }
+                let refine = Bc6hRefine::Peak {
+                    tones: rrefine::bc6h::tone_table(),
+                    mip_peak: peak,
+                    qmask: &qmask,
+                    no_repick: &no_repick,
+                };
+                match target {
+                    Some(t) => bc6h_refine_band_on(rows, pw, o, refine, Bc6hRefineItems::Max, t),
+                    None => bc6h_refine_band(rows, pw, o, refine, Bc6hRefineItems::Max),
+                }
             }
         }
 
