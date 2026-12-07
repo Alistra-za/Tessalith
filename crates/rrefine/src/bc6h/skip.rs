@@ -27,7 +27,8 @@ pub fn value_natural(src: &[[f32; 3]; 16], base: &[u8; 16]) -> Option<f64> {
 }
 
 /// The base's MaxPeak block error as the mean squared tone difference per exposure and channel. `None` when the base
-/// does not unpack.
+/// does not unpack. `src` holds canonical finite halves (each at most `0x7BFF`, as `refine_hdr_block` takes them); a
+/// larger half reads past the tone table and panics.
 pub fn hdr_natural(src: &[Rgb; 16], base: &[u8; 16]) -> Option<f64> {
     let model = unpack(base).ok()?;
     let metric = Hdr::new();

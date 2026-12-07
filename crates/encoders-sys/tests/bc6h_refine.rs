@@ -18,11 +18,13 @@ use encoders_sys::{
     BC6H_TONE_ROWS,
 };
 use rrefine::bc6h::oracle::witness::{
-    association_blocks, generated, hdr_cases, random_block, value_cases, HdrCase, ValueCase,
+    association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
+    trial_repick_value_cases, value_cases, HdrCase, ValueCase, POLISHED_ONLY_HDR, REPICK_MOVER_HDR,
+    REPICK_MOVER_VALUE,
 };
 use rrefine::bc6h::oracle::{
     decode_block, guard_floors, hdr_error, refine_hdr_block_items, refine_value_block_items,
-    regions_and_part, repack, value_error, ITEM_JOINT, ITEM_NEIGH,
+    regions_and_part, repack, value_error, ITEM_JOINT, ITEM_NEIGH, ITEM_REPICK,
 };
 use rrefine::bc6h::{peak_qmask, tone_table, value_grid_source};
 use rrefine::{h2f, Rgb};
@@ -598,16 +600,28 @@ fn stored(src: &[Rgb; 16]) -> [[f32; 3]; 16] {
     src.map(|rgb| rgb.map(h2f))
 }
 
-/// What the kernel writes for `block` on `route` with item mask `items`, and its probe, from the oracles on `bcdec`'s
-/// decode: a kept block (value route) is left with an all-zero probe, a reserved one is left with status 1 and the rest
-/// zero. On the value route the kernel reads only the joint bit (0x08) of `items` and writes `rrefine`'s joint search;
-/// on the peak route it reads the neighbour and joint bits (0x0A) and writes `rrefine`'s MaxPeak search.
+/// The item mask `rrefine` searches a block with: `items` without the re-pick when the block skips it (flag bit 1).
+fn block_items(items: u32, no_repick: bool) -> u32 {
+    if no_repick {
+        items & !ITEM_REPICK
+    } else {
+        items
+    }
+}
+
+/// What the kernel writes for `block` on `route` with item mask `items` and its re-pick flag, and its probe, from the
+/// oracles on `bcdec`'s decode: a kept block (value route) is left with an all-zero probe, a reserved one is left with
+/// status 1 and the rest zero. On the value route the kernel reads the joint and re-pick bits (0x18) of `items` and
+/// writes `rrefine`'s value search; on the peak route it reads the neighbour, joint and re-pick bits (0x1A) and writes
+/// `rrefine`'s MaxPeak search.
 fn expected_block(
     block: &Block,
     route: Route,
     mip_peak: f32,
     items: u32,
+    no_repick: bool,
 ) -> ([u8; 16], Bc6hRefineProbe) {
+    let items = block_items(items, no_repick);
     if block.keep && matches!(route, Route::Value) {
         return (block.base, Bc6hRefineProbe::default());
     }
@@ -620,8 +634,11 @@ fn expected_block(
     }
     match route {
         Route::Value => {
-            let written =
-                refine_value_block_items(&stored(&block.src), &block.base, items & ITEM_JOINT);
+            let written = refine_value_block_items(
+                &stored(&block.src),
+                &block.base,
+                items & (ITEM_JOINT | ITEM_REPICK),
+            );
             let value = value_error(&widened(&block.src), &bcdec(&written));
             let probe = Bc6hRefineProbe {
                 value_err: split(value),
@@ -635,7 +652,7 @@ fn expected_block(
                 &block.src,
                 &block.base,
                 mip_peak,
-                items & (ITEM_NEIGH | ITEM_JOINT),
+                items & (ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK),
             );
             (
                 written,
@@ -666,8 +683,14 @@ fn peak_probe(
 /// Item masks a band of the block-model tests runs with, in turn.
 const ITEMS: [u32; 5] = [0x08, 0x0a, 0x18, 0x1a, 0xff];
 
-/// Refines `blocks` in bands of `per_band` on both routes and every path, the peak route against each band's own peak,
-/// and panics listing the blocks whose bytes or probe differ from `expected_block`, after all ran.
+/// The block-model tests' re-pick flags: every other block of a band skips the re-pick.
+fn alternate(n: usize) -> Vec<bool> {
+    (0..n).map(|k| k % 2 == 1).collect()
+}
+
+/// Refines `blocks` in bands of `per_band` on both routes and every path, the peak route against each band's own peak
+/// and every other block skipping the re-pick, and panics listing the blocks whose bytes or probe differ from
+/// `expected_block`, after all ran.
 fn check_model(test: &str, blocks: &[Block], per_band: usize) {
     let mut failures = Vec::new();
     // The oracle once per band and route (the expectation is the same on every path).
@@ -678,21 +701,24 @@ fn check_model(test: &str, blocks: &[Block], per_band: usize) {
             let (rgba, width) = band_of(&chunk.iter().map(|b| b.src).collect::<Vec<_>>());
             let peak = mip_peak(&rgba, width);
             let items = ITEMS[i % ITEMS.len()];
+            let no_repick = alternate(chunk.len());
             let want = [Route::Value, Route::Peak].map(|route| -> Vec<_> {
                 chunk
                     .iter()
-                    .map(|b| expected_block(b, route, peak, items))
+                    .zip(&no_repick)
+                    .map(|(b, &n)| expected_block(b, route, peak, items, n))
                     .collect()
             });
-            (chunk, peak, items, want)
+            (chunk, peak, items, no_repick, want)
         })
         .collect();
     for target in paths() {
         for (r, route) in [Route::Value, Route::Peak].into_iter().enumerate() {
             let mut mismatches = 0;
-            for (i, (chunk, peak, items, want)) in bands.iter().enumerate() {
+            for (i, (chunk, peak, items, no_repick, want)) in bands.iter().enumerate() {
                 let (peak, items) = (*peak, *items);
-                let (out, probe) = refine(chunk, route, peak, items, target);
+                let order = Bc6hBandOrder::Grouped;
+                let (out, probe) = refine_in(chunk, route, peak, items, target, no_repick, order);
                 for (k, b) in chunk.iter().enumerate() {
                     let (want_out, want) = want[r][k];
                     if out[k] != want_out || bits(&probe[k]) != bits(&want) {
@@ -814,7 +840,7 @@ fn a_band_of_mixed_regions_matches_block_by_block() {
                 .map(|b| refine(std::slice::from_ref(b), route, peak, items, target))
                 .collect();
             for (k, (b, (out, probe))) in blocks.iter().zip(&singles).enumerate() {
-                let (want_out, want) = expected_block(b, route, peak, items);
+                let (want_out, want) = expected_block(b, route, peak, items, true);
                 if out[0] != want_out || bits(&probe[0]) != bits(&want) {
                     failures.push(format!(
                         "{target:?} {route:?} single {k}: got {:?}, want {want:?}",
@@ -1025,9 +1051,9 @@ fn grouped_and_raster_orders_write_the_same_bytes_and_probes() {
 
 #[test]
 fn the_production_entry_writes_the_expected_blocks() {
-    // The entry the engine calls, without a probe, on a band of mixed modes with a reserved block and a kept one, on
-    // both routes and both item sets: the value route writes rrefine's joint search, the peak route its MaxPeak search
-    // (the re-pick is not run yet, so both item sets write the same blocks).
+    // The entry the engine calls, without a probe, on a band of mixed modes with a reserved block and a kept one, every
+    // other block skipping the re-pick, on both routes and both item sets: the value route writes rrefine's value
+    // search, the peak route its MaxPeak search, each with the re-pick under MaxRepick.
     let mut blocks: Vec<_> = (0..14u64)
         .map(|mode| block(random_block(9000 + mode, mode as u8), 9000 + mode))
         .collect();
@@ -1039,9 +1065,10 @@ fn the_production_entry_writes_the_expected_blocks() {
     let value_src: Vec<_> = srcs.iter().map(widened).collect();
     let keep: Vec<_> = blocks.iter().map(|b| b.keep).collect();
     let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
-    let no_repick = vec![true; blocks.len()];
+    let no_repick = alternate(blocks.len());
     let base: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
     for target in paths() {
+        let mut written = Vec::new();
         for items in [Bc6hRefineItems::Max, Bc6hRefineItems::MaxRepick] {
             for refine in [
                 Bc6hRefine::Value {
@@ -1058,21 +1085,39 @@ fn the_production_entry_writes_the_expected_blocks() {
             ] {
                 let mut out = base.clone();
                 bc6h_refine_band_on(&rgba, width, &mut out, refine, items, target);
-                let (route, mask) = match refine {
-                    Bc6hRefine::Value { .. } => (Route::Value, 0x08),
-                    Bc6hRefine::Peak { .. } => (Route::Peak, 0x0a),
+                let route = match refine {
+                    Bc6hRefine::Value { .. } => Route::Value,
+                    Bc6hRefine::Peak { .. } => Route::Peak,
+                };
+                // Hand values (plan D3): the kernel masks of Max and MaxRepick.
+                let mask = match (route, items) {
+                    (Route::Value, Bc6hRefineItems::Max) => 0x08,
+                    (Route::Peak, Bc6hRefineItems::Max) => 0x0a,
+                    (Route::Value, Bc6hRefineItems::MaxRepick) => 0x18,
+                    (Route::Peak, Bc6hRefineItems::MaxRepick) => 0x1a,
                 };
                 let want: Vec<u8> = blocks
                     .iter()
-                    .flat_map(|b| expected_block(b, route, peak, mask).0)
+                    .zip(&no_repick)
+                    .flat_map(|(b, &n)| expected_block(b, route, peak, mask, n).0)
                     .collect();
                 assert_eq!(out, want, "{target:?} {items:?} {route:?}");
                 assert_ne!(
                     out, base,
                     "{target:?} {items:?} {route:?}: the route moves a block"
                 );
+                written.push(out);
             }
         }
+        // MaxRepick re-picks a block on each route: [value Max, peak Max, value MaxRepick, peak MaxRepick].
+        assert_ne!(
+            written[0], written[2],
+            "{target:?}: no value block re-picked"
+        );
+        assert_ne!(
+            written[1], written[3],
+            "{target:?}: no peak block re-picked"
+        );
     }
 }
 
@@ -1117,27 +1162,42 @@ impl ValueBlock {
 /// `rrefine`'s joint search of `b` (item mask 0x08, the MaxValue production mask) and the Grid error of what it writes
 /// (`None` when it writes a block that does not unpack: the base of a reserved mode).
 fn rust_value(b: &ValueBlock) -> ([u8; 16], Option<u128>) {
-    let out = refine_value_block_items(&b.src, &b.base, ITEM_JOINT);
+    rust_value_items(b, ITEM_JOINT)
+}
+
+/// `rust_value` with item mask `items`.
+fn rust_value_items(b: &ValueBlock, items: u32) -> ([u8; 16], Option<u128>) {
+    let out = refine_value_block_items(&b.src, &b.base, items);
     (out, b.error_of(&out))
 }
 
-/// The kernel's value route on one band of `blocks` with item mask 0x08: the blocks after the call and the probe.
+/// How a check runs the kernel: the item mask and each block's re-pick flag (one per block of the whole check).
+#[derive(Clone, Copy)]
+struct Items<'a> {
+    mask: u32,
+    no_repick: &'a [bool],
+}
+
+/// The kernel's value route on one band of `blocks` with `items` (its flags for these blocks), the blocks handed over in
+/// `order`: the blocks after the call and the probe.
 fn kernel_value(
     blocks: &[ValueBlock],
+    items: Items<'_>,
     target: IspcTarget,
+    order: Bc6hBandOrder,
 ) -> (Vec<[u8; 16]>, Vec<Bc6hRefineProbe>) {
     let halves: Vec<_> = blocks.iter().map(ValueBlock::halves).collect();
     let (rgba, width) = band_of(&halves);
     let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
     let src: Vec<_> = blocks.iter().map(ValueBlock::value_src).collect();
     let keep = vec![false; blocks.len()];
-    let no_repick = vec![true; blocks.len()];
     let refine = Bc6hRefine::Value {
         src: &src,
         keep: &keep,
-        no_repick: &no_repick,
+        no_repick: items.no_repick,
     };
-    let probe = bc6h_refine_band_probe_on(&rgba, width, &mut out, refine, 0x08, target);
+    let probe =
+        bc6h_refine_band_probe_order_on(&rgba, width, &mut out, refine, items.mask, target, order);
     (out.as_chunks::<16>().0.to_vec(), probe)
 }
 
@@ -1175,18 +1235,23 @@ impl Tally {
     }
 }
 
-/// Refines `blocks` on `target` in bands of `per_band` and compares each written block and its probe with `oracle`
-/// (`rust_value` of each block), adding to `tally` and to `failures` (the first 8).
+/// Refines `blocks` on `target` in bands of `per_band` with `items` and compares each written block and its probe with
+/// `oracle` (`rust_value_items` of each block with its item mask), adding to `tally` and to `failures` (the first 8).
 fn compare_value(
     blocks: &[ValueBlock],
     oracle: &[([u8; 16], Option<u128>)],
     per_band: usize,
+    items: Items<'_>,
     target: IspcTarget,
     tally: &mut Tally,
     failures: &mut Vec<String>,
 ) {
     for (i, chunk) in blocks.chunks(per_band).enumerate() {
-        let (out, probe) = kernel_value(chunk, target);
+        let band = Items {
+            no_repick: &items.no_repick[i * per_band..i * per_band + chunk.len()],
+            ..items
+        };
+        let (out, probe) = kernel_value(chunk, band, target, Bc6hBandOrder::Grouped);
         for (k, b) in chunk.iter().enumerate() {
             let (want, want_err) = oracle[i * per_band + k];
             let got_err = b.error_of(&out[k]);
@@ -1234,13 +1299,49 @@ fn report(test: &str, route: Route, target: IspcTarget, tally: &Tally) {
 /// Refines `blocks` on every path in bands of each size in `bands` and panics listing the blocks that differ from
 /// `rrefine`'s joint search, after all ran.
 fn check_value(test: &str, blocks: &[ValueBlock], bands: &[usize]) {
+    let no_repick = vec![true; blocks.len()];
+    check_value_items(
+        test,
+        blocks,
+        bands,
+        Items {
+            mask: ITEM_JOINT,
+            no_repick: &no_repick,
+        },
+    );
+}
+
+/// `check_value` with `items`, against `rrefine`'s value search with each block's item mask. With the re-pick bit it
+/// also prints `REPICKED <test> Value n`, the blocks whose bytes the re-pick changes, and asserts there is one.
+fn check_value_items(test: &str, blocks: &[ValueBlock], bands: &[usize], items: Items<'_>) {
     assert!(!blocks.is_empty());
-    let oracle: Vec<_> = blocks.iter().map(rust_value).collect();
+    let oracle: Vec<_> = blocks
+        .iter()
+        .zip(items.no_repick)
+        .map(|(b, &n)| rust_value_items(b, block_items(items.mask, n)))
+        .collect();
+    if items.mask & ITEM_REPICK != 0 {
+        let repicked = blocks
+            .iter()
+            .zip(&oracle)
+            .filter(|(b, (want, _))| rust_value_items(b, items.mask & !ITEM_REPICK).0 != *want)
+            .count();
+        println!("REPICKED {test} Value {repicked}");
+        assert!(repicked > 0, "{test}: no value block re-picked");
+    }
     let mut failures = Vec::new();
     for target in paths() {
         let mut tally = Tally::default();
         for &per_band in bands {
-            compare_value(blocks, &oracle, per_band, target, &mut tally, &mut failures);
+            compare_value(
+                blocks,
+                &oracle,
+                per_band,
+                items,
+                target,
+                &mut tally,
+                &mut failures,
+            );
         }
         report(test, Route::Value, target, &tally);
     }
@@ -1346,10 +1447,16 @@ fn value_refine_matches_rust_on_kernel_bases() {
                 .map(|(src, &base)| ValueBlock::of_halves(base, src))
                 .collect();
             let oracle: Vec<_> = blocks.iter().map(rust_value).collect();
+            let no_repick = vec![true; blocks.len()];
+            let items = Items {
+                mask: ITEM_JOINT,
+                no_repick: &no_repick,
+            };
             compare_value(
                 &blocks,
                 &oracle,
                 strip.len(),
+                items,
                 target,
                 &mut tally,
                 &mut failures,
@@ -1565,32 +1672,45 @@ fn hdr_of(src: &[Rgb; 16], bytes: &[u8; 16]) -> Option<f64> {
 
 /// `rrefine`'s MaxPeak search of each block of `band` with item mask `items`.
 fn rust_peak(band: &PeakBand, items: u32) -> Vec<[u8; 16]> {
+    rust_peak_items(
+        band,
+        Items {
+            mask: items,
+            no_repick: &vec![true; band.blocks.len()],
+        },
+    )
+}
+
+/// `rust_peak` with each block's item mask from `items` (its flags for this band).
+fn rust_peak_items(band: &PeakBand, items: Items<'_>) -> Vec<[u8; 16]> {
     band.blocks
         .iter()
-        .map(|b| refine_hdr_block_items(&b.src, &b.base, band.mip_peak, items))
+        .zip(items.no_repick)
+        .map(|(b, &n)| {
+            refine_hdr_block_items(&b.src, &b.base, band.mip_peak, block_items(items.mask, n))
+        })
         .collect()
 }
 
-/// The kernel's peak route on `band` with item mask `items` (qualification masks from `peak_qmask`), the blocks handed
-/// over in `order`: the blocks after the call and the probe.
+/// The kernel's peak route on `band` with `items` (its flags for this band; qualification masks from `peak_qmask`), the
+/// blocks handed over in `order`: the blocks after the call and the probe.
 fn kernel_peak(
     band: &PeakBand,
-    items: u32,
+    items: Items<'_>,
     target: IspcTarget,
     order: Bc6hBandOrder,
 ) -> (Vec<[u8; 16]>, Vec<Bc6hRefineProbe>) {
     let (rgba, width) = band_of(&band.blocks.iter().map(|b| b.src).collect::<Vec<_>>());
     let mut out: Vec<u8> = band.blocks.iter().flat_map(|b| b.base).collect();
     let qmask: Vec<_> = band.blocks.iter().map(|b| peak_qmask(&b.src)).collect();
-    let no_repick = vec![true; band.blocks.len()];
     let refine = Bc6hRefine::Peak {
         tones: tone_table(),
         mip_peak: band.mip_peak,
         qmask: &qmask,
-        no_repick: &no_repick,
+        no_repick: items.no_repick,
     };
     let probe =
-        bc6h_refine_band_probe_order_on(&rgba, width, &mut out, refine, items, target, order);
+        bc6h_refine_band_probe_order_on(&rgba, width, &mut out, refine, items.mask, target, order);
     (out.as_chunks::<16>().0.to_vec(), probe)
 }
 
@@ -1603,13 +1723,13 @@ fn rel_err_hdr(got: f64, want: f64) -> f64 {
     }
 }
 
-/// Refines `band` on `target` with item mask `items` in `order` and compares each written block with `oracle` (`rust_peak`
-/// of the band) and its probe with the HDR error of what it wrote and the guard floors of its base, adding to `tally`
-/// and to `failures` (the first 8).
+/// Refines `band` on `target` with `items` (its flags for this band) in `order` and compares each written block with
+/// `oracle` (`rust_peak_items` of the band) and its probe with the HDR error of what it wrote and the guard floors of its
+/// base, adding to `tally` and to `failures` (the first 8).
 fn compare_peak(
     band: &PeakBand,
     oracle: &[[u8; 16]],
-    items: u32,
+    items: Items<'_>,
     target: IspcTarget,
     order: Bc6hBandOrder,
     tally: &mut Tally,
@@ -1656,13 +1776,44 @@ fn compare_peak(
 /// Refines every band on every path with item mask `items`, grouped as production hands them over, and panics listing
 /// the blocks that differ from `rrefine`'s MaxPeak search at that band's peak, after all ran.
 fn check_peak(test: &str, bands: &[PeakBand], items: u32) {
+    check_peak_items(test, bands, items, false);
+}
+
+/// `check_peak` with every block re-picking (`repick`, with 0x10 in `items`) or none. With the re-pick it also prints
+/// `REPICKED <test> Peak n`, the blocks whose bytes the re-pick changes, and asserts there is one.
+fn check_peak_items(test: &str, bands: &[PeakBand], items: u32, repick: bool) {
     assert!(!bands.is_empty());
-    let oracle: Vec<_> = bands.iter().map(|band| rust_peak(band, items)).collect();
+    let flags: Vec<_> = bands
+        .iter()
+        .map(|band| vec![!repick; band.blocks.len()])
+        .collect();
+    let band_items = |i: usize| Items {
+        mask: items,
+        no_repick: &flags[i],
+    };
+    let oracle: Vec<_> = bands
+        .iter()
+        .enumerate()
+        .map(|(i, band)| rust_peak_items(band, band_items(i)))
+        .collect();
+    if repick {
+        let repicked: usize = bands
+            .iter()
+            .zip(&oracle)
+            .map(|(band, want)| {
+                let sweeps = rust_peak(band, items & !ITEM_REPICK);
+                sweeps.iter().zip(want).filter(|(s, w)| s != w).count()
+            })
+            .sum();
+        println!("REPICKED {test} Peak {repicked}");
+        assert!(repicked > 0, "{test}: no peak block re-picked");
+    }
     let mut failures = Vec::new();
     for target in paths() {
         let mut tally = Tally::default();
-        for (band, want) in bands.iter().zip(&oracle) {
+        for (i, (band, want)) in bands.iter().zip(&oracle).enumerate() {
             let order = Bc6hBandOrder::Grouped;
+            let items = band_items(i);
             compare_peak(band, want, items, target, order, &mut tally, &mut failures);
         }
         report(test, Route::Peak, target, &tally);
@@ -1806,6 +1957,11 @@ fn peak_refine_matches_rust_on_kernel_bases() {
                 .filter(|(b, want)| b.base != **want)
                 .count();
             let order = Bc6hBandOrder::Grouped;
+            let no_repick = vec![true; band.blocks.len()];
+            let items = Items {
+                mask: items,
+                no_repick: &no_repick,
+            };
             compare_peak(
                 &band,
                 &oracle,
@@ -1837,8 +1993,12 @@ fn a_peak_band_of_mixed_regions_matches() {
         })
         .collect();
     let band = PeakBand::own_peak(blocks);
-    let items = ITEM_NEIGH | ITEM_JOINT;
-    let oracle = rust_peak(&band, items);
+    let no_repick = vec![true; band.blocks.len()];
+    let items = Items {
+        mask: ITEM_NEIGH | ITEM_JOINT,
+        no_repick: &no_repick,
+    };
+    let oracle = rust_peak(&band, items.mask);
     let mut failures = Vec::new();
     for target in paths() {
         for order in [Bc6hBandOrder::Grouped, Bc6hBandOrder::Raster] {
@@ -1939,6 +2099,363 @@ fn the_kernel_is_handed_the_grouped_blocks_and_their_flags() {
     assert_eq!(peak.len(), 1);
     assert_eq!(peak[0].flags, [0, 0, 0, 2, 2]);
     assert_eq!(peak[0].blocks, in_order([3, 4, 0, 1, 2]));
+}
+
+/// The value witnesses whose name starts with `prefix` (`value_cases`).
+fn value_witnesses(prefix: &str) -> Vec<ValueBlock> {
+    let blocks: Vec<_> = value_cases()
+        .iter()
+        .filter(|c| c.name.starts_with(prefix))
+        .map(ValueBlock::of_case)
+        .collect();
+    assert!(!blocks.is_empty(), "no {prefix} witness");
+    blocks
+}
+
+/// The HDR witnesses whose name starts with `prefix` (`hdr_cases`), each alone at its own mip peak.
+fn hdr_witnesses(prefix: &str) -> Vec<PeakBand> {
+    let bands: Vec<_> = hdr_cases()
+        .into_iter()
+        .filter(|c| c.name.starts_with(prefix))
+        .map(|c| PeakBand {
+            blocks: vec![PeakBlock {
+                base: c.base,
+                src: c.src,
+            }],
+            mip_peak: c.mip_peak,
+            label: c.name,
+        })
+        .collect();
+    assert!(!bands.is_empty(), "no {prefix} witness");
+    bands
+}
+
+/// Every block re-picks.
+fn every(n: usize) -> Vec<bool> {
+    vec![false; n]
+}
+
+/// The re-pick (item 0x10) before the sweeps, every block re-picking, writes `rrefine`'s blocks on both routes (0x18 on
+/// the value route, 0x1A on the peak route): `generated` seeds 0..2048 in bands of 16, the peak route at each band's
+/// peak.
+#[test]
+fn repick_matches_rust_on_generated_blocks() {
+    let value: Vec<_> = (0..2048).map(generated_value).collect();
+    let items = Items {
+        mask: ITEM_JOINT | ITEM_REPICK,
+        no_repick: &every(value.len()),
+    };
+    check_value_items("repick-generated", &value, &[16], items);
+    let peak: Vec<_> = (0..2048).map(generated_peak).collect();
+    let bands: Vec<_> = peak
+        .chunks(16)
+        .map(|c| PeakBand::own_peak(c.to_vec()))
+        .collect();
+    let items = ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK;
+    check_peak_items("repick-generated", &bands, items, true);
+}
+
+/// The combo trial's `tests/repick.rs` sources (`trial_repick_value_cases`, `trial_repick_hdr_cases`) re-picked as
+/// production re-picks them (0x18, 0x1A): the kernel writes `rrefine`'s blocks, in bands of 16 and, except the 4,000
+/// value generators, each alone.
+#[test]
+fn repick_matches_rust_on_trial_fixtures() {
+    let cases = trial_repick_value_cases();
+    for prefix in [
+        "trial_generator_two",
+        "trial_generator_one",
+        "trial_ranking",
+        "trial_zero_source",
+        "trial_never_raises",
+    ] {
+        assert!(
+            cases.iter().any(|c| c.name == prefix),
+            "no {prefix} value case"
+        );
+    }
+    let value: Vec<_> = cases.iter().map(ValueBlock::of_case).collect();
+    let mask = ITEM_JOINT | ITEM_REPICK;
+    let all = Items {
+        mask,
+        no_repick: &every(value.len()),
+    };
+    check_value_items("repick-trial", &value, &[16], all);
+    let rest: Vec<_> = cases
+        .iter()
+        .filter(|c| !c.name.starts_with("trial_generator"))
+        .map(ValueBlock::of_case)
+        .collect();
+    let alone = Items {
+        mask,
+        no_repick: &every(rest.len()),
+    };
+    check_value_items("repick-trial-alone", &rest, &[1], alone);
+
+    let cases = trial_repick_hdr_cases();
+    for prefix in [
+        "trial_never_raises",
+        "trial_zero_tie",
+        "trial_guard",
+        "trial_guard_two_peaks",
+        "trial_unity_guard",
+        "trial_carries_model",
+    ] {
+        assert!(
+            cases.iter().any(|c| c.name == prefix),
+            "no {prefix} HDR case"
+        );
+    }
+    let block = |c: &HdrCase| PeakBlock {
+        base: c.base,
+        src: c.src,
+    };
+    let mut bands: Vec<_> = cases
+        .iter()
+        .map(|c| PeakBand {
+            blocks: vec![block(c)],
+            mip_peak: c.mip_peak,
+            label: c.name,
+        })
+        .collect();
+    bands.extend(
+        cases
+            .chunks(16)
+            .map(|c| PeakBand::own_peak(c.iter().map(block).collect())),
+    );
+    check_peak_items(
+        "repick-trial",
+        &bands,
+        ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK,
+        true,
+    );
+}
+
+/// A value block whose re-pick ranking needs the pre-select's exact slow path: every texel's R is one half between the
+/// 6-bit endpoints' two top decodes (0x7918 and 0x7BFF), so its error swamps the double sums, and G and B are
+/// subnormal, so the ranking palette's entries tie in doubles while their exact errors differ. The base is a
+/// `random_block` of mode `seed % 14`.
+fn rank_tie_block(seed: u64) -> ValueBlock {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut next = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % n) as u16
+    };
+    let r = 0x7a00 + next(0x100);
+    let b = next(4);
+    let src = std::array::from_fn(|_| [r, next(0x400), b]);
+    ValueBlock::of_halves(random_block(seed + 1, (seed % 14) as u8), &src)
+}
+
+/// Scratch-search seeds (Task 12, 8,192 seeds in order, the first four of 535) whose 0x18 bytes change when only the
+/// ranking's pre-select skips its slow path (the sweeps, seeds and polish exact).
+const RANK_SLOW_PATH_SEEDS: [u64; 4] = [22, 24, 47, 49];
+
+/// The re-pick ranks partitions by each texel's exact least error (`rank_partitions` takes `Metric::select`'s error,
+/// which on the value route is the pre-select's exact pick): blocks whose ranking takes the pre-select's slow path
+/// (`rank_tie_block`) write `rrefine`'s blocks, alone and side by side.
+#[test]
+fn the_ranking_scores_each_texel_exactly() {
+    let blocks: Vec<_> = RANK_SLOW_PATH_SEEDS.map(rank_tie_block).to_vec();
+    let items = Items {
+        mask: ITEM_JOINT | ITEM_REPICK,
+        no_repick: &every(blocks.len()),
+    };
+    check_value_items("rank-slow-path", &blocks, &[1, blocks.len()], items);
+}
+
+/// The re-pick installs a seed outside the polished 8 on the HDR route, where the guard can refuse a polished seed: the
+/// recorded `POLISHED_ONLY_HDR` witnesses (Task 11's search; offering only the polished seeds changes their bytes, which
+/// rrefine's `each_mutation_still_changes_its_witnesses` checks). On the value route an unpolished seed never wins
+/// (`witness.rs`). Each alone at its own peak, then the four in one band.
+#[test]
+fn an_unpolished_seed_can_win() {
+    let mut bands = hdr_witnesses("polished_only_hdr_");
+    assert_eq!(bands.len(), POLISHED_ONLY_HDR.len());
+    let all = bands.iter().flat_map(|b| b.blocks.clone()).collect();
+    bands.push(PeakBand::own_peak(all));
+    let items = ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK;
+    check_peak_items("unpolished-seed", &bands, items, true);
+}
+
+/// A block whose flag skips the re-pick (bit 1) runs the sweeps only: each re-pick mover (`repick_mover_*`: 0x18 or
+/// 0x1A writes other bytes than 0x08 or 0x0A) twice in one band, skipping then re-picking.
+#[test]
+fn a_skipped_block_runs_the_sweeps_only() {
+    let movers = value_witnesses("repick_mover_value_");
+    assert_eq!(movers.len(), REPICK_MOVER_VALUE.len());
+    let blocks: Vec<_> = movers.iter().flat_map(|&b| [b, b]).collect();
+    let no_repick: Vec<_> = (0..blocks.len()).map(|k| k % 2 == 0).collect();
+    for b in &movers {
+        assert_ne!(
+            rust_value_items(b, ITEM_JOINT | ITEM_REPICK).0,
+            rust_value_items(b, ITEM_JOINT).0,
+            "a value mover the re-pick does not move"
+        );
+    }
+    let items = Items {
+        mask: ITEM_JOINT | ITEM_REPICK,
+        no_repick: &no_repick,
+    };
+    check_value_items("skipped", &blocks, &[blocks.len()], items);
+
+    // Each HDR mover twice in a band of its own, at its own peak (the peak it moves at).
+    let movers = hdr_witnesses("repick_mover_hdr_");
+    assert_eq!(movers.len(), REPICK_MOVER_HDR.len());
+    let bands: Vec<_> = movers
+        .iter()
+        .map(|m| PeakBand {
+            blocks: vec![m.blocks[0]; 2],
+            mip_peak: m.mip_peak,
+            label: m.label,
+        })
+        .collect();
+    let items = Items {
+        mask: ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK,
+        no_repick: &[true, false],
+    };
+    let oracle: Vec<_> = bands.iter().map(|b| rust_peak_items(b, items)).collect();
+    for pair in &oracle {
+        assert_ne!(pair[0], pair[1], "an HDR mover the re-pick does not move");
+    }
+    let mut failures = Vec::new();
+    for target in paths() {
+        let mut tally = Tally::default();
+        for (band, want) in bands.iter().zip(&oracle) {
+            let order = Bc6hBandOrder::Grouped;
+            compare_peak(band, want, items, target, order, &mut tally, &mut failures);
+        }
+        report("skipped", Route::Peak, target, &tally);
+    }
+    assert!(failures.is_empty(), "skipped: {failures:#?}");
+}
+
+/// 0x18 and 0x1A on a band whose blocks change order under grouping, with opposite re-pick flags on neighbours: the
+/// re-pick movers `generated` 0..4 (Task 11's `repick_mover_*`) between noise blocks of every mode. Grouped, raster
+/// and `rrefine` write the same blocks and probes on every path.
+#[test]
+fn a_grouped_repick_band_matches_raster_and_rust() {
+    let blocks: Vec<_> = (0..16u64)
+        .map(|i| {
+            if i % 4 == 0 {
+                let (base, src) = generated(i as u32 / 4);
+                Block {
+                    base,
+                    src,
+                    qmask: peak_qmask(&src),
+                    keep: false,
+                }
+            } else {
+                block(random_block(8000 + i, (i % 14) as u8), 8000 + i)
+            }
+        })
+        .collect();
+    let no_repick = alternate(blocks.len());
+    let bases: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    let order = bc6h_band_order(&bases, &vec![false; blocks.len()], &no_repick);
+    assert!(
+        order.iter().enumerate().any(|(k, &b)| b as usize != k),
+        "grouping moves no block"
+    );
+    let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+    let peak = mip_peak(&rgba, width);
+    let mut failures = Vec::new();
+    for (route, items) in [(Route::Value, 0x18), (Route::Peak, 0x1a)] {
+        let want: Vec<_> = blocks
+            .iter()
+            .zip(&no_repick)
+            .map(|(b, &n)| expected_block(b, route, peak, items, n))
+            .collect();
+        let repicked = blocks
+            .iter()
+            .zip(&want)
+            .filter(|(b, w)| expected_block(b, route, peak, items, true).0 != w.0)
+            .count();
+        println!("REPICKED grouped-repick {route:?} {repicked}");
+        assert!(repicked > 0, "{route:?}: no block re-picked");
+        for target in paths() {
+            for order in [Bc6hBandOrder::Grouped, Bc6hBandOrder::Raster] {
+                let (out, probe) =
+                    refine_in(&blocks, route, peak, items, target, &no_repick, order);
+                let mismatches = (0..blocks.len())
+                    .filter(|&k| out[k] != want[k].0 || bits(&probe[k]) != bits(&want[k].1))
+                    .count();
+                println!(
+                    "REFINE grouped-repick {route:?} {} {order:?} blocks={} mismatches={mismatches}",
+                    target.name(),
+                    blocks.len()
+                );
+                if mismatches > 0 {
+                    failures.push(format!(
+                        "{target:?} {route:?} {order:?}: {mismatches} blocks differ"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// One 64-block band re-picking every block on both routes through the production entry (MaxRepick) on a Rayon worker,
+/// whose stack (2 MiB unless set) holds the kernel's frame with the re-pick's seed records as an engine worker's does.
+#[test]
+fn a_repick_band_runs_on_a_rayon_worker() {
+    let blocks: Vec<_> = (0..64u64)
+        .map(|i| block(random_block(i + 700, (i % 14) as u8), i + 700))
+        .collect();
+    let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+    let peak = mip_peak(&rgba, width);
+    let value_src: Vec<_> = blocks.iter().map(|b| widened(&b.src)).collect();
+    let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
+    let base: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    for (route, mask) in [(Route::Value, 0x18), (Route::Peak, 0x1a)] {
+        let want: Vec<u8> = blocks
+            .iter()
+            .flat_map(|b| expected_block(b, route, peak, mask, false).0)
+            .collect();
+        for target in paths() {
+            let (rgba, value_src, qmask, mut out) =
+                (rgba.clone(), value_src.clone(), qmask.clone(), base.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            rayon::spawn(move || {
+                let n = qmask.len();
+                let (keep, no_repick) = (vec![false; n], vec![false; n]);
+                let refine = match route {
+                    Route::Value => Bc6hRefine::Value {
+                        src: &value_src,
+                        keep: &keep,
+                        no_repick: &no_repick,
+                    },
+                    Route::Peak => Bc6hRefine::Peak {
+                        tones: tone_table(),
+                        mip_peak: peak,
+                        qmask: &qmask,
+                        no_repick: &no_repick,
+                    },
+                };
+                bc6h_refine_band_on(
+                    &rgba,
+                    width,
+                    &mut out,
+                    refine,
+                    Bc6hRefineItems::MaxRepick,
+                    target,
+                );
+                tx.send(out).expect("the test waits for the worker");
+            });
+            let out = rx.recv().expect("the worker finishes the band");
+            let differing = out
+                .chunks(16)
+                .zip(want.chunks(16))
+                .filter(|(got, want)| got != want)
+                .count();
+            assert_eq!(
+                differing, 0,
+                "{target:?} {route:?}: blocks that differ from rrefine's"
+            );
+        }
+    }
 }
 
 /// One block of zero source and its own base, for the refusal tests.

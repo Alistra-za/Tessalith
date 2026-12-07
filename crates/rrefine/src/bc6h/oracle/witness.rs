@@ -71,8 +71,10 @@ pub const MOVE_ORDER_HDR: &[(&str, u32)] = &[
 // Re-pick witnesses (Task 11 scratch search over generated seeds 0..512 in order, first four of each). Movers: `0x18`
 // (`0x1A`) writes other bytes than `0x08` (`0x0A`). The rest change the `0x18`/`0x1A` bytes when one knob moves off
 // the combo trial's: polish every seed, 2 polish sweeps, the lowest 7 polished, 7 partitions, and (HDR only) offering
-// only the polished seeds. On the value route an unpolished seed can win only on an exact tie with an earlier seed,
-// since polishing never raises a seed's error and nothing refuses a seed; no value seed below 40,000 showed one.
+// only the polished seeds. On the value route an unpolished seed never wins: each polished seed sorts before it by
+// (error, seed) and polishing never raises its error, so it ends below the unpolished seed's error, or equal to it and
+// offered first, and nothing refuses a seed; the strict `<` then never installs the unpolished one. On the HDR route
+// the guard can refuse a polished seed.
 pub const REPICK_MOVER_VALUE: &[(&str, u32)] = &[
     ("repick_mover_value_0", 0),
     ("repick_mover_value_1", 1),
@@ -543,6 +545,222 @@ pub(in crate::bc6h) fn lowest_index_case() -> (Model, [Rgb; 16]) {
     model.ep[0][1] = [105; 3];
     model.idx = [3; 16];
     (model, decode(&model))
+}
+
+// The combo trial's re-pick fixtures (refine-cheap `tests/repick.rs`, ported in `repick/tests.rs`).
+const D3D_10: u8 = 9;
+const D3D_11: u8 = 10;
+
+/// The trial's xorshift: `Rng`'s steps, drawn as `u16`.
+pub(in crate::bc6h) struct TrialRng(pub(in crate::bc6h) u64);
+
+impl TrialRng {
+    pub(in crate::bc6h) fn below(&mut self, limit: u32) -> u16 {
+        let mut rng = Rng(self.0);
+        self.0 = rng.next();
+        (self.0 % u64::from(limit)) as u16
+    }
+}
+
+/// The trial's `blank`: a model of `mode` and `part` with zero endpoints and indices.
+pub(in crate::bc6h) fn blank(mode: u8, part: u8) -> Model {
+    Model {
+        mode,
+        part,
+        ep: [[[0; 3]; 2]; 2],
+        idx: [0; 16],
+    }
+}
+
+/// The trial's `recover_generators` model: D3D mode 10 (`two`) or 11, each region's B at least one code above its A
+/// per channel, its anchor at index 0 and its last other texel at the top index, so the re-pick can reach it exactly.
+pub(in crate::bc6h) fn trial_generator(rng: &mut TrialRng, two: bool) -> Model {
+    let regions = if two { 2 } else { 1 };
+    let top = if two { 7 } else { 15 };
+    let code_top = if two { 30 } else { 494 };
+    let mut m = if two {
+        blank(D3D_10, rng.below(32) as u8)
+    } else {
+        blank(D3D_11, 0)
+    };
+    for ep in &mut m.ep[..regions] {
+        for ch in 0..3 {
+            let a = rng.below(code_top);
+            ep[0][ch] = a;
+            ep[1][ch] = a + 1 + rng.below(code_top - u32::from(a));
+        }
+    }
+    for idx in &mut m.idx {
+        *idx = rng.below(u32::from(top) + 1) as u8;
+    }
+    for (r, &a) in anchors(&m)[..regions].iter().enumerate() {
+        m.idx[a] = 0;
+        let b = (0..16)
+            .rev()
+            .find(|&t| t != a && region_of(&m, t) == r)
+            .unwrap();
+        m.idx[b] = top;
+    }
+    m
+}
+
+/// The trial's `random_input`: a packed block of `mode` with random codes, deltas within range and anchors in the
+/// lower half.
+pub(in crate::bc6h) fn random_input(rng: &mut TrialRng, mode: u8) -> [u8; 16] {
+    let info = &MODES[usize::from(mode)];
+    let two = info.regions == 2;
+    let mut m = blank(mode, if two { rng.below(32) as u8 } else { 0 });
+    let size = 1u32 << info.epb;
+    m.ep[0][0] = std::array::from_fn(|_| rng.below(size));
+    let base = m.ep[0][0];
+    for ep in
+        m.ep.iter_mut()
+            .take(usize::from(info.regions))
+            .flatten()
+            .skip(1)
+    {
+        for c in 0..3 {
+            ep[c] = if info.transformed {
+                let width = 1u32 << info.delta[c];
+                ((u32::from(base[c]) + size + u32::from(rng.below(width)) - width / 2) % size)
+                    as u16
+            } else {
+                rng.below(size)
+            };
+        }
+    }
+    let n = if two { 8 } else { 16 };
+    m.idx = std::array::from_fn(|_| rng.below(n) as u8);
+    for &a in &anchors(&m)[..usize::from(info.regions)] {
+        m.idx[a] &= (n / 2 - 1) as u8;
+    }
+    pack(&m).unwrap()
+}
+
+/// The trial's `unity_guard_fixture`: a white source and a base at the largest half (refined at a unit peak).
+pub(in crate::bc6h) fn unity_guard_fixture() -> ([Rgb; 16], [u8; 16]) {
+    let src = [[0x3c00; 3]; 16];
+    let mut input = blank(D3D_11, 0);
+    input.ep[0] = [[1023; 3]; 2];
+    (src, pack(&input).unwrap())
+}
+
+/// The decode of `base`, each half moved by -128..=128 codes within `0..=0x7BFF` (the trial's
+/// `repick_never_raises_the_error` source).
+fn trial_perturbed(rng: &mut TrialRng, base: &[u8; 16]) -> [Rgb; 16] {
+    decode(&unpack(base).unwrap()).map(|p| {
+        p.map(|v| (i32::from(v) + i32::from(rng.below(257)) - 128).clamp(0, 0x7bff) as u16)
+    })
+}
+
+/// The trial's `tests/repick.rs` sources on the value route, with the bases it re-picks: the 2,000 generators of each
+/// of D3D modes 10 and 11 from an all-zero base of the other mode, the ranking fixture (partition 27) from two bases,
+/// an all-zero source, and the 140 `repick_never_raises_the_error` sources on a 16-bit grid.
+pub fn trial_repick_value_cases() -> Vec<ValueCase> {
+    let stored = |src: &[Rgb; 16]| src.map(|p| p.map(h2f));
+    let mut cases = Vec::new();
+    for two in [true, false] {
+        let mut rng = TrialRng(0x948d_475c_1eba_9983);
+        let wrong = pack(&blank(if two { D3D_11 } else { D3D_10 }, 0)).unwrap();
+        for _ in 0..2_000 {
+            let src = stored(&decode(&trial_generator(&mut rng, two)));
+            let name = if two {
+                "trial_generator_two"
+            } else {
+                "trial_generator_one"
+            };
+            cases.push(ValueCase {
+                name,
+                src,
+                base: wrong,
+            });
+        }
+    }
+    let mut ranked = blank(D3D_10, 27);
+    ranked.ep = [[[2, 11, 20], [13, 4, 26]], [[29, 6, 15], [23, 27, 7]]];
+    for r in 0..2 {
+        let texels: Vec<_> = (0..16).filter(|&t| region_of(&ranked, t) == r).collect();
+        for (t, idx) in texels
+            .into_iter()
+            .zip([0, 7, 3, 0, 7, 3].into_iter().cycle())
+        {
+            ranked.idx[t] = idx;
+        }
+    }
+    for input in [blank(D3D_10, 1), blank(D3D_11, 0)] {
+        cases.push(ValueCase {
+            name: "trial_ranking",
+            src: stored(&decode(&ranked)),
+            base: pack(&input).unwrap(),
+        });
+    }
+    cases.push(ValueCase {
+        name: "trial_zero_source",
+        src: [[0.0; 3]; 16],
+        base: pack(&blank(D3D_11, 0)).unwrap(),
+    });
+    let mut rng = TrialRng(0xba2f_e050_ca98_30b5);
+    for i in 0..140 {
+        let base = random_input(&mut rng, i % 14);
+        let src = trial_perturbed(&mut rng, &base);
+        cases.push(ValueCase {
+            name: "trial_never_raises",
+            src: src.map(|p| p.map(|v| (h2f(v).min(1.0) * 65535.0).round() / 65535.0)),
+            base,
+        });
+    }
+    cases
+}
+
+/// The trial's `tests/repick.rs` sources on the HDR route, each at its own block peak unless named: the 140
+/// `repick_never_raises_the_error` sources, its black source on a one-code base, `repick_respects_the_guard`'s sweep of a
+/// bright texel 0 (alone and with a second peak at texel 15) on a flat base, the unity guard fixture at peak 1.0 and the
+/// 112 `repick_carries_its_model` pairs.
+pub fn trial_repick_hdr_cases() -> Vec<HdrCase> {
+    let mut cases = Vec::new();
+    let mut rng = TrialRng(0xba2f_e050_ca98_30b5);
+    for i in 0..140 {
+        let base = random_input(&mut rng, i % 14);
+        cases.push(hdr_case(
+            "trial_never_raises",
+            base,
+            trial_perturbed(&mut rng, &base),
+        ));
+    }
+    let mut one_code = blank(D3D_11, 0);
+    one_code.ep[0][1] = [1; 3];
+    cases.push(hdr_case(
+        "trial_zero_tie",
+        pack(&one_code).unwrap(),
+        [[0; 3]; 16],
+    ));
+    let mut flat_500 = blank(D3D_11, 0);
+    flat_500.ep[0] = [[500; 3]; 2];
+    let flat_500 = pack(&flat_500).unwrap();
+    for (name, second_peak) in [("trial_guard", false), ("trial_guard_two_peaks", true)] {
+        for h in 0x3bb0..0x3c10 {
+            let mut src = [[0; 3]; 16];
+            src[0] = [h; 3];
+            if second_peak {
+                src[15] = [0x4400; 3];
+            }
+            cases.push(hdr_case(name, flat_500, src));
+        }
+    }
+    let (white, top) = unity_guard_fixture();
+    cases.push(HdrCase {
+        name: "trial_unity_guard",
+        src: white,
+        base: top,
+        mip_peak: 1.0,
+    });
+    let mut rng = TrialRng(0xb026_ece6_1926_162b);
+    for i in 0..112 {
+        let base = random_input(&mut rng, i % 14);
+        let src = decode(&unpack(&random_input(&mut rng, (i + 7) % 14)).unwrap());
+        cases.push(hdr_case("trial_carries_model", base, src));
+    }
+    cases
 }
 
 pub(in crate::bc6h) struct Rng(pub(in crate::bc6h) u64);

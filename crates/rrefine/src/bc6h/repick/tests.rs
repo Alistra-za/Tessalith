@@ -6,10 +6,12 @@
 
 use std::collections::BTreeSet;
 
-use super::super::block::{anchors, decode, pack, region_of, unpack};
+use super::super::block::{decode, pack, region_of, unpack};
 use super::super::guard::PeakGuard;
 use super::super::metric::{Hdr, InRange};
-use super::super::oracle::witness::block_peak;
+use super::super::oracle::witness::{
+    blank, block_peak, random_input, trial_generator, unity_guard_fixture, TrialRng as Rng,
+};
 use super::super::search::{
     hdr_search, refine, value_search, Counts, Observation, ITEM_JOINT, ITEM_REPICK,
 };
@@ -19,27 +21,6 @@ use texcore::dds::DdsPixelFormat;
 use texcore::decode::{decode_level, Decoded};
 
 const D3D_11: u8 = 10;
-
-/// The trial's xorshift (`tests/repick.rs` `Rng`).
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, limit: u32) -> u16 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % u64::from(limit)) as u16
-    }
-}
-
-fn blank(mode: u8, part: u8) -> Model {
-    Model {
-        mode,
-        part,
-        ep: [[[0; 3]; 2]; 2],
-        idx: [0; 16],
-    }
-}
 
 fn texcore_block(bytes: &[u8; 16]) -> [Rgb; 16] {
     let Decoded::Hdr(px) =
@@ -101,30 +82,9 @@ fn seed_quantisation_finds_the_nearest_finished_endpoint() {
 fn recover_generators(mode: u8) {
     let mut rng = Rng(0x948d_475c_1eba_9983);
     let two = mode == D3D_10;
-    let regions = if two { 2 } else { 1 };
-    let top = if two { 7 } else { 15 };
-    let code_top = if two { 30 } else { 494 };
     let wrong = pack(&blank(if two { D3D_11 } else { D3D_10 }, 0)).unwrap();
     for i in 0..2_000 {
-        let mut m = blank(mode, if two { rng.below(32) as u8 } else { 0 });
-        for ep in &mut m.ep[..regions] {
-            for ch in 0..3 {
-                let a = rng.below(code_top);
-                ep[0][ch] = a;
-                ep[1][ch] = a + 1 + rng.below(code_top - u32::from(a));
-            }
-        }
-        for idx in &mut m.idx {
-            *idx = rng.below(u32::from(top) + 1) as u8;
-        }
-        for (r, &a) in anchors(&m)[..regions].iter().enumerate() {
-            m.idx[a] = 0;
-            let b = (0..16)
-                .rev()
-                .find(|&t| t != a && region_of(&m, t) == r)
-                .unwrap();
-            m.idx[b] = top;
-        }
+        let m = trial_generator(&mut rng, two);
         let src = decode(&m).map(|p| p.map(h2f));
         assert!(InRange.block(&src, &texcore_block(&wrong)) > 0);
         let out = value_repick(&src, &wrong, &mut observation(None));
@@ -180,37 +140,6 @@ fn the_ranking_ignores_the_input_mode() {
         Some(std::array::from_fn(|p| p as u8)),
         "equal scores use partition order"
     );
-}
-
-fn random_input(rng: &mut Rng, mode: u8) -> [u8; 16] {
-    let info = &MODES[usize::from(mode)];
-    let two = info.regions == 2;
-    let mut m = blank(mode, if two { rng.below(32) as u8 } else { 0 });
-    let size = 1u32 << info.epb;
-    m.ep[0][0] = std::array::from_fn(|_| rng.below(size));
-    let base = m.ep[0][0];
-    for ep in
-        m.ep.iter_mut()
-            .take(usize::from(info.regions))
-            .flatten()
-            .skip(1)
-    {
-        for c in 0..3 {
-            ep[c] = if info.transformed {
-                let width = 1u32 << info.delta[c];
-                ((u32::from(base[c]) + size + u32::from(rng.below(width)) - width / 2) % size)
-                    as u16
-            } else {
-                rng.below(size)
-            };
-        }
-    }
-    let n = if two { 8 } else { 16 };
-    m.idx = std::array::from_fn(|_| rng.below(n) as u8);
-    for &a in &anchors(&m)[..usize::from(info.regions)] {
-        m.idx[a] &= (n / 2 - 1) as u8;
-    }
-    pack(&m).unwrap()
 }
 
 /// The trial's `compare`: the output never scores worse, and it differs from the input exactly when it is better.
@@ -290,14 +219,6 @@ fn repick_respects_the_guard() {
             "the free search must witness a loss, second peak {add_peak}"
         );
     }
-}
-
-/// The trial's `unity_guard_fixture`: a white source, a base at the largest half, the guard at a unit peak.
-fn unity_guard_fixture() -> ([Rgb; 16], [u8; 16]) {
-    let src = [[0x3c00; 3]; 16];
-    let mut input = blank(D3D_11, 0);
-    input.ep[0] = [[1023; 3]; 2];
-    (src, pack(&input).unwrap())
 }
 
 const fn trial_knobs(parts: usize, polish: u32) -> RepickKnobs {

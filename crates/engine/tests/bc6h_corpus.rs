@@ -15,7 +15,8 @@
 //! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`),
 //! SDC_BC6H_ARM=control|max|max-repick (default max; control = `Effort::Default`: L6 value or L5 peak, ISPC only, `time`
 //! only; max-repick = Max plus the re-pick with production's skip, the combo trial's `--refine 0x18` and `0x1A`, which
-//! needs SDC_BC6H_REFINE=rust until the kernel re-picks) and for `time` SDC_BC6H_REPS (default 3).
+//! needs SDC_BC6H_REFINE=rust until the engine passes the kernel its re-pick flags) and for `time` SDC_BC6H_REPS
+//! (default 3).
 //! `parity` checks the live tone table, then each image's fresh ISPC base against the archived dump, then refines and
 //! compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the scratch
 //! folder, and fails on any difference, naming the image and block. The payloads are compared with the trial's CSVs
@@ -124,7 +125,7 @@ impl Cfg {
         };
         assert!(
             !arm.1 || self.rust_refine,
-            "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the kernel has no re-pick yet"
+            "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the engine passes the kernel no re-pick flags yet"
         );
         arm
     }
@@ -752,7 +753,7 @@ fn refine_parity(
 ) {
     assert!(
         !c.arm().1,
-        "refine-parity has no max-repick arm: the kernel has no re-pick yet"
+        "refine-parity has no max-repick arm: the engine passes the kernel no re-pick flags yet"
     );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
@@ -1383,7 +1384,97 @@ fn the_repick_hook_moves_blocks_from_the_same_base() {
         .expect_err("the kernel encoded without the re-pick");
         assert_eq!(
             panic_text(kernel.as_ref()),
-            "Bc6hProbeOptions::repick needs rust_refine: the kernel has no re-pick yet"
+            "Bc6hProbeOptions::repick needs rust_refine: the engine passes the kernel no re-pick flags yet"
+        );
+    }
+}
+
+/// The `repick` hook re-picks exactly the blocks the production skip keeps (`skips_repick` against the mip's
+/// `skip_threshold` over the naturals of the hook's own bases in raster order), on both routes: every block is
+/// `rrefine`'s search of its base, with or without the re-pick as the skip says, and a skipped block on each route would
+/// move if it re-picked, so a hook that ignores the skip writes other bytes.
+#[test]
+fn the_repick_hook_applies_the_production_skip() {
+    use rrefine::bc6h::oracle::{
+        refine_hdr_block_items, refine_value_block_items, ITEM_JOINT, ITEM_NEIGH, ITEM_REPICK,
+    };
+    use rrefine::bc6h::{hdr_natural, mip_peak, skip_threshold, skips_repick, value_natural};
+    for name in ["odd-16x16", "oddhdr-16x16"] {
+        let s = gen_source(name);
+        let hdr = name.starts_with("oddhdr");
+        let out = encode(
+            &s,
+            Effort::Max,
+            Bc6hProbeOptions {
+                rust_refine: true,
+                capture_base: true,
+                repick: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out.route,
+            if hdr {
+                Bc6hRoute::MaxPeak
+            } else {
+                Bc6hRoute::MaxValue
+            }
+        );
+        let base = out.base.expect("the base is captured");
+        // 16 x 16: no padding, and the stored values are in range, so the halves are the stored values' own.
+        let w = s.w as usize;
+        let halves: Vec<[u16; 4]> = s
+            .rgb
+            .iter()
+            .map(|rgb| {
+                let [r, g, b] = rgb.map(|v| half::f16::from_f32(v).to_bits());
+                [r, g, b, 0x3c00]
+            })
+            .collect();
+        let texel =
+            |i: usize, t: usize| (4 * (i / (w / 4)) + t / 4) * w + 4 * (i % (w / 4)) + t % 4;
+        let stored = |i: usize| -> [[f32; 3]; 16] { std::array::from_fn(|t| s.rgb[texel(i, t)]) };
+        let rgb = |i: usize| -> [[u16; 3]; 16] {
+            std::array::from_fn(|t| {
+                let [r, g, b, _] = halves[texel(i, t)];
+                [r, g, b]
+            })
+        };
+        let blocks = base.len() / 16;
+        let base_of = |i: usize| -> [u8; 16] { base[16 * i..16 * i + 16].try_into().unwrap() };
+        let naturals: Vec<_> = (0..blocks)
+            .map(|i| {
+                if hdr {
+                    hdr_natural(&rgb(i), &base_of(i))
+                } else {
+                    value_natural(&stored(i), &base_of(i))
+                }
+            })
+            .collect();
+        let threshold = skip_threshold(naturals.iter().copied());
+        let peak = mip_peak(&halves, w, || false).unwrap();
+        let refine = |i: usize, repick: bool| {
+            if hdr {
+                let items = ITEM_NEIGH | ITEM_JOINT | if repick { ITEM_REPICK } else { 0 };
+                refine_hdr_block_items(&rgb(i), &base_of(i), peak, items)
+            } else {
+                let items = ITEM_JOINT | if repick { ITEM_REPICK } else { 0 };
+                refine_value_block_items(&stored(i), &base_of(i), items)
+            }
+        };
+        let (mut picked, mut skipped_movers) = (0, 0);
+        for (i, &natural) in naturals.iter().enumerate() {
+            let skip = skips_repick(natural, threshold);
+            let want = refine(i, !skip);
+            assert_eq!(out.payload[16 * i..16 * i + 16], want, "{name} block {i}");
+            picked += usize::from(!skip);
+            skipped_movers += usize::from(skip && refine(i, true) != want);
+        }
+        println!("SKIP {name} blocks={blocks} picked={picked} skipped_movers={skipped_movers}");
+        assert!(picked > 0, "{name}: no block re-picks");
+        assert!(
+            skipped_movers > 0,
+            "{name}: no skipped block would move if it re-picked"
         );
     }
 }
@@ -1396,7 +1487,7 @@ fn the_repick_arm_needs_the_rust_refine() {
     let panic = std::panic::catch_unwind(|| c.options()).expect_err("max-repick ran on the kernel");
     assert_eq!(
         panic_text(panic.as_ref()),
-        "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the kernel has no re-pick yet"
+        "SDC_BC6H_ARM=max-repick needs SDC_BC6H_REFINE=rust: the engine passes the kernel no re-pick flags yet"
     );
 }
 

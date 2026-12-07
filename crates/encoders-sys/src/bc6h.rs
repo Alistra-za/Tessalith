@@ -299,8 +299,8 @@ impl Bc6hRefineItems {
 /// ISPC base blocks in raster order and is rewritten in place. A block that does not unpack (a reserved mode) is left.
 /// On the value route every block that unpacks and is not kept takes `rrefine`'s MaxValue joint search; on the peak
 /// route every block that unpacks takes `rrefine`'s MaxPeak search (neighbour, then joint moves, with peak admission
-/// against `qmask`). The re-pick is not run yet (the
-/// `shortcut:` in `RefineBlocksBC6H_ispc`), so `MaxRepick` writes what `Max` writes. The kernel takes
+/// against `qmask`). With `MaxRepick` a block whose `no_repick` flag is false first takes `rrefine`'s re-pick, seeded
+/// from the band's halves: on the value route `rgba_f16` must hold the stored values' binary16 halves. The kernel takes
 /// the blocks grouped by region count and partition (`bc6h_band_key`), which writes the bytes raster order writes.
 /// Panics when `width` is not a positive multiple of 4, a slice has the wrong length (`rgba_f16` 4 rows, `out` 16 bytes
 /// per block, `tones` 0x7C00 rows, every other slice one entry per block), a peak-route source RGB half exceeds
@@ -633,10 +633,16 @@ fn refine_band(
     let kernel_flags = permuted(&flags, &order);
     let (kernel_src, kernel_qmask, kernel_rgba);
     let (rgba, inputs) = match inputs {
-        // The value route never reads the surface.
         Inputs::Value { src } => {
             kernel_src = permuted(src, &order);
-            (rgba_f16, Inputs::Value { src: &kernel_src })
+            // The value route reads the surface only for the re-pick's (0x10) seeds.
+            let rgba = if run.items & 0x10 != 0 {
+                kernel_rgba = permuted_rows(rgba_f16, width as usize, &order);
+                &kernel_rgba[..]
+            } else {
+                rgba_f16
+            };
+            (rgba, Inputs::Value { src: &kernel_src })
         }
         Inputs::Peak {
             tones,

@@ -650,7 +650,7 @@ pub struct Bc6hProbeOptions {
     pub rust_refine: bool,
     /// MaxValue and MaxPeak add the re-pick (items `0x18` and `0x1A`) on every block the production skip keeps
     /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`, from a first pass over its ISPC bases).
-    /// Only with `rust_refine`: the kernel has no re-pick yet, and an encode asking for it panics.
+    /// Only with `rust_refine`: the engine passes the kernel no re-pick flags yet, and an encode asking for it panics.
     pub repick: bool,
     /// Sets `EncodeCtx::cancel`, which must be given, at that point of the run.
     pub cancel_at: Option<Bc6hCancelAt>,
@@ -889,7 +889,7 @@ fn encode_bc6h_mip(
         .map(|p| {
             assert!(
                 p.options.rust_refine,
-                "Bc6hProbeOptions::repick needs rust_refine: the kernel has no re-pick yet"
+                "Bc6hProbeOptions::repick needs rust_refine: the engine passes the kernel no re-pick flags yet"
             );
             bc6h_repick_skips(
                 &padded,
@@ -900,7 +900,7 @@ fn encode_bc6h_mip(
                 p.options.target,
             )
         });
-    // shortcut: no Max block re-picks yet; the plan's Part 2 (Tasks 12 and 15) sets these per block.
+    // shortcut: no Max block re-picks yet; the plan's Part 2 (Tasks 13 and 15) sets these per block.
     let no_repick = if run_refine && !matches!(route, Bc6hRoute::Ispc(_)) {
         vec![true; width / 4]
     } else {
@@ -952,7 +952,6 @@ fn encode_bc6h_mip(
         #[cfg(not(feature = "test-hooks"))]
         let rust_refine = false;
 
-        // The test hook's per-block Rust items: the re-pick unless the mip's skip leaves the block out.
         #[cfg(feature = "test-hooks")]
         let repick_items = |x: usize, sweeps: u32| match &repick {
             Some((naturals, threshold))

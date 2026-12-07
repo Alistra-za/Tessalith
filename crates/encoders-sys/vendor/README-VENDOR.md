@@ -176,6 +176,17 @@ the header did not change.
 | encoders_avx512skx.obj | 777,550 | 0bda5df9378eccd3aca306644b8342c441bfab8671bf3c38d1329f964a52746f |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
+The refine's re-pick ("BC6H patch history", "Refine") rebuilt the same five files the same way, with a verify run giving
+five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine re-pick) | SHA-256 (refine re-pick) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,426,769 | 5b2b5868c23967fe9acfe48f538d096570f5b1a2c7e5dceb2b4fd958ec67d4af |
+| encoders_avx2.obj | 1,933,990 | c825d07b0108373ff8e93ac127f9aa01b6a4bd5f62660e6f08c9bbc5583f54cf |
+| encoders_avx512skx.obj | 1,529,307 | 340eb94e2257331159136fee1e26f9ef794fe0bf9d22a0af86c238eedc9a8f10 |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -711,7 +722,14 @@ search: per sweep the neighbour moves (one endpoint channel by -1, +1, -2, +2), 
 the moved regions by the first least HDR error (no pre-select: that metric is f64, summed in Rust's order with the
 products barred), accepting a candidate that beats the current error by the 2^-40 relative margin, keeps every
 qualifying texel and the block peak at or above the guard floors of the base's decode, and packs; then the final
-re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. The engine
+re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. With item 0x10
+a block whose flag bit 1 is clear first runs `rrefine`'s re-pick (plan D8) on either route: every partition is ranked
+on D3D mode 10 by each texel's least error over the region's 8 entries (on the value route through the pre-select),
+the 8 best partitions seed the ten two-region modes and each one-region mode at its best diagonal (84 compact seed records), the
+8 seeds of least error are polished by up to 3 sweeps of single-endpoint moves of -1 and +1, and the first seed of
+least error that beats the block's error (on the peak route by the margin and through the guard) replaces the block
+before the sweeps. It seeds from the band's halves, on the value route the stored values' halves. `tests/bc6h_refine.rs`
+measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512; the engine does not ask for it yet. The engine
 refines in-range Grid MaxValue blocks through the value route and MaxPeak blocks through the peak route, both of
 which write the blocks `rrefine` writes, so no BC6H output byte changed. The wrapper hands the kernel each band's blocks
 grouped by region count and partition and puts them back in raster order. On the Max corpora (133 images, 3,121,152
