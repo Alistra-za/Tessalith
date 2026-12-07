@@ -2679,7 +2679,9 @@ impl ArchivesModel {
     /// The cached line is used while it is for `d`; on the frame an edit first shows it is made again, so it never names the old Name.
     pub fn output_line_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
         match &self.form_text {
-            Some(t) if t.draft == *d => t.output.as_deref().map(std::borrow::Cow::Borrowed),
+            Some(t) if t.draft.name == d.name && t.draft.dest == d.dest => {
+                t.output.as_deref().map(std::borrow::Cow::Borrowed)
+            }
             _ => output_line(d).map(std::borrow::Cow::Owned),
         }
     }
@@ -2687,7 +2689,7 @@ impl ArchivesModel {
     /// The loader tick's text for `d`, as `output_line_for`.
     pub fn loader_tick_for(&self, d: &CreateDraft) -> Option<std::borrow::Cow<'_, str>> {
         match &self.form_text {
-            Some(t) if t.draft == *d => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
+            Some(t) if t.draft.name == d.name => t.tick.as_deref().map(std::borrow::Cow::Borrowed),
             _ => loader_tick(d).map(std::borrow::Cow::Owned),
         }
     }

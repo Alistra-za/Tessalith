@@ -1188,13 +1188,16 @@ fn path_row(
     clicked
 }
 
-/// The most characters of `full` that `elide_middle` can keep while `too_wide` still says the result fits; at least 1
-/// (the ellipsis alone) when even that is too wide, and all of them when `full` fits. Each step halves `over - fits`,
-/// so it ends for every length.
-fn fit_chars(full: &str, too_wide: impl Fn(&str) -> bool) -> usize {
+/// The most characters of `full` that `elide_middle` can keep while `too_wide` still says the result fits: all of
+/// them (`Some(total)`) when `full` fits, `Some(0)` when only the ellipsis does, `None` when not even that does. Each
+/// step halves `over - fits`, so it ends for every length.
+fn fit_chars(full: &str, too_wide: impl Fn(&str) -> bool) -> Option<usize> {
     let total = full.chars().count();
-    if total <= 1 || !too_wide(full) {
-        return total;
+    if total == 0 || !too_wide(full) {
+        return Some(total);
+    }
+    if too_wide("…") {
+        return None;
     }
     let (mut fits, mut over) = (0, total);
     while over - fits > 1 {
@@ -1205,7 +1208,7 @@ fn fit_chars(full: &str, too_wide: impl Fn(&str) -> bool) -> usize {
             fits = mid;
         }
     }
-    fits.max(1)
+    Some(fits)
 }
 
 /// `full` cut in the middle (`header::elide_middle`) to fit `room`. The count is kept for the path, width and body font
@@ -1222,8 +1225,7 @@ fn fit_path<'a>(
     full.hash(&mut hasher);
     font.hash(&mut hasher);
     let key = (hasher.finish(), room.floor() as i32);
-    let total = full.chars().count();
-    let cached = ui.data(|d| d.get_temp::<((u64, i32), usize)>(id));
+    let cached = ui.data(|d| d.get_temp::<((u64, i32), Option<usize>)>(id));
     let chars = match cached {
         Some((k, chars)) if k == key => chars,
         _ => {
@@ -1232,12 +1234,18 @@ fn fit_path<'a>(
             chars
         }
     };
-    if chars >= total {
-        std::borrow::Cow::Borrowed(full)
-    } else {
-        std::borrow::Cow::Owned(super::header::elide_middle(full, chars))
+    fitted(full, chars)
+}
+
+/// `full` as `fit_chars` says it is shown; nothing when not even the ellipsis fits.
+fn fitted(full: &str, chars: Option<usize>) -> std::borrow::Cow<'_, str> {
+    match chars {
+        None => std::borrow::Cow::Borrowed(""),
+        Some(n) if n >= full.chars().count() => std::borrow::Cow::Borrowed(full),
+        Some(n) => std::borrow::Cow::Owned(super::header::elide_middle(full, n)),
     }
 }
+
 /// A box's rows are its text's only once `refresh_check` has caught up with an edit.
 fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
     let warn = ui.visuals().warn_fg_color;
@@ -1871,25 +1879,42 @@ fn table_keys(ui: &egui::Ui, table_id: egui::Id, filter_id: egui::Id, act: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::{fit_chars, progress_text};
+    use super::{fit_chars, fitted, progress_text};
     use crate::model::export::{fmt_duration, Pace};
     use std::time::{Duration, Instant};
     use vfs::archive::Progress;
 
-    /// T17-01: every length ends, with at least the ellipsis, even when nothing fits.
+    /// T17-01: every length ends, even when nothing fits.
     #[test]
     fn fitting_a_path_ends_for_every_length() {
         for len in 0..=6 {
             let path: String = "C:\\abc".chars().take(len).collect();
             let chars = fit_chars(&path, |_| true);
-            assert_eq!(chars, len.min(1), "{path:?}");
+            assert_eq!(chars, if len == 0 { Some(0) } else { None }, "{path:?}");
         }
         // Width 7 per character in a 40 px room: 5 characters fit.
         let path = "D:\\Mods\\Skyrim\\Collection";
         let chars = fit_chars(path, |s| s.chars().count() * 7 > 40);
-        assert_eq!(chars, 5);
-        assert_eq!(fit_chars(path, |_| false), path.chars().count());
+        assert_eq!(chars, Some(5));
+        assert_eq!(fit_chars(path, |_| false), Some(path.chars().count()));
     }
+    /// T17-R2-01: what a row of `room` points shows of `full`; `界` is 14 points wide and `…` 10.
+    fn shown(full: &str, room: usize) -> String {
+        let width =
+            |s: &str| -> usize { s.chars().map(|c| if c == '…' { 10 } else { 14 }).sum() };
+        fitted(full, fit_chars(full, |s| width(s) > room)).into_owned()
+    }
+
+    #[test]
+    fn a_room_that_holds_only_the_ellipsis_shows_it_and_a_narrower_one_shows_nothing() {
+        assert_eq!(shown("界", 14), "界");
+        assert_eq!(shown("界", 12), "…");
+        assert_eq!(shown("界", 8), "");
+        assert_eq!(shown("D:\\Mods\\Skyrim", 12), "…");
+        assert_eq!(shown("D:\\Mods\\Skyrim", 8), "");
+        assert_eq!(shown("", 0), "");
+    }
+
     fn at(done: usize) -> Progress {
         Progress {
             files_done: done,
