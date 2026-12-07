@@ -1,6 +1,6 @@
 //! Copy JSON settings from one set to the selected sets: the material values a set's writers emit (rows), what each
 //! target would take (skips, with their reasons) and the one-step apply. Identity (matches, slot commands, rename,
-//! PGPatcher locks, EDIDs, XPMF names and paths, the cubemap path) and every control never copy, and a copy never
+//! PGPatcher locks, EDIDs, XPMF names and paths) and every control never copy, and a copy never
 //! creates a block. No egui types.
 use super::bulk::{Change, MenuAction, MenuEntry};
 use super::cs_pbr::{

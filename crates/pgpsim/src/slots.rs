@@ -3,12 +3,9 @@
 use crate::json::{flag, get_bool};
 use serde_json::{Map, Value};
 
-/// `applyOnePatchSlots` [Src 1.2.0 TP:865-965]. `slots` are PGPatcher's lower-cased strings; `mp` is the
-/// entry's `matchedPath` (an empty one changes nothing).
+/// `applyOnePatchSlots` [Src 1.2.0 TP:865-965; slot 5 as 2.5.0]. `slots` are PGPatcher's lower-cased strings; `mp` is
+/// the entry's `matchedPath`, and an empty one is not special (2.5.0 has no guard; Note IO2).
 pub(crate) fn apply_slots(slots: &mut [String; 9], e: &Map<String, Value>, mp: &str) {
-    if mp.is_empty() {
-        return;
-    }
     if !flag(e, "lock_diffuse") {
         slots[0] = format!("{mp}.dds");
     }
@@ -30,11 +27,8 @@ pub(crate) fn apply_slots(slots: &mut [String; 9], e: &Map<String, Value>, mp: &
             String::new()
         };
     }
-    // Slot 4: the `cubemap` value verbatim, otherwise always cleared (also with lock_cubemap).
-    slots[4] = match e.get("cubemap").and_then(Value::as_str) {
-        Some(c) if !flag(e, "lock_cubemap") => c.to_string(),
-        _ => String::new(),
-    };
+    // The PBR shader has no cubemap: index 4 is cleared for every entry, and only `slot5` below puts a texture there.
+    slots[4] = String::new();
     if !flag(e, "lock_rmaos") {
         slots[5] = format!("{mp}_rmaos.dds");
     }
@@ -149,27 +143,46 @@ mod tests {
     }
 
     #[test]
-    fn locks_keep_the_source_but_not_the_cubemap() {
+    fn locks_keep_the_source_but_not_slot_5() {
         let got = run(json!({
             "lock_diffuse": true, "lock_normal": true, "emissive": true, "lock_emissive": true,
             "parallax": false, "lock_parallax": true, "lock_rmaos": true, "coat_normal": true,
-            "lock_cnr": true, "subsurface": true, "lock_subsurface": true, "lock_cubemap": true
+            "lock_cnr": true, "subsurface": true, "lock_subsurface": true
         }));
         let mut want = source();
         want[4] = String::new();
         assert_eq!(got, want);
     }
 
+    /// IO2: 2.5.0 removed `cubemap` and `lock_cubemap`; slot 5 (index 4) is cleared whatever they say.
     #[test]
-    fn cubemap_is_verbatim_unless_locked() {
+    fn the_removed_cubemap_keys_are_ignored_and_slot_5_is_cleared() {
         assert_eq!(
             run(json!({"cubemap": "Textures\\Cubemaps\\Ice_E.dds"}))[4],
-            "Textures\\Cubemaps\\Ice_E.dds"
+            ""
         );
         assert_eq!(
             run(json!({"cubemap": "x.dds", "lock_cubemap": true}))[4],
             ""
         );
+    }
+
+    /// IO2: only a string `slot5` puts a texture there, lower-cased with `textures\` added; `""` clears; a
+    /// non-string leaves the clear. `lock_cubemap` changes nothing.
+    #[test]
+    fn slot5_is_the_only_way_to_a_slot_5_texture() {
+        let tex = "textures\\effects\\black.dds";
+        assert_eq!(run(json!({"slot5": "Effects\\Black.dds"}))[4], tex);
+        assert_eq!(
+            run(json!({"slot5": "Effects\\Black.dds", "lock_cubemap": true}))[4],
+            tex
+        );
+        assert_eq!(
+            run(json!({"slot5": "TEXTURES\\Effects\\Black.dds", "cubemap": "x.dds"}))[4],
+            tex
+        );
+        assert_eq!(run(json!({"slot5": ""}))[4], "");
+        assert_eq!(run(json!({"slot5": 5}))[4], "");
     }
 
     #[test]
@@ -212,10 +225,33 @@ mod tests {
     }
 
     #[test]
-    fn empty_prefix_changes_nothing() {
+    fn an_empty_prefix_applies_every_rule_as_upstream_has_no_guard() {
+        let src = source();
         let mut s = source();
-        apply_slots(&mut s, &obj(json!({"slot1": "a.dds"})), "");
-        assert_eq!(s, source());
+        apply_slots(&mut s, &obj(json!({})), "");
+        let want = [
+            ".dds".to_string(),
+            "_n.dds".to_string(),
+            src[2].clone(),
+            src[3].clone(),
+            String::new(),
+            "_rmaos.dds".to_string(),
+            String::new(),
+            String::new(),
+            src[8].clone(),
+        ];
+        assert_eq!(
+            s, want,
+            "slot 5 is cleared and the prefix is just the suffix"
+        );
+        let mut s = source();
+        apply_slots(
+            &mut s,
+            &obj(json!({"slot1": "A.dds", "slot5": "B.dds"})),
+            "",
+        );
+        assert_eq!(s[0], "textures\\a.dds");
+        assert_eq!(s[4], "textures\\b.dds");
     }
 
     #[test]

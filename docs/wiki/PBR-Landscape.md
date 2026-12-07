@@ -23,7 +23,7 @@ A set can write Community Shaders' own runtime files: a **PBR texture set** (`<e
 - A texture set also drives the set's PGPatcher entry (roughness, specular, displacement, subsurface, coat and glint come from the block, so the two files can't drift). While the entry is written, a value the block leaves out goes into both files as the entry has it, its default included, and the row says so. <!-- D:NA7 --> With no scan the entry isn't written, but the texture-set file still takes the values the entry would have. After a scan it's written whether or not a mesh (not LOD) uses the diffuse yet, and an info row says when none does; **PGPatcher entry for statics** forces it on or off.
 - **IMPORTANT** Every JSON Tessalith writes here (the CS PBR file, the PGPatcher entry, `.csskin.json`, XPMF profiles) follows [one rule](Validation-and-Output.md#files-tessalith-didnt-write): a file you edited outside Tessalith is kept and listed under [Not written](GUI-Review-and-Export.md#not-written), where you can overwrite it. A file Tessalith wrote for an EDID no set binds any more is reported, not deleted.
 - **Material object layer** in the 3D preview draws the snow or ash layer the game puts on statics that use the object, from the block's values and the record's DATA in your load order. Coverage goes on most non-skinned shapes; the block's material values (colour scale, roughness, specular, glint) change PBR shapes only. <!-- D:GI10,GZ1,GZ3 -->
-- When the set has an [XPMF profile](#xpmf-profiles), the layer takes the profile's four texture paths, `falloffScale`, `falloffBias` and `noiseUVScale` in place of the load order's. <!-- D:GI17 -->
+- When the set has an [XPMF profile](#xpmf-profiles), the layer takes the profile's four texture paths, `falloffScale`, `falloffBias` and `noiseUVScale` in place of the load order's. Its `materialUVScale` and `detailUVScale`, when set, replace the fixed tiling. <!-- D:GI17 -->
 
 ## Advanced skin
 
@@ -81,7 +81,7 @@ The block lives in `sdc-project.toml` as `[sets.xpmf]`. A key the block doesn't 
 | `diffuseTexture`, `normalTexture` | The set's albedo (or diffuse) and normal outputs, as Data-relative paths. <!-- D:GI5 --> | Two of the four projected textures. |
 | `noiseTexture`, `detailNormalTexture` | The outputs of the [Projected noise and Detail normal](#projected-noise-and-detail-normal) slots when filled; otherwise left out, so XPMF keeps the game's texture. <!-- D:GI5 --> | The other two. |
 | `falloffScale`, `falloffBias` | Nothing. | The projection's coverage falloff. No bounds. |
-| `noiseUVScale` | Nothing. | Above 0. |
+| `noiseUVScale`, `materialUVScale`, `detailUVScale` | Nothing. | Each above 0, in world units per tile of the coverage noise, the projected diffuse and normal, and the detail normal (unset: the game's ratio to the noise). Override starts the two tile sizes at 5 and 1.25 times the noise scale in effect, so the preview doesn't change. |
 | `maxAngle` | Nothing. | 0 to 180. |
 | `lodIdentifier`, `lodMaterial`, `lodMaterialHD` | Nothing. | Text that DynDOLOD reads; Tessalith passes it through. <!-- D:GI6 --> |
 | `neutralizeVertexColors`, `neutralizeVertexAlpha` and their `Skip` lists | Nothing. | Neutralise vertex colour or alpha at runtime, except on the EDIDs in the `Skip` list. |

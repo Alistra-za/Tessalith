@@ -569,7 +569,7 @@ A file whose data can't be read prints `-` in the columns it lacks, `sdc: warnin
 
 ### sdc bsa extract
 
-Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>`, then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>` (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
@@ -591,7 +591,7 @@ A file with the same bytes already there counts as `unchanged` and is left alone
 
 ```text
 Not written (2):
-  ..\x: the stored name is not safe to write (a `.` or `..` part)
+  ..\x: the name in the archive is not safe to write (a . or .. part)
   C:\work\out\meshes\a.nif: a different file is there
 run again with --overwrite
 ```
@@ -608,7 +608,7 @@ Exit codes: 0 everything written or unchanged, and a `list` with no unreadable f
 
 ### sdc bsa create
 
-Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` follows, with one `  <path> (<reason>)` line per file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|

@@ -383,15 +383,38 @@ fn facegen_rgb_tint_is_patched_and_cleared() {
     assert!(!bit(m.slsf1, 21));
 }
 
+/// IO1/IO2: a loose mod JSON that still carries 2.4's `cubemap` and `lock_cubemap`, in the entry or inherited from its
+/// `default`, is simulated with both ignored: slot 5 is cleared, or is the `slot5` the entry names.
+#[test]
+fn removed_cubemap_keys_inherited_from_default_are_ignored() {
+    let src = shape(&[D, N, "", "", "textures\\cubemaps\\shiny_e.dds"]);
+    let default = json!({"cubemap": "textures\\cubemaps\\legacy_e.dds", "lock_cubemap": false});
+    let (m, _, _) = patched(sim(&md(), &default, &src));
+    assert_eq!(m.slots[4].raw, "");
+    let (m, _, _) = patched(sim(
+        &with(json!({"slot5": "Textures\\Black.dds"})),
+        &default,
+        &src,
+    ));
+    assert_eq!(m.slots[4].raw, "textures\\black.dds");
+}
+
 /// GE4: 2.x reads each patch key only when it has its type and skips it otherwise; the valid keys still apply
 /// [Src 2.2.0 TP:52-57, 744-1235; measured T9].
 #[test]
 fn wrong_typed_patch_key_is_ignored() {
-    let src = shape(&[D, N, "textures\\landscape\\rock01_g.dds"]);
+    let src = shape(&[
+        D,
+        N,
+        "textures\\landscape\\rock01_g.dds",
+        "",
+        "textures\\cubemaps\\shiny_e.dds",
+    ]);
     let e = with(json!({
         "emissive": "yes", "specular_level": "high", "displacement_scale": 0.75, "roughness_scale": 0.5,
         "subsurface_color": "red", "emissive_color": [0.1, 0.2, 0.3, "x"], "uv_scale": [2],
-        "vertex_colors": 1, "slot1": 5, "cubemap": 5, "lock_diffuse": "yes", "smooth_angle": "60"
+        "vertex_colors": 1, "slot1": 5, "slot5": 5, "lock_diffuse": "yes", "smooth_angle": "60",
+        "cubemap": "textures\\cubemaps\\legacy_e.dds", "lock_cubemap": false
     }));
     let (m, mp, badges) = patched(sim(&e, &Value::Null, &src));
     assert_eq!(mp, MP);
@@ -409,7 +432,10 @@ fn wrong_typed_patch_key_is_ignored() {
         "slot1 and lock_diffuse ignored"
     );
     assert_eq!(m.slots[2].raw, "textures\\landscape\\rock01_g.dds");
-    assert_eq!(m.slots[4].raw, "", "a non-string cubemap clears slot 4");
+    assert_eq!(
+        m.slots[4].raw, "",
+        "a non-string slot5 leaves slot 5 cleared"
+    );
     assert!(!bit(m.slsf1, 29));
     let r = sim(
         &with(json!({"fuzz": {"color": [1, 1], "weight": "x", "texture": 1}})),

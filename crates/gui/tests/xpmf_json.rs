@@ -536,6 +536,23 @@ fn validator_checks_xpmf_keywords() {
         ),
         Ok(())
     );
+    // Note IO3: the two tile sizes are a positive number or null, like `noiseUVScale`.
+    for key in ["materialUVScale", "detailUVScale"] {
+        for good in [json!(0.001), json!(80), json!(null)] {
+            assert_eq!(
+                ok(json!({"name": "n", "editorIds": ["x"], key: good})),
+                Ok(()),
+                "{key}"
+            );
+        }
+        for bad in [json!(0), json!(-2.5), json!("80")] {
+            let e = validate_xpmf(&json!({"name": "n", "editorIds": ["x"], key: bad})).unwrap_err();
+            assert!(
+                e.iter().any(|x| x.contains(&format!("$.{key}"))),
+                "{key}: {e:?}"
+            );
+        }
+    }
     for (bad, why) in [
         (json!({"name": "", "editorIds": ["x"]}), "$.name"),
         (
@@ -587,7 +604,9 @@ fn fields_cover_the_schema() {
             "detailNormalTexture",
             "falloffScale",
             "falloffBias",
-            "noiseUVScale"
+            "noiseUVScale",
+            "materialUVScale",
+            "detailUVScale"
         ]
     );
     // The ranges and the defaults follow the schema (research §1 gives the text where the schema's is null).

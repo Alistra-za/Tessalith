@@ -106,6 +106,26 @@ pub const FIELDS: &[Field] = &[
         Some("the record's"),
     ),
     f(
+        "materialUVScale",
+        FieldKind::Number {
+            min: 0.0,
+            max: None,
+            exclusive_min: true,
+        },
+        true,
+        Some("the game's ratio to the noise"),
+    ),
+    f(
+        "detailUVScale",
+        FieldKind::Number {
+            min: 0.0,
+            max: None,
+            exclusive_min: true,
+        },
+        true,
+        Some("the game's ratio to the noise"),
+    ),
+    f(
         "maxAngle",
         num(0.0, Some(180.0)),
         false,

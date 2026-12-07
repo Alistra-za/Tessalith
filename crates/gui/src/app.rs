@@ -44,7 +44,7 @@ pub struct SdcApp {
     pub meshes: crate::model::meshes::MeshesModel,
     /// The Archives view (Note IL4).
     pub archives: crate::model::archives::ArchivesModel,
-    /// The last loaded or saved text of the Exclude and Except boxes.
+    /// The last loaded or saved text of the leave-out and still-pack boxes.
     last_archive_rule_text: (String, String),
     pub state: crate::ui::State,
     /// The GPU state, `None` when eframe found no usable adapter (the preview is then off).
@@ -58,6 +58,9 @@ pub struct SdcApp {
     layout_save: crate::layout::SaveDebounce,
     /// What the layout looked like last frame; `None` before the first.
     layout_probe: Option<crate::layout::Probe>,
+    /// The last live capture. A save that merged another window's values moves `model.settings.layout` but not the
+    /// live state, so a later capture applies only what changed from this one (review B-01).
+    layout_live: Option<crate::settings::LayoutSettings>,
     /// The HDRI file a 3D panel took this frame (`route_3d`): the next `sync_layout_at` saves it.
     hdri_taken: Option<std::path::PathBuf>,
     /// `model.folder_epoch` as the last frame saw it: an open that started since leaves Archives (Note IL4).
@@ -95,7 +98,7 @@ impl SdcApp {
             meshes.v3.set_saved_hdri(p.clone());
             set3d.v3.set_saved_hdri(p);
         }
-        // The Create tab's Exclude and Except boxes start with the saved rules.
+        // The Create tab's leave-out and still-pack boxes start with the saved rules.
         let archives =
             crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
@@ -118,6 +121,7 @@ impl SdcApp {
             paused_mesh_focus: None,
             layout_save: Default::default(),
             layout_probe: None,
+            layout_live: None,
             hdri_taken: None,
             #[cfg(feature = "test-hooks")]
             shell_log: None,
@@ -145,6 +149,8 @@ impl SdcApp {
         }
         last_exclude.clone_from(&draft.exclude_text);
         last_except.clone_from(&draft.except_text);
+        self.archives
+            .set_recent(&self.model.settings.archives.recent);
         self.archives.start_create();
     }
 
@@ -172,7 +178,9 @@ impl SdcApp {
         if self.layout_probe.as_ref() != Some(&probe) || hdri_file.is_some() {
             let mut cur = crate::layout::capture(
                 ctx,
-                &self.model.settings.layout,
+                self.layout_live
+                    .as_ref()
+                    .unwrap_or(&self.model.settings.layout),
                 &self.model.filter,
                 &self.model.prefs,
                 &self.model.sets_filter,
@@ -182,6 +190,14 @@ impl SdcApp {
             if hdri_file.is_some() {
                 cur.hdri_file = hdri_file;
             }
+            let live = cur.clone();
+            let cur = match &self.layout_live {
+                Some(before) if *before != self.model.settings.layout => {
+                    crate::settings::merge_layout(before, &cur, &self.model.settings.layout)
+                }
+                _ => cur,
+            };
+            self.layout_live = Some(live);
             // The first frame is the starting point: what it reads that the file did not have is no change to write.
             if cur != self.model.settings.layout {
                 self.model.settings.layout = cur;
@@ -399,6 +415,7 @@ impl SdcApp {
     /// The window regained focus: the place to look for source files that changed meanwhile.
     fn focus_regained(&mut self) {
         self.model.check_sources();
+        self.archives.recheck_project_export();
     }
 
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
@@ -487,10 +504,21 @@ impl eframe::App for SdcApp {
         // view is under it.
         if !dropped.is_empty() {
             if crate::ui::header::archives_view_active(&ctx) {
-                if let Some(p) = crate::model::archives::dropped_archive(&dropped) {
-                    self.archives
-                        .set_tab(crate::model::archives::PageTab::Browse);
-                    self.archives.open(p.clone());
+                // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
+                let blocked = crate::ui::drop_blocked(
+                    &ctx,
+                    &self.model,
+                    &self.state.drops,
+                    &self.state.slot_cmds,
+                );
+                match crate::model::archives::dropped_archive(&dropped) {
+                    _ if blocked => {}
+                    Some(p) => {
+                        self.archives
+                            .set_tab(crate::model::archives::PageTab::Browse);
+                        self.archives.open(p.clone());
+                    }
+                    None => self.archives.drop_folders(&dropped),
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) {
                 self.model.dropped(&dropped);
@@ -622,7 +650,21 @@ impl eframe::App for SdcApp {
         self.meshes.poll();
         self.archives
             .page_shown(crate::ui::header::archives_view_active(&ctx));
+        self.archives
+            .set_project_export(self.model.project_export_ref());
         self.archives.poll();
+        // Note IN14: saved in whichever view the open lands, as the rules are on a Create.
+        // A path the file cannot hold is not remembered: it would send every later merge down its fallback.
+        if let Some(opened) = self
+            .archives
+            .take_recent_push()
+            .filter(|p| p.to_str().is_some())
+        {
+            self.model.settings.archives.push_recent(opened.clone());
+            self.model.save_settings_promoting(Some(&opened));
+        }
+        self.archives
+            .set_recent(&self.model.settings.archives.recent);
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
         if self.archives.take_close_ready() && self.model.request_close() {
@@ -659,16 +701,27 @@ impl eframe::App for SdcApp {
             crate::ui::header::set_archives_view(&ctx, false);
         }
         if crate::ui::header::archives_view_active(&ctx) {
-            // Note IL4: the shared header, the mod scan's row and MO2 question as in Textures (the header's MO2… is
-            // here too), then the view; no bottom panel, no project line and no "no project" banner.
-            crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
-            crate::ui::header::draw(
-                ui,
+            // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
+            // Textures, then the view; no project line and no "no project" banner.
+            // The window's close prompt has the keyboard: no shortcut opens a palette over it.
+            crate::ui::actions::keys(
+                &ctx,
                 &mut self.model,
-                Some(&mut self.meshes),
-                Some(&mut self.archives),
+                self.state.drops.pending.is_some() || self.archives.close_question,
             );
+            let modal = |s: &Self| {
+                s.model.nav.palette.is_some()
+                    || s.model.nav.sheet
+                    || s.model.dialog.is_some()
+                    || s.model.picker.busy()
+            };
+            // Before the shared header registers: a focused header tab queues its neighbour as the Tab target.
+            self.archives.set_modal_above(modal(self));
+            crate::ui::archives::question_keys(&ctx, &self.archives);
+            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::scan_feedback(ui, &mut self.meshes);
+            crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
+            self.archives.set_modal_above(modal(self));
             crate::ui::archives::show(ui, &mut self.archives);
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
@@ -686,7 +739,7 @@ impl eframe::App for SdcApp {
             // The Textures view reads its keys in `ui::draw_with_scan`.
             crate::ui::actions::keys(&ctx, &mut self.model, self.state.drops.pending.is_some());
             // C7: the one header in both views (MO2… framed with Mode), then the bottom panel (R7), then the view.
-            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes), None);
+            crate::ui::header::draw(ui, &mut self.model, Some(&mut self.meshes));
             crate::ui::new_project_line(ui, &mut self.model);
             if self.model.root.is_none() {
                 crate::ui::no_project_banner(ui, &mut self.model);

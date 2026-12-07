@@ -78,7 +78,7 @@ The toggle reads **In game** and **Source** with or without an edit open; while 
 
 ### In game and Source while editing
 
-In game runs Tessalith's PGPatcher simulation on your edited NIF and shows still materials. It follows PGPatcher 2.3.1: loose JSON only, no modrules priority, read at the last scan. The JSON is read in the background when the edit opens; a folder scan has no MO2 instance, so In game says no JSON was read. PGPatcher's real output, from the unedited NIF, is not shown while you edit. For the selected shape a line says what happened:
+In game runs Tessalith's PGPatcher simulation on your edited NIF and shows still materials. It follows PGPatcher 2.3.1, with slot 5 as in 2.5.0: loose JSON only, no modrules priority, read at the last scan. The JSON is read in the background when the edit opens; a folder scan has no MO2 instance, so In game says no JSON was read. PGPatcher's real output, from the unedited NIF, is not shown while you edit. For the selected shape a line says what happened:
 
 - No JSON matches it, it is already PBR, or a file is not applied (amber, with the reason; the next file can still match).
 - PGPatcher skips it (`PG_IGNORE`, amber).

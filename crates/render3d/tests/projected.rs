@@ -19,6 +19,8 @@ fn ash() -> ProjectedLayer {
         falloff_scale: 0.4,
         falloff_bias: 0.5,
         noise_uv_scale: 20.0,
+        material_uv_scale: None,
+        detail_uv_scale: None,
         colour: [1.0, 1.0, 1.0],
         base_color_scale: [0.66, 0.63, 0.63],
         roughness: 0.9,
@@ -33,6 +35,8 @@ fn snow() -> ProjectedLayer {
         falloff_scale: 0.35,
         falloff_bias: 0.4,
         noise_uv_scale: 48.0,
+        material_uv_scale: None,
+        detail_uv_scale: None,
         colour: [1.0, 1.0, 1.0],
         base_color_scale: [1.0, 1.0, 1.0],
         roughness: 0.5,
@@ -229,6 +233,55 @@ fn constants_from_layer() {
     assert_eq!(floats(&v, "ProjectedUVParams"), [0.4, 0.0, 0.05, 0.5]);
     assert_eq!(floats(&v, "MaterialObjectRGBScale"), [0.0; 3]);
     assert_eq!(floats(&v, "ParallaxOccData"), [0.0; 4]);
+}
+
+/// Note IO3: XPMF's `tilesPerNoiseTile`, in f32: with `freq = 1/N`, a tile size W gives `1 / (W * freq)` texture tiles
+/// per noise tile, used only when finite and above 0; otherwise the captured 0.2 / 0.8 stay.
+#[test]
+fn projected_uv_params_3_follow_the_profile_tile_sizes() {
+    let uv3 = |l: &ProjectedLayer| {
+        let mut w = writer();
+        write_projected(&mut w, l, true, &IDENT);
+        floats(&w, "ProjectedUVParams3")
+    };
+    let with = |n: f32, m: Option<f32>, d: Option<f32>| ProjectedLayer {
+        noise_uv_scale: n,
+        material_uv_scale: m,
+        detail_uv_scale: d,
+        ..ash()
+    };
+    // Hand values: 1 / (80 * (1/60)) = 0.75, 1 / (20 * (1/60)) = 3.
+    assert_eq!(
+        uv3(&with(60.0, Some(80.0), Some(20.0))),
+        [0.75, 3.0, 0.0, 1.0]
+    );
+    assert_eq!(
+        uv3(&with(30.0, Some(80.0), Some(20.0))),
+        [0.375, 1.5, 0.0, 1.0]
+    );
+    // The f32 operation order is upstream's `1 / (W * (1 / N))`: N / W would give 0x3f19999a.
+    assert_eq!(uv3(&with(48.0, Some(80.0), None))[0].to_bits(), 0x3f19_9999);
+    // Each override alone leaves the other at its captured value.
+    assert_eq!(uv3(&with(60.0, Some(80.0), None)), [0.75, 0.8, 0.0, 1.0]);
+    assert_eq!(uv3(&with(60.0, None, Some(20.0))), [0.2, 3.0, 0.0, 1.0]);
+    assert_eq!(uv3(&with(60.0, None, None)), [0.2, 0.8, 0.0, 1.0]);
+    // No usable noise frequency (a scale that is not positive) or an unusable result: the captured values.
+    assert_eq!(
+        uv3(&with(0.0, Some(80.0), Some(20.0))),
+        [0.2, 0.8, 0.0, 1.0]
+    );
+    assert_eq!(
+        uv3(&with(-3.0, Some(80.0), Some(20.0))),
+        [0.2, 0.8, 0.0, 1.0]
+    );
+    assert_eq!(
+        uv3(&with(60.0, Some(0.0), Some(f32::INFINITY))),
+        [0.2, 0.8, 0.0, 1.0]
+    );
+    assert_eq!(
+        uv3(&with(60.0, Some(-1.0), Some(f32::NAN))),
+        [0.2, 0.8, 0.0, 1.0]
+    );
 }
 
 /// Row 2 is the model's row 2, so the VS's `mul(World3x3, TextureProj[2])` is world up for a rotated, scaled

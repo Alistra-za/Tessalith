@@ -254,7 +254,8 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     let mut m = opened_pbr_dir(d.path());
     m.sets_doc.as_mut().unwrap().set_xpmf(
         PBR_ID,
-        json!({"pbr": true, "shelterFade": 40, "specularMult": 0.7, "detailNormalTexture": "textures/custom/detail.dds"})
+        json!({"pbr": true, "shelterFade": 40, "specularMult": 0.7, "detailNormalTexture": "textures/custom/detail.dds",
+                "materialUVScale": 80, "detailUVScale": 20.5})
             .as_object()
             .cloned(),
     );
@@ -289,6 +290,8 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     let main = read_doc(&pbr.join(FILE));
     assert_eq!(main["pbr"], json!(true), "{}", notes(&m));
     assert!(main.get("specularMult").is_none());
+    assert_eq!(main["materialUVScale"], json!(80));
+    assert_eq!(main["detailUVScale"], json!(20.5));
     assert_eq!(
         main["diffuseTexture"],
         json!("textures/pbr/landscape/rock01.dds")
@@ -298,6 +301,8 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     assert_eq!(copy["pbr"], json!(false));
     assert_eq!(copy["specularMult"], json!(0.7));
     assert_eq!(copy["shelterFade"], json!(40));
+    assert_eq!(copy["materialUVScale"], json!(80));
+    assert_eq!(copy["detailUVScale"], json!(20.5));
     assert_eq!(copy["editorIds"], json!(["MatoA", "MatoB"]), "{copy}");
     assert_eq!(copy["name"], main["name"]);
     // The defaults are the Vanilla folder's files; a typed texture stays as typed.

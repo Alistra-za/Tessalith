@@ -1666,6 +1666,8 @@ pub fn layer_from_block(
         falloff_scale,
         falloff_bias,
         noise_uv_scale,
+        material_uv_scale: None,
+        detail_uv_scale: None,
         colour,
         base_color_scale,
         roughness: cs_num(values, mato, "roughness"),
@@ -2646,8 +2648,9 @@ fn slot_norms(materials: &[&MaterialState]) -> HashSet<String> {
         .collect()
 }
 
-/// Note GI10: the profile's `falloffScale`, `falloffBias` and `noiseUVScale` replace the record's values. A key that
-/// is missing, not a finite number, or (for the noise scale) not a usable divisor keeps the value `layer` has.
+/// Note GI10: the profile's `falloffScale`, `falloffBias` and `noiseUVScale` replace the record's values, and (Note IO3)
+/// `materialUVScale` and `detailUVScale` set the two tile sizes. A key that is missing, not a finite number, or (for
+/// the noise and tile scales) not above 0 keeps the value `layer` has.
 pub fn apply_profile(layer: &mut ProjectedLayer, doc: &serde_json::Map<String, Value>) {
     let num = |k: &str| {
         doc.get(k)
@@ -2664,6 +2667,10 @@ pub fn apply_profile(layer: &mut ProjectedLayer, doc: &serde_json::Map<String, V
     if let Some(x) = num("noiseUVScale").filter(|x| *x > 0.0 && (1.0 / x).is_finite()) {
         layer.noise_uv_scale = x;
     }
+    // A tile size the renderer cannot use leaves the layer's own (none), as the record has no such value.
+    let tile = |k: &str| num(k).filter(|x| *x > 0.0);
+    layer.material_uv_scale = tile("materialUVScale").or(layer.material_uv_scale);
+    layer.detail_uv_scale = tile("detailUVScale").or(layer.detail_uv_scale);
 }
 
 /// The projected texture slots a profile fills: (canonical path the layer resolves, the profile key).

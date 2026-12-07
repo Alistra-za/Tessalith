@@ -1782,6 +1782,7 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
         self.replan();
@@ -1796,10 +1797,18 @@ impl AppModel {
     }
 
     pub fn save_settings(&mut self) {
+        self.save_settings_promoting(None);
+    }
+
+    /// [`Self::save_settings`] for the save an archive open triggers: `promote` is the archive just opened (Note IN14).
+    pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
         let Some(p) = self.settings_path.clone() else {
             return;
         };
-        match self.settings.save_merged(&p, &mut self.settings_base) {
+        match self
+            .settings
+            .save_merged_promoting(&p, &mut self.settings_base, promote)
+        {
             Ok(saved) => {
                 self.settings_error = None;
                 for note in saved.notes() {
@@ -1858,6 +1867,15 @@ impl AppModel {
     /// `gui.toml` (Note BV6), so that is the choice.
     pub fn export_folder_chosen(&self) -> Option<PathBuf> {
         self.export_folder_ref().map(Path::to_owned)
+    }
+
+    /// The open project's own export folder: nothing without a usable project document, whose `gui.toml` fallback
+    /// belongs to no mod.
+    pub(crate) fn project_export_ref(&self) -> Option<&Path> {
+        self.sets_doc
+            .as_ref()
+            .filter(|d| !d.read_only())
+            .and_then(|d| d.export_folder_ref())
     }
 
     pub(crate) fn export_folder_ref(&self) -> Option<&Path> {
@@ -4360,16 +4378,19 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows.
-    pub fn select_job(&mut self, job_key: &str) {
-        if let Some(k) = self
+    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows. False when no item has
+    /// that output.
+    pub fn select_job(&mut self, job_key: &str) -> bool {
+        let Some(k) = self
             .items
             .iter()
             .find(|i| i.job_key == job_key)
             .map(|i| i.key.clone())
-        {
-            self.select_item(&k);
-        }
+        else {
+            return false;
+        };
+        self.select_item(&k);
+        true
     }
 
     fn apply_plan(&mut self, view: PlanView) {
@@ -5801,7 +5822,7 @@ impl AppModel {
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back.
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_held, Recovery};
+        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_skipping, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         let docs = [
@@ -5813,7 +5834,9 @@ impl AppModel {
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
         let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
-        for (slot, doc) in found.iter_mut().zip(docs) {
+        // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
+        let mut recovered_keys: Vec<&'static str> = vec![];
+        for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
             let Some((path, doc_text, read_only)) = doc else {
                 continue;
             };
@@ -5824,19 +5847,43 @@ impl AppModel {
                 continue;
             }
             let held = self.held_recovery.remove(&path);
-            let Some(rec) = recovery_text_held(&path, held) else {
-                continue;
-            };
-            match rec.kind(&path, Some(&doc_text)) {
-                Recovery::Pending(t) => *slot = Some((t, rec)),
-                // FS-C105: only the empty one goes; older backups the user never saw stay.
-                Recovery::Empty => {
-                    // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
-                    for note in discard_chosen(&rec) {
-                        self.messages.log(messages::Severity::Warning, note);
+            let mut examined = vec![];
+            let mut next = recovery_text_skipping(&path, held, &examined);
+            // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
+            // load: a Save before the next open removes every indexed recovery, unseen ones included.
+            while let Some(rec) = next.take() {
+                // The sets document (index 1) compares without the retired keys: a recovery that differs from the
+                // cleaned document by them alone is empty like an equal one (Note IO1).
+                let stripped = (i == 1)
+                    .then(|| crate::sets_doc::strip_removed_keys_in_text(&rec.text))
+                    .flatten();
+                let kind = match &stripped {
+                    Some((clean, _)) => rec.kind_of(clean, &path, Some(&doc_text)),
+                    None => rec.kind(&path, Some(&doc_text)),
+                };
+                if let Some((_, keys)) = &stripped {
+                    if kind == Recovery::Empty {
+                        if let Some(s) = self.sets_doc.as_mut() {
+                            s.add_dropped_keys(keys);
+                        }
+                    } else {
+                        recovered_keys.clone_from(keys);
                     }
                 }
-                Recovery::None => {}
+                match kind {
+                    Recovery::Pending(t) => *slot = Some((t, rec)),
+                    Recovery::Empty => {
+                        // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
+                        for note in discard_chosen(&rec) {
+                            self.messages.log(messages::Severity::Warning, note);
+                        }
+                        // A file that could not be removed stays recorded: it is skipped, not found again. The age
+                        // exemption of a held document is for the first candidate only.
+                        examined.push(rec.chosen);
+                        next = recovery_text_skipping(&path, false, &examined);
+                    }
+                    Recovery::None => {}
+                }
             }
         }
         if found.iter().all(Option::is_none) {
@@ -5855,9 +5902,11 @@ impl AppModel {
                 }
             }
             if let Some((t, rec)) = sets {
+                // `t` is already without the retired keys (Note IO1), so a recovery never puts them back.
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
+                    s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
@@ -6500,6 +6549,19 @@ impl AppModel {
                 .is_some_and(crate::sets_doc::SetsDoc::user_dirty)
     }
 
+    /// Note IO1: the load dropped removed PGPatcher keys that no Save has written. Not the user's edit, so `unsaved`
+    /// and the close prompt ignore it.
+    pub fn migration_pending(&self) -> bool {
+        self.sets_doc
+            .as_ref()
+            .is_some_and(crate::sets_doc::SetsDoc::migration_pending)
+    }
+
+    /// Whether Save has something to write for the user: their unsaved edits, or a pending migration.
+    pub fn save_pending(&self) -> bool {
+        self.unsaved() || self.migration_pending()
+    }
+
     pub fn needs_write(&self) -> bool {
         self.project.as_ref().is_some_and(ProjectDoc::is_dirty)
             || self
@@ -6773,8 +6835,27 @@ impl AppModel {
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
         self.reset_fuzz_switch();
         self.apply_recovery();
+        self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
+    }
+
+    /// Note IO1: one Messages line for the removed PGPatcher keys the project's last load dropped from memory.
+    fn say_dropped_pgp_keys(&mut self) {
+        let keys = self
+            .sets_doc
+            .as_mut()
+            .map(crate::sets_doc::SetsDoc::take_dropped_keys)
+            .unwrap_or_default();
+        if !keys.is_empty() {
+            self.messages.notify(
+                messages::Severity::Info,
+                format!(
+                    "sdc-project.toml: dropped {} (removed in PGPatcher 2.5.0)",
+                    keys.join(", ")
+                ),
+            );
+        }
     }
 
     fn pending_files_save(&self) -> Option<FilesSave> {
@@ -6882,6 +6963,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear();
                     self.refresh_banner();

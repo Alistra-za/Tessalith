@@ -51,6 +51,16 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
+/// Redirects the app-data folders to `tmp` and holds the lock for as long as the guard lives: the variables are
+/// process-wide, and a sibling test's redirect between the `set_var` and a read would put this one's scan store in
+/// the sibling's folder.
+fn redirected_app_data(tmp: &std::path::Path) -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    app_harness::redirect_app_data(tmp);
+    guard
+}
+
 /// The allocation calls and bytes `f` made on this thread (freed bytes still count), and its result.
 fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
     let (c0, b0) = (CALLS.with(Cell::get), BYTES.with(Cell::get));
@@ -208,10 +218,348 @@ overrides = { encoder = { effort = 'max' } }
     );
 }
 
+/// The empty Browse page with five recent archives (the drop block, its scroll area and outline): settled frames
+/// allocate no rows.
+#[test]
+fn a_settled_empty_archives_page_stays_within_its_allocation_budget() {
+    use sdc_gui::{model::archives::PageTab, model::AppModel, settings::GuiSettings};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut settings = GuiSettings::default();
+    for i in 1..=5 {
+        let p = tmp.path().join(format!("a{i}.bsa"));
+        std::fs::write(&p, b"x").unwrap();
+        settings.archives.recent.push(p);
+    }
+    let mut h = app_harness::plain_harness(AppModel::placeholder(settings));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    app_harness::quiet(&mut h);
+    assert_eq!(
+        h.query_all_by_role_and_label(Role::Link, "a5.bsa").count(),
+        1,
+        "the fifth recent link is not drawn, so the frame would not measure the page"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled empty Archives frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= ARCHIVES_EMPTY_FRAME_CALLS,
+        "a settled empty Archives frame made {largest} allocation calls, budget {ARCHIVES_EMPTY_FRAME_CALLS}"
+    );
+}
+
+/// The Create tab with a ready count (both outcome sentences drawn): a settled frame stays near the measured cost (T18-02).
+#[test]
+fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(tmp.path().join("Mod packed")),
+        ..CreateDraft::default()
+    };
+    a.set_survey(vfs::archive::Survey {
+        eligible: 9,
+        at_root: 1,
+        by_pattern: 2,
+        refused: 1,
+        top_folders: vec![("textures".into(), 3), ("source".into(), 2)],
+        folder_count: 5,
+        ..vfs::archive::Survey::default()
+    });
+    app_harness::quiet(&mut h);
+    for text in [
+        "9 files can be packed, in textures, source and 3 more",
+        "2 files left out by your patterns",
+    ] {
+        assert!(
+            h.query_by_label_contains(text).is_some(),
+            "{text:?} is not drawn, so the frame would not measure it"
+        );
+    }
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled Create frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= CREATE_OUTCOME_FRAME_CALLS,
+        "a settled Create frame made {largest} allocation calls, budget {CREATE_OUTCOME_FRAME_CALLS}"
+    );
+}
+
+/// The Create tab in the light theme with Options open (four text boxes with painted edges, the page's own style
+/// override): a settled frame is not dearer than the dark one by a style clone per field (T22-05).
+#[test]
+fn a_settled_light_create_page_with_options_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    h.ctx.set_theme(eframe::egui::Theme::Light);
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.options_open = true;
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(tmp.path().join("Mod packed")),
+        ..CreateDraft::default()
+    };
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::TextInput, "Split archives at")
+            .is_some(),
+        "Options are not open, so the frame would not measure the boxes"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled light Create frame with Options: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= LIGHT_CREATE_OPTIONS_FRAME_CALLS,
+        "a settled light Create frame made {largest} allocation calls, budget {LIGHT_CREATE_OPTIONS_FRAME_CALLS}"
+    );
+}
+
+/// The Create tab in the wide layout with a settled result (cards, plugin, removed, saving and warning rows): a frame
+/// formats no row (T19-03).
+#[test]
+fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+    use vfs::archive::{CreateOptions, CreateReport, LeftOut, Mode};
+    use vfs::pack::{ArchiveSummary, PackReport};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let dest = tmp.path().join("Mod packed");
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(dest.clone()),
+        ..CreateDraft::default()
+    };
+    let archive = |name: &str| ArchiveSummary {
+        file_name: name.into(),
+        bytes: 4096,
+        files: 9,
+        lz4: 3,
+        stored: 6,
+        archive_flags: 0x7,
+        file_flags: 0x1,
+    };
+    a.land_create(
+        CreateOptions {
+            input: tmp.path().join("Mod"),
+            name: "Mod".into(),
+            dest,
+            max_size: 2_000_000_000,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        },
+        Ok(CreateReport {
+            pack: PackReport {
+                archives: vec![archive("Mod.bsa"), archive("Mod1.bsa")],
+                plugins: vec!["Mod1.esp".into()],
+                removed: vec!["Old.bsa".into()],
+                packed_loose_bytes: 8192,
+                packed_archive_bytes: 4096,
+                warnings: vec!["Mod.esp is already there and was kept".into()],
+                ..PackReport::default()
+            },
+            replaced: Vec::new(),
+            left_out: LeftOut::default(),
+        }),
+    );
+    app_harness::quiet(&mut h);
+    for text in ["Wrote Mod1.esp", "Removed Old.bsa"] {
+        assert!(
+            h.query_by_label_contains(text).is_some(),
+            "{text:?} is not drawn, so the frame would not measure it"
+        );
+    }
+    let open = h.get_by_role_and_label(Role::Button, "Open Mod.bsa").rect();
+    let create = h
+        .get_by_role_and_label(Role::Button, sdc_gui::ui::archives::CREATE_BUTTON)
+        .rect();
+    assert!(open.min.x > create.max.x, "the layout is not the wide one");
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled wide Create result frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= CREATE_RESULT_FRAME_CALLS,
+        "a settled wide Create result frame made {largest} allocation calls, budget {CREATE_RESULT_FRAME_CALLS}"
+    );
+}
+
+/// The replace question with 300 archives (T20B-05): a settled frame builds only the rows on screen.
+#[test]
+fn a_settled_replace_question_with_many_rows_stays_within_its_allocation_budget() {
+    use sdc_gui::{
+        model::archives::{CreateDraft, PageTab},
+        model::AppModel,
+        settings::GuiSettings,
+    };
+    use vfs::archive::{CreateOptions, Fate, ForeignFile, ForeignWhy, Mode, Seen};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut h = app_harness::plain_harness(AppModel::placeholder(GuiSettings::default()));
+    sdc_gui::ui::header::set_archives_view(&h.ctx, true);
+    app_harness::quiet(&mut h);
+    let dest = tmp.path().join("Mod packed");
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.create = CreateDraft {
+        input: Some(tmp.path().join("Mod")),
+        name: "Mod".into(),
+        dest: Some(dest.clone()),
+        ..CreateDraft::default()
+    };
+    let files = (0..300)
+        .map(|i| ForeignFile {
+            fate: Some(Fate::ReplacedOrRemoved),
+            name: format!("Mod{i}.bsa"),
+            path: dest.join(format!("Mod{i}.bsa")),
+            seen: Some(Seen {
+                len: 4096,
+                modified: Some(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                ),
+            }),
+            why: ForeignWhy::NotOurs,
+            also_listed_by: vec!["pack-other.json".into()],
+        })
+        .collect();
+    a.show_question_for_tests(
+        CreateOptions {
+            input: tmp.path().join("Mod"),
+            name: "Mod".into(),
+            dest,
+            max_size: 2_000_000_000,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        },
+        files,
+    );
+    app_harness::quiet(&mut h);
+    let painted = h
+        .output()
+        .shapes
+        .iter()
+        .filter(|c| {
+            matches!(&c.shape, eframe::egui::Shape::Text(t)
+                if t.galley.job.text.contains("will be replaced"))
+        })
+        .count();
+    assert!(
+        (1..100).contains(&painted),
+        "{painted} rows are painted, so the frame would not measure a virtualized list"
+    );
+    assert!(
+        h.query_by_label_contains("Mod0.bsa").is_some()
+            && h.query_by_label_contains("Mod299.bsa").is_some(),
+        "every archive is in the accessibility tree, painted or not (T20B-R2-06)"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled replace question (300 rows): calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= QUESTION_FRAME_CALLS,
+        "a settled replace question made {largest} allocation calls, budget {QUESTION_FRAME_CALLS}"
+    );
+}
+
+// Measured 2026-12-07, 5 frames: 1757 calls in each (the panel with its visible rows, the dimmed form, and an
+// accessibility node for each of the 300 archives, about 2 calls a row, which the harness has on: 1195 calls before
+// the off-screen rows were exposed, T20B-R2-06). 1757 * 1.10 = 1933, rounded up to two significant figures.
+const QUESTION_FRAME_CALLS: u64 = 2_000;
+
+// Measured 2026-12-06, 5 frames: 646 calls in each. 646 * 1.10 = 711, rounded up to two significant figures.
+const CREATE_RESULT_FRAME_CALLS: u64 = 720;
+
+// Measured 2026-12-06, 5 frames: 544 calls in each, the two outcome sentences drawn as egui's own labels (egui lays
+// them out through its galley cache; the label copies each text). 544 * 1.10 = 599, rounded up to two significant
+// figures.
+const CREATE_OUTCOME_FRAME_CALLS: u64 = 600;
+/// Measured 777 on 2026-12-07 (light theme, Options open, five settled frames).
+const LIGHT_CREATE_OPTIONS_FRAME_CALLS: u64 = 800;
+
+// Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
+const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
+
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();
-    app_harness::redirect_app_data(tmp.path());
+    let _redirect = redirected_app_data(tmp.path());
     let root = app_harness::demo(tmp.path());
     let m = support::opened_as_the_app(root, tmp.path().join("export"));
     let mut h = app_harness::harness(m);

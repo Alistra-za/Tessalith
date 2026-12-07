@@ -414,7 +414,7 @@ fn the_actions_and_buttons_are_disabled_while_a_dialog_is_open() {
         })
         .with_size(egui::vec2(900.0, 200.0))
         .build_ui_state(
-            |ui, m: &mut AppModel| sdc_gui::ui::header::draw(ui, m, None, None),
+            |ui, m: &mut AppModel| sdc_gui::ui::header::draw(ui, m, None),
             m,
         );
     h.run();
