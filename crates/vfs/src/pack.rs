@@ -285,9 +285,20 @@ impl std::fmt::Display for ForeignWhy {
     }
 }
 
+/// What Create does to an archive it asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// The run writes this archive name.
+    Replaced,
+    /// The run may write this name or, when its input no longer needs it, remove the archive.
+    ReplacedOrRemoved,
+}
+
 /// An archive name shown in a consent request or refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignFile {
+    /// `Some` on a consent row; `None` on a refusal row, which Create never acts on.
+    pub fate: Option<Fate>,
     pub name: String,
     pub path: PathBuf,
     /// `None` when the entry is refused without reading it.
@@ -322,12 +333,13 @@ pub struct OldFile {
 }
 
 impl CreateReport {
-    /// "Packed <n> files: <a> on disk, <b> in the archives" in Pack's size units; `None` when nothing was packed.
+    /// "Packed <n> files: <a> on disk, <b> in the archives" ("1 file" for one) in Pack's size units; `None` when nothing was packed.
     pub fn saving_line(&self) -> Option<String> {
         let files: usize = self.pack.archives.iter().map(|a| a.files).sum();
         (files > 0).then(|| {
             format!(
-                "Packed {files} files: {} on disk, {} in the archives",
+                "Packed {files} {}: {} on disk, {} in the archives",
+                if files == 1 { "file" } else { "files" },
                 size_text(self.pack.packed_loose_bytes),
                 size_text(self.pack.packed_archive_bytes)
             )
@@ -1617,9 +1629,10 @@ fn pack_impl(
             .any(|e| dir.join(format!("{base}.{e}")).is_file())
     };
     if !job.loader_plugin && !has_plugin(&input) && !has_plugin(&dirs.dest) {
-        warnings.push(format!(
-            "these archives load only beside a plugin named {base}.esp, .esm or .esl"
-        ));
+        warnings.push(match job.recipe {
+            Recipe::Create(_) => format!("The game loads these archives only if a plugin named {base}.esp (or .esm, .esl) is active."),
+            Recipe::Pack => format!("these archives load only beside a plugin named {base}.esp, .esm or .esl"),
+        });
     }
     if same {
         let mut warning = format!(
@@ -1746,6 +1759,7 @@ impl<'a> ArchiveCheck<'a> {
     fn row(&self, path: PathBuf, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
         let name = archive_name(&path).to_owned();
         ForeignFile {
+            fate: None,
             also_listed_by: self.claims.records(&name).to_vec(),
             name,
             path,
@@ -1811,7 +1825,12 @@ impl<'a> ArchiveCheck<'a> {
             if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
-                let row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                row.fate = Some(if name.eq_ignore_ascii_case(&main) {
+                    Fate::Replaced
+                } else {
+                    Fate::ReplacedOrRemoved
+                });
                 if comparable {
                     rows.push(row.clone());
                 }
@@ -1903,7 +1922,8 @@ impl<'a> ArchiveCheck<'a> {
                 approved.push((row.clone(), written));
             } else if written {
                 let tuple = record::hash_read(&file).map_err(io_at(&path))?;
-                let row = self.row(path, Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path, Some(seen), self.reason(name, &tuple));
+                row.fate = Some(Fate::Replaced);
                 late.push(row.clone());
                 approved.push((row, true));
             } else {
@@ -2475,6 +2495,11 @@ pub struct Survey {
     pub picked: usize,
     /// Left loose for their name, the reader limit or a duplicate stored name.
     pub refused: usize,
+    /// The three top-level folders holding the most eligible files (count descending, then name ascending), each named
+    /// as first spelled; a folder is one per ASCII-lowercase first part of the stored name.
+    pub top_folders: Vec<(String, usize)>,
+    /// How many top-level folders hold an eligible file.
+    pub folder_count: usize,
     pub hits: RuleHits,
 }
 
@@ -2550,6 +2575,8 @@ fn survey_impl(
         ..Survey::default()
     };
     let mut names = HashSet::new();
+    // One counter per top-level folder, keyed by the stored name's first part: its first spelling and its count.
+    let mut folders: HashMap<String, (String, usize)> = HashMap::new();
     let mut seen = 0usize;
     let first = std::fs::read_dir(&input).map_err(io_at(&input))?;
     let mut open = vec![(input.clone(), first)];
@@ -2585,8 +2612,22 @@ fn survey_impl(
         let rel = path.strip_prefix(&input).unwrap_or(&path);
         match classify(job.recipe, rel, false, size, MAX_ENTRY) {
             Ok(name) => match s.hits.decide(&x.rules, &x.except, &x.files, &name) {
-                Decision::Keep if names.insert(name) => s.eligible += 1,
-                Decision::Keep => s.refused += 1,
+                Decision::Keep if names.contains(&name) => s.refused += 1,
+                Decision::Keep => {
+                    // `classify` gave Create's name at least two parts, so the first part ends at a `\`.
+                    let top = &name[..name.find('\\').unwrap_or(name.len())];
+                    match folders.get_mut(top) {
+                        Some(f) => f.1 += 1,
+                        None => {
+                            let spelt = rel.components().next().map_or_else(String::new, |c| {
+                                c.as_os_str().to_string_lossy().into_owned()
+                            });
+                            folders.insert(top.to_owned(), (spelt, 1));
+                        }
+                    }
+                    names.insert(name);
+                    s.eligible += 1;
+                }
                 Decision::Picked => s.picked += 1,
                 Decision::Pattern => s.by_pattern += 1,
             },
@@ -2596,6 +2637,29 @@ fn survey_impl(
     }
     if seen == 0 || !seen.is_multiple_of(256) {
         progress(seen);
+    }
+    // A tree of very many top-level folders must stay cancellable after the walk, and a stop raised by the last
+    // progress call must not return a count.
+    s.folder_count = folders.len();
+    // (count, key, spelling), best first.
+    let mut top: Vec<(usize, &str, &str)> = Vec::with_capacity(4);
+    for (i, (key, (spelt, n))) in folders.iter().enumerate() {
+        if i % 1024 == 0 && cancelled() {
+            return Err(PackError::Cancelled);
+        }
+        let rank = (std::cmp::Reverse(*n), key.as_str());
+        let at = top.partition_point(|t| (std::cmp::Reverse(t.0), t.1) < rank);
+        if at < 3 {
+            top.insert(at, (*n, key, spelt));
+            top.truncate(3);
+        }
+    }
+    s.top_folders = top
+        .into_iter()
+        .map(|(n, _, spelt)| (spelt.to_owned(), n))
+        .collect();
+    if cancelled() {
+        return Err(PackError::Cancelled);
     }
     Ok(s)
 }

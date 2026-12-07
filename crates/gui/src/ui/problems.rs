@@ -646,6 +646,8 @@ fn fix_click(
         // Asked for by a `FeatureClash` row's buttons (above), never a row's own fix.
         Fix::TurnFeatureOff(..) | Fix::FeatureClash(..) => false,
         Fix::FixPath(..) => button(ui, "Fix path", "Go to the set and its path field", None),
+        // Note IN12: the bar shows in Archives, where the project's Undo is off (IL4), so the row's Undo is not drawn.
+        Fix::UndoLast if super::header::archives_view_active(ui.ctx()) => false,
         Fix::UndoLast => {
             let tip = format!("Undo: {}", m.undo_label().unwrap_or_default());
             button(ui, UNDO_ROW, &tip, off)

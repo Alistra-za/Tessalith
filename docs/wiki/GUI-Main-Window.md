@@ -24,7 +24,7 @@ When the rejected value came from a GUI edit, that edit is the top **Undo** step
 
 - **Undo** and **Redo** go up to 200 steps (**Ctrl+Z**, **Ctrl+Y**). Hover either button for the step it will apply.
 - **MO2…** picks the scan source: [Mod scanning](Mod-Scanning.md). **Preset** picks the preset the folder converts with and saves it as `preset` in `sdc.toml`; its last entry, **Presets…**, opens the **Presets** tab: [Presets and targets](Presets-and-Targets.md).
-- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) has no **Open**, **Undo**, **Redo** or export controls and shows its extract folder where **Export to ▾** is. <!-- D:IL4 -->
+- **Textures**, **Meshes** and **Archives** switch the view. The header is the same in each, except that [Archives](#the-archives-view) shows only the tabs and **Settings…**. <!-- D:IN12 -->
 - **Settings…** opens the [Settings tab](#settings-tab), where the Mode is set.
 - **Save** (**Ctrl+S**) writes your project edits, including the value in the field you're typing in. A dot in the title means unsaved edits. Type and alpha choices you make or undo need a save even if the value matches disk. For a new project with settings to write, **Write project files now** saves them before the first export. <!-- D:JY6 --> The button beside **Save**: [Review and Export](GUI-Review-and-Export.md#the-export-button).
 
@@ -94,42 +94,47 @@ The pills *Undecided*, *Warnings*, *Failed* and *Not in a set* show how many tex
 
 ## The Archives view
 
-**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and take files out (**Browse and extract**), and packs a folder of your mod into archives (**Create**). Browsing never changes the archive; your project stays open. <!-- D:IL4 -->
+**Archives**, the third header tab, opens a Skyrim SE archive (`.bsa`, version 105) to see what a mod ships and extract files (**Browse and extract**), and packs your mod folder into archives (**Create**). Browsing leaves the archive and project untouched. <!-- D:IL4 -->
 
-1. Click **Open archive…**, or drop a `.bsa` on the window.
-2. Read the facts line: files and folders, size, **LZ4** or **not compressed**, then the archive flags and file flags.
-3. Click a folder in the tree to list it and everything below it, or type part of a path in the filter box. Click a row to select it; **Ctrl** adds a row, **Shift** a range. The footer counts the files shown and the selection's size.
-4. Click **Extract all…**, **Extract folder…** (the selected folder and below) or **Extract selected…**, then choose a folder.
+![Archives with nothing open.](../img/gui/GUI-Main-Window/archives-empty.png)
 
-![The Archives view with an archive open, the stone folder and two files selected, and the three Extract buttons ready.](../img/gui/GUI-Main-Window/archives-view.png)
+1. Click **Open archive…**, one of the last five listed, or drop a `.bsa` on the window. <!-- D:IN14 -->
+2. The facts line: name, files, size, **LZ4** or **not compressed**; hover **Details** for flags. <!-- D:IN9 -->
+3. Click a tree folder to list its files and below, or filter by part of a path; the footer counts the files shown. Click a row to select it (**Ctrl** adds, **Shift** a range); the footer adds the size. **Ctrl+A**, the arrows (**Shift** extends), **Home**, **End**, **Esc** and **Enter** (enters a folder) work. Click a heading to sort, again to reverse; double-click a **Folder** cell to enter it. <!-- D:IN10,IN11 -->
+4. Click **Extract**; it says what it writes: **Extract 2 files** (selected), **Extract 14 shown** (the filter), **Extract scripts (62 files)** (the clicked folder), else **Extract all 116 files**. **Enter** never writes; it says "Click to run". <!-- D:IN13 -->
 
-Tessalith remembers that folder until you quit. The header shows it as **Extract to: …** (before the first extract, **Choose extract folder…**), and the three buttons then write there at once, without the **…**. Click the header button to pick another. A grey button says why on hover. <!-- D:IL4 -->
+![The Archives view with two files selected.](../img/gui/GUI-Main-Window/archives-view.png)
+
+The files go to the path after **to**: `<archive name> extracted` beside the archive, or a folder you pick there; **Open folder when done** opens it. With no file shown, **Extract** is grey and says why. <!-- D:IL4,IN8 -->
 
 ### Reading the result
 
-![An extract's result: six files written, and one not written because another entry extracts to the same path.](../img/gui/GUI-Main-Window/archives-result.png)
+![An extract's result: six files written, one not written.](../img/gui/GUI-Main-Window/archives-result.png)
 
-**Replaced** and **Unchanged** appear when they aren't 0; **Unchanged** files were already there byte for byte and are left alone. **Cancel** stops before the next batch of files ([batch size](CLI-Reference.md#sdc-bsa-extract)). Files already written stay, and the result says **Cancelled** when files were left out.
+The result is a band in the row under **Extract**: a dot (green, amber with files left out, red failed or cancelled), a sentence (**already there**, **not written**), **Open folder**, a details toggle (**Show 1 file**), an **x**. A job shows a progress bar there; **Cancel** stops before the next [batch](CLI-Reference.md#sdc-bsa-extract), written files stay. <!-- D:IN7 -->
 
-**Not written** lists each file Tessalith kept off your disk, with its reason, for example an unsafe name, two entries for one path, a link or folder in the way, or a different file already there. `sdc bsa extract` follows the same rules: [what it will not write](CLI-Reference.md#sdc-bsa-extract).
+**Not written** lists each file kept off your disk and why: an unsafe name, two entries for one path, a link or folder in the way, a different file there ([the CLI's rules](CLI-Reference.md#sdc-bsa-extract) are the same).
 
-A different file that is already there is never replaced on its own. **Overwrite** (**Overwrite 3 files**, with the count of such rows) replaces exactly the listed ones, from the archive the result came from, and only while each still has the size and time Tessalith saw. While the page shows another archive or none, a **From** line names the result's archive. A file whose time can't be read isn't offered; `sdc bsa extract --overwrite` replaces it.
+A different file there is never replaced on its own. **Overwrite 3 files** replaces exactly the listed ones, from the result's archive (**From** in the details), only while each still has the size and time Tessalith saw; a file whose time can't be read isn't offered.
 
-**Open folder** shows the folder in Explorer. **Close** clears the result, so the next extract can start. Closing the window mid-job asks first: **Stop and close** or **Keep going**.
+A next job replaces the result; files listed for **Overwrite** hold the next extract until you overwrite or dismiss them. <!-- D:IN6 -->
 
 ### Creating archives
 
-**Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
+1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. A line under it counts the files. <!-- D:IM2,IN16,IN17 -->
+2. **Output:** **Name** must be ASCII (it names every archive and plugin). **Name** and **Destination** follow the folder until you edit them; a second folder then keeps what you typed and says so. <!-- D:IK2,IM2 --> A line under **Output** (the **Will write** column when wide) shows `<Name>.bsa` in the destination and, past the limit, `<Name> - Textures.bsa`, `<Name>1.bsa` and so on, a plugin per numbered set; the next counts files left out. The tick asks for `<Name>.esp`; one Tessalith did not write is kept with a warning. Click **Create archives**; both tabs show progress and **Cancel**. Closing the window mid-job asks **Stop and close** or **Keep going**. <!-- D:IN15,IN18 -->
+3. **Options**, folded to one line: **Split archives at** in GB (2 at most; a file too big for an **empty** archive stops the run and names a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 
-1. Click **Choose…** beside **Folder** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
-2. Set **Largest archive** in GB (2 at most, which leaves a small margin). A file Create would pack that can't fit in an empty archive stops the run and gives a size that fits. <!-- D:IM6 -->
-3. Pick **LZ4** (smaller; the folders the game's own archives keep uncompressed stay as they are, [which ones](CLI-Reference.md#sdc-bsa-create)) or **Not compressed** (each file as is).
-4. Click **Create**. Both tabs show progress and **Cancel** while it runs.
+![The Create tab with a folder and patterns chosen.](../img/gui/GUI-Main-Window/archives-create.png)
 
-![The Create tab with a folder chosen, two Exclude rules, one Except rule and one file picked to leave out.](../img/gui/GUI-Main-Window/archives-create.png)
+A file directly in the folder, or one Create can't store, stays loose ([the rules](CLI-Reference.md#sdc-bsa-create)).
 
-Files fill `<Name>.bsa` first; textures that don't fit go to `<Name> - Textures.bsa`, then `<Name>1.bsa` and so on, each numbered archive with a plugin to load it. **Add a loader plugin** also writes `<Name>.esp`. With a separate **Destination** and that option off, ship your own plugin with the archive's name beside it. A file directly in the folder stays loose, and so does a file Create can't store ([the rules](CLI-Reference.md#sdc-bsa-create)).
+**Leave out** takes one pattern per line: `*.psd` matches a file name in any folder, `source\**` everything below `source` (a folder needs its `\**`; the box hints it). **But still pack** packs files a pattern matched anyway. **Create archives** saves both lists in `gui.toml`; each box shows its patterns' file counts, or why none. **Leave out a file…** drops one picked file for the next run only, even from a still-pack pattern; **×** takes it back, and a file directly in the folder is refused. <!-- D:IM8 -->
 
-To leave files out, type rules in **Exclude**, one per line: `*.psd` matches a file name in any folder, `source\**` everything below `source`. **Except** packs files a rule matched anyway, like `thismodsupports.json` when `*.json` is excluded. Tessalith keeps both lists in `gui.toml` each time you click **Create**. **Exclude file…** leaves out one file you pick, for the next run only, even when an **Except** rule matches it. Under each box, each rule shows how many files it matches, or why it matched none. <!-- D:IM8 -->
+Create asks first when an archive name is taken: a panel names the folder and gives each archive's size, date, fate and reason. **Replace N archives** approves; **Don't replace** writes nothing, and so does **Esc** while a button has the focus. <!-- D:IL9,IN19 -->
 
-Create asks before replacing or removing existing archives and lists their names, sizes, times and reasons. **Replace N files** approves the list; **Keep them** ends the run without publishing. Packing can find more existing archives and prompt again. A folder, link or file that first appears during packing blocks Create at an archive name the run will write. At a stale archive name, Create keeps the entry and warns. [Loader plugins follow their own rules.](CLI-Reference.md#sdc-bsa-create) The result lists replacements and each archive's size, files and flags; **Open** shows it in **Browse and extract**. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas). <!-- D:IL9 -->
+![The replace question: two archives, each with size, date and writer.](../img/gui/GUI-Main-Window/archives-replace.png)
+
+The result lists replacements and each archive's size, files and flags; **Open** shows it in **Browse and extract**. For textures only, use [Pack](GUI-Review-and-Export.md#packing-the-export-into-bsas).
+
+![A Create result: two archives, each with Open.](../img/gui/GUI-Main-Window/archives-created.png)

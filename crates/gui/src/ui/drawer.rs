@@ -38,7 +38,19 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
     let (mut picked, mut reveal) = (None, None);
     files(ui, model, state, &mut picked, &mut reveal);
     if let Some(key) = picked {
-        super::navigate(ui.ctx(), model, move |_, m| m.select_job(&key));
+        // Note IN12: from Archives the selected texture is shown in Textures, as a Problems file click does.
+        super::navigate(ui.ctx(), model, move |ctx, m| {
+            if m.select_job(&key) && super::header::archives_view_active(ctx) {
+                super::header::set_meshes_view(ctx, false);
+                // The centre draws the expanded texture first, so another one would hide the one clicked.
+                if m.expanded
+                    .as_ref()
+                    .is_some_and(|e| m.selection != crate::model::Selection::Item(e.clone()))
+                {
+                    m.collapse();
+                }
+            }
+        });
     }
     if let Some(p) = reveal {
         let _ = model.reveal(&p);
@@ -219,7 +231,8 @@ pub fn not_written_section(ui: &mut egui::Ui, model: &mut AppModel) {
             not_written_rows(ui, &mut model.export, rows, standing);
             if listed > 0 {
                 let (_, ticked) = model.export.not_written_texts.counts();
-                (overwrite, keep) = not_written_buttons(ui, ticked, listed, stale);
+                let archives = super::header::archives_view_active(ui.ctx());
+                (overwrite, keep) = not_written_buttons(ui, ticked, listed, stale, archives);
             }
         });
     if overwrite {
@@ -345,24 +358,33 @@ fn not_written_row(
 
 /// **Overwrite {k} selected file(s)** (disabled at 0 and when stale) and **Keep these {n} file(s)** (disabled when
 /// stale), each a pointer click only (`pointer_click`). `k` is the kept count of ticked rows (FS-C72), `n` the list's
-/// length. Returns (overwrite, keep).
-fn not_written_buttons(ui: &mut egui::Ui, k: usize, n: usize, stale: bool) -> (bool, bool) {
+/// length. Returns (overwrite, keep). Overwrite starts a project export, which Archives keeps out (Note IN12), so it
+/// is not drawn there (`archives`).
+fn not_written_buttons(
+    ui: &mut egui::Ui,
+    k: usize,
+    n: usize,
+    stale: bool,
+    archives: bool,
+) -> (bool, bool) {
     let mut out = (false, false);
     ui.horizontal(|ui| {
-        let text = format!(
-            "Overwrite {}",
-            counted(k, "selected file", "selected files")
-        );
-        let b = egui::Button::new(text).stroke(egui::Stroke::new(1.5, super::status::RED));
-        let r = ui.add_enabled(!stale && k > 0, b);
-        let off = if stale {
-            Some(STALE)
-        } else if k == 0 {
-            Some(NO_TICK_HOVER)
-        } else {
-            None
-        };
-        out.0 = pointer_click(ui, r, off);
+        if !archives {
+            let text = format!(
+                "Overwrite {}",
+                counted(k, "selected file", "selected files")
+            );
+            let b = egui::Button::new(text).stroke(egui::Stroke::new(1.5, super::status::RED));
+            let r = ui.add_enabled(!stale && k > 0, b);
+            let off = if stale {
+                Some(STALE)
+            } else if k == 0 {
+                Some(NO_TICK_HOVER)
+            } else {
+                None
+            };
+            out.0 = pointer_click(ui, r, off);
+        }
         let text = if n == 1 {
             "Keep this file".to_string()
         } else {

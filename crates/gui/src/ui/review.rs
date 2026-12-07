@@ -911,9 +911,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 if ui.button("Close").clicked() {
                     act = Some(Act::Close);
                 }
+                // Note IN12: the bottom bar shows in Archives, whose action guard keeps project writes out, so Review's
+                // Export is not drawn there.
+                let archives = super::header::archives_view_active(ui.ctx());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let button = egui::Button::new(m.review_button_text());
                     match &gate {
+                        Ok(_) if archives => {}
                         Ok(_) => {
                             let r = ui.add(button.fill(ui.visuals().selection.bg_fill));
                             // Note FC8: a focused field commits on the press; the release exports.
@@ -923,7 +927,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             }
                         }
                         Err(why) => {
-                            ui.add_enabled(false, button).on_disabled_hover_text(why);
+                            if !archives {
+                                ui.add_enabled(false, button).on_disabled_hover_text(why);
+                            }
                             // Note FP8: the Blockers column already lists these two reasons.
                             let listed = toml_row.as_deref() == Some(why.as_str())
                                 || preset_row.as_ref().is_some_and(|(t, _)| t == why);

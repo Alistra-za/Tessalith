@@ -11,7 +11,7 @@ use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
-use vfs::pack::{default_name, too_big_needs, ForeignFile, PackError, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
 
 macro_rules! out {
@@ -345,10 +345,10 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     let pack = &rep.pack;
     for ar in &pack.archives {
         out!(
-            "{}  {:.1} MiB  {} files ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
+            "{}  {:.1} MiB  {} ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
             ar.file_name,
             ar.bytes as f64 / MIB,
-            ar.files,
+            files(ar.files),
             ar.lz4,
             ar.stored,
             ar.archive_flags,
@@ -364,7 +364,7 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     for r in &pack.removed {
         out!("removed {r}");
     }
-    out!("loose: {} files", pack.loose.len());
+    out!("loose: {}", files(pack.loose.len()));
     for l in &pack.loose {
         out!(
             "{}",
@@ -401,7 +401,12 @@ fn create_row(file: &ForeignFile) -> String {
             format!("{} B, {time}", seen.len)
         },
     );
-    let mut row = format!("{} ({metadata}, {}", file.path.display(), file.why);
+    let fate = match file.fate {
+        Some(Fate::Replaced) => "will be replaced, ",
+        Some(Fate::ReplacedOrRemoved) => "will be replaced or removed, ",
+        None => "",
+    };
+    let mut row = format!("{} ({fate}{metadata}, {}", file.path.display(), file.why);
     if !file.also_listed_by.is_empty() {
         let _ = write!(row, "; also listed by {}", file.also_listed_by.join(", "));
     }
@@ -490,10 +495,14 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
     }
 }
 
+fn files(n: usize) -> String {
+    format!("{n} file{}", if n == 1 { "" } else { "s" })
+}
+
 fn summary(rep: &ExtractReport, dest: &Path) {
     out!(
-        "extracted {} files ({:.1} MiB) to {}",
-        rep.written + rep.replaced,
+        "extracted {} ({:.1} MiB) to {}",
+        files(rep.written + rep.replaced),
         rep.bytes as f64 / MIB,
         dest.display()
     );
@@ -565,6 +574,7 @@ mod tests {
         use vfs::pack::{ForeignFile, ForeignWhy};
 
         let (code, text) = create_error_text(&CreateError::Foreign(vec![ForeignFile {
+            fate: None,
             name: "x.bsa".into(),
             path: "release/x.bsa".into(),
             seen: None,

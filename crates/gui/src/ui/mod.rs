@@ -174,7 +174,7 @@ pub(crate) fn new_project_line(ui: &mut egui::Ui, model: &mut AppModel) {
 }
 
 /// A pending or visible modal owns the window, including Explorer and in-app drops (Note JW2).
-fn drop_blocked(
+pub(crate) fn drop_blocked(
     ctx: &egui::Context,
     model: &AppModel,
     drops: &sets_column::DropState,
@@ -248,11 +248,11 @@ pub fn draw_with_scan(
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
     model.nav.cols = 0;
     if let Some(m) = scan {
-        header::draw(ui, model, Some(&mut *m), None);
+        header::draw(ui, model, Some(&mut *m));
         new_project_line(ui, model);
         scan_feedback(ui, m);
     } else {
-        header::draw(ui, model, None, None);
+        header::draw(ui, model, None);
         new_project_line(ui, model);
     }
     // A9: what is left under the header and the scan row, for windows that must not cover them.
@@ -404,6 +404,30 @@ pub(crate) fn commit_click(
     }
 }
 
+/// The accent (Note IN13): `b` filled with the selection colour, the header Review button's fill. It is the one place
+/// that colour is chosen for a button, and a page gives it to one control per state.
+pub(crate) fn accent_fill<'a>(ui: &egui::Ui, b: egui::Button<'a>) -> egui::Button<'a> {
+    b.fill(ui.visuals().selection.bg_fill)
+}
+
+/// The height of an accent button: two rows, what the header's Review button rests at.
+pub(crate) fn accent_height(ui: &egui::Ui) -> f32 {
+    2.0 * ui.spacing().interact_size.y
+}
+
+/// The ring a keyboard-focused accent button wears: 2 px in the selection stroke's colour, outside the button, since
+/// the button's own focus stroke is as light as the fill it sits on.
+pub(crate) fn accent_focus_ring(ui: &egui::Ui, r: &egui::Response) {
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            r.rect.expand(2.0),
+            ui.visuals().widgets.inactive.corner_radius,
+            egui::Stroke::new(2.0, ui.visuals().selection.stroke.color),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 /// E28: names an input widget for AccessKit (screen readers, kittest finders) when nothing visible beside it does.
 /// The name says what the field is for; a combo's choice and a box's text stay its value. It wins over the hover
 /// sentence egui 0.37 copies into an empty name in either order: the hover fills only an empty name
@@ -458,12 +482,15 @@ pub fn set_editor_shown(model: &AppModel, three_d: bool) -> bool {
                 && model.resolved_selection().index.is_some())
 }
 
-/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project. Note IL4: none in
-/// Archives, where nothing they act on is shown.
+/// GH8: a pending NIF edit in Meshes uses the header and bottom tabs without a texture project. Note IL4: no header
+/// edit controls in Archives, where nothing they act on is shown; the bottom bar stays (`bottom_bar_visible`).
 fn edit_controls_visible(ctx: &egui::Context, model: &AppModel) -> bool {
-    !header::archives_view_active(ctx)
-        && (model.root.is_some()
-            || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty()))
+    !header::archives_view_active(ctx) && bottom_bar_visible(ctx, model)
+}
+
+/// The bottom bar's rule, the same in every view (Note IN12).
+fn bottom_bar_visible(ctx: &egui::Context, model: &AppModel) -> bool {
+    model.root.is_some() || (header::meshes_view_active(ctx) && !model.nif_review_rows().is_empty())
 }
 
 pub fn no_project_banner(ui: &mut egui::Ui, model: &mut AppModel) {

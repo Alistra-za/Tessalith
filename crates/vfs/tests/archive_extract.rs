@@ -643,7 +643,7 @@ fn two_names_for_one_file_write_the_first() {
         assert_eq!(std::fs::read(&leaf).unwrap(), f.es[0].data, "pre {pre}");
         assert_eq!(
             row(&r, 1).why,
-            Why::SamePath("longfoldername\\x.nif".into()),
+            Why::Blocked("another entry writes to the same destination".into()),
             "pre {pre}"
         );
         assert_eq!(r.written + r.replaced, 1, "pre {pre}");
@@ -707,7 +707,10 @@ fn two_names_for_one_file_write_the_first() {
     assert_eq!((r.written, r.replaced), (0, 1), "{r:?}");
     assert_eq!(staged, [0]);
     assert_eq!(std::fs::read(f.target(0)).unwrap(), f.es[0].data);
-    assert_eq!(row(&r, 1).why, Why::SamePath("d\\longfilename.nif".into()));
+    assert_eq!(
+        row(&r, 1).why,
+        Why::Blocked("another entry writes to the same destination".into())
+    );
 }
 
 #[test]

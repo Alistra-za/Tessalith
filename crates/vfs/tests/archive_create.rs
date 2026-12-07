@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
-    CreateOptions, CreateReport, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
+    CreateOptions, CreateReport, Fate, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
 use vfs::bsa_write::{Body, Entry, Layout, NameError, Tally};
@@ -260,6 +260,8 @@ fn usage(r: Result<CreateReport, CreateError>) -> String {
     }
 }
 
+// Guard (Archives redesign): sound, scripts and interface files are never compressed; only `meshes\` and `textures\`
+// entries are LZ4. The loop below reopens the archive and checks each entry's flag by stored name.
 #[test]
 fn everything_fits_in_one_archive() {
     let fx = Fx::new();
@@ -766,7 +768,9 @@ fn the_loader_plugin_switch_writes_the_base_plugin() {
     assert_eq!(r.plugins, ["X.esp"]);
     assert_eq!(fx.record_files(), ["X.bsa", "X.esp"]);
     assert!(
-        !r.warnings.iter().any(|w| w.contains("load only beside")),
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("The game loads these archives only if")),
         "{:?}",
         r.warnings
     );
@@ -1091,6 +1095,38 @@ fn a_rerun_with_fewer_archives_removes_its_own() {
     assert_eq!(fx.read("Y.bsa"), y);
     assert_eq!(fx.read("notes.txt"), b"mine");
     assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+/// Create says when the game loads the archives; Pack's own warning keeps its bytes (Pack never changes).
+#[test]
+fn create_and_pack_word_the_loader_warning_apart() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\n.nif", &noise(1000, 1));
+    let r = run(&fx.opts()).unwrap();
+    assert_eq!(
+        r.pack.warnings,
+        ["The game loads these archives only if a plugin named X.esp (or .esm, .esl) is active."]
+    );
+    let line = r.saving_line().unwrap();
+    assert!(line.starts_with("Packed 1 file: "), "{line}");
+
+    let pack_in = fx.root.join("PackMod");
+    let p = pack_in.join(r"textures\p\a.dds");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, noise(1000, 2)).unwrap();
+    let po = PackOptions {
+        input: pack_in,
+        name: "X".into(),
+        dest: fx.root.join("packed"),
+        max_size: DEFAULT_MAX_SIZE,
+        keep_main_free: false,
+        loader_plugin: false,
+    };
+    let r = pack(&po, &|| false, &mut |_| {}).unwrap();
+    assert_eq!(
+        r.warnings,
+        ["these archives load only beside a plugin named X.esp, .esm or .esl"]
+    );
 }
 
 #[test]
@@ -1954,7 +1990,7 @@ fn rule_warnings_lead_and_the_run_leaves_out_what_it_says() {
         r.pack.warnings,
         [
             TEXTURES_WARNING,
-            "these archives load only beside a plugin named X.esp, .esm or .esl"
+            "The game loads these archives only if a plugin named X.esp (or .esm, .esl) is active."
         ]
     );
     let out: Vec<(String, LooseReason)> = rows(&r.pack.loose)
@@ -2207,6 +2243,117 @@ fn a_survey_counts_like_the_run() {
             picked: 0
         }
     );
+}
+
+/// The mixed folder's eligible files by top folder: textures 3, source 2, and meshes, sound, scripts and interface 1
+/// each; only the first three by rank are kept, and a cancelled survey has none to keep.
+#[test]
+fn a_survey_counts_top_folders() {
+    let (_fx, o) = mixed_with(&[], &[]);
+    let s = survey_of(&o);
+    assert_eq!(s.eligible, 9, "{s:?}");
+    assert_eq!(
+        s.top_folders,
+        [
+            ("textures".to_string(), 3),
+            ("source".to_string(), 2),
+            ("interface".to_string(), 1)
+        ]
+    );
+    assert_eq!(s.folder_count, 6);
+    survey_cancelled(&o);
+}
+
+/// Ties go by name, a name keeps the spelling it was found in, and a left-out file counts for no folder.
+#[test]
+fn top_folders_tie_by_name_and_keep_their_spelling() {
+    let (_fx, o) = mixed_with(&[r"source\**"], &[]);
+    let s = survey_of(&o);
+    assert_eq!(s.folder_count, 5, "source is left out: {s:?}");
+    assert_eq!(s.top_folders[0], ("textures".to_string(), 3));
+    let fx = Fx::new();
+    for f in [r"Zeta\a.bin", r"alpha\a.bin", r"Mid\a.bin", r"beta\a.bin"] {
+        fx.add(f, b"x");
+    }
+    let s = survey_of(&fx.opts());
+    assert_eq!(
+        s.top_folders,
+        [
+            ("alpha".to_string(), 1),
+            ("beta".to_string(), 1),
+            ("Mid".to_string(), 1)
+        ],
+        "ranked by lowercase name, spelled as found"
+    );
+    assert_eq!(s.folder_count, 4);
+}
+
+/// T18-04: a stop raised by the final progress call still cancels when no folder has an eligible file.
+#[test]
+fn a_stop_in_the_final_progress_call_cancels_a_root_only_survey() {
+    let fx = Fx::new();
+    fx.add("readme.txt", b"x");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let r = vfs::archive::survey(&fx.opts(), &|| stop.load(Ordering::SeqCst), &mut |_| {
+        stop.store(true, Ordering::SeqCst)
+    });
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+}
+
+/// The ranking pass checks the cancel flag too: after the walk's own checks, one at its first folder and one at the
+/// 1,025th. 1,100 folders of one file each: the walk makes 1 + 1,100 pops and 2,200 entries, so 3,301 checks.
+#[test]
+fn a_survey_stops_while_it_ranks_the_folders() {
+    let fx = Fx::new();
+    for i in 0..1100 {
+        fx.add(&format!("f{i:04}\\a.bin"), b"x");
+    }
+    // Armed by the walk's final progress call (2,200 entries); from then on only the ranking pass checks, and the
+    // second of its checks (at folder 1,024) cancels.
+    let armed = std::sync::atomic::AtomicBool::new(false);
+    let checks = AtomicUsize::new(0);
+    // A survey that is never stopped: the ranking pass makes three armed checks (folder 0, folder 1,024, the return),
+    // so the cancelling run below cannot reach its second check through a different one.
+    let counted = AtomicUsize::new(0);
+    let armed_ok = std::sync::atomic::AtomicBool::new(false);
+    vfs::archive::survey(
+        &fx.opts(),
+        &|| {
+            if armed_ok.load(Ordering::SeqCst) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            false
+        },
+        &mut |n| {
+            if n == 2200 {
+                armed_ok.store(true, Ordering::SeqCst);
+            }
+        },
+    )
+    .expect("the unstopped survey succeeds");
+    assert_eq!(
+        counted.load(Ordering::SeqCst),
+        3,
+        "folder 0, folder 1,024 and the final check"
+    );
+    let r = vfs::archive::survey(
+        &fx.opts(),
+        &|| armed.load(Ordering::SeqCst) && checks.fetch_add(1, Ordering::SeqCst) >= 1,
+        &mut |n| {
+            if n == 2200 {
+                armed.store(true, Ordering::SeqCst);
+            }
+        },
+    );
+    assert!(matches!(r, Err(PackError::Cancelled)), "{r:?}");
+    assert_eq!(
+        checks.load(Ordering::SeqCst),
+        2,
+        "folder 0 and folder 1,024"
+    );
+    let s = survey_of(&fx.opts());
+    assert_eq!(s.folder_count, 1100);
+    assert_eq!(s.top_folders.len(), 3);
 }
 
 #[test]
@@ -2524,6 +2671,73 @@ fn existing_archives_are_asked_about_before_any_read() {
     assert!(matches!(result, Err(CreateError::Declined(rows)) if rows == question));
     assert_eq!(listing(&fx.dest), old);
     assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn consent_rows_carry_their_fate() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let mut first = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        first = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(
+        first,
+        [
+            ("X.bsa".to_owned(), Some(Fate::Replaced)),
+            ("X - Textures.bsa".to_owned(), Some(Fate::ReplacedOrRemoved)),
+            ("X1.bsa".to_owned(), Some(Fate::ReplacedOrRemoved)),
+        ]
+    );
+
+    // The fate follows the name, not the row's place: with the main archive gone, the first row is a numbered one.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    std::fs::remove_file(fx.dest.join("X.bsa")).unwrap();
+    let mut rerun = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        rerun = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(
+        rerun,
+        [("X1.bsa".to_owned(), Some(Fate::ReplacedOrRemoved))]
+    );
+
+    // The second question names an archive the run writes, so it is always replaced.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X1.bsa", b"late");
+    let mut second = Vec::new();
+    let result = ask_with(&opts, TestHooks::default(), &mut |rows| {
+        if rows[0].name == "X.bsa" {
+            return true;
+        }
+        second = rows.iter().map(|r| (r.name.clone(), r.fate)).collect();
+        false
+    });
+    assert!(matches!(result, Err(CreateError::Declined(_))));
+    assert_eq!(second, [("X1.bsa".to_owned(), Some(Fate::Replaced))]);
+}
+
+#[test]
+fn refusal_rows_carry_no_fate() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"input");
+    std::fs::create_dir_all(fx.dest.join("X.bsa")).unwrap();
+    match run(&fx.opts()) {
+        Err(CreateError::Foreign(rows)) => {
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].why, ForeignWhy::NotAFile);
+            assert_eq!(rows[0].fate, None);
+        }
+        other => panic!("want Foreign, got {other:?}"),
+    }
 }
 
 #[test]
@@ -2961,7 +3175,7 @@ fn a_late_row_that_changes_before_hold_is_refused() {
         true
     });
     assert!(
-        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)]),
+        matches!(&result, Err(CreateError::Foreign(v)) if names_and_reasons(v) == [("X1.bsa", ForeignWhy::Changed)] && v[0].fate.is_none()),
         "{result:?}"
     );
     assert_eq!(fx.read("X1.bsa"), bytes);

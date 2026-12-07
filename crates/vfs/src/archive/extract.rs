@@ -16,7 +16,7 @@ use tempfile::NamedTempFile;
 pub enum UnsafeName {
     #[error("an empty path part")]
     Empty,
-    #[error("a `.` or `..` part")]
+    #[error("a . or .. part")]
     Dots,
     #[error("starts with a separator")]
     Rooted,
@@ -28,7 +28,7 @@ pub enum UnsafeName {
     Control,
     #[error("a part ends with a dot or a space")]
     Trailing,
-    #[error("`{0}` is a Windows device name")]
+    #[error("{0} is a Windows device name")]
     Device(String),
     #[error("a part longer than 255 characters")]
     TooLong,
@@ -133,8 +133,10 @@ impl std::fmt::Display for Why {
         match self {
             Why::Exists(_) => f.write_str("a different file is there"),
             Why::Appeared => f.write_str("a file appeared there during this run"),
-            Why::Unsafe(e) => write!(f, "the stored name is not safe to write ({e})"),
-            Why::SamePath(s) => write!(f, "{s} extracts to the same path"),
+            Why::Unsafe(e) => write!(f, "the name in the archive is not safe to write ({e})"),
+            Why::SamePath(_) => {
+                f.write_str("skipped, the archive holds another file with this name")
+            }
             Why::Blocked(t) | Why::Corrupt(t) | Why::Io(t) => f.write_str(t),
         }
     }
@@ -177,7 +179,7 @@ pub fn plan_extract(
                 item: c.item,
                 stored: archive.stored_name(c.item),
                 rel: Some(c.rel),
-                why: block.why(archive),
+                why: block.why(archive, c.item),
             }),
         }
     }
@@ -539,7 +541,7 @@ fn run(
             }
             match tree.claim(&key, c.item) {
                 Ok(()) => Ok((at, depth)),
-                Err(b) => Err(b.why(archive)),
+                Err(b) => Err(b.why(archive, c.item)),
             }
         });
         match found {
@@ -1036,17 +1038,25 @@ enum Block {
     FolderAsFile,
 }
 
+/// Folds a stored name as `Tree` compares its parts: `str::to_lowercase`, `\` separators.
+fn fold(stored: &str) -> String {
+    stored.to_lowercase().replace('/', "\\")
+}
+
 struct Blocked {
     kind: Block,
     first: usize,
 }
 
 impl Blocked {
-    /// The reason, naming the earlier entry's stored name.
-    fn why(&self, archive: &Archive) -> Why {
+    /// The reason. Two entries whose stored names fold to one name are the archive holding that name twice, and the row
+    /// names the earlier one; two different names on one destination are a physical alias (a Windows short name), and the
+    /// message omits the earlier spelling: the folded names differ, so `Why::SamePath` would claim a duplicate that is not one.
+    fn why(&self, archive: &Archive, item: usize) -> Why {
         let first = archive.stored_name(self.first);
         match self.kind {
-            Block::Same => Why::SamePath(first),
+            Block::Same if fold(&first) == fold(&archive.stored_name(item)) => Why::SamePath(first),
+            Block::Same => Why::Blocked("another entry writes to the same destination".into()),
             Block::FileAsFolder => {
                 Why::Blocked(format!("{first} is a file where this entry needs a folder"))
             }

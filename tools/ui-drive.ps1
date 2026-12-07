@@ -18,7 +18,8 @@ Wrapper around the headless UI driver (crates/gui/tests/ui_drive, Note HM). Usag
                              second size, and a `filter` finding from two oracles at a third size: expects 5 rows.
 
 Environment variables of the `archives` fixture, read by the driver's main only, and only for an `archives` run (Note IM1):
-  SDC_ARCHIVES_BSA           a folder of real .bsa files; each is copied into the fixture's bsa\ (the folder is only read).
+  SDC_ARCHIVES_BSA           a folder of real .bsa files; every .bsa in whatever folder it names is copied into the fixture's
+                             bsa\, with no filter on what the folder is (the folder is only read).
   SDC_ARCHIVES_CRAFTED       a folder path that does not exist yet; the driver creates it and fills it with the fixture's
                              generated files for the CLI before the run, and fails when the folder already exists.
 #>
