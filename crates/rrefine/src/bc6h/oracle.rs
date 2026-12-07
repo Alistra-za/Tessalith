@@ -1,6 +1,6 @@
 //! Reference inputs and outputs for BC6H kernel differential tests.
 
-use super::block::{decode, pack, unpack};
+use super::block::{decode, pack, unpack, MODES};
 use super::metric::{Hdr, InRange, Metric};
 use crate::Rgb;
 
@@ -17,6 +17,13 @@ pub fn decode_block(base: &[u8; 16]) -> Option<[Rgb; 16]> {
 /// Pack the model read from a valid unsigned BC6H block.
 pub fn repack(base: &[u8; 16]) -> Option<[u8; 16]> {
     pack(&unpack(base).ok()?).ok()
+}
+
+/// The region count (1 or 2) and partition (0 for one region) of a valid unsigned BC6H block.
+pub fn regions_and_part(base: &[u8; 16]) -> Option<(u8, u8)> {
+    unpack(base)
+        .ok()
+        .map(|model| (MODES[usize::from(model.mode)].regions, model.part))
 }
 
 /// Sum the exact Grid errors from already scaled source values.

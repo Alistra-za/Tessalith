@@ -298,7 +298,8 @@ impl Bc6hRefineItems {
 /// BC6H Max refine of one 4-row band of a `width`-wide RGBA16F mip (raw half bits, row-major): `out` holds the band's
 /// ISPC base blocks in raster order and is rewritten in place. A block that does not unpack (a reserved mode) is left.
 /// On the value route every block that unpacks and is not kept takes `rrefine`'s MaxValue joint search; the peak route
-/// makes no move yet (the `shortcut:` in `RefineBlocksBC6H_ispc`), so its blocks keep their bytes.
+/// makes no move yet (the `shortcut:` in `RefineBlocksBC6H_ispc`), so its blocks keep their bytes. The kernel takes
+/// the blocks grouped by region count and partition (`bc6h_band_key`), which writes the bytes raster order writes.
 /// Panics when `width` is not a positive multiple of 4, a slice has the wrong length (`rgba_f16` 4 rows, `out` 16 bytes
 /// per block, `tones` 0x7C00 rows, every other slice one entry per block), a peak-route source RGB half exceeds
 /// `0x7BFF`, or the band exceeds the kernel's 32-bit offsets.
@@ -326,15 +327,22 @@ pub fn bc6h_refine_band_on(
         "this CPU cannot run the {target:?} BC6H path"
     );
     let peak = matches!(refine, Bc6hRefine::Peak { .. });
-    refine_band(
-        rgba_f16,
-        width,
-        out,
-        refine,
-        items.mask(peak),
-        None,
-        forced(target),
-    );
+    let run = Run {
+        items: items.mask(peak),
+        grouped: true,
+        shim: forced(target),
+    };
+    refine_band(rgba_f16, width, out, refine, None, run);
+}
+
+/// Test only. The order `bc6h_refine_band_probe_order_on` hands a band's blocks to the kernel in.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bc6hBandOrder {
+    /// Production's order: by group key (region count and partition), raster order within a key.
+    Grouped,
+    /// Raster order, with no permuted copies.
+    Raster,
 }
 
 /// Test only. `bc6h_refine_band_on` with any item mask, returning the kernel's per-block report: the error of the block
@@ -350,22 +358,140 @@ pub fn bc6h_refine_band_probe_on(
     items: u32,
     target: IspcTarget,
 ) -> Vec<Bc6hRefineProbe> {
+    bc6h_refine_band_probe_order_on(
+        rgba_f16,
+        width,
+        out,
+        refine,
+        items,
+        target,
+        Bc6hBandOrder::Grouped,
+    )
+}
+
+/// Test only. `bc6h_refine_band_probe_on` with the blocks handed to the kernel in `order`; blocks and probes come
+/// back in raster order either way.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_refine_band_probe_order_on(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    refine: Bc6hRefine<'_>,
+    items: u32,
+    target: IspcTarget,
+    order: Bc6hBandOrder,
+) -> Vec<Bc6hRefineProbe> {
     assert!(
         target.supported(),
         "this CPU cannot run the {target:?} BC6H path"
     );
     let (_, _, blocks) = check_band(rgba_f16, width, out);
     let mut probe = vec![Bc6hRefineProbe::default(); blocks];
-    refine_band(
-        rgba_f16,
-        width,
-        out,
-        refine,
+    let run = Run {
         items,
-        Some(&mut probe),
-        forced(target),
-    );
+        grouped: order == Bc6hBandOrder::Grouped,
+        shim: forced(target),
+    };
+    refine_band(rgba_f16, width, out, refine, Some(&mut probe), run);
     probe
+}
+
+/// Test only. The group key `refine_band` sorts a block by: 67 for a kept block or a reserved mode, otherwise
+/// `(no_repick ? 34 : 0) + (one region ? 0 : 1 + partition)`.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_band_key(block: &[u8; 16], keep: bool, no_repick: bool) -> u8 {
+    band_key(block, flag_byte(keep, no_repick))
+}
+
+/// Test only. The block order `refine_band` hands the kernel for a band of `blocks` (16 bytes each) with these flags.
+/// Panics when a slice has the wrong length.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_band_order(blocks: &[u8], keep: &[bool], no_repick: &[bool]) -> Vec<u32> {
+    band_order(blocks, &hook_flags(blocks, keep, no_repick))
+}
+
+/// Test only. The flag bytes (bit 0 keep, bit 1 no re-pick) `refine_band` hands the kernel, in its block order.
+/// Panics when a slice has the wrong length.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_band_permuted_flags(blocks: &[u8], keep: &[bool], no_repick: &[bool]) -> Vec<u8> {
+    let flags = hook_flags(blocks, keep, no_repick);
+    permuted(&flags, &band_order(blocks, &flags))
+}
+
+#[cfg(feature = "test-hooks")]
+fn hook_flags(blocks: &[u8], keep: &[bool], no_repick: &[bool]) -> Vec<u8> {
+    assert_eq!(blocks.len() % 16, 0, "blocks must be 16 bytes each");
+    assert_eq!(keep.len(), blocks.len() / 16, "one keep flag per block");
+    raster_flags(Some(keep), no_repick)
+}
+
+/// The kernel's flag byte: bit 0 keep, bit 1 no re-pick.
+fn flag_byte(keep: bool, no_repick: bool) -> u8 {
+    u8::from(keep) | u8::from(no_repick) << 1
+}
+
+/// One flag byte per block in raster order (one Vec per band); the peak route has no keep flags.
+fn raster_flags(keep: Option<&[bool]>, no_repick: &[bool]) -> Vec<u8> {
+    if let Some(keep) = keep {
+        assert_eq!(keep.len(), no_repick.len(), "one re-pick flag per block");
+    }
+    no_repick
+        .iter()
+        .enumerate()
+        .map(|(b, &n)| flag_byte(keep.is_some_and(|k| k[b]), n))
+        .collect()
+}
+
+/// Group keys run 0..BAND_KEYS (hand value: 34 per `no_repick` half, the last one for blocks the kernel leaves).
+const BAND_KEYS: usize = 68;
+
+/// The group key of a block with kernel flag byte `flag` (see `bc6h_band_key`). Blocks that share a key take the same
+/// branches through the kernel's search, so a gang of them does not diverge (plan 3.4-bc6h-ispc-refine, Task 5c).
+fn band_key(block: &[u8; 16], flag: u8) -> u8 {
+    const LEFT: u8 = BAND_KEYS as u8 - 1;
+    if flag & 1 != 0 {
+        return LEFT;
+    }
+    // The mode field (two bits below 2, else five; `rrefine` block.rs `unpack`, kernel.ispc `bc6r_mode_field`) and the
+    // partition at bits 77-81. `rrefine` is only a dev-dependency here, so the header is read again.
+    let v = u128::from_le_bytes(*block);
+    let two_regions = v & 3 < 2
+        || match v & 0x1f {
+            0x02 | 0x06 | 0x0a | 0x0e | 0x12 | 0x16 | 0x1a | 0x1e => true,
+            0x03 | 0x07 | 0x0b | 0x0f => false,
+            _ => return LEFT,
+        };
+    let shape = if two_regions {
+        1 + ((v >> 77) & 0x1f) as u8
+    } else {
+        0
+    };
+    34 * ((flag >> 1) & 1) + shape
+}
+
+/// The band's blocks in kernel order: a stable counting sort by `band_key`, so a key's blocks keep raster order and
+/// the order depends only on the band's own bytes and flags. One Vec per band; the counts live on the stack.
+fn band_order(out: &[u8], flags: &[u8]) -> Vec<u32> {
+    let blocks = out.as_chunks::<16>().0;
+    let mut start = [0u32; BAND_KEYS + 1];
+    for (block, &flag) in blocks.iter().zip(flags) {
+        start[usize::from(band_key(block, flag)) + 1] += 1;
+    }
+    for k in 1..=BAND_KEYS {
+        start[k] += start[k - 1];
+    }
+    let mut order = vec![0u32; blocks.len()];
+    for (b, (block, &flag)) in blocks.iter().zip(flags).enumerate() {
+        let slot = &mut start[usize::from(band_key(block, flag))];
+        order[*slot as usize] = b as u32;
+        *slot += 1;
+    }
+    order
+}
+
+/// `items` in kernel order.
+fn permuted<T: Copy>(items: &[T], order: &[u32]) -> Vec<T> {
+    order.iter().map(|&b| items[b as usize]).collect()
 }
 
 /// The row stride and width of a 4-row band as the kernel's `int`s. Panics when `width` is not a positive multiple of 4
@@ -397,23 +523,40 @@ fn check_band(rgba_f16: &[[u16; 4]], width: u32, out: &[u8]) -> (i32, i32, usize
     (stride, width_i, blocks)
 }
 
-/// The shim number is already validated by `forced` after `supported()`.
+/// How `refine_band` runs the kernel: the item mask, whether the blocks go in grouped order, and the shim number
+/// (validated by `forced` after `supported()`).
+struct Run {
+    items: u32,
+    grouped: bool,
+    shim: i32,
+}
+
+/// A band's per-block route inputs, in the block order the kernel is handed.
+#[derive(Clone, Copy)]
+enum Inputs<'a> {
+    Value {
+        src: &'a [[f32; 48]],
+    },
+    Peak {
+        tones: &'a [[f64; 13]],
+        mip_peak: f32,
+        qmask: &'a [u16],
+    },
+}
+
 fn refine_band(
     rgba_f16: &[[u16; 4]],
     width: u32,
     out: &mut [u8],
     refine: Bc6hRefine<'_>,
-    items: u32,
     probe: Option<&mut [Bc6hRefineProbe]>,
-    shim: i32,
+    run: Run,
 ) {
-    let (stride, width_i, blocks) = check_band(rgba_f16, width, out);
+    let (_, _, blocks) = check_band(rgba_f16, width, out);
     if let Some(probe) = &probe {
         assert_eq!(probe.len(), blocks, "one probe per block");
     }
-    // One flag byte per block (one Vec per band): bit 0 keep, bit 1 no re-pick.
-    let mut flags = vec![0u8; blocks];
-    let (peak, value_src, tones, qmask, mip_peak, no_repick) = match refine {
+    let (inputs, keep, no_repick) = match refine {
         Bc6hRefine::Value {
             src,
             keep,
@@ -421,17 +564,7 @@ fn refine_band(
         } => {
             assert_eq!(src.len(), blocks, "one value source per block");
             assert_eq!(keep.len(), blocks, "one keep flag per block");
-            for (f, &k) in flags.iter_mut().zip(keep) {
-                *f |= u8::from(k);
-            }
-            (
-                false,
-                src.as_ptr() as *const f32,
-                std::ptr::null(),
-                std::ptr::null(),
-                0.0,
-                no_repick,
-            )
+            (Inputs::Value { src }, Some(keep), no_repick)
         }
         Bc6hRefine::Peak {
             tones,
@@ -450,27 +583,130 @@ fn refine_band(
                 rgba_f16.iter().all(|p| p[..3].iter().all(|&h| h <= 0x7BFF)),
                 "a source RGB half exceeds 0x7BFF"
             );
-            (
-                true,
-                std::ptr::null(),
-                tones.as_ptr() as *const f64,
-                qmask.as_ptr(),
+            let inputs = Inputs::Peak {
+                tones,
                 mip_peak,
-                no_repick,
-            )
+                qmask,
+            };
+            (inputs, None, no_repick)
         }
     };
     assert_eq!(no_repick.len(), blocks, "one re-pick flag per block");
-    for (f, &n) in flags.iter_mut().zip(no_repick) {
-        *f |= u8::from(n) << 1;
+    let flags = raster_flags(keep, no_repick);
+    let order = run
+        .grouped
+        .then(|| band_order(out, &flags))
+        .filter(|order| order.iter().enumerate().any(|(k, &b)| b as usize != k));
+    let Some(order) = order else {
+        call_kernel(rgba_f16, width, out, &flags, inputs, probe, &run);
+        return;
+    };
+    // The kernel reads a block's inputs at its own position, so each input it reads is copied in kernel order (one
+    // buffer per input per band, never per block; plan Task 5c's exception to "no clone of the band").
+    let blocks_in = out.as_chunks::<16>().0;
+    let mut kernel_out = permuted(blocks_in, &order);
+    let kernel_flags = permuted(&flags, &order);
+    let (kernel_src, kernel_qmask, kernel_rgba);
+    let (rgba, inputs) = match inputs {
+        // The value route never reads the surface.
+        Inputs::Value { src } => {
+            kernel_src = permuted(src, &order);
+            (rgba_f16, Inputs::Value { src: &kernel_src })
+        }
+        Inputs::Peak {
+            tones,
+            mip_peak,
+            qmask,
+        } => {
+            kernel_qmask = permuted(qmask, &order);
+            kernel_rgba = permuted_rows(rgba_f16, width as usize, &order);
+            let inputs = Inputs::Peak {
+                tones,
+                mip_peak,
+                qmask: &kernel_qmask,
+            };
+            (&kernel_rgba[..], inputs)
+        }
+    };
+    let mut kernel_probe = probe
+        .as_ref()
+        .map(|_| vec![Bc6hRefineProbe::default(); blocks]);
+    call_kernel(
+        rgba,
+        width,
+        kernel_out.as_flattened_mut(),
+        &kernel_flags,
+        inputs,
+        kernel_probe.as_deref_mut(),
+        &run,
+    );
+    let blocks_out = out.as_chunks_mut::<16>().0;
+    for (k, &b) in order.iter().enumerate() {
+        blocks_out[b as usize] = kernel_out[k];
+    }
+    if let (Some(probe), Some(kernel_probe)) = (probe, kernel_probe) {
+        for (k, &b) in order.iter().enumerate() {
+            probe[b as usize] = kernel_probe[k];
+        }
+    }
+}
+
+/// The band's 4 rows with each block's 4x4 texels moved to its position in `order`.
+fn permuted_rows(rgba_f16: &[[u16; 4]], width: usize, order: &[u32]) -> Vec<[u16; 4]> {
+    let mut rows = Vec::with_capacity(rgba_f16.len());
+    for row in rgba_f16.chunks_exact(width) {
+        for &b in order {
+            let x = 4 * b as usize;
+            rows.extend_from_slice(&row[x..x + 4]);
+        }
+    }
+    rows
+}
+
+/// One kernel call over a band whose blocks, flags, route inputs and probes share one block order.
+fn call_kernel(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    flags: &[u8],
+    inputs: Inputs<'_>,
+    probe: Option<&mut [Bc6hRefineProbe]>,
+    run: &Run,
+) {
+    let (stride, width_i, blocks) = check_band(rgba_f16, width, out);
+    assert_eq!(flags.len(), blocks, "one flag per block");
+    let (peak, value_src, tones, qmask, mip_peak) = match inputs {
+        Inputs::Value { src } => {
+            assert_eq!(src.len(), blocks, "one value source per block");
+            let src = src.as_ptr() as *const f32;
+            (false, src, std::ptr::null(), std::ptr::null(), 0.0)
+        }
+        Inputs::Peak {
+            tones,
+            mip_peak,
+            qmask,
+        } => {
+            assert_eq!(qmask.len(), blocks, "one qualification mask per block");
+            assert_eq!(
+                tones.len(),
+                BC6H_TONE_ROWS,
+                "the tone table has 0x7C00 rows"
+            );
+            let tones = tones.as_ptr() as *const f64;
+            (true, std::ptr::null(), tones, qmask.as_ptr(), mip_peak)
+        }
+    };
+    if let Some(probe) = &probe {
+        assert_eq!(probe.len(), blocks, "one probe per block");
     }
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
     // `out` holds 16 bytes per block, which the kernel reads and rewrites; `flags` one byte per block; on the value
     // route `value_src` holds 48 floats per block and `tones` and `qmask` are null, which the kernel does not read
-    // there; on the peak route `tones` has 0x7C00 rows of 13, every half the kernel looks up in it is at most 0x7BFF,
-    // `qmask` holds one mask per block and `value_src` is null; a given `probe` holds one 112-byte probe per block (the
-    // layout the shim asserts), and a null one is not written (all asserted above); the offsets fit 32 bits
-    // (`band_geometry`); the shim number was validated by `forced` after `supported()`.
+    // there; on the peak route `tones` has 0x7C00 rows of 13, every half the kernel looks up in it is at most 0x7BFF
+    // (`refine_band` asserts it on the band these rows are, or are copied from), `qmask` holds one mask per block and
+    // `value_src` is null; a given `probe` holds one 112-byte probe per block (the layout the shim asserts), and a
+    // null one is not written (lengths asserted above); the offsets fit 32 bits (`band_geometry`); the shim number was
+    // validated by `forced` after `supported()`.
     unsafe {
         ffi::sdc_bc6h_refine(
             rgba_f16.as_ptr() as *const u16,
@@ -483,10 +719,10 @@ fn refine_band(
             tones,
             qmask,
             mip_peak,
-            items as i32,
+            run.items as i32,
             0,
             probe.map_or(std::ptr::null_mut(), |p| p.as_mut_ptr()),
-            shim,
+            run.shim,
         )
     };
 }

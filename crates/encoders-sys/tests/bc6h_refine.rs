@@ -10,16 +10,17 @@
 //! search check adds `kernel_worse=<k> max_rel_err=<r>`, the quality effect of its mismatches.
 
 use encoders_sys::{
-    bc6h_compress_rows_on, bc6h_metric_probe_on, bc6h_refine_band, bc6h_refine_band_on,
-    bc6h_refine_band_probe_on, ispc_target, Bc6hLevel, Bc6hMetricProbeInputs, Bc6hRefine,
-    Bc6hRefineItems, Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
+    bc6h_band_key, bc6h_band_order, bc6h_band_permuted_flags, bc6h_compress_rows_on,
+    bc6h_metric_probe_on, bc6h_refine_band, bc6h_refine_band_on, bc6h_refine_band_probe_on,
+    bc6h_refine_band_probe_order_on, ispc_target, Bc6hBandOrder, Bc6hLevel, Bc6hMetricProbeInputs,
+    Bc6hRefine, Bc6hRefineItems, Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, random_block, value_cases, ValueCase,
 };
 use rrefine::bc6h::oracle::{
-    decode_block, guard_floors, hdr_error, refine_value_block_items, repack, value_error,
-    ITEM_JOINT,
+    decode_block, guard_floors, hdr_error, refine_value_block_items, regions_and_part, repack,
+    value_error, ITEM_JOINT,
 };
 use rrefine::bc6h::{peak_qmask, tone_table, value_grid_source};
 use rrefine::{h2f, Rgb};
@@ -538,10 +539,31 @@ fn refine(
     items: u32,
     target: IspcTarget,
 ) -> (Vec<[u8; 16]>, Vec<Bc6hRefineProbe>) {
+    let no_repick = vec![true; blocks.len()];
+    refine_in(
+        blocks,
+        route,
+        mip_peak,
+        items,
+        target,
+        &no_repick,
+        Bc6hBandOrder::Grouped,
+    )
+}
+
+/// `refine` with these re-pick flags and the blocks handed to the kernel in `order`.
+fn refine_in(
+    blocks: &[Block],
+    route: Route,
+    mip_peak: f32,
+    items: u32,
+    target: IspcTarget,
+    no_repick: &[bool],
+    order: Bc6hBandOrder,
+) -> (Vec<[u8; 16]>, Vec<Bc6hRefineProbe>) {
     let srcs: Vec<_> = blocks.iter().map(|b| b.src).collect();
     let (rgba, width) = band_of(&srcs);
     let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
-    let no_repick = vec![true; blocks.len()];
     let value_src: Vec<_> = srcs.iter().map(widened).collect();
     let keep: Vec<_> = blocks.iter().map(|b| b.keep).collect();
     let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
@@ -549,16 +571,17 @@ fn refine(
         Route::Value => Bc6hRefine::Value {
             src: &value_src,
             keep: &keep,
-            no_repick: &no_repick,
+            no_repick,
         },
         Route::Peak => Bc6hRefine::Peak {
             tones: tone_table(),
             mip_peak,
             qmask: &qmask,
-            no_repick: &no_repick,
+            no_repick,
         },
     };
-    let probe = bc6h_refine_band_probe_on(&rgba, width, &mut out, refine, items, target);
+    let probe =
+        bc6h_refine_band_probe_order_on(&rgba, width, &mut out, refine, items, target, order);
     (out.as_chunks::<16>().0.to_vec(), probe)
 }
 
@@ -771,6 +794,187 @@ fn a_band_of_mixed_regions_matches_block_by_block() {
                         }
                     }
                 }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The first `random_block` of a two-region `mode` whose partition (`rrefine`'s unpack) is `part`, from seed `from`.
+fn block_with_part(mode: u8, part: u8, from: u64) -> [u8; 16] {
+    (from..from + 100_000)
+        .map(|seed| random_block(seed, mode))
+        .find(|b| regions_and_part(b) == Some((2, part)))
+        .expect("a block with the partition")
+}
+
+#[test]
+fn the_group_key_reads_mode_and_partition() {
+    let mut drawn = [false; 32];
+    for mode in 0..14u8 {
+        for seed in 0..512u64 {
+            let base = random_block(seed, mode);
+            let (regions, part) = regions_and_part(&base).expect("a random block unpacks");
+            if regions == 2 {
+                drawn[usize::from(part)] = true;
+            }
+            for no_repick in [false, true] {
+                let want = 34 * u8::from(no_repick) + if regions == 1 { 0 } else { 1 + part };
+                let got = bc6h_band_key(&base, false, no_repick);
+                assert_eq!(got, want, "mode {mode} seed {seed} no_repick {no_repick}");
+                let kept = bc6h_band_key(&base, true, no_repick);
+                assert_eq!(
+                    kept, 67,
+                    "kept, mode {mode} seed {seed} no_repick {no_repick}"
+                );
+            }
+        }
+    }
+    assert!(drawn.iter().all(|&d| d), "a partition was never drawn");
+    for field in RESERVED_FIELDS {
+        for seed in 0..512u64 {
+            let mut base = random_block(seed, (seed % 14) as u8);
+            base[0] = (base[0] & !0x1f) | field;
+            assert_eq!(regions_and_part(&base), None);
+            for (keep, no_repick) in [(false, false), (false, true), (true, false), (true, true)] {
+                let got = bc6h_band_key(&base, keep, no_repick);
+                assert_eq!(got, 67, "field {field:#07b} seed {seed}");
+            }
+        }
+    }
+    // Hand values (plan Task 5c).
+    let two = block_with_part(0, 31, 0);
+    let one = random_block(1, 10);
+    assert_eq!(
+        [false, true].map(|n| bc6h_band_key(&two, false, n)),
+        [32, 66]
+    );
+    assert_eq!(
+        [false, true].map(|n| bc6h_band_key(&one, false, n)),
+        [0, 34]
+    );
+    assert_eq!(
+        [false, true].map(|n| bc6h_band_key(&two, true, n)),
+        [67, 67]
+    );
+    assert_eq!(
+        [false, true].map(|n| bc6h_band_key(&one, true, n)),
+        [67, 67]
+    );
+}
+
+/// Two-region partition 4, one-region, two-region partition 4, one-region (kept in the tests), one-region.
+fn five_blocks() -> Vec<u8> {
+    [
+        block_with_part(0, 4, 0),
+        random_block(2, 10),
+        block_with_part(3, 4, 0),
+        random_block(4, 11),
+        random_block(5, 13),
+    ]
+    .concat()
+}
+
+#[test]
+fn the_band_order_is_a_stable_counting_sort() {
+    let blocks = five_blocks();
+    let keep = [false, false, false, true, false];
+    let no_repick = [false; 5];
+    let keys: Vec<_> = (0..5)
+        .map(|b| {
+            let base = blocks[16 * b..16 * b + 16].try_into().unwrap();
+            bc6h_band_key(base, keep[b], no_repick[b])
+        })
+        .collect();
+    assert_eq!(keys, [5, 0, 5, 67, 0]);
+    // Hand value.
+    assert_eq!(bc6h_band_order(&blocks, &keep, &no_repick), [1, 4, 0, 2, 3]);
+}
+
+#[test]
+fn the_flags_follow_their_blocks() {
+    let blocks = five_blocks();
+    let keep = [false, false, false, true, false];
+    let no_repick = [false, true, true, false, false];
+    // Hand values: block 4 (key 0), block 0 (key 5), block 1 (key 34, bit 1), block 2 (key 39, bit 1), block 3 (kept,
+    // bit 0).
+    assert_eq!(bc6h_band_order(&blocks, &keep, &no_repick), [4, 0, 1, 2, 3]);
+    assert_eq!(
+        bc6h_band_permuted_flags(&blocks, &keep, &no_repick),
+        [0, 0, 2, 2, 1]
+    );
+}
+
+/// A band of `n` blocks mixing one- and two-region modes, partitions, reserved fields, kept blocks (value route only)
+/// and both re-pick flags; its first two blocks already swap under grouping. Returns the blocks and the re-pick flags.
+fn mixed_band(n: usize) -> (Vec<Block>, Vec<bool>) {
+    const MODES: [u8; 14] = [3, 12, 7, 10, 0, 13, 5, 11, 1, 9, 2, 8, 4, 6];
+    let blocks = (0..n)
+        .map(|i| {
+            let seed = 9000 + i as u64;
+            let mut base = random_block(seed, MODES[i % 14]);
+            if i % 7 == 3 {
+                base[0] = (base[0] & !0x1f) | RESERVED_FIELDS[i / 7 % 4];
+            }
+            Block {
+                keep: i % 5 == 4,
+                ..block(base, seed)
+            }
+        })
+        .collect();
+    (blocks, (0..n).map(|i| i % 3 != 1).collect())
+}
+
+/// Widths 4, 8, 12, 64 and 260 in blocks (260 is not a whole number of gangs on any path).
+const GUARD_BLOCKS: [usize; 5] = [1, 2, 3, 16, 65];
+
+/// The guard below compares something: on every band of two or more blocks, on both routes, grouping moves blocks.
+#[test]
+fn the_guard_bands_change_order_under_grouping() {
+    for n in GUARD_BLOCKS.into_iter().filter(|&n| n > 1) {
+        let (blocks, no_repick) = mixed_band(n);
+        let bases: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+        for value_route in [true, false] {
+            let keep: Vec<_> = blocks.iter().map(|b| b.keep && value_route).collect();
+            let order = bc6h_band_order(&bases, &keep, &no_repick);
+            let moved = (0..n).filter(|&k| order[k] as usize != k).count();
+            println!("ORDER blocks={n} value_route={value_route} moved={moved}");
+            assert!(
+                moved > 0,
+                "{n} blocks, value route {value_route}: grouping moves no block"
+            );
+        }
+    }
+}
+
+#[test]
+fn grouped_and_raster_orders_write_the_same_bytes_and_probes() {
+    let mut failures = Vec::new();
+    for n in GUARD_BLOCKS {
+        let (blocks, no_repick) = mixed_band(n);
+        let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+        let peak = mip_peak(&rgba, width);
+        for (route, items) in [(Route::Value, 0x08), (Route::Peak, 0x0a)] {
+            for target in paths() {
+                let run = |order| refine_in(&blocks, route, peak, items, target, &no_repick, order);
+                let (grouped_out, grouped) = run(Bc6hBandOrder::Grouped);
+                let (raster_out, raster) = run(Bc6hBandOrder::Raster);
+                let mut mismatches = 0;
+                for k in 0..n {
+                    if grouped_out[k] != raster_out[k] || bits(&grouped[k]) != bits(&raster[k]) {
+                        mismatches += 1;
+                        if failures.len() < 8 {
+                            failures.push(format!(
+                                "{target:?} {route:?} width {width} block {k}: grouped {:?} {:?}, raster {:?} {:?}",
+                                grouped_out[k], grouped[k], raster_out[k], raster[k]
+                            ));
+                        }
+                    }
+                }
+                println!(
+                    "REFINE grouped-vs-raster {route:?} {} width={width} blocks={n} mismatches={mismatches}",
+                    target.name()
+                );
             }
         }
     }
