@@ -2384,3 +2384,8 @@ ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)
 - **NM9 Later BC7 output changes (owner, 2026-12-05, VF-C11).** A later change to the fork's BC7 output (the first is `fork-bc7-r1`, the A1 per-block-weight redesign) gets a fixes name from the fork revision, `fork-bc7-rN`, paired with a frozen SHA-256 of the new kernel source, written as the NM1 tags are. The frozen cut identities in NM1 stay as they are for output that does not change.
+
+## Note IO — PGPatcher 2.5.0 removed `cubemap` and `lock_cubemap` (NIF team, 2026-12-06)
+
+ARCHIVED (wording before the edit; superseded in part by Note IO, 2026-12-06)
+- **IO3 XPMF 0.9.0 tile sizes (XPMF release 0.9.0, commit `348df5b9a`; feature commit `9e56e5777`).** Profiles carry `materialUVScale` and `detailUVScale` (a number above 0, or null) as card rows with Override beside `noiseUVScale` (Override starts at twice the noise scale and at the noise scale over 1.2, the schema's own figures for the game's default tiling), in the key list, the writer and set-to-set copy, and the vendored `xpmf_profile.schema.json` is the 0.9.0 file (blob `b2733607`).

@@ -290,7 +290,6 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
     let main = read_doc(&pbr.join(FILE));
     assert_eq!(main["pbr"], json!(true), "{}", notes(&m));
     assert!(main.get("specularMult").is_none());
-    // XPMF 0.9.0's two tile sizes reach both published files as typed (Note IO3).
     assert_eq!(main["materialUVScale"], json!(80));
     assert_eq!(main["detailUVScale"], json!(20.5));
     assert_eq!(

@@ -38,7 +38,7 @@ pub use crate::model::xpmf_json::is_landscape as shows;
 struct Cx<'a> {
     m: &'a AppModel,
     v: &'a SetView,
-    /// M8: the preview's picked record's `noiseUVScale`, where the Override starts.
+    /// M8: the effective noise scale (the profile's, else the preview's picked record's), where the Override starts.
     noise_uv: Option<f32>,
 }
 
@@ -88,7 +88,17 @@ pub fn card(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Opti
                 if !shows(v) {
                     return;
                 }
-                let cx = Cx { m, v, noise_uv };
+                // The effective noise scale as the preview takes it: the profile's own when usable, else the record's.
+                let own = b
+                    .get("noiseUVScale")
+                    .and_then(Value::as_f64)
+                    .map(|x| x as f32)
+                    .filter(|x| *x > 0.0 && (1.0 / x).is_finite());
+                let cx = Cx {
+                    m,
+                    v,
+                    noise_uv: own.or(noise_uv),
+                };
                 let none = Map::new();
                 let defaults = c.defaults.as_ref().unwrap_or(&none);
                 // X9: the effective pbr, the block's over the default.
@@ -237,22 +247,22 @@ fn range(kind: FieldKind) -> Option<std::ops::RangeInclusive<f64>> {
 }
 
 /// M8: where Override starts. `noiseUVScale` takes the picked record's value, else vanilla's usual 48 (vanilla runs
-/// 20 to 1500, so 1 would be a long drag away), and the two tile sizes follow it (Note IO3); the other keys take XPMF's numeric default where it has one, else 1.
-/// Always inside the range.
+/// 20 to 1500, so 1 would be a long drag away), and the two tile sizes follow the effective noise scale (Note IO3);
+/// the other keys take XPMF's numeric default where it has one, else 1. Always inside the range.
 fn override_start(
     f: &Field,
     noise_uv: Option<f32>,
     r: &Option<std::ops::RangeInclusive<f64>>,
 ) -> f64 {
     let noise = noise_uv.map_or(48.0, f64::from);
-    // The schema's own figures for the game's default tiling (0.5 and 1.2 times the noise frequency), so Override
-    // starts where the preview already is.
+    // The preview tiles the diffuse and normal at 0.2 and the detail at 0.8 textures per noise tile, so a tile of
+    // N / 0.2 and N / 0.8 world units leaves it as it is.
     let start = if f.key == "noiseUVScale" {
         noise
     } else if f.key == "materialUVScale" {
-        noise * 2.0
+        noise * 5.0
     } else if f.key == "detailUVScale" {
-        (noise / 1.2 * 100.0).round() / 100.0
+        noise * 1.25
     } else {
         f.default.and_then(|d| d.parse().ok()).unwrap_or(1.0)
     };
@@ -548,15 +558,15 @@ mod tests {
         assert_eq!(override_start(field("falloffScale"), None, &None), 1.0);
     }
 
-    /// Note IO3: the tile sizes start where the game's default tiling puts them (schema text: twice the noise scale
-    /// for the diffuse and normal, the noise scale over 1.2 for the detail normal), so Override changes nothing visible.
+    /// Note IO3: the tile sizes start at the value that gives the preview's captured tiling (0.2 and 0.8 tiles per
+    /// noise tile): the noise scale over 0.2 and over 0.8.
     #[test]
-    fn tile_size_overrides_start_at_the_games_default_ratio() {
+    fn tile_size_overrides_start_at_the_previews_tiling() {
         let (m, d) = (field("materialUVScale"), field("detailUVScale"));
-        assert_eq!(override_start(m, None, &super::range(m.kind)), 96.0);
-        assert_eq!(override_start(m, Some(60.0), &super::range(m.kind)), 120.0);
-        assert_eq!(override_start(d, None, &super::range(d.kind)), 40.0);
-        assert_eq!(override_start(d, Some(60.0), &super::range(d.kind)), 50.0);
+        assert_eq!(override_start(m, None, &super::range(m.kind)), 240.0);
+        assert_eq!(override_start(m, Some(60.0), &super::range(m.kind)), 300.0);
+        assert_eq!(override_start(d, None, &super::range(d.kind)), 60.0);
+        assert_eq!(override_start(d, Some(60.0), &super::range(d.kind)), 75.0);
     }
 
     /// M8: a key with no finite maximum drags in proportion to its value; a bounded one in 256 steps.

@@ -385,7 +385,7 @@ fn controls_are_named_by_their_key() {
 }
 
 /// Note IO3: XPMF 0.9.0's `materialUVScale` and `detailUVScale` are rows with Override and a Reset; Override starts
-/// from what the game's default tiling gives for the noise scale (twice it, and it divided by 1.2).
+/// from the value that keeps the preview's tiling where it is (`N / 0.2` and `N / 0.8` for the noise scale N).
 #[test]
 fn material_and_detail_uv_scales_override_and_reset() {
     let d = tempfile::tempdir().unwrap();
@@ -401,13 +401,44 @@ fn material_and_detail_uv_scales_override_and_reset() {
         .click();
     h.run_steps(4);
     let b = block(h.state()).unwrap();
-    assert_eq!(b["materialUVScale"], json!(96.0), "{b:?}");
-    assert_eq!(b["detailUVScale"], json!(40.0), "{b:?}");
+    assert_eq!(b["materialUVScale"], json!(240.0), "{b:?}");
+    assert_eq!(b["detailUVScale"], json!(60.0), "{b:?}");
     h.get_by_role_and_label(Role::Button, "Reset materialUVScale")
         .click();
     h.run_steps(4);
     let b = block(h.state()).unwrap();
     assert!(!b.contains_key("materialUVScale") && b.contains_key("detailUVScale"));
+}
+
+/// Note IO3: with the profile's own `noiseUVScale` (60) over the record's (here the 48 fallback), Override writes 300
+/// and 75, and the preview's `ProjectedUVParams3` stays at the captured 0.2 and 0.8 across the click.
+#[test]
+fn override_keeps_the_previews_tiling_under_the_profiles_noise_scale() {
+    use sdc_gui::model::set_preview::{apply_profile, layer_from_block};
+    let params = |b: &Map<String, Json>| {
+        let mut l = layer_from_block(&Map::new(), None);
+        apply_profile(&mut l, b);
+        render3d::material::projected_uv_params_3(&l)
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(&mut m, json!({"noiseUVScale": 60}));
+    let before = params(&block(&m).unwrap());
+    let mut h = tall(m);
+    h.run_steps(4);
+    for key in ["materialUVScale", "detailUVScale"] {
+        h.get_by_role_and_label(Role::Button, &format!("Override {key}"))
+            .click();
+        h.run_steps(4);
+    }
+    let b = block(h.state()).unwrap();
+    assert_eq!(b["materialUVScale"], json!(300.0), "{b:?}");
+    assert_eq!(b["detailUVScale"], json!(75.0), "{b:?}");
+    let after = params(&b);
+    for i in 0..4 {
+        assert!((after[i] - before[i]).abs() < 1e-6, "{before:?} {after:?}");
+    }
+    assert_eq!(&before[..2], &[0.2, 0.8]);
 }
 
 /// Enter in a pattern box adds the pattern.

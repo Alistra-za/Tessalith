@@ -259,6 +259,8 @@ fn projected_uv_params_3_follow_the_profile_tile_sizes() {
         uv3(&with(30.0, Some(80.0), Some(20.0))),
         [0.375, 1.5, 0.0, 1.0]
     );
+    // The f32 operation order is upstream's `1 / (W * (1 / N))`: N / W would give 0x3f19999a.
+    assert_eq!(uv3(&with(48.0, Some(80.0), None))[0].to_bits(), 0x3f19_9999);
     // Each override alone leaves the other at its captured value.
     assert_eq!(uv3(&with(60.0, Some(80.0), None)), [0.75, 0.8, 0.0, 1.0]);
     assert_eq!(uv3(&with(60.0, None, Some(20.0))), [0.2, 3.0, 0.0, 1.0]);

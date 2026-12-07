@@ -72,17 +72,40 @@ pub fn projected_eligible(m: &MaterialState) -> bool {
         && !bit(m.slsf1, 12)
 }
 
+/// `ProjectedUVParams.z`: the noise UV scale's inverse, 0 when the scale is not positive.
+fn inv_noise(l: &ProjectedLayer) -> f32 {
+    if l.noise_uv_scale > 0.0 {
+        1.0 / l.noise_uv_scale
+    } else {
+        0.0
+    }
+}
+
+/// `ProjectedUVParams3`: diffuse/normal tiling 0.2 and detail tiling 0.8 as captured, projected normals on. XPMF's tile
+/// sizes replace the first two as `ProjectedTextures::tilesPerNoiseTile` does, in this f32 operation order:
+/// `1 / (size * noise frequency)`, kept only when finite and above 0.
+pub fn projected_uv_params_3(l: &ProjectedLayer) -> [f32; 4] {
+    let inv_noise = inv_noise(l);
+    let tiles = |size: Option<f32>, captured: f32| {
+        size.map(|s| 1.0f32 / (s * inv_noise))
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or(captured)
+    };
+    [
+        tiles(l.material_uv_scale, 0.2),
+        tiles(l.detail_uv_scale, 0.8),
+        0.0,
+        1.0,
+    ]
+}
+
 /// The layer's constants as the capture shows them (mato-capture-results.md). `ProjectedUVParams.z` is the noise
 /// UV scale's inverse, 0 when the scale is not positive. PBR only: `MaterialObjectRGBScale`, `ParallaxOccData`
 /// (roughness, specular level) and, with glint, `SparkleParams` and `PBRFlags` |= ProjectedGlint (ORed into what
 /// `write_pbr` wrote). Fields a layout lacks are skipped (`CbWriter::set`). `model`: the shape's NIF transform, for
 /// `TextureProj` row 2.
 pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &Mat3x4) {
-    let inv_noise = if l.noise_uv_scale > 0.0 {
-        1.0 / l.noise_uv_scale
-    } else {
-        0.0
-    };
+    let inv_noise = inv_noise(l);
     w.set(
         "ProjectedUVParams",
         &[l.falloff_scale, 0.0, inv_noise, l.falloff_bias],
@@ -91,23 +114,7 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
         "ProjectedUVParams2",
         &[l.colour[0], l.colour[1], l.colour[2], 1.0],
     );
-    // Diffuse/normal tiling 0.2, detail tiling 0.8 (captured), projected normals on; XPMF's tile sizes replace the
-    // first two as `ProjectedTextures::tilesPerNoiseTile` does, in f32: `1 / (size * noise frequency)`, kept only when
-    // finite and above 0.
-    let tiles = |size: Option<f32>, captured: f32| {
-        size.map(|s| 1.0f32 / (s * inv_noise))
-            .filter(|t| t.is_finite() && *t > 0.0)
-            .unwrap_or(captured)
-    };
-    w.set(
-        "ProjectedUVParams3",
-        &[
-            tiles(l.material_uv_scale, 0.2),
-            tiles(l.detail_uv_scale, 0.8),
-            0.0,
-            1.0,
-        ],
-    );
+    w.set("ProjectedUVParams3", &projected_uv_params_3(l));
     // Rows 0-1: the captured matrix (they feed TexCoord0.zw, unused on the triplanar path). Row 2: the VS turns it
     // into World3x3 · row, and the model's row 2 makes that s²·world up for any rotation (Note GZ2).
     let up = &model[2];
