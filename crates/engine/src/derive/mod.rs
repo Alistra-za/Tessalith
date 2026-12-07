@@ -29,6 +29,10 @@ pub struct DeriveSet {
     pub members: Vec<PathBuf>,
     pub albedo: Option<PathBuf>,
     pub normal: Option<PathBuf>,
+    /// The sub-types the PBR export gave the `albedo` and `normal` files: a derived job of another type does not take
+    /// their per-file format (Note IP2).
+    pub albedo_subtype: Option<Subtype>,
+    pub normal_subtype: Option<Subtype>,
     pub rough: ChannelSource,
     pub metal: ChannelSource,
     pub ao: ChannelSource,

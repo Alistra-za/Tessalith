@@ -19,7 +19,8 @@ use crate::pack::plan::{
 };
 use crate::pack::ChannelSource;
 use crate::policy::{
-    resolve_decided, FileFacts, JobStatus, ResolveCtx, ResolvedJob, SourceStamp, SubtypeDecision,
+    resolve_decided_inheriting, FileFacts, JobStatus, ResolveCtx, ResolvedJob, SourceStamp,
+    SubtypeDecision,
 };
 use crate::presets::Provenance;
 use crate::shader::{mesh_key, Shader, ShaderOrigin, ShaderPick};
@@ -34,6 +35,8 @@ pub struct DeriveCandidate {
     /// The file it resolves with (TA15): the albedo's for a diffuse, the normal's for the `_n`, the virtual
     /// `<base>_m` beside the colour member for an `_m`; output and game path folded (TA12), `rel` kept for `[files]`.
     pub input: InputFile,
+    /// The source file has another sub-type than this job, so its `[files]` format is not this job's (Note IP2).
+    pub inherits: bool,
     pub job: DeriveJob,
     /// Set-level notes this job carries (it is the set's diffuse, else its first derived job).
     pub notes: Vec<Warning>,
@@ -424,9 +427,15 @@ pub fn plan_derived(
                 continue;
             }
             taken.insert(fold(&input.output), input.path.clone());
+            let source = match kind {
+                VanillaDiffuse | CmDiffuse | GrassStack => set.albedo_subtype,
+                LegacyN => set.normal_subtype,
+                CmM | EnvM => None,
+            };
             out.candidates.push(DeriveCandidate {
                 set_key: key.clone(),
                 input,
+                inherits: source.is_some_and(|s| s != st),
                 job,
                 notes: vec![],
                 resized,
@@ -578,7 +587,7 @@ pub fn finish_derived(
         suggestions: vec![],
         waits: false,
     };
-    let mut job = resolve_decided(ctx, &facts, decision);
+    let mut job = resolve_decided_inheriting(ctx, &facts, decision, c.inherits);
     // CN14: the stack's bottom half is the `_n`, whose specular alpha `remove` would drop (an opaque albedo, mesh
     // evidence or an explicit layer).
     if kind == DeriveKind::GrassStack && job.profile.alpha.policy == AlphaPolicy::Remove {

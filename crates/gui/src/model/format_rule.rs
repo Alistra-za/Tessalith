@@ -3,7 +3,7 @@
 //! in the GUI, not in the engine (which still accepts what `policy::allowed_encodings_for` lists). Every format
 //! picker, the bulk and Copy settings check, the write guards and the settle cleanup (`encoding_follow`) read this
 //! list, so a pair outside it is never offered, written or kept.
-use engine::config::{Category, ColorTag, Format, NormalBase, Subtype, Target};
+use engine::config::{Category, ColorTag, Format, Subtype, Target};
 
 /// The (format, tag) pairs the GUI offers and keeps for `st` under `target`: the engine's list, narrowed to BC4 and
 /// R8 UNORM for a grey map. Empty where the sub-type is unavailable (nothing is written).
@@ -66,10 +66,7 @@ impl super::AppModel {
             .as_ref()
             .and_then(|d| d.file_value(item, "subtype"))
             .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
-        let Some((i, p)) = self
-            .item(item)
-            .and_then(|i| Some((i, &i.job.as_ref()?.profile)))
-        else {
+        let Some((i, job)) = self.item(item).and_then(|i| Some((i, i.job.as_ref()?))) else {
             // No plan: the format written, a pair's or a bare one, against the rule with no facts (P5).
             let format = serde_json::from_value::<(Format, ColorTag)>(value.clone())
                 .map(|e| e.0)
@@ -81,6 +78,7 @@ impl super::AppModel {
                 _ => true,
             };
         };
+        let p = &job.profile;
         let st = own.unwrap_or(p.subtype);
         let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {
@@ -95,13 +93,13 @@ impl super::AppModel {
                 .ok()
                 .map(|t| (requested, t)),
         };
-        // Note IP3: the picker's rule; a `format` write that would leave a Keep normal XY-only is refused here, other
-        // paths leave it to CFG-INVALID.
-        let keeps_length = field == "format"
-            && p.mips.normal_base == NormalBase::Keep
-            && pair.is_some_and(|e| st.needs_unit_base(e.0));
+        // Note IP3: the picker's rule, for this one texture (its Keep base, its set's shader). A batch (bulk, Copy
+        // settings) and the presets leave both to validation.
+        let hidden = !self.batch
+            && field == "format"
+            && pair.is_some_and(|e| super::fields::hides_format(job, e.0));
         pair.is_none_or(|e| {
-            !keeps_length
+            !hidden
                 && allowed(st, self.target).contains(&e)
                 && super::fields::format_option_lock(
                     self.target,

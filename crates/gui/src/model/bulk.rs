@@ -633,6 +633,15 @@ fn skip_of(
     None
 }
 
+/// Note IP3: a write the guard refused inside the batch (`AppModel::batch_refused`) is reported as skipped, not written.
+fn refuse_refused(plan: &mut [(String, Change)], refused: &[(String, String)], field: &str) {
+    for (k, c) in plan.iter_mut().filter(|(_, c)| *c == Change::Write) {
+        if refused.iter().any(|(rk, rf)| rk == k && rf == field) {
+            *c = Change::Skip(NOT_ALLOWED.into());
+        }
+    }
+}
+
 /// A texture's source facts and alpha content, the inputs of `fields::format_option_lock`.
 type Facts = (engine::image::SourceInfo, engine::presets::AlphaContent);
 
@@ -1240,6 +1249,7 @@ impl AppModel {
         } else {
             "Change"
         };
+        let mut plan = plan;
         let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
         let changed = self.batch_edit(&format!("{verb} {label} on {}", textures(written)), |m| {
             for (k, c) in &plan {
@@ -1255,6 +1265,7 @@ impl AppModel {
                 }
             }
         });
+        refuse_refused(&mut plan, &std::mem::take(&mut self.batch_refused), field);
         // Writes that changed nothing (same values) report nothing; all-skipped plans still say why.
         if changed || written == 0 || plan.iter().any(|(_, c)| matches!(c, Change::Skip(_))) {
             self.bulk.report = Some(report(label, &plan));
@@ -1467,6 +1478,10 @@ impl AppModel {
                 }
             }
         });
+        let refused = std::mem::take(&mut self.batch_refused);
+        for (f, _, plan) in &mut writes {
+            refuse_refused(plan, &refused, f);
+        }
         self.bulk.report = Some(
             writes
                 .iter()

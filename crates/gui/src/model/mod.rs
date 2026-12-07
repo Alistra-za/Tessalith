@@ -1028,6 +1028,9 @@ pub struct AppModel {
     /// Note NF4: the history merge key of the step a batch records, when a write inside it queued a follow-up
     /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
+    /// (texture, field) of each format or tag write the write guard refused inside a batch, so a bulk or copy report
+    /// counts what landed (Note IP3).
+    batch_refused: Vec<(String, String)>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
     /// and unlisting. History distinguishes the automatic subtype switch from a recovery of other fields.
     automatic_step: Option<AutomaticStep>,
@@ -1491,6 +1494,7 @@ impl AppModel {
             batch_preset: String::new(),
             batch: false,
             batch_merge: None,
+            batch_refused: vec![],
             automatic_step: None,
             selection: Selection::None,
             multi: Default::default(),
@@ -3701,6 +3705,7 @@ impl AppModel {
             .unwrap_or_default();
         self.batch = true;
         self.batch_merge = None;
+        self.batch_refused.clear();
         f(self);
         self.batch = false;
         let merge = self.batch_merge.take();
@@ -6009,6 +6014,13 @@ impl AppModel {
         );
     }
 
+    fn note_refused(&mut self, item: &str, field: &str) {
+        if self.batch {
+            self.batch_refused
+                .push((item.to_string(), field.to_string()));
+        }
+    }
+
     /// The slot card's preset dropdown: format and tag together, one undo step (M3b §4.1).
     pub fn set_format(
         &mut self,
@@ -6018,6 +6030,7 @@ impl AppModel {
     ) {
         // Note JG2: a pair the texture's sub-type does not allow is never written.
         if !self.format_write_ok(item, "format", &json!([f, tag])) {
+            self.note_refused(item, "format");
             return;
         }
         let k = item.to_string();
@@ -6057,6 +6070,7 @@ impl AppModel {
             }
         }
         if !self.format_write_ok(item_key, field, &value) {
+            self.note_refused(item_key, field);
             return;
         }
         // Note JI4: the BC3 Effort row writes both search fields, as one step; Custom (or anything else) writes nothing.

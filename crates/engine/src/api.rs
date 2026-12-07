@@ -3357,6 +3357,18 @@ impl Engine {
             .collect();
         // 6c. Re-resolve the members of a set whose shader changes member defaults, of a chosen-skin set (DV1) and of a
         // set read with `f` (Fuzz-1a), and every cs fuzz map (its reading follows the pick).
+        // Note IP2: a borrower reads the lender's finished `_n` under its own shader. Lender set key -> the pick of
+        // one borrower that is not PBR.
+        let mut lent_to_non_pbr: BTreeMap<String, ShaderPick> = BTreeMap::new();
+        for (b, o) in &req.borrowed_normal {
+            let (b, o) = (
+                crate::sets::set_key(&req.output_root, b),
+                crate::sets::set_key(&req.output_root, o),
+            );
+            if let Some(p) = picks.get(&b).filter(|p| !p.shader.is_pbr_family()) {
+                lent_to_non_pbr.entry(o).or_insert_with(|| p.clone());
+            }
+        }
         let mut jobs = vec![];
         for (mut old, (wi, a, info)) in pass1_jobs.into_iter().zip(pass1) {
             // PBR grass design §4.4: the albedo's corner texel against CS's grass shadow-pass detector, judged on the
@@ -3390,6 +3402,20 @@ impl Engine {
             // Fuzz-1a: the other members of a set read with `f` are resolved against the copy.
             let read = member_set(set, f, &f_sets);
             let with_f = matches!(read, std::borrow::Cow::Owned(_));
+            // Note IP1, IP2: pass 1 had no pick, and BC5 on a `pbr_normal` passes only where every set that reads the
+            // finished `_n` (its own and a borrower's) is PBR. Only a pick that is not decides it differently.
+            let lent = lent_to_non_pbr.get(&old.set_key);
+            let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
+                && old.profile.format == Format::Bc5
+                && (lent.is_some()
+                    || picks
+                        .get(&old.set_key)
+                        .is_some_and(|p| !p.shader.is_pbr_family()));
+            let lent_picks = lent.map(|p| {
+                let mut m = picks.clone();
+                m.insert(old.set_key.clone(), p.clone());
+                m
+            });
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {
@@ -3399,8 +3425,7 @@ impl Engine {
             }) && !pack::plan::chosen_skin(&ctx, set)
                 && !fuzz_map
                 && !with_f
-                // Note IP1: whether BC5 passes depends on the set's pick, which pass 1 did not have.
-                && !(old.profile.subtype == Subtype::PbrNormal && old.profile.format == Format::Bc5)
+                && !bc5_depends_on_picks
             {
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);
@@ -3417,8 +3442,11 @@ impl Engine {
                     analysis: &a,
                     info: &info,
                 };
+                let lent_ctx = lent_picks
+                    .as_ref()
+                    .map(|m| ResolveCtx { shaders: m, ..ctx });
                 resolve_file_with(
-                    &ctx,
+                    lent_ctx.as_ref().unwrap_or(&ctx),
                     &facts,
                     gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
                 )

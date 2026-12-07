@@ -713,6 +713,7 @@ fn a_grass_stack_on_an_opaque_albedo_keeps_its_spec_alpha() {
     let c = DeriveCandidate {
         set_key: "k".into(),
         input,
+        inherits: false,
         job: job.clone(),
         notes: vec![],
         resized: None,
@@ -1763,6 +1764,62 @@ fn a_bc5_pbr_n_does_not_hand_its_format_to_the_legacy_n() {
         );
         assert!(!has(twin, Code::FmtBc5Normal), "{:?}", twin.warnings);
     }
+}
+
+/// Note IP2 (T1-02): only a format inherited from a source of another type is dropped. An explicitly typed plain
+/// `normal` supplying the `legacy_n` is the same type, so its acknowledged BC5 is written as before. The RED is the
+/// format assertion.
+#[test]
+fn a_same_type_normals_acknowledged_bc5_reaches_the_legacy_n() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    let tweak = |r: &mut BatchRequest, _: Option<&mut DeriveRequest>| {
+        r.overrides = vec![
+            parse_set("file:**/steel_n.png.subtype=normal").unwrap(),
+            parse_set("file:**/steel_n.png.format=bc5").unwrap(),
+        ];
+        r.allow.extend([Code::FmtBc5Normal, Code::LossAlphaData]);
+    };
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), tweak);
+    let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+    assert_eq!(twin.profile.subtype, Subtype::Normal);
+    assert_eq!(twin.profile.format, Format::Bc5, "{:?}", twin.warnings);
+    assert!(has(twin, Code::FmtBc5Normal), "acknowledged, so still said");
+}
+
+/// A 16-bit opaque `steel.png`, so a PBR albedo may be BC6H.
+fn steel_albedo_16(inputs: &Path) {
+    let p = inputs.join("textures/pbr/arm/steel.png");
+    image::ImageBuffer::from_pixel(16, 16, image::Rgb::<u16>([40000, 30000, 20000]))
+        .save(p)
+        .unwrap();
+}
+
+/// Note IP2 (T1-05): the format a derived diffuse drops comes with its tag when the fallback format cannot take it.
+/// A BC6H `n/a` PBR albedo gives the Vanilla diffuse the preset's BC7, not BC7 with `n/a`. The RED is the status.
+#[test]
+fn a_dropped_bc6h_takes_its_na_tag_with_it() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    )
+    .unwrap();
+    let (cs, _) = plan(request(&inputs, &d.path().join("pbr"), Target::Cs));
+    let own = out_job(&cs, "textures/pbr/arm/steel.dds").expect("the albedo");
+    assert_eq!(own.profile.format, Format::Bc6hUf16, "{:?}", own.warnings);
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let diffuse = out_job(&p, "textures/arm/steel.dds").expect("the derived diffuse");
+    assert_eq!(
+        (diffuse.profile.format, diffuse.status.clone()),
+        (Format::Bc7, JobStatus::Ready),
+        "{:?}",
+        diffuse.warnings
+    );
 }
 
 /// N-8 (Note JS4): with a `pbr_normal` and a plain normal in one PBR set, `legacy_n` reads the `pbr_normal` whichever

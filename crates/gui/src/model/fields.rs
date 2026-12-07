@@ -543,19 +543,36 @@ pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag),
         .collect()
 }
 
+/// Note IP3: `format` on a Keep normal drops Z, which is CFG-INVALID and would lock the Normal base row, so a texture's
+/// own picker does not offer it.
+pub fn keeps_length(p: &Profile, format: Format) -> bool {
+    p.mips.normal_base == NormalBase::Keep && p.subtype.needs_unit_base(format)
+}
+
+/// Note IP2: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or BC5
+/// on a `pbr_normal` whose set's shader does not rebuild Z from it (Advanced Skin, vanilla lighting). The Presets
+/// editor has no set, so it uses the profile-only rule.
+pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
+    let p = &job.profile;
+    keeps_length(p, format)
+        || (p.subtype == Subtype::PbrNormal
+            && format == Format::Bc5
+            && p.target == Target::Cs
+            && job
+                .shader
+                .as_ref()
+                .is_some_and(|s| !s.shader.is_pbr_family()))
+}
+
 /// The texture panel's Format choices (Note HI11, HI12): one per format in `encoding_options`' order, labelled by its
 /// name alone. Its value keeps the current tag when the format allows it, else takes the format's first allowed pair;
 /// the current format's value is the current pair, marked `NOT_VALID` when it is a stray, so the combo still shows it.
 pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
     let cur = requested_pair(p);
-    // Note IP3: an XY-only format on a Keep normal is CFG-INVALID and would lock the Normal base row, so it is not
-    // offered; the current format stays listed so the combo still shows it.
+    // The current format stays listed so the combo still shows it.
     let all: Vec<_> = encoding_options(target, p)
         .into_iter()
-        .filter(|((f, _), _)| {
-            *f == cur.0
-                || !(p.mips.normal_base == NormalBase::Keep && p.subtype.needs_unit_base(*f))
-        })
+        .filter(|((f, _), _)| *f == cur.0 || !keeps_length(p, *f))
         .collect();
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
     let mut out: Vec<((Format, ColorTag), String)> = vec![];

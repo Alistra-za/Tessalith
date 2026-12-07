@@ -687,17 +687,20 @@ pub fn resolve_bc3_storage(profile: &mut Profile) -> Option<bool> {
 fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
     let named = value.as_array().and_then(|a| a.first()).unwrap_or(value);
     serde_json::from_value::<Format>(named.clone()).map_or(true, |f| {
-        allowed_encodings(st, target).iter().any(|e| e.0 == f)
+        [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable]
+            .into_iter()
+            .any(|t| pair_allowed(st, target, f, t))
     })
 }
 
-/// `recipe` is true for a job a recipe decided (provenance `recipe:<kind>`: a derived job).
+/// `inherited` is true only for a derived job whose source has another sub-type (Note IP2): it does not take a
+/// per-file format its own type forbids, nor the tag that went with it.
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
     ignore_alpha_rules: bool,
-    recipe: bool,
+    inherited: bool,
 ) -> Result<Layered, PresetError> {
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
@@ -885,10 +888,22 @@ fn layered_profile_with(
             );
         }
     }
-    for o in ranked_overrides(ctx, f.input, &forms)
+    let own_scope = |o: &SetOverride| matches!(o.scope, Scope::File(_) | Scope::Path(_));
+    let overrides: Vec<&SetOverride> = ranked_overrides(ctx, f.input, &forms)
         .into_iter()
         .filter(|o| o.field != "subtype" && !crate::overrides::is_selector(&o.field))
-    {
+        .collect();
+    // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
+    // `pbr_normal`'s), so one this job's own type forbids is not inherited, and neither is a tag the preset's format
+    // cannot take (BC6H's `n/a`).
+    let drops_format = inherited
+        && overrides.iter().any(|o| {
+            o.field == "format"
+                && own_scope(o)
+                && override_applies(ctx, o, Some(st), f, &forms)
+                && !format_is_allowed_for(ctx.target, st, &o.value)
+        });
+    for o in overrides {
         if override_applies(ctx, o, Some(st), f, &forms) {
             let reach = match o.scope {
                 Scope::All => GENERIC,
@@ -896,14 +911,20 @@ fn layered_profile_with(
                 Scope::File(_) | Scope::Path(_) => FILE,
                 Scope::Set(_) => unreachable!("set scopes never apply to a file"),
             };
-            // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
-            // `pbr_normal`'s), so one this job's own type forbids is not inherited.
-            if recipe
-                && o.field == "format"
-                && matches!(o.scope, Scope::File(_) | Scope::Path(_))
-                && !format_is_allowed_for(ctx.target, st, &o.value)
-            {
-                continue;
+            if inherited && own_scope(o) {
+                let drop = match o.field.as_str() {
+                    "format" => !format_is_allowed_for(ctx.target, st, &o.value),
+                    "color.tag" => {
+                        let kept = doc.get("format").cloned().unwrap_or_default();
+                        drops_format
+                            && serde_json::from_value::<(Format, ColorTag)>(json!([kept, o.value]))
+                                .is_ok_and(|(f, t)| !pair_allowed(st, ctx.target, f, t))
+                    }
+                    _ => false,
+                };
+                if drop {
+                    continue;
+                }
             }
             apply(
                 &mut doc,
@@ -2086,13 +2107,17 @@ pub fn allowed_encodings_for(
     formats
         .into_iter()
         .flat_map(|f| tags.map(|t| (f, t)))
-        .filter(|&(f, t)| {
-            !hdr_outside_cs(f, target)
-                && encoding_warnings(st, st.category(), target, f, t, false)
-                    .iter()
-                    .all(|w| w.severity < Severity::Blocking)
-        })
+        .filter(|&(f, t)| pair_allowed(st, target, f, t))
         .collect()
+}
+
+/// Whether `allowed_encodings` lists `(f, t)` for an available `st`.
+fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag) -> bool {
+    availability(target, st) == Availability::Available
+        && !hdr_outside_cs(f, target)
+        && encoding_warnings(st, st.category(), target, f, t, false)
+            .iter()
+            .all(|w| w.severity < Severity::Blocking)
 }
 
 /// The §10 checks that Resolve can make from the profile, the file's path and its analysis.
@@ -2851,6 +2876,17 @@ fn suggest_grass(ctx: &ResolveCtx, f: &FileFacts, d: &mut SubtypeDecision) {
 /// Resolve a file whose sub-type is decided, by `decide_subtype` or by a packing recipe (spec §6.4): layered
 /// profile, §10 checks and status.
 pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> ResolvedJob {
+    resolve_decided_inheriting(ctx, f, d, false)
+}
+
+/// [`resolve_decided`] for a derived job (Note IP2). `inherited` is true when its source file has another sub-type, so
+/// the per-file format and tag in that file's `[files]` entry are the source's own and a forbidden one is dropped.
+pub fn resolve_decided_inheriting(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    d: SubtypeDecision,
+    inherited: bool,
+) -> ResolvedJob {
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
     let mut needs = vec![];
@@ -2903,13 +2939,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         range_peak,
         format_from_preset,
         bc1_alpha_before_storage,
-    ) = match layered_profile_with(
-        ctx,
-        f,
-        subtype,
-        false,
-        matches!(d.provenance, Provenance::Recipe(_)),
-    ) {
+    ) = match layered_profile_with(ctx, f, subtype, false, inherited) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
