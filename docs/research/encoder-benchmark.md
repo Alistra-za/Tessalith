@@ -1054,7 +1054,7 @@ The timed path starts with stored RGB and includes reference preparation, peak s
 
 #### Refine in the ISPC kernel (2026-12-07, Note NN)
 
-Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the same blocks, so the quality figures above still hold. Measured at `d7a6ab8aa` against the production Max at `fd3aabe96`, each built as the corpus runner.
+Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the same blocks, so the quality figures above still hold. One case stays in Rust: a MaxValue block whose scaled colour falls off the exact 2^-32 value grid keeps the Rust search, because its exact six-limb error lives only there. None of the 2,531,328 in-range corpus blocks was off the grid. Measured at `d7a6ab8aa` against the production Max at `fd3aabe96`, each built as the corpus runner.
 
 **Parity.** Each image is encoded at Max twice on one forced path, once with the kernel and once with the Rust refine, from the same fresh ISPC base:
 
@@ -1078,7 +1078,9 @@ Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the 
 - The Default (ISPC-only) control timed within 1 % between the two runners on both sets, and every arm wrote the same payloads.
 - The MaxPeak refine-phase ratio is not like for like: the 3.3 runner counts the guard setup in its mask phase.
 
-**How the speed-up was reached.** The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time.
+##### How the speed-up was reached
+
+The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time.
 - With the same block in all eight AVX2 lanes it took 0.90 to 0.92 of scalar Rust's time per block. The assembly points at the 64-bit compares and carries ISPC emulates for the metric, and the spills around them; the derived cost is about seven times the scalar work per lane. Timing did not separate them from the multiplies.
 - With real bands, lanes wait for the slowest block's sweeps and for the union of their region and partition work, which multiplied the time by 2.1 to 2.65 on two diagnostic image lists.
 
@@ -1086,7 +1088,7 @@ Two fixes followed:
 - **Exact pre-select,** specified in the Rust refine first. Each entry gets a double sum of its three exact squares, and only the winner and entries within 8 doubles of it are scored exactly, so the pick is the exhaustive pick (Note NN2). The exact fallback ran on 0.00205 % of picks or fewer on the two lists.
 - **Band grouping,** in the Rust wrapper around the kernel. Each band's blocks reach the kernel ordered by region count and partition, then go back to raster order. It costs 0.034 % of the refine time.
 
-MaxValue then took 0.835× the 3.3 Max time on the same 115 images, and the peak route was ported after it.
+An early estimate with both fixes, on the two diagnostic lists, took 0.7955 and 0.7948 of the 3.3 Max encode time on the 6-image list and 0.8805 and 0.8806 on the 9-image list (orders 1 and 2), with equal payloads on all 15 images in both orders. On the 115 in-range images MaxValue then took 0.835× the 3.3 Max time, and the peak route was ported after it.
 
 #### Trial history
 
