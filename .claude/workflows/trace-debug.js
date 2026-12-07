@@ -1,7 +1,7 @@
 export const meta = {
   name: 'trace-debug',
   description: 'Systematic trace debugging: per-section tracers find bugs, each finding gets its own skeptical reviewer, confirmed ones become fix briefs',
-  whenToUse: 'Whole-repo or multi-crate bug hunt in Tessalith. Section IDs are the ones in SECTIONS; a `sections` list saved before 2026-12-07 names other code. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], rounds: 1, maxReviews: 80, minorBriefs: false, out: "<report dir>", target: "<cargo build dir>"}',
+  whenToUse: 'Whole-repo or multi-crate bug hunt in Tessalith. Section IDs are the ones in SECTIONS; a `sections` list saved against a revision before 96e141c50 names other code. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], rounds: 1, maxReviews: 80, minorBriefs: false, out: "<report dir>", target: "<cargo build dir>"}',
   phases: [
     { title: 'Scout', detail: 'map every crates/*/src file to a section; flag unassigned files' },
     { title: 'Trace', detail: 'one tracer per section, entry point to sink' },
@@ -96,7 +96,7 @@ const SECTIONS = [
   { id: 'G12', name: 'GUI export scope, Also, target mod, TXST map, cubemaps, dialogs', lines: 4300, gui: true,
     paths: ['crates/gui/src/model/also.rs', 'export_scope.rs', 'target_mod.rs', 'txst_map.rs', 'cube_cross.rs', 'marker.rs', 'crates/gui/src/ui/also_tab.rs',
       'dialogs.rs', 'about.rs', 'cube_section.rs', 'marker_dialog.rs'],
-    entry: 'export scope (set, group, N sets) and what a run leaves out; the Also export tab; the target mod and sets mapped to TXST records; dialogs that write documents; cube section, cross preview and marker cubes' },
+    entry: 'export scope (set, group, N sets) and what a run leaves out; the Also export tab; the target mod and sets mapped to TXST records; dialogs that write documents; the About dialog\'s licence and build-source links; cube section, cross preview and marker cubes' },
   { id: 'G13', name: 'GUI field edits: bulk edit, rename, input names, fields, follow rules', lines: 7600, gui: true,
     paths: ['crates/gui/src/model/bulk.rs', 'rename.rs', 'input_name.rs', 'fields.rs', 'labels.rs', 'auto_flags.rs', 'auto_record.rs', 'encoding_follow.rs',
       'pbr_follow.rs', 'normal_follow.rs', 'reencode.rs', 'format_rule.rs'],
@@ -199,7 +199,7 @@ const SKEPTIC = 'workflow-skeptic'
 const SECTION_SKILLS = {
   E1: [RUST('concurrency'), RUST('errors')],                        // batch threads, cancellation
   E2: [RUST('concurrency'), RUST('filesystem'), RUST('errors')],   // manifest lock and compaction
-  E4: [RUST('memory'), RUST('errors')],                             // memory admission, big buffers
+  E4: [RUST('memory'), RUST('errors')],                             // pixel buffers, system-memory query
   E6: [RUST('filesystem'), RUST('errors')],                         // engine::publish
   E8: [RUST('concurrency'), RUST('filesystem')],                    // session caches, the on-disk analysis store
   G15: [RUST('filesystem'), RUST('concurrency')],                   // extract and create workers, destination writes
@@ -310,7 +310,7 @@ ${RULES}`,
           .then(v => ({ f, s: s.id, v }))))
     },
     async (reviews, s) => {
-      // Counts thrown reviews and reviews with no verdict: an agent type that fails to load shows here, not as refutations.
+      // Counts thrown reviews and reviews with no verdict.
       const lost = (reviews || []).filter(r => !r || !r.v).length
       if (lost) log(`${s.id}: ${lost} reviews returned no verdict (is .claude/agents/${SKEPTIC}.md loaded?)`)
       for (const r of (reviews || []).filter(Boolean)) {

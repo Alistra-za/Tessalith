@@ -1,7 +1,7 @@
 export const meta = {
   name: 'quality-audit',
   description: 'Whole-repo quality audit: dead code, inefficiency, duplication, architecture; each finding skeptically checked, then a ranked report with a delete list and refactor briefs',
-  whenToUse: 'Periodic quality pass over Tessalith (not a bug hunt: use trace-debug for bugs). Defaults run about 155 agents (1 scout, 35 sections, 6 sweeps, up to 100 checks, up to 12 briefs, 1 report); try a small first run such as {sections: ["E1","G1"], sweeps: [], maxReviews: 20}. Section IDs are the ones in SECTIONS; a `sections` list saved before 2026-12-07 names other code. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], sweeps: ["arch",...], maxReviews: 100, sweepShare: 30, briefs: 12, out: "<report dir>"}. The Scout reads the newest earlier report in `out` so its rejected findings are not raised again.',
+  whenToUse: 'Periodic quality pass over Tessalith (not a bug hunt: use trace-debug for bugs). Defaults run about 155 agents (1 scout, 35 sections, 6 sweeps, up to 100 checks, up to 12 briefs, 1 report); try a small first run such as {sections: ["E1","G1"], sweeps: [], maxReviews: 20}. Section IDs are the ones in SECTIONS; a `sections` list saved against a revision before 96e141c50 names other code. Args (all optional): {date: "YYYY-MM-DD", repo: "<checkout path>", sections: ["E1",...], sweeps: ["arch",...], maxReviews: 100, sweepShare: 30, briefs: 12, out: "<report dir>"}. The Scout reads the newest earlier report in `out` so its rejected findings are not raised again.',
   phases: [
     { title: 'Scout', detail: 'map every crates/*/src file to a section; gather mechanical signals' },
     { title: 'Assess', detail: 'one assessor per section plus whole-repo sweeps' },
@@ -93,7 +93,7 @@ const SECTIONS = [
   { id: 'G12', name: 'GUI export scope, Also, target mod, TXST map, cubemaps, dialogs', lines: 4300, gui: true,
     paths: ['crates/gui/src/model/also.rs', 'export_scope.rs', 'target_mod.rs', 'txst_map.rs', 'cube_cross.rs', 'marker.rs', 'crates/gui/src/ui/also_tab.rs',
       'dialogs.rs', 'about.rs', 'cube_section.rs', 'marker_dialog.rs'],
-    entry: 'export scope (set, group, N sets) and what a run leaves out; the Also export tab; the target mod and sets mapped to TXST records; dialogs that write documents; cube section, cross preview and marker cubes' },
+    entry: 'export scope (set, group, N sets) and what a run leaves out; the Also export tab; the target mod and sets mapped to TXST records; dialogs that write documents; the About dialog\'s licence and build-source links; cube section, cross preview and marker cubes' },
   { id: 'G13', name: 'GUI field edits: bulk edit, rename, input names, fields, follow rules', lines: 7600, gui: true,
     paths: ['crates/gui/src/model/bulk.rs', 'rename.rs', 'input_name.rs', 'fields.rs', 'labels.rs', 'auto_flags.rs', 'auto_record.rs', 'encoding_follow.rs',
       'pbr_follow.rs', 'normal_follow.rs', 'reencode.rs', 'format_rule.rs'],
@@ -354,7 +354,7 @@ ${RULES}`,
         .then(v => ({ f, s: s.id, v }))))
   },
   (checks, s) => {
-    // Counts thrown checks and checks with no verdict: an agent type that fails to load shows here, not as rejections.
+    // Counts thrown checks and checks with no verdict.
     const lost = (checks || []).filter(r => !r || !r.v).length
     if (lost) log(`${s.id}: ${lost} checks returned no verdict (is .claude/agents/${SKEPTIC}.md loaded?)`)
     for (const r of (checks || []).filter(Boolean)) {
