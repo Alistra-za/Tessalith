@@ -424,7 +424,8 @@ pub(crate) fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
 }
 pub(crate) type ScoreResult<T> = Result<T, (&'static str, String)>;
 
-fn encoded(prep: &Prepared, i: usize, p: &Profile) -> ScoreResult<Vec<u8>> {
+/// Level `i` as the export encodes it; `a1` is the job's [`crate::encode::a1_applies`].
+fn encoded(prep: &Prepared, i: usize, p: &Profile, a1: bool) -> ScoreResult<Vec<u8>> {
     let (w, h) = prep.dims[i];
     encode_prepared_level(
         &prep.inputs[i],
@@ -432,7 +433,7 @@ fn encoded(prep: &Prepared, i: usize, p: &Profile) -> ScoreResult<Vec<u8>> {
         w,
         h,
         p,
-        &Default::default(),
+        &crate::encode::EncodeCtx { cancel: None, a1 },
     )
     .map_err(|e| ("encode failed", format!("level {i}: {e}")))
 }
@@ -584,8 +585,9 @@ fn score_prepared(
         let mut mismatches = Vec::new();
         let last = prep.inputs.len() - 1;
         let first = 1.min(last);
+        let a1 = crate::encode::a1_applies(job);
         for i in std::iter::once(first).chain((last != first).then_some(last)) {
-            if encoded(prep, i, p)? != dds.data[dds.levels[i].2.clone()] {
+            if encoded(prep, i, p, a1)? != dds.data[dds.levels[i].2.clone()] {
                 mismatches.push(i);
             }
         }
@@ -1209,7 +1211,7 @@ fn the_bleed_control_changes_only_the_colour_under_zero_alpha() {
             job.profile.format.pixel_format(false),
             base.width,
             base.height,
-            &encoded(prep, 0, &job.profile).unwrap(),
+            &encoded(prep, 0, &job.profile, false).unwrap(),
         )
         .unwrap()
     };
@@ -1253,6 +1255,78 @@ fn the_bleed_control_changes_only_the_colour_under_zero_alpha() {
     assert!(disabled["band_mse"].as_f64().unwrap() > control["band_mse"].as_f64().unwrap());
 }
 
+/// R2-2 and Note NL: for an admitted job (`pbr_normal`, ordinary path) and a terrain-excluded one, the written DDS, the
+/// preview's levels and this scorer's same-ISA rebuild agree with RDO off: each takes the job's one A1 decision.
+#[test]
+fn export_preview_and_rebuild_agree_on_the_a1_route() {
+    let dir = tempfile::tempdir().unwrap();
+    for rel in ["textures/a/x_n.png", "textures/terrain/t/y_n.png"] {
+        let p = dir.path().join("in").join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([
+                (64 + x * 2) as u8,
+                (200 - y * 2) as u8,
+                (200 + (x + y) / 4) as u8,
+            ])
+        })
+        .save(&p)
+        .unwrap();
+    }
+    let out = dir.path().join("out");
+    let plan = plan(
+        &dir.path().join("in"),
+        &out,
+        "subtype=pbr_normal;encoder.rdo=off",
+    );
+    let jobs = plan.jobs.clone();
+    assert_eq!(jobs.len(), 2);
+    let summary = Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    assert_eq!(summary.converted, 2);
+    let session = crate::session::Session::new().unwrap();
+    let records = Manifest::at(&out).read().unwrap();
+    for job in &jobs {
+        let terrain = job.game_path.starts_with("textures/terrain/");
+        let route = if terrain { "bc7e-r1-std" } else { "bc7e-r1-nm" };
+        assert_eq!(
+            crate::encode::a1_applies(job),
+            !terrain,
+            "{}",
+            job.game_path
+        );
+        let record = output_record(&records, &out, &job.output).unwrap();
+        assert_eq!(record.raw["encoders"]["bc7e_fixes"], route);
+        let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
+        let written: Vec<_> = dds
+            .levels
+            .iter()
+            .map(|(_, _, r)| &dds.data[r.clone()])
+            .collect();
+        let preview = session
+            .preview_without_rdo(job, u32::MAX, &CancelToken::default())
+            .unwrap();
+        assert!(
+            preview
+                .levels
+                .iter()
+                .map(Vec::as_slice)
+                .eq(written.iter().copied()),
+            "{}: preview levels",
+            job.game_path
+        );
+        // The rebuild ran and matched: not skipped for the ISA, no reason, and a row for each of the 64² chain's levels.
+        let score = score_job(job, &out);
+        let row = &score.row;
+        assert!(!score.isa_skipped, "{}: {row}", job.game_path);
+        assert!(row.get("why").is_none(), "{row}");
+        assert!(row.get("mismatched_levels").is_none(), "{row}");
+        assert_eq!(row["per_level"].as_array().map(Vec::len), Some(7), "{row}");
+    }
+}
+
 #[test]
 fn the_self_check_catches_a_wrong_middle_level() {
     let (dir, jobs) = fixture(true);
@@ -1268,11 +1342,11 @@ fn the_self_check_catches_a_wrong_middle_level() {
     }
     let last = prep.inputs.len() - 1;
     assert_ne!(
-        encoded(&prep, 1, &job.profile).unwrap(),
+        encoded(&prep, 1, &job.profile, false).unwrap(),
         dds.data[dds.levels[1].2.clone()]
     );
     assert_eq!(
-        encoded(&prep, last, &job.profile).unwrap(),
+        encoded(&prep, last, &job.profile, false).unwrap(),
         dds.data[dds.levels[last].2.clone()]
     );
     let out = dir.path().join("out");

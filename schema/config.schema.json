@@ -407,7 +407,7 @@
               "type": "null"
             }
           ],
-          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP)."
+          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP). On an admitted normal-map route (Note NL1) the RGB weights are\nper-block direction weights even under `linear` or `alphaN`; `alphaN` still sets the alpha weight."
         },
         "channel_guard": {
           "$ref": "#/$defs/ChannelGuard",
@@ -1262,7 +1262,7 @@
               "type": "null"
             }
           ],
-          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP)."
+          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP). On an admitted normal-map route (Note NL1) the RGB weights are\nper-block direction weights even under `linear` or `alphaN`; `alphaN` still sets the alpha weight."
         },
         "channel_guard": {
           "$ref": "#/$defs/PartialChannelGuard",

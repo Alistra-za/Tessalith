@@ -39,7 +39,7 @@ and the kernel uses no bc7e name.
 `SHA256SUMS` lists every file under this folder, hidden ones included, except itself. `tools/hash-vendor.ps1` writes
 it and `crates/encoders-sys/tests/vendor_manifest.rs` checks it both ways: a listed file missing or changed, an
 unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails, and
-so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for both bc7e ABI markers and
+so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for the three bc7e ABI markers and
 each object for the entry points the shim and the dispatcher call, and the shim checks that Intel's C++ structs
 (`ispctc/ispc_texcomp.h`) have ISPC's layout.
 A kernel change is judged by its encoded output on SSE2, AVX2 and AVX-512 (`SDC_TEST_AVX512=1`): the `encoders-sys`
@@ -47,18 +47,21 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 ## Frozen identities
 
-The manifest's two bc7e tags keep the exact strings records carry since patches 0001 and 0005. They were frozen when
-the patch files were retired: the names in `encoders_sys::versions()` and the digests in `engine::manifest`
-(`BC7E_PATCH_DIGEST`, `BC7E_FIXES_DIGEST`), each the SHA-256 of the raw patch file at the cut. `bc7e_patch` is
-compared on every format, `bc7e_fixes` on BC7 only (Note LR).
+The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
+every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
+(`nm`, `pdm` or `std`).
 
 ```text
-bc7e_patch = 0001-exact-opaque-alpha@sha256:a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4
-bc7e_fixes = 0005-bc7e-fixes@sha256:09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d
+bc7e_patch = 0001-exact-opaque-alpha
+bc7e_fixes = bc7e-r1-<nm|pdm|std>
 ```
 
-`engine` `api::tests::records_with_the_frozen_bc7e_tags_stay_current` (a cut record's verdicts) and
-`tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
+Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
+cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
+`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
+a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode. `engine`
+`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
+`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
 
 ## Object hash history
 
@@ -97,6 +100,21 @@ standalone fork on SSE2, AVX2 and AVX-512.
 | encoders_avx2.obj | 576,734 | db2ccbc63197eaea9ef4890bcae0515ce4b13af5ef8cad1d35e24585be62b110 |
 | encoders_avx512skx.obj | 335,755 | 1710ef305f6081a627817d4aea003e3d329c926de246bd1c9c8d4cbd160d94a0 |
 | encoders_ispc.h | 7,214 | 0e93f1e09c5ee31b6c9e8fdd61157a3c7656b0fc99ade5485e5ec229f7662e16 |
+
+bc7e-r1 ("BC7 patch history") rebuilt the same five files from the edited `bc7e/bc7e.ispc` (SHA-256
+`821005db7035bff42d999cc05f7a289687011665726b71fde44ef37afbc3b22a` when they were built; provenance only, `SHA256SUMS`
+holds the live value) in a disposable worktree, and a verify run in the candidate gave five MATCH. Every `level_identity`,
+`bc7`, `bc6h`, `bc7_fixup`, `forced_first_use` and `target` test passed unchanged on SSE2 (the explicit rows), AVX2 and
+AVX-512, as did the engine goldens and `encode_versions` on AVX2 and AVX-512 (`encode_versions` returns early on
+AVX-512).
+
+| File under `ispc-objs/combined/` | Bytes (bc7e-r1) | SHA-256 (bc7e-r1) |
+| --- | ---: | --- |
+| encoders.obj | 8,947 | 90317b42d2987f91cb982a994ab5101376a2c2440bcc55eccfaf2832aa46f800 |
+| encoders_sse2.obj | 733,350 | c1c7ee1d5500709451af24e35b33d44efbc80776191439efefd907b70a7e74a2 |
+| encoders_avx2.obj | 606,167 | ccacbd056207893f47998283939f5720ea10d637797dac68937b59d665288fc4 |
+| encoders_avx512skx.obj | 374,078 | b649bb94c11d3fbbbf7cb777d21b066b1c03ae7f6516990060e2209a996851b2 |
+| encoders_ispc.h | 7,421 | 698c768b75e3421e73956fa15a5f8d1ecc46507d16be95089440c8c9cdbae949 |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
@@ -267,13 +285,35 @@ for Alpha xN) and weights x16 would rank at x256; proof test `tests/level_identi
 `linear_calls_write_the_x16_bytes` (the plain call and `[1, 1, 1, N]` write the bytes recorded from the x16 calls before
 L16); changes bytes of linear outputs from veryfast up (ultrafast runs neither site). The other changes alter BC7 bytes
 (the pins in `tests/level_identity.rs`, `identity.json` and the measured images). The engine's BC7-only tag `bc7e_fixes`
-holds this patch file's SHA-256, its `index` line included, frozen since the file was retired ("Frozen identities"). Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
+was this patch's name with the patch file's SHA-256, its `index` line included, until bc7e-r1 ("Frozen identities"). Dropped findings, with no kernel line, notice line or marker: Q5 (rotated opaque modes 4 and 5 pay for the
 alpha the engine rewrites; under 0.005 dB everywhere in the spike, dropped by the owner); Q6 (opaque mode 6's average
 candidate is charged alpha; 314 of 23.6 million blocks, dropped by the owner); PA (perceptual one-colour packers sum each
 texel's error as a float; dropped by the third measurement's keep rule under one reading of its rule (2): no decode
 change at the witness's setting, perceptual basic, while at veryslow 55 synthetic blocks decoded closer and 8 farther;
 owner ruling BC7-O29 (g)). The audits' other items are left for a later plan (docs/research/bc7e-tuning.md, "Kernel
 fixes").
+
+bc7e-r1 "per-block weights" (2026-12-05, release 3.4.0, the A1 normal-map plan) is an edit of `bc7e/bc7e.ispc` in place,
+marked `bc7e-r1`, after the fork. It adds the export `bc7e_compress_blocks_weighted(num_blocks, pBlocks, pPixelsRGBA,
+pComp_params, pBlockWeights)`: `pBlockWeights` holds four linear weights per block (R, G, B and A, in block order), which
+replace `pComp_params->m_weights` for that block, so one call encodes blocks whose weights differ, where each weight
+tuple needed its own call before. It is linear only; the shim's `sdc_bc7e_compress_weighted` sends perceptual off.
+Path: the single path. `color_cell_compressor_params::m_weights` is per lane (`varying`), and both exports share one
+body: `bc7e_compress_blocks` gives every lane the call's weights, and the weighted export has each lane load its block's
+four weights once, before the block is encoded. The partition estimators (`estimate_partition` and `_list`) copy the
+lane's weights, not `pComp_params->m_weights`; the weight tests of patch 0005's WP (modes 6 and 7), Q3 and the two
+estimators branch per lane (`cif`, so a gang whose lanes agree, as in every `bc7e_compress_blocks` call, runs each
+branch unmasked), and the rotation trials' swaps and the mode 6/7 multipliers act per lane. The per-texel distances
+and the per-candidate float weights convert a weight through `int32`, which gives the float the `uint32` conversion
+gave (a weight is at most 65,535, and the mode 6/7 multipliers are 1) in one instruction. L16's x16 ranking, the
+LR25 bounds, the exact masks and every patch 0005 constant are unchanged. The single path was tried first, as the plan
+asked, and no existing byte moved (the checks under "Object hash history"), so the dual path (every existing function
+unchanged, with per-lane copies for the weighted export only) was not needed. `build.rs` requires the export as a
+third header marker and in every object. Proof test: `tests/bc7.rs` `weighted_blocks_equal_singleton_tuned_calls`
+(every block of a 1-, 37- and 64-block weighted call equals the tuned call of that block alone with its tuple, at every
+level, with the Data tolerance, the RGB guard and exact opaque each on and off, on every path); it failed when the shim
+passed block 0's tuple to every block, and when the estimators read the call's weights. Changes no
+existing output: `bc7e_compress_blocks` and the tuned call write the bytes they wrote before.
 
 ## BC6H patch history
 
@@ -596,8 +636,8 @@ fail). The three Intel target objects changed bytes; see "Object hash history".
 The rgbcx patches below are a record. The patched C++ (`bc7enc_rdo/rgbcx.h`, `rgbcx.cpp`, `rgbcx_table4.h`) and the
 shim and Rust wrappers over it left the build after commit e2423519; the `bench` branch keeps a copy. `bcenc` ports
 the patched code, and its tests compare with pinned hashes of the C++'s bytes, written while each test also compared
-with the C++. The manifest's `rgbcx_patch` tag keeps the patch names and the frozen SHA-256 of the patched `rgbcx.h`
-followed by `rgbcx.cpp` (`engine::manifest::RGBCX_DIGEST`). The files, tests and functions named below are those of
+with the C++. The manifest's `rgbcx_patch` tag keeps the patch names, compared by name (Note NL4); records written
+before 3.4 also carry the SHA-256 of the patched `rgbcx.h` followed by `rgbcx.cpp`. The files, tests and functions named below are those of
 that commit.
 
 Patch "rgbcx BC4 round-to-nearest" (M6 Track D, 2026-10-12) edits `bc7enc_rdo/rgbcx.h` in place, marked

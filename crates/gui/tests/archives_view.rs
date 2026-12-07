@@ -5211,6 +5211,7 @@ fn create_packs_an_exception_and_lists_the_excluded_file() {
         EXCEPT_NAME,
         &["interface\\keep.swf"],
     );
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
     let names: BTreeSet<_> = (0..archive.items().len())
@@ -5326,6 +5327,7 @@ fn a_picked_file_row_says_when_an_exception_matches_it() {
     assert!(h.query_by_label(EXCEPTED).is_none());
     retype(&mut h, Role::MultilineTextInput, EXCEPT_NAME, &["*.SWF"]);
     h.get_by_label(EXCEPTED);
+    wait(&mut h, "the count", ready);
     run_create(&mut h);
     let r = create_ok(h.state());
     assert_eq!(excluded_rows(r), ["interface\\menu.swf"]);
@@ -5456,7 +5458,6 @@ fn exclude_rules_are_remembered() {
         EXCEPT_NAME,
         &["keep.json"],
     );
-    // A click that lands while the survey's count arrives can miss the button.
     wait(&mut h, "the count", ready);
     start_and_wait_for_question(&mut h);
     h.get_by_role_and_label(Role::Button, DONT_REPLACE).click();
@@ -6123,7 +6124,6 @@ fn the_result_keeps_the_runs_diagnostics() {
         c.exclude_files = vec!["meshes\\arch\\wall.nif".into()];
     }
     h.run();
-    // The count's rows move the Create button when they land, and a click presses where the button was.
     wait(&mut h, "the count", ready);
     run_create(&mut h);
     let warning = "Exclude rule \"zzz\" matched no file in a sub-folder";

@@ -8,11 +8,15 @@ mod target;
 pub use bc6h::*;
 pub use bc7::{
     bc7e_compress_blocks, bc7e_compress_blocks_on, bc7e_compress_blocks_tuned,
-    bc7e_compress_blocks_tuned_on, Bc7FlatTolerance, Bc7Level, Bc7Params, Bc7Tune,
-    BC7_FLAT_TOLERANCE_DATA, BC7_FLAT_TOLERANCE_DEFAULT,
+    bc7e_compress_blocks_tuned_on, bc7e_compress_blocks_weighted, bc7e_compress_blocks_weighted_on,
+    Bc7FlatTolerance, Bc7Level, Bc7Params, Bc7Tune, BC7_FLAT_TOLERANCE_DATA,
+    BC7_FLAT_TOLERANCE_DEFAULT,
 };
 #[cfg(feature = "test-hooks")]
-pub use bc7::{bc7e_compress_blocks_routed, bc7e_level_flat_tolerance};
+pub use bc7::{
+    bc7e_compress_blocks_chunked, bc7e_compress_blocks_routed, bc7e_compress_blocks_tuned_chunked,
+    bc7e_compress_blocks_weighted_chunked, bc7e_level_flat_tolerance,
+};
 #[cfg(feature = "test-hooks")]
 pub use target::{intel_cpu, skip_byte_pins, ShimRoute};
 pub use target::{ispc_target, IspcTarget};
@@ -32,11 +36,15 @@ pub struct Versions {
     pub bc7enc_rdo: &'static str,
     pub ispctc: &'static str,
     pub ispc: &'static str,
-    /// bc7e patch 0001's name (`0001-exact-opaque-alpha`), frozen: the name half of the manifest's `bc7e_patch` tag,
-    /// which every record carries.
+    /// bc7e patch 0001's name (`0001-exact-opaque-alpha`), frozen: the manifest's `bc7e_patch` tag, which every record
+    /// carries (compared by name, Note NL).
     pub bc7e_patch: Option<&'static str>,
-    /// bc7e patch 0005's name (`0005-bc7e-fixes`), frozen: the name half of the BC7-only `bc7e_fixes` tag (Note LR).
+    /// The forked bc7e kernel's revision (`bc7e-r1`): the stem of the BC7-only `bc7e_fixes` tag, which ends with one of
+    /// [`Versions::bc7e_fixes_routes`] (Note NL).
     pub bc7e_fixes: Option<&'static str>,
+    /// The route suffixes a `bc7e_fixes` tag ends with: `nm` (per-block direction weights), `pdm` (a packed data map)
+    /// and `std` (Note NL).
+    pub bc7e_fixes_routes: [&'static str; 3],
     /// The sdc patches of rgbcx (BC4 palette rounded to nearest, M6 Track D; BC4 block search; BC1 dual; BC3 alpha guard cutoff in `mode_flag` bits 8..15; BC1 1-bit alpha; BC1 perceptual weights), which `bcenc` ports; README-VENDOR.md. The C++ left the build after commit e2423519; the name stays, as the manifest tag's.
     pub rgbcx_patch: Option<&'static str>,
 }
@@ -50,7 +58,8 @@ pub fn versions() -> Versions {
         ispctc: "79ddbc9",
         ispc: "1.32.0",
         bc7e_patch: Some("0001-exact-opaque-alpha"),
-        bc7e_fixes: Some("0005-bc7e-fixes"),
+        bc7e_fixes: Some("bc7e-r1"),
+        bc7e_fixes_routes: ["nm", "pdm", "std"],
     }
 }
 

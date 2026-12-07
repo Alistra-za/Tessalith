@@ -430,7 +430,7 @@
               "type": "null"
             }
           ],
-          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP)."
+          "description": "BC7 linear error weights (bc7e only; ignored when `perceptual` is on). Not serialised when unset, so existing\nprofile hashes hold (DECISIONS Note CP). On an admitted normal-map route (Note NL1) the RGB weights are\nper-block direction weights even under `linear` or `alphaN`; `alphaN` still sets the alpha weight."
         },
         "channel_guard": {
           "$ref": "#/$defs/ChannelGuard",
@@ -457,14 +457,14 @@
     "EncoderVersions": {
       "properties": {
         "bc7e_fixes": {
-          "description": "The frozen identity of bc7e patch 0005, `<patch name>@sha256:<hash of the patch file>`, compared on BC7 only;\n`None` in records written before the patch, so BC7 outputs written before it re-encode under `--ev`.",
+          "description": "The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7\nonly. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.",
           "type": [
             "string",
             "null"
           ]
         },
         "bc7e_patch": {
-          "description": "The frozen identity of bc7e patch 0001, `<patch name>@sha256:<hash of the patch file>`, compared on every format;\n`None` in records written before the patch.",
+          "description": "bc7e patch 0001's name, compared by name on every format (Note NL4: the part before any `@sha256:`, which\nrecords written before 3.4 carry); `None` in records written before the patch.",
           "type": [
             "string",
             "null"
@@ -480,7 +480,7 @@
           "type": "string"
         },
         "rgbcx_patch": {
-          "description": "`<patch name>@sha256:<hash of the patched rgbcx.h and rgbcx.cpp>`; `None` before the patch, so BC3/BC4/BC5 re-encode.",
+          "description": "The rgbcx patches' name, compared by name on BC1/BC3/BC4/BC5 (Note NL4); `None` before the patch, so\nBC3/BC4/BC5 re-encode.",
           "type": [
             "string",
             "null"

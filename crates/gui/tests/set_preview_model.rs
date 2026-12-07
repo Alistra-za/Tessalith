@@ -751,6 +751,58 @@ fn the_member_signature_follows_the_fill_and_cube_face_inputs() {
     assert_ne!(a, signature(&face), "cube face 1 stamp");
 }
 
+/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns the set's Default `pbr_normal` direction weights off and leaves
+/// its profile alone. The member's weighted bytes go stale and are encoded again. A set edit sends no partial plan, so
+/// the full plan is the one that lands the pick.
+#[test]
+fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_member() {
+    use engine::encode::a1_applies;
+    use engine::shader::Shader;
+    const SET: &str = "landscape/rock01";
+    let normal = |m: &AppModel| {
+        fingerprint(m, sdc_gui::model::SetTarget::Id(SET.into()))
+            .unwrap()
+            .members
+            .into_iter()
+            .find(|s| s.kind == SlotKind::Normal)
+            .expect("the normal member")
+    };
+    let job = |m: &AppModel| {
+        let item = normal(m).item;
+        m.item(&item).unwrap().job.clone().unwrap()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let before = job(&m);
+    assert!(a1_applies(&before), "premise: the PBR pick weights it");
+    let mut enc = Encoder::new(DEFAULT_CAP);
+    enc.sync(&m, vec![normal(&m)], Instant::now(), true);
+    settle(&mut enc, &m);
+    let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
+    m.set_shader(SET, Some(Shader::PbrLandscape));
+    assert!(!m.partial_pending, "a set edit sends no partial");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let now = job(&m);
+    assert!(!a1_applies(&now), "the landscape pick is stock");
+    assert_eq!(now.profile, before.profile, "premise");
+    let t = Instant::now();
+    enc.sync(&m, vec![normal(&m)], t, false);
+    assert!(
+        matches!(&enc.members[&SlotKind::Normal].state, EncState::Stale(Some(e)) if e.id == first),
+        "the weighted bytes are stale"
+    );
+    enc.pump(m.session.as_ref(), t + DEBOUNCE, false);
+    assert!(matches!(
+        enc.members[&SlotKind::Normal].state,
+        EncState::Encoding(Some(_))
+    ));
+    settle(&mut enc, &m);
+    assert_ne!(
+        enc.members[&SlotKind::Normal].state.shown().unwrap().id,
+        first
+    );
+}
+
 // ---- Task 14: fingerprint, classification, query keys, simulation, orchestration ----
 
 use modscan::store::{MatchRow, TexKey};

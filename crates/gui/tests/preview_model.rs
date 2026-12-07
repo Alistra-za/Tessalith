@@ -947,3 +947,50 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     want.sort();
     assert_eq!(got, want);
 }
+
+/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns a Default `pbr_normal`'s direction weights off (`nm` to `std`)
+/// and leaves its profile alone. The open preview's encode goes stale and Live encodes it again. A set edit sends no
+/// partial plan, so the full plan is the one that lands the pick.
+#[test]
+fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_open_preview() {
+    use engine::config::{Effort, Subtype};
+    use engine::encode::a1_applies;
+    use engine::shader::Shader;
+    const NORMAL: &str = "landscape/rock01_normal.png";
+    let job = |m: &AppModel| m.item(NORMAL).unwrap().job.clone().unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let before = job(&m);
+    assert_eq!(
+        (before.profile.subtype, before.profile.encoder.effort),
+        (Subtype::PbrNormal, Effort::Default)
+    );
+    assert!(a1_applies(&before), "premise: the PBR pick weights it");
+    m.expand(NORMAL);
+    m.encode_now();
+    settle(&mut m);
+    assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
+    m.set_live(true);
+    m.set_shader("landscape/rock01", Some(Shader::PbrLandscape));
+    assert!(!m.partial_pending, "a set edit sends no partial");
+    settle(&mut m);
+    let now = job(&m);
+    assert!(!a1_applies(&now), "the landscape pick is stock");
+    assert_eq!(now.profile, before.profile, "premise");
+    assert!(
+        matches!(m.preview.encoded, EncodedState::Stale(_)),
+        "the weighted encode is stale"
+    );
+    let t = Instant::now();
+    m.tick(t);
+    m.tick(t + DEBOUNCE + Duration::from_millis(1));
+    assert!(
+        matches!(
+            m.preview.encoded,
+            EncodedState::Encoding { previous: Some(_) }
+        ),
+        "Live encodes again"
+    );
+    settle(&mut m);
+    assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
+}

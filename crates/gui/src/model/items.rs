@@ -98,6 +98,9 @@ pub struct TextureItem {
     pub helper: Option<std::sync::Arc<HelperReport>>,
     /// Note GY5: the job waits for a type (`ResolvedJob::waits_for_type`); alone in its set, it has no set card.
     pub waiting: bool,
+    /// Note NL1: the job encodes with direction weights (`engine::encode::a1_applies`), decided once per plan; the
+    /// preview signatures read it ([`super::preview::extra_inputs_key`]). `false` without a job.
+    pub a1: bool,
 }
 
 impl TextureItem {
@@ -412,6 +415,7 @@ impl PlanView {
                 analysis: session.cache().analysis(job).map(std::sync::Arc::new),
                 source: session.cache().source_info(job),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
+                a1: engine::encode::a1_applies(job),
                 job: Some(job.clone()),
                 status,
                 changed_on_disk: false,
@@ -442,6 +446,7 @@ impl PlanView {
                         stamp: None,
                         helper: None,
                         waiting: false,
+                        a1: false,
                     });
                 }
             }
@@ -475,6 +480,7 @@ impl PlanView {
                     stamp: None,
                     helper: Some(std::sync::Arc::new(h.clone())),
                     waiting: false,
+                    a1: false,
                 }
             })
             .collect();
@@ -507,6 +513,7 @@ impl PlanView {
                 stamp: if dds { SourceStamp::of(&s.path) } else { None },
                 helper: None,
                 waiting: false,
+                a1: false,
             });
         }
         for f in &plan.failed {
@@ -528,6 +535,7 @@ impl PlanView {
                 stamp: None,
                 helper: None,
                 waiting: false,
+                a1: false,
             });
         }
         // De-duplicate by key (a raw source can feed two recipes): keep the first.

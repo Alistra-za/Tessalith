@@ -133,8 +133,9 @@ pub fn source_of(item: &TextureItem) -> Source {
     }
 }
 
-/// What makes the member's bytes: the profile plus the pack key or the source stamp (`preview.rs`'s private
-/// `signature`, re-implemented from pub engine items, 02 §2.4); for a DDS input its path and stamp.
+/// What makes the member's bytes: the profile plus the pack key or the source stamp, plus
+/// [`extra_inputs_key`] (`preview.rs`'s private `signature`, re-implemented from pub engine items, 02 §2.4); for a DDS
+/// input its path and stamp.
 pub fn signature(item: &TextureItem) -> String {
     match &item.job {
         Some(job) if item.kind != ItemKind::Dds => {
@@ -143,7 +144,7 @@ pub fn signature(item: &TextureItem) -> String {
                 Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
                 None => format!("{p}:{:?}:{:?}", job.input, job.source),
             };
-            format!("{head}:{}", extra_inputs_key(job))
+            format!("{head}:{}", extra_inputs_key(job, item.a1))
         }
         _ => format!("{:?}:{:?}:{:?}", item.kind, item.input, item.stamp),
     }
