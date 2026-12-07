@@ -8844,6 +8844,14 @@ fn the_spelling_note_compares_folders_not_spellings() {
     h.state_mut().create.dest = Some(dest.join("..").join("out"));
     h.run_steps(3);
     h.get_by_label(SPELLING_KEPT);
+    let upper = dest.with_file_name("OUT");
+    if upper.is_dir() {
+        h.state_mut().create.dest = Some(upper);
+        h.run_steps(3);
+        h.get_by_label(SPELLING_KEPT);
+    } else {
+        eprintln!("skipped: the case alias of out is a different folder on this volume");
+    }
     h.state_mut().create.dest = Some(elsewhere);
     h.run_steps(3);
     assert!(h.query_by_label_contains("keeps that spelling").is_none());
@@ -8919,7 +8927,7 @@ fn the_not_written_rows_lead_with_the_stored_name() {
     let rows = [
         "textures\\t1.dds: a different file is there",
         "textures\\T2.DDS: skipped, the archive holds another file with this name",
-        "..\\x: the stored name is not safe to write (a . or .. part)",
+        "..\\x: the name in the archive is not safe to write (a . or .. part)",
     ];
     assert_eq!(h.state().not_written_text().1, rows);
     h.state_mut().toggle_details();
@@ -8971,7 +8979,7 @@ fn an_empty_run_says_why_from_its_own_counts() {
     let fx = Fx::new();
     let input = fx.dir.path().join("Left");
     std::fs::create_dir_all(input.join("meshes")).unwrap();
-    for name in ["a.psd", "b.nif", "\u{e9}.nif"] {
+    for name in ["a.psd", "b.nif"] {
         std::fs::write(input.join("meshes").join(name), b"x").unwrap();
     }
     let (mut h, _dest) = create_tab(&fx, &input);
@@ -8980,23 +8988,29 @@ fn an_empty_run_says_why_from_its_own_counts() {
         c.exclude_text = "*.psd".into();
         c.exclude_files = vec!["meshes\\b.nif".into()];
     }
+    wait(&mut h, "the survey", ready);
     h.run();
+    // The refused file appears after the survey landed, so only the run can count it.
+    std::fs::write(input.join("meshes").join("\u{e9}.nif"), b"x").unwrap();
     run_create(&mut h);
     match create_err(h.state()) {
         CreateFailure::NothingToPack { message, .. } => assert_eq!(message, SAID),
         e => panic!("want nothing to pack, got {e:?}"),
     }
+    let headline = |h: &H| h.state().result_headline().map(|(_, t)| t.to_owned());
+    assert_eq!(headline(&h).as_deref(), Some(SAID));
     h.get_by_label(SAID);
     let other = fx.dir.path().join("Other");
     std::fs::create_dir_all(other.join("meshes")).unwrap();
     std::fs::write(other.join("meshes").join("c.nif"), b"x").unwrap();
     h.state_mut().create.exclude_text.clear();
     h.state_mut().set_create_input(other);
-    h.run_steps(3);
+    wait(&mut h, "the new survey", ready);
+    h.run();
+    assert_eq!(headline(&h).as_deref(), Some(SAID));
     h.get_by_label(SAID);
 }
 
-/// Every label of the page whose text, in lower case, holds one of `words`.
 fn labels_with<S>(h: &Harness<'static, S>, words: &[&str]) -> Vec<String> {
     h.query_all_by_role(Role::Label)
         .filter_map(|n| node_text(&n))

@@ -569,7 +569,7 @@ A file whose data can't be read prints `-` in the columns it lacks, `sdc: warnin
 
 ### sdc bsa extract
 
-Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>`, then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>` (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
@@ -591,7 +591,7 @@ A file with the same bytes already there counts as `unchanged` and is left alone
 
 ```text
 Not written (2):
-  ..\x: the stored name is not safe to write (a . or .. part)
+  ..\x: the name in the archive is not safe to write (a . or .. part)
   C:\work\out\meshes\a.nif: a different file is there
 run again with --overwrite
 ```

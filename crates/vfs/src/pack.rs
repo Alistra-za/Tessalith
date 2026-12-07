@@ -333,12 +333,13 @@ pub struct OldFile {
 }
 
 impl CreateReport {
-    /// "Packed <n> files: <a> on disk, <b> in the archives" in Pack's size units; `None` when nothing was packed.
+    /// "Packed <n> files: <a> on disk, <b> in the archives" ("1 file" for one) in Pack's size units; `None` when nothing was packed.
     pub fn saving_line(&self) -> Option<String> {
         let files: usize = self.pack.archives.iter().map(|a| a.files).sum();
         (files > 0).then(|| {
             format!(
-                "Packed {files} files: {} on disk, {} in the archives",
+                "Packed {files} {}: {} on disk, {} in the archives",
+                if files == 1 { "file" } else { "files" },
                 size_text(self.pack.packed_loose_bytes),
                 size_text(self.pack.packed_archive_bytes)
             )

@@ -768,7 +768,9 @@ fn the_loader_plugin_switch_writes_the_base_plugin() {
     assert_eq!(r.plugins, ["X.esp"]);
     assert_eq!(fx.record_files(), ["X.bsa", "X.esp"]);
     assert!(
-        !r.warnings.iter().any(|w| w.contains("load only beside")),
+        !r.warnings
+            .iter()
+            .any(|w| w.contains("The game loads these archives only if")),
         "{:?}",
         r.warnings
     );
@@ -1105,6 +1107,8 @@ fn create_and_pack_word_the_loader_warning_apart() {
         r.pack.warnings,
         ["The game loads these archives only if a plugin named X.esp (or .esm, .esl) is active."]
     );
+    let line = r.saving_line().unwrap();
+    assert!(line.starts_with("Packed 1 file: "), "{line}");
 
     let pack_in = fx.root.join("PackMod");
     let p = pack_in.join(r"textures\p\a.dds");

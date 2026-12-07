@@ -133,7 +133,7 @@ impl std::fmt::Display for Why {
         match self {
             Why::Exists(_) => f.write_str("a different file is there"),
             Why::Appeared => f.write_str("a file appeared there during this run"),
-            Why::Unsafe(e) => write!(f, "the stored name is not safe to write ({e})"),
+            Why::Unsafe(e) => write!(f, "the name in the archive is not safe to write ({e})"),
             Why::SamePath(_) => {
                 f.write_str("skipped, the archive holds another file with this name")
             }
@@ -179,7 +179,7 @@ pub fn plan_extract(
                 item: c.item,
                 stored: archive.stored_name(c.item),
                 rel: Some(c.rel),
-                why: block.why(archive),
+                why: block.why(archive, c.item),
             }),
         }
     }
@@ -541,7 +541,7 @@ fn run(
             }
             match tree.claim(&key, c.item) {
                 Ok(()) => Ok((at, depth)),
-                Err(b) => Err(b.why(archive)),
+                Err(b) => Err(b.why(archive, c.item)),
             }
         });
         match found {
@@ -1038,17 +1038,24 @@ enum Block {
     FolderAsFile,
 }
 
+/// Folds a stored name as `Tree` compares its parts: `str::to_lowercase`, `\` separators.
+fn fold(stored: &str) -> String {
+    stored.to_lowercase().replace('/', "\\")
+}
+
 struct Blocked {
     kind: Block,
     first: usize,
 }
 
 impl Blocked {
-    /// The reason, naming the earlier entry's stored name.
-    fn why(&self, archive: &Archive) -> Why {
+    /// The reason, naming the earlier entry's stored name. Two entries that fold to one name are the archive holding
+    /// the same name twice; two different names on one destination are an alias (a Windows short name).
+    fn why(&self, archive: &Archive, item: usize) -> Why {
         let first = archive.stored_name(self.first);
         match self.kind {
-            Block::Same => Why::SamePath(first),
+            Block::Same if fold(&first) == fold(&archive.stored_name(item)) => Why::SamePath(first),
+            Block::Same => Why::Blocked("another entry writes to the same destination".into()),
             Block::FileAsFolder => {
                 Why::Blocked(format!("{first} is a file where this entry needs a folder"))
             }

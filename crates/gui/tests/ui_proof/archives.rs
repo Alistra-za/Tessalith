@@ -245,7 +245,7 @@ fn the_hostile_archive_lists_every_refusal_with_its_reason() {
     j.play(&[r#"{"op":"click","at":{"label":"Show 15 files"}}"#]);
     j.h.run();
     j.h.get_by_label_contains(
-        r"..\..\escape\evil.txt: the stored name is not safe to write (a . or .. part)",
+        r"..\..\escape\evil.txt: the name in the archive is not safe to write (a . or .. part)",
     );
     // The list draws only the rows in view: a later refusal shows once the list scrolls to it.
     let Job::Extracted { result, .. } = &j.page().job else {

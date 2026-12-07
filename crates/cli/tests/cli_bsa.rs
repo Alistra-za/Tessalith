@@ -258,7 +258,7 @@ fn extract_lists_an_unsafe_name() {
     assert!(so.starts_with("extracted 1 file ("), "{so}");
     assert!(err.contains("Not written (1):"), "{err}");
     assert!(
-        err.contains(r"  ..\x: the stored name is not safe to write"),
+        err.contains(r"  ..\x: the name in the archive is not safe to write"),
         "{err}"
     );
     assert!(!err.contains("--overwrite"), "{err}");

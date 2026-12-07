@@ -495,7 +495,6 @@ pub(crate) fn create_error_text(e: &CreateError) -> (i32, String) {
     }
 }
 
-/// `1 file`, `3 files`.
 fn files(n: usize) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }

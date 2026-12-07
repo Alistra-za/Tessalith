@@ -640,7 +640,9 @@ fn archives_result(dir: &Path) -> Frame {
         .expect("the Extracted 6 files label is not drawn")
         .rect();
     let row = h
-        .query_all_by_label_contains("fern.dds: ")
+        .query_all_by_label_contains(
+            "textures\\plants\\fern.dds: skipped, the archive holds another file with this name",
+        )
         .next()
         .expect("the Not written row is not drawn")
         .rect();

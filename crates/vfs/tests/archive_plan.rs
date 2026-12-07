@@ -214,7 +214,7 @@ fn no_reason_text_holds_a_backtick() {
 fn why_reads_the_agreed_sentences() {
     assert_eq!(
         Why::Unsafe(UnsafeName::Dots).to_string(),
-        "the stored name is not safe to write (a . or .. part)"
+        "the name in the archive is not safe to write (a . or .. part)"
     );
     assert_eq!(
         Why::SamePath("a\\b".into()).to_string(),
