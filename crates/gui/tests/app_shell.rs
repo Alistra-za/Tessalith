@@ -1784,6 +1784,165 @@ fn a_drop_in_archives_opens_only_a_bsa_file() {
     );
 }
 
+#[derive(Debug)]
+struct DroppedPath(std::path::PathBuf);
+impl egui::DroppedFile for DroppedPath {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_paths(h: &mut app_harness::H, paths: &[&std::path::Path]) {
+    for p in paths {
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(DroppedPath(p.to_path_buf())));
+    }
+}
+
+/// The draft a fresh Create tab holds once `folder` is chosen, by the model's one folder function.
+fn chosen_draft(
+    folder: &std::path::Path,
+) -> (
+    Option<std::path::PathBuf>,
+    String,
+    Option<std::path::PathBuf>,
+) {
+    let mut m = sdc_gui::model::archives::ArchivesModel::default();
+    m.set_create_input(folder.to_owned());
+    (
+        m.create.input.clone(),
+        m.create.name.clone(),
+        m.create.dest.clone(),
+    )
+}
+
+fn draft_of(
+    h: &app_harness::H,
+) -> (
+    Option<std::path::PathBuf>,
+    String,
+    Option<std::path::PathBuf>,
+) {
+    let c = &h.state().archives.create;
+    (c.input.clone(), c.name.clone(), c.dest.clone())
+}
+
+fn on_create(h: &mut app_harness::H) {
+    enter_archives(h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(h, 1);
+}
+
+/// Note IN16: a folder dropped while Create shows is the Mod folder, with Name and Destination filled as Choose…
+/// fills them; a `.bsa` in the same drop still opens in Browse and leaves the Mod folder alone.
+#[test]
+fn a_dropped_folder_on_create_sets_the_mod_folder() {
+    use sdc_gui::model::archives::{Browse, PageTab};
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("Sunken Keep");
+    std::fs::create_dir_all(folder.join("textures")).unwrap();
+    drop_paths(&mut h, &[&folder]);
+    app_harness::settle(&mut h, 1);
+    assert_eq!(draft_of(&h), chosen_draft(&folder));
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+    assert!(!h.state().archives.create.name.is_empty());
+    assert!(h.state().archives.create.dest.is_some());
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+
+    let other = dir.path().join("Other Mod");
+    std::fs::create_dir_all(&other).unwrap();
+    let bsa = small_archive(dir.path());
+    drop_paths(&mut h, &[&other, &bsa]);
+    app_harness::settle(&mut h, 1);
+    step_until(
+        &mut h,
+        "the archive dropped with a folder",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == bsa),
+    );
+    assert_eq!(h.state().archives.tab, PageTab::Browse);
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+
+    // Browse keeps IL4: a folder dropped there changes nothing.
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 1);
+    assert_eq!(h.state().archives.create.input.as_deref(), Some(&*folder));
+}
+
+/// Note IN16: the link under Mod folder is there only with an open project whose export folder exists, and it leaves
+/// the draft exactly as Choose… does for the same folder.
+#[test]
+fn the_project_export_link_fills_the_mod_folder() {
+    use sdc_gui::ui::archives::USE_EXPORT;
+    let link = |h: &app_harness::H| h.query_by_label(USE_EXPORT).is_some();
+
+    // No project: no link, whatever the settings hold.
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    assert!(!link(&h), "no project, no link");
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::opened(d.path());
+    let export = d.path().join("export");
+    assert_eq!(m.export_folder_chosen().as_deref(), Some(&*export));
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    on_create(&mut h);
+    assert!(!link(&h), "the export folder does not exist yet");
+
+    std::fs::create_dir_all(&export).unwrap();
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(&mut h, 1);
+    assert!(link(&h), "an existing export folder offers the link");
+    h.get_by_label(USE_EXPORT).click();
+    h.run_steps(2);
+    assert_eq!(draft_of(&h), chosen_draft(&export));
+
+    // The same folder through Choose… leaves the same draft.
+    let mut c = app_harness::plain_harness(model());
+    app_harness::settle(&mut c, 3);
+    on_create(&mut c);
+    let (backend, _) = support::recording_picker(Some(export.clone()));
+    c.state_mut().archives.picker.set_backend(backend);
+    c.get_by_label("Choose the folder to pack").click();
+    c.run_steps(2);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while c.state().archives.picker.busy() {
+        assert!(std::time::Instant::now() < end, "the picker never closed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app_harness::settle(&mut c, 2);
+    assert_eq!(draft_of(&c), draft_of(&h));
+    let (a, b) = (&h.state().archives, &c.state().archives);
+    assert_eq!(a.kept_note(&a.create), b.kept_note(&b.create));
+
+    // The folder going away hides the link again on the next look.
+    std::fs::remove_dir_all(&export).unwrap();
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Create);
+    app_harness::settle(&mut h, 1);
+    assert!(!link(&h), "a folder that is gone offers no link");
+}
+
 /// Guard for the Archives redesign: a `.bsa` dropped in Archives opens in Browse and leaves an unsaved project open.
 #[test]
 fn a_dropped_archive_keeps_a_dirty_project_open() {

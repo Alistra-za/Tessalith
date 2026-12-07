@@ -123,7 +123,7 @@ Any next job replaces the result, but files listed for **Overwrite** hold the ne
 
 **Create** packs your mod's files into Skyrim SE archives. <!-- D:IL4 -->
 
-1. **Mod folder:** click **Choose…** and pick the folder that holds `meshes`, `textures` and the rest. **Name** and **Destination** follow the folder you choose, unless you changed them. <!-- D:IM2 -->
+1. **Mod folder:** click **Choose…**, drop the folder on the window or use **Use the open project's export folder**. **Name** and **Destination** follow it unless edited. <!-- D:IM2 --> <!-- D:IN16 -->
 2. **Output:** check **Name** and **Destination**; the line under them says what is written where. The tick writes `<Name>.esp` too. Click **Create archives**; both tabs show progress and **Cancel**. <!-- D:IN15 -->
 3. **Options**, folded to a line like `LZ4 · split at 2 GB`: **Split archives at** in GB (2 at most; a file too big for an empty archive stops the run and gives a size that fits), **LZ4** or **Not compressed** ([which folders stay uncompressed](CLI-Reference.md#sdc-bsa-create)), and the pattern boxes. <!-- D:IM6 -->
 

@@ -2430,3 +2430,6 @@ ARCHIVED (wording before the edit; superseded in part by Note IN14, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note IN14, 2026-12-06)
 - **IN14** `[archives].recent` in `gui.toml` holds the last five archives an open landed on, newest first and always written, an entry whose file is gone is dropped when `gui.toml` loads, and a merging save builds it by its own rule (this window's new entries, then the file's new ones, then this window's remaining entries the file still holds, cut to five, the archive the save is for placed first) while the project folders' `recent` keeps its own rule and its ten.
+
+ARCHIVED (wording before the edit; superseded in part by Note IN16, 2026-12-06)
+- **IL4** While Archives shows, the header draws no Open menu, Undo, Redo, export destination menu (with no project, More export options with Make marker cube…) or Export button, no MO2…, Preset, Tools ▾ or Save, and no count line or banner under it, and reserves no width for them (IN12); the bottom bar shows (IN4, IN12), there is no project line or no-project banner, the mod scan's row (its progress with Cancel, its status and an error with Dismiss) shows under the header as in Textures, and a drop opens only the first dropped file whose name ends in `.bsa` (ASCII case-insensitive), and selects Browse and extract.

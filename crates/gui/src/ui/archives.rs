@@ -68,6 +68,8 @@ pub const EXCEPT_NAME: &str = "Still-pack patterns";
 pub const EXCLUDE_FILE: &str = "Leave out a file…";
 /// The Options section's disclosure button.
 pub const OPTIONS_NAME: &str = "Options";
+/// The link under the Mod folder row while the open project's export folder exists.
+pub const USE_EXPORT: &str = "Use the open project's export folder";
 /// Under the Mod folder row.
 pub const FOLDER_HINT: &str = "The folder that holds meshes, textures, scripts and so on";
 /// Under the pattern boxes.
@@ -149,6 +151,7 @@ enum Act {
     Resolve(bool),
     Tab(PageTab),
     PickInput,
+    UseExport,
     PickDest,
     PickExclude,
     /// A picked file's Remove, by its place in the list.
@@ -432,6 +435,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::PickInput) => {
             m.pick_create_input(ui.ctx());
         }
+        Some(Act::UseExport) => m.use_project_export(),
         Some(Act::PickDest) => {
             m.pick_create_dest(ui.ctx());
         }
@@ -984,6 +988,14 @@ fn create_form(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &
             *act = Some(Act::PickInput);
         }
         ui.weak(FOLDER_HINT);
+        if m.project_export_link().is_some() {
+            if ui.link(USE_EXPORT).clicked() {
+                *act = Some(Act::UseExport);
+            }
+        } else {
+            // The link takes one automatic id; the fields after it keep theirs (and their focus) when it comes and goes.
+            ui.skip_ahead_auto_ids(1);
+        }
         if let Some(note) = m.kept_note(d) {
             ui.colored_label(warn, note);
         }

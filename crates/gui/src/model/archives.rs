@@ -1639,6 +1639,10 @@ pub struct ArchivesModel {
     filled: (String, Option<PathBuf>),
     /// Set when a new folder left a typed Name or Destination alone.
     kept: Option<Kept>,
+    /// The open project's export folder, set by `SdcApp::ui` only when it changes (`set_project_export`).
+    pub project_export: Option<PathBuf>,
+    /// Whether `project_export` is a folder, looked up when it changes and when the Create tab comes up, never per frame.
+    project_export_there: bool,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
@@ -2078,6 +2082,42 @@ impl ArchivesModel {
             self.tab = tab;
             self.pick_generation += 1;
             self.cancel_survey();
+            if tab == PageTab::Create {
+                self.recheck_project_export();
+            }
+        }
+    }
+
+    /// `SdcApp::ui` hands over the open project's export folder (none without a project) when it changes.
+    pub fn set_project_export(&mut self, export: Option<&Path>) {
+        if self.project_export.as_deref() == export {
+            return;
+        }
+        self.project_export = export.map(Path::to_owned);
+        self.recheck_project_export();
+    }
+
+    /// The export folder the Create tab offers as the Mod folder: the project's, while it is a folder.
+    pub fn project_export_link(&self) -> Option<&Path> {
+        self.project_export
+            .as_deref()
+            .filter(|_| self.project_export_there)
+    }
+
+    /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
+    pub fn use_project_export(&mut self) {
+        if let Some(folder) = self.project_export_link().map(Path::to_owned) {
+            self.set_create_input(folder);
+        }
+    }
+
+    /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop.
+    pub fn drop_folders(&mut self, paths: &[PathBuf]) {
+        if self.tab != PageTab::Create {
+            return;
+        }
+        if let Some(folder) = paths.iter().find(|p| p.is_dir()) {
+            self.set_create_input(folder.clone());
         }
     }
 
@@ -2088,6 +2128,14 @@ impl ArchivesModel {
         if !shown && !was_hidden {
             self.cancel_survey();
         }
+        if shown && was_hidden {
+            self.recheck_project_export();
+        }
+    }
+
+    /// The export folder may have been made or removed since it was last looked up.
+    fn recheck_project_export(&mut self) {
+        self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
     }
 
     /// Tests: how many times the rows were built.
