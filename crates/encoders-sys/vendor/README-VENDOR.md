@@ -739,8 +739,11 @@ NN6), and writes the blocks `rrefine` writes from the same base; without the re-
 byte changed, and the re-pick changes only Max BC6H payloads (Note NN9). The wrapper hands the kernel each band's blocks
 grouped by region count and partition and puts them back in raster order. On the Max corpora (133 images, 3,121,152
 blocks) the refine wrote `rrefine`'s blocks from the same base on forced SSE2, AVX2 and AVX-512 on an AMD CPU and on
-forced SSE2 and AVX2 on an Intel CPU, and the 106 identity and RDO fixtures kept their bytes on all three paths. On the
-test VM a Max encode takes 0.83 (MaxValue) and 0.69 (MaxPeak) of the time it took with the Rust refine (Note NN3, NN4).
+forced SSE2 and AVX2 on an Intel CPU. Without the re-pick (items 0x08 and 0x0A, the port alone), the 106 identity and
+RDO fixtures kept their bytes on all three paths, and on the test VM a Max encode takes 0.83 (MaxValue) and 0.69
+(MaxPeak) of the time it took with the Rust refine (Note NN3, NN4). Those figures are for the port without the re-pick.
+Shipping Max, with the re-pick, measured 3.11x (in-range) and 1.40x (HDR) of 3.3's Max time on the VM and changed two
+fixtures, `max_value` and `max_peak` (Note NN).
 
 ## rgbcx patch history
 
