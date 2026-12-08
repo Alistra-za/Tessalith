@@ -1091,7 +1091,7 @@ The first port of MaxValue scored every palette entry with the exact 128-bit int
 | Natural bands, each ordered by region count and partition | 1.673 | 1.787 |
 | Natural bands, each ordered by region count, partition and Rust's sweep count (oracle) | 1.280 | 1.564 |
 
-**Arithmetic.** With eight identical lanes the AVX2 kernel was only 1.1× faster per block than scalar Rust (0.93 to 0.95 on one-region blocks, 0.87 to 0.89 on two-region ones), so one square of the metric cost about 7.3× (8 × 0.91) its scalar cost per lane (derived). The assembly puts that cost in the 64-bit compares and carries ISPC emulates for the 128-bit sums, the mask conversions between 32- and 64-bit lanes and the stack spills. The multiplies were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing. Timing did not separate the bookkeeping from the multiplies.
+**Arithmetic.** With eight identical lanes the AVX2 kernel was only 1.1× faster per block than scalar Rust (0.93 to 0.95 on one-region blocks, 0.87 to 0.89 on two-region ones), so one square of the metric cost about 7.3× (8 × 0.91) its scalar cost per lane (derived). Where that cost sits is inferred from the assembly of one square site on the decode-scoring path, not the hot re-index loop: about 70 instructions per gang square, mostly the 64-bit compares and carries ISPC emulates for the 128-bit sums, the mask conversions between 32- and 64-bit lanes and the stack spills. The multiplies there were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing. Timing did not separate the bookkeeping from the multiplies.
 
 **Divergence.** Natural bands multiplied the same-block time by 2.11 (6 images) and 2.65 (9 images). Gang work derived from the kernel's control flow (gangs of 8 consecutive blocks) has three sources:
 - A gang runs until its slowest block stops sweeping: 1.6 to 1.7× the lanes' sweeps, the largest part on the 6-image list.
@@ -1102,7 +1102,7 @@ The derived ratio of squares executed, 1.99 and 2.60, matched the measured facto
 
 **Not the cause.** The host inputs (block gather, value grid, flatten) took 0.08 % of the refine and the kernel call the rest. No scalar early-out was missing: the delta pre-filter rejects 1.3 to 1.5 % of offered candidates.
 
-**The two causes multiply.** A diagnostic variant that picked each texel's entry by a double sum and scored only the winner exactly (not exact, and not checked for FMA contraction; AVX2 only) took 0.306 and 0.334 of the port's natural time, yet its divergence factor stayed at 2.00 and 2.45.
+**The two causes multiply.** A diagnostic variant that picked each texel's entry by a double sum and scored exactly only the winner and texel 0's lower-half fallback (not exact, and not checked for FMA contraction; AVX2 only) took 0.306 and 0.334 of the port's natural time, yet its divergence factor stayed at 2.00 and 2.45.
 
 Two fixes followed:
 - **Exact pre-select,** specified in the Rust refine first. Each entry gets a double sum of its three exact squares, and only the winner and entries within 8 doubles of it are scored exactly, so the pick is the exhaustive pick (Note NN2). The exact fallback ran on 0.00205 % of picks or fewer on the two lists.

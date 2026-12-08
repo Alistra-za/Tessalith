@@ -5,7 +5,7 @@ Measured on the BC6H MaxValue refine port. The method, the figures and the table
 ## What made the first port slow
 
 Two causes, which multiply:
-- **Arithmetic.** With one block in every AVX2 lane the kernel was barely faster than scalar Rust. The cost sat in ISPC's emulated 64-bit compares and carries for the u128 metric, the mask-width conversions and the spills, not in the multiplies (one `vpmuludq` per four lanes already), so a 32-bit split gains nothing.
+- **Arithmetic.** With one block in every AVX2 lane the kernel was barely faster than scalar Rust. The assembly of one square site (inferred, not timed apart) puts the cost in ISPC's emulated 64-bit compares and carries for the u128 metric, the mask-width conversions and the spills; the multiplies were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing.
 - **Divergence.** A gang runs until its slowest lane's last sweep, mixed one- and two-region lanes run every move and all 16 palette entries, and lanes with different partitions score the union of their texels.
 
 The host inputs and missing scalar early-outs were measured and ruled out for that path; another path needs its own measurement.
