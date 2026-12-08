@@ -73,7 +73,7 @@ Build folders fill the drive fast: one reaches 50–170 GB.
 - **Path case folding:** game-path keys (meshes, scan, BSA) fold ASCII only, while set ids and `[files]` keys fold Unicode (Note BF).
 
 ## Mistakes log
-- Before you start, read `.claude/mistakes/general.md` and the file for your area: `engine.md` (engine, CLI, encoders) or `gui.md`. A session controller (dispatch, reviews, merges, releases) also reads `controller.md`.
+- Before you start, read `.claude/mistakes/general.md` and the file for your area: `engine.md` (engine, CLI, encoders) or `gui.md`. A session controller (dispatching tasks and reviews, merging, releasing, reporting) also reads `controller.md`.
 - When something goes wrong that the next agent would repeat, append one line: `- YYYY-MM-DD <what went wrong> → <what to do instead> (<where: file or command>)`. `.claude/mistakes/README.md` has the rules.
 
 ## Where things are

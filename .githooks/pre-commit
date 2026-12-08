@@ -66,15 +66,16 @@ if [ "$(git config core.autocrlf)" = true ]; then
     fi
 fi
 
-# A staged ADDED path that the ignore rules ignore is a `git add -f` (an SDD report under .superpowers/ once went in this
-# way, and the cleanup then broke a tracked .gitkeep). --no-index so a tracked path does not hide its rule. Only added
+# A staged ADDED path that the ignore rules ignore is a `git add -f` (.claude/mistakes/controller.md, 2026-12-07).
+# --no-renames so a force-added file paired with a deleted tracked one shows as added, not renamed. --no-index so a
+# tracked path does not hide its rule. Only added
 # paths are tested, so a tracked file that matches a rule is not flagged when modified; none exists today
 # (git ls-files -ci --exclude-standard is empty; .claude/scratch/.gitkeep has a negation), so there is no allow list.
 # One batched check-ignore, NUL-separated so a path with a space or a non-ASCII name is exact.
-ign=$(git diff --cached --name-only --diff-filter=A -z | git check-ignore --no-index -z --stdin | tr '\0' '\n')
+ign=$(git diff --cached --no-renames --name-only --diff-filter=A -z | git check-ignore --no-index -z --stdin | tr '\0' '\n')
 if [ -n "$ign" ]; then
     printf '%s\n' "$ign" | while IFS= read -r p; do
-        echo "pre-commit: $p is added but the ignore rules ignore it (a git add -f). Unstage it with: git restore --staged -- \"$p\". If the add is intended, put a negation rule (!path) in .gitignore in the same commit." >&2
+        echo "pre-commit: $p is added but the ignore rules ignore it (a git add -f). Unstage it with: git restore --staged -- \"$p\". If the add is intended, re-include it in .gitignore in the same commit: a !path rule under a file pattern, or for an ignored folder dir/* then !dir/<file> (git cannot re-include a file inside an ignored folder)." >&2
     done
     fail=1
 fi
