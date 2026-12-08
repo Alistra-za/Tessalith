@@ -11,14 +11,14 @@ use crate::bake::NormalVariance;
 use crate::config::{Format, Profile, RdoLevel, Subtype};
 use crate::coverage::{coverage_fraction, fit_coverage};
 use crate::dds::{dds_bytes, dds_bytes_cube, resolve_header, DdsDesc};
-use crate::encode::{encode_prepared_level, Bc7Route, EncodeCtx};
+use crate::encode::{encode_prepared_level, Bc6hRoute, Bc7Route, EncodeCtx};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::image::Rgba32F;
 use crate::load::load_image_as;
 use crate::manifest::{
     dispatched_isa, engine_commit, now_rfc3339, output_key, profile_sha256, recorded_sources,
-    sha256_file, EncoderVersions, Manifest, ManifestEntry, ManifestRecord, ManifestSpelling,
-    PresetRef, BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
+    sha256_file, Bc6hMaxNames, EncoderVersions, Manifest, ManifestEntry, ManifestRecord,
+    ManifestSpelling, PresetRef, BC1_ENCODE_ID, ENGINE_VERSION, MANIFEST_SCHEMA,
 };
 use crate::mips::build_chain_with;
 use crate::ops::{preprocess_with, Domain, SourceTransfer};
@@ -651,7 +651,8 @@ pub(crate) fn encode_levels(
 /// 3) and can leave `.sdc-*.tmp` files, or an output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A
 /// failed validation (`passed = false`) is not a failure here: the output is written and recorded.
 /// With `req.validate` off the output is not decoded again and its record says `validation.skipped`, unless its
-/// sub-type is always validated (`validate::always_validated`, Note LG9).
+/// sub-type is always validated (`validate::always_validated`, Note LG9). `bc6h` is the run's route names, built once
+/// (Note NN).
 ///
 /// Check 3 (`req.low_detail`): a flagged texture is written in full and carries the warning in its report under
 /// `Warn`.
@@ -669,6 +670,7 @@ pub fn process_file(
     tracker: &FileTracker,
     claim: &Claim,
     first: Option<Observation>,
+    bc6h: &Bc6hMaxNames,
 ) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
@@ -796,6 +798,14 @@ pub fn process_file(
         height,
         levels: total,
     });
+    // Note NN5: the record names the Max BC6H routes this output's mips took.
+    let took = |route| prep.bc6h.iter().any(|mip| mip.route == route);
+    let (ir, hdr) = (took(Bc6hRoute::MaxValue), took(Bc6hRoute::MaxPeak));
+    let bc6h_max = if ir || hdr {
+        bc6h.record_tag(ir, hdr)
+    } else {
+        None
+    };
     drop(prep);
     // Note K: the hook fails a validation, so it runs only when one ran.
     #[cfg(feature = "test-hooks")]
@@ -811,7 +821,10 @@ pub fn process_file(
             engine_version: ENGINE_VERSION.into(),
             encode_version: Some(crate::manifest::encode_version(p.subtype).into()),
             engine_commit: engine_commit().into(),
-            encoders: EncoderVersions::current(route),
+            encoders: EncoderVersions {
+                bc6h_max,
+                ..EncoderVersions::current(route)
+            },
             isa: dispatched_isa().into(),
             preset: preset.clone(),
             profile: p.clone(),

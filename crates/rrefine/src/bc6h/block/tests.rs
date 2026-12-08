@@ -1,5 +1,6 @@
 //! Compare the unsigned block model with texcore's BC6H decoder.
 
+use super::super::oracle::witness::{mask, model_index_bits, random_model, Rng};
 use super::{
     anchors, decode, delta_fits, finished, normalise_anchors, pack, palette, region_of, unpack,
     BlockError, Model, LAYOUT, MODES,
@@ -11,22 +12,6 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use texcore::dds::DdsPixelFormat;
 use texcore::decode::{decode_level, Decoded};
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-    fn below(&mut self, n: u32) -> u32 {
-        (self.next() % u64::from(n)) as u32
-    }
-}
 
 /// Exact f32 -> half bits: bcdec's floats come from halves, so the conversion must round-trip.
 fn halves(v: [f32; 3]) -> Rgb {
@@ -62,76 +47,6 @@ fn assert_decode_matches(m: &Model, b: &[u8; 16], what: &str) {
             );
         }
     }
-}
-
-fn mask(epb: u8) -> u32 {
-    (1u32 << epb) - 1
-}
-
-/// A code with a share of edge values (0, 1, max - 1, max).
-fn code(rng: &mut Rng, epb: u8) -> u16 {
-    let m = mask(epb);
-    (match rng.below(8) {
-        0 => 0,
-        1 => 1,
-        2 => m - 1,
-        3 => m,
-        _ => rng.below(m + 1),
-    }) as u16
-}
-
-/// A signed `d`-bit delta with a share of the range's ends and zero.
-fn delta(rng: &mut Rng, d: u8) -> i32 {
-    let half = 1i32 << (d - 1);
-    match rng.below(8) {
-        0 => -half,
-        1 => half - 1,
-        2 => 0,
-        _ => rng.below(1 << d) as i32 - half,
-    }
-}
-
-fn model_index_bits(mode: u8) -> u8 {
-    if MODES[mode as usize].regions == 2 {
-        3
-    } else {
-        4
-    }
-}
-
-/// A valid model built by construction: base codes, deltas drawn in their signed range and wrapped, anchors' top
-/// bits clear.
-fn random_model(rng: &mut Rng, mode: u8) -> Model {
-    let info = &MODES[mode as usize];
-    let regions = info.regions as usize;
-    let mut m = Model {
-        mode,
-        part: if regions == 2 { rng.below(32) as u8 } else { 0 },
-        ep: [[[0; 3]; 2]; 2],
-        idx: [0; 16],
-    };
-    for channel in &mut m.ep[0][0] {
-        *channel = code(rng, info.epb);
-    }
-    for e in 1..2 * regions {
-        for c in 0..3 {
-            m.ep[e / 2][e % 2][c] = if info.transformed {
-                ((i32::from(m.ep[0][0][c]) + delta(rng, info.delta[c])) as u32 & mask(info.epb))
-                    as u16
-            } else {
-                code(rng, info.epb)
-            };
-        }
-    }
-    let ib = model_index_bits(mode);
-    for index in &mut m.idx {
-        *index = rng.below(1 << ib) as u8;
-    }
-    let a = anchors(&m);
-    for &t in &a[..regions] {
-        m.idx[t] &= (1 << (ib - 1)) - 1;
-    }
-    m
 }
 
 #[test]

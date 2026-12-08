@@ -2075,6 +2075,39 @@ fn a_weighted_twin_is_not_copied() {
     assert!(std::fs::read(van.join(CUP_N)).unwrap() == std::fs::read(pbr.join(CUP_N)).unwrap());
 }
 
+/// Note NN5 (plan D9): an Also copy keeps its twin's `bc6h_max` verbatim beside the names it rewrites (NL5). A BC6H
+/// output itself is never copied: BC6H is written only under cs, so its Vanilla job is refused (`CFG-UNAVAILABLE`). So
+/// this pins the copy on a stock BC7 twin whose record carries the member; BC7 currency never reads it.
+#[test]
+fn an_also_copy_carries_the_twin_tag() {
+    // Never today's names: a copy that rewrote the tag with them would differ.
+    const TAG: &str = "fork-bc6h-r0-ir+fork-bc6h-r0-hdr";
+    let (_d, m, loc) = project(cup);
+    let mut req = request(&m, &loc);
+    req.overrides
+        .push(parse_set("file:**/cup_n.png.encoder.effort=default").unwrap());
+    let sp = sp_for(&loc);
+    also(req.clone(), &sp).0.unwrap();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let manifest = Manifest::at(&pbr);
+    let mut records = manifest.read().unwrap();
+    records.get_mut(CUP_N).unwrap().raw["encoders"]["bc6h_max"] = TAG.into();
+    let lines: String = records
+        .into_values()
+        .map(|entry| format!("{}\n", entry.raw))
+        .collect();
+    std::fs::write(manifest.path(), lines).unwrap();
+    std::fs::remove_file(van.join(CUP_N)).unwrap();
+    let s = also(req, &sp).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    assert!(s.copied > 0, "{s:#?}");
+    let copy = record(&van, CUP_N);
+    assert!(!copy.raw["copied_from"].is_null());
+    let mut encoders = bare_std_encoders();
+    encoders["bc6h_max"] = TAG.into();
+    assert_eq!(copy.raw["encoders"], encoders);
+}
+
 fn sp_for(loc: &Path) -> AlsoSpec {
     spec(loc, &[AlsoTarget::Vanilla])
 }

@@ -1,26 +1,37 @@
-//! Opt-in BC6H Max corpus runner: full-corpus parity with the frozen trial and timing of the production mip path
-//! (Note NG). It feeds stored RGB through the same preparation and band encode as the ordinary encoder, using the
-//! `test-hooks` entry, so what it writes is what the engine writes.
+//! Opt-in BC6H Max corpus runner: full-corpus parity with the frozen trial, parity of the kernel refine with the Rust
+//! refine, and timing of the production mip path (Note NG). It feeds stored RGB through the same preparation and band
+//! encode as the ordinary encoder, using the `test-hooks` entry, so what it writes is what the engine writes.
 //!
 //! Run (release, one image list and an empty output directory per run):
-//!   SDC_BC6H_CORPUS=parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list> SDC_BC6H_OUT=<scratch folder>
-//!   cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
+//!   SDC_BC6H_CORPUS=parity|refine-parity|time SDC_BC6H_BENCH=<bench root> SDC_BC6H_IMAGES=<list>
+//!   SDC_BC6H_OUT=<scratch folder> cargo test --release --offline -p engine -p sdc --test bc6h_corpus -- --nocapture
 //! The list holds `<set> <image>` lines: `A1k` and `B512` (in-range, `Effort::Max` takes MaxValue), `hdr_real`
-//! (linear HDR, takes MaxPeak) and, in `time` mode only, `gen <name>` for the generated mips. A timing list
+//! (linear HDR, takes MaxPeak) and, outside `parity` mode, `gen <name>` for the generated mips. A timing list
 //! can contain only one BC6H route.
-//! Optional: SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default `<bench>/bc6h-max/refine-data`),
-//! SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS (Rayon workers, default Rayon's),
-//! and for `time`: SDC_BC6H_ARM=control|max (control = `Effort::Default`: L6 value or L5 peak, ISPC only) and
-//! SDC_BC6H_REPS (default 3).
-//! `parity` forces AVX2, checks the live tone table, then each image's fresh ISPC base against the archived dump, then
-//! refines and compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the
-//! scratch folder, and fails on any difference, naming the image and block.
+//! Optional: SDC_BC6H_TARGET=sse2|avx2|avx512 (the ISPC path every encode is forced to, default avx2; `parity` takes
+//! only avx2, the dumps' path), SDC_BC6H_DUMPS (default `<bench>/bc6h-max/dumps-t4`), SDC_BC6H_DATA (default
+//! `<bench>/bc6h-max/refine-data`), SDC_BC6H_COMMIT (the engine commit recorded in the headers), SDC_BC6H_WORKERS
+//! (Rayon workers, default Rayon's), SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue and MaxPeak
+//! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`),
+//! SDC_BC6H_ARM=control|max|max-repick (default max; control = `Effort::Default`: L6 value or L5 peak, ISPC only, `time`
+//! only; max = the Max search without the re-pick, items `0x08` and `0x0A`, as 3.3 shipped it; max-repick = production
+//! Max, the re-pick with production's skip before that search, the combo trial's `--refine 0x18` and `0x1A`; both on
+//! either refine) and for `time` SDC_BC6H_REPS (default 3).
+//! `parity` checks the live tone table, then each image's fresh ISPC base against the archived dump, then refines and
+//! compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the scratch
+//! folder, and fails on any difference, naming the image and block. The payloads are compared with the trial's CSVs
+//! outside the runner.
+//! `refine-parity` encodes each image at Max twice on the target, with the kernel refine and with the Rust refine, and
+//! compares the two bases, block observations and payloads. It needs no dumps or trial data. It writes both payloads
+//! per image and `refine-parity.csv` (differing blocks per image), then fails on any difference, naming the first
+//! image and block.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use encoders_sys::{Bc6hLevel, IspcTarget};
+use encoders_sys::{Bc6hLevel, Bc6hRefineItems, IspcTarget};
 use engine::config::Effort;
 use engine::encode::{
     bc6h_tone_table_bytes_for_test, encode_bc6h_stored_for_test, Bc6hBlockObservation,
@@ -36,6 +47,8 @@ const QMASK_LIST_SHA256: &str = "3a8e512719bc94d0e7051eb14b05152814e18e830ca628e
 /// The production knobs written into the headers: they are fixed in `rrefine`, and the payload comparison is what
 /// proves them equal to the trial's.
 const KNOBS: &str = "sweeps 8 wide 4,8,16 parts 8 polish 2";
+/// The combo trial's knobs (`maxplus-combo` `pc2-candidates.cmds`), written for the `max-repick` arm.
+const REPICK_KNOBS: &str = "sweeps 8 wide 4,8,16 parts 8 polish 3 ptop 8 skip-rel 0.5";
 const HALF_MAX: f32 = 65504.0;
 
 fn sha(bytes: &[u8]) -> String {
@@ -87,6 +100,52 @@ struct Cfg {
     workers: usize,
     arm: String,
     reps: usize,
+    rust_refine: bool,
+    target: IspcTarget,
+}
+
+impl Cfg {
+    /// The probe options every encode of the run starts from.
+    fn options(&self) -> Bc6hProbeOptions {
+        Bc6hProbeOptions {
+            rust_refine: self.rust_refine,
+            items: Some(if self.arm().1 {
+                Bc6hRefineItems::MaxRepick
+            } else {
+                Bc6hRefineItems::Max
+            }),
+            target: Some(self.target),
+            ..Default::default()
+        }
+    }
+
+    /// `SDC_BC6H_ARM`'s effort and whether it adds the re-pick.
+    fn arm(&self) -> (Effort, bool) {
+        match self.arm.as_str() {
+            "control" => (Effort::Default, false),
+            "max" => (Effort::Max, false),
+            "max-repick" => (Effort::Max, true),
+            other => panic!("SDC_BC6H_ARM {other}: control, max or max-repick"),
+        }
+    }
+}
+
+/// `SDC_BC6H_TARGET`'s value: unset means AVX2, the path the trial and the timings ran.
+fn parse_target(name: Option<&str>) -> IspcTarget {
+    match name {
+        None | Some("avx2") => IspcTarget::Avx2,
+        Some("sse2") => IspcTarget::Sse2,
+        Some("avx512") => IspcTarget::Avx512,
+        Some(other) => panic!("SDC_BC6H_TARGET {other}: sse2, avx2 or avx512"),
+    }
+}
+
+fn build_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
 }
 
 fn prepare_output_dir(out: &Path) {
@@ -120,6 +179,19 @@ fn cfg() -> Option<Cfg> {
         workers: var("SDC_BC6H_WORKERS").map_or(0, |v| v.parse().unwrap()),
         arm: var("SDC_BC6H_ARM").unwrap_or_else(|| "max".into()),
         reps: var("SDC_BC6H_REPS").map_or(3, |v| v.parse().unwrap()),
+        rust_refine: match var("SDC_BC6H_REFINE").as_deref() {
+            None | Some("kernel") => false,
+            Some("rust") => true,
+            Some(other) => panic!("SDC_BC6H_REFINE {other}: kernel or rust"),
+        },
+        target: {
+            let target = parse_target(var("SDC_BC6H_TARGET").as_deref());
+            assert!(
+                target.supported(),
+                "this CPU cannot run the {target:?} path"
+            );
+            target
+        },
         mode,
         bench,
         out,
@@ -312,10 +384,7 @@ fn encode(s: &Source, effort: Effort, options: Bc6hProbeOptions) -> Bc6hProbeOut
         s.h,
         s.domain,
         effort,
-        Bc6hProbeOptions {
-            target: Some(IspcTarget::Avx2),
-            ..options
-        },
+        options,
         &EncodeCtx::default(),
     )
     .unwrap()
@@ -395,9 +464,12 @@ impl Labels {
     }
 }
 
-fn labels(route: Bc6hRoute) -> Labels {
+/// `repick`: the `max-repick` arm, whose Rust items the combo trial ran as `0x18` and `0x1A`.
+fn labels(route: Bc6hRoute, repick: bool) -> Labels {
     let (header_level, level, flags, refine) = match route {
+        Bc6hRoute::MaxValue if repick => ("7 (max_value)", "max_value", "0x200000", "0x18"),
         Bc6hRoute::MaxValue => ("7 (max_value)", "max_value", "0x200000", "0x08"),
+        Bc6hRoute::MaxPeak if repick => ("veryslow_peak", "veryslow_peak", "0x00", "0x1A"),
         Bc6hRoute::MaxPeak => ("veryslow_peak", "veryslow_peak", "0x00", "0x0A"),
         Bc6hRoute::Ispc(Bc6hLevel::VeryslowValue) => {
             ("6 (veryslow_value)", "veryslow_value", "0x00", "0x00")
@@ -433,30 +505,31 @@ fn headers(
     dumps_source: &str,
     tone: &str,
 ) -> String {
-    let l = labels(route);
+    let repick = c.arm().1;
+    let l = labels(route, repick);
     let mut h = String::new();
     let mut w = |s: String| writeln!(h, "{s}").unwrap();
     w("# tool bc6h_corpus (engine test runner)".into());
     w(format!("# level {}", l.header_level));
     w(format!("# flags {}", l.flags));
-    w("# isa avx2".into());
+    w(format!("# isa {}", c.target.name()));
     w(if kind == Kind::Hdr {
         format!("# threads {} reps {reps}", c.workers)
     } else {
         format!("# reps {reps}")
     });
     w(format!("# refine {}", l.refine));
-    w(format!("# knobs {KNOBS}"));
+    w(format!(
+        "# refine-path {}",
+        if c.rust_refine { "rust" } else { "kernel" }
+    ));
+    w(format!(
+        "# knobs {}",
+        if repick { REPICK_KNOBS } else { KNOBS }
+    ));
     w(dumps_source.into());
     w(format!("# engine-commit {}", c.commit));
-    w(format!(
-        "# build profile {}",
-        if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        }
-    ));
+    w(format!("# build profile {}", build_profile()));
     if kind == Kind::Hdr {
         w(format!("# tone-table sha256 {tone}"));
         w(format!("# qmask sha256 {}", qmask_list_sha(c)));
@@ -465,6 +538,17 @@ fn headers(
 }
 
 fn parity(c: &Cfg) {
+    assert_eq!(
+        c.target,
+        IspcTarget::Avx2,
+        "parity compares with the trial's AVX2 dumps"
+    );
+    let (effort, repick) = c.arm();
+    assert_eq!(
+        effort,
+        Effort::Max,
+        "parity compares Max with the trial: SDC_BC6H_ARM max or max-repick"
+    );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     std::fs::write(c.out.join("tone-table.txt"), format!("{tone}\n")).unwrap();
@@ -500,7 +584,7 @@ fn parity(c: &Cfg) {
                 Effort::Max,
                 Bc6hProbeOptions {
                     base_only: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -549,7 +633,7 @@ fn parity(c: &Cfg) {
                 Bc6hProbeOptions {
                     observe_blocks: true,
                     capture_base: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -559,7 +643,7 @@ fn parity(c: &Cfg) {
         let payload_sha = sha(&o.payload);
         let base_sha = sha(o.base.as_ref().expect("captured base"));
         std::fs::write(payloads.join(s.dump_name()), &o.payload).unwrap();
-        let l = labels(o.route);
+        let l = labels(o.route, repick);
         let row = if s.kind == Kind::Hdr {
             let trial = trial_masks(c, &s.image);
             let mut mask_sha = Sha256::new();
@@ -594,9 +678,10 @@ fn parity(c: &Cfg) {
                 ));
             }
             format!(
-                "hdr_real,{},{},avx2,{},{payload_sha},{base_sha},{},{mismatches}\n",
+                "hdr_real,{},{},{},{},{payload_sha},{base_sha},{},{mismatches}\n",
                 s.image,
                 l.level_col(),
+                c.target.name(),
                 s.clamped,
                 hex::encode(mask_sha.finalize())
             )
@@ -661,6 +746,148 @@ fn parity(c: &Cfg) {
     );
 }
 
+fn refine_parity(
+    c: &Cfg,
+    encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync,
+) {
+    let srcs = sources(c);
+    let tone = sha(&bc6h_tone_table_bytes_for_test());
+    let pool = pool(c.workers);
+    let target = c.target.name();
+    let arms = ["kernel", "rust"];
+    let dirs = arms.map(|arm| c.out.join("payloads").join(arm));
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let (mut rows, mut inputs, mut failures) = (String::new(), String::new(), Vec::new());
+    let mut differing = 0;
+    for s in &srcs {
+        let [kernel, rust] = [false, true].map(|rust_refine| {
+            pool.install(|| {
+                encode(
+                    s,
+                    Effort::Max,
+                    Bc6hProbeOptions {
+                        observe_blocks: true,
+                        capture_base: true,
+                        rust_refine,
+                        ..c.options()
+                    },
+                )
+            })
+        });
+        let key = format!("{}/{}", s.set, s.image);
+        assert_eq!(kernel.route, rust.route, "{key}: the two refines' routes");
+        let kernel_base = kernel.base.as_deref().expect("captured base");
+        let rust_base = rust.base.as_deref().expect("captured base");
+        let base_equal = kernel_base == rust_base;
+        if !base_equal {
+            failures.push(block_report(
+                "base",
+                s,
+                kernel_base,
+                rust_base,
+                ("kernel", "rust"),
+            ));
+        }
+        let observations_equal = kernel.blocks == rust.blocks;
+        if !observations_equal {
+            let (k, r) = (
+                kernel.blocks.as_deref().unwrap_or_default(),
+                rust.blocks.as_deref().unwrap_or_default(),
+            );
+            let i = k
+                .iter()
+                .zip(r)
+                .position(|(a, b)| a != b)
+                .unwrap_or(k.len().min(r.len()));
+            failures.push(format!(
+                "FAIL observations key={key} block={i} kernel {:?} rust {:?} (lengths {} and {})",
+                k.get(i),
+                r.get(i),
+                k.len(),
+                r.len()
+            ));
+        }
+        let diffs: Vec<usize> = if kernel.payload.len() == rust.payload.len() {
+            let pairs = kernel.payload.chunks(16).zip(rust.payload.chunks(16));
+            pairs
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            (0..kernel.payload.len().max(rust.payload.len()).div_ceil(16)).collect()
+        };
+        if !diffs.is_empty() {
+            failures.push(block_report(
+                "refine",
+                s,
+                &kernel.payload,
+                &rust.payload,
+                ("kernel", "rust"),
+            ));
+        }
+        differing += usize::from(!(diffs.is_empty() && base_equal && observations_equal));
+        for (dir, o) in dirs.iter().zip([&kernel, &rust]) {
+            std::fs::write(dir.join(s.dump_name()), &o.payload).unwrap();
+        }
+        let bw = (s.w as usize).div_ceil(4);
+        let first = diffs
+            .first()
+            .map_or(",,".into(), |i| format!("{i},{},{}", i % bw, i / bw));
+        writeln!(
+            rows,
+            "{},{},{},{},{:?},{target},{},{},{first},{base_equal},{observations_equal},{},{},{}",
+            s.set,
+            s.image,
+            s.w,
+            s.h,
+            kernel.route,
+            kernel.payload.len() / 16,
+            diffs.len(),
+            sha(&kernel.payload),
+            sha(&rust.payload),
+            sha(kernel_base),
+        )
+        .unwrap();
+        writeln!(
+            inputs,
+            "# input {} {} {} {}",
+            s.set, s.image, s.input_sha, s.path
+        )
+        .unwrap();
+        eprintln!("{key}: {} differing blocks", diffs.len());
+    }
+    let mut head = String::new();
+    for line in [
+        "# tool bc6h_corpus (engine test runner)".to_string(),
+        "# mode refine-parity: the kernel refine against rrefine's per-block search, each on its own fresh base"
+            .into(),
+        format!("# isa {target}"),
+        format!("# arm {}", c.arm),
+        format!("# workers {}", c.workers),
+        format!("# engine-commit {}", c.commit),
+        format!("# build profile {}", build_profile()),
+        format!("# tone-table sha256 {tone}"),
+    ] {
+        writeln!(head, "{line}").unwrap();
+    }
+    let cols = "set,image,w,h,route,target,blocks,differing_blocks,first_block,first_x,first_y,base_equal,observations_equal,kernel_payload_sha256,rust_payload_sha256,base_sha256";
+    std::fs::write(
+        c.out.join("refine-parity.csv"),
+        format!("{head}{inputs}{cols}\n{rows}"),
+    )
+    .unwrap();
+    std::fs::write(c.out.join("refine-failures.txt"), failures.join("\n")).unwrap();
+    assert!(
+        failures.is_empty(),
+        "{differing} of {} images differ between the kernel and the Rust refine; first: {}",
+        srcs.len(),
+        failures[0]
+    );
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
@@ -671,11 +898,7 @@ fn secs(d: Duration) -> f64 {
 }
 
 fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync) {
-    let effort = match c.arm.as_str() {
-        "control" => Effort::Default,
-        "max" => Effort::Max,
-        other => panic!("SDC_BC6H_ARM {other}: control or max"),
-    };
+    let (effort, repick) = c.arm();
     let t = Instant::now();
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     let tone_init = secs(t.elapsed());
@@ -703,7 +926,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         let mut totals = Vec::new();
         let mut hashes = std::collections::BTreeSet::new();
         for _ in 0..c.reps {
-            let (dt, o) = run(Bc6hProbeOptions::default());
+            let (dt, o) = run(c.options());
             totals.push(dt);
             hashes.insert(sha(&o.payload));
             assert_eq!(
@@ -721,7 +944,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         for _ in 0..c.reps {
             let (dt, o) = run(Bc6hProbeOptions {
                 time_phases: true,
-                ..Default::default()
+                ..c.options()
             });
             let p = o.phases.unwrap();
             prep.push(secs(p.prepare));
@@ -730,7 +953,8 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
             refine.push(secs(p.refine));
             probed.push(dt);
         }
-        // Outside every timer: block accumulators, and how many wide-accumulator blocks the search changed.
+        // Outside every timer: the Grid and Wide MaxValue blocks (`rrefine::bc6h::value_grid_source` of each block's
+        // source), and how many Wide blocks the refine changed.
         let obs = pool.install(|| {
             encode(
                 s,
@@ -738,7 +962,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
                 Bc6hProbeOptions {
                     observe_blocks: true,
                     capture_base: true,
-                    ..Default::default()
+                    ..c.options()
                 },
             )
         });
@@ -765,7 +989,7 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
             }
             _ => (0, 0, 0),
         };
-        let l = labels(obs.route);
+        let l = labels(obs.route, repick);
         let level = if s.domain == Domain::Hdr {
             l.level_col()
         } else {
@@ -773,12 +997,13 @@ fn timing(c: &Cfg, encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hPro
         };
         writeln!(
             rows,
-            "{},{},{},{},{level},{},avx2,{:.6},{timed_hash},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
+            "{},{},{},{},{level},{},{},{:.6},{timed_hash},{:.6},{:.6},{:.6},{:.6},{:.6},{grid},{wide},{wide_changed}",
             s.set,
             s.image,
             s.w,
             s.h,
             l.tagged(l.flags),
+            c.target.name(),
             median(totals.clone()),
             median(prep),
             median(peak),
@@ -831,9 +1056,180 @@ fn fixture_cfg(scratch: &Path, mode: &str) -> Cfg {
         workers: 1,
         arm: "max".into(),
         reps: 1,
+        rust_refine: false,
+        target: IspcTarget::Avx2,
     };
     std::fs::create_dir(&c.out).unwrap();
     c
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_target_variable_names_the_three_paths() {
+    assert_eq!(parse_target(None), IspcTarget::Avx2);
+    assert_eq!(parse_target(Some("sse2")), IspcTarget::Sse2);
+    assert_eq!(parse_target(Some("avx2")), IspcTarget::Avx2);
+    assert_eq!(parse_target(Some("avx512")), IspcTarget::Avx512);
+    let other = std::panic::catch_unwind(|| parse_target(Some("avx")))
+        .expect_err("an unknown target was accepted");
+    assert_eq!(
+        panic_text(other.as_ref()),
+        "SDC_BC6H_TARGET avx: sse2, avx2 or avx512"
+    );
+}
+
+/// The chosen target reaches every encode of a timing run and its header and rows.
+#[test]
+fn timing_forces_the_chosen_target_on_every_encode() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    let others = AtomicUsize::new(0);
+    timing(&c, |s, effort, options| {
+        if options.target != Some(IspcTarget::Sse2) {
+            others.fetch_add(1, Ordering::Relaxed);
+        }
+        fixture_encode(s, effort, options)
+    });
+    assert_eq!(others.load(Ordering::Relaxed), 0, "encodes on another path");
+    let csv = std::fs::read_to_string(c.out.join("time-max.csv")).unwrap();
+    assert!(csv.contains("\n# isa sse2\n"), "{csv}");
+    assert!(csv.contains(",sse2,"), "{csv}");
+    assert!(!csv.contains("avx2"), "{csv}");
+}
+
+#[test]
+#[should_panic(expected = "parity compares with the trial's AVX2 dumps")]
+fn parity_refuses_another_target() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "parity");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "A1k missing.png\n").unwrap();
+    parity(&c);
+}
+
+/// A two-image refine-parity run whose Rust refine differs from the kernel's in blocks 2 and 3 of the first image: the
+/// run writes both images' rows and payloads, then fails naming block 2.
+#[test]
+fn refine_parity_reports_a_differing_block() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "refine-parity");
+    c.target = IspcTarget::Sse2;
+    std::fs::write(&c.images, "gen odd-8x8\ngen odd-12x4\n").unwrap();
+    let wrong = AtomicUsize::new(0);
+    let encode = |s: &Source, effort: Effort, options: Bc6hProbeOptions| {
+        let ok = effort == Effort::Max
+            && options.target == Some(IspcTarget::Sse2)
+            && options.observe_blocks
+            && options.capture_base
+            && !options.base_only;
+        if !ok {
+            wrong.fetch_add(1, Ordering::Relaxed);
+        }
+        let blocks = (s.w / 4 * (s.h / 4)) as usize;
+        let base: Vec<u8> = (0..blocks * 16).map(|i| i as u8).collect();
+        let mut payload: Vec<u8> = base.iter().map(|b| b ^ 0x80).collect();
+        if options.rust_refine && s.image == "odd-8x8" {
+            payload[2 * 16] ^= 1;
+            payload[3 * 16 + 5] ^= 1;
+        }
+        Bc6hProbeOutput {
+            route: Bc6hRoute::MaxValue,
+            payload,
+            base: Some(base),
+            blocks: Some(vec![
+                Some(Bc6hBlockObservation::Value(
+                    ValueAccumulator::Grid
+                ));
+                blocks
+            ]),
+            phases: None,
+        }
+    };
+    let panic =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refine_parity(&c, encode)))
+            .expect_err("refine-parity passed a differing block");
+    assert_eq!(
+        wrong.load(Ordering::Relaxed),
+        0,
+        "an encode with other options"
+    );
+    let text = panic_text(panic.as_ref());
+    assert!(text.starts_with("1 of 2 images differ"), "{text}");
+    assert!(
+        text.contains("FAIL refine key=gen/odd-8x8 block=2 x=0 y=1 kernel "),
+        "{text}"
+    );
+    let csv = std::fs::read_to_string(c.out.join("refine-parity.csv")).unwrap();
+    assert!(csv.contains("\n# isa sse2\n"), "{csv}");
+    let rows: Vec<&str> = csv.lines().filter(|l| l.starts_with("gen,")).collect();
+    assert_eq!(rows.len(), 2, "{csv}");
+    assert!(
+        rows[0].starts_with("gen,odd-8x8,8,8,MaxValue,sse2,4,2,2,0,1,true,true,"),
+        "{csv}"
+    );
+    assert!(
+        rows[1].starts_with("gen,odd-12x4,12,4,MaxValue,sse2,3,0,,,,true,true,"),
+        "{csv}"
+    );
+    for arm in ["kernel", "rust"] {
+        let dir = c.out.join("payloads").join(arm);
+        assert_eq!(
+            std::fs::read(dir.join("gen_odd-8x8_8x8.bin"))
+                .unwrap()
+                .len(),
+            64
+        );
+        assert_eq!(
+            std::fs::read(dir.join("gen_odd-12x4_12x4.bin"))
+                .unwrap()
+                .len(),
+            48
+        );
+    }
+}
+
+/// `SDC_BC6H_ARM=max-repick` reaches both refines of a refine-parity run, the kernel's and the Rust one, and its header
+/// names the arm.
+#[test]
+fn refine_parity_passes_the_repick_arm_to_both_refines() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "refine-parity");
+    c.arm = "max-repick".into();
+    std::fs::write(&c.images, "gen odd-8x8\n").unwrap();
+    let (kernel, rust, other) = (
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+        AtomicUsize::new(0),
+    );
+    refine_parity(&c, |s, effort, options| {
+        let count = match (effort, options.items, options.rust_refine) {
+            (Effort::Max, Some(Bc6hRefineItems::MaxRepick), false) => &kernel,
+            (Effort::Max, Some(Bc6hRefineItems::MaxRepick), true) => &rust,
+            _ => &other,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+        let blocks = (s.w / 4 * (s.h / 4)) as usize;
+        Bc6hProbeOutput {
+            route: Bc6hRoute::MaxValue,
+            payload: vec![1; blocks * 16],
+            base: Some(vec![0; blocks * 16]),
+            blocks: Some(vec![None; blocks]),
+            phases: None,
+        }
+    });
+    let counts = [&kernel, &rust, &other].map(|n| n.load(Ordering::Relaxed));
+    assert_eq!(counts, [1, 1, 0], "kernel, rust and other encodes");
+    let csv = std::fs::read_to_string(c.out.join("refine-parity.csv")).unwrap();
+    assert!(csv.contains("\n# arm max-repick\n"), "{csv}");
 }
 
 #[test]
@@ -903,6 +1299,34 @@ fn timing_rejects_diagnostic_payload_drift() {
     });
 }
 
+/// `SDC_BC6H_REFINE=rust` reaches every encode of a timing run (the timed, the probed and the observed ones) and the
+/// header.
+#[test]
+fn timing_passes_the_rust_refine_choice_to_every_encode() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "time");
+    c.reps = 2;
+    c.rust_refine = true;
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    let (calls, kernel) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    timing(&c, |s, effort, options| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        if !options.rust_refine {
+            kernel.fetch_add(1, Ordering::Relaxed);
+        }
+        fixture_encode(s, effort, options)
+    });
+    // Two timed and two probed runs of 200 encodes each (a generated mip under 4096 texels), and one observed encode.
+    assert_eq!(calls.load(Ordering::Relaxed), 801);
+    assert_eq!(
+        kernel.load(Ordering::Relaxed),
+        0,
+        "encodes without the choice"
+    );
+    let csv = std::fs::read_to_string(c.out.join("time-max.csv")).unwrap();
+    assert!(csv.contains("\n# refine-path rust\n"), "{csv}");
+}
+
 #[test]
 #[should_panic(expected = "timing list mixes BC6H routes")]
 fn timing_rejects_a_mixed_route_list() {
@@ -912,17 +1336,192 @@ fn timing_rejects_a_mixed_route_list() {
     timing(&c, fixture_encode);
 }
 
+/// `SDC_BC6H_ARM=max-repick` encodes at Max with the re-pick on every encode of a timing run, and the header and rows
+/// carry the combo trial's item masks and knobs, on both routes.
+#[test]
+fn timing_passes_the_repick_arm_to_every_encode() {
+    for (image, level, flags) in [
+        ("odd-4x4", "max_value", "0x200000+r0x18"),
+        ("oddhdr-4x4", "veryslow_peak+r0x1A", "0x00+r0x1A"),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut c = fixture_cfg(scratch.path(), "time");
+        c.arm = "max-repick".into();
+        c.rust_refine = true;
+        std::fs::write(&c.images, format!("gen {image}\n")).unwrap();
+        // An HDR header hashes the qualifying-mask list.
+        std::fs::create_dir_all(c.data.join("qmask")).unwrap();
+        let (calls, other) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        timing(&c, |s, effort, options| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            if effort != Effort::Max
+                || options.items != Some(Bc6hRefineItems::MaxRepick)
+                || !options.rust_refine
+            {
+                other.fetch_add(1, Ordering::Relaxed);
+            }
+            fixture_encode(s, effort, options)
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 401, "{image}");
+        assert_eq!(
+            other.load(Ordering::Relaxed),
+            0,
+            "{image}: encodes without the arm"
+        );
+        let csv = std::fs::read_to_string(c.out.join("time-max-repick.csv")).unwrap();
+        let refine = if image == "odd-4x4" { "0x18" } else { "0x1A" };
+        for line in [
+            format!("\n# refine {refine}\n"),
+            "\n# knobs sweeps 8 wide 4,8,16 parts 8 polish 3 ptop 8 skip-rel 0.5\n".into(),
+            "\n# arm max-repick workers 1\n".into(),
+            format!(",{level},{flags},"),
+        ] {
+            assert!(csv.contains(&line), "{image}: no {line:?} in {csv}");
+        }
+    }
+}
+
+/// The engine's `repick` hook re-picks from the same ISPC base on both routes, with the kernel and with the Rust refine.
+#[test]
+fn the_repick_hook_moves_blocks_from_the_same_base() {
+    for name in ["odd-16x16", "oddhdr-16x16"] {
+        let s = gen_source(name);
+        for rust_refine in [true, false] {
+            let options = Bc6hProbeOptions {
+                rust_refine,
+                capture_base: true,
+                items: Some(Bc6hRefineItems::Max),
+                ..Default::default()
+            };
+            let max = encode(&s, Effort::Max, options);
+            let repick = encode(
+                &s,
+                Effort::Max,
+                Bc6hProbeOptions {
+                    items: Some(Bc6hRefineItems::MaxRepick),
+                    ..options
+                },
+            );
+            let what = format!("{name} rust_refine {rust_refine}");
+            assert_eq!(repick.route, max.route, "{what}");
+            assert_eq!(repick.base, max.base, "{what}: the bases");
+            assert_ne!(repick.payload, max.payload, "{what}: no block re-picked");
+        }
+    }
+}
+
+/// The `repick` hook re-picks exactly the blocks the production skip keeps (`skips_repick` against the mip's
+/// `skip_threshold` over the naturals of the hook's own bases in raster order), on both routes: every block is
+/// `rrefine`'s search of its base, with or without the re-pick as the skip says, and a skipped block on each route would
+/// move if it re-picked, so a hook that ignores the skip writes other bytes.
+#[test]
+fn the_repick_hook_applies_the_production_skip() {
+    use rrefine::bc6h::oracle::{
+        refine_hdr_block_items, refine_value_block_items, ITEM_JOINT, ITEM_NEIGH, ITEM_REPICK,
+    };
+    use rrefine::bc6h::{hdr_natural, mip_peak, skip_threshold, skips_repick, value_natural};
+    for name in ["odd-16x16", "oddhdr-16x16"] {
+        let s = gen_source(name);
+        let hdr = name.starts_with("oddhdr");
+        let out = encode(
+            &s,
+            Effort::Max,
+            Bc6hProbeOptions {
+                rust_refine: true,
+                capture_base: true,
+                items: Some(Bc6hRefineItems::MaxRepick),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            out.route,
+            if hdr {
+                Bc6hRoute::MaxPeak
+            } else {
+                Bc6hRoute::MaxValue
+            }
+        );
+        let base = out.base.expect("the base is captured");
+        // 16 x 16: no padding, and the stored values are in range, so the halves are the stored values' own.
+        let w = s.w as usize;
+        let halves: Vec<[u16; 4]> = s
+            .rgb
+            .iter()
+            .map(|rgb| {
+                let [r, g, b] = rgb.map(|v| half::f16::from_f32(v).to_bits());
+                [r, g, b, 0x3c00]
+            })
+            .collect();
+        let texel =
+            |i: usize, t: usize| (4 * (i / (w / 4)) + t / 4) * w + 4 * (i % (w / 4)) + t % 4;
+        let stored = |i: usize| -> [[f32; 3]; 16] { std::array::from_fn(|t| s.rgb[texel(i, t)]) };
+        let rgb = |i: usize| -> [[u16; 3]; 16] {
+            std::array::from_fn(|t| {
+                let [r, g, b, _] = halves[texel(i, t)];
+                [r, g, b]
+            })
+        };
+        let blocks = base.len() / 16;
+        let base_of = |i: usize| -> [u8; 16] { base[16 * i..16 * i + 16].try_into().unwrap() };
+        let naturals: Vec<_> = (0..blocks)
+            .map(|i| {
+                if hdr {
+                    hdr_natural(&rgb(i), &base_of(i))
+                } else {
+                    value_natural(&stored(i), &base_of(i))
+                }
+            })
+            .collect();
+        let threshold = skip_threshold(naturals.iter().copied());
+        let peak = mip_peak(&halves, w, || false).unwrap();
+        let refine = |i: usize, repick: bool| {
+            if hdr {
+                let items = ITEM_NEIGH | ITEM_JOINT | if repick { ITEM_REPICK } else { 0 };
+                refine_hdr_block_items(&rgb(i), &base_of(i), peak, items)
+            } else {
+                let items = ITEM_JOINT | if repick { ITEM_REPICK } else { 0 };
+                refine_value_block_items(&stored(i), &base_of(i), items)
+            }
+        };
+        let (mut picked, mut skipped_movers) = (0, 0);
+        for (i, &natural) in naturals.iter().enumerate() {
+            let skip = skips_repick(natural, threshold);
+            let want = refine(i, !skip);
+            assert_eq!(out.payload[16 * i..16 * i + 16], want, "{name} block {i}");
+            picked += usize::from(!skip);
+            skipped_movers += usize::from(skip && refine(i, true) != want);
+        }
+        println!("SKIP {name} blocks={blocks} picked={picked} skipped_movers={skipped_movers}");
+        assert!(picked > 0, "{name}: no block re-picks");
+        assert!(
+            skipped_movers > 0,
+            "{name}: no skipped block would move if it re-picked"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "parity compares Max with the trial: SDC_BC6H_ARM max or max-repick")]
+fn parity_refuses_the_control_arm() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "parity");
+    c.arm = "control".into();
+    std::fs::write(&c.images, "A1k missing.png\n").unwrap();
+    parity(&c);
+}
+
 #[test]
 fn bc6h_max_corpus_parity_and_timing() {
     let Some(c) = cfg() else {
         eprintln!(
-            "skipped: set SDC_BC6H_CORPUS=parity|time with SDC_BC6H_BENCH, SDC_BC6H_IMAGES and SDC_BC6H_OUT"
+            "skipped: set SDC_BC6H_CORPUS=parity|refine-parity|time with SDC_BC6H_BENCH, SDC_BC6H_IMAGES and SDC_BC6H_OUT"
         );
         return;
     };
     match c.mode.as_str() {
         "parity" => parity(&c),
+        "refine-parity" => refine_parity(&c, encode),
         "time" => timing(&c, encode),
-        other => panic!("SDC_BC6H_CORPUS {other}: parity or time"),
+        other => panic!("SDC_BC6H_CORPUS {other}: parity, refine-parity or time"),
     }
 }

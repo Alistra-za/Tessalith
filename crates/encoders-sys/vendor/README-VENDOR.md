@@ -49,19 +49,23 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
 every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
-(`nm`, `pdm` or `std`).
+(`nm`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
+names of the BC6H refine routes the output's mips took, `+`-joined in-range first, each route named on its own
+(`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the outputs that took it.
 
 ```text
 bc7e_patch = 0001-exact-opaque-alpha
 bc7e_fixes = bc7e-r1-<nm|pdm|std>
+bc6h_max   = fork-bc6h-r1-ir | fork-bc6h-r1-hdr | fork-bc6h-r1-ir+fork-bc6h-r1-hdr
 ```
 
 Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
 cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
 `09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
-a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode. `engine`
-`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
-`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
+a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode, and so does a Max BC6H record
+without `bc6h_max` or with another route name. `engine` `api::tests::records_compare_encoder_names_only` (the
+verdicts) and `tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold
+them as literals.
 
 ## Object hash history
 
@@ -115,6 +119,77 @@ AVX-512).
 | encoders_avx2.obj | 606,167 | ccacbd056207893f47998283939f5720ea10d637797dac68937b59d665288fc4 |
 | encoders_avx512skx.obj | 374,078 | b649bb94c11d3fbbbf7cb777d21b066b1c03ae7f6516990060e2209a996851b2 |
 | encoders_ispc.h | 7,421 | 698c768b75e3421e73956fa15a5f8d1ecc46507d16be95089440c8c9cdbae949 |
+
+The BC6H Max refine's metric probe ("BC6H patch history", "Refine") rebuilt the same five files from the edited
+`ispctc/kernel.ispc`, and a verify run gave five MATCH. It adds an export and changes no existing function: every
+`bc6h`, `bc7`, `level_identity` and `target` test passed unchanged on SSE2 (the explicit rows), AVX2 and AVX-512, as did
+the engine goldens and `encode_versions` on AVX2 and AVX-512 (`encode_versions` returns early on AVX-512).
+
+| File under `ispc-objs/combined/` | Bytes (refine probe) | SHA-256 (refine probe) |
+| --- | ---: | --- |
+| encoders.obj | 9,465 | 106239a0f0eb51cd4fdd51afe465921a3c8bbc8e76ed370d21b9b2ac051e7346 |
+| encoders_sse2.obj | 759,220 | 4e009d6cacff96f573a2f6a24f1d51b57f2482604649291d2ed98a229ce48b3a |
+| encoders_avx2.obj | 632,679 | fcdb8511cb958f2a7d2c3e1e572909d8d47106b100c23a24686f3df62e0ffaa1 |
+| encoders_avx512skx.obj | 399,361 | 5bef4face779d0c59745334605c651585ce99757165814902e1bc46d96c8a622 |
+| encoders_ispc.h | 7,918 | c90f4c0a76cf6bc31d858968e956ed4592980322c98e14d098e160dda9dd4094 |
+
+The refine's block model and export (`RefineBlocksBC6H_ispc`, "BC6H patch history", "Refine") rebuilt the same five
+files the same way, with a verify run giving five MATCH and every test above passing unchanged on the same paths.
+
+| File under `ispc-objs/combined/` | Bytes (refine export) | SHA-256 (refine export) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 858,015 | 48df2b94870c532dd1dd98c3874dfba2a6aa7204d65e17c63b3825fe97bf7b5a |
+| encoders_avx2.obj | 709,309 | 56a0cb2b6df74bba135b375b213c957d2a8248520b48357f7c9564bd5cc73a0e |
+| encoders_avx512skx.obj | 467,035 | 8b31e563545728eb49d0103f263886884771e1d28fd3c1b8e5e1c2a67259f4fe |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
+The refine's MaxValue joint search ("BC6H patch history", "Refine") rebuilt the same five files the same way, with a
+verify run giving five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and the header
+did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine joint) | SHA-256 (refine joint) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 1,090,432 | 6118b47c0f1cbac50c5173e23af23a95a682144b664e311e1ed1da7c11a14786 |
+| encoders_avx2.obj | 871,863 | 4b686f63acf6b9b0b358f2cd54cd4062357f5e2741abc89efa117e7fb174c508 |
+| encoders_avx512skx.obj | 605,672 | 8b882c442e391b75cb14e77ca84565162f35dd14f2e0908ff99d4761dd86980a |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
+The refine's double pre-select in the value re-index ("BC6H patch history", "Refine") rebuilt the same five files the
+same way, with a verify run giving five MATCH and every test above passing unchanged on the same paths; `encoders.obj`
+and the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine pre-select) | SHA-256 (refine pre-select) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 1,139,876 | 50821318769e5ad7bacd00d31c3fa20cf60c0ae830e489eeb6c7d6e2cc470007 |
+| encoders_avx2.obj | 912,324 | c9ce2fef0d6db75f9ae9755e69078e319165157fd2d6e5face93f35861a364e5 |
+| encoders_avx512skx.obj | 630,202 | a5c0144f93bc9fd0d721470b2ff9d129f3019f2c405b5d26d91f75deb078f448 |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
+The refine's MaxPeak neighbour and joint search ("BC6H patch history", "Refine") rebuilt the same five files the same
+way, with a verify run giving five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and
+the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine peak) | SHA-256 (refine peak) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 1,370,005 | a2172a1145bd3b1f9d3473f8bba35788925895bc60c046b8eb70a64343012d27 |
+| encoders_avx2.obj | 1,074,497 | 37168389197cef1bbe56b926de07185e3bad6afa7c4fabcd7b7778bbf8f48efa |
+| encoders_avx512skx.obj | 777,550 | 0bda5df9378eccd3aca306644b8342c441bfab8671bf3c38d1329f964a52746f |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
+The refine's re-pick ("BC6H patch history", "Refine") rebuilt the same five files the same way, with a verify run giving
+five MATCH and every test above passing unchanged on the same paths; `encoders.obj` and the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (refine re-pick) | SHA-256 (refine re-pick) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,426,769 | 5b2b5868c23967fe9acfe48f538d096570f5b1a2c7e5dceb2b4fd958ec67d4af |
+| encoders_avx2.obj | 1,933,990 | c825d07b0108373ff8e93ac127f9aa01b6a4bd5f62660e6f08c9bbc5583f54cf |
+| encoders_avx512skx.obj | 1,529,307 | 340eb94e2257331159136fee1e26f9ef794fe0bf9d22a0af86c238eedc9a8f10 |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
@@ -616,7 +691,7 @@ The first 0009 (`31b5b5585fbbd061e9baaa383305b6edfd2d95fd`) also held a temporar
 integration (`be908ecf88a9093305fc7b47c823fcb9a744803c`) retired it, and the cut's patch is the L7-only revision, made
 against `d9d2a07040ff9b41ccf23ee30d962f003493fb7a`.
 
-The engine uses L5 `VeryslowPeak` as its MaxPeak base and applies the Rust search after ISPC.
+The engine uses L5 `VeryslowPeak` as its MaxPeak base and refines it after ISPC ("Refine", below).
 `tests/bc6h.rs` retains the AMD level pins, including `RECORDED_PEAK` and `RECORDED_MAX_VALUE`,
 and the L7 and narrow-span L6 witness blocks.
 
@@ -630,6 +705,45 @@ file's own `clamp`, and `block_quant` and `opt_endpoints`, which no BC6H path ca
 1.32.0 `-E` with the regen options and `-DSDC_BC6H_ONLY` gave the same text for the guarded and the pruned file on
 SSE2, AVX2 and AVX-512 once line markers and blank lines were stripped (deleting one active BC6H line made that check
 fail). The three Intel target objects changed bytes; see "Object hash history".
+
+Refine (plan 3.4-bc6h-ispc-refine, Note NN): one section after `CompressBlocksBC6H_ispc`, every name in it starting with
+`bc6r_` apart from the exports, ports `crates/rrefine`'s BC6H Max metric bit for bit on every target. The value metric is
+integer arithmetic on the f32 difference's bits, the HDR and luminance sums keep Rust's order and association, and every
+inexact product feeding an add or subtract has a runtime zero (`fp_barrier`, always 0 from the host) ORed into its bits,
+which stops the backend fusing it into an FMA on AVX2 and AVX-512; the assembly of the section holds no FMA, `rcp`,
+`rsqrt` or `cvttsd2si` on any target. It exports the metric probe `ProbeMetricBC6H_ispc` (tests;
+`encoders_sys::bc6h_metric_probe_on`), which `tests/bc6h_refine.rs` checks against `rrefine` on SSE2, AVX2 and AVX-512,
+and the refine `RefineBlocksBC6H_ispc` (`encoders_sys::bc6h_refine_band`) over `rrefine`'s block model: unpack, pack
+and decode of all 14 modes from one layout table generated from `block.rs`, checked against `bcdec_rs` on every path.
+On the value route (item 0x08) the refine runs `rrefine`'s MaxValue joint search: re-index with the lower-half
+fallback, the four joint move families from the current model, up to 8 sweeps, the final re-score; a move that takes a
+code out of the mode's range is refused, never clamped. The re-index ranks each texel's palette entries by a double
+sum of exact squares in a pinned order (`(R + G) + B`, barriers on the squares and the partial sum), scores the winner
+exactly, and scores exactly in index order only the entries within 8 doubles of it (bar a later entry with its
+decode), so it picks what the exhaustive exact score picks (Note NN2). `tests/bc6h_refine.rs` measures its blocks equal
+to `rrefine`'s on SSE2, AVX2 and AVX-512. On the peak route (items 0x02 and 0x08) the refine runs `rrefine`'s MaxPeak
+search: per sweep the neighbour moves (one endpoint channel by -1, +1, -2, +2), then the joint moves, each re-indexing
+the moved regions by the first least HDR error (no pre-select: that metric is f64, summed in Rust's order with the
+products barred), accepting a candidate that beats the current error by the 2^-40 relative margin, keeps every
+qualifying texel and the block peak at or above the guard floors of the base's decode, and packs; then the final
+re-score. `tests/bc6h_refine.rs` measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512 too. With item 0x10
+a block whose flag bit 1 is clear first runs `rrefine`'s re-pick (plan D8) on either route: every partition is ranked
+on D3D mode 10 by each texel's least error over the region's 8 entries (on the value route through the pre-select),
+the 8 best partitions seed the ten two-region modes and each one-region mode at its best diagonal (84 compact seed records), the
+8 seeds of least error are polished by up to 3 sweeps of single-endpoint moves of -1 and +1, and the first seed of
+least error that beats the block's error (on the peak route by the margin and through the guard) replaces the block
+before the sweeps. It seeds from the band's halves, on the value route the stored values' halves. `tests/bc6h_refine.rs`
+measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512. The engine refines in-range Grid MaxValue blocks
+through the value route and MaxPeak blocks through the peak route, both with the re-pick (items 0x18 and 0x1A, Note
+NN6), and writes the blocks `rrefine` writes from the same base; without the re-pick (0x08 and 0x0A) no BC6H output
+byte changed, and the re-pick changes only Max BC6H payloads (Note NN9). The wrapper hands the kernel each band's blocks
+grouped by region count and partition and puts them back in raster order. On the Max corpora (133 images, 3,121,152
+blocks) the refine wrote `rrefine`'s blocks from the same base on forced SSE2, AVX2 and AVX-512 on an AMD CPU and on
+forced SSE2 and AVX2 on an Intel CPU. Without the re-pick (items 0x08 and 0x0A, the port alone), the 106 identity and
+RDO fixtures kept their bytes on all three paths, and on the test VM a Max encode takes 0.83 (MaxValue) and 0.69
+(MaxPeak) of the time it took with the Rust refine (Note NN3, NN4). Those figures are for the port without the re-pick.
+Shipping Max, with the re-pick, measured 3.11x (in-range) and 1.40x (HDR) of 3.3's Max time on the VM and changed two
+fixtures, `max_value` and `max_peak` (Note NN).
 
 ## rgbcx patch history
 

@@ -9,8 +9,8 @@
   lines were readable with Get-Content while the step was still going). A 0-byte size seen on a long run was not
   reproduced; read a log's content, not its size, to see how far a step has got.
   Set CARGO_TARGET_DIR first (CLAUDE.md, Disk). A failed fmt, clippy or render3d-alone step skips the tests, which take about an hour.
-  Test builds encode on AVX2 at most; the avx512 step re-runs the ISPC pins (level_identity, bc6h, target) with
-  SDC_TEST_AVX512=1, so on an AVX-512 CPU they check the AVX-512 path too. The script clears SDC_TEST_AVX512 in the
+  Test builds encode on AVX2 at most; the avx512 step re-runs the ISPC pins (level_identity, bc6h, target) and the BC6H
+  refine parity (bc6h_refine) with SDC_TEST_AVX512=1, so on an AVX-512 CPU they check the AVX-512 path too. The script clears SDC_TEST_AVX512 in the
   process that runs it, so run it in a child shell if the caller's value matters.
 .EXAMPLE
   tools\gate.ps1 -Out .claude\scratch\gate
@@ -57,7 +57,7 @@ if ($failed) {
     Step test { cargo test --offline --workspace --no-fail-fast -- --skip render_ --skip render:: --test-threads=4 }
     Step avx512 {
         $env:SDC_TEST_AVX512 = '1'
-        try { cargo test --offline -p encoders-sys -p sdc --test level_identity --test bc6h --test target }
+        try { cargo test --offline -p encoders-sys -p sdc --test level_identity --test bc6h --test target --test bc6h_refine }
         finally { Remove-Item Env:SDC_TEST_AVX512 }
     }
     Step render { cargo test --offline --workspace --no-fail-fast -- render_ render:: --test-threads=1 }

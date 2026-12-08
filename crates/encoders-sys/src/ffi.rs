@@ -41,4 +41,34 @@ extern "C" {
         level: i32,
         target: i32,
     );
+    #[cfg(feature = "test-hooks")]
+    pub fn sdc_bc6h_probe_metric(
+        rgba16f: *const u16,
+        width: i32,
+        stride_bytes: i32,
+        dec: *const u16,
+        value_src: *const f32,
+        tones: *const f64,
+        qmask: *const u16,
+        mip_peak: f32,
+        fp_barrier: i64,
+        out: *mut crate::Bc6hRefineProbe,
+        target: i32,
+    );
+    pub fn sdc_bc6h_refine(
+        rgba16f: *const u16,
+        width: i32,
+        stride_bytes: i32,
+        blocks: *mut u8,
+        flags: *const u8,
+        peak: i32,
+        value_src: *const f32,
+        tones: *const f64,
+        qmask: *const u16,
+        mip_peak: f32,
+        items: i32,
+        fp_barrier: i64,
+        probe: *mut crate::Bc6hRefineProbe,
+        target: i32,
+    );
 }

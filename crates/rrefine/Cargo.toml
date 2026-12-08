@@ -14,6 +14,7 @@ test-hooks = []
 half.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 texcore.workspace = true
 
 [lints]

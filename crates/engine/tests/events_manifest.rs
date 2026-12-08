@@ -476,6 +476,11 @@ fn encoder_versions_come_from_the_encoders_crate() {
     assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
     assert_eq!(v.bc7e_fixes, Some("bc7e-r1"));
     assert_eq!(v.bc7e_fixes_routes, ["nm", "pdm", "std"]);
+    // Note NN5: each Max BC6H route's full name; the writer, not `current`, puts them on a record.
+    assert_eq!(
+        (v.bc6h_max_ir, v.bc6h_max_hdr),
+        (Some("fork-bc6h-r1-ir"), Some("fork-bc6h-r1-hdr"))
+    );
     assert_eq!(serde_json::to_value(&e).unwrap(), frozen_encoders());
     for (route, name) in [
         (engine::encode::Bc7Route::Nm, "bc7e-r1-nm"),
@@ -979,4 +984,188 @@ fn fill_source_is_recorded() {
         "{}",
         rmaos.raw["sources"]
     );
+}
+
+/// One CS conversion of three BC6H sources at `effort` (Note NN, plan D9): `ir.png` (16-bit colour in range: every mip
+/// MaxValue at Max), `sky.tif` (an HDR sky: every mip MaxPeak) and `mixed.tif` (float colour whose one bright texel
+/// takes mip 0 out of range: MaxPeak there, MaxValue below).
+struct Bc6hRun {
+    _dir: tempfile::TempDir,
+    /// The conversion's request, under `if-changed`.
+    req: engine::api::BatchRequest,
+    /// By file stem: the job and the record its conversion wrote, read back through `Manifest::read`.
+    jobs: std::collections::BTreeMap<String, (ResolvedJob, serde_json::Value)>,
+}
+
+fn bc6h_run(effort: &str) -> Bc6hRun {
+    use image::{DynamicImage, ImageBuffer, Rgb};
+    let noise = |x: u32, y: u32| {
+        (x.wrapping_mul(73_856_093) ^ y.wrapping_mul(19_349_663)).wrapping_mul(2_654_435_761) >> 21
+    };
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/m");
+    std::fs::create_dir_all(&dir).unwrap();
+    DynamicImage::ImageRgb16(ImageBuffer::from_fn(16, 16, |x, y| {
+        Rgb([
+            (3000 + x * 3000 + noise(x, y)) as u16,
+            (3000 + y * 3000 + noise(y, x)) as u16,
+            (20000 + noise(x + 7, y)) as u16,
+        ])
+    }))
+    .save(dir.join("ir.png"))
+    .unwrap();
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        let low = (1 + noise(x + 68, y + 124) % 31) as f32 / 128.0;
+        let spike = if (x + 2 * y + 4).is_multiple_of(13) {
+            12.0
+        } else {
+            0.0
+        };
+        Rgb([low + spike, low * 0.7 + spike, low * 0.4 + spike])
+    }))
+    .save(dir.join("sky.tif"))
+    .unwrap();
+    // Linear 2.0 stores above 1.0 sRGB-encoded; every 2x2 average holding it is below 1.0.
+    DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        let v = 0.05 + (x + y) as f32 / 200.0;
+        if (x, y) == (5, 6) {
+            Rgb([2.0, 1.8, 1.6])
+        } else {
+            Rgb([v, v * 0.8, v * 0.6])
+        }
+    }))
+    .save(dir.join("mixed.tif"))
+    .unwrap();
+    let mut req =
+        engine::api::BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.on_existing = engine::api::OnExisting::IfChanged;
+    let effort = format!("encoder.effort={effort}");
+    req.overrides = [
+        "file:**/ir.png.subtype=diffuse",
+        "file:**/ir.png.format=bc6h_uf16",
+        "file:**/ir.png.color.tag=n/a",
+        "file:**/mixed.tif.subtype=diffuse",
+        "file:**/mixed.tif.format=bc6h_uf16",
+        "file:**/mixed.tif.color.tag=n/a",
+        "file:**/sky.tif.subtype=hdr_sky",
+        &effort,
+    ]
+    .iter()
+    .map(|s| engine::overrides::parse_set(s).unwrap())
+    .collect();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "bc6h-max-record");
+    let e = engine::api::Engine::new().unwrap();
+    let cancel = engine::api::CancelToken::default();
+    let plan = e.plan(req.clone(), &rep, &cancel).unwrap();
+    let jobs = plan.jobs.clone();
+    assert_eq!(jobs.len(), 3, "{:#?}", sink.take());
+    let s = e.run(plan, &rep, &cancel).unwrap();
+    assert_eq!(s.converted, 3, "{s:?} {:#?}", sink.take());
+    let out = d.path().join("out");
+    let records = Manifest::at(&out).read().unwrap();
+    let jobs = jobs
+        .into_iter()
+        .map(|job| {
+            assert_eq!(
+                job.profile.format,
+                Format::Bc6hUf16,
+                "{}",
+                job.input.display()
+            );
+            let stem = job.input.file_stem().unwrap().to_str().unwrap().to_owned();
+            let raw = records[&output_key(&out, &job.output)].raw.clone();
+            (stem, (job, raw))
+        })
+        .collect();
+    Bc6hRun { _dir: d, req, jobs }
+}
+
+/// The route of each mip `job` encodes, from the job's own preparation (`bc6h_level_for` on the mip's halves).
+fn bc6h_mip_routes(job: &ResolvedJob) -> Vec<engine::encode::Bc6hRoute> {
+    use engine::ops::{preprocess_with, SourceTransfer};
+    use engine::quantize::{to_encoder_input, EncoderInput};
+    let p = &job.profile;
+    let (img, info) = engine::load::load_image(&job.input).unwrap();
+    let work = preprocess_with(img, p, SourceTransfer::for_profile(&info, p));
+    engine::mips::build_chain(&work, p)
+        .iter()
+        .map(|mip| {
+            let EncoderInput::Hdr(halves) = to_encoder_input(mip, &work, p) else {
+                panic!("{}: not half-float input", job.input.display())
+            };
+            engine::encode::bc6h_level_for(p, &halves)
+        })
+        .collect()
+}
+
+/// Note NN5: the written record of a Max BC6H output names the one route its mips took, today's full name typed here,
+/// beside the other tags of an ordinary record.
+#[test]
+fn a_max_bc6h_record_names_its_routes() {
+    use engine::encode::Bc6hRoute::{MaxPeak, MaxValue};
+    let run = bc6h_run("max");
+    for (name, route, tag) in [
+        ("ir", MaxValue, "fork-bc6h-r1-ir"),
+        ("sky", MaxPeak, "fork-bc6h-r1-hdr"),
+    ] {
+        let (job, raw) = &run.jobs[name];
+        let routes = bc6h_mip_routes(job);
+        assert!(routes.iter().all(|&r| r == route), "{name}: {routes:?}");
+        assert_eq!(raw["encoders"]["bc6h_max"], tag, "{name}");
+        let mut rest = raw["encoders"].clone();
+        rest.as_object_mut().unwrap().remove("bc6h_max");
+        assert_eq!(rest, frozen_encoders(), "{name}: the other tags");
+    }
+}
+
+/// Note NN5: a file whose first mip takes MaxPeak and the others MaxValue names both routes, in-range first.
+#[test]
+fn a_mixed_route_file_names_both() {
+    use engine::encode::Bc6hRoute::{MaxPeak, MaxValue};
+    let run = bc6h_run("max");
+    let (job, raw) = &run.jobs["mixed"];
+    let routes = bc6h_mip_routes(job);
+    assert!(
+        routes.len() > 1 && routes[0] == MaxPeak && routes[1..].iter().all(|&r| r == MaxValue),
+        "{routes:?}"
+    );
+    assert_eq!(
+        raw["encoders"]["bc6h_max"],
+        "fork-bc6h-r1-ir+fork-bc6h-r1-hdr"
+    );
+}
+
+/// Note NN5: the records the writer wrote for an in-range, an HDR and a mixed Max file, read back from the manifest,
+/// are current under today's route names (`Bc6hMaxNames::current`, through `currency_preview`), also under `--ev`.
+#[test]
+fn a_written_max_record_is_current() {
+    use engine::api::{EvScope, PreviewVerdict};
+    let run = bc6h_run("max");
+    let e = engine::api::Engine::new().unwrap();
+    let cancel = engine::api::CancelToken::default();
+    for ev in [EvScope::Off, EvScope::All] {
+        let mut req = run.req.clone();
+        req.ev = ev.clone();
+        let rep = Reporter::new(Arc::new(VecSink::default()), "bc6h-max-currency");
+        let plan = e.plan(req, &rep, &cancel).unwrap();
+        let verdicts = e.currency_preview(&plan, &cancel).unwrap();
+        assert_eq!(verdicts.len(), 3, "{ev:?}: {verdicts:?}");
+        assert!(
+            verdicts.values().all(|v| *v == PreviewVerdict::Current),
+            "{ev:?}: {verdicts:?}"
+        );
+    }
+}
+
+/// Note NN5: the same three BC6H files at Default write no `bc6h_max`: their records' tags are an ordinary record's.
+#[test]
+fn a_default_bc6h_record_has_no_bc6h_max() {
+    let run = bc6h_run("default");
+    for (name, (_, raw)) in &run.jobs {
+        assert_eq!(raw["profile"]["encoder"]["effort"], "default", "{name}");
+        assert_eq!(raw["encoders"], frozen_encoders(), "{name}");
+    }
 }

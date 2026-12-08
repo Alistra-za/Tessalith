@@ -7,8 +7,18 @@ use super::block::{
     decode, delta_fits, normalise_anchors, pack, palette, region_of, unpack, Model, MODES,
 };
 use super::guard::PeakGuard;
-use super::metric::{fold, prepare_value, Hdr, InRange, Metric, PreparedValue, WideValue};
+#[cfg(feature = "test-hooks")]
+use super::metric::PreselectCounts;
+use super::metric::{
+    fold, prepare_value, Hdr, InRange, Metric, PreparedValue, SelectHooks, WideValue,
+};
 use crate::Rgb;
+
+pub const ITEM_NEIGH: u32 = 0x02;
+pub const ITEM_JOINT: u32 = 0x08;
+/// The mode and partition re-pick before the sweeps (plan Part 2); the Rust reference only.
+#[cfg(any(test, feature = "test-hooks"))]
+pub const ITEM_REPICK: u32 = 0x10;
 
 const DELTAS: [i32; 4] = [-1, 1, -2, 2];
 const MAX_SWEEPS: usize = 8;
@@ -16,41 +26,111 @@ const MAX_SWEEPS: usize = 8;
 #[cfg(feature = "test-hooks")]
 use super::metric::ValueAccumulator;
 #[cfg(test)]
+use super::repick::RepickKnobs;
+
+/// `Trace.accepted`'s slot for the re-pick's polish moves (slot 0 the neighbour, 1 to 4 the joint moves).
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) const KIND_POLISH: usize = 5;
+
+#[cfg(test)]
 #[derive(Default)]
-struct Trace {
-    model: Option<Model>,
-    accepted: [u32; 5],
+pub(super) struct Trace {
+    pub(super) model: Option<Model>,
+    pub(super) accepted: [u32; 6],
+    /// Re-pick winners installed.
+    pub(super) repicked: u32,
+    /// The two-region partitions in rank order, when the re-pick ran.
+    pub(super) ranked_parts: Option<[u8; 32]>,
+}
+
+/// The trial's `Stats` counters the re-pick tests read (trial `search.rs` `Stats`).
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Counts {
+    pub(super) candidates: u64,
+    pub(super) sweeps: u64,
+    pub(super) guard_refusals: u64,
+    pub(super) unrepresentable: u64,
+    pub(super) accepted: u64,
+    /// Improving candidates the guard admitted (the trial counts them only with its re-pick item; every test that
+    /// reads this sets it).
+    pub(super) passed: u64,
+}
+
+/// Adds one to a `Counts` field under `cfg(test)`; nothing otherwise.
+macro_rules! count {
+    ($search:expr, $field:ident) => {
+        #[cfg(test)]
+        {
+            $search.observation.counts.$field += 1;
+        }
+    };
+}
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) use count;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mutation {
+    StaleStart,
+    TieLe,
+    NoFinalCheck,
+    NoMargin,
+    JointFirst,
+    /// The Grid pre-select takes the double winner and skips its slow path.
+    NoFallback,
+    /// The Grid pre-select skips a later entry whose R alone equals the double winner's decode.
+    DuplicateRedOnly,
+    /// A failed first `normalise_anchors` refuses the move: texel 0 never falls back to the lower half.
+    NoLowerRetry,
+    /// Texel 0 is selected over the lower half from the start, so it never takes the upper half through the swap.
+    LowerFirst,
+    /// Texel 0's lower-half fallback takes its double winner and skips the slow path.
+    LowerNoFallback,
+    /// The re-pick offers only its polished seeds.
+    PolishedOnly,
 }
 
 #[derive(Default)]
-struct Observation {
+pub(super) struct Observation {
     #[cfg(test)]
-    trace: Trace,
+    pub(super) mutation: Option<Mutation>,
+
+    #[cfg(test)]
+    pub(super) trace: Trace,
+    #[cfg(test)]
+    pub(super) counts: Counts,
+    /// The re-pick's knobs; `None` is production's.
+    #[cfg(test)]
+    pub(super) knobs: Option<RepickKnobs>,
 
     #[cfg(feature = "test-hooks")]
-    accumulator: Option<ValueAccumulator>,
+    pub(super) accumulator: Option<ValueAccumulator>,
     #[cfg(feature = "test-hooks")]
-    qmask: Option<u16>,
+    pub(super) qmask: Option<u16>,
     #[cfg(feature = "test-hooks")]
-    guard_time: Option<std::time::Duration>,
+    pub(super) guard_time: Option<std::time::Duration>,
+    #[cfg(feature = "test-hooks")]
+    pub(super) preselect: PreselectCounts,
 }
 /// Region 0's swapped orientation: `normalise_anchors` swaps region 0 when its anchor's index has the top bit set.
-fn swap0(m: &Model) -> Model {
+pub(super) fn swap0(m: &Model) -> Model {
     let mut s = *m;
     s.ep[0].swap(0, 1);
     s
 }
 
-/// Re-indexes the texels of the regions in `rmask` (bit r = region r) to their best palette entry by the true error,
-/// then `normalise_anchors`. Region 0's anchor (texel 0) takes the upper half only through the swap; when that swap
-/// breaks a delta, it is limited to the lower half. Updates `terr` for the re-indexed texels. `false`: no valid
-/// anchor form.
-fn reindex_regions<M: Metric>(
+/// Re-indexes the texels of the regions in `rmask` (bit r = region r) to their best palette entry by the true error
+/// (`Metric::select`), then `normalise_anchors`. Region 0's anchor (texel 0) takes the upper half only through the
+/// swap; when that swap breaks a delta, it is limited to the lower half, selected on its own. Updates `terr` for the
+/// re-indexed texels. `false`: no valid anchor form.
+pub(super) fn reindex_regions<M: Metric>(
     metric: &M,
     sp: &[M::SrcPre; 16],
     m: &mut Model,
     terr: &mut [M::Err; 16],
     rmask: u8,
+    hooks: &mut SelectHooks,
 ) -> bool {
     let two = MODES[m.mode as usize].regions == 2;
     let n = if two { 8 } else { 16 };
@@ -64,33 +144,40 @@ fn reindex_regions<M: Metric>(
             }
         }
     }
-    // texel 0's best lower-half entry, for the fallback
-    let mut lower0 = (0u8, M::Err::default());
     for t in 0..16 {
         let r = region_of(m, t);
         if rmask & (1 << r) == 0 {
             continue;
         }
-        let mut best = (0u8, metric.texel(&sp[t], &dp[r][0]));
-        for (k, prepared) in dp[r][..n].iter().enumerate().skip(1) {
-            let e = metric.texel(&sp[t], prepared);
-            if e < best.1 {
-                best = (k as u8, e);
-            }
-            if t == 0 && k + 1 == half {
-                lower0 = best;
-            }
-        }
-        m.idx[t] = best.0;
-        terr[t] = best.1;
+        let entries = &dp[r][..n];
+        #[cfg(test)]
+        let entries = if t == 0 && hooks.mutation == Some(Mutation::LowerFirst) {
+            &dp[r][..half]
+        } else {
+            entries
+        };
+        (m.idx[t], terr[t]) = metric.select(&sp[t], entries, hooks);
     }
     if let Some(nm) = normalise_anchors(m) {
         *m = nm;
         return true;
     }
+    #[cfg(test)]
+    if hooks.mutation == Some(Mutation::NoLowerRetry) {
+        return false;
+    }
     if rmask & 1 != 0 && usize::from(m.idx[0]) >= half {
-        m.idx[0] = lower0.0;
-        terr[0] = lower0.1;
+        #[cfg(test)]
+        let saved = hooks.mutation;
+        #[cfg(test)]
+        if saved == Some(Mutation::LowerNoFallback) {
+            hooks.mutation = Some(Mutation::NoFallback);
+        }
+        (m.idx[0], terr[0]) = metric.select(&sp[0], &dp[0][..half], hooks);
+        #[cfg(test)]
+        {
+            hooks.mutation = saved;
+        }
         if let Some(nm) = normalise_anchors(m) {
             *m = nm;
             return true;
@@ -100,50 +187,113 @@ fn reindex_regions<M: Metric>(
 }
 
 /// The descent's current model, cached texel errors, block error and packed bytes.
-struct Search<'a, M: Metric> {
-    metric: &'a M,
-    sp: &'a [M::SrcPre; 16],
-    guard: Option<PeakGuard>,
-    cur: Model,
-    terr: [M::Err; 16],
-    err: M::Err,
-    bytes: [u8; 16],
+pub(super) struct Search<'a, M: Metric> {
+    pub(super) metric: &'a M,
+    pub(super) sp: &'a [M::SrcPre; 16],
+    pub(super) guard: Option<PeakGuard>,
+    pub(super) cur: Model,
+    pub(super) terr: [M::Err; 16],
+    pub(super) err: M::Err,
+    pub(super) bytes: [u8; 16],
+    #[cfg(test)]
+    pub(super) sweep_start: Option<Model>,
     #[cfg(any(test, feature = "test-hooks"))]
-    observation: &'a mut Observation,
+    pub(super) observation: &'a mut Observation,
 }
 
 impl<M: Metric> Search<'_, M> {
+    /// Select hooks for one re-index, carrying the test mutation.
+    pub(super) fn hooks(&self) -> SelectHooks {
+        #[cfg(test)]
+        {
+            SelectHooks {
+                mutation: self.observation.mutation,
+                ..SelectHooks::default()
+            }
+        }
+        #[cfg(not(test))]
+        SelectHooks::default()
+    }
+
+    pub(super) fn better(&self, new: M::Err, old: M::Err) -> bool {
+        #[cfg(test)]
+        if self.observation.mutation == Some(Mutation::NoMargin) {
+            return new < old;
+        }
+        self.metric.better(new, old)
+    }
+
+    fn final_improves(&self, original_error: M::Err) -> bool {
+        #[cfg(test)]
+        if self.observation.mutation == Some(Mutation::NoFinalCheck) {
+            return true;
+        }
+        self.better(
+            self.metric.block_pre(self.sp, &decode(&self.cur)),
+            original_error,
+        )
+    }
+
+    fn finish(&mut self, base: &[u8; 16], original_error: M::Err) -> [u8; 16] {
+        if self.bytes != *base && self.final_improves(original_error) {
+            #[cfg(test)]
+            {
+                self.observation.trace.model = Some(self.cur);
+            }
+            self.bytes
+        } else {
+            *base
+        }
+    }
+
+    fn move_origin(&self) -> Model {
+        #[cfg(test)]
+        if let Some(start) = self.sweep_start {
+            return start;
+        }
+        self.cur
+    }
+
     /// Offers a move after re-indexing and anchor normalization. Keep the incumbent unless
     /// the new model improves its score, satisfies the original guard floors and packs.
     fn try_move(&mut self, mut cand: Model, rmask: u8, _kind: usize) -> bool {
         if !delta_fits(&cand) && (rmask & 1 == 0 || !delta_fits(&swap0(&cand))) {
+            count!(self, unrepresentable);
             return false;
         }
+        count!(self, candidates);
         let mut terr = self.terr;
-        let indexed = reindex_regions(self.metric, self.sp, &mut cand, &mut terr, rmask);
+        let mut hooks = self.hooks();
+        let indexed = reindex_regions(
+            self.metric,
+            self.sp,
+            &mut cand,
+            &mut terr,
+            rmask,
+            &mut hooks,
+        );
         #[cfg(feature = "test-hooks")]
         {
             self.observation.accumulator = M::VALUE_ACCUMULATOR;
+            self.observation.preselect += hooks.counts;
         }
         if !indexed {
+            count!(self, unrepresentable);
             return false;
         }
         let err = fold(&terr);
-        if !self.metric.better(err, self.err)
-            || self
-                .guard
-                .as_ref()
-                .is_some_and(|guard| !guard.admits(&decode(&cand)))
-        {
+        if !self.better(err, self.err) || !self.admits(&cand) {
             return false;
         }
         let Ok(bytes) = pack(&cand) else {
+            count!(self, unrepresentable);
             return false;
         };
         self.cur = cand;
         self.terr = terr;
         self.err = err;
         self.bytes = bytes;
+        count!(self, accepted);
         #[cfg(test)]
         {
             self.observation.trace.accepted[_kind] += 1;
@@ -151,11 +301,26 @@ impl<M: Metric> Search<'_, M> {
         true
     }
 
+    /// The peak guard's verdict on an improving candidate (always true on the value route).
+    pub(super) fn admits(&mut self, cand: &Model) -> bool {
+        let Some(guard) = &self.guard else {
+            return true;
+        };
+        let admitted = guard.admits(&decode(cand));
+        #[cfg(test)]
+        if admitted {
+            self.observation.counts.passed += 1;
+        } else {
+            self.observation.counts.guard_refusals += 1;
+        }
+        admitted
+    }
+
     /// The current model with `d` added to channel `c` of the listed endpoints (`(region, A|B)`, the `sign` of each
     /// delta); `None` when a code leaves `0..2^epb`.
     fn moved(&self, eps: &[(usize, usize, i32)], c: usize, d: i32) -> Option<Model> {
-        let top = (1i32 << MODES[self.cur.mode as usize].epb) - 1;
-        let mut m = self.cur;
+        let mut m = self.move_origin();
+        let top = (1i32 << MODES[m.mode as usize].epb) - 1;
         for &(r, e, sign) in eps {
             let v = i32::from(m.ep[r][e][c]) + sign * d;
             if !(0..=top).contains(&v) {
@@ -168,8 +333,8 @@ impl<M: Metric> Search<'_, M> {
 
     /// The current model with `d` added to every channel of endpoint `e` of region `r`.
     fn moved_rgb(&self, r: usize, e: usize, d: i32) -> Option<Model> {
-        let top = (1i32 << MODES[self.cur.mode as usize].epb) - 1;
-        let mut m = self.cur;
+        let mut m = self.move_origin();
+        let top = (1i32 << MODES[m.mode as usize].epb) - 1;
         for channel in &mut m.ep[r][e] {
             let v = i32::from(*channel) + d;
             if !(0..=top).contains(&v) {
@@ -180,15 +345,16 @@ impl<M: Metric> Search<'_, M> {
         Some(m)
     }
 
-    fn neigh(&mut self) -> bool {
+    /// One endpoint, one channel, by each of `deltas`: the neighbour move (`DELTAS`) and the re-pick's polish (±1).
+    pub(super) fn single(&mut self, deltas: &[i32], kind: usize) -> bool {
         let regions = MODES[self.cur.mode as usize].regions as usize;
         let mut any = false;
         for r in 0..regions {
             for e in 0..2 {
                 for c in 0..3 {
-                    for d in DELTAS {
+                    for &d in deltas {
                         if let Some(m) = self.moved(&[(r, e, 1)], c, d) {
-                            any |= self.try_move(m, 1 << r, 0);
+                            any |= self.try_move(m, 1 << r, kind);
                         }
                     }
                 }
@@ -249,14 +415,20 @@ impl<M: Metric> Search<'_, M> {
 /// Refines a MaxValue block with the fixed joint moves. Source values are the
 /// stored RGB before half rounding on an in-range mip, with padding replicated.
 pub fn refine_value_block(src: &[[f32; 3]; 16], base: &[u8; 16]) -> [u8; 16] {
-    value_search(src, base, &mut Observation::default())
+    value_search(src, base, ITEM_JOINT, &mut Observation::default())
 }
 
 /// Refines a MaxPeak block with the fixed neighbor and joint moves and peak admission.
 /// Source RGB is canonical unsigned finite binary16 with padding replicated.
 /// The peak comes from the unpadded mip.
 pub fn refine_hdr_block(src: &[Rgb; 16], base: &[u8; 16], mip_peak: f32) -> [u8; 16] {
-    hdr_search(src, base, mip_peak, &mut Observation::default())
+    hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut Observation::default(),
+    )
 }
 
 /// Reports the accumulator that evaluated candidate palettes, if re-indexing ran.
@@ -266,8 +438,19 @@ pub fn refine_value_block_with_accumulator(
     base: &[u8; 16],
 ) -> ([u8; 16], Option<ValueAccumulator>) {
     let mut observation = Observation::default();
-    let bytes = value_search(src, base, &mut observation);
+    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
     (bytes, observation.accumulator)
+}
+
+/// `refine_value_block` and the Grid pre-select's counts over the whole search (zero on a Wide block).
+#[cfg(feature = "test-hooks")]
+pub fn refine_value_block_with_preselect_counts(
+    src: &[[f32; 3]; 16],
+    base: &[u8; 16],
+) -> ([u8; 16], PreselectCounts) {
+    let mut observation = Observation::default();
+    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
+    (bytes, observation.preselect)
 }
 
 /// Returns the qualifying mask used by the guarded search, if the base was valid.
@@ -293,7 +476,13 @@ pub fn refine_hdr_block_with_diagnostics(
         guard_time: time_guard.then_some(std::time::Duration::ZERO),
         ..Observation::default()
     };
-    let out = hdr_search(src, base, mip_peak, &mut observation);
+    let out = hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut observation,
+    );
     (
         out,
         observation.qmask,
@@ -301,29 +490,115 @@ pub fn refine_hdr_block_with_diagnostics(
     )
 }
 
-fn value_search(src: &[[f32; 3]; 16], base: &[u8; 16], observation: &mut Observation) -> [u8; 16] {
-    match prepare_value(src) {
-        PreparedValue::Grid(sp) => refine::<_, false>(&InRange, &sp, base, None, observation),
-        PreparedValue::Wide(sp) => refine::<_, false>(&WideValue, &sp, base, None, observation),
-    }
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn refine_value_block_items(src: &[[f32; 3]; 16], base: &[u8; 16], items: u32) -> [u8; 16] {
+    value_search(src, base, items, &mut Observation::default())
 }
 
-fn hdr_search(
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn refine_hdr_block_items(
     src: &[Rgb; 16],
     base: &[u8; 16],
     mip_peak: f32,
+    items: u32,
+) -> [u8; 16] {
+    hdr_search(src, base, mip_peak, items, &mut Observation::default())
+}
+
+#[cfg(test)]
+pub(super) fn mutate_value(src: &[[f32; 3]; 16], base: &[u8; 16], mutation: Mutation) -> [u8; 16] {
+    let mut observation = Observation {
+        mutation: Some(mutation),
+        ..Observation::default()
+    };
+    value_search(src, base, ITEM_JOINT, &mut observation)
+}
+
+#[cfg(test)]
+pub(super) fn mutate_hdr(
+    src: &[Rgb; 16],
+    base: &[u8; 16],
+    mip_peak: f32,
+    mutation: Mutation,
+) -> [u8; 16] {
+    let mut observation = Observation {
+        mutation: Some(mutation),
+        ..Observation::default()
+    };
+    hdr_search(
+        src,
+        base,
+        mip_peak,
+        ITEM_NEIGH | ITEM_JOINT,
+        &mut observation,
+    )
+}
+
+pub(super) fn value_search(
+    src: &[[f32; 3]; 16],
+    base: &[u8; 16],
+    items: u32,
+    observation: &mut Observation,
+) -> [u8; 16] {
+    match prepare_value(src) {
+        PreparedValue::Grid(sp) => {
+            // The trial seeds the re-pick from the stored values rounded to halves (its `seed_halves`).
+            #[cfg(any(test, feature = "test-hooks"))]
+            let seeds = src.map(|rgb| rgb.map(|v| half::f16::from_f32(v).to_bits()));
+            refine(
+                &InRange,
+                &sp,
+                base,
+                None,
+                items,
+                #[cfg(any(test, feature = "test-hooks"))]
+                Some(&seeds),
+                observation,
+            )
+        }
+        // A Wide block never re-picks (plan ruling BI-C3; the trial's metric had no Wide branch).
+        PreparedValue::Wide(sp) => refine(
+            &WideValue,
+            &sp,
+            base,
+            None,
+            items,
+            #[cfg(any(test, feature = "test-hooks"))]
+            None,
+            observation,
+        ),
+    }
+}
+
+pub(super) fn hdr_search(
+    src: &[Rgb; 16],
+    base: &[u8; 16],
+    mip_peak: f32,
+    items: u32,
     observation: &mut Observation,
 ) -> [u8; 16] {
     let metric = Hdr::new();
     let sp = src.map(|rgb| metric.src_pre(&rgb));
-    refine::<_, true>(&metric, &sp, base, Some((src, mip_peak)), observation)
+    refine(
+        &metric,
+        &sp,
+        base,
+        Some((src, mip_peak)),
+        items,
+        #[cfg(any(test, feature = "test-hooks"))]
+        Some(src),
+        observation,
+    )
 }
 
-fn refine<M: Metric, const HDR: bool>(
+/// `seeds`: the source as halves, which `ITEM_REPICK` needs; `None` ignores that item.
+pub(super) fn refine<M: Metric>(
     metric: &M,
     sp: &[M::SrcPre; 16],
     base: &[u8; 16],
     peak: Option<(&[Rgb; 16], f32)>,
+    items: u32,
+    #[cfg(any(test, feature = "test-hooks"))] seeds: Option<&[Rgb; 16]>,
     _observation: &mut Observation,
 ) -> [u8; 16] {
     let Ok(cur) = unpack(base) else {
@@ -348,31 +623,47 @@ fn refine<M: Metric, const HDR: bool>(
         terr,
         err: original_error,
         bytes: *base,
+        #[cfg(test)]
+        sweep_start: None,
         #[cfg(any(test, feature = "test-hooks"))]
         observation: _observation,
     };
+    // The trial's order: the re-pick, then the sweeps from its winner (trial `refine_inner_body`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    if let Some(seeds) = seeds.filter(|_| items & ITEM_REPICK != 0) {
+        search.repick(seeds);
+    }
+    #[cfg(test)]
+    let joint_first = search.observation.mutation == Some(Mutation::JointFirst);
+    #[cfg(not(test))]
+    let joint_first = false;
     for _ in 0..MAX_SWEEPS {
-        let mut any = false;
-        if HDR {
-            any |= search.neigh();
+        #[cfg(test)]
+        if search.observation.mutation == Some(Mutation::StaleStart) {
+            search.sweep_start = Some(search.cur);
         }
-        any |= search.joint();
+        #[cfg(test)]
+        if items & (ITEM_NEIGH | ITEM_JOINT) != 0 {
+            search.observation.counts.sweeps += 1;
+        }
+        let mut any = false;
+        if joint_first && items & ITEM_JOINT != 0 {
+            any |= search.joint();
+        }
+        if items & ITEM_NEIGH != 0 {
+            any |= search.single(&DELTAS, 0);
+        }
+        if !joint_first && items & ITEM_JOINT != 0 {
+            any |= search.joint();
+        }
         if !any {
             break;
         }
     }
-    if search.bytes != *base
-        && metric.better(metric.block_pre(sp, &decode(&search.cur)), original_error)
-    {
-        #[cfg(test)]
-        {
-            search.observation.trace.model = Some(search.cur);
-        }
-        search.bytes
-    } else {
-        *base
-    }
+    search.finish(base, original_error)
 }
 
+#[cfg(test)]
+pub(super) use tests::check_final_with_stale_score;
 #[cfg(test)]
 mod tests;

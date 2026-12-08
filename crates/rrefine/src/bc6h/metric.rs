@@ -3,6 +3,8 @@
 use std::ops::Add;
 use std::sync::OnceLock;
 
+#[cfg(test)]
+use super::search::Mutation;
 use crate::{h2f, Rgb};
 
 #[cfg(feature = "test-hooks")]
@@ -12,6 +14,63 @@ pub enum ValueAccumulator {
     Grid,
     /// Exact six-limb sum for off-grid values.
     Wide,
+}
+
+/// How often the Grid pre-select (`InRange::select`) took its exact slow path.
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreselectCounts {
+    /// `InRange::select` calls.
+    pub selects: u64,
+    /// Calls with a candidate besides the double winner.
+    pub slow: u64,
+    /// Exact u128 texel scores those calls made.
+    pub exact_scores: u64,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl std::ops::AddAssign for PreselectCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.selects += other.selects;
+        self.slow += other.slow;
+        self.exact_scores += other.exact_scores;
+    }
+}
+
+/// Test switches and counters for `Metric::select`; zero-sized in production.
+#[derive(Default)]
+pub struct SelectHooks {
+    #[cfg(test)]
+    pub(super) mutation: Option<Mutation>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) counts: PreselectCounts,
+}
+
+#[cfg(test)]
+impl SelectHooks {
+    fn tie_le(&self) -> bool {
+        self.mutation == Some(Mutation::TieLe)
+    }
+}
+
+/// The first entry with the least exact error and that error.
+fn first_least<M: Metric + ?Sized>(
+    metric: &M,
+    s: &M::SrcPre,
+    entries: &[M::DecPre],
+    #[cfg(test)] tie_le: bool,
+) -> (u8, M::Err) {
+    let mut best = (0u8, metric.texel(s, &entries[0]));
+    for (k, prepared) in entries.iter().enumerate().skip(1) {
+        let e = metric.texel(s, prepared);
+        let better = e < best.1;
+        #[cfg(test)]
+        let better = if tie_le { e <= best.1 } else { better };
+        if better {
+            best = (k as u8, e);
+        }
+    }
+    best
 }
 
 /// Error terms prepared for candidate re-indexing.
@@ -30,7 +89,30 @@ pub trait Metric {
 
     fn better(&self, new: Self::Err, old: Self::Err) -> bool;
 
+    /// The palette entry with the least error for one texel, the lowest index among equal errors, and that error.
+    fn select(
+        &self,
+        s: &Self::SrcPre,
+        entries: &[Self::DecPre],
+        hooks: &mut SelectHooks,
+    ) -> (u8, Self::Err) {
+        let _ = &hooks;
+        first_least(
+            self,
+            s,
+            entries,
+            #[cfg(test)]
+            hooks.tie_le(),
+        )
+    }
+
+    /// `select` scored exhaustively: the reference for the Grid pre-select.
     #[cfg(test)]
+    fn select_exhaustive(&self, s: &Self::SrcPre, entries: &[Self::DecPre]) -> (u8, Self::Err) {
+        first_least(self, s, entries, false)
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
     fn block(&self, src: &[Self::Src; 16], dec: &[Rgb; 16]) -> Self::Err {
         let prepared = src.each_ref().map(|s| self.src_pre(s));
         self.block_pre(&prepared, dec)
@@ -82,6 +164,15 @@ pub fn prepare_value(src: &[[f32; 3]; 16]) -> PreparedValue {
     }
 }
 
+/// Scale stored RGB into texel-major RGB, if every value lies on the value grid.
+/// Sources off the 2^-32 grid after scaling use the Wide Rust search.
+pub fn value_grid_source(src: &[[f32; 3]; 16]) -> Option<[f32; 48]> {
+    let PreparedValue::Grid(scaled) = prepare_value(src) else {
+        return None;
+    };
+    Some(std::array::from_fn(|i| scaled[i / 3][i % 3]))
+}
+
 /// Grid value metric. A scaled finite unsigned half is a multiple of 2^-24
 /// (its significand times 255 fits in f32). With a scaled reference on the
 /// 2^-32 grid, the subtraction stays on that grid: if f32 spacing is finer,
@@ -123,6 +214,80 @@ impl Metric for InRange {
     fn better(&self, new: Self::Err, old: Self::Err) -> bool {
         new < old
     }
+
+    fn select(
+        &self,
+        s: &Self::SrcPre,
+        entries: &[Self::DecPre],
+        hooks: &mut SelectHooks,
+    ) -> (u8, Self::Err) {
+        let _ = &hooks;
+        #[cfg(test)]
+        if hooks.tie_le() {
+            return first_least(self, s, entries, true);
+        }
+        let mut sums = [0.0; 16];
+        let mut w = 0;
+        for (k, d) in entries.iter().enumerate() {
+            sums[k] = double_sum(s, d);
+            if sums[k] < sums[w] {
+                w = k;
+            }
+        }
+        // Each sum is within two roundings of its exact error, so the exact winner's sum lies at most 4 representable
+        // doubles above the double winner's; 8 doubles that margin. A later entry with the winner's decode has its
+        // error and a higher index, so it can never be picked.
+        let limit = sums[w].to_bits() + 8;
+        let twin = |d: &[f32; 3]| {
+            #[cfg(test)]
+            if hooks.mutation == Some(Mutation::DuplicateRedOnly) {
+                return d[0].to_bits() == entries[w][0].to_bits();
+            }
+            d.map(f32::to_bits) == entries[w].map(f32::to_bits)
+        };
+        let mut candidates = 0u16;
+        for (k, d) in entries.iter().enumerate() {
+            if k != w && sums[k].to_bits() <= limit && !(k > w && twin(d)) {
+                candidates |= 1 << k;
+            }
+        }
+        #[cfg(test)]
+        if hooks.mutation == Some(Mutation::NoFallback) {
+            candidates = 0;
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            hooks.counts.selects += 1;
+            hooks.counts.slow += u64::from(candidates != 0);
+            hooks.counts.exact_scores += 1 + u64::from(candidates.count_ones());
+        }
+        if candidates == 0 {
+            return (w as u8, self.texel(s, &entries[w]));
+        }
+        // Slow path: the exact first-of-least over the winner and its candidates, in index order.
+        candidates |= 1 << w;
+        let mut best: Option<(u8, u128)> = None;
+        while candidates != 0 {
+            let k = candidates.trailing_zeros() as usize;
+            candidates &= candidates - 1;
+            let e = self.texel(s, &entries[k]);
+            if best.is_none_or(|(_, least)| e < least) {
+                best = Some((k as u8, e));
+            }
+        }
+        best.expect("the winner is scored")
+    }
+}
+
+/// The pre-select's double error: the f32 differences widened to f64, squared and summed as `(R + G) + B`, the order
+/// the kernel pins. A Grid difference has at most 24 significant bits, so each square is exact and only the two
+/// additions round.
+fn double_sum(s: &[f32; 3], d: &[f32; 3]) -> f64 {
+    let square = |c: usize| {
+        let diff = f64::from(s[c] - d[c]);
+        diff * diff
+    };
+    (square(0) + square(1)) + square(2)
 }
 
 /// Exact off-grid square-sum in units of 2^-298. Limbs run from most to
@@ -218,7 +383,8 @@ fn tone(v: f32, c: i32) -> f64 {
     t(v)
 }
 
-fn tone_table() -> &'static [Tones] {
+/// Half-major HDR tone table for finite unsigned binary16, with exposures -6 through 6.
+pub fn tone_table() -> &'static [[f64; 13]] {
     TONE_TABLE.get_or_init(|| {
         let mut table = vec![[0.0; EXPOSURES]; HALVES];
         for c in MIN_EXPOSURE..=MAX_EXPOSURE {

@@ -205,14 +205,14 @@
   "max/textures/bc6h/max_peak.dds": {
     "format": "Bc6hUf16",
     "height": 16,
-    "payload_sha256@avx2": "549245c9dbeac56aa72fe1844628290cf461f788c0b367e3f1bf0200e40bd6f1",
+    "payload_sha256@avx2": "9aaf685de34b4e5035af21fb6b0d8af4e152c80fd9a9007eaf56d60a4b6fd03c",
     "subtype": "hdr_sky",
     "width": 16
   },
   "max/textures/bc6h/max_value.dds": {
     "format": "Bc6hUf16",
     "height": 64,
-    "payload_sha256@avx2": "5da05ac83456f77c7e7cec937c4be1b7fbef7d77c183707f08184e41602088e3",
+    "payload_sha256@avx2": "095cab5aea2f3e1c312f477c1570550ad31e808472428e649f5d0df64037c96a",
     "subtype": "diffuse",
     "width": 64
   },

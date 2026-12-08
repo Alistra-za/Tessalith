@@ -25,6 +25,24 @@ fn long_version() -> &'static str {
             v.bc7e_fixes
                 .map(|p| format!("bc7e fixes {p} ({})", v.bc7e_fixes_routes.join(", "))),
         );
+        // Note NN5: the Max BC6H routes' names, as one revision and its route suffixes while they share one.
+        let named: Vec<(&'static str, &str)> = [(v.bc6h_max_ir, "ir"), (v.bc6h_max_hdr, "hdr")]
+            .into_iter()
+            .filter_map(|(name, route)| Some((name?, route)))
+            .collect();
+        let stem = |&(name, route): &(&'static str, &str)| -> Option<&'static str> {
+            name.strip_suffix(route)?.strip_suffix('-')
+        };
+        if let Some(first) = named.first() {
+            let routes: Vec<&str> = named.iter().map(|&(_, route)| route).collect();
+            let names: Vec<&str> = named.iter().map(|&(name, _)| name).collect();
+            lines.push(match stem(first) {
+                Some(s) if named.iter().all(|n| stem(n) == Some(s)) => {
+                    format!("bc6h max {s} ({})", routes.join(", "))
+                }
+                _ => format!("bc6h max {}", names.join(", ")),
+            });
+        }
         lines.extend(v.rgbcx_patch.map(|p| format!("rgbcx patch {p}")));
         lines.join("\n")
     })

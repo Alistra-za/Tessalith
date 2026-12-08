@@ -17,8 +17,9 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    bc7e_fixes_route, encode_version, output_key, output_record, profile_sha256, recorded_sources,
-    sha256_file, tag_name, EncoderVersions, Manifest, ManifestEntry, PresetRef, BC1_ENCODE_ID,
+    bc6h_max_older, bc7e_fixes_route, encode_version, output_key, output_record, profile_sha256,
+    recorded_sources, sha256_file, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
+    ManifestEntry, PresetRef, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -1368,17 +1369,18 @@ type Classified<'a> = (
 /// Look at recorded outputs in parallel, preserving plan order for the final existence check and reporting. Each
 /// recorded output gets one metadata call (`look_at`). One whose stamp differs from its record's (or whose record has
 /// none) is read and hashed once, under every mode, to decide whether it is still Tessalith's (`Ownership`, Note LY);
-/// an untouched one, or a folder there, is not read.
+/// an untouched one, or a folder there, is not read. `encoders` and `bc6h` are today's names, built once per run.
 fn classify_ready_jobs<'a>(
     run_call: Option<u32>,
     plan: &'a Plan,
     existing: &'a BTreeMap<String, ManifestEntry>,
+    encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
     pool: &rayon::ThreadPool,
     cancel: &CancelToken,
 ) -> Vec<Classified<'a>> {
     use rayon::prelude::*;
     let req = &plan.request;
-    let encoders = EncoderVersions::current(Bc7Route::Std);
     let ready: Vec<_> = plan.ready_jobs().collect();
     pool.install(|| {
         ready
@@ -1397,7 +1399,7 @@ fn classify_ready_jobs<'a>(
                     if cancel.is_cancelled() {
                         return Currency::Stale;
                     }
-                    let (seen, currency) = look_at(e, job, req, &encoders);
+                    let (seen, currency) = look_at(e, job, req, encoders, bc6h);
                     look = Some(seen);
                     currency
                 });
@@ -1413,6 +1415,7 @@ fn look_at(
     job: &ResolvedJob,
     req: &BatchRequest,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
 ) -> (Look, Currency) {
     let m = match std::fs::metadata(&job.output) {
         Ok(m) => m,
@@ -1437,7 +1440,7 @@ fn look_at(
             judged => (Look::Judged(judged), Currency::Stale),
         };
     }
-    (Look::Unread, stamp_matched(e, job, req, encoders))
+    (Look::Unread, stamp_matched(e, job, req, encoders, bc6h))
 }
 
 /// The `if-changed` verdict of a recorded output whose stamp matches its record's (`Stale` under the other modes); the
@@ -1447,9 +1450,10 @@ fn stamp_matched(
     job: &ResolvedJob,
     req: &BatchRequest,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
 ) -> Currency {
     if req.on_existing == OnExisting::IfChanged {
-        currency_with(e, job, encoders, ev_covers(req, e, job), || true)
+        currency_with(e, job, encoders, bc6h, ev_covers(req, e, job), || true)
     } else {
         Currency::Stale
     }
@@ -1494,6 +1498,7 @@ fn at_verdict(
     job: &ResolvedJob,
     req: &BatchRequest,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
     entry: Option<&ManifestEntry>,
     recorded: Option<Currency>,
     look: Option<Look>,
@@ -1507,7 +1512,7 @@ fn at_verdict(
         // Written, recorded or not, so the write fails (spec C4, FS-C3).
         (Ok(Some(m)), _) if m.is_dir() => (Presence::Present, Some(Currency::Stale), None),
         (Ok(Some(m)), Some(Look::Absent)) => match entry {
-            Some(e) => appeared(&m, e, job, req, encoders),
+            Some(e) => appeared(&m, e, job, req, encoders, bc6h),
             None => (Presence::Present, recorded, None),
         },
         (Ok(Some(_)), Some(Look::Judged(judged))) => (Presence::Present, recorded, Some(judged)),
@@ -1524,10 +1529,11 @@ fn appeared(
     job: &ResolvedJob,
     req: &BatchRequest,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
 ) -> AtVerdict {
     let stamp = SourceStamp::of_metadata(m);
     if e.output_sha256.is_none() && stamp.is_some() && stamp == e.output_stamp {
-        let currency = stamp_matched(e, job, req, encoders);
+        let currency = stamp_matched(e, job, req, encoders, bc6h);
         return (Presence::Present, Some(currency), None);
     }
     match owned(e, &job.output, true) {
@@ -1748,15 +1754,18 @@ fn preview_approval(
 ///   (Note NL4).
 /// - Legacy BC7 and BC6H routes set `older_encode` (Note NK3), including equal-hash Fast records. The old radius-10
 ///   interpretation of `max` also applies at equal hashes (Note LI4).
+/// - A BC6H record written at Max whose `bc6h_max` is older than `bc6h`, today's route names ([`bc6h_max_older`]), sets
+///   `older_encode` (Note NN5); other records never read the field.
 ///
 /// Neither flag gives `Current`. The record's `isa` is irrelevant to currency.
 pub(crate) fn currency(
     e: &ManifestEntry,
     job: &ResolvedJob,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
     ev: bool,
 ) -> Currency {
-    currency_with(e, job, encoders, ev, || {
+    currency_with(e, job, encoders, bc6h, ev, || {
         e.output_stamp.is_some() && SourceStamp::of(&job.output) == e.output_stamp
     })
 }
@@ -1766,6 +1775,7 @@ fn currency_with(
     e: &ManifestEntry,
     job: &ResolvedJob,
     encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
     ev: bool,
     stamped: impl FnOnce() -> bool,
 ) -> Currency {
@@ -1848,7 +1858,11 @@ fn currency_with(
     {
         return Currency::Stale;
     }
-    let older_encode = older_encode || targets.older_route;
+    // Note NN5: the Max BC6H route tag, read at the effort the record was written at.
+    let bc6h_older = format == Format::Bc6hUf16
+        && targets.recorded_effort == Effort::Max
+        && bc6h_max_older(rec.bc6h_max.as_deref(), bc6h);
+    let older_encode = older_encode || targets.older_route || bc6h_older;
     let lower_target = targets.lower_target;
     if older_encode && ev {
         return Currency::Stale;
@@ -4298,12 +4312,13 @@ impl Engine {
         })?;
         let pool = thread_pool(plan.request.jobs)?;
         let encoders = EncoderVersions::current(Bc7Route::Std);
-        let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
+        let bc6h = Bc6hMaxNames::current();
+        let verdicts = classify_ready_jobs(None, plan, &existing, &encoders, &bc6h, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, record, recorded, look)| {
                 let (presence, recorded, ownership) =
-                    at_verdict(job, &plan.request, &encoders, record, recorded, look);
+                    at_verdict(job, &plan.request, &encoders, &bc6h, record, recorded, look);
                 let verdict = ready_verdict(
                     plan.request.on_existing,
                     presence != Presence::Absent,
@@ -4604,16 +4619,17 @@ impl Engine {
         }
         let mut todo = vec![];
         let encoders = EncoderVersions::current(Bc7Route::Std);
+        let bc6h = Bc6hMaxNames::current();
         for (job, job_key, record, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
-            classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
+            classify_ready_jobs(run_call, &plan, &existing, &encoders, &bc6h, &pool, cancel)
         } {
             if cancel.is_cancelled() {
                 summary.cancelled.push(job.input.clone());
                 continue;
             }
             let (mut presence, recorded, ownership) =
-                at_verdict(job, req, &encoders, record, recorded, look);
+                at_verdict(job, req, &encoders, &bc6h, record, recorded, look);
             let exists = presence != Presence::Absent;
             let scope = scoped(req, &job.output);
             let verdict = scope_verdict(
@@ -4797,7 +4813,7 @@ impl Engine {
                     lock(&state).cancelled.push(job.input.clone());
                     continue;
                 }
-                let (state, manifest) = (&state, &manifest);
+                let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
@@ -4809,7 +4825,7 @@ impl Engine {
                             check_one(job, job_key, entry, cancel, rep, manifest, state)
                         }
                         Work::Encode(_, ref preset, ref input) => run_one(
-                            run_call, job, req, preset, cancel, rep, manifest, state, input,
+                            run_call, job, req, preset, cancel, rep, manifest, state, input, bc6h,
                         ),
                     }
                 });
@@ -5033,6 +5049,7 @@ fn run_one(
     manifest: &Manifest,
     state: &Mutex<BatchSummary>,
     input: &ClaimInput,
+    bc6h: &Bc6hMaxNames,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -5065,6 +5082,7 @@ fn run_one(
             &tracker,
             &spec.claim(),
             spec.first.clone(),
+            bc6h,
         )
     }));
     let (stage, error) = match r {
@@ -7943,6 +7961,7 @@ mod tests {
         std::fs::create_dir(&job.output).unwrap();
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let encoders = EncoderVersions::current(Bc7Route::Std);
+        let bc6h = Bc6hMaxNames::current();
         let got: Vec<_> = [
             (Look::Judged(unreadable(&denied)), Currency::Stale),
             (Look::Unread, Currency::Current),
@@ -7954,6 +7973,7 @@ mod tests {
                 job,
                 &plan.request,
                 &encoders,
+                &bc6h,
                 record,
                 Some(currency),
                 Some(look),
@@ -8465,11 +8485,15 @@ mod tests {
             as_is,
             [Stale, Stale],
         );
+        // Note NN7: the Max record as today's writer names an in-range output.
         row(
             "BC6H max to default",
             &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Default), p),
             &effort(Effort::Max),
-            as_is,
+            &|e| {
+                e.encoders.as_mut().unwrap().bc6h_max =
+                    Bc6hMaxNames::current().record_tag(true, false)
+            },
             [TGT, TGT],
         );
         row(
@@ -8735,11 +8759,15 @@ mod tests {
         );
         for (what, job, e, [without, with]) in &rows {
             assert_eq!(
-                currency(e, job, &enc, false),
+                currency(e, job, &enc, &Bc6hMaxNames::current(), false),
                 *without,
                 "{what}, without ev"
             );
-            assert_eq!(currency(e, job, &enc, true), *with, "{what}, with ev");
+            assert_eq!(
+                currency(e, job, &enc, &Bc6hMaxNames::current(), true),
+                *with,
+                "{what}, with ev"
+            );
         }
         // BC45-R9, BC45-R14: the same record as the reader hands it over, with no `engine_version` key on disk.
         let mut bc4 = job0.clone();
@@ -8781,12 +8809,12 @@ mod tests {
         at(Format::Bc4, SearchRadius::Default)(&mut default.profile);
         for ev in [false, true] {
             assert_eq!(
-                currency(loaded, &bc4, &enc, ev),
+                currency(loaded, &bc4, &enc, &Bc6hMaxNames::current(), ev),
                 Stale,
                 "undated max against max, ev {ev}"
             );
             assert_eq!(
-                currency(loaded, &default, &enc, ev),
+                currency(loaded, &default, &enc, &Bc6hMaxNames::current(), ev),
                 TGT,
                 "undated max against default, ev {ev}"
             );
@@ -8869,7 +8897,7 @@ mod tests {
             assert_eq!(tag, Some(TAG), "{f:?}: the fixture carries the literal");
             for ev in [false, true] {
                 assert_eq!(
-                    currency(rec, job, &enc, ev),
+                    currency(rec, job, &enc, &Bc6hMaxNames::current(), ev),
                     Currency::Current,
                     "{f:?}, ev {ev}"
                 );
@@ -9116,8 +9144,310 @@ mod tests {
                 "{what}: the fixture carries the literals"
             );
             for (ev, want) in [false, true].into_iter().zip(want) {
-                assert_eq!(currency(rec, job, &enc, ev), *want, "{what}, ev {ev}");
+                assert_eq!(
+                    currency(rec, job, &enc, &Bc6hMaxNames::current(), ev),
+                    *want,
+                    "{what}, ev {ev}"
+                );
             }
+        }
+    }
+
+    const R1_IR: &str = "fork-bc6h-r1-ir";
+    const R1_HDR: &str = "fork-bc6h-r1-hdr";
+    const R1_MIXED: &str = "fork-bc6h-r1-ir+fork-bc6h-r1-hdr";
+    const SHA_X: &str = "@sha256:0000000000000000000000000000000000000000000000000000000000000001";
+    const OLDER: [Currency; 2] = [
+        Currency::Kept {
+            older_encode: true,
+            lower_target: false,
+        },
+        Currency::Stale,
+    ];
+    const CURRENT: [Currency; 2] = [Currency::Current, Currency::Current];
+
+    fn bc6h_names(ir: Option<&str>, hdr: Option<&str>) -> Bc6hMaxNames {
+        Bc6hMaxNames {
+            ir: ir.map(Into::into),
+            hdr: hdr.map(Into::into),
+        }
+    }
+
+    /// Both routes named `-r1`, as constructed names (Note NN): `versions()` is not read.
+    fn bc6h_r1() -> Bc6hMaxNames {
+        bc6h_names(Some(R1_IR), Some(R1_HDR))
+    }
+
+    /// Note NN: today's diffuse job in `format` at `job_effort`, and a constructed record of the same file written at
+    /// `rec_effort` whose `encoders.bc6h_max` is `tag`. The verdicts of `currency` under `names`, without and with a
+    /// covering `--ev`.
+    fn bc6h_max_verdicts(
+        format: Format,
+        job_effort: Effort,
+        rec_effort: Effort,
+        tag: Option<&str>,
+        names: &Bc6hMaxNames,
+    ) -> [Currency; 2] {
+        use crate::manifest::MANIFEST_SCHEMA;
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("sky.png");
+        std::fs::write(&src, b"source bytes").unwrap();
+        let reg = PresetRegistry::builtin().unwrap();
+        let mut profile = reg.base_profile(Target::Cs, Subtype::Diffuse);
+        profile.format = format;
+        profile.encoder.effort = job_effort;
+        let job = ResolvedJob {
+            input: src.clone(),
+            output: d.path().join("sky.dds"),
+            game_path: "sky".into(),
+            set_key: "x/sky".into(),
+            profile,
+            provenance: Default::default(),
+            suggestions: vec![],
+            warnings: vec![],
+            status: JobStatus::Ready,
+            suffix_alias: None,
+            source: None,
+            pack: None,
+            bake: None,
+            derive: None,
+            shader: None,
+            cube: None,
+            fill: None,
+            unknown_suffix: false,
+            format_from_preset: false,
+            bc1_alpha_before_storage: None,
+            hdr_source: false,
+        };
+        std::fs::write(&job.output, b"dds").unwrap();
+        let mut was = job.profile.clone();
+        was.encoder.effort = rec_effort;
+        let mut encoders = EncoderVersions::current(crate::encode::route(&job));
+        encoders.bc6h_max = tag.map(Into::into);
+        let e = ManifestEntry {
+            schema: MANIFEST_SCHEMA,
+            output: "sky.dds".into(),
+            source_sha256: sha256_file(&src).unwrap(),
+            sources: vec![],
+            profile_sha256: profile_sha256(&was).unwrap(),
+            engine_version: ENGINE_VERSION.into(),
+            encode_version: Some(crate::manifest::encode_version(job.profile.subtype).into()),
+            encoders: Some(encoders),
+            preset: PresetRef::for_preset(&reg, "cs-quality", None),
+            bc1_model: Some(BC1_ENCODE_ID.into()),
+            rdo: None,
+            output_stamp: SourceStamp::of(&job.output),
+            output_sha256: None,
+            copied_from: None,
+            raw: serde_json::json!({
+                "validation": { "passed": true, "levels": 7 },
+                "profile": was,
+            }),
+            raw_line: Box::default(),
+        };
+        let enc = EncoderVersions::current(Bc7Route::Std);
+        [false, true].map(|ev| currency(&e, &job, &enc, names, ev))
+    }
+
+    fn bc6h_at(
+        job_effort: Effort,
+        rec_effort: Effort,
+        tag: Option<&str>,
+        names: &Bc6hMaxNames,
+    ) -> [Currency; 2] {
+        bc6h_max_verdicts(Format::Bc6hUf16, job_effort, rec_effort, tag, names)
+    }
+
+    /// Note NN (D9): a Max BC6H record without `bc6h_max` is an older encode, kept by `if-changed`, once either route is
+    /// named.
+    #[test]
+    fn a_legacy_max_bc6h_record_is_an_older_encode() {
+        for names in [
+            bc6h_r1(),
+            bc6h_names(Some(R1_IR), None),
+            bc6h_names(None, Some(R1_HDR)),
+        ] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Max, None, &names)[0],
+                OLDER[0],
+                "{names:?}"
+            );
+        }
+    }
+
+    /// Note NN (D9): the same legacy record is stale under a covering `--ev`.
+    #[test]
+    fn a_legacy_max_bc6h_record_with_ev_is_stale() {
+        assert_eq!(
+            bc6h_at(Effort::Max, Effort::Max, None, &bc6h_r1())[1],
+            Currency::Stale
+        );
+    }
+
+    /// Note NN (D9): the field is read at the effort the record was written at (Max), not today's (Default, Fast or
+    /// Ultrafast), so a legacy Max record under a lower job is older and a lower target.
+    #[test]
+    fn a_legacy_max_record_under_a_default_job_is_older_and_lower() {
+        let both = Currency::Kept {
+            older_encode: true,
+            lower_target: true,
+        };
+        for job in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            assert_eq!(
+                bc6h_at(job, Effort::Max, None, &bc6h_r1()),
+                [both, Currency::Stale],
+                "{job:?}"
+            );
+        }
+    }
+
+    /// Note NN (D9): a tagged Max record under a Default, Fast or Ultrafast job is only a lower target, also under
+    /// `--ev`.
+    #[test]
+    fn a_tagged_max_record_under_a_default_job_is_a_lower_target_only() {
+        for job in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            for tag in [R1_IR, R1_HDR, R1_MIXED] {
+                assert_eq!(
+                    bc6h_at(job, Effort::Max, Some(tag), &bc6h_r1()),
+                    [LOWER, LOWER],
+                    "{job:?} {tag}"
+                );
+            }
+        }
+    }
+
+    /// Note NN (D9): each route's own tag is current; each suffix is compared with its own route's name.
+    #[test]
+    fn a_tagged_max_record_is_current() {
+        for tag in [R1_IR, R1_HDR] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Max, Some(tag), &bc6h_r1()),
+                CURRENT,
+                "{tag}"
+            );
+        }
+    }
+
+    /// Note NN (D9): a BC6H record written below Max (Default, Fast or Ultrafast) never reads the field, whatever it
+    /// holds.
+    #[test]
+    fn a_default_bc6h_record_ignores_the_tag() {
+        for effort in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            for tag in [None, Some("fork-bc6h-r0-ir"), Some("garbage")] {
+                assert_eq!(
+                    bc6h_at(effort, effort, tag, &bc6h_r1()),
+                    CURRENT,
+                    "{effort:?} {tag:?}"
+                );
+            }
+        }
+    }
+
+    /// Note NN (D9): a Default record under a Max job is a target rise, stale even with a current tag. A pin of the
+    /// effort rule (`profile_targets`), which runs before the tag is read.
+    #[test]
+    fn a_default_record_under_a_max_job_is_stale() {
+        for tag in [None, Some(R1_IR)] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Default, tag, &bc6h_r1()),
+                [Currency::Stale, Currency::Stale],
+                "{tag:?}"
+            );
+        }
+    }
+
+    /// Note NN (D9): a file whose mips took both routes lists both, and is current when both names match.
+    #[test]
+    fn a_mixed_route_tag_is_current() {
+        assert_eq!(
+            bc6h_at(Effort::Max, Effort::Max, Some(R1_MIXED), &bc6h_r1()),
+            CURRENT
+        );
+    }
+
+    /// Note NN (D9): one old item, in either place, makes the record older; so does an item with another suffix or one
+    /// for a route that has no name today.
+    #[test]
+    fn a_mixed_tag_with_an_old_item_is_older() {
+        for (tag, names) in [
+            ("fork-bc6h-r1-ir+fork-bc6h-r0-hdr", bc6h_r1()),
+            ("fork-bc6h-r0-ir+fork-bc6h-r1-hdr", bc6h_r1()),
+            ("fork-bc6h-r1-ir+fork-bc6h-r1-ldr", bc6h_r1()),
+            ("", bc6h_r1()),
+            (R1_MIXED, bc6h_names(Some(R1_IR), None)),
+            (R1_HDR, bc6h_names(Some(R1_IR), None)),
+        ] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Max, Some(tag), &names),
+                OLDER,
+                "{tag:?} under {names:?}"
+            );
+        }
+    }
+
+    /// Note NN (D9): while neither route is named, no Max record ages.
+    #[test]
+    fn a_legacy_max_record_is_current_when_no_route_is_named() {
+        assert_eq!(
+            bc6h_at(Effort::Max, Effort::Max, None, &Bc6hMaxNames::default()),
+            CURRENT
+        );
+    }
+
+    /// Note NN (D9): a later release names `fork-bc6h-r2-ir` beside `fork-bc6h-r1-hdr`. Records that list the in-range
+    /// route at r1 age; an HDR-only record does not.
+    #[test]
+    fn an_ir_bump_ages_ir_and_mixed_records_only() {
+        let bump = bc6h_names(Some("fork-bc6h-r2-ir"), Some(R1_HDR));
+        for (tag, want) in [
+            (R1_IR, OLDER),
+            (R1_MIXED, OLDER),
+            (R1_HDR, CURRENT),
+            ("fork-bc6h-r2-ir+fork-bc6h-r1-hdr", CURRENT),
+        ] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Max, Some(tag), &bump),
+                want,
+                "{tag}"
+            );
+        }
+    }
+
+    /// Note NN (D9): the field is split on `+` before any `@sha256:` is cut, so a digest on the first item cannot hide
+    /// an old second item.
+    #[test]
+    fn a_digest_on_the_first_item_does_not_hide_the_second() {
+        let tag = format!("{R1_IR}{SHA_X}+fork-bc6h-r0-hdr");
+        assert_eq!(
+            bc6h_at(Effort::Max, Effort::Max, Some(&tag), &bc6h_r1()),
+            OLDER
+        );
+    }
+
+    /// Note NN (D9, NL4): items are compared by name, the part before any `@sha256:`.
+    #[test]
+    fn a_tag_with_a_digest_compares_by_name() {
+        for tag in [
+            format!("{R1_IR}{SHA_X}"),
+            format!("{R1_IR}{SHA_X}+{R1_HDR}{SHA_X}"),
+        ] {
+            assert_eq!(
+                bc6h_at(Effort::Max, Effort::Max, Some(&tag), &bc6h_r1()),
+                CURRENT,
+                "{tag}"
+            );
+        }
+    }
+
+    /// Note NN (D9): a BC7 record of the same sub-type at Max never reads `bc6h_max`.
+    #[test]
+    fn a_bc7_record_ignores_bc6h_max() {
+        for tag in [None, Some("fork-bc6h-r0-ir")] {
+            assert_eq!(
+                bc6h_max_verdicts(Format::Bc7, Effort::Max, Effort::Max, tag, &bc6h_r1()),
+                CURRENT,
+                "{tag:?}"
+            );
         }
     }
 
@@ -9207,7 +9537,11 @@ mod tests {
         );
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
-            assert_eq!(currency(&rec, &today, &enc, ev), LOWER, "ev {ev}");
+            assert_eq!(
+                currency(&rec, &today, &enc, &Bc6hMaxNames::current(), ev),
+                LOWER,
+                "ev {ev}"
+            );
         }
     }
 
@@ -9230,7 +9564,7 @@ mod tests {
         assert_eq!(crate::encode::route(&ordinary), Bc7Route::Nm);
         for ev in [false, true] {
             assert_eq!(
-                currency(&rec, &ordinary, &enc, ev),
+                currency(&rec, &ordinary, &enc, &Bc6hMaxNames::current(), ev),
                 Currency::Stale,
                 "at Default, ev {ev}"
             );
@@ -9244,7 +9578,11 @@ mod tests {
         );
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Nm);
         for ev in [false, true] {
-            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+            assert_eq!(
+                currency(&rec, &today, &enc, &Bc6hMaxNames::current(), ev),
+                Currency::Stale,
+                "ev {ev}"
+            );
         }
     }
 
@@ -9261,7 +9599,11 @@ mod tests {
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
-            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+            assert_eq!(
+                currency(&rec, &today, &enc, &Bc6hMaxNames::current(), ev),
+                Currency::Stale,
+                "ev {ev}"
+            );
         }
     }
 
@@ -9278,7 +9620,11 @@ mod tests {
         assert_eq!(route_at(&today, Effort::Ultrafast), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Nm);
         for ev in [false, true] {
-            assert_eq!(currency(&rec, &today, &enc, ev), Currency::Stale, "ev {ev}");
+            assert_eq!(
+                currency(&rec, &today, &enc, &Bc6hMaxNames::current(), ev),
+                Currency::Stale,
+                "ev {ev}"
+            );
         }
     }
 
@@ -9292,7 +9638,7 @@ mod tests {
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
             assert_eq!(
-                currency(&rec, &job, &enc, ev),
+                currency(&rec, &job, &enc, &Bc6hMaxNames::current(), ev),
                 Currency::Current,
                 "as it was"
             );
@@ -9305,7 +9651,7 @@ mod tests {
             assert_eq!(route_at(today, Effort::Default), Bc7Route::Std, "{what}");
             for ev in [false, true] {
                 assert_eq!(
-                    currency(&rec, today, &enc, ev),
+                    currency(&rec, today, &enc, &Bc6hMaxNames::current(), ev),
                     Currency::Stale,
                     "{what}, ev {ev}"
                 );
@@ -9355,7 +9701,11 @@ mod tests {
                     Currency::Stale,
                 ),
             ] {
-                assert_eq!(currency(&rec, job, &enc, ev), want, "{what}, ev {ev}");
+                assert_eq!(
+                    currency(&rec, job, &enc, &Bc6hMaxNames::current(), ev),
+                    want,
+                    "{what}, ev {ev}"
+                );
             }
         }
     }

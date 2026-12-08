@@ -47,6 +47,11 @@ fn qualifies(luminance: &[f32; 16]) -> u16 {
     mask
 }
 
+/// One bit per qualifying source texel, in raster order.
+pub fn peak_qmask(src: &[Rgb; 16]) -> u16 {
+    qualifies(&src.map(lum))
+}
+
 /// Luminance floors taken from the source and original ISPC decode.
 #[derive(Clone, Copy, Debug)]
 pub struct PeakGuard {
@@ -61,6 +66,15 @@ impl PeakGuard {
     pub fn new(src: &[Rgb; 16], ispc_dec: &[Rgb; 16], image_peak: f32) -> Self {
         let source_lum = src.map(lum);
         let qmask = qualifies(&source_lum);
+        Self::from_mask(&source_lum, ispc_dec, qmask, image_peak)
+    }
+
+    fn from_mask(
+        source_lum: &[f32; 16],
+        ispc_dec: &[Rgb; 16],
+        qmask: u16,
+        image_peak: f32,
+    ) -> Self {
         let mut base_peak = 0.0_f32;
         let floor = std::array::from_fn(|texel| {
             let base = lum(ispc_dec[texel]);
@@ -96,6 +110,18 @@ impl PeakGuard {
         }
         peak >= self.max_floor
     }
+}
+
+/// Per-texel and block luminance floors for the supplied qualification mask.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn guard_floors(
+    src: &[Rgb; 16],
+    dec: &[Rgb; 16],
+    qmask: u16,
+    mip_peak: f32,
+) -> ([f32; 16], f32) {
+    let guard = PeakGuard::from_mask(&src.map(lum), dec, qmask, mip_peak);
+    (guard.floor, guard.max_floor)
 }
 
 #[cfg(test)]

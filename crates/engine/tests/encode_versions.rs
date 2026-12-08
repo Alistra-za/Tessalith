@@ -314,6 +314,103 @@ fn check_max_bc6h_refinement(jobs: &[ResolvedJob]) {
     );
 }
 
+/// The payload `job` writes at Max from `rrefine`'s search with `items` (`rust_refine`, the kernel's oracle), on every
+/// mip's own ISPC base on the CPU's path, each mip prepared as the pipeline prepares it (on a MaxValue mip, the stored
+/// values before half rounding).
+fn max_bc6h_reference(job: &ResolvedJob, items: encoders_sys::Bc6hRefineItems) -> Vec<u8> {
+    use engine::encode::{encode_bc6h_stored_for_test, Bc6hProbeOptions, EncodeCtx};
+    use engine::ops::{domain_for, preprocess_with, SourceTransfer};
+    use engine::quantize::stored_rgb;
+
+    let p = &job.profile;
+    let (img, info) = engine::load::load_image(&job.input).unwrap();
+    let work = preprocess_with(img, p, SourceTransfer::for_profile(&info, p));
+    let options = Bc6hProbeOptions {
+        rust_refine: true,
+        items: Some(items),
+        ..Default::default()
+    };
+    engine::mips::build_chain(&work, p)
+        .iter()
+        .flat_map(|mip| {
+            encode_bc6h_stored_for_test(
+                mip.px.iter().map(|q| stored_rgb(q, work.domain)),
+                mip.width,
+                mip.height,
+                domain_for(p),
+                p.encoder.effort,
+                options,
+                &EncodeCtx::default(),
+            )
+            .unwrap()
+            .payload
+        })
+        .collect()
+}
+
+/// Note NN (plan 3.4-bc6h-ispc-refine Task 15): a conversion of `max_bc6h_fixture` writes, for `file`, the payload of
+/// Max with the re-pick on both routes (`MaxRepick`) from `rrefine`, which differs from the Max search without it.
+fn max_bc6h_writes_the_selected_payload(file: &str) {
+    use encoders_sys::Bc6hRefineItems::{Max, MaxRepick};
+    let d = tempfile::tempdir().unwrap();
+    let sets = max_bc6h_fixture(d.path());
+    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    let e = Engine::new().unwrap();
+    let cancel = CancelToken::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "max-bc6h-payload");
+    let plan = e.plan(req, &rep, &cancel).unwrap();
+    let job = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.file_name().is_some_and(|n| n == file))
+        .unwrap()
+        .clone();
+    let summary = {
+        let _encode = FIXTURE_ENCODE.lock().unwrap();
+        e.run(plan, &rep, &cancel).unwrap()
+    };
+    assert_eq!(
+        (summary.failed, summary.skipped, summary.validation_failed),
+        (0, 0, 0),
+        "{:#?}",
+        sink.take()
+    );
+    let written = engine::dds::read_dds(&std::fs::read(&job.output).unwrap())
+        .unwrap()
+        .data;
+    let want = max_bc6h_reference(&job, MaxRepick);
+    assert_ne!(
+        want,
+        max_bc6h_reference(&job, Max),
+        "{file}: the re-pick moves no block"
+    );
+    assert!(
+        written == want,
+        "{file}: block {:?} differs from rrefine's Max + re-pick",
+        written
+            .chunks(16)
+            .zip(want.chunks(16))
+            .position(|(a, b)| a != b)
+    );
+}
+
+#[test]
+fn max_value_writes_the_selected_payload() {
+    max_bc6h_writes_the_selected_payload("max_value.png");
+}
+
+#[test]
+fn max_peak_writes_the_selected_payload() {
+    max_bc6h_writes_the_selected_payload("max_peak.tif");
+}
+
 /// A 64×128 complex-grass source as complex_grass.rs builds one: top = colour with a cutout alpha, bottom = unit
 /// normals with specular in alpha, so VAL-GRASS-DETECT passes.
 fn grass64() -> DynamicImage {
@@ -789,6 +886,16 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
     );
     assert_eq!(max_inputs.len(), 2);
     identity.extend(identity_entries(max.path(), "max/", &max_inputs));
+    // Note NN5: each Max fixture's record names the one route its mips took.
+    let records = engine::manifest::Manifest::at(&out_dir(max.path(), "max/"))
+        .read()
+        .unwrap();
+    for (key, tag) in [
+        ("textures/bc6h/max_value.dds", "fork-bc6h-r1-ir"),
+        ("textures/bc6h/max_peak.dds", "fork-bc6h-r1-hdr"),
+    ] {
+        assert_eq!(records[key].raw["encoders"]["bc6h_max"], tag, "{key}");
+    }
     observed.extend(max_inputs);
 
     // Byte-identity coverage (Note FM1): formats and alpha policies the fixtures above may not reach.

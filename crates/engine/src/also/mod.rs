@@ -1081,6 +1081,7 @@ fn run_phases(
     let pbr_root = &folders[0];
     let pbr_records = Manifest::at(pbr_root).read().unwrap_or_default();
     let encoders = EncoderVersions::current(crate::encode::Bc7Route::Std);
+    let bc6h = crate::manifest::Bc6hMaxNames::current();
     let mut by_input: BTreeMap<&Path, Vec<&ResolvedJob>> = BTreeMap::new();
     for j in &pbr_jobs {
         by_input.entry(j.input.as_path()).or_default().push(j);
@@ -1110,7 +1111,7 @@ fn run_phases(
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record.
-                let now = currency(e, t, &encoders, ev_covers(&vreq, e, t));
+                let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
                 (now == Currency::Current).then(|| Copy {
                     job: j.clone(),
                     twin: e.clone(),

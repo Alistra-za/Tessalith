@@ -129,6 +129,11 @@ pub struct EncoderVersions {
     /// only. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7e_fixes: Option<String>,
+    /// The Max BC6H routes this output's mips took, `+`-joined in the order in-range then HDR (`fork-bc6h-r1-ir`,
+    /// `fork-bc6h-r1-hdr`), each compared by name with today's name of its route; read only on a BC6H record written at
+    /// Max (Note NN). A Max BC6H record without it reads as an older encode once either route is named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc6h_max: Option<String>,
 }
 
 impl EncoderVersions {
@@ -144,8 +149,69 @@ impl EncoderVersions {
             bc7e_fixes: v
                 .bc7e_fixes
                 .map(|stem| format!("{stem}-{}", route.suffix())),
+            bc6h_max: None,
         }
     }
+}
+
+/// Today's names of the two Max BC6H routes, from [`encoders_sys::versions`]: the one source currency compares a
+/// record's `bc6h_max` with (Note NN). Build it once per run, not per output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bc6hMaxNames {
+    /// The in-range route (MaxValue), `fork-bc6h-rN-ir`.
+    pub ir: Option<String>,
+    /// The HDR route (MaxPeak), `fork-bc6h-rN-hdr`.
+    pub hdr: Option<String>,
+}
+
+impl Bc6hMaxNames {
+    pub fn current() -> Self {
+        let v = encoders_sys::versions();
+        Bc6hMaxNames {
+            ir: v.bc6h_max_ir.map(Into::into),
+            hdr: v.bc6h_max_hdr.map(Into::into),
+        }
+    }
+
+    /// The `bc6h_max` of a record whose mips took MaxValue (`ir`) and MaxPeak (`hdr`): those routes' names, `+`-joined
+    /// in-range first, skipping an unnamed route; `None` when no name is left.
+    pub fn record_tag(&self, ir: bool, hdr: bool) -> Option<String> {
+        let mut tag: Option<String> = None;
+        for name in [(ir, &self.ir), (hdr, &self.hdr)]
+            .into_iter()
+            .filter_map(|(took, name)| name.as_deref().filter(|_| took))
+        {
+            match &mut tag {
+                Some(t) => {
+                    t.push('+');
+                    t.push_str(name);
+                }
+                None => tag = Some(name.to_owned()),
+            }
+        }
+        tag
+    }
+}
+
+/// Whether a Max BC6H record's `bc6h_max` (`rec`) names an older encode than `names` (Note NN). Without the field it is
+/// older once either route is named. With it, the field is split on `+` first and each item is compared by name
+/// ([`tag_name`]) with today's name of the route its suffix names (`-ir`, `-hdr`); an item with another suffix, for an
+/// unnamed route, or with another name is older. Only the routes the record lists are compared.
+pub fn bc6h_max_older(rec: Option<&str>, names: &Bc6hMaxNames) -> bool {
+    let Some(rec) = rec else {
+        return names.ir.is_some() || names.hdr.is_some();
+    };
+    rec.split('+').any(|item| {
+        let item = tag_name(item);
+        let today = if item.ends_with("-ir") {
+            &names.ir
+        } else if item.ends_with("-hdr") {
+            &names.hdr
+        } else {
+            return true;
+        };
+        today.as_deref().map(tag_name) != Some(item)
+    })
 }
 
 /// An encoder tag's name: the text before any `@sha256:` (Note NL4). Records written before 3.4 carry
@@ -896,6 +962,30 @@ mod tests {
             .map(|p| p.parse().expect("numeric version part"))
             .collect();
         (parts.try_into().expect("three version parts"), pre)
+    }
+
+    /// Note NN7: a record names only the routes its mips took that have a name today, in-range first.
+    #[test]
+    fn a_bc6h_max_tag_names_the_taken_routes_with_a_name() {
+        let names = |ir: Option<&str>, hdr: Option<&str>| Bc6hMaxNames {
+            ir: ir.map(Into::into),
+            hdr: hdr.map(Into::into),
+        };
+        let both = names(Some("fork-bc6h-r2-ir"), Some("fork-bc6h-r1-hdr"));
+        let tag = |n: &Bc6hMaxNames, ir, hdr| n.record_tag(ir, hdr);
+        assert_eq!(
+            tag(&both, true, true).as_deref(),
+            Some("fork-bc6h-r2-ir+fork-bc6h-r1-hdr")
+        );
+        assert_eq!(tag(&both, true, false).as_deref(), Some("fork-bc6h-r2-ir"));
+        assert_eq!(tag(&both, false, true).as_deref(), Some("fork-bc6h-r1-hdr"));
+        assert_eq!(tag(&both, false, false), None);
+        let hdr_only = names(None, Some("fork-bc6h-r1-hdr"));
+        assert_eq!(
+            tag(&hdr_only, true, true).as_deref(),
+            Some("fork-bc6h-r1-hdr")
+        );
+        assert_eq!(tag(&hdr_only, true, false), None);
     }
 
     #[test]

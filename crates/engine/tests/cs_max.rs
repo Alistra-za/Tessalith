@@ -520,10 +520,44 @@ fn generated_hdr(seed: u32) -> DynamicImage {
     }))
 }
 
-/// Frozen replay of the generated HDR source on L5 with guard re-index off.
+/// `rrefine`'s production Max refine (Note NN6) of `base`, a mip's ISPC blocks, with block `i`'s source `src(i)`: each
+/// block's natural on its base, the mip's skip threshold over them in raster order, then `refine` with the re-pick item
+/// unless the block skips it.
+fn max_refine<S>(
+    base: &[u8],
+    src: impl Fn(usize) -> S,
+    natural: impl Fn(&S, &[u8; 16]) -> Option<f64>,
+    refine: impl Fn(&S, &[u8; 16], u32) -> [u8; 16],
+) -> Vec<u8> {
+    use rrefine::bc6h::{oracle::ITEM_REPICK, skip_threshold, skips_repick};
+    let blocks = base.as_chunks::<16>().0;
+    let naturals: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| natural(&src(i), b))
+        .collect();
+    let threshold = skip_threshold(naturals.iter().copied());
+    blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| {
+            let pick = if skips_repick(naturals[i], threshold) {
+                0
+            } else {
+                ITEM_REPICK
+            };
+            refine(&src(i), b, pick)
+        })
+        .collect()
+}
+
+/// The generated HDR source's written mip 0 is `rrefine`'s Max with the re-pick (guard re-index off) on its L5 base,
+/// and that payload's hash on the AMD paths is pinned.
 #[test]
 fn max_hdr_written_payload_matches_the_l5_guard_off_replay() {
-    use engine::ops::{domain_for, Domain};
+    use engine::ops::{domain_for, preprocess_with, Domain, SourceTransfer};
+    use engine::quantize::{to_encoder_input, EncoderInput};
+    use rrefine::bc6h::oracle::{refine_hdr_block_items, ITEM_JOINT, ITEM_NEIGH};
     use sha2::{Digest, Sha256};
 
     let d = tempfile::tempdir().unwrap();
@@ -536,6 +570,7 @@ fn max_hdr_written_payload_matches_the_l5_guard_off_replay() {
         (Format::Bc6hUf16, Effort::Max)
     );
     assert_eq!(domain_for(&j.profile), Domain::Hdr);
+    let j = j.clone();
     run(p);
     let f = dds(d.path(), "pbr/lamp_g.dds");
     let (w, h, range) = f.levels[0].clone();
@@ -544,11 +579,41 @@ fn max_hdr_written_payload_matches_the_l5_guard_off_replay() {
         f.levels.iter().map(|&(w, h, _)| (w, h)).collect::<Vec<_>>(),
         [(16, 16), (8, 8), (4, 4), (2, 2), (1, 1)]
     );
-    // The replay wrote identical bytes for this fixture on all three AMD paths.
+    let (img, info) = engine::load::load_image(&j.input).unwrap();
+    let work = preprocess_with(
+        img,
+        &j.profile,
+        SourceTransfer::for_profile(&info, &j.profile),
+    );
+    let chain = engine::mips::build_chain(&work, &j.profile);
+    let EncoderInput::Hdr(px) = to_encoder_input(&chain[0], &work, &j.profile) else {
+        panic!("not half-float input")
+    };
+    let mut base = vec![0; 256];
+    encoders_sys::bc6h_compress_rows(
+        &px,
+        16,
+        16,
+        &mut base,
+        encoders_sys::Bc6hLevel::VeryslowPeak,
+    );
+    let peak = rrefine::bc6h::mip_peak(&px, 16, || false).unwrap();
+    let src = |i: usize| -> [[u16; 3]; 16] {
+        let (x, y) = (i % 4 * 4, i / 4 * 4);
+        std::array::from_fn(|t| {
+            let [r, g, b, _] = px[(y + t / 4) * 16 + x + t % 4];
+            [r, g, b]
+        })
+    };
+    let want = max_refine(&base, src, rrefine::bc6h::hdr_natural, |s, b, pick| {
+        refine_hdr_block_items(s, b, peak, ITEM_NEIGH | ITEM_JOINT | pick)
+    });
+    assert!(f.data[range.clone()] == want, "mip 0 is not rrefine's");
+    // `want`'s hash, recorded on an AMD CPU's AVX2 path; its AVX-512 path writes the same mip.
     if !encoders_sys::skip_byte_pins() {
         assert_eq!(
             hex::encode(Sha256::digest(&f.data[range])),
-            "3fd90fe8643546e6d808a79a73741d1941bbf990178e1ae2840d45d6c918d3e9"
+            "2fa426137b107e98a25dc4fad67fc283e74340c21e8df1dfa0c29d0e1ebe9353"
         );
     }
 }
@@ -585,20 +650,24 @@ fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
     let mut base = vec![0; (SIZE * SIZE) as usize];
     encoders_sys::bc6h_compress_rows(&px, SIZE, SIZE, &mut base, L::MaxValue);
     let refine = |from_halves: bool| {
-        let mut out = base.clone();
-        for (i, block) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let src = |i: usize| -> [[f32; 3]; 16] {
             let (x, y) = (i % (SIZE / 4) as usize * 4, i / (SIZE / 4) as usize * 4);
-            let rgb = std::array::from_fn(|t| {
+            std::array::from_fn(|t| {
                 let k = (y + t / 4) * SIZE as usize + x + t % 4;
                 if from_halves {
                     std::array::from_fn(|c| half::f16::from_bits(px[k][c]).to_f32())
                 } else {
                     stored_rgb(&chain[0].px[k], work.domain)
                 }
-            });
-            *block = rrefine::bc6h::refine_value_block(&rgb, block);
-        }
-        out
+            })
+        };
+        max_refine(&base, src, rrefine::bc6h::value_natural, |s, b, pick| {
+            rrefine::bc6h::oracle::refine_value_block_items(
+                s,
+                b,
+                rrefine::bc6h::oracle::ITEM_JOINT | pick,
+            )
+        })
     };
     let want = refine(false);
     assert!(

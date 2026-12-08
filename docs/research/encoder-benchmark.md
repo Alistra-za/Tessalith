@@ -1050,7 +1050,74 @@ Against both HDR controls, peak-texel failures fell from 22 to 16, with zero inc
 
 The timed path starts with stored RGB and includes reference preparation, peak scanning and masking where applicable, and both encode passes. The MaxValue s/MP figures exclude the linear-to-sRGB transfer. A generated in-range mip with dark off-grid values took 1.19× its on-grid sibling's time on the VM. The peak memory samples also started with stored RGB. On the one-worker VM, the in-range 1 MP MaxValue sample used 12.5 MB more peak memory than the L6 `slowest` control, while HDR was within sampling noise. Both arms initialized the HDR tone table before measurement, so the reported HDR difference excludes the table's roughly 3.15 MiB of first-use resident memory.
 
-**Known limits.** The Rust trial's VM ratios are estimates: the Intel VM refined ISPC blocks recorded on the AMD PC, and the effect of that substitution on timing was not measured on its own. The production VM ratios use the VM's own ISPC blocks and start from stored RGB. Exact production payload parity was checked on AMD AVX2 only; full-corpus production parity on SSE2 and AVX-512 is unmeasured (Intel bytes differ by Note JC).
+**Known limits.** The Rust trial's VM ratios are estimates: the Intel VM refined ISPC blocks recorded on the AMD PC, and the effect of that substitution on timing was not measured on its own. The production VM ratios use the VM's own ISPC blocks and start from stored RGB. Payload parity with the frozen trial was checked on AMD AVX2 only. On the other paths and on Intel the refine is checked against the Rust refine from the same base ([next section](#refine-in-the-ispc-kernel-2026-12-07-note-nn)).
+
+#### Refine in the ISPC kernel (2026-12-07, Note NN)
+
+Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the same blocks, so the quality figures above still hold. One case stays in Rust: a MaxValue block whose scaled colour falls off the exact 2^-32 value grid keeps the Rust search, because its exact six-limb error lives only there. None of the 2,531,328 in-range corpus blocks was off the grid. Measured at `d7a6ab8aa` against the production Max at `fd3aabe96`, each built as the corpus runner.
+
+**Parity.** Each image is encoded at Max twice on one forced path, once with the kernel and once with the Rust refine, from the same fresh ISPC base:
+
+| Machine | Paths | In range: 115 images, 2,531,328 blocks | HDR: 18 images, 589,824 blocks |
+|---|---|---|---|
+| AMD Ryzen 7 9800X3D | SSE2, AVX2, AVX-512 | 0 differing blocks | 0 differing blocks |
+| Intel i9-13900K, Linux VM under Wine (no AVX-512) | SSE2, AVX2 | 0 differing blocks | 0 differing blocks |
+
+- On AMD AVX2 the payloads also equal the frozen trial's, 115/115 and 18/18.
+- Across paths and machines the payloads differ on every image, because the ISPC bases do. On forced SSE2 the Intel bases differ from the AMD ones on all 133 images, as they do on AVX2 (Note JC).
+- The 106 identity and RDO fixtures write the same bytes as before on forced SSE2, AVX2 and AVX-512.
+
+**Time.** Linux VM (i9-13900K, Wine 11.0), forced AVX2, one worker, median of three per image, summed over the set. The new and the 3.3 runner ran in both orders.
+
+| Route | New / 3.3 Max, order 1 and 2 | Refine phase, new / 3.3 | Max / Default, 3.3 and new |
+|---|---|---|---|
+| MaxValue (A1k + B512, 115 images) | 0.8262, 0.8263 | 0.773 | 5.63× and 4.65× (L6) |
+| MaxPeak (`hdr_real`, 18 images) | 0.6901, 0.6907 | 0.675 | 21.62× and 14.94× (L5) |
+
+- Per image, MaxValue ranges from 0.585 (PaintedBricks004) to 0.991 (Fabric084) and MaxPeak from 0.658 to 0.711.
+- The Default (ISPC-only) control timed within 1 % between the two runners on both sets, and every arm wrote the same payloads.
+- The MaxPeak refine-phase ratio is not like for like: the 3.3 runner counts the guard setup in its mask phase.
+
+##### How the speed-up was reached
+
+The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time.
+- With the same block in all eight AVX2 lanes it took 0.90 to 0.92 of scalar Rust's time per block. The assembly points at the 64-bit compares and carries ISPC emulates for the metric, and the spills around them; the derived cost is about seven times the scalar work per lane. Timing did not separate them from the multiplies.
+- With real bands, lanes wait for the slowest block's sweeps and for the union of their region and partition work, which multiplied the time by 2.1 to 2.65 on two diagnostic image lists.
+
+Two fixes followed:
+- **Exact pre-select,** specified in the Rust refine first. Each entry gets a double sum of its three exact squares, and only the winner and entries within 8 doubles of it are scored exactly, so the pick is the exhaustive pick (Note NN2). The exact fallback ran on 0.00205 % of picks or fewer on the two lists.
+- **Band grouping,** in the Rust wrapper around the kernel. Each band's blocks reach the kernel ordered by region count and partition, then go back to raster order. It costs 0.034 % of the refine time.
+
+An early estimate with both fixes, on the two diagnostic lists, took 0.7955 and 0.7948 of the 3.3 Max encode time on the 6-image list and 0.8805 and 0.8806 on the 9-image list (orders 1 and 2), with equal payloads on all 15 images in both orders. On the 115 in-range images MaxValue then took 0.835× the 3.3 Max time, and the peak route was ported after it.
+
+#### Re-pick in production (2026-12-07, Note NN)
+
+Max now re-picks each block's mode and partition before the Max search, on both routes. The quality was measured with the Rust trial and holds for the engine because the engine writes the trial's payloads.
+
+**What the re-pick does.** For each block it ranks every partition on D3D mode 10 by each texel's least error over the region's eight palette entries. The 8 best partitions seed the ten two-region modes, and each one-region mode is seeded at its best diagonal. The 8 seeds of least error are polished by up to 3 sweeps of single-endpoint moves of -1 and +1, and the first seed of least error that beats the block replaces it (on HDR only by the margin and through the peak guard). The Max search of the sections above then runs from the result. A block whose base error is below half the mip's mean skips the re-pick. Item masks `0x18` in range and `0x1A` HDR; knobs parts 8, ptop 8, polish 3, skip 0.5. A MaxValue block off the value grid keeps the Rust search without the re-pick.
+
+**Quality.** Rust trial `rt-cheap-ae9bf848` on the full corpora, AVX2 on the AMD PC, against 3.3's Max from the same bases; paired mean gain [95 % interval]:
+
+| Route | Gain over 3.3's Max | Images better |
+|---|---|---|
+| MaxValue (A1k + B512) | RGB PSNR pooled +0.1322 dB: A1k +0.1048 [+0.0877, +0.1218], B512 +0.1364 [+0.1154, +0.1574]. SSIMULACRA2 A1k +0.0364 [+0.0171, +0.0557], B512 +0.1116 [+0.0623, +0.1608]. | 115/115 |
+| MaxPeak (`hdr_real`) | mPSNR +0.0794 dB [+0.0432, +0.1157]. Peak-texel failures 16 to 13, none rises; the set's worst capped peak ratio does not move. | 18/18 |
+
+- These knobs keep about 80 % (A1k), 93 % (B512) and 93 % (HDR) of the gain over Max that the re-pick reaches at its full knobs.
+- On top of the Max search the re-pick adds less than on a bare ISPC base: +0.132 dB in range here against +0.196 dB alone over L7 NEIGH, and +0.079 dB HDR against +0.229 dB alone over L8q (another base, so an indication only).
+
+**Same payloads as the trial.** On AMD AVX2 the engine's payloads equal the trial's on 115/115 in-range and 18/18 HDR images (`ca688934d`). The kernel's re-pick writes the blocks of the Rust re-pick on the same bases: 0 of 15,605,760 corpus blocks differ, on forced SSE2, AVX2 and AVX-512 on the AMD PC and forced SSE2 and AVX2 on the Intel VM.
+
+**Time.** Measured as in the kernel section above, `ca688934d` with the re-pick against 3.3's production Max (`fd3aabe96`), in both orders:
+
+| Route | With re-pick / 3.3 Max, order 1 and 2 | With / without the re-pick, same build |
+|---|---|---|
+| MaxValue (A1k + B512, 115 images) | 3.1065× (3.1074, 3.1056) | 3.7541× |
+| MaxPeak (`hdr_real`, 18 images) | 1.3998× (1.3978, 1.4018) | 2.0172× |
+
+The owner's limit was 5× 3.3's Max per route, so both routes take the re-pick.
+
+**Fixtures.** Of the 106 identity and RDO fixtures, only the two Max BC6H ones (`max_value`, `max_peak`) change, on forced SSE2, AVX2 and AVX-512 alike, each to the Rust reference from that path's own base. The other 104 keep their bytes, and so do the 118 goldens.
 
 #### Trial history
 

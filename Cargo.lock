@@ -1093,6 +1093,8 @@ dependencies = [
  "half",
  "hex",
  "image",
+ "rayon",
+ "rrefine",
  "sha2",
 ]
 
@@ -3049,6 +3051,7 @@ name = "rrefine"
 version = "3.4.0"
 dependencies = [
  "half",
+ "sha2",
  "texcore",
 ]
 
