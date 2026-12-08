@@ -1,52 +1,70 @@
 """Assembly audit of exact ISPC code (.claude/skills/ispc-kernels/references/assembly-audit.md).
 
   py -3.13 -I tools/ispc-asm-audit.py --ispc <ispc.exe> --scope <regex> [--scope <regex>...] --out <scratch dir>
-      [--source <file.ispc>] [--base <git rev>]
+      [--source <file.ispc>] [--base <git rev>] [--allow-indirect]
+  py -3.13 -I tools/ispc-asm-audit.py --self-test
 
-  --ispc    ISPC 1.32.0, the compiler of tools/regen-ispc.ps1; any other version banner is refused (exit 2).
+  --ispc    ISPC 1.32.0, the compiler of tools/regen-ispc.ps1. `--version` must exit 0 and print the token 1.32.0
+            (not 1.32.0dev or 1.32.0-rc1); anything else is refused (exit 2).
   --scope   Python regex searched in each assembly function name (mangled bodies such as `name___<types>_avx2` and
-            C entry points such as `name_avx2`). Repeatable. The scope is every function a regex matches plus every
-            function those reach by `call` or `jmp` in the same file; calls to code outside the file (`memset`,
-            `__chkstk`) are listed, not counted. `inline` ISPC functions have no assembly function of their own, so
-            select the exports they are inlined into.
-  --out     Scratch folder for the assembly; each run overwrites its .s files. Keep it in .claude/scratch/.
+            C entry points such as `name_avx2`). Repeatable; a malformed regex exits 2. The scope is every function
+            a regex matches plus every function those reach by `call` or `jmp` in the same file; calls to code outside
+            the file (`memset`, `__chkstk`) are listed, not counted. `inline` ISPC functions have no assembly function
+            of their own, so select the exports they are inlined into.
+  --allow-indirect
+            Report an indirect `call *` or `jmp *` in the scope instead of failing on it. Without it the tool fails,
+            because the callee cannot be followed. A `jmp *` in a function that loads a `.LJTI` jump table is a switch,
+            not a call, and is always allowed.
+  --out     Scratch folder for the assembly; each run overwrites its .s files and re-extracts <out>/base. Keep it in
+            .claude/scratch/. A --source inside <out>/base is refused, since the extraction would overwrite it.
   --source  The source to audit (default crates/encoders-sys/vendor/bc7e/bc7e.ispc, which includes
             ../ispctc/kernel.ispc). A copy for a mutation keeps the bc7e/ and ispctc/ folders side by side.
   --base    Also build the source at this git rev (`git show`, into <out>/base, never a checkout) and report, per
-            target and class, the counts of the functions outside the scope (the inherited code) in both builds and
-            every function whose count rose. --base builds the --source path when git tracks it, otherwise the default
-            source. A rise is reported, not failed.
+            target and class, the counts of the inherited functions (every function of either build outside the
+            current scope, so a helper that left the scope is still compared) in both builds and every function
+            whose count rose. --base builds the --source path when git tracks it, otherwise the default source. A
+            rise is reported, not failed.
+  --self-test
+            Runs the parser, matchers, scope, control, base-comparison and version checks on in-memory assembly;
+            needs no ISPC. Exit 0 or 1.
 
 Each source compiles once from the repo root with tools/regen-ispc.ps1's flags plus `--emit-asm
 --x86-asm-syntax=att`; ISPC writes one file per target (<stem>_sse2.s, <stem>_avx2.s, <stem>_avx512skx.s) and the
-dispatcher <stem>.s, which is not audited. tools/ispc-asm-audit-stub.ispc compiles with the same flags as the
-positive controls: export ctl_<class> holds one instance of each class.
+dispatcher <stem>.s, which is not audited. tools/ispc-asm-audit-stub.ispc compiles with the same flags; each of its
+ctl_* exports is a control in CONTROLS below.
 
 Matchers. An instruction's mnemonic (its first token, after a lock or rep prefix) must match one regex whole.
 
-  class   regex (fullmatch)                              stub hits, ISPC 1.32.0               control on
-  fma     vf(n)?m(add|sub)\\w*                            vfmadd213ps, vfmsub231pd, ...       avx2, avx512skx
-  rcp     v?rcp(14|28)?[ps][sd]                          rcpps, vrcpps, vrcp14ps, vrcp14pd   all
-  rsqrt   v?rsqrt(14|28)?[ps][sd]                        rsqrtps, vrsqrtps, vrsqrt14ps/pd    all
-  cvt64   v?cvttsd2si[lq]?, v?cvtt[ps][sd]2u?qq          cvttsd2si, vcvttsd2si, vcvttpd2qq   all
-  fdiv    v?div[ps][sd]                                  none                                none
-  sqrt    v?sqrt[ps][sd]                                 sqrtps, sqrtpd, vsqrtps, vsqrtpd    all
-  idiv    i?div[bwlq]                                    idivl                               all
+  class   regex (fullmatch)                    stub hits, ISPC 1.32.0                         control on
+  fma     vf(n)?m(add|sub)\\w*                  vfmadd213ps, vfmsub231pd, ...                 avx2, avx512skx
+  rcp     v?rcp(14|28)?[ps][sd]                rcpps, vrcpps, vrcp14ps, vrcp14pd             all
+  rsqrt   v?rsqrt(14|28)?[ps][sd]              rsqrtps, vrsqrtps, vrsqrt14ps, vrsqrt14pd     all
+  cvt64   v?cvtts[sd]2u?si[lq]? with a 64-bit  cvttsd2si, cvttss2si, vcvttsd2si, vcvttss2si  all
+          result; v?cvtt(ps|pd)2u?qq           (into %r..), vcvttsd2usi, vcvttss2usi,
+                                               vcvttpd2qq, vcvttps2qq, vcvttpd2uqq, vcvttps2uqq
+  fdiv    v?div[ps][sd]                        divps, divpd, vdivps, vdivpd                  all
+  sqrt    v?sqrt[ps][sd]                       sqrtps, sqrtpd, vsqrtps, vsqrtpd              all
+  idiv    i?div[bwlq]                          idivl                                         all
 
-FMA does not exist on SSE2. The stub's varying float and double `/` (and a `1.0f / x`) compile under --opt=fast-math to
-a reciprocal estimate plus Newton steps (rcp, and FMA on AVX2 and AVX-512), so the fdiv matcher has no control. Some
-`/` still compile to a division: the vendored unit holds divps in `block_quant` and `bc6h_bracket_collapsed`. A `/`
-in exact code can show up as either class, so grep the source for `/` too. On AVX2 a double rcp or rsqrt is a float estimate (vrcpps,
+A scalar conversion counts as cvt64 when its mnemonic ends in q or, without a suffix, its destination (the last AT&T
+operand) is a 64-bit register (%rax ... %r15). Conversions to 32 bits (an l suffix or %e.. destination,
+cvttps2dq, cvttpd2dq) are left out; ctl_cvt32 checks they read 0. FMA does not exist on SSE2.
+
+Under --opt=fast-math a varying `a / b` compiles to a reciprocal estimate plus Newton steps (rcp, and FMA on AVX2 and
+AVX-512), while `x /= y` compiles to a division (ctl_fdiv; kernel.ispc's block_quant has one). A `/` in exact code can
+show up as either class, so grep the source for `/` too. On AVX2 a double rcp or rsqrt is a float estimate (vrcpps,
 vrsqrtps) refined in double.
 
-Exit 0 when every control hits on its targets and the scope is non-empty and counts 0 in every class on every
-target; 1 when any of those fails; 2 on a usage, version or compile error.
+Exit 0 when every control holds on its targets, the scope is non-empty, has no unresolved indirect call (or
+--allow-indirect) and counts 0 in every class on every target; 1 when any of those fails; 2 on a usage, version or
+compile error.
 """
 import argparse
 import concurrent.futures
 import pathlib
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 
@@ -58,68 +76,178 @@ FLAGS = ["-O2", "--arch=x86-64", "--target-os=windows", "--target=sse2,avx2,avx5
          "--emit-asm", "--x86-asm-syntax=att"]
 TARGETS = ("sse2", "avx2", "avx512skx")
 ALL = frozenset(TARGETS)
-# (class, regexes, targets whose stub must hit, stub function)
 MATCHERS = [
-    ("fma", [r"vf(n)?m(add|sub)\w*"], frozenset({"avx2", "avx512skx"}), "ctl_fma"),
-    ("rcp", [r"v?rcp(14|28)?[ps][sd]"], ALL, "ctl_rcp"),
-    ("rsqrt", [r"v?rsqrt(14|28)?[ps][sd]"], ALL, "ctl_rcp"),
-    ("cvt64", [r"v?cvttsd2si[lq]?", r"v?cvtt[ps][sd]2u?qq"], ALL, "ctl_cvt64"),
-    ("fdiv", [r"v?div[ps][sd]"], frozenset(), "ctl_fdiv"),
-    ("sqrt", [r"v?sqrt[ps][sd]"], ALL, "ctl_sqrt"),
-    ("idiv", [r"i?div[bwlq]"], ALL, "ctl_idiv"),
+    ("fma", [r"vf(n)?m(add|sub)\w*"]),
+    ("rcp", [r"v?rcp(14|28)?[ps][sd]"]),
+    ("rsqrt", [r"v?rsqrt(14|28)?[ps][sd]"]),
+    ("cvt64", [r"v?cvtt(ps|pd)2u?qq"]),
+    ("fdiv", [r"v?div[ps][sd]"]),
+    ("sqrt", [r"v?sqrt[ps][sd]"]),
+    ("idiv", [r"i?div[bwlq]"]),
 ]
+SCALAR_CVT = re.compile(r"v?cvtts[sd]2u?si([lq]?)")
+GPR64 = re.compile(r"%r(?:[abcd]x|[sd]i|[sb]p|[89]|1[0-5])")
 CLASSES = [m[0] for m in MATCHERS]
-COMPILED = [(c, [re.compile(r) for r in rs]) for c, rs, _, _ in MATCHERS]
+COMPILED = [(c, [re.compile(r) for r in rs]) for c, rs in MATCHERS]
+# (class, stub export, targets where it must hit); NEGATIVE ones must read 0 on every target.
+CONTROLS = [
+    ("fma", "ctl_fma", frozenset({"avx2", "avx512skx"})),
+    ("rcp", "ctl_rcp", ALL),
+    ("rsqrt", "ctl_rcp", ALL),
+    ("cvt64", "ctl_cvt64_sd", ALL),
+    ("cvt64", "ctl_cvt64_ss", ALL),
+    ("cvt64", "ctl_cvt64_usd", ALL),
+    ("cvt64", "ctl_cvt64_uss", ALL),
+    ("cvt64", "ctl_cvt64_scalar", ALL),
+    ("fdiv", "ctl_fdiv", ALL),
+    ("sqrt", "ctl_sqrt", ALL),
+    ("idiv", "ctl_idiv", ALL),
+]
+NEGATIVE = [("cvt64", "ctl_cvt32")]
 PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "data16", "{vex}", "{vex3}", "{evex}"}
 FUNC_BEGIN = re.compile(r"^([^\s:#]+):\s+# @(\S+)\s*$")
 INCLUDE = re.compile(rb'^\s*#\s*include\s+"([^"]+)"', re.M)
+VERSION = re.compile(r"(?<![\w.])1\.32\.0(?![\w.+-])")
 
 
-def fail_usage(msg):
-    print(f"error: {msg}", file=sys.stderr)
-    sys.exit(2)
+class Usage(Exception):
+    pass
 
 
-def classify(mnemonic):
+def classify(mnemonic, operands):
+    m = SCALAR_CVT.fullmatch(mnemonic)
+    if m:
+        dest = operands.split(",")[-1].split("{")[0].strip()
+        return "cvt64" if m.group(1) == "q" or (not m.group(1) and GPR64.fullmatch(dest)) else None
     for cls, regs in COMPILED:
         if any(r.fullmatch(mnemonic) for r in regs):
             return cls
     return None
 
 
-def parse(path):
-    """Returns {function: (class counts, call/jmp targets)} for one target's assembly."""
+class Func:
+    def __init__(self):
+        self.counts = dict.fromkeys(CLASSES, 0)
+        self.targets = set()
+        self.indirect = []
+        self.jump_table = False
+
+
+def parse(lines, where):
+    """Returns {function: Func} for one target's assembly."""
     funcs = {}
     cur = None
     begins = ends = 0
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            m = FUNC_BEGIN.match(line)
-            if m and m.group(1) == m.group(2):
-                begins += 1
-                cur = m.group(1)
-                funcs[cur] = (dict.fromkeys(CLASSES, 0), set())
-                continue
-            if "# -- End function" in line:
-                ends += 1
-                cur = None
-                continue
-            if cur is None or not line[:1].isspace():
-                continue
-            toks = line.split("#", 1)[0].split()
-            while toks and toks[0] in PREFIXES:
-                toks = toks[1:]
-            if not toks or toks[0].startswith("."):
-                continue
-            mn = toks[0].lower()
-            cls = classify(mn)
-            if cls:
-                funcs[cur][0][cls] += 1
-            if (mn.startswith("call") or mn.startswith("j")) and len(toks) > 1 and not toks[1].startswith("*"):
-                funcs[cur][1].add(toks[1].rstrip(","))
+    for line in lines:
+        m = FUNC_BEGIN.match(line)
+        if m and m.group(1) == m.group(2):
+            begins += 1
+            cur = funcs[m.group(1)] = Func()
+            continue
+        if "# -- End function" in line:
+            ends += 1
+            cur = None
+            continue
+        if cur is None or not line[:1].isspace():
+            continue
+        code = line.split("#", 1)[0]
+        if ".LJTI" in code:
+            cur.jump_table = True
+        toks = code.split(None, 1)
+        while toks and toks[0] in PREFIXES:
+            toks = toks[1].split(None, 1) if len(toks) > 1 else []
+        if not toks or toks[0].startswith("."):
+            continue
+        mn = toks[0].lower()
+        ops = toks[1].strip() if len(toks) > 1 else ""
+        cls = classify(mn, ops)
+        if cls:
+            cur.counts[cls] += 1
+        if (mn.startswith("call") or mn.startswith("j")) and ops:
+            if ops.startswith("*"):
+                cur.indirect.append((mn, ops))
+            else:
+                cur.targets.add(ops.split(",")[0].strip())
     if not funcs or begins != ends:
-        fail_usage(f"{path}: parsed {begins} function starts and {ends} ends; not ISPC 1.32.0 AT&T assembly?")
+        raise Usage(f"{where}: parsed {begins} function starts and {ends} ends; not ISPC 1.32.0 AT&T assembly?")
     return funcs
+
+
+def parse_file(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return parse(f, path)
+
+
+def version_ok(returncode, text):
+    return returncode == 0 and VERSION.search(text) is not None
+
+
+def compile_scopes(patterns):
+    try:
+        return [re.compile(p) for p in patterns]
+    except re.error as e:
+        raise Usage(f"bad --scope regex: {e}") from None
+
+
+def select(funcs, scopes):
+    """Returns (scope, the functions only reached by call/jmp, external targets, unresolved indirect calls)."""
+    picked = {n for n in funcs if any(s.search(n) for s in scopes)}
+    seeds = set(picked)
+    todo = list(picked)
+    external = set()
+    while todo:
+        for t in funcs[todo.pop()].targets:
+            if t in funcs:
+                if t not in picked:
+                    picked.add(t)
+                    todo.append(t)
+            elif not t.startswith(".L"):
+                external.add(t)
+    indirect = [(n, mn, ops) for n in sorted(picked) for mn, ops in funcs[n].indirect
+                if not (mn.startswith("j") and funcs[n].jump_table)]
+    return picked, picked - seeds, external, indirect
+
+
+def check_controls(stub):
+    """stub: {target: funcs}. Returns (rows of (class, export, cells), failed)."""
+    rows, failed = [], False
+    for cls, fn, want in CONTROLS + [(c, f, None) for c, f in NEGATIVE]:
+        cells = []
+        for t in TARGETS:
+            ctl = re.compile(rf"{fn}(___|_{t}$)")
+            found = [f for n, f in stub[t].items() if ctl.match(n)]
+            hits = sum(f.counts[cls] for f in found)
+            if not found:
+                failed = True
+                cells.append("NO EXPORT")
+            elif want is None:
+                failed |= hits != 0
+                cells.append("0" if hits == 0 else f"HIT {hits}")
+            elif t in want:
+                failed |= hits == 0
+                cells.append(str(hits) if hits else "MISSED")
+            else:
+                cells.append(f"-({hits})" if hits else "-")
+        rows.append((cls, fn if want is not None else fn + " (must be 0)", cells))
+    return rows, failed
+
+
+def inherited(src, base, scope):
+    """Per-class totals (base, source) and rises over every function of either build outside scope."""
+    names = (set(src) | set(base)) - scope
+    totals = {}
+    rises = []
+    for cls in CLASSES:
+        b = sum(base[n].counts[cls] for n in names if n in base)
+        c = sum(src[n].counts[cls] for n in names if n in src)
+        totals[cls] = (b, c)
+    for n in sorted(names):
+        for cls in CLASSES:
+            b = base[n].counts[cls] if n in base else 0
+            c = src[n].counts[cls] if n in src else 0
+            if c > b:
+                rises.append((n, cls, b, c))
+    return totals, rises
 
 
 def compile_asm(ispc, source, stem):
@@ -136,12 +264,13 @@ def compile_asm(ispc, source, stem):
     missing = [str(p) for p in outs.values() if not p.is_file()]
     if r.returncode or missing:
         sys.stderr.write(r.stdout + r.stderr)
-        fail_usage(f"ispc failed on {src} (exit {r.returncode}; missing {', '.join(missing) or 'nothing'})")
+        raise Usage(f"ispc failed on {src} (exit {r.returncode}; missing {', '.join(missing) or 'nothing'})")
     return outs
 
 
 def extract_rev(rev, rel, dest):
-    """Writes rel and every file it #includes (relative, recursively) at rev under dest, keeping the layout."""
+    """Writes rel and every file it #includes (relative, recursively) at rev under a fresh dest."""
+    shutil.rmtree(dest, ignore_errors=True)
     todo, seen = [rel], set()
     while todo:
         p = todo.pop()
@@ -150,7 +279,7 @@ def extract_rev(rev, rel, dest):
         seen.add(p)
         r = subprocess.run(["git", "-C", str(REPO), "show", f"{rev}:{p}"], capture_output=True)
         if r.returncode:
-            fail_usage(f"git show {rev}:{p} failed: {r.stderr.decode(errors='replace').strip()}")
+            raise Usage(f"git show {rev}:{p} failed: {r.stderr.decode(errors='replace').strip()}")
         out = dest / p
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(r.stdout)
@@ -159,53 +288,32 @@ def extract_rev(rev, rel, dest):
     return dest / rel
 
 
-def select(funcs, scopes):
-    """Returns (scope functions, the ones only reached by call/jmp, external call targets)."""
-    picked = {n for n in funcs if any(s.search(n) for s in scopes)}
-    seeds = set(picked)
-    todo = list(picked)
-    external = set()
-    while todo:
-        for t in funcs[todo.pop()][1]:
-            if t in funcs:
-                if t not in picked:
-                    picked.add(t)
-                    todo.append(t)
-            elif not t.startswith(".L"):
-                external.add(t)
-    return picked, picked - seeds, external
-
-
 def short(name, width=110):
     return name if len(name) <= width else name[:width - 3] + "..."
 
 
-def table(title, rows):
+def table(title, cell):
     print(title)
     print(f"  {'class':<7}" + "".join(f"{t:>14}" for t in TARGETS))
     for cls in CLASSES:
-        print(f"  {cls:<7}" + "".join(f"{rows[t][cls]:>14}" for t in TARGETS))
+        print(f"  {cls:<7}" + "".join(f"{cell(t, cls):>14}" for t in TARGETS))
 
 
-def main():
-    ap = argparse.ArgumentParser(description="Assembly audit of exact ISPC code; see the header for the rules.")
-    ap.add_argument("--ispc", required=True)
-    ap.add_argument("--scope", action="append", required=True)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--source", default=str(DEFAULT_SOURCE))
-    ap.add_argument("--base")
-    a = ap.parse_args()
-    scopes = [re.compile(s) for s in a.scope]
+def audit(a):
+    scopes = compile_scopes(a.scope)
     source = pathlib.Path(a.source).resolve()
     if not source.is_file():
-        fail_usage(f"no source at {source}")
+        raise Usage(f"no source at {source}")
     out = pathlib.Path(a.out).resolve()
+    if a.base and source.is_relative_to(out / "base"):
+        raise Usage(f"--source {source} lies in {out / 'base'}, which --base re-extracts; copy it elsewhere")
     try:
         ver = subprocess.run([a.ispc, "--version"], capture_output=True, encoding="utf-8", errors="replace")
     except OSError as e:
-        fail_usage(f"cannot run {a.ispc}: {e}")
-    if "1.32.0" not in ver.stdout + ver.stderr:
-        fail_usage(f"ISPC 1.32.0 required as --ispc; got: {(ver.stdout + ver.stderr).strip()}")
+        raise Usage(f"cannot run {a.ispc}: {e}") from None
+    if not version_ok(ver.returncode, ver.stdout + ver.stderr):
+        raise Usage(f"ISPC 1.32.0 required as --ispc; --version exited {ver.returncode}: "
+                    f"{(ver.stdout + ver.stderr).strip()}")
 
     jobs = {"src": (source, out / "src" / "unit"), "stub": (STUB, out / "stub" / "stub")}
     if a.base:
@@ -222,26 +330,17 @@ def main():
         futs = {k: ex.submit(compile_asm, a.ispc, s, stem) for k, (s, stem) in jobs.items()}
         built = {k: f.result() for k, f in futs.items()}
 
-    failed = False
-    print("\npositive controls (stub hits in ctl_<class>; '-' = no control on that target)")
-    print(f"  {'class':<7}" + "".join(f"{t:>14}" for t in TARGETS))
-    stub = {t: parse(built["stub"][t]) for t in TARGETS}
-    for cls, _, want, fn in MATCHERS:
-        cells = []
-        for t in TARGETS:
-            ctl = re.compile(rf"{fn}(___|_{t}$)")
-            hits = sum(c[cls] for n, (c, _) in stub[t].items() if ctl.match(n))
-            if t in want and hits == 0:
-                failed = True
-                cells.append("MISSED")
-            else:
-                cells.append(str(hits) if t in want else f"-({hits})" if hits else "-")
-        print(f"  {cls:<7}" + "".join(f"{c:>14}" for c in cells))
+    stub = {t: parse_file(built["stub"][t]) for t in TARGETS}
+    rows, failed = check_controls(stub)
+    print("\ncontrols (stub hits of the class in the export; '-' = no control on that target)")
+    print(f"  {'class':<7}{'export':<30}" + "".join(f"{t:>14}" for t in TARGETS))
+    for cls, fn, cells in rows:
+        print(f"  {cls:<7}{fn:<30}" + "".join(f"{c:>14}" for c in cells))
 
-    src = {t: parse(built["src"][t]) for t in TARGETS}
+    src = {t: parse_file(built["src"][t]) for t in TARGETS}
     counts, scope_sets = {}, {}
     for t in TARGETS:
-        picked, reached, external = select(src[t], scopes)
+        picked, reached, external, indirect = select(src[t], scopes)
         scope_sets[t] = picked
         print(f"\n{t}: {len(picked)} functions in scope ({len(reached)} reached by call/jmp)")
         if not picked:
@@ -251,9 +350,12 @@ def main():
             print(f"  reached: {short(n)}")
         if external:
             print(f"  calls outside the file: {', '.join(sorted(external))}")
+        for n, mn, ops in indirect:
+            print(f"  {'allowed' if a.allow_indirect else 'FAIL'}: unresolved indirect call in {short(n)}: {mn} {ops}")
+        failed |= bool(indirect) and not a.allow_indirect
         counts[t] = dict.fromkeys(CLASSES, 0)
         for n in sorted(picked):
-            c = src[t][n][0]
+            c = src[t][n].counts
             for cls in CLASSES:
                 counts[t][cls] += c[cls]
             hit = {k: v for k, v in c.items() if v}
@@ -263,33 +365,102 @@ def main():
         if not any(s.search(n) for t in TARGETS for n in src[t]):
             print(f"note: --scope {s.pattern} matches no function")
     print()
-    table("in scope (0 required)", counts)
+    table("in scope (0 required)", lambda t, cls: counts[t][cls])
     if any(v for t in TARGETS for v in counts[t].values()):
         failed = True
 
     if a.base:
-        base = {t: parse(built["base"][t]) for t in TARGETS}
+        base = {t: parse_file(built["base"][t]) for t in TARGETS}
+        res = {t: inherited(src[t], base[t], scope_sets[t]) for t in TARGETS}
         print()
-        rows = {t: {} for t in TARGETS}
-        rises = []
-        for t in TARGETS:
-            base_scope, _, _ = select(base[t], scopes)
-            names = (set(src[t]) | set(base[t])) - scope_sets[t] - base_scope
-            for cls in CLASSES:
-                b = sum(base[t][n][0][cls] for n in names if n in base[t])
-                c = sum(src[t][n][0][cls] for n in names if n in src[t])
-                rows[t][cls] = f"{b}->{c}"
-            for n in sorted(names):
-                for cls in CLASSES:
-                    b = base[t][n][0][cls] if n in base[t] else 0
-                    c = src[t][n][0][cls] if n in src[t] else 0
-                    if c > b:
-                        rises.append(f"  {t} {cls} {b}->{c}: {short(n)}")
-        table(f"inherited (outside the scope), base {a.base} -> source", rows)
+        table(f"inherited (outside the scope), base {a.base} -> source",
+              lambda t, cls: "{}->{}".format(*res[t][0][cls]))
+        rises = [f"  {t} {cls} {b}->{c}: {short(n)}" for t in TARGETS for n, cls, b, c in res[t][1]]
         print("\n".join(rises) if rises else "no inherited count rose")
 
     print("\nFAIL" if failed else "\nPASS")
     return 1 if failed else 0
+
+
+def self_test():
+    def fn(name, *ins):
+        return [f"{name}:  # @{name}"] + [f"\t{i}" for i in ins] + ["\t# -- End function"]
+
+    def asm(*fns):
+        return parse([line for f in fns for line in f], "fixture")
+
+    checks = []
+
+    def check(what, ok):
+        checks.append(ok)
+        print(f"{'ok  ' if ok else 'FAIL'} {what}")
+
+    cvt = asm(fn("f", "cvttss2si\t%xmm0, %rax", "vcvttsd2usi\t%xmm0, %rdx", "cvttsd2si\t%xmm0, %r9",
+                 "cvttsd2siq\t(%rcx), %rax", "vcvttps2uqq\t%ymm0, %zmm1 {%k1}", "vcvttpd2qq\t{sae}, %zmm0, %zmm1",
+                 "cvttsd2si\t%xmm0, %eax", "cvttss2sil\t%xmm0, %eax", "cvttps2dq\t%xmm0, %xmm1",
+                 "vcvttsd2usi\t%xmm0, %r10d"))
+    check("cvt64: 64-bit results count (6), 32-bit ones do not", cvt["f"].counts["cvt64"] == 6)
+
+    two = asm(fn("A", "callq\t*%rax", "callq\tB"), fn("B", "vfmadd213ps\t%ymm0, %ymm1, %ymm2"),
+              fn("S", "leaq\t.LJTI3_0(%rip), %rcx", "jmpq\t*%rax"))
+    picked, reached, _, indirect = select(two, compile_scopes(["^A$", "^S$"]))
+    check("direct call pulls its callee in", reached == {"B"} and two["B"].counts["fma"] == 1)
+    check("indirect call is unresolved; a jump-table jmp is not",
+          [(n, mn) for n, mn, _ in indirect] == [("A", "callq")])
+
+    base = asm(fn("E", "callq\tH"), fn("H", "nop"))
+    src = asm(fn("E", "nop"), fn("H", "divps\t%xmm1, %xmm0"))
+    scope, _, _, _ = select(src, compile_scopes(["^E$"]))
+    _, rises = inherited(src, base, scope)
+    check("helper that left the scope is compared as inherited", rises == [("H", "fdiv", 0, 1)])
+
+    check("version 1.32.0 accepted", version_ok(0, "Intel(r) ISPC, 1.32.0 (build commit x)"))
+    check("version 1.32.0dev refused", not version_ok(0, "Intel(r) ISPC, 1.32.0dev (build commit x)"))
+    check("version 1.32.0-rc1 refused", not version_ok(0, "Intel(r) ISPC, 1.32.0-rc1 (build)"))
+    check("version 1.31.0 refused", not version_ok(0, "Intel(r) ISPC, 1.31.0 (build)"))
+    check("failed --version refused", not version_ok(1, "Intel(r) ISPC, 1.32.0 (build)"))
+    try:
+        compile_scopes(["["])
+        check("bad --scope regex is a usage error", False)
+    except Usage:
+        check("bad --scope regex is a usage error", True)
+
+    good = {t: asm(*[fn(f"{f}_{t}", "vfmadd213ps\t%ymm0, %ymm1, %ymm2", "rcpps\t%xmm0, %xmm1",
+                        "rsqrtps\t%xmm0, %xmm1", "cvttsd2si\t%xmm0, %rax", "divps\t%xmm0, %xmm1",
+                        "sqrtps\t%xmm0, %xmm1", "idivl\t%ecx")
+                     for f in sorted({c[1] for c in CONTROLS})],
+                   fn(f"ctl_cvt32_{t}", "cvttps2dq\t%xmm0, %xmm1")) for t in TARGETS}
+    check("controls pass when every export hits", not check_controls(good)[1])
+    nodiv = {t: {n: f for n, f in good[t].items()} for t in TARGETS}
+    nodiv["sse2"]["ctl_fdiv_sse2"] = asm(fn("x", "nop"))["x"]
+    check("a missing fdiv control fails", check_controls(nodiv)[1])
+    cvt32 = {t: dict(good[t]) for t in TARGETS}
+    cvt32["avx2"]["ctl_cvt32_avx2"] = asm(fn("x", "vcvttsd2si\t%xmm0, %rax"))["x"]
+    check("a cvt64 hit in ctl_cvt32 fails", check_controls(cvt32)[1])
+
+    print("PASS" if all(checks) else "FAIL")
+    return 0 if all(checks) else 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Assembly audit of exact ISPC code; see the header for the rules.")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--ispc")
+    ap.add_argument("--scope", action="append")
+    ap.add_argument("--out")
+    ap.add_argument("--source", default=str(DEFAULT_SOURCE))
+    ap.add_argument("--base")
+    ap.add_argument("--allow-indirect", action="store_true")
+    a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not (a.ispc and a.scope and a.out):
+        ap.error("--ispc, --scope and --out are required")
+    try:
+        return audit(a)
+    except Usage as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
