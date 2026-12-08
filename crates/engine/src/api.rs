@@ -4813,7 +4813,7 @@ impl Engine {
                     lock(&state).cancelled.push(job.input.clone());
                     continue;
                 }
-                let (state, manifest) = (&state, &manifest);
+                let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
@@ -4825,7 +4825,7 @@ impl Engine {
                             check_one(job, job_key, entry, cancel, rep, manifest, state)
                         }
                         Work::Encode(_, ref preset, ref input) => run_one(
-                            run_call, job, req, preset, cancel, rep, manifest, state, input,
+                            run_call, job, req, preset, cancel, rep, manifest, state, input, bc6h,
                         ),
                     }
                 });
@@ -5049,6 +5049,7 @@ fn run_one(
     manifest: &Manifest,
     state: &Mutex<BatchSummary>,
     input: &ClaimInput,
+    bc6h: &Bc6hMaxNames,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -5081,6 +5082,7 @@ fn run_one(
             &tracker,
             &spec.claim(),
             spec.first.clone(),
+            bc6h,
         )
     }));
     let (stage, error) = match r {
@@ -9326,15 +9328,18 @@ mod tests {
         }
     }
 
-    /// Note NN (D9): a BC6H record written below Max never reads the field, whatever it holds.
+    /// Note NN (D9): a BC6H record written below Max (Default, Fast or Ultrafast) never reads the field, whatever it
+    /// holds.
     #[test]
     fn a_default_bc6h_record_ignores_the_tag() {
-        for tag in [None, Some("fork-bc6h-r0-ir"), Some("garbage")] {
-            assert_eq!(
-                bc6h_at(Effort::Default, Effort::Default, tag, &bc6h_r1()),
-                CURRENT,
-                "{tag:?}"
-            );
+        for effort in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            for tag in [None, Some("fork-bc6h-r0-ir"), Some("garbage")] {
+                assert_eq!(
+                    bc6h_at(effort, effort, tag, &bc6h_r1()),
+                    CURRENT,
+                    "{effort:?} {tag:?}"
+                );
+            }
         }
     }
 

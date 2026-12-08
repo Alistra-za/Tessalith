@@ -651,7 +651,8 @@ pub(crate) fn encode_levels(
 /// 3) and can leave `.sdc-*.tmp` files, or an output without a record (`OUT-UNKNOWN-EXISTING` on the next run). A
 /// failed validation (`passed = false`) is not a failure here: the output is written and recorded.
 /// With `req.validate` off the output is not decoded again and its record says `validation.skipped`, unless its
-/// sub-type is always validated (`validate::always_validated`, Note LG9).
+/// sub-type is always validated (`validate::always_validated`, Note LG9). `bc6h` is the run's route names, built once
+/// (Note NN).
 ///
 /// Check 3 (`req.low_detail`): a flagged texture is written in full and carries the warning in its report under
 /// `Warn`.
@@ -669,6 +670,7 @@ pub fn process_file(
     tracker: &FileTracker,
     claim: &Claim,
     first: Option<Observation>,
+    bc6h: &Bc6hMaxNames,
 ) -> Result<FileResult, FileError> {
     let enter = |st: Stage| tracker.stage.set(st);
     enter(Stage::Load);
@@ -800,7 +802,7 @@ pub fn process_file(
     let took = |route| prep.bc6h.iter().any(|mip| mip.route == route);
     let (ir, hdr) = (took(Bc6hRoute::MaxValue), took(Bc6hRoute::MaxPeak));
     let bc6h_max = if ir || hdr {
-        Bc6hMaxNames::current().record_tag(ir, hdr)
+        bc6h.record_tag(ir, hdr)
     } else {
         None
     };

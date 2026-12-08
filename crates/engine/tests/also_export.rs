@@ -2080,7 +2080,8 @@ fn a_weighted_twin_is_not_copied() {
 /// this pins the copy on a stock BC7 twin whose record carries the member; BC7 currency never reads it.
 #[test]
 fn an_also_copy_carries_the_twin_tag() {
-    const TAG: &str = "fork-bc6h-r1-ir+fork-bc6h-r1-hdr";
+    // Never today's names: a copy that rewrote the tag with them would differ.
+    const TAG: &str = "fork-bc6h-r0-ir+fork-bc6h-r0-hdr";
     let (_d, m, loc) = project(cup);
     let mut req = request(&m, &loc);
     req.overrides
