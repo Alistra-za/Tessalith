@@ -8,7 +8,7 @@ Run `tools/ispc-asm-audit.py`. Its header holds the options, the matcher table (
 py -3.13 -I tools/ispc-asm-audit.py --ispc <ispc 1.32.0 exe> --out .claude/scratch/<name> --scope <regex> [--scope ...] [--base <parent rev>] [--source <copy of bc7e.ispc>]
 ```
 
-The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope ^ProbeMetricBC6H_ispc`. Its `bc6r_` helpers are all `inline`, so the count lands on the two exports' mangled bodies and C entry points; `^bc6r_` matches nothing today and stays for a helper that stops being inlined. One run takes about 3 minutes (three ISPC builds of the whole unit in parallel).
+The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope ^ProbeMetricBC6H_ispc`. Its `bc6r_` helpers are all `inline`, so the count lands on the two exports' mangled bodies and C entry points; `^bc6r_` matches nothing today and stays for a helper that stops being inlined. A run builds the unit once and the stub, in parallel, in about 3 minutes; `--base` adds a second unit build beside them.
 
 ## Steps
 
@@ -18,8 +18,8 @@ The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope 
 
 ## Reading the result
 
-A float `/` in exact code shows up as a reciprocal, not a division (the fdiv matcher has no control under `--opt=fast-math`): grep the source for `/`, `sqrt`, `rcp` and `rsqrt` in your scope as well. The approximate reciprocals differ in precision per path (`docs/research/avx512-ispc.md`) and are the inferred, unverified cause of the Intel and AMD split (Note JC1). List each integer division site in your report.
+A float `/` in exact code can show up as a reciprocal or as a division (the tool's header says which forms do what): grep the source for `/`, `sqrt`, `rcp` and `rsqrt` in your scope as well. The approximate reciprocals differ in precision per path (`docs/research/avx512-ispc.md`) and are the inferred, unverified cause of the Intel and AMD split (Note JC1). List each integer division site in your report.
 
 ## Known counts
 
-On `7f7aee92a` the refine scope reads 0 in every class on SSE2, AVX2 and AVX-512. With the `bc6r_bar` of `bc6r_hdr_texel`'s sum removed (a scratch copy via `--source`, `--base HEAD`), AVX2 and AVX-512 read 144 FMAs and SSE2 stays 0: 12 per inlined copy of the sum, which lands once in each `ProbeMetricBC6H_ispc` body and five times in each `RefineBlocksBC6H_ispc` body. Note NN2's per-site figures are 12 for that sum and 4 for the luminance. The inherited code holds real `div` hits (8, 8 and 4 on SSE2, AVX2 and AVX-512), so the fdiv matcher does match real code although the stub cannot give it a control.
+On `7f7aee92a` the refine scope reads 0 in every class on SSE2, AVX2 and AVX-512. With the `bc6r_bar` of `bc6r_hdr_texel`'s sum removed (a scratch copy via `--source`, `--base HEAD`), AVX2 and AVX-512 read 144 FMAs and SSE2 stays 0: 12 in each `ProbeMetricBC6H_ispc` body (mangled and C entry) and 60 in each `RefineBlocksBC6H_ispc` body. Note NN2's per-site figures are 12 for that sum and 4 for the luminance. No inherited count rose. The inherited code holds `divps` (8, 8 and 4 on SSE2, AVX2 and AVX-512), so the fdiv matcher matches real code although the stub gives it no control.

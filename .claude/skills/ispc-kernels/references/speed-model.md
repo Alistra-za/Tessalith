@@ -19,7 +19,7 @@ Sweep compaction, re-ganging only the lanes still sweeping, was a candidate and 
 
 ## Method for a new path
 
-Time the same-block arm (one block in every lane) against the natural arm (production bands) first, on the same precomputed inputs, and check every arm writes the reference payloads. The ratio splits arithmetic from divergence before you pick a fix. Derive the gang work from the kernel's control flow (gangs of consecutive blocks) and compare it with the measured natural / same-block ratio: on the refine it agreed within 2 to 6 %, so no hardware counters were needed. Then time candidate block orders as arrangements before building one.
+Time the same-block arm (one block in every lane) against the natural arm (production bands) first, on the same precomputed inputs, and check every arm writes the reference payloads. The ratio splits arithmetic from divergence before you pick a fix. Derive the gang work from the kernel's control flow (gangs of consecutive blocks) and compare it with the measured natural / same-block ratio: on the refine it agreed within 2 to 6 %, so the kernel needed no counters of its own. Then time candidate block orders as arrangements before building one.
 
 ## Timing rule
 

@@ -33,9 +33,10 @@ Matchers. An instruction's mnemonic (its first token, after a lock or rep prefix
   sqrt    v?sqrt[ps][sd]                                 sqrtps, sqrtpd, vsqrtps, vsqrtpd    all
   idiv    i?div[bwlq]                                    idivl                               all
 
-FMA does not exist on SSE2. A float or double `/` under --opt=fast-math compiles to a reciprocal estimate plus Newton
-steps (rcp, and FMA on AVX2 and AVX-512), so the fdiv matcher has no control on any target and a division in exact
-code shows up as rcp: grep the source for `/` too. On AVX2 a double rcp or rsqrt is a float estimate (vrcpps,
+FMA does not exist on SSE2. The stub's varying float and double `/` (and a `1.0f / x`) compile under --opt=fast-math to
+a reciprocal estimate plus Newton steps (rcp, and FMA on AVX2 and AVX-512), so the fdiv matcher has no control. Some
+`/` still compile to a division: the vendored unit holds divps in `block_quant` and `bc6h_bracket_collapsed`. A `/`
+in exact code can show up as either class, so grep the source for `/` too. On AVX2 a double rcp or rsqrt is a float estimate (vrcpps,
 vrsqrtps) refined in double.
 
 Exit 0 when every control hits on its targets and the scope is non-empty and counts 0 in every class on every

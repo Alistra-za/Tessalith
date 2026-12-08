@@ -1098,7 +1098,7 @@ The first port of MaxValue scored every palette entry with the exact 128-bit int
 - One- and two-region lanes mix, so the gang runs all 76 moves and all 16 palette entries: the largest part on the 9-image list, whose two-region share is 0.57 against 0.35.
 - Lanes with different partitions score the union of their texels.
 
-The derived ratio of squares executed, 1.99 and 2.60, matched the measured factor within 6 % and 2 %, so no hardware counters were needed.
+The derived ratio of squares executed, 1.99 and 2.60, matched the measured factor within 6 % and 2 %, so the kernel needed no counters of its own.
 
 **Not the cause.** The host inputs (block gather, value grid, flatten) took 0.08 % of the refine and the kernel call the rest. No scalar early-out was missing: the delta pre-filter rejects 1.3 to 1.5 % of offered candidates.
 
