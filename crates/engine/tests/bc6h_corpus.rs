@@ -14,7 +14,8 @@
 //! (Rayon workers, default Rayon's), SDC_BC6H_REFINE=kernel|rust (default kernel; `rust` refines MaxValue and MaxPeak
 //! with `rrefine`'s per-block search, the kernel's oracle, recorded in the headers as `# refine-path`),
 //! SDC_BC6H_ARM=control|max|max-repick (default max; control = `Effort::Default`: L6 value or L5 peak, ISPC only, `time`
-//! only; max-repick = Max plus the re-pick with production's skip, the combo trial's `--refine 0x18` and `0x1A`, on
+//! only; max = the Max search without the re-pick, items `0x08` and `0x0A`, as 3.3 shipped it; max-repick = production
+//! Max, the re-pick with production's skip before that search, the combo trial's `--refine 0x18` and `0x1A`; both on
 //! either refine) and for `time` SDC_BC6H_REPS (default 3).
 //! `parity` checks the live tone table, then each image's fresh ISPC base against the archived dump, then refines and
 //! compares every HDR block mask with the trial's. It writes per-image payloads and trial-schema CSVs to the scratch
@@ -30,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use encoders_sys::{Bc6hLevel, IspcTarget};
+use encoders_sys::{Bc6hLevel, Bc6hRefineItems, IspcTarget};
 use engine::config::Effort;
 use engine::encode::{
     bc6h_tone_table_bytes_for_test, encode_bc6h_stored_for_test, Bc6hBlockObservation,
@@ -108,7 +109,11 @@ impl Cfg {
     fn options(&self) -> Bc6hProbeOptions {
         Bc6hProbeOptions {
             rust_refine: self.rust_refine,
-            repick: self.arm().1,
+            items: Some(if self.arm().1 {
+                Bc6hRefineItems::MaxRepick
+            } else {
+                Bc6hRefineItems::Max
+            }),
             target: Some(self.target),
             ..Default::default()
         }
@@ -1206,9 +1211,9 @@ fn refine_parity_passes_the_repick_arm_to_both_refines() {
         AtomicUsize::new(0),
     );
     refine_parity(&c, |s, effort, options| {
-        let count = match (effort, options.repick, options.rust_refine) {
-            (Effort::Max, true, false) => &kernel,
-            (Effort::Max, true, true) => &rust,
+        let count = match (effort, options.items, options.rust_refine) {
+            (Effort::Max, Some(Bc6hRefineItems::MaxRepick), false) => &kernel,
+            (Effort::Max, Some(Bc6hRefineItems::MaxRepick), true) => &rust,
             _ => &other,
         };
         count.fetch_add(1, Ordering::Relaxed);
@@ -1349,7 +1354,10 @@ fn timing_passes_the_repick_arm_to_every_encode() {
         let (calls, other) = (AtomicUsize::new(0), AtomicUsize::new(0));
         timing(&c, |s, effort, options| {
             calls.fetch_add(1, Ordering::Relaxed);
-            if effort != Effort::Max || !options.repick || !options.rust_refine {
+            if effort != Effort::Max
+                || options.items != Some(Bc6hRefineItems::MaxRepick)
+                || !options.rust_refine
+            {
                 other.fetch_add(1, Ordering::Relaxed);
             }
             fixture_encode(s, effort, options)
@@ -1382,6 +1390,7 @@ fn the_repick_hook_moves_blocks_from_the_same_base() {
             let options = Bc6hProbeOptions {
                 rust_refine,
                 capture_base: true,
+                items: Some(Bc6hRefineItems::Max),
                 ..Default::default()
             };
             let max = encode(&s, Effort::Max, options);
@@ -1389,7 +1398,7 @@ fn the_repick_hook_moves_blocks_from_the_same_base() {
                 &s,
                 Effort::Max,
                 Bc6hProbeOptions {
-                    repick: true,
+                    items: Some(Bc6hRefineItems::MaxRepick),
                     ..options
                 },
             );
@@ -1420,7 +1429,7 @@ fn the_repick_hook_applies_the_production_skip() {
             Bc6hProbeOptions {
                 rust_refine: true,
                 capture_base: true,
-                repick: true,
+                items: Some(Bc6hRefineItems::MaxRepick),
                 ..Default::default()
             },
         );

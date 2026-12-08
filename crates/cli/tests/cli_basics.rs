@@ -66,6 +66,7 @@ fn version_lists_the_encoders() {
         "ispc ",
         "bc7e patch ",
         "bc7e fixes ",
+        "bc6h max ",
         "rgbcx patch ",
     ];
     let lines: Vec<&str> = out.lines().collect();
@@ -75,6 +76,8 @@ fn version_lists_the_encoders() {
     }
     // Note NL4: the kernel revision and its route suffixes, no hash.
     assert_eq!(lines[5], "bc7e fixes bc7e-r1 (nm, pdm, std)", "{out}");
+    // Note NN5: the Max BC6H route names' shared revision and their route suffixes.
+    assert_eq!(lines[6], "bc6h max fork-bc6h-r1 (ir, hdr)", "{out}");
 }
 
 /// FM: the verbs and flags that 2.0 removed are refused with clap's own message (exit 2, nothing on stdout).

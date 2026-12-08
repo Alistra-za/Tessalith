@@ -49,19 +49,23 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
 every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
-(`nm`, `pdm` or `std`).
+(`nm`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
+names of the BC6H refine routes the output's mips took, `+`-joined in-range first, each route named on its own
+(`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the outputs that took it.
 
 ```text
 bc7e_patch = 0001-exact-opaque-alpha
 bc7e_fixes = bc7e-r1-<nm|pdm|std>
+bc6h_max   = fork-bc6h-r1-ir | fork-bc6h-r1-hdr | fork-bc6h-r1-ir+fork-bc6h-r1-hdr
 ```
 
 Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
 cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
 `09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
-a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode. `engine`
-`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
-`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
+a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode, and so does a Max BC6H record
+without `bc6h_max` or with another route name. `engine` `api::tests::records_compare_encoder_names_only` (the
+verdicts) and `tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold
+them as literals.
 
 ## Object hash history
 
@@ -729,9 +733,10 @@ the 8 best partitions seed the ten two-region modes and each one-region mode at 
 8 seeds of least error are polished by up to 3 sweeps of single-endpoint moves of -1 and +1, and the first seed of
 least error that beats the block's error (on the peak route by the margin and through the guard) replaces the block
 before the sweeps. It seeds from the band's halves, on the value route the stored values' halves. `tests/bc6h_refine.rs`
-measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512; the engine does not ask for it yet. The engine
-refines in-range Grid MaxValue blocks through the value route and MaxPeak blocks through the peak route, both of
-which write the blocks `rrefine` writes, so no BC6H output byte changed. The wrapper hands the kernel each band's blocks
+measures its blocks equal to `rrefine`'s on SSE2, AVX2 and AVX-512. The engine refines in-range Grid MaxValue blocks
+through the value route and MaxPeak blocks through the peak route, both with the re-pick (items 0x18 and 0x1A, Note
+NN6), and writes the blocks `rrefine` writes from the same base; without the re-pick (0x08 and 0x0A) no BC6H output
+byte changed, and the re-pick changes only Max BC6H payloads (Note NN9). The wrapper hands the kernel each band's blocks
 grouped by region count and partition and puts them back in raster order. On the Max corpora (133 images, 3,121,152
 blocks) the refine wrote `rrefine`'s blocks from the same base on forced SSE2, AVX2 and AVX-512 on an AMD CPU and on
 forced SSE2 and AVX2 on an Intel CPU, and the 106 identity and RDO fixtures kept their bytes on all three paths. On the

@@ -172,6 +172,25 @@ impl Bc6hMaxNames {
             hdr: v.bc6h_max_hdr.map(Into::into),
         }
     }
+
+    /// The `bc6h_max` of a record whose mips took MaxValue (`ir`) and MaxPeak (`hdr`): those routes' names, `+`-joined
+    /// in-range first, skipping an unnamed route; `None` when no name is left.
+    pub fn record_tag(&self, ir: bool, hdr: bool) -> Option<String> {
+        let mut tag: Option<String> = None;
+        for name in [(ir, &self.ir), (hdr, &self.hdr)]
+            .into_iter()
+            .filter_map(|(took, name)| name.as_deref().filter(|_| took))
+        {
+            match &mut tag {
+                Some(t) => {
+                    t.push('+');
+                    t.push_str(name);
+                }
+                None => tag = Some(name.to_owned()),
+            }
+        }
+        tag
+    }
 }
 
 /// Whether a Max BC6H record's `bc6h_max` (`rec`) names an older encode than `names` (Note NN). Without the field it is
@@ -943,6 +962,30 @@ mod tests {
             .map(|p| p.parse().expect("numeric version part"))
             .collect();
         (parts.try_into().expect("three version parts"), pre)
+    }
+
+    /// Note NN7: a record names only the routes its mips took that have a name today, in-range first.
+    #[test]
+    fn a_bc6h_max_tag_names_the_taken_routes_with_a_name() {
+        let names = |ir: Option<&str>, hdr: Option<&str>| Bc6hMaxNames {
+            ir: ir.map(Into::into),
+            hdr: hdr.map(Into::into),
+        };
+        let both = names(Some("fork-bc6h-r2-ir"), Some("fork-bc6h-r1-hdr"));
+        let tag = |n: &Bc6hMaxNames, ir, hdr| n.record_tag(ir, hdr);
+        assert_eq!(
+            tag(&both, true, true).as_deref(),
+            Some("fork-bc6h-r2-ir+fork-bc6h-r1-hdr")
+        );
+        assert_eq!(tag(&both, true, false).as_deref(), Some("fork-bc6h-r2-ir"));
+        assert_eq!(tag(&both, false, true).as_deref(), Some("fork-bc6h-r1-hdr"));
+        assert_eq!(tag(&both, false, false), None);
+        let hdr_only = names(None, Some("fork-bc6h-r1-hdr"));
+        assert_eq!(
+            tag(&hdr_only, true, true).as_deref(),
+            Some("fork-bc6h-r1-hdr")
+        );
+        assert_eq!(tag(&hdr_only, true, false), None);
     }
 
     #[test]

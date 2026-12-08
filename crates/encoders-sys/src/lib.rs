@@ -66,8 +66,8 @@ pub fn versions() -> Versions {
         bc7e_patch: Some("0001-exact-opaque-alpha"),
         bc7e_fixes: Some("bc7e-r1"),
         bc7e_fixes_routes: ["nm", "pdm", "std"],
-        bc6h_max_ir: None,
-        bc6h_max_hdr: None,
+        bc6h_max_ir: Some("fork-bc6h-r1-ir"),
+        bc6h_max_hdr: Some("fork-bc6h-r1-hdr"),
     }
 }
 

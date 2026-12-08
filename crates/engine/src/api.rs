@@ -1369,18 +1369,18 @@ type Classified<'a> = (
 /// Look at recorded outputs in parallel, preserving plan order for the final existence check and reporting. Each
 /// recorded output gets one metadata call (`look_at`). One whose stamp differs from its record's (or whose record has
 /// none) is read and hashed once, under every mode, to decide whether it is still Tessalith's (`Ownership`, Note LY);
-/// an untouched one, or a folder there, is not read.
+/// an untouched one, or a folder there, is not read. `encoders` and `bc6h` are today's names, built once per run.
 fn classify_ready_jobs<'a>(
     run_call: Option<u32>,
     plan: &'a Plan,
     existing: &'a BTreeMap<String, ManifestEntry>,
+    encoders: &EncoderVersions,
+    bc6h: &Bc6hMaxNames,
     pool: &rayon::ThreadPool,
     cancel: &CancelToken,
 ) -> Vec<Classified<'a>> {
     use rayon::prelude::*;
     let req = &plan.request;
-    let encoders = EncoderVersions::current(Bc7Route::Std);
-    let bc6h = Bc6hMaxNames::current();
     let ready: Vec<_> = plan.ready_jobs().collect();
     pool.install(|| {
         ready
@@ -1399,7 +1399,7 @@ fn classify_ready_jobs<'a>(
                     if cancel.is_cancelled() {
                         return Currency::Stale;
                     }
-                    let (seen, currency) = look_at(e, job, req, &encoders, &bc6h);
+                    let (seen, currency) = look_at(e, job, req, encoders, bc6h);
                     look = Some(seen);
                     currency
                 });
@@ -4313,7 +4313,7 @@ impl Engine {
         let pool = thread_pool(plan.request.jobs)?;
         let encoders = EncoderVersions::current(Bc7Route::Std);
         let bc6h = Bc6hMaxNames::current();
-        let verdicts = classify_ready_jobs(None, plan, &existing, &pool, cancel)
+        let verdicts = classify_ready_jobs(None, plan, &existing, &encoders, &bc6h, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, record, recorded, look)| {
@@ -4622,7 +4622,7 @@ impl Engine {
         let bc6h = Bc6hMaxNames::current();
         for (job, job_key, record, recorded, look) in {
             let _span = profile::span(Timing::RunClassify);
-            classify_ready_jobs(run_call, &plan, &existing, &pool, cancel)
+            classify_ready_jobs(run_call, &plan, &existing, &encoders, &bc6h, &pool, cancel)
         } {
             if cancel.is_cancelled() {
                 summary.cancelled.push(job.input.clone());
@@ -8483,11 +8483,15 @@ mod tests {
             as_is,
             [Stale, Stale],
         );
+        // Note NN7: the Max record as today's writer names an in-range output.
         row(
             "BC6H max to default",
             &|p| both(&fmt(Format::Bc6hUf16), &effort(Effort::Default), p),
             &effort(Effort::Max),
-            as_is,
+            &|e| {
+                e.encoders.as_mut().unwrap().bc6h_max =
+                    Bc6hMaxNames::current().record_tag(true, false)
+            },
             [TGT, TGT],
         );
         row(
@@ -9278,29 +9282,35 @@ mod tests {
         );
     }
 
-    /// Note NN (D9): the field is read at the effort the record was written at (Max), not today's (Default), so a
-    /// legacy Max record under a Default job is older and a lower target.
+    /// Note NN (D9): the field is read at the effort the record was written at (Max), not today's (Default, Fast or
+    /// Ultrafast), so a legacy Max record under a lower job is older and a lower target.
     #[test]
     fn a_legacy_max_record_under_a_default_job_is_older_and_lower() {
         let both = Currency::Kept {
             older_encode: true,
             lower_target: true,
         };
-        assert_eq!(
-            bc6h_at(Effort::Default, Effort::Max, None, &bc6h_r1()),
-            [both, Currency::Stale]
-        );
+        for job in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            assert_eq!(
+                bc6h_at(job, Effort::Max, None, &bc6h_r1()),
+                [both, Currency::Stale],
+                "{job:?}"
+            );
+        }
     }
 
-    /// Note NN (D9): a tagged Max record under a Default job is only a lower target, also under `--ev`.
+    /// Note NN (D9): a tagged Max record under a Default, Fast or Ultrafast job is only a lower target, also under
+    /// `--ev`.
     #[test]
     fn a_tagged_max_record_under_a_default_job_is_a_lower_target_only() {
-        for tag in [R1_IR, R1_HDR, R1_MIXED] {
-            assert_eq!(
-                bc6h_at(Effort::Default, Effort::Max, Some(tag), &bc6h_r1()),
-                [LOWER, LOWER],
-                "{tag}"
-            );
+        for job in [Effort::Default, Effort::Fast, Effort::Ultrafast] {
+            for tag in [R1_IR, R1_HDR, R1_MIXED] {
+                assert_eq!(
+                    bc6h_at(job, Effort::Max, Some(tag), &bc6h_r1()),
+                    [LOWER, LOWER],
+                    "{job:?} {tag}"
+                );
+            }
         }
     }
 

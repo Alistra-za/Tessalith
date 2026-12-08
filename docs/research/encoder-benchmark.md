@@ -1090,6 +1090,35 @@ Two fixes followed:
 
 An early estimate with both fixes, on the two diagnostic lists, took 0.7955 and 0.7948 of the 3.3 Max encode time on the 6-image list and 0.8805 and 0.8806 on the 9-image list (orders 1 and 2), with equal payloads on all 15 images in both orders. On the 115 in-range images MaxValue then took 0.835× the 3.3 Max time, and the peak route was ported after it.
 
+#### Re-pick in production (2026-12-07, Note NN)
+
+Max now re-picks each block's mode and partition before the Max search, on both routes. The quality was measured with the Rust trial and holds for the engine because the engine writes the trial's payloads.
+
+**What the re-pick does.** For each block it ranks every partition on D3D mode 10 by each texel's least error over the region's eight palette entries. The 8 best partitions seed the ten two-region modes, and each one-region mode is seeded at its best diagonal. The 8 seeds of least error are polished by up to 3 sweeps of single-endpoint moves of -1 and +1, and the first seed of least error that beats the block replaces it (on HDR only by the margin and through the peak guard). The Max search of the sections above then runs from the result. A block whose base error is below half the mip's mean skips the re-pick. Item masks `0x18` in range and `0x1A` HDR; knobs parts 8, ptop 8, polish 3, skip 0.5. A MaxValue block off the value grid keeps the Rust search without the re-pick.
+
+**Quality.** Rust trial `rt-cheap-ae9bf848` on the full corpora, AVX2 on the AMD PC, against 3.3's Max from the same bases; paired mean gain [95 % interval]:
+
+| Route | Gain over 3.3's Max | Images better |
+|---|---|---|
+| MaxValue (A1k + B512) | RGB PSNR pooled +0.1322 dB: A1k +0.1048 [+0.0877, +0.1218], B512 +0.1364 [+0.1154, +0.1574]. SSIMULACRA2 A1k +0.0364 [+0.0171, +0.0557], B512 +0.1116 [+0.0623, +0.1608]. | 115/115 |
+| MaxPeak (`hdr_real`) | mPSNR +0.0794 dB [+0.0432, +0.1157]. Peak-texel failures 16 to 13, none rises; the set's worst capped peak ratio does not move. | 18/18 |
+
+- These knobs keep about 80 % (A1k), 93 % (B512) and 93 % (HDR) of the gain over Max that the re-pick reaches at its full knobs.
+- On top of the Max search the re-pick adds less than on a bare ISPC base: +0.132 dB in range here against +0.196 dB alone over L7 NEIGH, and +0.079 dB HDR against +0.229 dB alone over L8q (another base, so an indication only).
+
+**Same payloads as the trial.** On AMD AVX2 the engine's payloads equal the trial's on 115/115 in-range and 18/18 HDR images (`ca688934d`). The kernel's re-pick writes the blocks of the Rust re-pick on the same bases: 0 of 15,605,760 corpus blocks differ, on forced SSE2, AVX2 and AVX-512 on the AMD PC and forced SSE2 and AVX2 on the Intel VM.
+
+**Time.** Measured as in the kernel section above, `ca688934d` with the re-pick against 3.3's production Max (`fd3aabe96`), in both orders:
+
+| Route | With re-pick / 3.3 Max, order 1 and 2 | With / without the re-pick, same build |
+|---|---|---|
+| MaxValue (A1k + B512, 115 images) | 3.1065× (3.1074, 3.1056) | 3.7541× |
+| MaxPeak (`hdr_real`, 18 images) | 1.3998× (1.3978, 1.4018) | 2.0172× |
+
+The owner's limit was 5× 3.3's Max per route, so both routes take the re-pick.
+
+**Fixtures.** Of the 106 identity and RDO fixtures, only the two Max BC6H ones (`max_value`, `max_peak`) change, on forced SSE2, AVX2 and AVX-512 alike, each to the Rust reference from that path's own base. The other 104 keep their bytes, and so do the 118 goldens.
+
 #### Trial history
 
 The frozen Rust trial `rt-71319d8b` included L8q (the ISPC-only HDR Max control) and guard-aware re-indexing on as historical comparison arms. In the Task 4.6 AMD AVX-512 trial on the Ryzen 7 9800X3D, HDR `0x0A` gained +0.0001 dB mPSNR against AVX2 across the four HDR arms with the same peak-texel failure counts. In-range `0x08` was within 0.0035 dB. Payloads differed on every image. AVX-512 was reported outside the parity gate.

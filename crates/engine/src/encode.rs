@@ -648,11 +648,11 @@ pub struct Bc6hProbeOptions {
     /// MaxValue and MaxPeak refine every block with `rrefine`'s per-block search (the kernel's oracle) instead of the
     /// kernel.
     pub rust_refine: bool,
-    /// MaxValue and MaxPeak run `Bc6hRefineItems::MaxRepick` (items `0x18` and `0x1A`) in the two-pass flow production
-    /// uses for it: a base pass, then the refine with the re-pick on every block the skip keeps
-    /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`). With `rust_refine`, `rrefine`'s re-pick
-    /// reference refines each block under the same flags.
-    pub repick: bool,
+    /// The refine items of MaxValue and MaxPeak mips instead of production's (`None`). `MaxRepick` (items `0x18` and
+    /// `0x1A`) runs the two-pass flow: a base pass, then the refine with the re-pick on every block the skip keeps
+    /// (`rrefine::bc6h::skips_repick` against the mip's `skip_threshold`); `Max` (`0x08` and `0x0A`) refines each band
+    /// right after its base. With `rust_refine`, `rrefine`'s search refines each block under the same items and flags.
+    pub items: Option<Bc6hRefineItems>,
     /// Sets `EncodeCtx::cancel`, which must be given, at that point of the run.
     pub cancel_at: Option<Bc6hCancelAt>,
 }
@@ -810,8 +810,9 @@ fn bc6h_value_block(
     }
 }
 
-/// The refine items production Max runs on MaxValue and MaxPeak mips. `MaxRepick` runs the two-pass flow (plan D8).
-const BC6H_MAX_ITEMS: Bc6hRefineItems = Bc6hRefineItems::Max;
+/// The refine items production Max runs on MaxValue and MaxPeak mips: the re-pick, then the Max search (Note NN), in the
+/// two-pass flow (plan D8). Each route's record name moves with its items (`encoders_sys::versions`).
+const BC6H_MAX_ITEMS: Bc6hRefineItems = Bc6hRefineItems::MaxRepick;
 
 /// Runs `encode` on every band of `bands`, under the profiler's band spans when it is capturing.
 fn for_each_band<I: ParallelIterator>(bands: I, encode: impl Fn(I::Item) + Sync + Send) {
@@ -869,11 +870,9 @@ fn encode_bc6h_mip(
     let band_bytes = width * 4;
     let refining = run_refine && !matches!(route, Bc6hRoute::Ispc(_));
     #[cfg(feature = "test-hooks")]
-    let items = if probe.is_some_and(|p| p.options.repick) {
-        Bc6hRefineItems::MaxRepick
-    } else {
-        BC6H_MAX_ITEMS
-    };
+    let items = probe
+        .and_then(|p| p.options.items)
+        .unwrap_or(BC6H_MAX_ITEMS);
     #[cfg(not(feature = "test-hooks"))]
     let items = BC6H_MAX_ITEMS;
     let repick = refining && items == Bc6hRefineItems::MaxRepick;
