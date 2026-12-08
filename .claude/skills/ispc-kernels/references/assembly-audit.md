@@ -1,29 +1,25 @@
 # Assembly audit
 
-No audit script is tracked. The BC6H refine's `asm_audit.py` lived in a gitignored scratch folder; its recipe is in the refine ledger (`docs/superpowers/audits/bc6h-ispc-refine-ledger/plan/`, untracked and present only in the main checkout if at all: `task-2-report.md`, `task-4-report.md`). Rebuild it from the steps below.
+Run `tools/ispc-asm-audit.py`. Its header holds the options, the matcher table (regex, what the stub emits, which targets each control must hit) and the exit codes; this page says how to use it.
+
+## Run
+
+```
+py -3.13 -I tools/ispc-asm-audit.py --ispc <ispc 1.32.0 exe> --out .claude/scratch/<name> --scope <regex> [--scope ...] [--base <parent rev>] [--source <copy of bc7e.ispc>] [--allow-indirect]
+```
+
+The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope ^ProbeMetricBC6H_ispc`. Its `bc6r_` helpers are all `inline`, so the count lands on the two exports' mangled bodies and C entry points; `^bc6r_` matches nothing today and stays for a helper that stops being inlined. A run builds the unit once and the stub, in parallel, in about 3 minutes; `--base` adds a second unit build beside them. Each run writes a new `run-*` folder under `--out` (about 40 MB, 80 MB with `--base`) and deletes nothing, so delete old runs yourself.
 
 ## Steps
 
-1. **Emit the assembly** with the same ISPC 1.32.0 executable as the regeneration, from the repo root, in AT&T syntax (ISPC's default; pass it explicitly so the matchers below hold):
-   `ispc -O2 --arch=x86-64 --target-os=windows --target=sse2,avx2,avx512skx-x16 --opt=fast-math --emit-asm --x86-asm-syntax=att crates/encoders-sys/vendor/bc7e/bc7e.ispc -o <scratch>/unit.s`
-   ISPC writes one file per target (`unit_sse2.s`, `unit_avx2.s`, `unit_avx512skx.s`).
-2. **Select the scope.** The functions holding your new exact code, plus the functions its inlined helpers land in (ISPC inlines most helpers, so the count usually lands on the exports' mangled bodies and C entry points), plus whatever they reach by `call` or `jmp`. Fail when the selection is empty. The refine selected names starting `bc6r_` and its two exports.
-3. **Prove each matcher sees its class.** Compile a stub `.ispc` with the same flags holding one instance of each class (a float `/`, `sqrt`, `rcp`, `rsqrt`, a multiply feeding an add, a `(int64)` cast of a double, a varying integer `/`), and require every matcher to count at least one hit on every target where the class compiles. A removed `fp_barrier` tests only the FMA matcher.
-4. **Count per target.** Zero is required in the scope of step 2. Inherited upstream code is outside the zero gate: its counts are compared with the parent commit's build of the same functions, and a rise is reported.
+1. **Select the scope.** Name the functions holding your new exact code and the exports their inlined helpers land in. The tool adds whatever those reach by `call` or `jmp`, lists what it pulled in and what it calls outside the file, and fails on an empty selection or on an indirect call it cannot follow (`--allow-indirect` reports it instead; say why in your report).
+2. **Controls.** `tools/ispc-asm-audit-stub.ispc` holds one export per instruction form, and the tool fails when a matcher misses one on a target where that form compiles, or counts a 32-bit conversion as `cvt64`. A removed `fp_barrier` tests only the FMA matcher, so a mutation run is a check of your barriers, not of the matchers. `--self-test` checks the parser and the gates on in-memory assembly in under a second, without ISPC.
+3. **Counts.** Every class must read 0 in scope on every target. Inherited upstream code is outside the zero gate: pass `--base <parent rev>` and the tool reports the inherited functions' counts in both builds and every function whose count rose.
 
-## Matchers (AT&T, whole mnemonic at the start of an instruction line)
+## Reading the result
 
-| Class | Regex | Seen in the stub (ISPC 1.32.0, regen flags) |
-|---|---|---|
-| FMA | `vf(n)?m(add\|sub)` | `vfmadd213ps`, `vfmadd231pd`, `vfnmadd213ps`; none on SSE2 |
-| Approximate reciprocal | `v?rcp(14\|28)?[ps][sd]`, `v?rsqrt(14\|28)?[ps][sd]` | `rcpps`, `vrcpps`, `vrcp14ps`, `vrcp14pd`, `vrsqrt14ps` |
-| Float-to-int64 conversion | `v?cvttsd2si[lq]?`, `v?cvtt[ps][sd]2u?qq` | `cvttsd2si`, `vcvttsd2si` (SSE2, AVX2); `vcvttpd2qq` (AVX-512) |
-| Float division | `v?div[ps][sd]` | none: under `--opt=fast-math` a float `/` compiled to `rcp` plus a Newton step (FMA on AVX2 and AVX-512) |
-| Square root | `v?sqrt[ps][sd]` (kept apart from `rsqrt`) | `sqrtps`, `vsqrtps`, `vsqrtpd` |
-| Integer division | `i?div[bwlq]` | `idivl` |
-
-So a float `/` in exact code shows up as a reciprocal, not a division: grep the source for `/`, `sqrt`, `rcp` and `rsqrt` in your scope as well. The approximate reciprocals differ in precision per path (`docs/research/avx512-ispc.md`) and are the inferred, unverified cause of the Intel and AMD split (Note JC1). The BC6H refine audit counted only FMA, `rcp`, `rsqrt` and `cvttsd2si`; division, square root, integer division and the AVX-512 `vcvttpd2qq` spelling were added by the backlog row `ispc-kernel-skill`. List each integer division site in your report.
+A float `/` in exact code can show up as a reciprocal or as a division (the tool's header says which forms do what): grep the source for `/`, `sqrt`, `rcp` and `rsqrt` in your scope as well. The approximate reciprocals differ in precision per path (`docs/research/avx512-ispc.md`) and are the inferred, unverified cause of the Intel and AMD split (Note JC1). List each integer division site in your report.
 
 ## Known counts
 
-With one barrier removed, the refine's AVX2 and AVX-512 counts rose to 12 FMAs (the HDR sum) or 4 (the luminance), and SSE2 stayed 0 (Note NN2).
+On `7f7aee92a` the refine scope reads 0 in every class on SSE2, AVX2 and AVX-512. With the `bc6r_bar` of `bc6r_hdr_texel`'s sum removed (a scratch copy via `--source`, `--base HEAD`), AVX2 and AVX-512 read 144 FMAs and SSE2 stays 0: 12 in each `ProbeMetricBC6H_ispc` body (mangled and C entry) and 60 in each `RefineBlocksBC6H_ispc` body. Note NN2's per-site figures are 12 for that sum and 4 for the luminance. No inherited count rose.

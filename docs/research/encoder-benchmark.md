@@ -1080,13 +1080,35 @@ Both Max searches run in Tessalith's ISPC kernel instead of Rust, and write the 
 
 ##### How the speed-up was reached
 
-The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time.
-- With the same block in all eight AVX2 lanes it took 0.90 to 0.92 of scalar Rust's time per block. The assembly points at the 64-bit compares and carries ISPC emulates for the metric, and the spills around them; the derived cost is about seven times the scalar work per lane. Timing did not separate them from the multiplies.
-- With real bands, lanes wait for the slowest block's sweeps and for the union of their region and partition work, which multiplied the time by 2.1 to 2.65 on two diagnostic image lists.
+The first port of MaxValue scored every palette entry with the exact 128-bit integer metric and took 1.92× the 3.3 Max time. A diagnostic of that port (`2143b32a5`, timed as in the table above, both orders within 0.5 %) used two lists from A1k and B512: 6 images (180,224 blocks) and 9 images from the upper half of the per-image refine ratios (196,608 blocks). The corpus refine ratio, 2.21, lies between theirs.
+
+**Method: the same block against natural bands.** The kernel and the Rust refine ran on the same precomputed inputs in two arms. The same-block arm puts one block in every lane (512 sample blocks per image, each as a band of 64 copies), so no lane diverges and the ratio measures the arithmetic. The natural arm runs the production bands. Natural over same-block is the divergence factor. Every arm wrote the Rust refine's payloads.
+
+| Arm, kernel time / Rust time | 6 images | 9 images |
+|---|---|---|
+| Same block in every lane | 0.920 | 0.904 |
+| Natural bands | 1.945 | 2.397 |
+| Natural bands, each ordered by region count and partition | 1.673 | 1.787 |
+| Natural bands, each ordered by region count, partition and Rust's sweep count (oracle) | 1.280 | 1.564 |
+
+**Arithmetic.** With eight identical lanes the AVX2 kernel was only 1.1× faster per block than scalar Rust (0.93 to 0.95 on one-region blocks, 0.87 to 0.89 on two-region ones), so one square of the metric cost about 7.3× (8 × 0.91) its scalar cost per lane (derived). Where that cost sits is inferred from the assembly of one square site on the decode-scoring path, not the hot re-index loop: about 70 instructions per gang square, mostly the 64-bit compares and carries ISPC emulates for the 128-bit sums, the mask conversions between 32- and 64-bit lanes and the stack spills. The multiplies there were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing. Timing did not separate the bookkeeping from the multiplies.
+
+**Divergence.** Natural bands multiplied the same-block time by 2.11 (6 images) and 2.65 (9 images). Gang work derived from the kernel's control flow (gangs of 8 consecutive blocks) has three sources:
+- A gang runs until its slowest block stops sweeping: 1.6 to 1.7× the lanes' sweeps, the largest part on the 6-image list.
+- One- and two-region lanes mix, so the gang runs all 76 moves and all 16 palette entries: the largest part on the 9-image list, whose two-region share is 0.57 against 0.35.
+- Lanes with different partitions score the union of their texels.
+
+The derived ratio of squares executed, 1.99 and 2.60, matched the measured factor within 6 % and 2 %, so the kernel needed no counters of its own.
+
+**Not the cause.** The host inputs (block gather, value grid, flatten) took 0.08 % of the refine and the kernel call the rest. No scalar early-out was missing: the delta pre-filter rejects 1.3 to 1.5 % of offered candidates.
+
+**The two causes multiply.** A diagnostic variant that picked each texel's entry by a double sum and scored exactly only the winner and texel 0's lower-half fallback (not exact, and not checked for FMA contraction; AVX2 only) took 0.306 and 0.334 of the port's natural time, yet its divergence factor stayed at 2.00 and 2.45.
 
 Two fixes followed:
 - **Exact pre-select,** specified in the Rust refine first. Each entry gets a double sum of its three exact squares, and only the winner and entries within 8 doubles of it are scored exactly, so the pick is the exhaustive pick (Note NN2). The exact fallback ran on 0.00205 % of picks or fewer on the two lists.
-- **Band grouping,** in the Rust wrapper around the kernel. Each band's blocks reach the kernel ordered by region count and partition, then go back to raster order. It costs 0.034 % of the refine time.
+- **Band grouping,** in the Rust wrapper around the kernel. Each band's blocks reach the kernel ordered by region count and partition, then go back to raster order. It costs 0.034 % of the refine time; on the first port it cut the natural time to 0.86 and 0.75.
+
+Sweep compaction, re-ganging only the blocks still sweeping, was not built. Its proxy, the oracle order in the table, took 0.66 and 0.65 of the natural time on the first port.
 
 An early estimate with both fixes, on the two diagnostic lists, took 0.7955 and 0.7948 of the 3.3 Max encode time on the 6-image list and 0.8805 and 0.8806 on the 9-image list (orders 1 and 2), with equal payloads on all 15 images in both orders. On the 115 in-range images MaxValue then took 0.835× the 3.3 Max time, and the peak route was ported after it.
 

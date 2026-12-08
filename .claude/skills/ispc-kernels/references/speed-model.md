@@ -1,25 +1,25 @@
 # Speed model of an ISPC kernel port
 
-Measured on the BC6H MaxValue refine port. The historical figures and tables are in `docs/research/encoder-benchmark.md` ("How the speed-up was reached") and Note NN4; the diagnosis is the untracked refine ledger's `s2-diagnostic.md`.
+Measured on the BC6H MaxValue refine port. The method, the figures and the tables are in `docs/research/encoder-benchmark.md` ("How the speed-up was reached", under "Refine in the ISPC kernel"); the timing rule is Note NN4.
 
 ## What made the first port slow
 
-The first port took 1.92x the 3.3 Max encode time; its refine phase took 1.95x and 2.40x the Rust refine on two diagnostic image lists. Two causes, which multiply:
-- **Arithmetic.** With one block copied into all eight AVX2 lanes, the kernel took 0.90 to 0.92 of scalar Rust's time per block. The assembly points at ISPC's emulated 64-bit compares and carries for the u128 metric, the mask-width conversions and the spills (inferred; the derived cost is about 7x the scalar work per lane). The multiplies were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing.
-- **Divergence**, x2.1 to x2.65: a gang runs until its slowest lane's last sweep, mixed one- and two-region lanes run every move and all 16 palette entries, and lanes with different partitions score the union of their texels.
+Two causes, which multiply:
+- **Arithmetic.** With one block in every AVX2 lane the kernel was barely faster than scalar Rust. The assembly of one square site (inferred, not timed apart) puts the cost in ISPC's emulated 64-bit compares and carries for the u128 metric, the mask-width conversions and the spills; the multiplies were already one `vpmuludq` per four lanes, so a 32-bit split gains nothing.
+- **Divergence.** A gang runs until its slowest lane's last sweep, mixed one- and two-region lanes run every move and all 16 palette entries, and lanes with different partitions score the union of their texels.
 
-In that diagnostic the host inputs were 0.08 % of the refine and no scalar early-out was missing; another path needs its own measurement.
+The host inputs and missing scalar early-outs were measured and ruled out for that path; another path needs its own measurement.
 
 ## What shipped
 
-- **The exact double pre-select** (SKILL.md, Exactness).
-- **Band grouping:** the Rust wrapper orders each band's blocks by region count and partition before the call and restores raster order after it, for 0.034 % of the refine time.
+- **The exact double pre-select** (SKILL.md, Exactness): it attacks the arithmetic.
+- **Band grouping:** the Rust wrapper orders each band's blocks by region count and partition before the call and restores raster order after it.
 
-The port without the re-pick then took 0.8263 (MaxValue) and 0.6904 (MaxPeak) of 3.3's Max time (NN4); production Max with the re-pick is NN8. Sweep compaction, re-ganging only the lanes still sweeping, was a candidate and was not built.
+Sweep compaction, re-ganging only the lanes still sweeping, was a candidate and was not built. Production Max with the re-pick is NN8.
 
 ## Method for a new path
 
-Time the same-block arm (one block in every lane) against the natural arm (production bands) first. The ratio splits arithmetic from divergence before you pick a fix, and the derived gang work tracked the measured ratio within 2 to 6 %.
+Time the same-block arm (one block in every lane) against the natural arm (production bands) first, on the same precomputed inputs, and check every arm writes the reference payloads. The ratio splits arithmetic from divergence before you pick a fix. Derive the gang work from the kernel's control flow (gangs of consecutive blocks) and compare it with the measured natural / same-block ratio: on the refine it agreed within 2 to 6 %, so the kernel needed no counters of its own. Then time candidate block orders as arrangements before building one.
 
 ## Timing rule
 
