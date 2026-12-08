@@ -66,10 +66,7 @@ impl super::AppModel {
             .as_ref()
             .and_then(|d| d.file_value(item, "subtype"))
             .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
-        let Some((i, p)) = self
-            .item(item)
-            .and_then(|i| Some((i, &i.job.as_ref()?.profile)))
-        else {
+        let Some((i, job)) = self.item(item).and_then(|i| Some((i, i.job.as_ref()?))) else {
             // No plan: the format written, a pair's or a bare one, against the rule with no facts (P5).
             let format = serde_json::from_value::<(Format, ColorTag)>(value.clone())
                 .map(|e| e.0)
@@ -81,6 +78,7 @@ impl super::AppModel {
                 _ => true,
             };
         };
+        let p = &job.profile;
         let st = own.unwrap_or(p.subtype);
         let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {
@@ -95,8 +93,14 @@ impl super::AppModel {
                 .ok()
                 .map(|t| (requested, t)),
         };
+        // Note IP3: the picker's rule, for this one texture (its Keep base, its set's shader). A batch (bulk, Copy
+        // settings) and the presets leave both to validation.
+        let hidden = !self.batch
+            && field == "format"
+            && pair.is_some_and(|e| super::fields::hides_format(job, e.0));
         pair.is_none_or(|e| {
-            allowed(st, self.target).contains(&e)
+            !hidden
+                && allowed(st, self.target).contains(&e)
                 && super::fields::format_option_lock(
                     self.target,
                     st,

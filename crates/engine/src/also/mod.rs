@@ -434,6 +434,8 @@ pub fn derive_sets(
                 .collect(),
             members,
             albedo: albedo.map(|j| j.input.clone()),
+            albedo_subtype: albedo.map(|j| j.profile.subtype),
+            normal_subtype: None,
             // Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the
             // `pbr_normal`, then `normal`, then `landscape_normal`, so a set that had a `pbr_normal` keeps its source.
             // PBR Landscape keeps its first-in-order `_n`, as before.
@@ -472,6 +474,14 @@ pub fn derive_sets(
                 .or_else(|| packed(RecipeKind::Parallax))
                 .map_or(GraySource::R, |pk| pk.gray),
         });
+        if let Some(set) = out.last_mut() {
+            set.normal_subtype = set.normal.as_ref().and_then(|n| {
+                plain
+                    .iter()
+                    .find(|j| &j.input == n)
+                    .map(|j| j.profile.subtype)
+            });
+        }
     }
     (out, drop, notes)
 }

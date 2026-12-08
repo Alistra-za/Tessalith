@@ -955,8 +955,16 @@ pub(super) fn editor(
 fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
     use serde::Deserialize as _;
     let p = &cx.job.profile;
-    let options = options_of(f.field, cx.target, p).unwrap_or_default();
+    let mut options = options_of(f.field, cx.target, p).unwrap_or_default();
     let current = json!(requested_pair(p));
+    // Note IP3: this texture's own Keep base and set shader leave a format out (the current one stays listed).
+    options.retain(|(v, _)| {
+        Format::deserialize(&v[0]).is_ok_and(|fmt| {
+            v == &current
+                || Some(fmt) == Format::deserialize(&current[0]).ok()
+                || !crate::model::fields::hides_format(cx.job, fmt)
+        })
+    });
     let marked = p.stores_bc3_colour_as_bc1();
     let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
     let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));

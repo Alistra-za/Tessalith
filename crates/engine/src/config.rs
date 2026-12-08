@@ -486,8 +486,8 @@ impl Subtype {
             || (self.category() == Category::Normal && self != Self::Msn && !stores_xyz(format))
     }
 
-    // Only these base profiles reject Keep at Resolve (LA1).
-    pub(crate) fn needs_unit_base(self, format: Format) -> bool {
+    /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3).
+    pub fn needs_unit_base(self, format: Format) -> bool {
         matches!(self, Self::Normal | Self::LandscapeNormal | Self::PbrNormal)
             && !stores_xyz(format)
     }

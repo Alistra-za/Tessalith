@@ -641,7 +641,7 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, false, None).map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -653,7 +653,7 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, true, None).map(|(p, prov, ..)| (p, prov))
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
@@ -682,11 +682,25 @@ pub fn resolve_bc3_storage(profile: &mut Profile) -> Option<bool> {
     Some(std::mem::take(&mut profile.encoder.bc1_alpha))
 }
 
+/// False when `value` (a format id, or a `[format, tag]` pair) names a format that `allowed_encodings` lists for no
+/// tag of `st`. A value that does not parse is left to the profile's own error.
+fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
+    let named = value.as_array().and_then(|a| a.first()).unwrap_or(value);
+    serde_json::from_value::<Format>(named.clone()).map_or(true, |f| {
+        [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable]
+            .into_iter()
+            .any(|t| pair_allowed(st, target, f, t))
+    })
+}
+
+/// `inherited` is the source file of a derived job whose source has another sub-type (Note IP2): a per-file format
+/// that matched that source's own key and that this job's type forbids is not taken, nor is the tag that went with it.
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
     ignore_alpha_rules: bool,
+    inherited: Option<&InputFile>,
 ) -> Result<Layered, PresetError> {
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
@@ -874,10 +888,36 @@ fn layered_profile_with(
             );
         }
     }
-    for o in ranked_overrides(ctx, f.input, &forms)
+    let own_scope = |o: &SetOverride| matches!(o.scope, Scope::File(_) | Scope::Path(_));
+    let overrides: Vec<&SetOverride> = ranked_overrides(ctx, f.input, &forms)
         .into_iter()
         .filter(|o| o.field != "subtype" && !crate::overrides::is_selector(&o.field))
-    {
+        .collect();
+    // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
+    // `pbr_normal`'s), so one this job's own type forbids is not inherited, and neither is a tag the preset's format
+    // cannot take (BC6H's `n/a`).
+    let source_forms = LazyForms::new();
+    let source_facts = inherited.map(|input| FileFacts {
+        input,
+        suffix: f.suffix,
+        alias: f.alias,
+        set: f.set,
+        analysis: f.analysis,
+        info: f.info,
+    });
+    let from_source = |o: &SetOverride| {
+        own_scope(o)
+            && source_facts
+                .as_ref()
+                .is_some_and(|s| override_applies(ctx, o, Some(st), s, &source_forms))
+    };
+    let drops_format = overrides.iter().any(|o| {
+        o.field == "format"
+            && from_source(o)
+            && override_applies(ctx, o, Some(st), f, &forms)
+            && !format_is_allowed_for(ctx.target, st, &o.value)
+    });
+    for o in overrides {
         if override_applies(ctx, o, Some(st), f, &forms) {
             let reach = match o.scope {
                 Scope::All => GENERIC,
@@ -885,6 +925,21 @@ fn layered_profile_with(
                 Scope::File(_) | Scope::Path(_) => FILE,
                 Scope::Set(_) => unreachable!("set scopes never apply to a file"),
             };
+            if from_source(o) {
+                let drop = match o.field.as_str() {
+                    "format" => !format_is_allowed_for(ctx.target, st, &o.value),
+                    "color.tag" => {
+                        let kept = doc.get("format").cloned().unwrap_or_default();
+                        drops_format
+                            && serde_json::from_value::<(Format, ColorTag)>(json!([kept, o.value]))
+                                .is_ok_and(|(f, t)| !pair_allowed(st, ctx.target, f, t))
+                    }
+                    _ => false,
+                };
+                if drop {
+                    continue;
+                }
+            }
             apply(
                 &mut doc,
                 &mut prov,
@@ -1840,8 +1895,12 @@ fn encoding_warnings(
             "UNORM on PBR colour looks washed out with linear lighting off".into(),
         );
     }
-    // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt.
-    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) {
+    // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt. Note IP: CS PR 3385 also
+    // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5. It does not cover coat,
+    // projected-material or model-space normals; `resolve_decided` keeps BC5 blocked where the set is not TruePBR.
+    let pbr_bc5 = st == Subtype::PbrNormal && format == Format::Bc5 && target == Target::Cs;
+    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !pbr_bc5
+    {
         add(
             FmtBc5Normal,
             "BC4/BC5/R8/RG8 on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost".into(),
@@ -2062,13 +2121,17 @@ pub fn allowed_encodings_for(
     formats
         .into_iter()
         .flat_map(|f| tags.map(|t| (f, t)))
-        .filter(|&(f, t)| {
-            !hdr_outside_cs(f, target)
-                && encoding_warnings(st, st.category(), target, f, t, false)
-                    .iter()
-                    .all(|w| w.severity < Severity::Blocking)
-        })
+        .filter(|&(f, t)| pair_allowed(st, target, f, t))
         .collect()
+}
+
+/// Whether `allowed_encodings` lists `(f, t)` for an available `st`.
+fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag) -> bool {
+    availability(target, st) == Availability::Available
+        && !hdr_outside_cs(f, target)
+        && encoding_warnings(st, st.category(), target, f, t, false)
+            .iter()
+            .all(|w| w.severity < Severity::Blocking)
 }
 
 /// The §10 checks that Resolve can make from the profile, the file's path and its analysis.
@@ -2361,8 +2424,10 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         && bc6h_fault.is_none()
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
-        // A PBR normal's vanilla specular alpha is dropped silently (no code); anything else blocks.
-        if st != Subtype::PbrNormal {
+        // A PBR normal's vanilla specular alpha is dropped silently (no code), except an explicit `data` that BC5
+        // cannot keep (Note IP4); anything else blocks.
+        let bc5_data = p.format == Format::Bc5 && p.alpha.policy == AlphaPolicy::Data;
+        if st != Subtype::PbrNormal || bc5_data {
             add(
                 LossAlphaData,
                 "non-constant alpha would be discarded".into(),
@@ -2825,6 +2890,17 @@ fn suggest_grass(ctx: &ResolveCtx, f: &FileFacts, d: &mut SubtypeDecision) {
 /// Resolve a file whose sub-type is decided, by `decide_subtype` or by a packing recipe (spec §6.4): layered
 /// profile, §10 checks and status.
 pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> ResolvedJob {
+    resolve_decided_inheriting(ctx, f, d, None)
+}
+
+/// [`resolve_decided`] for a derived job (Note IP2). `inherited` is its source file when that has another sub-type, so
+/// the per-file format and tag that matched the source are the source's own and a forbidden one is dropped.
+pub fn resolve_decided_inheriting(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    d: SubtypeDecision,
+    inherited: Option<&InputFile>,
+) -> ResolvedJob {
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
     let mut needs = vec![];
@@ -2877,7 +2953,7 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         range_peak,
         format_from_preset,
         bc1_alpha_before_storage,
-    ) = match layered_profile_with(ctx, f, subtype, false) {
+    ) = match layered_profile_with(ctx, f, subtype, false, inherited) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
@@ -2969,6 +3045,21 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         f,
         alpha_policy_explicit(ctx, &provenance),
     ));
+    // Note IP1: CS rebuilds a two-channel normal's Z only under TRUE_PBR, so a `pbr_normal` of any other pick (an
+    // Advanced Skin set's `_n`) keeps the block. No pick is no evidence: the type's own rule holds.
+    if profile.subtype == Subtype::PbrNormal
+        && profile.format == Format::Bc5
+        && profile.target == Target::Cs
+        && ctx
+            .shaders
+            .get(&f.set.key)
+            .is_some_and(|p| !p.shader.is_pbr_family())
+    {
+        warnings.push(Warning::new(
+            Code::FmtBc5Normal,
+            "BC5 on a pbr_normal is read only by a PBR shader (the set is not PBR): Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+        ));
+    }
     warnings.extend(green_conflict(ctx, &profile, &provenance));
     if available && profile.subtype == Subtype::PbrEmissive {
         warnings.push(hdr_source_notice(ctx, &profile, f, &provenance));
@@ -3030,6 +3121,34 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
         hdr_source,
     }
 }
+
+/// Note IP2: a BC5 `pbr_normal` of a lender set that a set which is not PBR also reads through a shared Normal slot
+/// raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does. The job was resolved under its own set's pick, so
+/// the borrower changes nothing else; the acknowledgement and the status are settled again here.
+pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
+    let p = &job.profile;
+    if p.subtype != Subtype::PbrNormal
+        || p.format != Format::Bc5
+        || p.target != Target::Cs
+        || job.warnings.iter().any(|w| w.code == Code::FmtBc5Normal)
+        || !matches!(job.status, JobStatus::Ready | JobStatus::Blocked { .. })
+    {
+        return;
+    }
+    let mut w = Warning::new(Code::FmtBc5Normal, BC5_SHARED_READ);
+    if allowed(ctx, f, Code::FmtBc5Normal) {
+        w.severity = Severity::Warning;
+    }
+    job.warnings.push(w);
+    let blocking = codes_at(&job.warnings, Severity::Blocking);
+    job.status = if blocking.is_empty() {
+        JobStatus::Ready
+    } else {
+        JobStatus::Blocked { codes: blocking }
+    };
+}
+
+const BC5_SHARED_READ: &str = "BC5 on a pbr_normal is read only by a PBR shader, and a set that is not PBR shares this normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost";
 
 #[cfg(test)]
 mod tests {
