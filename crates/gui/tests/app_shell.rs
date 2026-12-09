@@ -3680,6 +3680,85 @@ fn held_create(
     release
 }
 
+/// Ruling C10: a recovery report that has not been drawn yet holds a close once, asking nothing, and that close shows
+/// Archives on Create; once the report has been drawn, the next close goes through. Covered with the result landed
+/// (polled while Textures shows) and queued (not yet polled), shown and minimized.
+#[test]
+fn an_unseen_recovery_report_holds_one_close() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (landed, minimized) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("landed {landed}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        let release = held_moved_create(&mut h, d.path());
+        h.state_mut().archives.set_tab(PageTab::Browse);
+        header::set_meshes_view(&h.ctx, false);
+        h.run_steps(1);
+        release.send(()).unwrap();
+        if landed {
+            step_until(&mut h, "the recovery result", |a| {
+                matches!(a.archives.job, Job::Created { .. })
+            });
+            h.run_steps(1);
+            assert!(!archives_on(&h), "{case}: premise: the view is left alone");
+        } else {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !h.state().archives.job_result_queued() {
+                assert!(
+                    Instant::now() < end,
+                    "{case}: the job did not end within 30 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let cmds = if minimized {
+            root_commands(&app_harness::logic_only(&mut h, &minimized_close()))
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            viewport_commands(&h).to_vec()
+        };
+        if cancels(&cmds) != 1 {
+            wrong.push(format!("{case}: {} CancelClose, want 1", cancels(&cmds)));
+            continue;
+        }
+        if minimized {
+            assert!(
+                cmds.contains(&ViewportCommand::Minimized(false)),
+                "{case}: the held close restores the window: {cmds:?}"
+            );
+        }
+        h.run_steps(1);
+        let a = &h.state().archives;
+        assert!(
+            matches!(
+                a.job,
+                Job::Created {
+                    result: Err(CreateFailure::Moved(_)),
+                    ..
+                }
+            ),
+            "{case}: the report landed"
+        );
+        assert!(archives_on(&h), "{case}: the close shows Archives");
+        assert_eq!(a.tab, PageTab::Create, "{case}: on Create");
+        assert!(!a.close_question, "{case}: no question");
+        h.get_by_label_contains("Run the same create again to finish.");
+        assert!(!sent(&h, is_close), "{case}");
+        close_event(&mut h);
+        h.run_steps(1);
+        assert_eq!(
+            cancels(viewport_commands(&h)),
+            0,
+            "{case}: the next close goes through"
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.
 #[test]
 fn a_recovery_report_without_a_close_stays_off_screen() {

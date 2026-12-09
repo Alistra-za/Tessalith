@@ -1914,6 +1914,8 @@ pub struct ArchivesModel {
     close_ready: bool,
     /// A recovery report cleared a Stop and close: `SdcApp::ui` shows Archives on Create once, from any view.
     show_create: bool,
+    /// The shown `Moved` result has not been drawn on Create yet; while it stands it holds a close (ruling C10).
+    report_unseen: bool,
     /// The recent archives the empty page lists, built when the list changes, never per frame.
     pub recent: Vec<RecentRow>,
     /// The archive an open just landed on, until `take_recent_push` takes it.
@@ -3669,10 +3671,16 @@ impl ArchivesModel {
 
     /// The window's close request: true while a job runs, and then the close waits. The page asks Stop and close or
     /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended. Also true,
-    /// asking nothing, while a recovery report that took the place of a Stop and close is still to be shown (IQ5).
+    /// asking nothing, while a recovery report has not been drawn yet: the close then shows it on Create (IQ5, ruling
+    /// C10), and once it has been drawn the next close goes through.
     pub fn blocks_close(&mut self) -> bool {
         if !self.job_running() {
-            return self.show_create;
+            if self.report_unseen() {
+                self.set_tab(PageTab::Create);
+                self.show_create = true;
+                return true;
+            }
+            return false;
         }
         if self.job_stopping() {
             self.close_after = true;
@@ -3711,6 +3719,25 @@ impl ArchivesModel {
     /// Create, which the app must show whichever view is up (fix-r1 F5).
     pub fn take_show_create(&mut self) -> bool {
         std::mem::take(&mut self.show_create)
+    }
+
+    /// The shown result is a recovery report (`Moved`) that the Create tab has not drawn yet.
+    fn report_unseen(&self) -> bool {
+        self.report_unseen
+            && matches!(
+                self.job,
+                Job::Created {
+                    result: Err(CreateFailure::Moved(_)),
+                    ..
+                }
+            )
+    }
+
+    /// `SdcApp::ui` after it drew the Archives page: a recovery report on the Create tab has now been seen.
+    pub fn page_drawn(&mut self) {
+        if self.tab == PageTab::Create {
+            self.report_unseen = false;
+        }
     }
 
     /// Tests: the job's worker has returned, so its result (its last send) waits in the channel for the next poll.
@@ -3932,6 +3959,7 @@ impl ArchivesModel {
 
     fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
         self.join_worker();
+        self.report_unseen = matches!(&result, Err(CreateFailure::Moved(_)));
         if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
             self.close_after = false;
             self.set_tab(PageTab::Create);

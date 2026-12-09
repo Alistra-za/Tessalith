@@ -756,6 +756,7 @@ impl eframe::App for SdcApp {
             crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
             self.archives.set_modal_above(modal(self));
             crate::ui::archives::show(ui, &mut self.archives);
+            self.archives.page_drawn();
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts with the rules saved; a
             // saved rule Create refuses writes and starts nothing (Note IQ7).
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
