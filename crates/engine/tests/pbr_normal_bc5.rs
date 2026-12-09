@@ -123,3 +123,63 @@ fn a_pbr_normal_converts_to_bc5_and_keeps_x_and_y() {
         std::fs::read(d.path().join("bc7/textures/pbr/iron_rmaos.dds")).unwrap()
     );
 }
+
+/// Note IR: an Advanced Skin set's `_n` is a `pbr_normal` that CS rebuilds Z for (PR 3404), so BC5 plans Ready and
+/// converts to a BC5 file with X and Y kept, as in a PBR set. The RED is the Blocked plan the old rule gave it; the
+/// same file under `Default` still blocks.
+#[test]
+fn an_advanced_skin_normal_converts_to_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    source_n(d.path());
+    let engine = Engine::new().unwrap();
+    let plan_with = |shader: engine::shader::Shader, out: &str| {
+        let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join(out), Target::Cs);
+        req.recursive = true;
+        req.accept = AcceptSuggestions::High;
+        req.validate = true;
+        req.overrides = [
+            "file:**/iron_n.png.subtype=pbr_normal",
+            "file:**/iron_n.png.format=bc5",
+        ]
+        .iter()
+        .map(|s| parse_set(s).unwrap())
+        .collect();
+        req.set_shaders.insert("textures/pbr/iron".into(), shader);
+        engine
+            .plan(
+                req,
+                &Reporter::new(Arc::new(NullSink), "bc5"),
+                &CancelToken::default(),
+            )
+            .unwrap()
+    };
+    let plan = plan_with(engine::shader::Shader::Default, "blocked");
+    let n = &plan.jobs[0];
+    assert_eq!(n.profile.format, Format::Bc5, "{:?}", n.warnings);
+    assert_eq!(
+        n.status,
+        JobStatus::Blocked {
+            codes: vec![engine::codes::Code::FmtBc5Normal]
+        },
+        "{:?}",
+        n.warnings
+    );
+
+    let plan = plan_with(engine::shader::Shader::AdvancedSkin, "skin");
+    let picks: Vec<_> = plan.shaders.values().map(|p| p.shader).collect();
+    assert_eq!(picks, [engine::shader::Shader::AdvancedSkin]);
+    let n = &plan.jobs[0];
+    assert_eq!(n.profile.format, Format::Bc5, "{:?}", n.warnings);
+    assert_eq!(n.status, JobStatus::Ready, "{:?}", n.warnings);
+    assert!(n.warnings.iter().all(|w| w.severity < Severity::Blocking));
+    let s = engine
+        .run(
+            plan,
+            &Reporter::new(Arc::new(NullSink), "bc5"),
+            &CancelToken::default(),
+        )
+        .unwrap();
+    assert_eq!((s.converted, s.failed), (1, 0), "{s:?}");
+    let (format, _) = decoded_mip0(&d.path().join("skin/textures/pbr/iron_n.dds"));
+    assert_eq!(format, Format::Bc5.pixel_format(false));
+}

@@ -1471,17 +1471,14 @@ fn bc5_lent_to(
 fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
     use engine::shader::Shader;
     let lent = |shader| bc5_lent_to(shader, &[], AcceptSuggestions::High, "cloak_n.png");
-    for shader in [Shader::AdvancedSkin, Shader::Default] {
-        let n = lent(shader);
-        assert!(codes(&n).contains(&Code::FmtBc5Normal), "{shader:?}");
-        assert_eq!(
-            n.status,
-            JobStatus::Blocked {
-                codes: vec![Code::FmtBc5Normal]
-            },
-            "{shader:?}"
-        );
-    }
+    let n = lent(Shader::Default);
+    assert!(codes(&n).contains(&Code::FmtBc5Normal));
+    assert_eq!(
+        n.status,
+        JobStatus::Blocked {
+            codes: vec![Code::FmtBc5Normal]
+        }
+    );
     let ok = lent(Shader::Pbr);
     assert!(
         !codes(&ok).contains(&Code::FmtBc5Normal),
@@ -1489,6 +1486,20 @@ fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
         ok.warnings
     );
     assert_eq!(ok.status, JobStatus::Ready);
+}
+
+/// Note IR: Advanced Skin rebuilds a two-channel normal's Z like TruePBR (CS PR 3404), so an Advanced Skin borrower no
+/// longer blocks the lent PBR `_n`. The RED is the code and the Blocked status the old rule gave it.
+#[test]
+fn a_bc5_pbr_n_lent_to_an_advanced_skin_set_does_not_block() {
+    let n = bc5_lent_to(
+        engine::shader::Shader::AdvancedSkin,
+        &[],
+        AcceptSuggestions::High,
+        "cloak_n.png",
+    );
+    assert!(!codes(&n).contains(&Code::FmtBc5Normal), "{:?}", n.warnings);
+    assert_eq!(n.status, JobStatus::Ready, "{:?}", n.warnings);
 }
 
 /// Note NP3: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
@@ -1517,7 +1528,7 @@ fn a_bc5_block_names_only_the_borrowed_normal() {
         to: lender.into(),
     });
     r.set_shaders.insert(lender.into(), Shader::Pbr);
-    r.set_shaders.insert(borrower.into(), Shader::AdvancedSkin);
+    r.set_shaders.insert(borrower.into(), Shader::Default);
     r.borrowed_normal.insert(borrower.into(), lender.into());
     let both = ["02/cloak_n.png", "02/cloak_b_n.png"];
     let (p, _) = plan(r.clone());
@@ -1592,7 +1603,7 @@ fn a_bc5_pbr_n_lent_to_a_non_pbr_set_blocks_also_when_it_fails_or_waits() {
         for shader in [Shader::AdvancedSkin, Shader::Default, Shader::Pbr] {
             let n = bc5_lent_to(shader, extra, accept, name);
             assert!(starts(case, &n.status), "{case} {shader:?}: {:?}", n.status);
-            if codes(&n).contains(&Code::FmtBc5Normal) != (shader != Shader::Pbr) {
+            if codes(&n).contains(&Code::FmtBc5Normal) != (shader == Shader::Default) {
                 wrong.push(format!("{case} {shader:?}: {:?}", codes(&n)));
             }
         }

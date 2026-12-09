@@ -373,6 +373,13 @@ impl Shader {
         self.is_pbr_family() || self == Shader::AdvancedSkin
     }
 
+    /// Note IR: true when Community Shaders rebuilds a two-channel normal's blue (Z) under this shader, so BC5 is a
+    /// valid `pbr_normal` format there: the PBR family (CS PR 3385) and Advanced Skin (CS PR 3404). Every other shader
+    /// reads Z directly. Not `is_pbr_or_advanced_skin` (Note JS1): that rule is about alpha and baking and may diverge.
+    pub fn rebuilds_bc5_normal_z(self) -> bool {
+        self.is_pbr_family() || self == Shader::AdvancedSkin
+    }
+
     /// True for the shaders that change their members' default settings.
     pub fn has_member_defaults(self) -> bool {
         matches!(
@@ -1190,6 +1197,18 @@ mod tests {
         let mut want = vec![Shader::Pbr, Shader::PbrLandscape, Shader::PbrGrass];
         want.sort_by_key(|s| s.label());
         assert_eq!(fam, want);
+    }
+
+    /// Note IR: exactly the PBR family and Advanced Skin rebuild a two-channel normal's Z; each other shader reads it.
+    #[test]
+    fn the_shaders_that_rebuild_bc5_normal_z() {
+        let mut got: Vec<&str> = Shader::ALL
+            .into_iter()
+            .filter(|s| s.rebuilds_bc5_normal_z())
+            .map(Shader::id)
+            .collect();
+        got.sort_unstable();
+        assert_eq!(got, ["advanced_skin", "pbr", "pbr_grass", "pbr_landscape"]);
     }
 
     #[test]

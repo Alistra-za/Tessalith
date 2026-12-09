@@ -248,13 +248,14 @@ fn bc5_on_a_pbr_normal_passes_and_every_other_xy_only_pair_still_blocks() {
     }
 }
 
-/// Note IP1 (agent ruling): CS rebuilds Z only under `TRUE_PBR`, and an Advanced Skin set's `_n` is a `pbr_normal`
-/// that CS shades without it, so BC5 there blocks. Without a shader pick (nothing known) the type's own rule holds.
+/// Notes IP1, IR: CS rebuilds a two-channel normal's Z under TruePBR and, since PR 3404, Advanced Skin; every other
+/// pick reads Z directly, so BC5 blocks there. Without a shader pick (nothing known) the type's own rule holds. The
+/// Advanced Skin row is the RED (it blocked before Note IR); `Default` pins the block.
 #[test]
-fn bc5_on_an_advanced_skin_normal_still_blocks() {
+fn bc5_on_a_pbr_normal_blocks_unless_the_shader_rebuilds_z() {
     use engine::shader::Shader;
     for (shader, blocked) in [
-        (Shader::AdvancedSkin, true),
+        (Shader::AdvancedSkin, false),
         (Shader::Default, true),
         (Shader::Pbr, false),
         (Shader::PbrGrass, false),

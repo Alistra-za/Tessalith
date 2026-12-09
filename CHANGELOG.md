@@ -11,6 +11,7 @@
 ### Engine
 
 - `FMT-BC5-NORMAL` now blocks BC5 only on the PBR `_n` a non-PBR set really borrows, also while that file waits for your answer or has an error.
+- An Advanced Skin set's PBR normal can be BC5 under `cs` with Community Shaders' dev build, which rebuilds Z for Advanced Skin as for PBR; other non-PBR shaders still block it.
 
 ### GUI
 

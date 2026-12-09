@@ -386,10 +386,10 @@ fn opaque_skin_detail_is_bc5() {
     assert_eq!(out(&d, "d.dds").format, DdsPixelFormat::Bc5);
 }
 
-/// Note IP1 (agent ruling): CS rebuilds a two-channel normal's Z only under TRUE_PBR, and shades Advanced Skin without
-/// it, so a `pbr_normal` BC5 in an Advanced Skin set blocks while the same file in a PBR set does not.
+/// Notes IP1, IR: CS rebuilds a two-channel normal's Z under TruePBR and, since PR 3404, Advanced Skin, so a
+/// `pbr_normal` BC5 passes in an Advanced Skin set as in a PBR set. The first plan is the RED (it blocked before).
 #[test]
-fn a_bc5_pbr_normal_blocks_in_an_advanced_skin_set_and_not_in_a_pbr_set() {
+fn a_bc5_pbr_normal_passes_in_an_advanced_skin_set_as_in_a_pbr_set() {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "x.png", colour(64));
     put(d.path(), "x_n.png", colour(64));
@@ -412,9 +412,14 @@ fn a_bc5_pbr_normal_blocks_in_an_advanced_skin_set_and_not_in_a_pbr_set() {
         (Subtype::PbrNormal, Format::Bc5)
     );
     assert!(
-        n.warnings.iter().any(|w| w.code == Code::FmtBc5Normal),
+        !n.warnings.iter().any(|w| w.code == Code::FmtBc5Normal),
         "{:?}",
         n.warnings
+    );
+    assert!(
+        !matches!(n.status, engine::policy::JobStatus::Blocked { .. }),
+        "{:?}",
+        n.status
     );
 
     let d = tempfile::tempdir().unwrap();

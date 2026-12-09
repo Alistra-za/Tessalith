@@ -44,7 +44,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except BC5 on `skin_detail` and BC5 on a `pbr_normal` in a PBR set under `cs`, unless a set that isn't PBR reads it through a shared Normal slot ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3 -->
+| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except BC5 on `skin_detail` and BC5 on a PBR/Advanced Skin `pbr_normal` under `cs`, unless another shader reads it via a shared Normal slot ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2 -->
 | `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` would discard the snow mask. | Use BC7 or BC3. | <!-- D:NH2 -->
 | `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |
