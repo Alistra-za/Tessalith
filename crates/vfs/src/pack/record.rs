@@ -93,8 +93,27 @@ pub(super) struct OtherClaims {
     /// the scan, and the record naming it.
     identities: Vec<(String, Identity, String)>,
     dest: PathBuf,
+    lookup: Lookup,
     pub unreadable: Vec<String>,
     pub complete: bool,
+}
+
+/// How a path's identity is looked up: on the file system, or in tests (`fault-inject`) as another path's.
+#[derive(Clone, Default)]
+pub(super) struct Lookup {
+    /// A lookup at the first path answers as one at the second (`None`: the lookup fails).
+    #[cfg(feature = "fault-inject")]
+    pub identity_as: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Lookup {
+    pub fn identity(&self, path: &Path) -> Identity {
+        #[cfg(feature = "fault-inject")]
+        if let Some((_, target)) = self.identity_as.iter().find(|(at, _)| at == path) {
+            return target.as_deref().map_or(Identity::Unknown, identity);
+        }
+        identity(path)
+    }
 }
 
 /// Why a stale output stays live (Note IQ10).
@@ -121,9 +140,15 @@ impl OtherClaims {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Whether this base's stale `name` stays live: a peer lists it, the scan was incomplete, or on its live file a
-    /// peer's other spelling resolves to the same file or could not be compared. `identity` looks a path up.
-    pub fn protect(&self, name: &str, identity: impl Fn(&Path) -> Identity) -> Option<Kept> {
+    /// `protect_at` for `name` at the destination path of that spelling.
+    pub fn protect(&self, name: &str) -> Option<Kept> {
+        self.protect_at(name, &[self.dest.join(name)])
+    }
+
+    /// Whether this base's stale `name` stays live: a peer lists it, the scan was incomplete, or one of the entries
+    /// found under it (`paths`, the entries a question, hold, move or removal would act on) is the same file as a
+    /// peer's output under another spelling, or could not be compared with one.
+    pub fn protect_at(&self, name: &str, paths: &[PathBuf]) -> Option<Kept> {
         let listed = self.records(name);
         if !listed.is_empty() {
             return Some(Kept::Listed(listed.to_vec()));
@@ -138,17 +163,23 @@ impl OtherClaims {
             .filter(|(k, ..)| *k != key)
             .peekable();
         others.peek()?;
-        let ours = match identity(&self.dest.join(name)) {
-            Identity::File(id) => id,
-            Identity::Unknown => return Some(Kept::Unchecked),
-            // Nothing there to remove, or an entry no peer's regular file can be.
-            Identity::Missing | Identity::NotAFile => return None,
-        };
+        let mut ours = Vec::with_capacity(paths.len());
         let mut unchecked = false;
+        for path in paths {
+            match self.lookup.identity(path) {
+                Identity::File(id) => ours.push(id),
+                Identity::Unknown => unchecked = true,
+                // Nothing there to remove, or an entry no peer's regular file can be.
+                Identity::Missing | Identity::NotAFile => {}
+            }
+        }
+        if ours.is_empty() {
+            return unchecked.then_some(Kept::Unchecked);
+        }
         let mut matched: Vec<String> = Vec::new();
         for (_, theirs, record) in others {
             match theirs {
-                Identity::File(id) if *id == ours => matched.push(record.clone()),
+                Identity::File(id) if ours.contains(id) => matched.push(record.clone()),
                 Identity::Unknown => unchecked = true,
                 _ => {}
             }
@@ -166,17 +197,18 @@ impl OtherClaims {
 }
 
 /// The validated peer records beside this base's own in `<dest>\_sdc` (`entries`); each peer output is looked up once
-/// in `dest` under its record's spelling with `identity`.
+/// in `dest` under its record's spelling.
 pub(super) fn other_claims(
     entries: io::Result<impl Iterator<Item = io::Result<PathBuf>>>,
     own: Option<FileId>,
     dest: &Path,
-    identity: impl Fn(&Path) -> Identity,
+    lookup: Lookup,
 ) -> OtherClaims {
     let mut claims = OtherClaims {
         by_output: HashMap::new(),
         identities: Vec::new(),
         dest: dest.to_path_buf(),
+        lookup,
         unreadable: Vec::new(),
         complete: true,
     };
@@ -218,7 +250,7 @@ pub(super) fn other_claims(
             for f in record.files {
                 let key = f.file.to_ascii_lowercase();
                 // A missing output or a link or folder cannot be another name of a stale regular file.
-                let id = identity(&dest.join(&f.file));
+                let id = claims.lookup.identity(&dest.join(&f.file));
                 if matches!(id, Identity::File(_) | Identity::Unknown) {
                     claims.identities.push((key.clone(), id, file.to_string()));
                 }

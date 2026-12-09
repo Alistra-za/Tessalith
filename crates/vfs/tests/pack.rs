@@ -2318,6 +2318,15 @@ fn a_stale_loader_is_kept_when_a_peer_output_cannot_be_identified() {
 }
 
 #[test]
+fn a_stale_loader_is_kept_when_its_own_lookup_fails() {
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+    let r = rerun_beside_a_peer(&fx, vec![(fx.dest.join("X1.esp"), None)]);
+    assert_loader_kept(&fx, &r);
+}
+
+#[test]
 fn a_stale_loader_beside_a_peers_own_loader_is_removed() {
     // Two live files with two identities, and a peer output that is gone: neither keeps the stale loader.
     let fx = Fx::new();

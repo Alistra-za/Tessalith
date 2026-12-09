@@ -6,7 +6,7 @@
 
 - Pack and Create keep a stale plugin or archive that another pack's record lists under another name for the same file, such as a Windows short name, and Create says which stale plugins it kept and why.
 - Create no longer stops when a stale archive that another pack's record claims has two entries whose names differ only in case: it leaves both alone and says so.
-- Create checks every archive name of the base for two entries whose names differ only in case before it asks to replace anything, so answering No can no longer hide them at an archive it would write later.
+- Create checks every archive name of the base for two entries whose names differ only in case before it asks to replace anything, so answering No can no longer hide them at an archive it would write later. The exception is a stale archive another pack's record claims: Create checks that one once it knows it will write it, still before anything is moved.
 
 ## 3.4.0
 

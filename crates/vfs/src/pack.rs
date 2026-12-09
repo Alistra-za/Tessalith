@@ -937,8 +937,7 @@ struct Hooks {
     fault: Fault,
     #[cfg(feature = "fault-inject")]
     extra_entries: Vec<(PathBuf, PathBuf)>,
-    #[cfg(feature = "fault-inject")]
-    identity_as: Vec<(PathBuf, Option<PathBuf>)>,
+    lookup: record::Lookup,
     #[cfg(feature = "fault-inject")]
     create: CreateHooks,
     max_entry: usize,
@@ -954,8 +953,7 @@ impl Default for Hooks {
             fault: Fault::None,
             #[cfg(feature = "fault-inject")]
             extra_entries: Vec::new(),
-            #[cfg(feature = "fault-inject")]
-            identity_as: Vec::new(),
+            lookup: record::Lookup::default(),
             #[cfg(feature = "fault-inject")]
             create: CreateHooks::default(),
             max_entry: MAX_ENTRY,
@@ -980,16 +978,6 @@ impl Hooks {
                 .map(|(_, path)| Ok(path.clone())),
         );
         Ok(entries)
-    }
-
-    fn identity(&self, path: &Path) -> record::Identity {
-        #[cfg(feature = "fault-inject")]
-        if let Some((_, target)) = self.identity_as.iter().find(|(at, _)| at == path) {
-            return target
-                .as_deref()
-                .map_or(record::Identity::Unknown, record::identity);
-        }
-        record::identity(path)
     }
 
     fn adjust_seen(&self, _seen: &mut Seen) {
@@ -1069,7 +1057,9 @@ impl From<TestHooks> for Hooks {
         let mut h = Hooks {
             fault: hooks.fault,
             extra_entries: hooks.extra_entries,
-            identity_as: hooks.identity_as,
+            lookup: record::Lookup {
+                identity_as: hooks.identity_as,
+            },
             create: CreateHooks {
                 hide_modified: hooks.hide_modified,
                 before_let_go: hooks.before_let_go,
@@ -1560,14 +1550,17 @@ fn pack_impl(
         let claims = if let Some(check) = &archive_check {
             &check.claims
         } else {
-            pack_claims =
-                record::other_claims(hooks.entries(&dirs.sdc), own_record, &dirs.dest, |p| {
-                    hooks.identity(p)
-                });
+            pack_claims = record::other_claims(
+                hooks.entries(&dirs.sdc),
+                own_record,
+                &dirs.dest,
+                hooks.lookup.clone(),
+            );
             &pack_claims
         };
+        // These names are looked at and removed at this spelling, so protection compares it.
         stale_files.retain(|f| {
-            let Some(kept) = claims.protect(&f.file, |p| hooks.identity(p)) else {
+            let Some(kept) = claims.protect(&f.file) else {
                 return true;
             };
             // Create says why a live stale loader stays (Note IQ11); Pack's report is unchanged.
@@ -1784,18 +1777,42 @@ impl<'a> ArchiveCheck<'a> {
             base,
             record,
             inventory: folded_inventory(&dirs.dest, base, hooks)?,
-            claims: record::other_claims(hooks.entries(&dirs.sdc), own, &dirs.dest, |p| {
-                hooks.identity(p)
-            }),
+            claims: record::other_claims(
+                hooks.entries(&dirs.sdc),
+                own,
+                &dirs.dest,
+                hooks.lookup.clone(),
+            ),
             first: HashMap::new(),
         })
     }
 
+    /// Protection of the stale archive `name`, judged at the entries `inventories` hold under its folded name: the
+    /// paths a question, hold or move acts on, whose spelling can differ from the record's (Note IQ10).
+    fn kept(&self, name: &str, inventories: &[&ArchiveInventory]) -> Option<record::Kept> {
+        let key = name.to_ascii_lowercase();
+        let mut paths: Vec<PathBuf> = inventories
+            .iter()
+            .filter_map(|inventory| inventory.get(&key))
+            .flatten()
+            .map(|(path, _)| path.clone())
+            .collect();
+        if paths.is_empty() {
+            paths.push(self.dirs.dest.join(name));
+        }
+        self.claims.protect_at(name, &paths)
+    }
+
     fn row(&self, path: PathBuf, seen: Option<Seen>, why: ForeignWhy) -> ForeignFile {
         let name = archive_name(&path).to_owned();
+        // A peer can name this very file under another spelling (Note IQ10).
+        let also_listed_by = match self.claims.protect_at(&name, std::slice::from_ref(&path)) {
+            Some(record::Kept::Listed(records)) => records,
+            _ => Vec::new(),
+        };
         ForeignFile {
             fate: None,
-            also_listed_by: self.claims.records(&name).to_vec(),
+            also_listed_by,
             name,
             path,
             seen,
@@ -1852,7 +1869,7 @@ impl<'a> ArchiveCheck<'a> {
             .into_iter()
             .map(|name| {
                 let kept = !name.eq_ignore_ascii_case(&main)
-                    && self.claims.protect(name, |p| hooks.identity(p)).is_some();
+                    && self.kept(name, &[&self.inventory]).is_some();
                 (name, kept)
             })
             .collect();
@@ -1920,13 +1937,14 @@ impl<'a> ArchiveCheck<'a> {
         warnings: &mut Vec<String>,
     ) -> Result<Vec<HeldArchive>, CreateError> {
         let wrote: HashSet<_> = names.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
         let stale: Vec<(&String, Option<record::Kept>)> = self
             .record
             .iter()
             .flat_map(|r| &r.files)
             .map(|f| &f.file)
             .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()))
-            .map(|name| (name, self.claims.protect(name, |p| hooks.identity(p))))
+            .map(|name| (name, self.kept(name, &[&self.inventory, &current])))
             .collect();
         // Every written name takes the twin check; a stale name only when nothing keeps it live (Note IQ12).
         let relevant = || {
@@ -1940,7 +1958,6 @@ impl<'a> ArchiveCheck<'a> {
                 )
                 .map(String::as_str)
         };
-        let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
         self.refuse_conflicts(&self.inventory, relevant())?;
         self.refuse_conflicts(&current, relevant())?;
         let mut approved = Vec::new();
@@ -2101,7 +2118,10 @@ impl<'a> ArchiveCheck<'a> {
             let name = archive_name(&path);
             if regular
                 && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
-                && self.claims.protect(name, |p| hooks.identity(p)).is_none()
+                && self
+                    .claims
+                    .protect_at(name, std::slice::from_ref(&path))
+                    .is_none()
             {
                 warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
             }
