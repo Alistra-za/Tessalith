@@ -703,6 +703,51 @@ mod tests {
         );
     }
 
+    /// Note IQ7: when the competing write is a rule Create takes, the retry succeeds and publishes this window's
+    /// explicit edit over the merge. Catches a retry that revalidates but drops the edit (the file would hold `[]`).
+    #[test]
+    fn a_valid_competing_write_lets_the_retry_publish_the_edit() {
+        use crate::model::archives::{create_rules_over, CreateRuleEdits};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let (loaded, _, hash) = GuiSettings::load_hashed(&p);
+        let mut base = Some((loaded, hash));
+        let mut theirs = GuiSettings::default();
+        theirs.archives.exclude = vec!["*.tga".into()];
+        let edits = CreateRuleEdits {
+            exclude: Some(vec!["*.psd".into()]),
+            exclude_except: None,
+        };
+        let mut s = GuiSettings::default();
+        let mut first = true;
+        let out = s
+            .merge_finish_publish(
+                &p,
+                &mut base,
+                None,
+                |c| create_rules_over(&mut c.archives, &edits),
+                |c, disk| {
+                    if std::mem::take(&mut first) {
+                        theirs.save(&p)?;
+                        let refused = NotWritten {
+                            path: p.clone(),
+                            reason: NotWrittenReason::ChangedDuringExport,
+                            disk_sha256: None,
+                            staged_left: None,
+                        };
+                        return Ok((None, Outcome::NotWritten(refused)));
+                    }
+                    c.write_over(&p, disk)
+                },
+            )
+            .unwrap();
+        assert!(!first, "the stand-in refusal ran");
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(GuiSettings::load(&p).0.archives.exclude, ["*.psd"]);
+        assert_eq!(s.archives.exclude, ["*.psd"]);
+    }
+
     fn list(names: &[&str]) -> toml::Value {
         toml::Value::Array(names.iter().map(|n| toml::Value::from(*n)).collect())
     }

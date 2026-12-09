@@ -5870,6 +5870,42 @@ fn a_refused_rule_from_another_window_writes_nothing() {
     wait(&mut a, "the create", created);
 }
 
+/// tC6-r1 m1: the same refusal when the rule sits in "Leave out" and this window edited only "But still pack".
+#[test]
+fn a_refused_leave_out_rule_from_another_window_writes_nothing() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["a**b"], &["*.tga"]);
+    b.save_settings();
+    assert_eq!(saved(&path).archives.exclude, ["a**b"], "premise");
+    retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["*.psd"]);
+    wait(&mut a, "the count", ready);
+    let before = std::fs::read(&path).unwrap();
+    a.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    a.run_steps(3);
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "gui.toml was written"
+    );
+    assert!(
+        matches!(a.state().archives.job, Job::Idle),
+        "a pack started"
+    );
+    let shown = a
+        .get_by_label_contains(CREATE_REFUSED)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains("\"Leave out\"") && shown.contains("\"a**b\""),
+        "{shown}"
+    );
+}
+
 #[test]
 fn an_unreadable_settings_file_is_kept_when_create_saves() {
     let fx = Fx::new();
