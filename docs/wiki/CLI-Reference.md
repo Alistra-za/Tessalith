@@ -632,7 +632,7 @@ What stays loose: a file directly in the folder (it has no folder to go in), a f
 
 Create lists the archives it asks to replace or remove and requires `--overwrite`, which answers both questions in advance, including when packing finds another pre-existing archive to replace. A file that first appears during packing, a link or a folder blocks Create at an archive name the run will write. Create keeps these entries at stale archive names and prints a warning.
 
-If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. Changed stale loaders stay with a warning. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
+If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove it when it becomes stale. A stale loader stays, with a warning that says why, when it has changed, when another pack's record also lists it (by its name or by another name for the same file, such as a Windows short name), or when its ownership can't be checked. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
 Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces matching recorded archives without a flag. The two commands share one record per base name in `<out>\_sdc`.
 

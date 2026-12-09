@@ -877,6 +877,9 @@ pub struct TestHooks {
     pub fault: Fault,
     /// Additional directory entries backed by files elsewhere, for case-sensitive listing fixtures.
     pub extra_entries: Vec<(PathBuf, PathBuf)>,
+    /// A file identity looked up at the first path is the one at the second path (`None`: the lookup fails), for
+    /// fixtures of two names of one file, such as a Windows short name.
+    pub identity_as: Vec<(PathBuf, Option<PathBuf>)>,
     pub max_entry: Option<usize>,
     pub max_files: Option<usize>,
     /// The first run id tried (its folder in `_sdc\displaced\` may already exist).
@@ -896,6 +899,7 @@ impl Default for TestHooks {
         Self {
             fault: Fault::None,
             extra_entries: Vec::new(),
+            identity_as: Vec::new(),
             max_entry: None,
             max_files: None,
             run_id: None,
@@ -934,6 +938,8 @@ struct Hooks {
     #[cfg(feature = "fault-inject")]
     extra_entries: Vec<(PathBuf, PathBuf)>,
     #[cfg(feature = "fault-inject")]
+    identity_as: Vec<(PathBuf, Option<PathBuf>)>,
+    #[cfg(feature = "fault-inject")]
     create: CreateHooks,
     max_entry: usize,
     max_files: usize,
@@ -948,6 +954,8 @@ impl Default for Hooks {
             fault: Fault::None,
             #[cfg(feature = "fault-inject")]
             extra_entries: Vec::new(),
+            #[cfg(feature = "fault-inject")]
+            identity_as: Vec::new(),
             #[cfg(feature = "fault-inject")]
             create: CreateHooks::default(),
             max_entry: MAX_ENTRY,
@@ -972,6 +980,16 @@ impl Hooks {
                 .map(|(_, path)| Ok(path.clone())),
         );
         Ok(entries)
+    }
+
+    fn identity(&self, path: &Path) -> record::Identity {
+        #[cfg(feature = "fault-inject")]
+        if let Some((_, target)) = self.identity_as.iter().find(|(at, _)| at == path) {
+            return target
+                .as_deref()
+                .map_or(record::Identity::Unknown, record::identity);
+        }
+        record::identity(path)
     }
 
     fn adjust_seen(&self, _seen: &mut Seen) {
@@ -1051,6 +1069,7 @@ impl From<TestHooks> for Hooks {
         let mut h = Hooks {
             fault: hooks.fault,
             extra_entries: hooks.extra_entries,
+            identity_as: hooks.identity_as,
             create: CreateHooks {
                 hide_modified: hooks.hide_modified,
                 before_let_go: hooks.before_let_go,
@@ -1541,10 +1560,24 @@ fn pack_impl(
         let claims = if let Some(check) = &archive_check {
             &check.claims
         } else {
-            pack_claims = record::other_claims(hooks.entries(&dirs.sdc), own_record);
+            pack_claims =
+                record::other_claims(hooks.entries(&dirs.sdc), own_record, &dirs.dest, |p| {
+                    hooks.identity(p)
+                });
             &pack_claims
         };
-        stale_files.retain(|f| !claims.protect(&f.file));
+        stale_files.retain(|f| {
+            let Some(kept) = claims.protect(&f.file, |p| hooks.identity(p)) else {
+                return true;
+            };
+            // Create says why a live stale loader stays (Note IQ11); Pack's report is unchanged.
+            let live = std::fs::symlink_metadata(dirs.dest.join(&f.file))
+                .map_or_else(|e| e.kind() != io::ErrorKind::NotFound, |_| true);
+            if archive_check.is_some() && live {
+                notes.push(kept_live(&f.file, &kept));
+            }
+            false
+        });
     }
     stale_files.sort_by_key(|f| !f.file.to_ascii_lowercase().ends_with(".esp"));
     let mut stale = Vec::with_capacity(stale_files.len());
@@ -1751,7 +1784,9 @@ impl<'a> ArchiveCheck<'a> {
             base,
             record,
             inventory: folded_inventory(&dirs.dest, base, hooks)?,
-            claims: record::other_claims(hooks.entries(&dirs.sdc), own),
+            claims: record::other_claims(hooks.entries(&dirs.sdc), own, &dirs.dest, |p| {
+                hooks.identity(p)
+            }),
             first: HashMap::new(),
         })
     }
@@ -1819,7 +1854,9 @@ impl<'a> ArchiveCheck<'a> {
                 continue;
             };
             // A peer-protected slot can be stale. Only the main slot is certain before the fill.
-            if !name.eq_ignore_ascii_case(&main) && self.claims.protect(name) {
+            if !name.eq_ignore_ascii_case(&main)
+                && self.claims.protect(name, |p| hooks.identity(p)).is_some()
+            {
                 continue;
             }
             if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
@@ -1849,34 +1886,33 @@ impl<'a> ArchiveCheck<'a> {
         warnings: &mut Vec<String>,
     ) -> Result<Vec<HeldArchive>, CreateError> {
         let wrote: HashSet<_> = names.iter().map(|s| s.to_ascii_lowercase()).collect();
-        let stale = self
+        let stale: Vec<(&String, Option<record::Kept>)> = self
             .record
             .iter()
             .flat_map(|r| &r.files)
             .map(|f| &f.file)
-            .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()));
-        let relevant = || names.iter().chain(stale.clone()).map(String::as_str);
+            .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()))
+            .map(|name| (name, self.claims.protect(name, |p| hooks.identity(p))))
+            .collect();
+        let relevant = || {
+            names
+                .iter()
+                .chain(stale.iter().map(|(name, _)| *name))
+                .map(String::as_str)
+        };
         let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
         self.refuse_conflicts(&self.inventory, relevant())?;
         self.refuse_conflicts(&current, relevant())?;
         let mut approved = Vec::new();
         let mut late = Vec::new();
         let mut refusals = Vec::new();
-        for (name, written) in names
-            .iter()
-            .map(|name| (name, true))
-            .chain(stale.clone().map(|name| (name, false)))
-        {
-            if !written && self.claims.protect(name) {
-                let records = self.claims.records(name);
-                let reason = if records.is_empty() {
-                    "its ownership could not be checked".into()
-                } else {
-                    format!("also listed by {}", records.join(", "))
-                };
-                warnings.push(format!(
-                    "{name} is no longer written and was kept ({reason})"
-                ));
+        for (name, written, kept) in names.iter().map(|name| (name, true, None)).chain(
+            stale
+                .iter()
+                .map(|(name, kept)| (*name, false, kept.as_ref())),
+        ) {
+            if let Some(kept) = kept {
+                warnings.push(kept_live(name, kept));
                 continue;
             }
             let key = name.to_ascii_lowercase();
@@ -2025,7 +2061,7 @@ impl<'a> ArchiveCheck<'a> {
             let name = archive_name(&path);
             if regular
                 && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
-                && self.claims.records(name).is_empty()
+                && self.claims.protect(name, |p| hooks.identity(p)).is_none()
             {
                 warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
             }
@@ -2037,6 +2073,14 @@ fn archive_name(path: &Path) -> &str {
     path.file_name()
         .and_then(|n| n.to_str())
         .expect("an archive path has a UTF-8 file name")
+}
+
+/// The warning for a stale output that another record claims or whose ownership is uncertain (Note IL6).
+fn kept_live(name: &str, kept: &record::Kept) -> String {
+    format!(
+        "{name} is no longer written and was kept ({})",
+        kept.reason()
+    )
 }
 
 fn warn_kept_stale(warnings: &mut Vec<String>, name: &str) {

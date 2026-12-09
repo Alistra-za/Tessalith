@@ -1543,6 +1543,89 @@ fn interrupted_create_keeps_a_loader_claimed_by_another_pack() {
     );
     assert!(result.pack.removed.is_empty());
     assert_eq!(fx.record_files(), ["X.bsa"]);
+    let kept: Vec<_> = result
+        .pack
+        .warnings
+        .iter()
+        .filter(|w| w.contains("X1.esp"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        kept,
+        ["X1.esp is no longer written and was kept (also listed by pack-x1.json)"]
+    );
+}
+
+#[test]
+fn interrupted_create_keeps_a_loader_another_pack_records_under_another_name() {
+    // The seam stands for a Windows short name: the peer's `Y.esp` opens the file that lists as `X1.esp`. Without it,
+    // the peer's lookup fails, and the loader is kept as unchecked.
+    for alias in [true, false] {
+        let fx = Fx::new();
+        fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+        fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+        create_crash(&fx, Step::A);
+        assert_eq!(fx.record_files(), ["X.bsa", "X1.bsa", "X1.esp"]);
+
+        let pack_input = fx.root.join("PackMod");
+        let texture = pack_input.join(r"textures\a\t.dds");
+        std::fs::create_dir_all(texture.parent().unwrap()).unwrap();
+        std::fs::write(texture, noise(4000, 2)).unwrap();
+        pack(
+            &PackOptions {
+                input: pack_input,
+                name: "Y".into(),
+                dest: fx.dest.clone(),
+                max_size: DEFAULT_MAX_SIZE,
+                keep_main_free: false,
+                loader_plugin: true,
+            },
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap();
+        let peer_loader = fx.dest.join("Y.esp");
+        let identity_as = if alias {
+            std::fs::rename(&peer_loader, fx.dest.join("X1.esp")).unwrap();
+            vec![(peer_loader, Some(fx.dest.join("X1.esp")))]
+        } else {
+            std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+            vec![(peer_loader, None)]
+        };
+
+        fx.remove(r"meshes\a\b.nif");
+        let mut o = fx.opts();
+        o.max_size = kill_cap();
+        let result = hooked(
+            &o,
+            TestHooks {
+                identity_as,
+                ..TestHooks::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN, "alias {alias}");
+        assert!(result.pack.removed.is_empty(), "alias {alias}");
+        assert_eq!(fx.record_files(), ["X.bsa"]);
+        let reason = if alias {
+            "also listed by pack-y.json"
+        } else {
+            "its ownership could not be checked"
+        };
+        let kept: Vec<_> = result
+            .pack
+            .warnings
+            .iter()
+            .filter(|w| w.contains("X1.esp"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            kept,
+            [format!(
+                "X1.esp is no longer written and was kept ({reason})"
+            )]
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Archives
+
+- Pack and Create keep a stale plugin or archive that another pack's record lists under another name for the same file, such as a Windows short name, and Create says which stale plugins it kept and why.
+
 ## 3.4.0
 
 ### Main
