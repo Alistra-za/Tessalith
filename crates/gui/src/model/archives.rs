@@ -3668,10 +3668,11 @@ impl ArchivesModel {
     }
 
     /// The window's close request: true while a job runs, and then the close waits. The page asks Stop and close or
-    /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended.
+    /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended. Also true,
+    /// asking nothing, while a recovery report that took the place of a Stop and close is still to be shown (IQ5).
     pub fn blocks_close(&mut self) -> bool {
         if !self.job_running() {
-            return false;
+            return self.show_create;
         }
         if self.job_stopping() {
             self.close_after = true;
@@ -3710,6 +3711,12 @@ impl ArchivesModel {
     /// Create, which the app must show whichever view is up (fix-r1 F5).
     pub fn take_show_create(&mut self) -> bool {
         std::mem::take(&mut self.show_create)
+    }
+
+    /// Tests: the job's worker has returned, so its result (its last send) waits in the channel for the next poll.
+    #[cfg(feature = "test-hooks")]
+    pub fn job_result_queued(&self) -> bool {
+        self.worker.as_ref().is_some_and(|h| h.is_finished())
     }
 
     /// Drains the job's channel; true when something changed. A worker that ends without its result is

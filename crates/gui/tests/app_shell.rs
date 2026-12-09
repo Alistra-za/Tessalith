@@ -2842,6 +2842,112 @@ fn a_close_after_a_queued_result_goes_through() {
     assert!(held.is_empty(), "closes held by an ended job: {held:#?}");
 }
 
+/// Ruling C9: an extract or a Create whose result is already queued when the close comes has ended for that close, so
+/// the close goes through, shown or minimized. A recovery report queued behind a Stop and close still holds the new
+/// close once and is shown (Note IQ5), without a question and without closing.
+#[test]
+fn a_close_after_a_queued_archive_result_goes_through() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (job, minimized) in [
+        ("extract", false),
+        ("extract", true),
+        ("create", false),
+        ("create", true),
+        ("recovery", false),
+        ("recovery", true),
+    ] {
+        let case = format!("{job}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        let release = match job {
+            "extract" => {
+                app_harness::settle(&mut h, 3);
+                archive_open(&mut h, small_archive(d.path()));
+                held_extract(&mut h, d.path().join("out"))
+            }
+            _ => held_create(&mut h, d.path(), job == "recovery"),
+        };
+        if job == "recovery" {
+            close_event(&mut h);
+            h.run_steps(2);
+            support::widget(&h, Role::Button, "Stop and close").click();
+            h.run_steps(1);
+            assert!(h.state().archives.job_stopping(), "{case}: premise");
+        }
+        header::set_meshes_view(&h.ctx, false);
+        h.run_steps(1);
+        release.send(()).unwrap();
+        // No frame from here on: the result waits in the channel.
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().archives.job_result_queued() {
+            assert!(
+                Instant::now() < end,
+                "{case}: the job did not end within 30 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            h.state().archives.job_running(),
+            "{case}: premise: not polled yet"
+        );
+        let cmds = if minimized {
+            root_commands(&app_harness::logic_only(&mut h, &minimized_close()))
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            viewport_commands(&h).to_vec()
+        };
+        let want = usize::from(job == "recovery");
+        if cancels(&cmds) != want {
+            wrong.push(format!(
+                "{case}: {} CancelClose, want {want}",
+                cancels(&cmds)
+            ));
+        }
+        let a = &h.state().archives;
+        let ended = match job {
+            "extract" => matches!(a.job, Job::Extracted { .. }),
+            "create" => matches!(a.job, Job::Created { result: Ok(_), .. }),
+            _ => matches!(
+                a.job,
+                Job::Created {
+                    result: Err(CreateFailure::Moved(_)),
+                    ..
+                }
+            ),
+        };
+        if !ended {
+            wrong.push(format!(
+                "{case}: the close was judged before the result was taken"
+            ));
+        }
+        if job == "recovery" {
+            if minimized {
+                assert!(
+                    cmds.contains(&ViewportCommand::Minimized(false)),
+                    "{case}: the held close restores the window: {cmds:?}"
+                );
+            }
+            // The drawn frame that follows shows the report, asks nothing and does not close.
+            h.run_steps(1);
+            assert!(archives_on(&h), "{case}: the report is shown");
+            assert!(!h.state().archives.close_question, "{case}: no question");
+            h.get_by_label_contains("Run the same create again to finish.");
+            let mut closed = sent(&h, is_close);
+            for _ in 0..3 {
+                h.run_steps(1);
+                closed |= sent(&h, is_close);
+            }
+            assert!(!closed, "{case}: the report keeps the window open");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
 /// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
 /// Minimized, eframe runs only `App::logic` for the close (tB3 I1): that pass cancels it and restores the window, and
@@ -3534,6 +3640,15 @@ fn tab_with_the_close_prompt_up_stays_on_its_two_buttons() {
 /// Archives on Create, a Create of a mod folder in `dir` that ends in a recovery report (`CreateError::Moved`), held
 /// after its first file; the returned sender lets it finish.
 fn held_moved_create(h: &mut app_harness::H, dir: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    held_create(h, dir, true)
+}
+
+/// `held_moved_create`, or with `moved` false a Create that ends as it would (a successful run).
+fn held_create(
+    h: &mut app_harness::H,
+    dir: &std::path::Path,
+    moved: bool,
+) -> std::sync::mpsc::Sender<()> {
     use sdc_gui::model::archives::{Job, PageTab};
     use vfs::archive::CreateError;
     use vfs::pack::PackError;
@@ -3547,7 +3662,7 @@ fn held_moved_create(h: &mut app_harness::H, dir: &std::path::Path) -> std::sync
     a.set_create_input(input);
     a.create.dest = Some(dir.join("out"));
     a.hold_after_first_file = Some(hold);
-    a.create_result_override = Some(CreateError::Moved {
+    a.create_result_override = moved.then(|| CreateError::Moved {
         cause: Box::new(CreateError::Pack(PackError::Io {
             path: dir.join("out/MyMod.bsa"),
             source: std::io::Error::other("archive move failed"),
