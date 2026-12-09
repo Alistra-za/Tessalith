@@ -5698,6 +5698,153 @@ fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
     assert_eq!(options.exclude_except, ["keep.psd"]);
     release.send(()).unwrap();
     wait(&mut b, "the create", created);
+
+    // tC6-r1 I1: B changes both rules; A types its leave-out rule away and back to the text it saved (the merge base
+    // too) and leaves its still-pack box alone.
+    let b_rules = |b: &mut Ha, exclude: &[&str], except: &[&str]| {
+        let m = &mut b.state_mut().model;
+        m.settings.archives.exclude = exclude.iter().map(|s| s.to_string()).collect();
+        m.settings.archives.exclude_except = except.iter().map(|s| s.to_string()).collect();
+        m.save_settings();
+    };
+    b_rules(&mut b, &["*.tga"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        rules(&["*.tga"], &["*.dds"]),
+        "premise"
+    );
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.bmp"]);
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    let held_options = |a: &mut Ha, dest: &str| {
+        set_dest(a, fx.dir.path().join(dest));
+        let release = held_create(a, |app: &mut SdcApp, hold| {
+            hold_page(&mut app.archives, hold)
+        });
+        let Job::Creating { options, .. } = &a.state().archives.job else {
+            panic!("the create is not running");
+        };
+        let ran = (options.exclude.clone(), options.exclude_except.clone());
+        release.send(()).unwrap();
+        wait(a, "the create", created);
+        ran
+    };
+    let ran = held_options(&mut a, "out-a2");
+    let mine = rules(&["*.psd"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        mine,
+        "A's edit wins; B's rule stays in A's untouched box"
+    );
+    assert_eq!(ran, (mine.exclude.clone(), mine.exclude_except.clone()));
+
+    // A7: that save took A's edit, so A's next Create, with the box untouched since, takes B's newer rule.
+    b_rules(&mut b, &["*.png"], &["*.dds"]);
+    let ran = held_options(&mut a, "out-a3");
+    let theirs = rules(&["*.png"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        theirs,
+        "A's saved edit is not an edit any more"
+    );
+    assert_eq!(ran, (theirs.exclude.clone(), theirs.exclude_except.clone()));
+}
+
+/// Points the app's Create at a fresh destination, where a run asks no replacement question.
+fn set_dest(h: &mut Ha, dest: PathBuf) {
+    h.state_mut().archives.create.dest = Some(dest);
+    h.run_steps(3);
+    wait(h, "the count", count_done);
+}
+
+/// tC6-r1 I1: a box typed empty again is an edit, and its empty list wins over another window's rules.
+#[test]
+fn an_emptied_rule_box_wins_over_another_windows_rules() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["*.tga"], &["*.dds"]);
+    b.save_settings();
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &[]);
+    wait(&mut a, "the count", ready);
+    let release = held_create(&mut a, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, rules(&[], &["*.dds"]));
+    let Job::Creating { options, .. } = &a.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert!(options.exclude.is_empty(), "{:?}", options.exclude);
+    assert_eq!(options.exclude_except, ["*.dds"]);
+    release.send(()).unwrap();
+    wait(&mut a, "the create", created);
+}
+
+/// How the warning of a Create that a saved rule stopped starts.
+const CREATE_REFUSED: &str = "Create did not start";
+
+/// tC6-r1 m1: a rule Create refuses, saved by another window in a box this one left alone, stops the Create before
+/// `gui.toml` is written, and says so; this window's edit is kept for the next Create.
+#[test]
+fn a_refused_rule_from_another_window_writes_nothing() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["*.tga"], &["a**b"]);
+    b.save_settings();
+    assert_eq!(saved(&path).archives.exclude_except, ["a**b"], "premise");
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut a, "the count", ready);
+    let before = std::fs::read(&path).unwrap();
+    a.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    a.run_steps(3);
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "gui.toml was written"
+    );
+    // A pin: the run's own check refused the copied rule before this change too.
+    assert!(
+        matches!(a.state().archives.job, Job::Idle),
+        "a pack started"
+    );
+    // A Label's text is its AccessKit value.
+    let shown = a
+        .get_by_label_contains(CREATE_REFUSED)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains("\"But still pack\"") && shown.contains("\"a**b\""),
+        "{shown}"
+    );
+    // A8: the refused Create's edit stays out of the window's settings, so a later unrelated save does not publish it.
+    let a_model = &mut a.state_mut().model;
+    a_model
+        .settings
+        .push_recent(PathBuf::from("D:\\Mods\\FromA"));
+    a_model.save_settings();
+    assert_eq!(saved(&path).archives, rules(&["*.tga"], &["a**b"]));
+
+    // B saves a rule Create takes; A's edit, kept through the refusal, still wins.
+    b.settings.archives.exclude_except = vec!["keep.psd".into()];
+    b.save_settings();
+    let release = held_create(&mut a, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, rules(&["*.psd"], &["keep.psd"]));
+    let Job::Creating { options, .. } = &a.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude, ["*.psd"]);
+    assert_eq!(options.exclude_except, ["keep.psd"]);
+    release.send(()).unwrap();
+    wait(&mut a, "the create", created);
 }
 
 #[test]

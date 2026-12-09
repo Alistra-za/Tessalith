@@ -170,6 +170,11 @@ pub struct CreateDraft {
     pub exclude_text: String,
     pub except_text: String,
     pub exclude_files: Vec<String>,
+    /// The leave-out box was typed in since a save last took its rules: Create's save keeps them over another
+    /// window's, even when they equal the saved ones (Note IQ7). Only the box's own text edit sets it.
+    pub exclude_edited: bool,
+    /// [`Self::exclude_edited`] for the still-pack box.
+    pub except_edited: bool,
 }
 
 impl Default for CreateDraft {
@@ -184,6 +189,8 @@ impl Default for CreateDraft {
             exclude_text: String::new(),
             except_text: String::new(),
             exclude_files: Vec::new(),
+            exclude_edited: false,
+            except_edited: false,
         }
     }
 }
@@ -3247,7 +3254,8 @@ impl ArchivesModel {
     }
 
     /// The Create button's request, for `SdcApp::ui`: the leave-out and still-pack boxes' rules when the draft passes the
-    /// tab's checks (the app saves them, then calls `start_create`), else `None` and nothing to save.
+    /// tab's checks (the app saves them, then calls `start_create_with` with the rules the save took), else `None` and
+    /// nothing to save.
     pub fn take_create_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         if !std::mem::take(&mut self.create_request) || self.create_problem().is_some() {
             return None;
@@ -3258,10 +3266,18 @@ impl ArchivesModel {
         ))
     }
 
-    /// Runs the draft on the "archive-create" thread. Nothing starts while `create_problem` has a reason. Browse is
-    /// closed first when its archive lies in the destination (or either folder cannot be resolved): a publish cannot
-    /// replace an archive another handle holds open. The picked files go with this run.
+    /// [`Self::start_create_with`] with the boxes' own rules.
     pub fn start_create(&mut self) {
+        let exclude = rule_lines(&self.create.exclude_text);
+        let exclude_except = rule_lines(&self.create.except_text);
+        self.start_create_with(exclude, exclude_except);
+    }
+
+    /// Runs the draft with these leave-out and still-pack rules on the "archive-create" thread (the app passes the
+    /// lists its save published, Note IQ7). Nothing starts while `create_problem` has a reason. Browse is closed first
+    /// when its archive lies in the destination (or either folder cannot be resolved): a publish cannot replace an
+    /// archive another handle holds open. The picked files go with this run.
+    pub fn start_create_with(&mut self, exclude: Vec<String>, exclude_except: Vec<String>) {
         if self.create_problem().is_some() {
             return;
         }
@@ -3281,8 +3297,8 @@ impl ArchivesModel {
             max_size,
             mode: d.mode,
             loader_plugin: d.loader_plugin,
-            exclude: rule_lines(&d.exclude_text),
-            exclude_except: rule_lines(&d.except_text),
+            exclude,
+            exclude_except,
             exclude_files: d.exclude_files.clone(),
         };
         let shown = match &self.browse {
@@ -3938,6 +3954,124 @@ impl ArchivesModel {
     }
 }
 
+/// The rules of the Create boxes the user edited (`ArchivesModel::take_create_request`'s lists); `None` for a box left
+/// alone. An emptied box is `Some` of no rules.
+pub struct CreateRuleEdits {
+    pub exclude: Option<Vec<String>>,
+    pub exclude_except: Option<Vec<String>>,
+}
+
+/// The rules a Create runs with after its save ([`super::AppModel::save_create_rules`]).
+pub struct CreateRules {
+    pub exclude: Vec<String>,
+    pub exclude_except: Vec<String>,
+    /// A save took them (or there is no settings file): the boxes' edits are spent.
+    pub saved: bool,
+}
+
+/// How the warning of a Create that a saved rule stopped begins.
+pub const CREATE_REFUSED: &str = "Create did not start";
+
+/// `a`'s rules with `edits` over them, each list as its box would read it (`rule_lines`), or the warning for the
+/// first rule Create would refuse (`check_exclude`, as `vfs::pack` checks each rule).
+pub(crate) fn create_rules_over(
+    a: &mut crate::settings::ArchivesSettings,
+    edits: &CreateRuleEdits,
+) -> Result<(), String> {
+    for (title, list, edit) in [
+        ("Leave out", &mut a.exclude, &edits.exclude),
+        (
+            "But still pack",
+            &mut a.exclude_except,
+            &edits.exclude_except,
+        ),
+    ] {
+        if let Some(rules) = edit {
+            list.clone_from(rules);
+        }
+        *list = rule_lines(&list.join("\n"));
+        if let Some(e) = list.iter().find_map(|r| check_exclude(r).err()) {
+            return Err(format!(
+                "{CREATE_REFUSED}: gui.toml's \"{title}\" rules, saved outside this window, are refused: {e}. Type \
+                 the rules you want in that box, then click Create again."
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl super::AppModel {
+    /// Create's save of its two rule boxes (tC6-r1 I1, m1; Note IQ7). Every merged candidate, the retry's too, takes
+    /// the boxes in `edits` as they are, and both lists are checked as Create checks them before anything is
+    /// written. `None`: a rule was refused, nothing was written, these settings are as they were and the warning is
+    /// shown. Otherwise the rules Create runs with: the published ones; with no settings file, these settings' with
+    /// the edits over them; after a failed write (warned as `save_settings` warns), this window's own, edits kept.
+    pub fn save_create_rules(&mut self, edits: &CreateRuleEdits) -> Option<CreateRules> {
+        let Some(path) = self.settings_path.clone() else {
+            let own = self.own_create_rules(edits)?;
+            let ran = CreateRules::of(&own, true);
+            self.settings.archives = own;
+            return Some(ran);
+        };
+        let outcome = self
+            .settings
+            .save_merged_finishing(&path, &mut self.settings_base, |s| {
+                create_rules_over(&mut s.archives, edits)
+            });
+        match outcome {
+            Ok(Ok(saved)) => {
+                self.settings_error = None;
+                for note in saved.notes() {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, note);
+                }
+                Some(CreateRules::of(&self.settings.archives, true))
+            }
+            Ok(Err(why)) => {
+                self.messages
+                    .notify(super::messages::Severity::Warning, why);
+                None
+            }
+            Err(e) => {
+                let text = format!("gui.toml: could not save: {e}");
+                if self.settings_error.as_ref() != Some(&text) {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, text.clone());
+                    self.settings_error = Some(text);
+                }
+                let own = self.own_create_rules(edits)?;
+                Some(CreateRules::of(&own, false))
+            }
+        }
+    }
+
+    /// These settings' rules with `edits` over them, or `None` with the warning shown.
+    fn own_create_rules(
+        &mut self,
+        edits: &CreateRuleEdits,
+    ) -> Option<crate::settings::ArchivesSettings> {
+        let mut own = self.settings.archives.clone();
+        match create_rules_over(&mut own, edits) {
+            Ok(()) => Some(own),
+            Err(why) => {
+                self.messages
+                    .notify(super::messages::Severity::Warning, why);
+                None
+            }
+        }
+    }
+}
+
+impl CreateRules {
+    fn of(a: &crate::settings::ArchivesSettings, saved: bool) -> CreateRules {
+        CreateRules {
+            exclude: a.exclude.clone(),
+            exclude_except: a.exclude_except.clone(),
+            saved,
+        }
+    }
+}
+
 impl Drop for ArchivesModel {
     fn drop(&mut self) {
         // The survey checks its flag before each entry (and every 10 ms while a test holds it), so the join is short.
@@ -3994,6 +4128,30 @@ mod survey_rows_tests {
         tx.send(SurveyMsg::Done(Ok(Survey::default()))).unwrap();
         m.poll();
         assert_eq!(m.rows_built(), built + 1, "a result rebuilds the rows once");
+    }
+}
+
+#[cfg(test)]
+mod create_rules_tests {
+    use super::*;
+
+    /// Note IQ7: a list a box left alone takes from `gui.toml` is saved and run as the box reads it, so a hand-edited
+    /// rule with spaces or a blank entry runs as the box shows it. Catches a step that saves and runs the file's raw
+    /// list (the blank entry is then refused, and " *.psd " matches no file).
+    #[test]
+    fn an_untouched_list_is_taken_as_its_box_reads_it() {
+        let mut a = crate::settings::ArchivesSettings {
+            exclude: vec![" *.psd ".into(), String::new(), "source\\**".into()],
+            exclude_except: vec!["keep.psd".into()],
+            ..Default::default()
+        };
+        let edits = CreateRuleEdits {
+            exclude: None,
+            exclude_except: Some(Vec::new()),
+        };
+        assert_eq!(create_rules_over(&mut a, &edits), Ok(()));
+        assert_eq!(a.exclude, ["*.psd", "source\\**"]);
+        assert!(a.exclude_except.is_empty(), "the emptied box's edit");
     }
 }
 

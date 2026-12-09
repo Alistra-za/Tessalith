@@ -11,6 +11,8 @@
 - A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does.
 - After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes.
 - An open Pack window no longer covers the Archives close question: it steps aside until you answer, then comes back as you left it.
+- With two Tessalith windows open, Create keeps the leave-out and still-pack rules you typed, even rules typed back to what was saved or a box you emptied, while a box you left alone takes the other window's newer rules.
+- Create no longer saves a rule it cannot use: when another window left one in gui.toml, Create stops before writing anything and names the box and the rule.
 
 ## 3.4.0
 

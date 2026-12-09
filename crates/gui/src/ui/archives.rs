@@ -1737,19 +1737,21 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             "Leave out (one pattern per line)",
             EXCLUDE_NAME,
             &mut d.exclude_text,
+            &mut d.exclude_edited,
             RuleKind::Exclude,
         ),
         (
             "But still pack",
             EXCEPT_NAME,
             &mut d.except_text,
+            &mut d.except_edited,
             RuleKind::Except,
         ),
     ];
     // The still-pack count is of the files a leave-out pattern matched, so it needs both texts' rows.
     let exclude_current = std::cell::Cell::new(true);
     ui.horizontal_top(|ui| {
-        for (title, name, text, kind) in boxes {
+        for (title, name, text, edited, kind) in boxes {
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1767,7 +1769,9 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                                     .desired_rows(4)
                                     .desired_width(f32::INFINITY),
                             );
-                            super::name_input(r, name);
+                            // Latched until a save takes it: a discarded pass of this frame, and every later frame,
+                            // draws the box with no change (Note IQ7).
+                            *edited |= super::name_input(r, name).changed();
                         });
                     // The rows are the old text's until `refresh_check` runs on the next frame.
                     let current = m.rows_current(kind, text);
