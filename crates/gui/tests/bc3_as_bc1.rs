@@ -323,10 +323,13 @@ alpha.policy = "remove"
     assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
 }
 
-/// t2 F2 (Note NH6): a Copy that lands another alpha policy does not trust a 1-bit alpha a rule layered on the
-/// destination, on a marked BC3 (fixture 1) and on an ordinary BC3 (fixture 2), so Channel weighted is written. The
-/// controls keep the lock for a destination's own 1-bit alpha (`OWN`) and for a Copy that keeps the alpha policy
-/// (`TWIN`, copied from `SAME`, whose policy is the destination's).
+/// Note NH6 as amended, t2 F2: a Copy whose alpha policy crosses `remove` does not trust a 1-bit alpha a rule
+/// layered on the destination when it judges Channel, on a marked BC3 (`DEST`, fixture 1), an ordinary BC3 (`DEST`,
+/// fixture 2) and a plain BC1 whose first plan locks Channel (`PLAIN`, through the HS8 retry), so Channel weighted is
+/// written. The controls keep the lock for a destination's own 1-bit alpha (`OWN`), for a Copy that keeps the alpha
+/// policy (`TWIN`, copied from `SAME`), for an explicit 1-bit alpha in the same Copy (`PIN`, from `PIN_SRC`; NH6) and
+/// for a policy move that does not cross `remove` (`NOCROSS`, from `CUT_SRC`; fixture 2 only, as every move from
+/// fixture 1's `remove` crosses it).
 #[test]
 fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_channel() {
     use engine::presets::Provenance;
@@ -337,16 +340,24 @@ fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_chan
     const OWN: &str = "own.png";
     const TWIN: &str = "twin.png";
     const SAME: &str = "same.png";
+    const PLAIN: &str = "plain.png";
+    const PIN: &str = "pin.png";
+    const PIN_SRC: &str = "pin_src.png";
+    const NOCROSS: &str = "nocross.png";
+    const CUT_SRC: &str = "cut_src.png";
     // Collected, so one run shows both fixtures' results.
     let mut misses: Vec<String> = vec![];
-    // (the rule's alpha match, the destinations' policy, `SRC`'s policy, whether the destination is marked)
-    for (matcher, dest_alpha, src_alpha, marked) in [
-        ("none", "remove", "blend", true),
-        ("varying", "blend", "remove", false),
+    // (the rule's alpha match, the destinations' policy, `SRC`'s policy, whether `DEST` is marked, the policy
+    // `CUT_SRC` lands on `NOCROSS` without crossing `remove`)
+    for (matcher, dest_alpha, src_alpha, marked, nocross) in [
+        ("none", "remove", "blend", true, None),
+        ("varying", "blend", "remove", false, Some("cutout")),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("textures");
-        for key in [DEST, SRC, OWN, TWIN, SAME] {
+        for key in [
+            DEST, SRC, OWN, TWIN, SAME, PLAIN, PIN, PIN_SRC, NOCROSS, CUT_SRC,
+        ] {
             support::half_alpha(&root.join(key));
         }
         let entry = |key: &str, format: &str, alpha: &str, extra: &str| {
@@ -356,19 +367,38 @@ fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_chan
             )
         };
         let channel = "encoder.bc1_weights = \"channel\"\n";
-        let config = format!(
+        let mut config = format!(
             "target = \"cs\"\n\n[[rules]]\nmatch = {{ alpha = \"{matcher}\" }}\n\
-             overrides = {{ encoder = {{ bc1_alpha = true }} }}\n{}{}{}{}{}",
+             overrides = {{ encoder = {{ bc1_alpha = true }} }}\n"
+        );
+        for e in [
             entry(DEST, "bc3", dest_alpha, ""),
             entry(TWIN, "bc3", dest_alpha, ""),
+            entry(PIN, "bc3", dest_alpha, ""),
             entry(OWN, "bc3", dest_alpha, "encoder.bc1_alpha = true\n"),
+            entry(PLAIN, "bc1", dest_alpha, ""),
             entry(SRC, "bc1", src_alpha, channel),
             entry(SAME, "bc1", dest_alpha, channel),
-        );
+            entry(
+                PIN_SRC,
+                "bc1",
+                src_alpha,
+                &format!("encoder.bc1_alpha = true\n{channel}"),
+            ),
+        ] {
+            config.push_str(&e);
+        }
+        if let Some(cut) = nocross {
+            config.push_str(&entry(NOCROSS, "bc3", dest_alpha, ""));
+            config.push_str(&entry(CUT_SRC, "bc1", cut, channel));
+        }
         std::fs::write(root.join("sdc.toml"), config).unwrap();
         let mut m = support::opened_as_the_app(root, dir.path().join("export"));
         let job = |m: &AppModel, k: &str| m.item(k).unwrap().job.clone().unwrap();
-        for k in [DEST, TWIN, OWN] {
+        let bc3s = [DEST, TWIN, PIN, OWN]
+            .into_iter()
+            .chain(nocross.map(|_| NOCROSS));
+        for k in bc3s {
             let j = job(&m, k);
             let ruled = matches!(j.provenance.get(ONE_BIT), Some(Provenance::Rule(_)));
             assert_eq!(ruled, k != OWN, "{matcher} {k}: {:?}", j.provenance);
@@ -385,16 +415,44 @@ fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_chan
                 assert!(j.profile.encoder.bc1_alpha, "{matcher} {k}");
             }
         }
-        for k in [SRC, SAME] {
+        let j = job(&m, PLAIN);
+        assert!(
+            matches!(j.provenance.get(ONE_BIT), Some(Provenance::Rule(_)))
+                && j.profile.format == Format::Bc1
+                && j.bc1_alpha_before_storage.is_none()
+                && j.profile.bc1_one_bit_alpha(),
+            "{matcher} {PLAIN}: {:?}",
+            j.provenance
+        );
+        // Channel reaches `PLAIN` only through the HS8 retry: its first plan locks it.
+        assert_eq!(
+            plan_bulk_edit(
+                &m,
+                &[PLAIN.to_string()],
+                BC1_WEIGHTING,
+                &BulkOp::Set(json!("channel"))
+            ),
+            [(PLAIN.into(), Change::Skip(BC1_CHANNEL_LOCK.into()))]
+        );
+        for k in [SRC, SAME, PIN_SRC]
+            .into_iter()
+            .chain(nocross.map(|_| CUT_SRC))
+        {
             assert_eq!(own(&m, k, BC1_WEIGHTING), Some(json!("channel")), "{k}");
         }
 
-        let fields = [
+        let copied = [
             "format".to_string(),
             "alpha.policy".into(),
             BC1_WEIGHTING.into(),
         ];
-        let mut copy = |from: &str, to: &str| {
+        let pinned = [
+            "format".to_string(),
+            "alpha.policy".into(),
+            ONE_BIT.into(),
+            BC1_WEIGHTING.into(),
+        ];
+        let mut copy = |from: &str, to: &str, fields: &[String]| {
             m.click_item(to, false, false);
             m.click_item(from, true, false);
             m.open_copy_settings();
@@ -404,42 +462,126 @@ fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_chan
                 "{matcher} {from}: {:?}",
                 m.dialog
             );
-            m.apply_copy_settings(from, &[to.into()], &fields);
+            m.apply_copy_settings(from, &[to.into()], fields);
             idle(&mut m);
             let j = job(&m, to);
             (
                 m.bulk.report.clone().unwrap(),
                 j,
                 own(&m, to, BC1_WEIGHTING),
+                own(&m, to, ONE_BIT),
             )
         };
 
-        let (report, j, weights) = copy(SRC, DEST);
-        assert_eq!(
-            (
-                j.profile.format,
-                j.profile.stores_bc3_colour_as_bc1(),
-                j.profile.encoder.bc1_alpha
-            ),
-            (Format::Bc1, false, false),
-            "{matcher}: the settled destination allows Channel. Report: {report}"
-        );
-        if report.contains(BC1_CHANNEL_LOCK) || weights != Some(json!("channel")) {
-            misses.push(format!("{matcher} {DEST}: {weights:?}; {report}"));
+        for to in [DEST, PLAIN] {
+            let (report, j, weights, _) = copy(SRC, to, &copied);
+            assert_eq!(
+                (
+                    j.profile.format,
+                    j.profile.stores_bc3_colour_as_bc1(),
+                    j.profile.encoder.bc1_alpha
+                ),
+                (Format::Bc1, false, false),
+                "{matcher} {to}: the settled destination allows Channel. Report: {report}"
+            );
+            if report.contains(BC1_CHANNEL_LOCK) || weights != Some(json!("channel")) {
+                misses.push(format!("{matcher} {to}: {weights:?}; {report}"));
+            }
         }
 
-        for (from, to) in [(SRC, OWN), (SAME, TWIN)] {
-            let (report, j, weights) = copy(from, to);
+        let mut locked = vec![
+            (SRC, OWN, &copied[..]),
+            (SAME, TWIN, &copied[..]),
+            (PIN_SRC, PIN, &pinned[..]),
+        ];
+        if nocross.is_some() {
+            locked.push((CUT_SRC, NOCROSS, &copied[..]));
+        }
+        for (from, to, fields) in locked {
+            let (report, j, weights, one_bit) = copy(from, to, fields);
             assert!(
                 j.profile.bc1_one_bit_alpha(),
                 "{matcher} {to}: the lock is right. Report: {report}"
             );
+            if to == PIN {
+                assert_eq!(one_bit, Some(json!(true)), "{matcher}: {report}");
+            }
             if !report.contains(BC1_CHANNEL_LOCK) || weights.is_some() {
                 misses.push(format!("{matcher} {to}: {weights:?}; {report}"));
             }
         }
     }
     assert!(misses.is_empty(), "{misses:#?}");
+}
+
+/// Note NH6 as amended, t2 F2: only the Channel verdict takes a rule's 1-bit alpha as dropped. A
+/// `glob` rule still matches after the Copy, so the destination stays a 1-bit BC1 cutout under the copied `blend`, and
+/// the coverage write the first plan skipped (the destination was `remove`) goes through the HS8 retry.
+#[test]
+fn copying_alpha_across_remove_still_writes_coverage_a_rules_one_bit_alpha_makes_a_cutout() {
+    use engine::presets::Provenance;
+
+    const DEST: &str = "rule/dest.png";
+    const SRC: &str = "src.png";
+    const COVERAGE: &str = "mips.coverage";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("textures");
+    support::half_alpha(&root.join(DEST));
+    support::half_alpha(&root.join(SRC));
+    std::fs::write(
+        root.join("sdc.toml"),
+        format!(
+            r#"
+target = "cs"
+
+[[rules]]
+match = {{ glob = "**/rule/**" }}
+overrides = {{ encoder = {{ bc1_alpha = true }} }}
+
+[files."{DEST}"]
+subtype = "diffuse"
+format = "bc1"
+color.tag = "unorm"
+alpha.policy = "remove"
+
+[files."{SRC}"]
+subtype = "diffuse"
+format = "bc1"
+color.tag = "unorm"
+alpha.policy = "blend"
+mips.coverage = "on"
+"#
+        ),
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root, dir.path().join("export"));
+    let j = m.item(DEST).unwrap().job.clone().unwrap();
+    assert!(
+        matches!(j.provenance.get(ONE_BIT), Some(Provenance::Rule(_)))
+            && j.profile.bc1_one_bit_alpha(),
+        "{:?}",
+        j.provenance
+    );
+    let cutout_only = "used only by cutout and cutout + blend";
+    assert_eq!(
+        plan_bulk_edit(&m, &[DEST.to_string()], COVERAGE, &BulkOp::Set(json!("on"))),
+        [(DEST.into(), Change::Skip(cutout_only.into()))]
+    );
+
+    m.apply_copy_settings(
+        SRC,
+        &[DEST.into()],
+        &["alpha.policy".into(), COVERAGE.into()],
+    );
+    idle(&mut m);
+    let report = m.bulk.report.clone().unwrap();
+    let j = m.item(DEST).unwrap().job.as_ref().unwrap();
+    assert!(
+        j.profile.bc1_one_bit_alpha() && j.profile.coverage_enabled(),
+        "the settled destination is a cutout. Report: {report}"
+    );
+    assert!(!report.contains(cutout_only), "{report}");
+    assert_eq!(own(&m, DEST, COVERAGE), Some(json!("on")), "{report}");
 }
 
 fn job(m: &AppModel) -> &ResolvedJob {
