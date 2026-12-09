@@ -24,7 +24,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP
 - GUI Meshes view: BA, BT, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, JL, JT, JU, JY, LD, LM, IG, LY
 - GUI Preview and 3D: N, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO
-- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO
+- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, IQ
 - modscan: BE, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, LY
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP
 - lz4f: IJ, LP
@@ -3074,6 +3074,10 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
 - **IP4 Alpha (agent ruling).** BC5 stores no alpha, and `FMT-BC5-NORMAL` used to be the only code that said so. A `pbr_normal` written as BC5 drops its alpha silently under the default `remove` and an explicit `remove` (P25: the specular is vanilla's, PBR does not read it). An explicit `alpha.policy = data` with BC5 raises `LOSS-ALPHA-DATA` (Blocking) when the source alpha is classified as varying (the code's own condition), because the user asked to keep what the format cannot hold; every other `pbr_normal` format keeps JS8's silence. FM21's "A PBR normal's alpha" item is amended to say so. The Alpha row's help and the Texture Types row say Data is not kept under BC5.
 - **IP5 Known limit: Tessalith's own 3D preview (agent ruling).** The set preview draws a BC5 `pbr_normal` dark: `set_preview.rs` samples BC5 as (r, g, 0, 1) and the pinned CS shaders (Note GT) predate PR 3385. The 2D preview rebuilds Z. Fixing it is NIF-team work (backlog row `pbr-bc5-preview`): rebuild Z for a two-channel PBR normal in the preview, or re-pin the CS shaders after the CS release.
 - **IP6 Known limit: which member a borrower reads (agent ruling).** The request names only the lender set, so with two normal members a BC5 pbr_normal on the member that is not lent can be blocked for a borrower that never reads it, and a BC7 TruePBR lender with an Advanced Skin borrower still lists BC5 in its pickers (the Problems row blocks it). Backlog row pbr-bc5-borrowed-item.
+
+## Note IQ - 3.4.1 Archives fixes (NIF team, 2026-12-08)
+
+- **IQ1 The scan row does not move keyboard focus (partB-r1 I1).** `ui::scan_feedback` skips one parent auto id (`skip_ahead_auto_ids(1)`) in the frames where the `textures-scan` panel is not drawn, so the Textures search field and the Archives Filter files field, which take auto ids after it, keep one id whether or not a mod scan is running and keep their focus when a scan starts or ends. The Archives table uses an id of its own and was never affected. It holds where `scan_feedback` is called every frame (the Textures view and Archives); the Meshes view calls it only when the centre is over Meshes.
 
 ## Note NN — BC6H Max refine in the ISPC kernel (owner + controller, 2026-12-07)
 

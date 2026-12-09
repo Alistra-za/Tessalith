@@ -973,6 +973,93 @@ fn a_running_scan_shows_progress_and_cancel_in_archives() {
     assert!(h.query_by_label("Scanning mods").is_none());
 }
 
+/// Focus the input `name`, show then hide the scan row, send one character and say which field took it. The scan row
+/// is a panel drawn only while scanning: its presence must not shift the auto ids of the fields below it (partB-r1 I1).
+fn typed_after_scan_row(h: &mut app_harness::H, role: egui::accesskit::Role, name: &str) -> bool {
+    support::widget(h, role, name).focus();
+    app_harness::settle(h, 2);
+    assert!(
+        support::widget(h, role, name).is_focused(),
+        "premise: {name} has focus"
+    );
+    for on in [true, false] {
+        h.state_mut().meshes.set_scanning_for_test(on);
+        h.state_mut().meshes.progress = on.then_some(("Reading", 3, 10));
+        h.run_steps(3);
+    }
+    h.event(egui::Event::Text("q".into()));
+    h.run_steps(2);
+    support::widget(h, role, name).is_focused()
+        && support::widget(h, role, name).value().as_deref() == Some("q")
+}
+
+#[test]
+fn the_scan_row_keeps_the_textures_search_focus() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness_no_mo2(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h));
+    let role = egui::accesskit::Role::TextInput;
+    assert!(
+        typed_after_scan_row(&mut h, role, "Search textures"),
+        "the Search textures field kept the key"
+    );
+}
+
+/// The Archives filter and, as a control, the single table widget (its id comes from the stable scope id).
+#[test]
+fn the_scan_row_keeps_the_archives_filter_and_table_focus() {
+    use bsa_fixture::{build, noise, Rec};
+    use sdc_gui::model::archives::Browse;
+    app_data();
+    let mut h = app_harness::plain_harness_no_mo2(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = tempfile::tempdir().unwrap();
+    let bsa = a.path().join("t.bsa");
+    let (x, y) = (noise(50, 1), noise(50, 2));
+    let recs = [
+        Rec {
+            folder: b"textures",
+            file: b"a.dds",
+            data: &x,
+            lz4: false,
+        },
+        Rec {
+            folder: b"textures",
+            file: b"b.dds",
+            data: &y,
+            lz4: false,
+        },
+    ];
+    std::fs::write(&bsa, build(&recs, true, false, 0x2)).unwrap();
+    h.state_mut().archives.open(bsa);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !matches!(&h.state().archives.browse, Browse::Open(o) if o.sizes_done) {
+        assert!(std::time::Instant::now() < end, "the archive never opened");
+        app_harness::settle(&mut h, 1);
+    }
+    let name = sdc_gui::ui::archives::FILTER_NAME;
+    assert!(
+        typed_after_scan_row(&mut h, egui::accesskit::Role::TextInput, name),
+        "the Filter files field kept the key"
+    );
+    // Control (passes on the old code): the table keeps focus across the same toggle.
+    let table = sdc_gui::ui::archives::TABLE_NAME;
+    support::widget(&h, egui::accesskit::Role::ListBox, table).focus();
+    app_harness::settle(&mut h, 2);
+    assert!(support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused());
+    for on in [true, false] {
+        h.state_mut().meshes.set_scanning_for_test(on);
+        h.run_steps(3);
+    }
+    assert!(
+        support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused(),
+        "the table kept focus"
+    );
+}
+
 #[test]
 fn undo_and_redo_are_off_in_archives() {
     // A NIF edit in the Meshes history, with Meshes under Archives.

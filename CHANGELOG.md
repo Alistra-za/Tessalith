@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Archives
+
+- The file filter and the texture search keep the keyboard when a mod scan starts or ends.
+
 ## 3.4.0
 
 ### Main
