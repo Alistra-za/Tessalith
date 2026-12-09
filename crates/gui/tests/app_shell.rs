@@ -2648,6 +2648,46 @@ fn minimized_close() -> egui::RawInput {
     raw
 }
 
+/// The root viewport's commands from a logic-only pass.
+fn root_commands(out: &egui::LogicOutput) -> Vec<ViewportCommand> {
+    out.viewport_commands
+        .get(&egui::ViewportId::ROOT)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Note IQ4: with no archive job, a close asked while minimized goes through the ordinary close in the logic-only pass;
+/// an unsaved edit holds it and asks, and the window is not restored.
+#[test]
+fn a_minimized_close_with_an_unsaved_edit_asks_first() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(&d.path().join("project"));
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.unsaved(), "premise");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(!h.state().archives.job_running(), "premise: no archive job");
+    let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
+    assert!(
+        root.contains(&ViewportCommand::CancelClose),
+        "the unsaved edit holds the close: {root:?}"
+    );
+    assert!(
+        !root.contains(&ViewportCommand::Minimized(false)),
+        "only a held archive job restores the window: {root:?}"
+    );
+    assert_eq!(
+        h.state().model.dialog,
+        Some(sdc_gui::model::Dialog::CloseUnsaved)
+    );
+}
+
 /// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
 /// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
 /// Minimized, eframe runs only `App::logic` for the close (tB3 I1): that pass cancels it and restores the window, and
@@ -2682,12 +2722,7 @@ fn closing_the_window_waits_for_an_archive_job() {
         header::set_archives_view(&h.ctx, false);
         h.run_steps(1);
         if case == "minimized" {
-            let out = app_harness::logic_only(&mut h, &minimized_close());
-            let root = out
-                .viewport_commands
-                .get(&egui::ViewportId::ROOT)
-                .cloned()
-                .unwrap_or_default();
+            let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
             assert!(
                 root.contains(&ViewportCommand::CancelClose),
                 "the logic-only pass cancels the close: {root:?}"
@@ -2700,11 +2735,13 @@ fn closing_the_window_waits_for_an_archive_job() {
                 archives_on(&h),
                 "Archives is chosen before any frame is drawn"
             );
-            // eframe keeps the input no pass consumed for the next drawn frame, so that frame sees the close again.
+            // The restored window's next drawn frame: eframe's next input replaces the viewport info, so no close.
+            h.run_steps(1);
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
         }
-        close_event(&mut h);
-        h.run_steps(1);
-        assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
         assert!(!sent(&h, is_close), "{case}");
         assert!(archives_on(&h), "{case}: Archives shows");
         h.run_steps(1);
