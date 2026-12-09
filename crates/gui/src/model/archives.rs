@@ -1914,8 +1914,13 @@ pub struct ArchivesModel {
     close_ready: bool,
     /// A recovery report cleared a Stop and close: `SdcApp::ui` shows Archives on Create once, from any view.
     show_create: bool,
-    /// The shown `Moved` result has not been drawn on Create yet; while it stands it holds a close (ruling C10).
+    /// The kept recovery report has not been drawn on Create yet; while it stands it holds a close (ruling C10).
     report_unseen: bool,
+    /// The last `Moved` result's report (where the old archives were kept), kept apart from `job` so a later job does
+    /// not drop it (ruling C12): Create shows it until its x, or the result band's, dismisses it.
+    kept_report: Option<String>,
+    /// The same report once, for `SdcApp::ui` to put in the Messages log.
+    recovery_log: Option<String>,
     /// The recent archives the empty page lists, built when the list changes, never per frame.
     pub recent: Vec<RecentRow>,
     /// The archive an open just landed on, until `take_recent_push` takes it.
@@ -3577,6 +3582,15 @@ impl ArchivesModel {
 
     /// The result's x, for an extract's or a create's (whatever it says); it drops an Overwrite offer with it.
     pub fn dismiss_result(&mut self) {
+        if matches!(
+            self.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        ) {
+            self.dismiss_kept_report();
+        }
         if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
             self.band = None;
@@ -3721,22 +3735,43 @@ impl ArchivesModel {
         std::mem::take(&mut self.show_create)
     }
 
-    /// The shown result is a recovery report (`Moved`) that the Create tab has not drawn yet.
+    /// A kept recovery report that the Create tab has not drawn yet, whatever job came after it (ruling C12).
     fn report_unseen(&self) -> bool {
-        self.report_unseen
-            && matches!(
-                self.job,
-                Job::Created {
-                    result: Err(CreateFailure::Moved(_)),
-                    ..
-                }
-            )
+        self.report_unseen && self.kept_report.is_some()
     }
 
-    /// The Create tab drew the result band this frame, so a recovery report in it has been seen (ruling C11: only
-    /// where it is drawn, never from the tab value alone).
+    /// The Create tab drew the kept recovery report this frame, in the result band or apart from it, so it has been
+    /// seen (ruling C11: only where it is drawn, never from the tab value alone).
     pub fn report_drawn(&mut self) {
         self.report_unseen = false;
+    }
+
+    /// A recovery report is kept, so the Create tab shows it (in the band while its result is the shown job).
+    pub fn recovery_report_up(&self) -> bool {
+        self.kept_report.is_some()
+    }
+
+    /// The kept recovery report when a later job has taken the result band's place, for Create to draw apart.
+    pub fn kept_report_apart(&self) -> Option<&str> {
+        let in_band = matches!(
+            self.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        );
+        self.kept_report.as_deref().filter(|_| !in_band)
+    }
+
+    /// The kept recovery report's own x: it is read and gone.
+    pub fn dismiss_kept_report(&mut self) {
+        self.kept_report = None;
+        self.report_unseen = false;
+    }
+
+    /// The recovery report, once, for the Messages log (ruling C12).
+    pub fn take_recovery_log(&mut self) -> Option<String> {
+        self.recovery_log.take()
     }
 
     /// Tests: the job's worker has returned, so its result (its last send) waits in the channel for the next poll.
@@ -3958,7 +3993,11 @@ impl ArchivesModel {
 
     fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
         self.join_worker();
-        self.report_unseen = matches!(&result, Err(CreateFailure::Moved(_)));
+        if let Err(CreateFailure::Moved(text)) = &result {
+            self.report_unseen = true;
+            self.kept_report = Some(text.clone());
+            self.recovery_log = Some(text.clone());
+        }
         // A close waiting on the job (a Stop given, or its question still unanswered) gives way to the report.
         if matches!(&result, Err(CreateFailure::Moved(_)))
             && (self.close_after || self.close_question)

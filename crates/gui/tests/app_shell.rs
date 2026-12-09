@@ -3930,6 +3930,126 @@ fn a_report_counts_as_seen_only_once_create_draws_it() {
     h.get_by_label_contains(REPORT);
 }
 
+/// Ruling C12: a recovery report that lands while Browse shows is kept when the next job (an Extract) replaces the
+/// result: it goes to the Messages log once, it still holds a close once, and that close shows it, paths and all, on
+/// Create; the next close goes ahead.
+#[test]
+fn a_recovery_report_outlives_the_next_job() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_create(&mut h, &d.path().join("create"), true);
+    // Opened once Create runs: a Create start closes Browse when it cannot tell the archive is outside its destination.
+    archive_open(&mut h, small_archive(d.path()));
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(1);
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    let text = match &h.state().archives.job {
+        Job::Created {
+            result: Err(CreateFailure::Moved(text)),
+            ..
+        } => text.clone(),
+        _ => panic!("the result is the recovery failure"),
+    };
+    {
+        let a = &mut h.state_mut().archives;
+        a.extract_dest = Some(d.path().join("extracted"));
+        assert_eq!(a.extract_problem(), None, "premise: Extract is on");
+        let scope = a.extract_scope().expect("a shown file");
+        a.request_extract(scope);
+    }
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(1);
+    let logged = |h: &app_harness::H| {
+        h.state()
+            .model
+            .messages
+            .entries()
+            .filter(|e| e.text == text)
+            .count()
+    };
+    assert_eq!(logged(&h), 1, "the report is in the Messages log once");
+    close_event(&mut h);
+    h.run_steps(1);
+    let cmds = viewport_commands(&h).to_vec();
+    assert_eq!(
+        cancels(&cmds),
+        1,
+        "the unseen report holds the close: {cmds:?}"
+    );
+    assert!(!cmds.iter().any(is_close), "{cmds:?}");
+    h.run_steps(1);
+    assert!(archives_on(&h));
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+    h.get_by_label(&text);
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+    assert_eq!(logged(&h), 1, "still once");
+}
+
+/// Ruling C12: an open Pack dialog waits under a recovery report that a Stop and close brought up, so the report is on
+/// top and its controls take clicks; Pack comes back, as it was, once the report is dismissed.
+#[test]
+fn pack_waits_under_a_recovery_report() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::Dialog;
+    use sdc_gui::ui::archives::DISMISS_NAME;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.name = "Kept".into();
+    }
+    h.run_steps(2);
+    close_event(&mut h);
+    h.run_steps(3);
+    support::widget(&h, Role::Button, "Stop and close").click();
+    h.run_steps(1);
+    assert!(h.state().archives.job_stopping(), "premise");
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    for _ in 0..3 {
+        h.run_steps(1);
+        assert!(
+            h.query_by_label(TITLE).is_none(),
+            "Pack does not cover the report"
+        );
+        h.get_by_label_contains("Run the same create again to finish.");
+    }
+    assert!(!sent(&h, is_close));
+    support::widget(&h, Role::Button, DISMISS_NAME).click();
+    h.run_steps(3);
+    assert!(
+        matches!(h.state().archives.job, Job::Idle),
+        "the report's x took the click"
+    );
+    h.get_by_label(TITLE);
+    assert_eq!(h.state().model.dialog, Some(Dialog::Pack));
+    assert_eq!(
+        h.state().model.pack.draft.name,
+        "Kept",
+        "Pack is back as it was"
+    );
+}
+
 /// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.
 #[test]
 fn a_recovery_report_without_a_close_stays_off_screen() {

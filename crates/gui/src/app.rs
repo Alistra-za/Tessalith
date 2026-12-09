@@ -443,9 +443,13 @@ impl SdcApp {
         matches!(self.model.dialog, Some(Dialog::Pack | Dialog::PackRunning))
     }
 
-    /// tB3 I4 (Note IQ6): the Archives close question is up, and the Pack overlay waits under it, its dialog kept.
-    fn pack_waits(&self) -> bool {
-        self.archives.close_question && self.pack_dialog_up()
+    /// tB3 I4 (Note IQ6): the Pack overlay waits, its dialog kept, under the Archives close question, and (ruling C12)
+    /// while Archives shows Create with a recovery report on it, until that report is dismissed or left.
+    fn pack_waits(&self, ctx: &egui::Context) -> bool {
+        let report = crate::ui::header::archives_view_active(ctx)
+            && self.archives.tab == crate::model::archives::PageTab::Create
+            && self.archives.recovery_report_up();
+        (self.archives.close_question || report) && self.pack_dialog_up()
     }
 
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
@@ -703,6 +707,12 @@ impl eframe::App for SdcApp {
         self.archives
             .set_project_export(self.model.project_export_ref());
         self.archives.poll();
+        // Ruling C12: a recovery report also goes to the Messages log once, with the paths it names.
+        if let Some(report) = self.archives.take_recovery_log() {
+            self.model
+                .messages
+                .log(crate::model::messages::Severity::Warning, report);
+        }
         // Note IN14: saved in whichever view the open lands, as the rules are on a Create.
         // A path the file cannot hold is not remembered: it would send every later merge down its fallback.
         if let Some(opened) = self
@@ -765,7 +775,7 @@ impl eframe::App for SdcApp {
         }
         // Before any view draws, and from the frame's start, so the key or click that answers the question never
         // reaches Pack as well; it holds in every view while the question waits (Note IQ6).
-        crate::ui::dialogs::set_pack_waits(&ctx, self.pack_waits());
+        crate::ui::dialogs::set_pack_waits(&ctx, self.pack_waits(&ctx));
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
             // Textures, then the view; no project line and no "no project" banner.
@@ -778,7 +788,7 @@ impl eframe::App for SdcApp {
             let modal = |s: &Self| {
                 s.model.nav.palette.is_some()
                     || s.model.nav.sheet
-                    || (s.model.dialog.is_some() && !s.pack_waits())
+                    || (s.model.dialog.is_some() && !s.pack_waits(&ctx))
                     || s.model.picker.busy()
             };
             // Before the shared header registers: a focused header tab queues its neighbour as the Tab target.

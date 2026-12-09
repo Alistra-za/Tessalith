@@ -152,6 +152,8 @@ enum Act {
     Overwrite,
     OpenFolder(std::path::PathBuf),
     CloseResult,
+    /// The kept recovery report's x.
+    DismissReport,
     ToggleDetails,
     ToggleOptions,
     /// The close question's answer: Stop and close (true) or Keep going.
@@ -506,6 +508,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
         Some(Act::CloseResult) => m.dismiss_result(),
+        Some(Act::DismissReport) => m.dismiss_kept_report(),
         Some(Act::ToggleDetails) => m.toggle_details(),
         Some(Act::ToggleOptions) => m.options_open = !m.options_open,
         Some(Act::Resolve(stop)) => m.resolve_close(stop),
@@ -825,6 +828,32 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     );
 }
 
+/// The name of the kept recovery report's x.
+pub const DISMISS_REPORT_NAME: &str = "Dismiss the recovery report";
+
+/// A recovery report that a later job took the result band from (ruling C12): its first line with a failed mark and
+/// its x, then the whole report, which names where the old archives were kept.
+fn kept_report(ui: &mut egui::Ui, text: &str, act: &mut Option<Act>) {
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            mark_dot(ui, Mark::Failed);
+            let first = text.lines().next().unwrap_or_default();
+            ui.add(egui::Label::new(first).truncate());
+        },
+        |ui| {
+            let x = ui.button("x");
+            x.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, DISMISS_REPORT_NAME)
+            });
+            if x.clicked() {
+                *act = Some(Act::DismissReport);
+            }
+        },
+    );
+    ui.label(text);
+}
+
 /// Where the result's files went.
 fn result_dest(m: &ArchivesModel) -> Option<&Path> {
     match &m.job {
@@ -1043,6 +1072,11 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             .show_viewport(ui, |ui, viewport| {
                 if matches!(m.job, Job::Created { .. }) {
                     band(ui, m, act);
+                }
+                if let Some(text) = m.kept_report_apart() {
+                    kept_report(ui, text, act);
+                }
+                if m.recovery_report_up() {
                     m.report_drawn();
                 }
                 let wide = is_wide(ui.available_width());
