@@ -13,6 +13,9 @@
 - An open Pack window no longer covers the Archives close question: it steps aside until you answer, then comes back as you left it.
 - With two Tessalith windows open, Create keeps the leave-out and still-pack rules you typed, even rules typed back to what was saved or a box you emptied, while a box you left alone takes the other window's newer rules.
 - Create no longer saves a rule it cannot use: when another window left one in gui.toml in a box you left alone, Create stops before writing anything and names the box and the rule.
+- Pack and Create keep a stale plugin or archive that another pack's record lists under another name for the same file, such as a Windows short name, and Create says which stale plugins it kept and why.
+- Create no longer stops when a stale archive that another pack's record claims has two entries whose names differ only in case: it leaves both alone and says so.
+- Create checks every archive name of the base for two entries whose names differ only in case before it asks to replace anything, so answering No can no longer hide them at an archive it would write later. The exception is a stale archive another pack's record claims, or whose ownership could not be checked: Create checks that one once it knows it will write it, still before anything is moved.
 
 ## 3.4.0
 

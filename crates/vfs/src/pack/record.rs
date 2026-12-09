@@ -89,8 +89,48 @@ pub(crate) fn validate(bytes: &[u8], name: &str) -> Result<Record, String> {
 /// Claims from validated peers, including the information needed to keep stale outputs on uncertainty.
 pub(super) struct OtherClaims {
     pub by_output: HashMap<String, Vec<String>>,
+    /// Each live peer output that is not a link or folder, by folded name: what its record's spelling resolved to at
+    /// the scan, and the record naming it.
+    identities: Vec<(String, Identity, String)>,
+    dest: PathBuf,
+    lookup: Lookup,
     pub unreadable: Vec<String>,
     pub complete: bool,
+}
+
+/// How a path's identity is looked up: on the file system, or in tests (`fault-inject`) as another path's.
+#[derive(Clone, Default)]
+pub(super) struct Lookup {
+    /// A lookup at the first path answers as one at the second (`None`: the lookup fails).
+    #[cfg(feature = "fault-inject")]
+    pub identity_as: Vec<(PathBuf, Option<PathBuf>)>,
+}
+
+impl Lookup {
+    pub fn identity(&self, path: &Path) -> Identity {
+        #[cfg(feature = "fault-inject")]
+        if let Some((_, target)) = self.identity_as.iter().find(|(at, _)| at == path) {
+            return target.as_deref().map_or(Identity::Unknown, identity);
+        }
+        identity(path)
+    }
+}
+
+/// Why a stale output stays live (Note IQ10).
+pub(super) enum Kept {
+    /// The records (`pack-*.json` names) that list it, by its folded name or by another name of the same file.
+    Listed(Vec<String>),
+    /// A peer record could not be read, or a name could not be compared.
+    Unchecked,
+}
+
+impl Kept {
+    pub fn reason(&self) -> String {
+        match self {
+            Kept::Listed(records) => format!("also listed by {}", records.join(", ")),
+            Kept::Unchecked => "its ownership could not be checked".into(),
+        }
+    }
 }
 
 impl OtherClaims {
@@ -100,17 +140,75 @@ impl OtherClaims {
             .map_or(&[], Vec::as_slice)
     }
 
-    pub fn protect(&self, name: &str) -> bool {
-        !self.complete || !self.records(name).is_empty()
+    /// `protect_at` for `name` at the destination path of that spelling.
+    pub fn protect(&self, name: &str) -> Option<Kept> {
+        self.protect_at(name, &[self.dest.join(name)])
+    }
+
+    /// Whether this base's stale `name` stays live: a peer lists it, the scan was incomplete, or one of the entries
+    /// found under it (`paths`, the entries a question, hold, move or removal would act on) is the same file as a
+    /// peer's output under another spelling, or could not be compared with one.
+    pub fn protect_at(&self, name: &str, paths: &[PathBuf]) -> Option<Kept> {
+        let listed = self.records(name);
+        if !listed.is_empty() {
+            return Some(Kept::Listed(listed.to_vec()));
+        }
+        if !self.complete {
+            return Some(Kept::Unchecked);
+        }
+        let key = name.to_ascii_lowercase();
+        let mut others = self
+            .identities
+            .iter()
+            .filter(|(k, ..)| *k != key)
+            .peekable();
+        others.peek()?;
+        let mut ours = Vec::with_capacity(paths.len());
+        let mut unchecked = false;
+        for path in paths {
+            match self.lookup.identity(path) {
+                Identity::File(id) => ours.push(id),
+                Identity::Unknown => unchecked = true,
+                // Nothing there to remove, or an entry no peer's regular file can be.
+                Identity::Missing | Identity::NotAFile => {}
+            }
+        }
+        if ours.is_empty() {
+            return unchecked.then_some(Kept::Unchecked);
+        }
+        let mut matched: Vec<String> = Vec::new();
+        for (_, theirs, record) in others {
+            match theirs {
+                Identity::File(id) if ours.contains(id) => matched.push(record.clone()),
+                Identity::Unknown => unchecked = true,
+                _ => {}
+            }
+        }
+        if !matched.is_empty() {
+            matched.sort();
+            matched.dedup();
+            Some(Kept::Listed(matched))
+        } else if unchecked {
+            Some(Kept::Unchecked)
+        } else {
+            None
+        }
     }
 }
 
+/// The validated peer records beside this base's own in `<dest>\_sdc` (`entries`); each peer output is looked up once
+/// in `dest` under its record's spelling.
 pub(super) fn other_claims(
     entries: io::Result<impl Iterator<Item = io::Result<PathBuf>>>,
     own: Option<FileId>,
+    dest: &Path,
+    lookup: Lookup,
 ) -> OtherClaims {
     let mut claims = OtherClaims {
         by_output: HashMap::new(),
+        identities: Vec::new(),
+        dest: dest.to_path_buf(),
+        lookup,
         unreadable: Vec::new(),
         complete: true,
     };
@@ -150,9 +248,15 @@ pub(super) fn other_claims(
         };
         if let Some(record) = record {
             for f in record.files {
+                let key = f.file.to_ascii_lowercase();
+                // A missing output or a link or folder cannot be another name of a stale regular file.
+                let id = claims.lookup.identity(&dest.join(&f.file));
+                if matches!(id, Identity::File(_) | Identity::Unknown) {
+                    claims.identities.push((key.clone(), id, file.to_string()));
+                }
                 claims
                     .by_output
-                    .entry(f.file.to_ascii_lowercase())
+                    .entry(key)
                     .or_default()
                     .push(file.to_string());
             }
@@ -310,6 +414,26 @@ pub(super) fn file_id(file: &std::fs::File) -> io::Result<FileId> {
         info.nFileIndexHigh,
         info.nFileIndexLow,
     ))
+}
+
+/// What a name resolves to, looked at without following a link. Two names of one regular file (a Windows short name,
+/// a hard link) give one `File` id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Identity {
+    Missing,
+    NotAFile,
+    File(FileId),
+    /// The entry is there but could not be identified.
+    Unknown,
+}
+
+pub(super) fn identity(path: &Path) -> Identity {
+    match open_entry(path) {
+        Ok(Opened::Nothing) => Identity::Missing,
+        Ok(Opened::LinkOrFolder) => Identity::NotAFile,
+        Ok(Opened::File(f, _)) => file_id(&f).map_or(Identity::Unknown, Identity::File),
+        Err(_) => Identity::Unknown,
+    }
 }
 
 /// What is at one of Create's output names (Note IL6), from one handle: its kind, and for a regular file what it is

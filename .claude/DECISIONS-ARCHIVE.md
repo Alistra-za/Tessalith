@@ -2522,6 +2522,14 @@ ARCHIVED (wording before the edit; superseded in part by Note IQ, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note IQ, 2026-12-08)
 - **IN21 The whole-branch review's rulings (Task 23's fix wave).** (1) After a save that merged another window's settings, a layout capture applies only the parts that changed since this window's previous capture (`settings::merge_layout`), so a stale live sort or width never publishes over the merged value, and a part this window changed still publishes. (2) While the window's close prompt is up, it owns Tab and Shift+Tab: they cycle its two buttons, claimed before the shared header registers, and reach no header tab (a modal layer open over it keeps the key); the replace question reads no key then. (3) A Files row clicked in Archives shows the clicked texture: another expanded texture is collapsed first. (4) A folder or file dropped while a modal owns the window (the palette, a dialog or the sheet) does not reach Archives, by the shell's `drop_blocked`. (5) A Tab on the pass a replace question or the close prompt first lands is claimed and its focus move cleared before the buttons have ids, so a focused header tab cannot queue its neighbour; the key is then dropped and the default focus stands.
+ARCHIVED (wording before the edit; superseded in part by Note IQ10, 2026-12-08)
+- **IL8** A rerun keeps a stale file that another record claims and drops its own claim.
+
+ARCHIVED (wording before the edit; superseded in part by Note IQ12, 2026-12-08)
+- **IL10** Two destination entries with the same ASCII-folded archive name block Create at a written or recorded stale slot.
+
+ARCHIVED (wording before the edit; superseded in part by Note IQ13, 2026-12-08)
+- **IL10** Two destination entries with the same ASCII-folded archive name block Create at a written slot and at a recorded stale slot that nothing keeps live; at a stale slot another record claims or whose ownership cannot be checked (IL6), both stay untouched and unasked (IQ12).
 ## Note NM — Tessalith's BC7 and BC6H kernel forks (controller, 2026-12-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)
