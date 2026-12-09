@@ -418,6 +418,16 @@ impl SdcApp {
         self.archives.recheck_project_export();
     }
 
+    fn pack_dialog_up(&self) -> bool {
+        use crate::model::Dialog;
+        matches!(self.model.dialog, Some(Dialog::Pack | Dialog::PackRunning))
+    }
+
+    /// tB3 I4 (Note IQ6): the Archives close question is up, and the Pack overlay waits under it, its dialog kept.
+    fn pack_waits(&self) -> bool {
+        self.archives.close_question && self.pack_dialog_up()
+    }
+
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
         use crate::model::Dialog;
         let ctx = ui.ctx();
@@ -723,10 +733,12 @@ impl eframe::App for SdcApp {
                 &mut self.model,
                 self.state.drops.pending.is_some() || self.archives.close_question,
             );
+            // Taken at the frame's start, so the key or click that answers the question never reaches Pack as well.
+            let pack_waits = self.pack_waits();
             let modal = |s: &Self| {
                 s.model.nav.palette.is_some()
                     || s.model.nav.sheet
-                    || s.model.dialog.is_some()
+                    || (s.model.dialog.is_some() && !s.pack_waits())
                     || s.model.picker.busy()
             };
             // Before the shared header registers: a focused header tab queues its neighbour as the Tab target.
@@ -741,7 +753,14 @@ impl eframe::App for SdcApp {
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
                 self.start_archive_create(exclude, exclude_except);
             }
+            let held = match pack_waits && self.pack_dialog_up() {
+                true => self.model.dialog.take(),
+                false => None,
+            };
             crate::ui::dialogs::draw(&ctx, &mut self.model);
+            if let Some(pack) = held {
+                self.model.dialog.get_or_insert(pack);
+            }
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
             // A tool opened for the centre (Settings, Presets, the JSON editor, a Show) needs Textures or Meshes: the
             // flag stays for that view's branch next frame.

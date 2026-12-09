@@ -2763,6 +2763,78 @@ fn closing_the_window_waits_for_an_archive_job() {
     }
 }
 
+/// tB3 I4: a close request while an extract runs and the Pack dialog is open over Archives. Pack steps aside for the
+/// close question with its dialog and draft kept, Keep going answers by a click or from the keyboard, and Pack is back
+/// once it has.
+#[test]
+fn the_close_question_is_answered_over_an_open_pack_dialog() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::Dialog;
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    for how in ["click", "keys"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        archive_open(&mut h, small_archive(d.path()));
+        let release = held_extract(&mut h, d.path().join("out"));
+        {
+            let m = &mut h.state_mut().model;
+            m.open_pack_dialog();
+            m.pack.draft.name = "Kept".into();
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label(TITLE).is_some(), "premise: Pack shows");
+        close_event(&mut h);
+        h.run_steps(1);
+        assert!(sent(&h, is_cancel_close), "{how}: the close is cancelled");
+        // egui keeps the last frame's top modal layer for one more frame.
+        h.run_steps(2);
+        h.get_by_label(CLOSE_QUESTION);
+        assert!(
+            h.query_by_label(TITLE).is_none(),
+            "{how}: Pack steps aside for the question"
+        );
+        let on =
+            |h: &app_harness::H, name: &str| support::widget(h, Role::Button, name).is_focused();
+        if how == "click" {
+            support::widget(&h, Role::Button, "Keep going").click();
+        } else {
+            assert!(on(&h, "Keep going"), "the question has the keyboard");
+            for then in ["Stop and close", "Keep going"] {
+                h.key_press(Key::Tab);
+                h.step();
+                assert!(on(&h, then), "Tab reaches {then}");
+            }
+            h.key_press(Key::Enter);
+        }
+        h.run_steps(2);
+        assert!(
+            h.query_by_label(CLOSE_QUESTION).is_none(),
+            "{how}: Keep going answered"
+        );
+        let a = &h.state().archives;
+        assert!(
+            a.job_running() && !a.job_stopping(),
+            "{how}: the job still runs"
+        );
+        assert_eq!(h.state().model.dialog, Some(Dialog::Pack), "{how}");
+        assert_eq!(
+            h.state().model.pack.draft.name,
+            "Kept",
+            "{how}: Pack's draft is kept"
+        );
+        h.get_by_label(TITLE);
+        assert!(!sent(&h, is_close), "{how}");
+        release.send(()).unwrap();
+        step_until(&mut h, "the job's end", |a| {
+            matches!(a.archives.job, Job::Extracted { .. })
+        });
+    }
+}
+
 /// Task C6: a close request while a Create runs. Keep going leaves it running and the window open; Stop and close
 /// cancels it (nothing is published) and closes once it has ended.
 #[test]
