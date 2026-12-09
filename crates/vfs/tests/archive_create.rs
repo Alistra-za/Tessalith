@@ -1663,6 +1663,95 @@ fn a_corrupt_other_record_keeps_stale_outputs() {
     );
     assert!(result.pack.removed.is_empty());
     assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert!(
+        result.pack.warnings.iter().any(|w| w
+            == "X1.esp is no longer written and was kept (its ownership could not be checked)"),
+        "{:?}",
+        result.pack.warnings
+    );
+}
+
+#[test]
+fn a_kept_stale_loader_that_is_gone_gets_no_warning() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+    fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+    let mut o = fx.opts();
+    o.max_size = kill_cap();
+    run(&o).unwrap();
+    std::fs::write(fx.dest.join("_sdc/pack-other.json"), b"not a record").unwrap();
+    std::fs::remove_file(fx.dest.join("X1.esp")).unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let result = run(&o).unwrap();
+    assert!(
+        result.pack.warnings.iter().all(|w| !w.contains("X1.esp")),
+        "nothing is there to keep: {:?}",
+        result.pack.warnings
+    );
+    assert!(!fx.dest.join("X1.esp").exists());
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_stale_archive_another_pack_records_under_another_name_is_kept() {
+    // The seam stands for a Windows short name: the peer's `Y - Textures.bsa` opens the file that lists as `X1.bsa`.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let x1 = fx.read("X1.bsa");
+    let pack_input = fx.root.join("PackMod");
+    let texture = pack_input.join(r"textures\a\t.dds");
+    std::fs::create_dir_all(texture.parent().unwrap()).unwrap();
+    std::fs::write(texture, noise(4000, 2)).unwrap();
+    pack(
+        &PackOptions {
+            input: pack_input,
+            name: "Y".into(),
+            dest: fx.dest.clone(),
+            max_size: DEFAULT_MAX_SIZE,
+            keep_main_free: false,
+            loader_plugin: false,
+        },
+        &|| false,
+        &mut |_| {},
+    )
+    .unwrap();
+    let peer_archive = fx.dest.join("Y - Textures.bsa");
+    std::fs::remove_file(&peer_archive).unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut questions = Vec::new();
+    let report = ask_with(
+        &opts,
+        TestHooks {
+            identity_as: vec![(peer_archive, Some(fx.dest.join("X1.bsa")))],
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.push(rows.to_vec());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [("X.bsa", ForeignWhy::Recorded)]
+    );
+    assert_eq!(fx.read("X1.bsa"), x1);
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+    let about_x1: Vec<String> = report
+        .pack
+        .warnings
+        .iter()
+        .filter(|w| w.contains("X1.bsa"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        about_x1,
+        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+    );
 }
 
 #[test]
