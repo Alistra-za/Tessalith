@@ -7,8 +7,8 @@
 - The file filter and the texture search keep the keyboard when a mod scan starts or ends.
 - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
 - Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
-- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going.
-- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does.
+- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going. If you already chose Stop, it comes back and closes once the job has stopped.
+- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does. A Pack you already cancelled is not asked about again: the window comes back and closes once Pack has stopped.
 - After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes.
 - An open Pack window no longer covers the Archives close question: it steps aside until you answer, then comes back as you left it.
 - With two Tessalith windows open, Create keeps the leave-out and still-pack rules you typed, even rules typed back to what was saved or a box you emptied, while a box you left alone takes the other window's newer rules.

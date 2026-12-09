@@ -2746,6 +2746,98 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
+/// Review r1 finding 1: a Pack or an export whose result is already queued when the close comes has ended for that
+/// close, as it had when the drawn guard polled first: the close goes through, shown or minimized, with no question
+/// and no second close needed.
+#[test]
+fn a_close_after_a_queued_result_goes_through() {
+    use engine::api::{BatchSummary, CancelToken};
+    use sdc_gui::model::PackState;
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut held = Vec::new();
+    for (job, minimized) in [
+        ("pack", false),
+        ("pack", true),
+        ("export", false),
+        ("export", true),
+    ] {
+        let case = format!("{job}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("Mod");
+        for i in 0..3u8 {
+            let p = input.join(format!(r"textures\l\{i}.dds"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![i; 10_000]).unwrap();
+        }
+        let settings = sdc_gui::settings::GuiSettings {
+            export_folder: Some(input),
+            ..Default::default()
+        };
+        let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+        app_harness::settle(&mut h, 3);
+        if job == "pack" {
+            let (release, hold) = std::sync::mpsc::channel::<()>();
+            {
+                let m = &mut h.state_mut().model;
+                m.open_pack_dialog();
+                m.pack.draft.dest = d.path().join("out");
+                m.pack.draft.name = "X".into();
+                m.pack.hold_after_first_file = Some(hold);
+                m.start_pack();
+            }
+            step_until(
+                &mut h,
+                "the first packed file",
+                |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+            );
+            drop(release);
+            // No frame from here on: the result waits in the channel.
+            let end = Instant::now() + Duration::from_secs(30);
+            while !h.state().model.pack.result_queued() {
+                assert!(
+                    Instant::now() < end,
+                    "{case}: the pack did not end within 30 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                h.state().model.pack.running(),
+                "{case}: premise: not polled yet"
+            );
+        } else {
+            let m = &mut h.state_mut().model;
+            m.export.running = Some(CancelToken::default());
+            m.queue_export_done(Ok(BatchSummary::default()));
+        }
+        let cancels = if minimized {
+            let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
+            root.iter().filter(|c| is_cancel_close(c)).count()
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            viewport_commands(&h)
+                .iter()
+                .filter(|c| is_cancel_close(c))
+                .count()
+        };
+        if cancels != 0 {
+            held.push(format!("{case}: {cancels} CancelClose"));
+        }
+        let m = &h.state().model;
+        let ended = match job {
+            "pack" => matches!(m.pack_state(), PackState::Done(Ok(_))),
+            _ => m.export.running.is_none(),
+        };
+        if !ended {
+            held.push(format!(
+                "{case}: the close was judged before the result was taken"
+            ));
+        }
+    }
+    assert!(held.is_empty(), "closes held by an ended job: {held:#?}");
+}
+
 /// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
 /// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
 /// Minimized, eframe runs only `App::logic` for the close (tB3 I1): that pass cancels it and restores the window, and

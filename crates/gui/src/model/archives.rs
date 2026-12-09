@@ -4059,6 +4059,13 @@ impl super::AppModel {
             }
         }
     }
+
+    /// Tests: queue an export's end on the worker channel, as the export worker's last send does; the next poll
+    /// takes it. Kept here, beside the Archives close work that needs it, so `model/mod.rs` is not touched.
+    #[cfg(feature = "test-hooks")]
+    pub fn queue_export_done(&self, result: Result<engine::api::BatchSummary, String>) {
+        let _ = self.tx.send(crate::worker::WorkerMsg::ExportDone(result));
+    }
 }
 
 impl CreateRules {

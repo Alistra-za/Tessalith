@@ -136,6 +136,12 @@ impl PackModel {
         self.running() && self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Tests: the worker has returned, so its result (its last send) waits in the channel for the next poll.
+    #[cfg(feature = "test-hooks")]
+    pub fn result_queued(&self) -> bool {
+        self.worker.as_ref().is_some_and(|h| h.is_finished())
+    }
+
     /// Why Open folder is off once the job has ended, or `None` when the destination was a folder.
     pub fn open_folder_off(&self) -> Option<&'static str> {
         match self.dest {

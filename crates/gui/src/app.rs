@@ -473,6 +473,10 @@ impl eframe::App for SdcApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
+        // A Pack or export result already queued ends its job before the close is judged, as when the guard ran after
+        // `ui`'s poll; otherwise the next poll would replace the question it raised and swallow the close (Note IQ4).
+        // `ui` polls again on a drawn frame, which takes only what arrived since.
+        self.model.poll();
         // Note IL4: a running archive job holds the close first; its question is on the Archives page.
         let held = if self.archives.blocks_close() {
             crate::ui::header::set_archives_view(ctx, true);
