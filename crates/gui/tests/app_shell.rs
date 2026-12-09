@@ -2634,8 +2634,24 @@ fn is_cancel_close(c: &ViewportCommand) -> bool {
     matches!(c, ViewportCommand::CancelClose)
 }
 
+/// The root input of a close asked while the window is minimized (from the taskbar).
+fn minimized_close() -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            minimized: Some(true),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    raw
+}
+
 /// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
 /// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
+/// Minimized, eframe runs only `App::logic` for the close (tB3 I1): that pass cancels it and restores the window, and
+/// the question answers on the next drawn frame.
 /// kittest cannot see the OS window close, so the viewport commands and the model's state are what is checked.
 #[test]
 fn closing_the_window_waits_for_an_archive_job() {
@@ -2643,7 +2659,7 @@ fn closing_the_window_waits_for_an_archive_job() {
     use sdc_gui::model::archives::Job;
     use sdc_gui::ui::archives::CLOSE_QUESTION;
     app_data();
-    for case in ["stop", "keep", "unsaved"] {
+    for case in ["stop", "keep", "unsaved", "minimized"] {
         let d = tempfile::tempdir().unwrap();
         let m = if case == "unsaved" {
             let mut m = support::opened(&d.path().join("project"));
@@ -2665,6 +2681,27 @@ fn closing_the_window_waits_for_an_archive_job() {
         // Asked from Textures, the question still shows in Archives.
         header::set_archives_view(&h.ctx, false);
         h.run_steps(1);
+        if case == "minimized" {
+            let out = app_harness::logic_only(&mut h, &minimized_close());
+            let root = out
+                .viewport_commands
+                .get(&egui::ViewportId::ROOT)
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                root.contains(&ViewportCommand::CancelClose),
+                "the logic-only pass cancels the close: {root:?}"
+            );
+            assert!(
+                root.contains(&ViewportCommand::Minimized(false)),
+                "the logic-only pass restores the window: {root:?}"
+            );
+            assert!(
+                archives_on(&h),
+                "Archives is chosen before any frame is drawn"
+            );
+            // eframe keeps the input no pass consumed for the next drawn frame, so that frame sees the close again.
+        }
         close_event(&mut h);
         h.run_steps(1);
         assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
@@ -2672,7 +2709,7 @@ fn closing_the_window_waits_for_an_archive_job() {
         assert!(archives_on(&h), "{case}: Archives shows");
         h.run_steps(1);
         h.get_by_label(CLOSE_QUESTION);
-        if case == "keep" {
+        if case == "keep" || case == "minimized" {
             support::widget(&h, Role::Button, "Keep going").click();
             // The click acts after its frame is drawn; the next frame has no question.
             h.run_steps(2);

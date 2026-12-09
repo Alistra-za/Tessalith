@@ -460,6 +460,24 @@ impl SdcApp {
 }
 
 impl eframe::App for SdcApp {
+    /// The window's close guard. eframe 0.37 runs only this hook for a minimized root viewport and decides the close
+    /// from its commands alone, so a guard in `ui` would let that close through (tB3 I1, Note IQ4).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        // Note IL4: a running archive job holds the close first; its question is on the Archives page.
+        if self.archives.blocks_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+            crate::ui::header::set_archives_view(ctx, true);
+        } else if !self.model.request_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Note DN: the last frame lost the device; this frame's paint would panic.
         if crate::crash_log::device_lost() {
@@ -478,15 +496,6 @@ impl eframe::App for SdcApp {
             ctx.request_repaint_after(left);
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) {
-            // Note IL4: a running archive job holds the close first; its question is on the Archives page.
-            if self.archives.blocks_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                crate::ui::header::set_archives_view(&ctx, true);
-            } else if !self.model.request_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
-        }
         // The export that was in the way of a close has ended; close again (unsaved edits still ask).
         if self.model.take_close_ready() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

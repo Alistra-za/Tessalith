@@ -7,6 +7,7 @@
 - The file filter and the texture search keep the keyboard when a mod scan starts or ends.
 - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
 - Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
+- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going.
 
 ## 3.4.0
 
