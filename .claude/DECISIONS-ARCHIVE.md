@@ -2519,6 +2519,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IN21, 2026-12-07)
 
 ARCHIVED (wording before the edit; superseded in part by Note IQ10, 2026-12-08)
 - **IL8** A rerun keeps a stale file that another record claims and drops its own claim.
+
+ARCHIVED (wording before the edit; superseded in part by Note IQ12, 2026-12-08)
+- **IL10** Two destination entries with the same ASCII-folded archive name block Create at a written or recorded stale slot.
 ## Note NM — Tessalith's BC7 and BC6H kernel forks (controller, 2026-12-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)

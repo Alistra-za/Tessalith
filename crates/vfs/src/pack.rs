@@ -1846,17 +1846,30 @@ impl<'a> ArchiveCheck<'a> {
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&main)) {
             names.push(&main);
         }
-        self.refuse_conflicts(&self.inventory, names.iter().copied())?;
+        // Only the main slot is certain before the fill. A recorded slot a peer keeps may be stale, so it is neither
+        // asked about nor checked for two spellings here; `check` refuses its twins once the run writes it (Note IQ12).
+        let names: Vec<(&str, bool)> = names
+            .into_iter()
+            .map(|name| {
+                let kept = !name.eq_ignore_ascii_case(&main)
+                    && self.claims.protect(name, |p| hooks.identity(p)).is_some();
+                (name, kept)
+            })
+            .collect();
+        self.refuse_conflicts(
+            &self.inventory,
+            names
+                .iter()
+                .filter(|(_, kept)| !kept)
+                .map(|(name, _)| *name),
+        )?;
         let mut rows = Vec::new();
-        for name in names {
+        for (name, kept) in names {
             let key = name.to_ascii_lowercase();
             let Some([(path, true)]) = self.inventory.get(&key).map(Vec::as_slice) else {
                 continue;
             };
-            // A peer-protected slot can be stale. Only the main slot is certain before the fill.
-            if !name.eq_ignore_ascii_case(&main)
-                && self.claims.protect(name, |p| hooks.identity(p)).is_some()
-            {
+            if kept {
                 continue;
             }
             if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
@@ -1894,10 +1907,16 @@ impl<'a> ArchiveCheck<'a> {
             .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()))
             .map(|name| (name, self.claims.protect(name, |p| hooks.identity(p))))
             .collect();
+        // Every written name takes the twin check; a stale name only when nothing keeps it live (Note IQ12).
         let relevant = || {
             names
                 .iter()
-                .chain(stale.iter().map(|(name, _)| *name))
+                .chain(
+                    stale
+                        .iter()
+                        .filter(|(_, kept)| kept.is_none())
+                        .map(|(name, _)| *name),
+                )
                 .map(String::as_str)
         };
         let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
