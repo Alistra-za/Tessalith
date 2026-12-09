@@ -1856,13 +1856,24 @@ impl<'a> ArchiveCheck<'a> {
                 (name, kept)
             })
             .collect();
-        self.refuse_conflicts(
-            &self.inventory,
-            names
-                .iter()
-                .filter(|(_, kept)| !kept)
-                .map(|(name, _)| *name),
-        )?;
+        // Two spellings at any other slot name of this base refuse before the first question: the fill may reach that
+        // slot after the question, and a No would hide them (Note IQ13).
+        let kept: HashSet<String> = names
+            .iter()
+            .filter(|(_, kept)| *kept)
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        let mut twins: Vec<_> = self
+            .inventory
+            .iter()
+            .filter(|(key, entries)| entries.len() > 1 && !kept.contains(*key))
+            .flat_map(|(_, entries)| entries)
+            .map(|(path, _)| self.row(path.clone(), None, ForeignWhy::AmbiguousName))
+            .collect();
+        if !twins.is_empty() {
+            twins.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            return Err(CreateError::Foreign(twins));
+        }
         let mut rows = Vec::new();
         for (name, kept) in names {
             let key = name.to_ascii_lowercase();

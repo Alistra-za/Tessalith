@@ -2522,6 +2522,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IQ10, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note IQ12, 2026-12-08)
 - **IL10** Two destination entries with the same ASCII-folded archive name block Create at a written or recorded stale slot.
+
+ARCHIVED (wording before the edit; superseded in part by Note IQ13, 2026-12-08)
+- **IL10** Two destination entries with the same ASCII-folded archive name block Create at a written slot and at a recorded stale slot that nothing keeps live; at a stale slot another record claims or whose ownership cannot be checked (IL6), both stay untouched and unasked (IQ12).
 ## Note NM — Tessalith's BC7 and BC6H kernel forks (controller, 2026-12-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NL, 2026-12-06)

@@ -3018,6 +3018,76 @@ fn case_twins_at_a_peer_protected_stale_name_are_left_alone() {
     assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
 }
 
+/// A second spelling of the archive `name` in `fx.dest`, backed by a file of that name lowercased in `fx.root` and
+/// listed through `extra_entries`: the hooks and the backing path.
+fn second_spelling(fx: &Fx, name: &str) -> (TestHooks, PathBuf) {
+    let second = fx.root.join(name.to_ascii_lowercase());
+    std::fs::write(&second, b"user archive").unwrap();
+    let hooks = TestHooks {
+        extra_entries: vec![(fx.dest.clone(), second.clone())],
+        ..TestHooks::default()
+    };
+    (hooks, second)
+}
+
+/// Runs `opts`, answering No to any question, and requires a refusal with exactly `want` (path, reason) before any
+/// question, with the destination and the record untouched.
+fn refused_before_asking(
+    fx: &Fx,
+    opts: &CreateOptions,
+    hooks: TestHooks,
+    mut want: Vec<(PathBuf, ForeignWhy)>,
+) {
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).ok();
+    let mut calls = 0;
+    let result = ask_with(opts, hooks, &mut |_| {
+        calls += 1;
+        false
+    });
+    assert_eq!(calls, 0, "no question may come first: {result:?}");
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("want a refusal: {result:?}");
+    };
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    let got: Vec<_> = rows.iter().map(|r| (r.path.clone(), r.why)).collect();
+    assert_eq!(got, want);
+    assert!(rows.iter().all(|r| r.fate.is_none()));
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).ok(), record);
+}
+
+#[test]
+fn twins_at_an_unrecorded_numbered_slot_refuse_before_the_first_question() {
+    // A No to the main archive's question must not hide two spellings at a slot the run would write after it.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X.bsa", b"an old archive");
+    put(&fx, "X1.bsa", b"an old numbered archive");
+    let (hooks, second) = second_spelling(&fx, "X1.bsa");
+    let want = vec![
+        (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+}
+
+#[test]
+fn twins_at_an_unrecorded_textures_slot_refuse_before_the_first_question() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    put(&fx, "X.bsa", b"an old archive");
+    put(&fx, "X - Textures.bsa", b"an old textures archive");
+    let (hooks, second) = second_spelling(&fx, "X - Textures.bsa");
+    let want = vec![
+        (fx.dest.join("X - Textures.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+}
+
 #[test]
 fn case_twins_at_a_peer_protected_name_the_run_writes_are_refused() {
     // X1.bsa stays recorded and the peer still lists it, but the unchanged input writes it: the twin check applies.
