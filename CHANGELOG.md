@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A crash recovery file another program held while the project opened is no longer deleted by **Save** in that session, and **Messages** names it. Close that program and open the folder again before you save to get those edits back.
+- A project that was read-only with crash edits waiting no longer restores an older backup over the fixed file: only the recovery its banner named skips the age check, and other backups are offered only when they are newer than the file.
+- **Save** no longer deletes the crash edits waiting beside an `sdc.toml` that was read-only when the folder opened and that you fixed by hand since. Open the folder again before you save to get them back.
+- A BC5 PBR `_n` that a non-PBR set borrows now shows `FMT-BC5-NORMAL` also while it waits for your answer or has an error.
+- `FMT-BC5-NORMAL` now blocks BC5 only on the normal a non-PBR set really borrows, and that normal's Format pickers no longer offer BC5 (a BC5 already set stays listed so you can see it).
+- **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
+
 ## 3.4.0
 
 ### Main

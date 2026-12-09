@@ -371,7 +371,7 @@ fn an_empty_newest_recovery_leaves_an_older_backup() {
     assert!(!rec.exists(), "the empty one is discarded");
     assert_eq!(holding(CRASHED), backup, "the older backup stays");
     // FS-C114: still recorded, so the next discovery offers it too.
-    let next = sdc_gui::crash_log::recovery_text_held(&file, false).expect("offered next time");
+    let next = sdc_gui::crash_log::recovery_text_held(&file, None).expect("offered next time");
     assert_eq!((next.text.as_str(), &next.chosen), (CRASHED, &backup[0]));
 }
 
@@ -485,7 +485,7 @@ fn a_locked_empty_newest_recovery_does_not_hide_the_older_edit() {
 }
 
 /// Note IO4: after a read-only document is repaired by hand to equal its newest recovery, an older recovery that
-/// predates the document is not restored over it (the held age exemption is for the first candidate only).
+/// predates the document is not restored over it (the held age exemption is for the recovery the banner named only).
 #[test]
 fn a_held_reload_does_not_restore_an_older_recovery_that_predates_the_document() {
     let d = tempfile::tempdir().unwrap();
@@ -535,6 +535,220 @@ fn a_read_only_document_keeps_its_recovery_file() {
     );
 }
 
+// ---- Note NP2: the held age exemption covers only the recovery the banner named.
+
+/// The banner line of a read-only `sdc.toml` whose crash edits wait at `sdc.toml.recovery`.
+const NAMED: &str =
+    "Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.";
+
+fn banner(m: &AppModel) -> String {
+    m.banner.clone().unwrap_or_default()
+}
+
+/// The files in `root` that hold exactly `text`.
+fn holding(root: &Path, text: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && std::fs::read(p).unwrap() == text.as_bytes())
+        .collect()
+}
+
+/// Note NP2: the banner named `sdc.toml.recovery`, which is then removed (another window, or the user); the
+/// document is fixed by hand and reloaded. An older backup that predates the document is not restored over it.
+/// Catches a hold that waives the age test for every recovery of the document, not just the one the banner named.
+#[test]
+fn a_held_reload_restores_nothing_when_the_named_recovery_is_gone() {
+    const OLDER: &str = "target = \"older\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, OLDER);
+    let named = crash(&file, CRASHED);
+    let stamped = holding(&root, OLDER);
+    assert_eq!(
+        stamped.len(),
+        1,
+        "precondition: the first crash's text was moved aside"
+    );
+    let stamped = stamped[0].clone();
+    age(&stamped, 1_000);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::remove_file(&named).unwrap();
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "a backup older than the fixed document was restored"
+    );
+    assert!(!restore_toast(&m));
+    assert_eq!(
+        std::fs::read(&stamped).ok().as_deref(),
+        Some(OLDER.as_bytes()),
+        "the older backup stays as it was"
+    );
+}
+
+/// Note NP2: a second crash while the document is read-only rotates the recovery the banner named (A) and writes a
+/// new one (B) at the same name, so the refreshed banner reads the same and only the hash tells them apart. The
+/// reload after the fix restores B. Catches a hold recorded anywhere but the discovery that draws the banner (the
+/// load's own discovery recorded A, and the fix then restores A).
+#[test]
+fn a_refreshed_banner_moves_the_hold_to_the_recovery_it_names() {
+    let a = "target = \"first\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, a);
+    let mut m = open(root.clone());
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let b_path = crash(&file, CRASHED);
+    assert_eq!(
+        holding(&root, a).len(),
+        1,
+        "precondition: the second crash moved A aside"
+    );
+    m.refresh_banner();
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "the reload restored a recovery other than the one the banner named"
+    );
+    assert!(restore_toast(&m));
+    assert!(
+        b_path.exists(),
+        "the named recovery was skipped or deleted before a Save"
+    );
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CRASHED);
+}
+
+/// Note NP2: a reload while the document is still broken (now newer than its recovery) keeps the banner and the hold,
+/// and the reload after the fix restores the edits. Catches a banner discovery that does not pass the held hash.
+#[test]
+fn a_still_broken_reload_keeps_the_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, CRASHED);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(
+        banner(&m).contains(NAMED),
+        "a still read-only reload dropped the hold: {:?}",
+        m.banner
+    );
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(text(&m), CRASHED);
+}
+
+/// Note NP2: another program holds the recovery the banner named while the fixed document is reloaded,
+/// so that load cannot read it and warns. The warning's way back, opening the folder again once the file is free,
+/// restores those edits. Catches a load that drops the hold although its discovery could not read everything: the
+/// file is then older than the fixed document, is not offered, and the next Save deletes it unseen.
+#[cfg(windows)]
+#[test]
+fn a_named_recovery_held_at_the_fixed_reload_comes_back_when_the_folder_is_opened_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    let rec = crash(&file, CRASHED);
+    let mut m = open(root.clone());
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&rec)
+        .unwrap();
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "precondition: the held file was not read"
+    );
+    let said = warnings(&m);
+    assert!(
+        said.iter()
+            .any(|t| t.starts_with("sdc.toml.recovery could not be read")),
+        "precondition: {said:?}"
+    );
+    drop(held);
+    m.open_folder(root);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "the warning's way back did not bring back the edits the banner named"
+    );
+    assert!(restore_toast(&m));
+}
+
+/// Note NP2: a banner refresh while another program holds the named recovery draws no line, and the hold
+/// stays, so the reload after the fix still restores the edits. Catches a refresh that drops the hold when it finds no
+/// line.
+#[cfg(windows)]
+#[test]
+fn a_banner_refresh_that_cannot_read_the_named_recovery_keeps_the_hold() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    let rec = crash(&file, CRASHED);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&rec)
+        .unwrap();
+    m.refresh_banner();
+    drop(held);
+    assert!(
+        !banner(&m).contains(NAMED),
+        "precondition: the refresh could not read the named file: {:?}",
+        m.banner
+    );
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "a refresh that could not read the named file dropped the hold"
+    );
+}
+
 /// A recovery file older than its document is a stale leftover: it is neither restored nor deleted.
 #[test]
 fn an_older_recovery_file_is_left_alone() {
@@ -548,6 +762,327 @@ fn an_older_recovery_file_is_left_alone() {
     assert_eq!(text(&m), ORIGINAL);
     assert!(rec.exists());
     assert!(!restore_toast(&m));
+}
+
+// ---- Note NP1 (owner "Warn + keep"): a recovery the load could not read is kept through Save.
+
+/// `sdc-project.toml` = `disk`, stamped long ago, with two crashes: `edit`, then `disk` again. The newest is Empty
+/// (the IO4 loop discards it) and the first moved to a stamped name, `backup`, which another program now holds
+/// exclusively through the returned handle. Returns `(file, newest, backup, edit, handle)`.
+#[cfg(windows)]
+fn held_sets_recovery(root: &Path) -> (PathBuf, PathBuf, PathBuf, String, std::fs::File) {
+    let file = root.join("sdc-project.toml");
+    let disk = "[[sets]]\nid = 'landscape/rock01'\n";
+    let edit = format!("{disk}roughness_scale = 0.5\n");
+    let (newest, backup, held) = held_recovery(&file, disk, &edit);
+    (file, newest, backup, edit, held)
+}
+
+/// `file` = `disk`, stamped long ago, with two crashes: `edit`, then `disk` again. Returns the newest (Empty), the
+/// stamped name `edit` moved to, and a handle that holds that file exclusively.
+#[cfg(windows)]
+fn held_recovery(file: &Path, disk: &str, edit: &str) -> (PathBuf, PathBuf, std::fs::File) {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::write(file, disk).unwrap();
+    age(file, 86_400);
+    crash(file, edit);
+    let newest = crash(file, disk);
+    let holding: Vec<PathBuf> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && std::fs::read(p).unwrap() == edit.as_bytes())
+        .collect();
+    let [backup] = holding.as_slice() else {
+        panic!("precondition: the first crash's text was moved aside: {holding:?}");
+    };
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(backup)
+        .unwrap();
+    (newest, backup.clone(), held)
+}
+
+/// The Warning entries in Messages.
+fn warnings(m: &AppModel) -> Vec<String> {
+    m.messages
+        .entries()
+        .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning)
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+/// An ordinary sets edit (as in the retired-key test above), so the sets document needs a Save.
+fn edit_sets(m: &mut AppModel) {
+    m.edit_docs("an edit", None, false, |_, s| {
+        s.set_xpmf(
+            "landscape/rock01",
+            Some(
+                serde_json::json!({"shelterFade": 32})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ),
+        );
+    });
+}
+
+/// Catches Save removing a recovery the load could not read: the stamped backup is held during the load, so its edit
+/// was never offered; once free, a Save must keep it. The control document's restored recovery is still removed by
+/// the same Save, which catches skipping cleanup for every document.
+#[cfg(windows)]
+#[test]
+fn a_recovery_held_by_another_program_during_the_load_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, newest, backup, edit, held) = held_sets_recovery(&root);
+    let control = root.join("sdc.toml");
+    std::fs::write(&control, ORIGINAL).unwrap();
+    age(&control, 86_400);
+    let ctrl = crash(&control, CRASHED);
+    let mut m = open(root.clone());
+    assert!(!newest.exists(), "precondition: the IO4 loop ran");
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(
+        !sets.contains("roughness_scale"),
+        "precondition: the held file was not read: {sets}"
+    );
+    assert_eq!(text(&m), CRASHED, "precondition: the control was restored");
+    drop(held);
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery the load could not read"
+    );
+    assert!(
+        !ctrl.exists(),
+        "the control's restored recovery is removed by Save"
+    );
+    assert_eq!(std::fs::read_to_string(&control).unwrap(), CRASHED);
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("shelterFade"));
+}
+
+/// The index case of the test above, in its own folder: a look at the sets index is denied during the load (Everyone
+/// may neither read it nor list its folder, as `engine/tests/api.rs` denies a look), access comes back, and a Save
+/// keeps the recovery the index records. Catches an index whose look fails being taken as no index.
+#[cfg(windows)]
+#[test]
+fn a_recovery_whose_index_could_not_be_looked_at_during_the_load_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    drop(held);
+    let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+    assert!(index.is_file(), "precondition: {index:?}");
+    let icacls = |path: &Path, args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let denied =
+        icacls(&index, &["/deny", "*S-1-1-0:(R)"]) && icacls(&root, &["/deny", "*S-1-1-0:(RD)"]);
+    let looked = std::fs::symlink_metadata(&index).map(|_| ());
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(root.clone())));
+    // The folder first: icacls cannot change the file's list while its folder denies listing.
+    icacls(&root, &["/remove:d", "*S-1-1-0"]);
+    icacls(&index, &["/remove:d", "*S-1-1-0"]);
+    if !denied {
+        eprintln!("skipped: icacls could not deny looking at the index");
+        return;
+    }
+    let e = looked.expect_err("precondition: the denied index cannot be looked at");
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    let mut m = opened.expect("the load settles while the index is denied");
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets.contains("roughness_scale"), "precondition: {sets}");
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery whose index the load could not look at"
+    );
+}
+
+/// Catches a load that keeps quiet about what it could not read, and a warning whose way back does not exist for an
+/// editable document (Reload): Messages names the held file and says to open the folder again before saving.
+#[cfg(windows)]
+#[test]
+fn a_recovery_held_during_the_load_is_named_in_messages() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (_, _, backup, _, held) = held_sets_recovery(&root);
+    let m = open(root);
+    drop(held);
+    let name = backup.file_name().unwrap().to_str().unwrap();
+    let said = warnings(&m);
+    let want = format!(
+        "{name} could not be read (another program may have it open), so its crash edits were not restored. Save \
+         keeps sdc-project.toml's recovery files this session. To get them back, close that program and open the \
+         folder again before you save."
+    );
+    assert!(said.contains(&want), "{want}: {said:?}");
+}
+
+/// Catches an index the load could not read being named as a recovery file, or not at all: the sets index is held
+/// during the load, Messages names it with the index wording, and a Save keeps the recovery it records.
+#[cfg(windows)]
+#[test]
+fn a_recovery_index_held_during_the_load_is_named_in_messages() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    drop(held);
+    let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&index)
+        .unwrap();
+    let mut m = open(root);
+    drop(held);
+    let said = warnings(&m);
+    let want = "sdc-project.toml.recovery.index.json could not be read, so sdc-project.toml's crash edits were not \
+                looked for. Save keeps its recovery files this session. If another program has the file open, \
+                close it and open the folder again before you save.";
+    assert!(said.iter().any(|t| t == want), "{want}: {said:?}");
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery whose index the load could not read"
+    );
+}
+
+/// Guard (Note NP1): the mark lasts until the next load looks again. Once the held file is free, a reload restores
+/// it and a Save removes it as any restored recovery. Catches a mark that outlives the load that set it.
+#[cfg(windows)]
+#[test]
+fn a_reload_after_the_held_recovery_is_free_restores_it_and_save_removes_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, _, held) = held_sets_recovery(&root);
+    let mut m = open(root);
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets.contains("roughness_scale"), "precondition: {sets}");
+    drop(held);
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(
+        sets.contains("roughness_scale = 0.5"),
+        "the reload restored it: {sets}"
+    );
+    m.save().unwrap();
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("roughness_scale = 0.5"),
+        "Save wrote the restored edit"
+    );
+    assert!(!backup.exists(), "Save removed the recovery it wrote");
+}
+
+/// Guard (Note NP1): the `sdc.toml` twin of the test above: its Overwrite answer keeps a recovery the load could not
+/// read.
+#[cfg(windows)]
+#[test]
+fn overwrite_keeps_an_sdc_toml_recovery_the_load_could_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    let (newest, backup, held) = held_recovery(&file, ORIGINAL, CRASHED);
+    let mut m = open(root);
+    assert!(!newest.exists(), "precondition: the IO4 loop ran");
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "precondition: the held file was not read"
+    );
+    drop(held);
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.unsaved(), "precondition: sdc.toml needs a Save");
+    std::fs::write(&file, "# external edit\n").unwrap();
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    m.resolve_external_change(sdc_gui::model::DocKind::SdcToml, true);
+    assert_ne!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# external edit\n",
+        "Overwrite wrote sdc.toml"
+    );
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(CRASHED.as_bytes()),
+        "Overwrite removed a recovery the load could not read"
+    );
+}
+
+/// Note NP1: a read-only `sdc.toml` is repaired by hand and taken back by the focus check (`check_sources`), which
+/// reloads it without looking for recoveries. The crash edits its banner named were never restored, so the next Save
+/// keeps them, and no warning is posted (the banner named the file). Catches Save cleaning a document whose last load
+/// left its recoveries unexamined.
+#[test]
+fn a_hand_fixed_read_only_document_keeps_its_recovery_through_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, rec) = crashed(d.path(), "target = = broken\n", CRASHED);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.check_sources();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(
+        !m.project.as_ref().unwrap().read_only(),
+        "precondition: the focus check reloaded the fixed file"
+    );
+    assert_eq!(text(&m), ORIGINAL, "precondition: nothing was restored");
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.unsaved(), "precondition: sdc.toml needs a Save");
+    m.save().unwrap();
+    assert_ne!(
+        std::fs::read_to_string(&file).unwrap(),
+        ORIGINAL,
+        "precondition: Save wrote sdc.toml"
+    );
+    assert_eq!(
+        std::fs::read(&rec).ok().as_deref(),
+        Some(CRASHED.as_bytes()),
+        "Save removed the crash edits the banner named, never restored"
+    );
+    let said = warnings(&m);
+    assert!(
+        !said.iter().any(|t| t.contains("sdc.toml.recovery")),
+        "{said:?}"
+    );
+}
+
+/// Catches the Overwrite answer removing a recovery the load could not read.
+#[cfg(windows)]
+#[test]
+fn overwrite_keeps_a_recovery_the_load_could_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    let mut m = open(root);
+    drop(held);
+    edit_sets(&mut m);
+    std::fs::write(&file, "# external edit\n").unwrap();
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, true);
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("shelterFade"));
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Overwrite removed a recovery the load could not read"
+    );
 }
 
 // ---- Note FI4: FC1's automatic types alone are not recovery text.

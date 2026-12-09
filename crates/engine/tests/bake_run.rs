@@ -79,6 +79,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         unknown_suffix: false,
         format_from_preset: false,
         bc1_alpha_before_storage: None,
+        read_by_non_pbr: false,
         hdr_source: false,
     };
     Plan {

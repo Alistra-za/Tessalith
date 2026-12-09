@@ -1435,12 +1435,23 @@ fn a_pbr_normals_varying_alpha_is_dropped_without_a_message() {
     assert!(written("iron_n.dds").iter().all(|p| p[3] >= 254));
 }
 
-/// A PBR lender `02/cloak` with an opaque BC5 `_n`, and a borrower `07/cloak` read under `shader`; the lender's `_n`.
-fn bc5_lent_to(shader: engine::shader::Shader) -> Vec<Code> {
+/// A PBR lender `02/cloak` with an opaque BC5 normal `02/<name>`, and a borrower `07/cloak` read under `shader`;
+/// `extra` overrides follow the lender's format. The lender normal's job.
+fn bc5_lent_to(
+    shader: engine::shader::Shader,
+    extra: &[&str],
+    accept: AcceptSuggestions,
+    name: &str,
+) -> ResolvedJob {
     let d = tempfile::tempdir().unwrap();
-    let mut r = req(d.path(), &["file:**/02/cloak_n.png.format=bc5"]);
+    let own = format!("file:**/02/{name}.format=bc5");
+    let sets: Vec<&str> = std::iter::once(own.as_str())
+        .chain(extra.iter().copied())
+        .collect();
+    let mut r = req(d.path(), &sets);
+    r.accept = accept;
     let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
-    normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+    normal(d.path(), &format!("textures/pbr/02/{name}"), 64, 64);
     gray(d.path(), &format!("{lender}_d.png"), 100);
     gray(d.path(), &format!("{borrower}_d.png"), 100);
     r.set_shaders
@@ -1448,10 +1459,10 @@ fn bc5_lent_to(shader: engine::shader::Shader) -> Vec<Code> {
     r.set_shaders.insert(borrower.into(), shader);
     r.borrowed_normal.insert(borrower.into(), lender.into());
     let (p, _) = plan(r);
-    let n = job(&p, "02/cloak_n.png");
+    let n = job(&p, &format!("02/{name}"));
     assert_eq!(n.profile.subtype, Subtype::PbrNormal, "{:?}", n.warnings);
     assert_eq!(n.profile.format, Format::Bc5);
-    codes(n)
+    n.clone()
 }
 
 /// Note IP2 (T1-01): a borrower reads the lender's finished `_n` under its own shader, so BC5 needs every reader to
@@ -1459,14 +1470,134 @@ fn bc5_lent_to(shader: engine::shader::Shader) -> Vec<Code> {
 #[test]
 fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
     use engine::shader::Shader;
+    let lent = |shader| bc5_lent_to(shader, &[], AcceptSuggestions::High, "cloak_n.png");
     for shader in [Shader::AdvancedSkin, Shader::Default] {
-        assert!(
-            bc5_lent_to(shader).contains(&Code::FmtBc5Normal),
+        let n = lent(shader);
+        assert!(codes(&n).contains(&Code::FmtBc5Normal), "{shader:?}");
+        assert_eq!(
+            n.status,
+            JobStatus::Blocked {
+                codes: vec![Code::FmtBc5Normal]
+            },
             "{shader:?}"
         );
     }
-    let ok = bc5_lent_to(Shader::Pbr);
-    assert!(!ok.contains(&Code::FmtBc5Normal), "{ok:?}");
+    let ok = lent(Shader::Pbr);
+    assert!(
+        !codes(&ok).contains(&Code::FmtBc5Normal),
+        "{:?}",
+        ok.warnings
+    );
+    assert_eq!(ok.status, JobStatus::Ready);
+}
+
+/// Note NP3: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
+/// `borrowed_normal_input` names the member its Normal slot reads, and only that one gets FMT-BC5-NORMAL; with no entry
+/// every member carries it (the set-wide fallback).
+#[test]
+fn a_bc5_block_names_only_the_borrowed_normal() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
+    let second = "textures/pbr/02/cloak_b_n.png";
+    let mut r = req(
+        d.path(),
+        &[
+            "file:**/02/cloak_n.png.format=bc5",
+            "file:**/02/cloak_b_n.png.subtype=pbr_normal",
+            "file:**/02/cloak_b_n.png.format=bc5",
+        ],
+    );
+    normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+    normal(d.path(), second, 64, 64);
+    gray(d.path(), &format!("{lender}_d.png"), 100);
+    gray(d.path(), &format!("{borrower}_d.png"), 100);
+    r.set_edits.push(SetEdit::Move {
+        file: second.into(),
+        to: lender.into(),
+    });
+    r.set_shaders.insert(lender.into(), Shader::Pbr);
+    r.set_shaders.insert(borrower.into(), Shader::AdvancedSkin);
+    r.borrowed_normal.insert(borrower.into(), lender.into());
+    let both = ["02/cloak_n.png", "02/cloak_b_n.png"];
+    let (p, _) = plan(r.clone());
+    for t in both {
+        let n = job(&p, t);
+        assert_eq!(n.set_key, job(&p, both[0]).set_key, "{t}");
+        assert_eq!(
+            n.profile.subtype,
+            Subtype::PbrNormal,
+            "{t}: {:?}",
+            n.warnings
+        );
+        assert_eq!(n.profile.format, Format::Bc5, "{t}");
+        assert!(codes(n).contains(&Code::FmtBc5Normal), "fallback {t}");
+    }
+    let mut wrong = vec![];
+    for named in both {
+        let mut r = r.clone();
+        r.borrowed_normal_input
+            .insert(borrower.into(), job(&p, named).input.clone());
+        let (p, _) = plan(r);
+        for t in both {
+            if codes(job(&p, t)).contains(&Code::FmtBc5Normal) != (t == named) {
+                wrong.push(format!("lent {named}, {t}: {:?}", codes(job(&p, t))));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Note NP3: the lent file is a planning input, so a fast re-plan never reuses a skeleton planned for the
+/// old one.
+#[test]
+fn the_request_signature_covers_the_lent_file() {
+    let d = tempfile::tempdir().unwrap();
+    let borrower = "textures/pbr/07/cloak";
+    let mut a = req(d.path(), &[]);
+    a.borrowed_normal
+        .insert(borrower.into(), "textures/pbr/02/cloak".into());
+    let mut b = a.clone();
+    let lent = |name: &str| d.path().join("in/textures/pbr/02").join(name);
+    a.borrowed_normal_input
+        .insert(borrower.into(), lent("cloak_n.png"));
+    b.borrowed_normal_input
+        .insert(borrower.into(), lent("cloak_b_n.png"));
+    assert_ne!(a.sig_without_files(), b.sig_without_files());
+}
+
+/// Note IP2: an Error or Unresolved status outranks the borrower's block (`resolve_decided`'s precedence), so the
+/// lender's BC5 `pbr_normal` keeps its status and still shows FMT-BC5-NORMAL. Error: Keep with BC5 is CFG-INVALID
+/// (LA1). Unresolved: a `_normal` with no accepted suggestion waits for a type (the `_n` name may be decided by a
+/// rule). A PBR borrower adds no code in either status.
+#[test]
+fn a_bc5_pbr_n_lent_to_a_non_pbr_set_blocks_also_when_it_fails_or_waits() {
+    use engine::shader::Shader;
+    let keep = ["file:**/02/cloak_n.png.mips.normal_base=keep"];
+    let cases: [(&str, &[&str], AcceptSuggestions, &str); 2] = [
+        ("error", &keep, AcceptSuggestions::High, "cloak_n.png"),
+        (
+            "unresolved",
+            &[],
+            AcceptSuggestions::None,
+            "cloak_normal.png",
+        ),
+    ];
+    let starts = |case: &str, s: &JobStatus| match case {
+        "error" => matches!(s, JobStatus::Error { .. }),
+        _ => matches!(s, JobStatus::Unresolved { .. }),
+    };
+    let mut wrong = vec![];
+    for (case, extra, accept, name) in cases {
+        for shader in [Shader::AdvancedSkin, Shader::Default, Shader::Pbr] {
+            let n = bc5_lent_to(shader, extra, accept, name);
+            assert!(starts(case, &n.status), "{case} {shader:?}: {:?}", n.status);
+            if codes(&n).contains(&Code::FmtBc5Normal) != (shader != Shader::Pbr) {
+                wrong.push(format!("{case} {shader:?}: {:?}", codes(&n)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Note IP2 (T1-02): a format set on a generated `_rfaos`'s own key is that output's, so the skin loader's refusal is
