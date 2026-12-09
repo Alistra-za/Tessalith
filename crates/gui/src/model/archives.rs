@@ -58,6 +58,30 @@ pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be le
 /// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
 pub const ROOT_LEVEL_PICK: &str =
     "Files directly in the folder are never packed; no need to leave this one out.";
+/// What a pick of a link, a folder or a missing path says: only a regular file is packed, so only one can be left out.
+pub const NOT_A_FILE_PICK: &str =
+    "Only a regular file can be left out - this one is a link, a folder or no longer there.";
+
+/// What a picked path is, looked at without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafKind {
+    File,
+    Link,
+    Folder,
+    Missing,
+}
+
+impl LeafKind {
+    fn of(path: &Path) -> LeafKind {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => LeafKind::File,
+            Ok(m) if m.is_dir() => LeafKind::Folder,
+            Ok(_) => LeafKind::Link,
+            Err(_) => LeafKind::Missing,
+        }
+    }
+}
+
 /// A picked file's row when a still-pack pattern matches it.
 pub const EXCEPTED: &str = "a still-pack pattern matches this file; it is still left out";
 
@@ -1983,6 +2007,9 @@ pub struct ArchivesModel {
     /// Tests: substitute a result after the worker reaches its normal result send.
     #[cfg(feature = "test-hooks")]
     pub create_result_override: Option<CreateError>,
+    /// Tests: Leave out a file… takes the picked path to be this kind (a link needs rights some runners lack).
+    #[cfg(feature = "test-hooks")]
+    pub leaf_kind: Option<LeafKind>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -3188,6 +3215,15 @@ impl ArchivesModel {
         // Create packs nothing that sits directly in the folder, so a pick there would be a rule that never matches.
         if rel.components().count() == 1 {
             self.exclude_note = Some(ROOT_LEVEL_PICK.into());
+            return;
+        }
+        // The walk skips a link, so its name would exclude a regular file that differs only by case.
+        #[cfg(feature = "test-hooks")]
+        let kind = self.leaf_kind.unwrap_or_else(|| LeafKind::of(&path));
+        #[cfg(not(feature = "test-hooks"))]
+        let kind = LeafKind::of(&path);
+        if kind != LeafKind::File {
+            self.exclude_note = Some(NOT_A_FILE_PICK.into());
             return;
         }
         match exclude_key(&rel.to_string_lossy()) {

@@ -2869,8 +2869,9 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
 use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
-    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH, KEPT_DEST,
-    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST, SIZE_FORMAT, SIZE_OVER,
+    max_size_from_gb, CreateFailure, LeafKind, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH,
+    KEPT_DEST, KEPT_NAME, NOT_A_FILE_PICK, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST,
+    SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -5209,6 +5210,77 @@ fn a_picked_file_keys_like_the_walk() {
         [Path::new("Meshes").join("A.NIF").display().to_string()]
     );
     assert_eq!(summary(r), [("Textures.bsa".to_string(), 1, 0, 1)]);
+}
+
+/// Picks `path` in Leave out a file…, with the leaf taken to be `kind` when given; the input is `Textures` with
+/// `Meshes\A.NIF`, and the model's note and list come back.
+fn pick_leaf(path: &str, kind: Option<LeafKind>) -> (Option<String>, Vec<String>, bool) {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let p = input.join("Meshes").join("A.NIF");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"a").unwrap();
+    std::fs::create_dir(input.join("Meshes").join("Sub")).unwrap();
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.state_mut().leaf_kind = kind;
+    dialogs(h.state(), vec![Some(input.join(path))]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    let shown = h.query_by_label(NOT_A_FILE_PICK).is_some();
+    let m = h.state();
+    (
+        m.exclude_note.clone(),
+        m.create.exclude_files.clone(),
+        shown,
+    )
+}
+
+/// A link, a folder or a missing path keys nothing and says why (a link's name could exclude a regular file that
+/// differs only by case); a regular file keys as before. Deterministic: the leaf kind is injected.
+#[test]
+fn a_picked_link_or_folder_or_missing_path_excludes_nothing() {
+    for kind in [LeafKind::Link, LeafKind::Folder, LeafKind::Missing] {
+        let (note, files, shown) = pick_leaf("Meshes/A.NIF", Some(kind));
+        assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK), "{kind:?}");
+        assert!(files.is_empty(), "{kind:?}: {files:?}");
+        assert!(shown, "{kind:?}: the warning is on screen");
+    }
+    let (note, files, _) = pick_leaf("Meshes/A.NIF", Some(LeafKind::File));
+    assert_eq!((note, files), (None, vec!["meshes\\a.nif".to_string()]));
+    // The real filesystem: a path that is not there, and a folder.
+    let (note, files, _) = pick_leaf("Meshes/gone.nif", None);
+    assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(files.is_empty());
+    let (note, files, _) = pick_leaf("Meshes/Sub", None);
+    assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(files.is_empty());
+}
+
+/// The same with a real file symlink; skips, saying why, where the runner cannot make one.
+#[test]
+fn a_picked_real_file_link_excludes_nothing() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let meshes = input.join("Meshes");
+    std::fs::create_dir_all(&meshes).unwrap();
+    std::fs::write(meshes.join("real.nif"), b"a").unwrap();
+    let link = meshes.join("link.nif");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(meshes.join("real.nif"), &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(meshes.join("real.nif"), &link);
+    if let Err(e) = made {
+        eprintln!("skipped: this runner cannot make a file symlink ({e})");
+        return;
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(h.state(), vec![Some(link)]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert!(h.state().create.exclude_files.is_empty());
+    h.get_by_label(NOT_A_FILE_PICK);
 }
 
 #[test]

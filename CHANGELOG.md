@@ -6,6 +6,7 @@
 
 - The file filter and the texture search keep the keyboard when a mod scan starts or ends.
 - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
+- Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
 
 ## 3.4.0
 
