@@ -10,7 +10,7 @@ For Skyrim SE/AE mod authors who want a folder of source images turned into fini
 
 ## Get it
 
-Download the zip from [Releases](https://github.com/Alistra-za/Tessalith/releases), unzip it anywhere and run `tessalith.exe`. Windows 10 or 11, x64. The exes are unsigned, so SmartScreen warns on the first run ([Installation](docs/wiki/Installation.md#download-and-run)). Building from source is in [CONTRIBUTING.md](CONTRIBUTING.md#build-from-source). What changed in each version is in the [CHANGELOG](CHANGELOG.md).
+Download the zip from [Releases](https://github.com/Alistra-za/Tessalith/releases), unzip it anywhere and run `tessalith.exe`. Windows 10 or 11, x64. The exes are code-signed, but the certificate is new, so SmartScreen may still warn on the first run ([Installation](docs/wiki/Installation.md#download-and-run)). Building from source is in [CONTRIBUTING.md](CONTRIBUTING.md#build-from-source). What changed in each version is in the [CHANGELOG](CHANGELOG.md).
 
 ## Features
 
