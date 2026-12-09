@@ -550,6 +550,177 @@ fn an_older_recovery_file_is_left_alone() {
     assert!(!restore_toast(&m));
 }
 
+// ---- Note IO4 as amended (final3 #1, owner "Warn + keep"): a recovery the load could not read is kept through Save.
+
+/// `sdc-project.toml` = `disk`, stamped long ago, with two crashes: `edit`, then `disk` again. The newest is Empty
+/// (the IO4 loop discards it) and the first moved to a stamped name, `backup`, which another program now holds
+/// exclusively through the returned handle. Returns `(file, newest, backup, edit, handle)`.
+#[cfg(windows)]
+fn held_sets_recovery(root: &Path) -> (PathBuf, PathBuf, PathBuf, String, std::fs::File) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = root.join("sdc-project.toml");
+    let disk = "[[sets]]\nid = 'landscape/rock01'\n";
+    let edit = format!("{disk}roughness_scale = 0.5\n");
+    std::fs::write(&file, disk).unwrap();
+    age(&file, 86_400);
+    crash(&file, &edit);
+    let newest = crash(&file, disk);
+    let holding: Vec<PathBuf> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && std::fs::read(p).unwrap() == edit.as_bytes())
+        .collect();
+    let [backup] = holding.as_slice() else {
+        panic!("precondition: the first crash's text was moved aside: {holding:?}");
+    };
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(backup)
+        .unwrap();
+    (file, newest, backup.clone(), edit, held)
+}
+
+/// An ordinary sets edit (as in the retired-key test above), so the sets document needs a Save.
+fn edit_sets(m: &mut AppModel) {
+    m.edit_docs("an edit", None, false, |_, s| {
+        s.set_xpmf(
+            "landscape/rock01",
+            Some(
+                serde_json::json!({"shelterFade": 32})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+            ),
+        );
+    });
+}
+
+/// Catches Save removing a recovery the load could not read: the stamped backup is held during the load, so its edit
+/// was never offered; once free, a Save must keep it. The control document's restored recovery is still removed by
+/// the same Save, which catches skipping cleanup for every document.
+#[cfg(windows)]
+#[test]
+fn a_recovery_held_by_another_program_during_the_load_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, newest, backup, edit, held) = held_sets_recovery(&root);
+    let control = root.join("sdc.toml");
+    std::fs::write(&control, ORIGINAL).unwrap();
+    age(&control, 86_400);
+    let ctrl = crash(&control, CRASHED);
+    let mut m = open(root.clone());
+    assert!(!newest.exists(), "precondition: the IO4 loop ran");
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(
+        !sets.contains("roughness_scale"),
+        "precondition: the held file was not read: {sets}"
+    );
+    assert_eq!(text(&m), CRASHED, "precondition: the control was restored");
+    drop(held);
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery the load could not read"
+    );
+    assert!(
+        !ctrl.exists(),
+        "the control's restored recovery is removed by Save"
+    );
+    assert_eq!(std::fs::read_to_string(&control).unwrap(), CRASHED);
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("shelterFade"));
+}
+
+/// The index case of the test above, in its own folder: a look at the sets index is denied during the load (Everyone
+/// may neither read it nor list its folder, as `engine/tests/api.rs` denies a look), access comes back, and a Save
+/// keeps the recovery the index records. Catches an index whose look fails being taken as no index.
+#[cfg(windows)]
+#[test]
+fn a_recovery_whose_index_could_not_be_looked_at_during_the_load_survives_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    drop(held);
+    let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+    assert!(index.is_file(), "precondition: {index:?}");
+    let icacls = |path: &Path, args: &[&str]| {
+        std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let denied =
+        icacls(&index, &["/deny", "*S-1-1-0:(R)"]) && icacls(&root, &["/deny", "*S-1-1-0:(RD)"]);
+    let looked = std::fs::symlink_metadata(&index).map(|_| ());
+    let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| open(root.clone())));
+    // The folder first: icacls cannot change the file's list while its folder denies listing.
+    icacls(&root, &["/remove:d", "*S-1-1-0"]);
+    icacls(&index, &["/remove:d", "*S-1-1-0"]);
+    if !denied {
+        eprintln!("skipped: icacls could not deny looking at the index");
+        return;
+    }
+    let e = looked.expect_err("precondition: the denied index cannot be looked at");
+    assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+    let mut m = opened.expect("the load settles while the index is denied");
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets.contains("roughness_scale"), "precondition: {sets}");
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery whose index the load could not look at"
+    );
+}
+
+/// Catches a load that keeps quiet about what it could not read: Messages names the held file.
+#[cfg(windows)]
+#[test]
+fn a_recovery_held_during_the_load_is_named_in_messages() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (_, _, backup, _, held) = held_sets_recovery(&root);
+    let m = open(root);
+    drop(held);
+    let name = backup.file_name().unwrap().to_str().unwrap();
+    let said: Vec<_> = m
+        .messages
+        .entries()
+        .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning)
+        .map(|e| e.text.clone())
+        .collect();
+    assert!(said.iter().any(|t| t.contains(name)), "{name}: {said:?}");
+}
+
+/// Catches the Overwrite answer removing a recovery the load could not read.
+#[cfg(windows)]
+#[test]
+fn overwrite_keeps_a_recovery_the_load_could_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    let mut m = open(root);
+    drop(held);
+    edit_sets(&mut m);
+    std::fs::write(&file, "# external edit\n").unwrap();
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, true);
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("shelterFade"));
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Overwrite removed a recovery the load could not read"
+    );
+}
+
 // ---- Note FI4: FC1's automatic types alone are not recovery text.
 
 /// Three lone normals opened as the app opens them (High accept): the plan records 3 types and nothing else.

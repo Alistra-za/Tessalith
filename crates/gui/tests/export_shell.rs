@@ -3872,11 +3872,75 @@ fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
     assert!(!rec.exists(), "the save removed it");
 }
 
+/// Note IO4 as amended (final3 #1): a recovery the load could not read (another program held it) keeps Save from
+/// cleaning `sdc.toml`'s recoveries, so Review does not list the equal-bytes `sdc.toml` for a removal Save will not
+/// make, and the export's save leaves the file. Catches Review asking `removed_on_save` alone.
+#[cfg(windows)]
+#[test]
+fn review_does_not_list_sdc_toml_for_a_recovery_the_load_could_not_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _, _, (newest, stamped)) =
+        undone_to_saved_text_with(d.path(), |file, saved| {
+            let (first, _) =
+                sdc_gui::crash_log::write_recovery_one(file, "# from a crash\n").unwrap();
+            let saved = std::str::from_utf8(saved).unwrap();
+            let (newest, _) = sdc_gui::crash_log::write_recovery_one(file, saved).unwrap();
+            assert_eq!(first, newest, "precondition: the newest took `.recovery`");
+            let stamped: Vec<std::path::PathBuf> = std::fs::read_dir(file.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file() && std::fs::read(p).unwrap() == b"# from a crash\n")
+                .collect();
+            let [stamped] = stamped.as_slice() else {
+                panic!("precondition: the first crash's text was moved aside: {stamped:?}");
+            };
+            let held = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(stamped)
+                .unwrap();
+            ((newest, stamped.clone()), held)
+        });
+    assert!(!newest.exists(), "precondition: the IO4 loop discarded it");
+    assert!(
+        !m.project
+            .as_ref()
+            .unwrap()
+            .text()
+            .contains("# from a crash"),
+        "precondition: the held file was not read"
+    );
+    let list = export_and_get_project_list(&mut m);
+    idle(&mut m);
+    assert!(
+        !list.contains(&file),
+        "Review listed sdc.toml for a removal Save does not make: {list:?}"
+    );
+    assert!(stamped.exists(), "the export's save kept it");
+}
+
 /// A model whose `sdc.toml` was saved, stamped long ago (`old`), then edited and undone back to the saved bytes
 /// (`saved`): unsaved for the user, equal to the file.
 fn undone_to_saved_text(
     dir: &std::path::Path,
 ) -> (AppModel, std::path::PathBuf, Vec<u8>, std::time::SystemTime) {
+    let (m, file, saved, old, ()) = undone_to_saved_text_with(dir, |_, _| ((), ()));
+    (m, file, saved, old)
+}
+
+/// [`undone_to_saved_text`], with `before_reload(file, saved)` run just before its reload. The guard it returns is
+/// dropped once the reload settles, before the edit and its undo; the value is returned last.
+fn undone_to_saved_text_with<T, G>(
+    dir: &std::path::Path,
+    before_reload: impl FnOnce(&std::path::Path, &[u8]) -> (T, G),
+) -> (
+    AppModel,
+    std::path::PathBuf,
+    Vec<u8>,
+    std::time::SystemTime,
+    T,
+) {
     use std::time::SystemTime;
     let mut m = support::opened_chosen_decided(dir);
     m.save().unwrap();
@@ -3889,8 +3953,10 @@ fn undone_to_saved_text(
         .unwrap()
         .set_modified(old)
         .unwrap();
+    let (value, guard) = before_reload(&file, &saved);
     m.reload_documents();
     idle(&mut m);
+    drop(guard);
     let key = "g/a.png";
     assert_eq!(
         m.project.as_ref().unwrap().file_value(key, "subtype"),
@@ -3907,7 +3973,7 @@ fn undone_to_saved_text(
     let doc = m.project.as_ref().unwrap();
     assert_eq!(doc.text().as_bytes(), saved);
     assert!(!doc.is_dirty() && doc.user_dirty());
-    (m, file, saved, old)
+    (m, file, saved, old, value)
 }
 
 #[test]

@@ -849,6 +849,10 @@ pub struct AppModel {
     // shortcut: kept in memory only. Quit, fix the file by hand and relaunch, and the older `.recovery` file is
     // neither restored nor named; persist the marker beside the file if users report orphaned `.recovery` files.
     held_recovery: std::collections::BTreeSet<PathBuf>,
+    /// Note IO4 as amended: the editable documents whose last `apply_recovery` could not read a place one of their
+    /// recoveries may be (`crash_log::Discovery::unread`). Save and Overwrite leave those documents' recoveries alone,
+    /// and Review lists no removal for them, until the next open or reload looks again.
+    recovery_unread: std::collections::BTreeSet<PathBuf>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -1403,6 +1407,7 @@ impl AppModel {
             recovery_key: None,
             crash_restore: None,
             held_recovery: Default::default(),
+            recovery_unread: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -5825,11 +5830,14 @@ impl AppModel {
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
-    /// themselves go only when the user saves or takes the restore back.
+    /// themselves go only when the user saves or takes the restore back, and not on a Save of a document whose discovery
+    /// could not read one (`recovery_unread`, Note IO4 as amended).
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_chosen, recovery_text, recovery_text_skipping, Recovery};
+        use crate::crash_log::{discard_chosen, discover, recovery_text, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
+        self.recovery_unread.clear();
+        let mut unread = std::collections::BTreeSet::new();
         let docs = [
             self.project
                 .as_ref()
@@ -5853,7 +5861,9 @@ impl AppModel {
             }
             let held = self.held_recovery.remove(&path);
             let mut examined = vec![];
-            let mut next = recovery_text_skipping(&path, held, &examined);
+            let first = discover(&path, held, &examined);
+            let mut missed = first.unread;
+            let mut next = first.found;
             // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
             // load: a Save before the next open removes every indexed recovery, unseen ones included.
             while let Some(rec) = next.take() {
@@ -5885,11 +5895,32 @@ impl AppModel {
                         // A file that could not be removed stays recorded: it is skipped, not found again. The age
                         // exemption of a held document is for the first candidate only.
                         examined.push(rec.chosen);
-                        next = recovery_text_skipping(&path, false, &examined);
+                        let again = discover(&path, false, &examined);
+                        missed.extend(again.unread);
+                        next = again.found;
                     }
                     Recovery::None => {}
                 }
             }
+            // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
+            // this session's Save keeps them all and Messages names it.
+            if !missed.is_empty() {
+                self.recovery_unread.insert(path);
+                unread.extend(missed);
+            }
+        }
+        for p in unread {
+            let name = p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            self.messages.notify(
+                messages::Severity::Warning,
+                format!(
+                    "{name} could not be read (another program may have it open), so it was not restored; Save keeps \
+                     it. Close that program and choose Reload before saving to see it."
+                ),
+            );
         }
         if found.iter().all(Option::is_none) {
             return;
@@ -6898,9 +6929,8 @@ impl AppModel {
                 return Err(e);
             }
             // Wave 2 #3: only a user's save holds the recovered edits, so only it drops the recovery files.
-            for note in crate::crash_log::discard_on_save(p.path()) {
-                self.messages.log(messages::Severity::Warning, note);
-            }
+            let path = p.path().to_path_buf();
+            self.discard_saved_recovery(&path);
             wrote = true;
         }
         if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
@@ -6911,9 +6941,8 @@ impl AppModel {
                 self.save_failed(DocKind::Project, &e);
                 return Err(e);
             }
-            for note in crate::crash_log::discard_on_save(s.path()) {
-                self.messages.log(messages::Severity::Warning, note);
-            }
+            let path = s.path().to_path_buf();
+            self.discard_saved_recovery(&path);
             wrote = true;
         }
         if wrote {
@@ -6926,6 +6955,17 @@ impl AppModel {
             self.never_saved = false;
         }
         Ok(())
+    }
+
+    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load could not read
+    /// one of its recoveries (`recovery_unread`, Note IO4 as amended).
+    fn discard_saved_recovery(&mut self, path: &Path) {
+        if self.recovery_unread.contains(path) {
+            return;
+        }
+        for note in crate::crash_log::discard_on_save(path) {
+            self.messages.log(messages::Severity::Warning, note);
+        }
     }
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
@@ -6945,9 +6985,8 @@ impl AppModel {
                         Ok(()) => {
                             // This confirmation writes only sdc.toml. Its ownership listing may still need Save.
                             p.type_alpha_edit = pending_claim;
-                            for note in crate::crash_log::discard_on_save(p.path()) {
-                                self.messages.log(messages::Severity::Warning, note);
-                            }
+                            let path = p.path().to_path_buf();
+                            self.discard_saved_recovery(&path);
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
@@ -6969,9 +7008,8 @@ impl AppModel {
                 if overwrite {
                     match s.save(true) {
                         Ok(()) => {
-                            for note in crate::crash_log::discard_on_save(s.path()) {
-                                self.messages.log(messages::Severity::Warning, note);
-                            }
+                            let path = s.path().to_path_buf();
+                            self.discard_saved_recovery(&path);
                         }
                         Err(e) => self.save_failed(which, &e),
                     }
