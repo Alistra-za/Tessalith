@@ -85,19 +85,9 @@ fn decoded_mip0(path: &Path) -> (DdsPixelFormat, Vec<[u8; 4]>) {
     (f.format, px)
 }
 
-/// The RED is the first `convert`: the plan's `_n` blocks on FMT-BC5-NORMAL before the change. Green convention is
-/// DirectX (no flip) and the source is unit length, which BC5's unit base keeps.
-#[test]
-fn a_pbr_normal_converts_to_bc5_and_keeps_x_and_y() {
-    let d = tempfile::tempdir().unwrap();
-    source_n(d.path());
-    source_rmaos(d.path());
-    let s = convert(d.path(), "bc5", &["file:**/iron_n.png.format=bc5"]);
-    assert_eq!((s.converted, s.failed), (2, 0), "{s:?}");
-    let (format, px) = decoded_mip0(&d.path().join("bc5/textures/pbr/iron_n.dds"));
-    assert_eq!(format, Format::Bc5.pixel_format(false));
-
-    let src = image::open(d.path().join("in/textures/pbr/iron_n.png"))
+/// The decoded X and Y of the written `_n` match the source's within BC5's error.
+fn assert_xy_kept(dir: &Path, px: &[[u8; 4]]) {
+    let src = image::open(dir.join("in/textures/pbr/iron_n.png"))
         .unwrap()
         .to_rgb8();
     let (mut worst, mut sum) = (0u8, 0u32);
@@ -111,6 +101,21 @@ fn a_pbr_normal_converts_to_bc5_and_keeps_x_and_y() {
     }
     let mean = f64::from(sum) / (px.len() * 2) as f64;
     assert!(worst <= 12 && mean <= 3.0, "worst {worst}, mean {mean}");
+}
+
+/// The RED is the first `convert`: the plan's `_n` blocks on FMT-BC5-NORMAL before the change. Green convention is
+/// DirectX (no flip) and the source is unit length, which BC5's unit base keeps.
+#[test]
+fn a_pbr_normal_converts_to_bc5_and_keeps_x_and_y() {
+    let d = tempfile::tempdir().unwrap();
+    source_n(d.path());
+    source_rmaos(d.path());
+    let s = convert(d.path(), "bc5", &["file:**/iron_n.png.format=bc5"]);
+    assert_eq!((s.converted, s.failed), (2, 0), "{s:?}");
+    let (format, px) = decoded_mip0(&d.path().join("bc5/textures/pbr/iron_n.dds"));
+    assert_eq!(format, Format::Bc5.pixel_format(false));
+
+    assert_xy_kept(d.path(), &px);
 
     // The bake and the pack read the `_n` source, never its output (R9): the `_rmaos` bytes are the same as
     // beside a BC7 `_n`.
@@ -180,6 +185,7 @@ fn an_advanced_skin_normal_converts_to_bc5() {
         )
         .unwrap();
     assert_eq!((s.converted, s.failed), (1, 0), "{s:?}");
-    let (format, _) = decoded_mip0(&d.path().join("skin/textures/pbr/iron_n.dds"));
+    let (format, px) = decoded_mip0(&d.path().join("skin/textures/pbr/iron_n.dds"));
     assert_eq!(format, Format::Bc5.pixel_format(false));
+    assert_xy_kept(d.path(), &px);
 }

@@ -1466,7 +1466,7 @@ fn bc5_lent_to(
 }
 
 /// Note IP2 (T1-01): a borrower reads the lender's finished `_n` under its own shader, so BC5 needs every reader to
-/// rebuild Z. A non-PBR borrower keeps FMT-BC5-NORMAL on the lender's `_n`; a PBR borrower does not.
+/// rebuild Z. A Default borrower keeps FMT-BC5-NORMAL on the lender's `_n`; a PBR borrower does not.
 #[test]
 fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
     use engine::shader::Shader;
@@ -1502,7 +1502,8 @@ fn a_bc5_pbr_n_lent_to_an_advanced_skin_set_does_not_block() {
     assert_eq!(n.status, JobStatus::Ready, "{:?}", n.warnings);
 }
 
-/// Note NP3: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
+/// Note NP3: a lender `02/cloak` with two BC5 `pbr_normal`s and a Default borrower (Advanced Skin no longer blocks,
+/// Note IR). The borrower's
 /// `borrowed_normal_input` names the member its Normal slot reads, and only that one gets FMT-BC5-NORMAL; with no entry
 /// every member carries it (the set-wide fallback).
 #[test]

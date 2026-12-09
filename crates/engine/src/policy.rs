@@ -1901,7 +1901,8 @@ fn encoding_warnings(
     }
     // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt. Note IP: CS PR 3385 also
     // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5. It does not cover coat,
-    // projected-material or model-space normals; `resolve_decided` keeps BC5 blocked where the set is not TruePBR.
+    // projected-material or model-space normals; `resolve_decided_inheriting` keeps BC5 blocked where the set's
+    // shader does not rebuild Z (`Shader::rebuilds_bc5_normal_z`, Note IR).
     let pbr_bc5 = st == Subtype::PbrNormal && format == Format::Bc5 && target == Target::Cs;
     if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !pbr_bc5
     {
