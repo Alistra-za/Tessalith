@@ -3089,6 +3089,26 @@ fn twins_at_an_unrecorded_textures_slot_refuse_before_the_first_question() {
 }
 
 #[test]
+fn a_folder_at_the_main_name_is_refused_with_the_twins() {
+    // The listing also repeats the real X1.bsa: a path is one row however often it is listed.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    std::fs::create_dir_all(fx.dest.join("X.bsa")).unwrap();
+    put(&fx, "X1.bsa", b"an old numbered archive");
+    let (mut hooks, second) = second_spelling(&fx, "X1.bsa");
+    hooks
+        .extra_entries
+        .push((fx.dest.clone(), fx.dest.join("X1.bsa")));
+    let want = vec![
+        (fx.dest.join("X.bsa"), ForeignWhy::NotAFile),
+        (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert!(fx.dest.join("X.bsa").is_dir());
+}
+
+#[test]
 fn case_twins_at_a_peer_protected_name_the_run_writes_are_refused() {
     // X1.bsa stays recorded and the peer still lists it, but the unchanged input writes it: the twin check applies.
     let fx = Fx::new();

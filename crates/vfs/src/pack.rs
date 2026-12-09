@@ -1871,7 +1871,17 @@ impl<'a> ArchiveCheck<'a> {
             .map(|(path, _)| self.row(path.clone(), None, ForeignWhy::AmbiguousName))
             .collect();
         if !twins.is_empty() {
+            // The other refusal already in sight comes in the same list (Note IQ14): a link or folder at the main
+            // name, which every run writes.
+            if let Some([(path, false)]) = self
+                .inventory
+                .get(&main.to_ascii_lowercase())
+                .map(Vec::as_slice)
+            {
+                twins.push(self.row(path.clone(), None, ForeignWhy::NotAFile));
+            }
             twins.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            twins.dedup_by(|a, b| a.path == b.path);
             return Err(CreateError::Foreign(twins));
         }
         let mut rows = Vec::new();
