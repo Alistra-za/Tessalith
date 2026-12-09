@@ -438,6 +438,26 @@ fn a_bc5_pbr_normal_passes_in_an_advanced_skin_set_as_in_a_pbr_set() {
         p.shaders,
         n.warnings
     );
+
+    // Control: the same file under a Default pick is still a BC5 `pbr_normal` (the explicit type) and blocks, so the
+    // allow cases above are not a retype to `normal`.
+    let mut r = req(&d, Target::Cs, &sets);
+    r.set_shaders = [("x".to_string(), engine::shader::Shader::Default)].into();
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let p = Engine::new()
+        .unwrap()
+        .plan(r, &rep, &CancelToken::default())
+        .unwrap();
+    let n = job(&p, "x_n.png");
+    assert_eq!(
+        (n.profile.subtype, n.profile.format),
+        (Subtype::PbrNormal, Format::Bc5)
+    );
+    assert!(
+        n.warnings.iter().any(|w| w.code == Code::FmtBc5Normal),
+        "{:?}",
+        n.warnings
+    );
 }
 
 #[test]

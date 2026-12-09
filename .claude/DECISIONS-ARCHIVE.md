@@ -2571,3 +2571,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
 
 ARCHIVED (superseded by Note NP, 2026-12-08)
 - **IP6 Known limit: which member a borrower reads (agent ruling).** The request names only the lender set, so with two normal members a BC5 pbr_normal on the member that is not lent can be blocked for a borrower that never reads it, and a BC7 TruePBR lender with an Advanced Skin borrower still lists BC5 in its pickers (the Problems row blocks it). Backlog row pbr-bc5-borrowed-item.
+
+## Note NP — 3.4.1 fixes: recovery discovery, borrowed BC5 normals, Copy's 1-bit alpha (main team, 2026-12-08)
+
+ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
+- **NP3 The borrowed `_n` is a file.**
+  - The engine stamps `ResolvedJob::read_by_non_pbr` (serde-skipped) on every file a non-PBR borrower reads (every member of the lender set for a borrower with no entry), BC7 included. `fields::hides_format` reads it, so that file's texture-panel and set-card Format pickers and its write guard leave BC5 out; the current BC5 stays listed.
