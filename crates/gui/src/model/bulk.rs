@@ -16,9 +16,11 @@ use super::sets::{
     SlotCommand, SlotKind, NOTHING, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
-use engine::config::{ColorTag, Format, MipFilter, Subtype, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
 use engine::policy::ResolvedJob;
+use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
+use serde::Deserialize as _;
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -1065,14 +1067,27 @@ fn verdict_beside(
 
 /// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
 /// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
-// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings. Copy defers BC1/BC3 weighting
-// and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7); upgrade if another lock needs the new type's values.
+// shortcut: rules are not matched again. A copied sub-type projects only `subtype`, not the preset values it brings, so
+// Copy defers BC1/BC3 weighting and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7). A rule's 1-bit alpha is taken as off
+// under a copied alpha policy that differs (Note NH6 as amended, t2 F2), so a Channel pick lands inert with
+// ENC-BC1-WEIGHTS-IGNORED (Note NF4) when the rule still matches. Upgrade if another lock needs the new type's values,
+// or if inert Channel picks are reported.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
     pj.profile.format = requested_pair(&job.profile).0;
     pj.profile.format_requested = None;
-    if let Some(alpha) = job.bc1_alpha_before_storage {
+    let alpha_moves = landed.iter().any(|&(f, v)| {
+        f == "alpha.policy"
+            && AlphaPolicy::deserialize(v).is_ok_and(|a| a != job.profile.alpha.policy)
+    });
+    let rule_layered = matches!(
+        job.provenance.get("encoder.bc1_alpha"),
+        Some(Provenance::Rule(_))
+    );
+    if alpha_moves && rule_layered {
+        pj.profile.encoder.bc1_alpha = false;
+    } else if let Some(alpha) = job.bc1_alpha_before_storage {
         pj.profile.encoder.bc1_alpha = alpha;
     }
     for &(field, v) in landed {

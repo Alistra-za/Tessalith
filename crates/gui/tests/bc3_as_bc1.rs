@@ -323,6 +323,125 @@ alpha.policy = "remove"
     assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
 }
 
+/// t2 F2 (Note NH6): a Copy that lands another alpha policy does not trust a 1-bit alpha a rule layered on the
+/// destination, on a marked BC3 (fixture 1) and on an ordinary BC3 (fixture 2), so Channel weighted is written. The
+/// controls keep the lock for a destination's own 1-bit alpha (`OWN`) and for a Copy that keeps the alpha policy
+/// (`TWIN`, copied from `SAME`, whose policy is the destination's).
+#[test]
+fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_channel() {
+    use engine::presets::Provenance;
+    use sdc_gui::model::fields::{BC1_CHANNEL_LOCK, BC1_WEIGHTING};
+
+    const DEST: &str = "dest.png";
+    const SRC: &str = "src.png";
+    const OWN: &str = "own.png";
+    const TWIN: &str = "twin.png";
+    const SAME: &str = "same.png";
+    // Collected, so one run shows both fixtures' results.
+    let mut misses: Vec<String> = vec![];
+    // (the rule's alpha match, the destinations' policy, `SRC`'s policy, whether the destination is marked)
+    for (matcher, dest_alpha, src_alpha, marked) in [
+        ("none", "remove", "blend", true),
+        ("varying", "blend", "remove", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("textures");
+        for key in [DEST, SRC, OWN, TWIN, SAME] {
+            support::half_alpha(&root.join(key));
+        }
+        let entry = |key: &str, format: &str, alpha: &str, extra: &str| {
+            format!(
+                "\n[files.\"{key}\"]\nsubtype = \"diffuse\"\nformat = \"{format}\"\ncolor.tag = \"unorm\"\n\
+                 alpha.policy = \"{alpha}\"\n{extra}"
+            )
+        };
+        let channel = "encoder.bc1_weights = \"channel\"\n";
+        let config = format!(
+            "target = \"cs\"\n\n[[rules]]\nmatch = {{ alpha = \"{matcher}\" }}\n\
+             overrides = {{ encoder = {{ bc1_alpha = true }} }}\n{}{}{}{}{}",
+            entry(DEST, "bc3", dest_alpha, ""),
+            entry(TWIN, "bc3", dest_alpha, ""),
+            entry(OWN, "bc3", dest_alpha, "encoder.bc1_alpha = true\n"),
+            entry(SRC, "bc1", src_alpha, channel),
+            entry(SAME, "bc1", dest_alpha, channel),
+        );
+        std::fs::write(root.join("sdc.toml"), config).unwrap();
+        let mut m = support::opened_as_the_app(root, dir.path().join("export"));
+        let job = |m: &AppModel, k: &str| m.item(k).unwrap().job.clone().unwrap();
+        for k in [DEST, TWIN, OWN] {
+            let j = job(&m, k);
+            let ruled = matches!(j.provenance.get(ONE_BIT), Some(Provenance::Rule(_)));
+            assert_eq!(ruled, k != OWN, "{matcher} {k}: {:?}", j.provenance);
+            assert_eq!(
+                j.profile.stores_bc3_colour_as_bc1(),
+                marked,
+                "{matcher} {k}"
+            );
+            if marked {
+                assert_eq!(j.bc1_alpha_before_storage, Some(true), "{matcher} {k}");
+            } else {
+                assert_eq!(j.profile.format, Format::Bc3, "{matcher} {k}");
+                assert_eq!(j.bc1_alpha_before_storage, None, "{matcher} {k}");
+                assert!(j.profile.encoder.bc1_alpha, "{matcher} {k}");
+            }
+        }
+        for k in [SRC, SAME] {
+            assert_eq!(own(&m, k, BC1_WEIGHTING), Some(json!("channel")), "{k}");
+        }
+
+        let fields = [
+            "format".to_string(),
+            "alpha.policy".into(),
+            BC1_WEIGHTING.into(),
+        ];
+        let mut copy = |from: &str, to: &str| {
+            m.click_item(to, false, false);
+            m.click_item(from, true, false);
+            m.open_copy_settings();
+            assert!(
+                matches!(&m.dialog, Some(Dialog::CopySettings { fields: offered, .. })
+                    if fields.iter().all(|f| offered.iter().any(|(o, _)| o == f))),
+                "{matcher} {from}: {:?}",
+                m.dialog
+            );
+            m.apply_copy_settings(from, &[to.into()], &fields);
+            idle(&mut m);
+            let j = job(&m, to);
+            (
+                m.bulk.report.clone().unwrap(),
+                j,
+                own(&m, to, BC1_WEIGHTING),
+            )
+        };
+
+        let (report, j, weights) = copy(SRC, DEST);
+        assert_eq!(
+            (
+                j.profile.format,
+                j.profile.stores_bc3_colour_as_bc1(),
+                j.profile.encoder.bc1_alpha
+            ),
+            (Format::Bc1, false, false),
+            "{matcher}: the settled destination allows Channel. Report: {report}"
+        );
+        if report.contains(BC1_CHANNEL_LOCK) || weights != Some(json!("channel")) {
+            misses.push(format!("{matcher} {DEST}: {weights:?}; {report}"));
+        }
+
+        for (from, to) in [(SRC, OWN), (SAME, TWIN)] {
+            let (report, j, weights) = copy(from, to);
+            assert!(
+                j.profile.bc1_one_bit_alpha(),
+                "{matcher} {to}: the lock is right. Report: {report}"
+            );
+            if !report.contains(BC1_CHANNEL_LOCK) || weights.is_some() {
+                misses.push(format!("{matcher} {to}: {weights:?}; {report}"));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
 fn job(m: &AppModel) -> &ResolvedJob {
     m.item(ROCK).unwrap().job.as_ref().unwrap()
 }
