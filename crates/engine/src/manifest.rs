@@ -20,7 +20,7 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The newest released engine version. The release commit sets it to [`ENGINE_VERSION`]; the encode-version guard
 /// accepts a changed hash only for an arm bumped in the current, unreleased cycle.
-pub const RELEASED_ENGINE_VERSION: &str = "3.4.0";
+pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 
 /// The engine version in which each sub-type's output last changed. Set an arm to the current `ENGINE_VERSION` in
 /// the same commit that changes that type's output bytes or validation verdict. Bumping the engine version moves
@@ -93,7 +93,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SkinRfaos
         | Subtype::ComplexMaterial => "3.2.0",
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
-        Subtype::PbrNormal => ENGINE_VERSION,
+        Subtype::PbrNormal => "3.4.0",
     }
 }
 
@@ -1015,7 +1015,7 @@ mod tests {
             // `max` changes `hdr_sky`'s BC6H bytes (the BC6H max levels).
             // 3.4 allows BC5 for `pbr_normal` under cs (Note IP), which changes its verdict.
             let want = if st == Subtype::PbrNormal {
-                ENGINE_VERSION
+                "3.4.0"
             } else if matches!(
                 st,
                 Subtype::PbrEmissive

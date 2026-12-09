@@ -1,30 +1,44 @@
 # Changelog
 
-## Unreleased
+## 3.4.1
 
-- A crash recovery file another program held while the project opened is no longer deleted by **Save** in that session, and **Messages** names it. Close that program and open the folder again before you save to get those edits back.
-- A project that was read-only with crash edits waiting no longer restores an older backup over the fixed file: only the recovery its banner named skips the age check, and other backups are offered only when they are newer than the file.
-- **Save** no longer deletes the crash edits waiting beside an `sdc.toml` that was read-only when the folder opened and that you fixed by hand since. Open the folder again before you save to get them back.
-- A BC5 PBR `_n` that a non-PBR set borrows now shows `FMT-BC5-NORMAL` also while it waits for your answer or has an error.
-- `FMT-BC5-NORMAL` now blocks BC5 only on the normal a non-PBR set really borrows, and that normal's Format pickers no longer offer BC5 (a BC5 already set stays listed so you can see it).
+### Main
+
+- A bug-fix release: crash edits Tessalith could not read are kept for you, and a fixed read-only project no longer restores an older backup.
+- `FMT-BC5-NORMAL` blocks a BC5 PBR normal only where a non-PBR set really borrows it.
+- Archives fixes: closing Tessalith while a job runs, Create's checks before it replaces archives, and keyboard focus.
+
+### Engine
+
+- `FMT-BC5-NORMAL` now blocks BC5 only on the PBR `_n` a non-PBR set really borrows, also while that file waits for your answer or has an error.
+
+### GUI
+
+- Fixed in crash recovery:
+  - A recovery file another program held while the project opened is no longer deleted by **Save** in that session, and **Messages** names it. Close that program and open the folder again before you save to get those edits back.
+  - **Save** no longer deletes the crash edits waiting beside an `sdc.toml` that was read-only when the folder opened and that you fixed by hand since. Open the folder again before you save to get them back.
+  - A project that was read-only with crash edits waiting no longer restores an older backup over the fixed file: only the recovery its banner named skips the age check.
+- Fixed when you close Tessalith (it still checks for unsaved changes before it closes):
+  - Closing from the taskbar while the window is minimized no longer cuts a running extract or Create short, or closes past unsaved edits, a running export or a running Pack: the window comes back and asks, as an open window does.
+  - If you already chose Stop, or cancelled the Pack, the window comes back without asking and waits for the job to stop.
+  - Closing as a job finishes waits for that job's last steps, such as writing Review's NIF edits, then closes by itself. An extract or Create that finishes while its close question is unanswered no longer needs a second close.
+  - After **Stop and close**, a Create that needs recovery shows its report on the Archives page even from Textures or Meshes, and a close before you have seen the report shows it first.
+  - An open Pack window steps aside for the Archives close question or a Create recovery report, and comes back as you left it.
+- Fixed in Archives:
+  - The file filter, and the texture search in Textures, keep the keyboard when a mod scan starts or ends.
+  - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
+  - **Leave out a file** refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
+  - A Create recovery report, which names where the old archives were kept, stays on the Create tab until you dismiss it, even when you start another job, and goes to **Messages** too.
+  - With two Tessalith windows open, Create keeps the rules you typed and takes the other window's newer rules only in a box you left alone. A rule it cannot use stops Create before it writes anything, naming the box and the rule.
 - **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
+- The Format pickers of a PBR `_n` that a non-PBR set borrows no longer offer BC5; a BC5 already set stays listed so you can see it.
 
-### Archives
+### Common
 
-- The file filter and the texture search keep the keyboard when a mod scan starts or ends.
-- The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
-- Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
-- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going. If you already chose Stop, it comes back without asking and waits for the job to stop; Tessalith then still checks for unsaved changes before it closes.
-- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does. A Pack you already cancelled is not asked about again: the window comes back and waits for Pack to stop, and Tessalith then still checks for unsaved changes before it closes.
-- Closing as a job finishes now waits for that job's last steps, such as writing Review's NIF edits, and then goes ahead by itself. An archive extract or Create that finishes while its close question is still unanswered no longer needs a second close. Either way Tessalith still checks for unsaved changes before it closes.
-- After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes. Closing the window before you have seen such a report shows it first; on the next close Tessalith still checks for unsaved changes before it closes.
-- A Create recovery report, which names where the old archives were kept, is no longer lost when you start another job: it stays on the Create tab until you dismiss it, and it is also written to **Messages**.
-- An open Pack window no longer covers the Archives close question or a Create recovery report: it steps aside until you answer the question, or dismiss the report or leave the Create tab, then comes back as you left it.
-- With two Tessalith windows open, Create keeps the leave-out and still-pack rules you typed, even rules typed back to what was saved or a box you emptied, while a box you left alone takes the other window's newer rules.
-- Create no longer saves a rule it cannot use: when another window left one in gui.toml in a box you left alone, Create stops before writing anything and names the box and the rule.
-- Pack and Create keep a stale plugin or archive that another pack's record lists under another name for the same file, such as a Windows short name, and Create says which stale plugins it kept and why.
-- Create no longer stops when a stale archive that another pack's record claims has two entries whose names differ only in case: it leaves both alone and says so.
-- Create checks every archive name of the base for two entries whose names differ only in case before it asks to replace anything, so answering No can no longer hide them at an archive it would write later. The exception is a stale archive another pack's record claims, or whose ownership could not be checked: Create checks that one once it knows it will write it, still before anything is moved.
+- Fixed in Pack and Create, in Tessalith and in `sdc pack` and `sdc bsa create`:
+  - Pack and Create keep a stale plugin or archive that another pack's record lists under another name for the same file, such as a Windows short name, and Create says which stale plugins it kept and why.
+  - Create no longer stops when a stale archive that another pack's record claims has two entries whose names differ only in case: it leaves both alone and says so.
+  - Create checks every archive name for two entries whose names differ only in case before it asks to replace anything, so answering No can no longer hide them.
 
 ## 3.4.0
 
