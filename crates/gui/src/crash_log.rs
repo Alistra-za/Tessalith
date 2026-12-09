@@ -514,10 +514,24 @@ struct Indexed {
     saved: usize,
 }
 
+/// Why [`Indexed::open`] gave no index.
+enum Unusable {
+    /// A link or folder at its name: never read and never replaced, so it records nothing a load missed.
+    NotPlain,
+    /// A plain file that cannot be read or is not an index, or a look at its name that failed other than with "not
+    /// found": it may record recoveries.
+    Unread,
+}
+
 impl Indexed {
-    /// `None` when the index cannot be used: a link or folder at its name (never read, never replaced), or a file
-    /// that cannot be read or is not an index.
+    /// `None` when the index cannot be used ([`Self::open`]).
     fn load(file: &Path) -> Option<Indexed> {
+        Self::open(file).ok()
+    }
+
+    /// The index, or why it cannot be used: a link or folder at its name (never read, never replaced), or a file
+    /// that cannot be read or is not an index.
+    fn open(file: &Path) -> Result<Indexed, Unusable> {
         let path = index_path(file);
         let empty = |sha256| Indexed {
             index: RecoveryIndex::default(),
@@ -526,15 +540,16 @@ impl Indexed {
             saved: 0,
         };
         match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(empty(None)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty(None)),
             Ok(m) if m.is_file() => {}
-            _ => return None,
+            Ok(_) => return Err(Unusable::NotPlain),
+            Err(_) => return Err(Unusable::Unread),
         }
         // shortcut: FS-C110 (FS-C80) - a link put at the index between the check above and this read is read through;
         // upgrade by reading through a handle opened on the entry itself, as `publish` does.
-        let bytes = std::fs::read(&path).ok()?;
-        Some(Indexed {
-            index: serde_json::from_slice(&bytes).ok()?,
+        let bytes = std::fs::read(&path).map_err(|_| Unusable::Unread)?;
+        Ok(Indexed {
+            index: serde_json::from_slice(&bytes).map_err(|_| Unusable::Unread)?,
             ..empty(Some(engine::publish::sha256_hex(&bytes)))
         })
     }
@@ -653,41 +668,105 @@ struct Candidate {
     order: usize,
 }
 
-/// FS-C108: every recorded text found at any of Tessalith's names beside `file`, whatever name its record gives.
-fn candidates(file: &Path, index: &RecoveryIndex) -> Vec<Candidate> {
-    let rec = name_of(&recovery_path(file));
-    let folder = file
-        .parent()
+/// What a scan saw of one entry without reading it: whether it is a plain file (a link never is), and when it was
+/// last modified.
+struct Look {
+    is_file: bool,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The folder `file`'s recoveries are listed in (`.` for a bare name).
+fn folder_of(file: &Path) -> &Path {
+    file.parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or(Path::new("."))
+}
+
+/// FS-C108: every recorded text found at any of Tessalith's names beside `file`, whatever name its record gives, and
+/// the paths [`scan`] could not read.
+fn candidates(file: &Path, index: &RecoveryIndex) -> (Vec<Candidate>, Vec<PathBuf>) {
+    let rec = name_of(&recovery_path(file));
+    let folder = folder_of(file);
     let Ok(listed) = std::fs::read_dir(folder) else {
-        return vec![];
+        return (vec![], vec![folder.to_path_buf()]);
     };
-    listed
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            if !is_recovery_name(&rec, &name) {
-                return None;
-            }
-            let path = folder.join(&name);
-            let m = std::fs::symlink_metadata(&path)
-                .ok()
-                .filter(|m| m.is_file())?;
-            // shortcut: FS-C110 (FS-C80) - a link put here between the check above and this read is read through;
-            // upgrade by reading through a handle opened on the entry itself, as `publish` does.
-            let bytes = std::fs::read(&path).ok()?;
-            let sha256 = engine::publish::sha256_hex(&bytes);
-            let order = index.entries.iter().position(|(_, s)| *s == sha256)?;
-            Some(Candidate {
-                path,
-                sha256,
-                bytes,
+    scan(
+        folder,
+        &rec,
+        index,
+        listed.map(|e| e.map(|e| e.file_name())),
+        |p| {
+            std::fs::symlink_metadata(p).map(|m| Look {
+                is_file: m.is_file(),
                 modified: m.modified().ok(),
-                order,
             })
-        })
-        .collect()
+        },
+        // shortcut: FS-C110 (FS-C80) - a link put here between the look and this read is read through; upgrade by
+        // reading through a handle opened on the entry itself, as `publish` does.
+        |p| std::fs::read(p),
+    )
+}
+
+/// [`candidates`] over `entries` (the names listed in `folder`), with `look` and `read` standing in for the file
+/// system.
+fn scan(
+    folder: &Path,
+    rec: &str,
+    index: &RecoveryIndex,
+    entries: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
+    look: impl Fn(&Path) -> std::io::Result<Look>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> (Vec<Candidate>, Vec<PathBuf>) {
+    // "Not found" means the entry left after the listing, so there is nothing to keep.
+    let missed = |e: std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
+    let mut found = vec![];
+    let mut unread: Vec<PathBuf> = vec![];
+    for entry in entries {
+        let Ok(name) = entry else {
+            if !unread.iter().any(|p| p == folder) {
+                unread.push(folder.to_path_buf());
+            }
+            continue;
+        };
+        let Ok(name) = name.into_string() else {
+            continue;
+        };
+        if !is_recovery_name(rec, &name) {
+            continue;
+        }
+        let path = folder.join(&name);
+        let m = match look(&path) {
+            Ok(m) if m.is_file => m,
+            Ok(_) => continue,
+            Err(e) => {
+                if missed(e) {
+                    unread.push(path);
+                }
+                continue;
+            }
+        };
+        let bytes = match read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                if missed(e) {
+                    unread.push(path);
+                }
+                continue;
+            }
+        };
+        let sha256 = engine::publish::sha256_hex(&bytes);
+        let Some(order) = index.entries.iter().position(|(_, s)| *s == sha256) else {
+            continue;
+        };
+        found.push(Candidate {
+            path,
+            sha256,
+            bytes,
+            modified: m.modified,
+            order,
+        });
+    }
+    (found, unread)
 }
 
 /// The recovery files [`recovery_text_held`] found for a document: `text` is read from `chosen`, the newest, and
@@ -723,6 +802,7 @@ pub fn discard_chosen(found: &RecoveryFound) -> Vec<String> {
 fn saved_candidates(file: &Path) -> Vec<(PathBuf, String)> {
     Indexed::load(file).map_or_else(Vec::new, |i| {
         candidates(file, &i.index)
+            .0
             .into_iter()
             .map(|c| (c.path, c.sha256))
             .collect()
@@ -794,6 +874,15 @@ pub enum Recovery {
 }
 
 impl RecoveryFound {
+    /// The hash `chosen`'s record holds; empty only if `chosen` is not among `candidates`, which [`discover`] never
+    /// builds, and which then matches no record (the safe direction for a held exemption).
+    pub fn chosen_sha256(&self) -> &str {
+        self.candidates
+            .iter()
+            .find(|(p, _)| *p == self.chosen)
+            .map_or("", |(_, s)| s.as_str())
+    }
+
     /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
         self.kind_of(&self.text, file, doc_text)
@@ -824,56 +913,126 @@ fn lf(s: &str) -> String {
 
 /// What `file`'s recovery holds. `doc_text` is the document as loaded, if any.
 pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
-    recovery_text_held(file, false).map_or(Recovery::None, |f| f.kind(file, doc_text))
+    recovery_text_held(file, None).map_or(Recovery::None, |f| f.kind(file, doc_text))
 }
 
 /// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the
 /// document (or the document is gone), newest first by modification time (the later write first on a tie); `None`
-/// when there are none, or none can be read. An unindexed file is the user's and is never offered. `held` skips the
-/// age test: the document was read-only while the file waited, and fixing it by hand made it newer than the file.
-pub fn recovery_text_held(file: &Path, held: bool) -> Option<RecoveryFound> {
+/// when there are none, or none can be read. An unindexed file is the user's and is never offered. The candidate
+/// whose record holds the hash `held` skips the age test: it is the one a read-only document's banner named, and
+/// fixing the document by hand made it newer than the file (Note NP2). Every other candidate must still be newer.
+pub fn recovery_text_held(file: &Path, held: Option<&str>) -> Option<RecoveryFound> {
     recovery_text_skipping(file, held, &[])
 }
 
 /// [`recovery_text_held`] without the files in `skip`: the ones a load already examined and could not remove, so the
 /// next eligible one is found instead of the same one again.
-pub fn recovery_text_skipping(file: &Path, held: bool, skip: &[PathBuf]) -> Option<RecoveryFound> {
+pub fn recovery_text_skipping(
+    file: &Path,
+    held: Option<&str>,
+    skip: &[PathBuf],
+) -> Option<RecoveryFound> {
+    discover(file, held, skip).found
+}
+
+/// What one discovery found, and what it could not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    /// [`recovery_text_skipping`]'s answer.
+    pub found: Option<RecoveryFound>,
+    /// Paths that may hold a recovery of the document that this discovery could not look at: a recovery-named entry
+    /// whose look or read failed other than with "not found", the folder when it could not be listed in full, or the
+    /// index when it is a plain file that failed to load or a look at it failed.
+    pub unread: Vec<PathBuf>,
+}
+
+/// [`recovery_text_skipping`], with the paths it could not read. A non-empty `unread` means Save must not clean this
+/// document's recoveries in that session: one it could not read may be an edit nobody saw (Note NP1).
+pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery {
     // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
     // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
     // exact-name `.recovery` read-only, never deleting it.
-    let index = Indexed::load(file)?;
+    let index = match Indexed::open(file) {
+        Ok(index) => index,
+        Err(why) => {
+            return Discovery {
+                found: None,
+                unread: match why {
+                    Unusable::NotPlain => vec![],
+                    Unusable::Unread => vec![index_path(file)],
+                },
+            }
+        }
+    };
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let mut found: Vec<Candidate> = candidates(file, &index.index)
+    let (all, unread) = candidates(file, &index.index);
+    let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
-        .filter(|c| held || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d)))
+        .filter(|c| {
+            held == Some(c.sha256.as_str())
+                || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
+        })
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
     // The text is the bytes hashed and matched, read once.
-    let (chosen, text) = found
+    let chosen = found
         .iter()
-        .find_map(|c| Some((c.path.clone(), String::from_utf8(c.bytes.clone()).ok()?)))?;
-    Some(RecoveryFound {
+        .find_map(|c| Some((c.path.clone(), String::from_utf8(c.bytes.clone()).ok()?)));
+    let found = chosen.map(|(chosen, text)| RecoveryFound {
         text,
         chosen,
         candidates: found.into_iter().map(|c| (c.path, c.sha256)).collect(),
         file: file.to_path_buf(),
-    })
+    });
+    Discovery { found, unread }
 }
 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
 /// the file is fixed and reloaded (Note FB5). It names the file the text was found in. A document that can be edited
-/// gets no banner; its edits are restored.
-pub fn recovery_note(file: &Path, doc_text: &str, held: bool) -> Option<String> {
+/// gets no banner; its edits are restored. Returns the line and the hash of the file it names, from the same
+/// discovery, so the hold the caller records is the file the user was told about (Note NP2).
+pub fn recovery_note(file: &Path, doc_text: &str, held: Option<&str>) -> Option<(String, String)> {
     let found = recovery_text_held(file, held)?;
     let Recovery::Pending(_) = found.kind(file, Some(doc_text)) else {
         return None;
     };
-    Some(format!(
+    let line = format!(
         "Unsaved edits from a crash are in {}; they come back when {} is fixed and reloaded.",
         name_of(&found.chosen),
         name_of(file)
-    ))
+    );
+    Some((line, found.chosen_sha256().to_string()))
+}
+
+/// The Messages warning for `unread`, a path [`discover`] could not read for the document `file`: its folder, its
+/// index, or a recovery file. An editable document has no Reload, so the way back each names is opening the folder
+/// again before a Save (Note NP1). No `:` before the name: Messages groups queued toasts on that prefix.
+pub fn unread_note(file: &Path, unread: &Path) -> String {
+    let what = unread.file_name().map_or_else(
+        || unread.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let doc = name_of(file);
+    if unread == folder_of(file) {
+        // shortcut: NP1 - the load posts one line per folder, naming the first document whose listing failed;
+        // when both did, the second keeps its recovery files unnamed. Name both if users report the gap.
+        format!(
+            "The folder {what} could not be listed in full, so crash edits for {doc} may have been missed. Save \
+             keeps the recovery files of {doc} this session. Open the folder again before you save to look again."
+        )
+    } else if what.ends_with(".recovery.index.json") {
+        format!(
+            "{what} could not be read, so {doc}'s crash edits were not looked for. Save keeps its recovery files \
+             this session. If another program has the file open, close it and open the folder again before you save."
+        )
+    } else {
+        format!(
+            "{what} could not be read (another program may have it open), so its crash edits were not restored. \
+             Save keeps {doc}'s recovery files this session. To get them back, close that program and open the \
+             folder again before you save."
+        )
+    }
 }
 
 thread_local! {
@@ -1091,7 +1250,7 @@ mod tests {
         let doc = d.path().join("sdc.toml");
         write_recovery_one(&doc, "a = 2\n").unwrap();
         assert_eq!(
-            recovery_note(&doc, "", false).as_deref(),
+            recovery_note(&doc, "", None).map(|(line, _)| line).as_deref(),
             Some("Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.")
         );
     }
@@ -1143,7 +1302,7 @@ mod tests {
     }
 
     fn found(doc: &Path) -> Option<RecoveryFound> {
-        recovery_text_held(doc, false)
+        recovery_text_held(doc, None)
     }
 
     /// [`write_recovery_at`], which must keep the text.
@@ -1633,6 +1792,181 @@ mod tests {
         assert!(!removed_on_save(&doc));
         discard_on_save(&doc);
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
+    }
+
+    /// Note NP1. Catches a discovery that drops what it cannot read: a recovery another program
+    /// holds, an index it holds, and an index whose look is denied are each named in `unread`, and nothing else is.
+    #[cfg(windows)]
+    #[test]
+    fn discovery_reports_what_it_could_not_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = |p: &Path| {
+            std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(p)
+                .unwrap()
+        };
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let rec = recovery_path(&doc);
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let held = hold(&rec);
+        let seen = discover(&doc, None, &[]);
+        drop(held);
+        assert_eq!((seen.found, seen.unread), (None, vec![rec.clone()]));
+        assert_eq!(discover(&doc, None, &[]).unread, Vec::<PathBuf>::new());
+
+        let index = index_path(&doc);
+        let held = hold(&index);
+        let seen = discover(&doc, None, &[]);
+        drop(held);
+        assert_eq!((seen.found, seen.unread), (None, vec![index.clone()]));
+
+        // Everyone is denied reading the index and listing its folder (through which NTFS grants reading attributes,
+        // and std falls back to a folder listing), so the look itself fails.
+        let icacls = |path: &Path, args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(path)
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let denied = icacls(&index, &["/deny", "*S-1-1-0:(R)"])
+            && icacls(d.path(), &["/deny", "*S-1-1-0:(RD)"]);
+        let looked = std::fs::symlink_metadata(&index).map(|_| ());
+        let seen = discover(&doc, None, &[]);
+        // The folder first: icacls cannot change the file's list while its folder denies listing.
+        icacls(d.path(), &["/remove:d", "*S-1-1-0"]);
+        icacls(&index, &["/remove:d", "*S-1-1-0"]);
+        if !denied {
+            eprintln!("skipped: icacls could not deny looking at the index");
+            return;
+        }
+        let e = looked.expect_err("precondition: the denied index cannot be looked at");
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
+        assert_eq!((seen.found, seen.unread), (None, vec![index]));
+    }
+
+    /// Note NP1. Catches a discovery that takes a folder it cannot list as holding no recovery:
+    /// Everyone is denied listing the folder alone, so the index (opened by name) still loads and the listing fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_cannot_be_listed_marks_discovery_incomplete() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let icacls = |path: &Path, args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(path)
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let denied = icacls(d.path(), &["/deny", "*S-1-1-0:(RD)"]);
+        let listed = std::fs::read_dir(d.path()).map(|_| ());
+        let index = Indexed::open(&doc).map(|i| i.index.entries.len());
+        let seen = discover(&doc, None, &[]);
+        icacls(d.path(), &["/remove:d", "*S-1-1-0"]);
+        if !denied {
+            eprintln!("skipped: icacls could not deny listing the folder");
+            return;
+        }
+        listed.expect_err("precondition: the folder cannot be listed");
+        assert!(
+            matches!(index, Ok(1)),
+            "precondition: the index still loads"
+        );
+        assert_eq!(
+            (seen.found, seen.unread),
+            (None, vec![d.path().to_path_buf()])
+        );
+    }
+
+    /// Note NP1: each kind of unread path gets its own warning, naming the action
+    /// that exists for an editable document (open the folder again). No `:` before the name: Messages groups queued
+    /// toasts on the text before the first `:`. Catches one text for all three, and a text that names Reload.
+    #[test]
+    fn each_unread_path_has_its_own_warning() {
+        let doc = Path::new("F:/mods/x/sdc-project.toml");
+        let file = unread_note(
+            doc,
+            Path::new("F:/mods/x/sdc-project.toml.recovery.20261208T101010-1"),
+        );
+        let folder = unread_note(doc, Path::new("F:/mods/x"));
+        let index = unread_note(
+            doc,
+            Path::new("F:/mods/x/sdc-project.toml.recovery.index.json"),
+        );
+        assert_eq!(
+            file,
+            "sdc-project.toml.recovery.20261208T101010-1 could not be read (another program may have it open), so \
+             its crash edits were not restored. Save keeps sdc-project.toml's recovery files this session. To get \
+             them back, close that program and open the folder again before you save."
+        );
+        assert_eq!(
+            folder,
+            "The folder x could not be listed in full, so crash edits for sdc-project.toml may have been missed. Save \
+             keeps the recovery files of sdc-project.toml this session. Open the folder again before you save to look \
+             again."
+        );
+        assert_eq!(
+            index,
+            "sdc-project.toml.recovery.index.json could not be read, so sdc-project.toml's crash edits were not \
+             looked for. Save keeps its recovery files this session. If another program has the file open, close \
+             it and open the folder again before you save."
+        );
+        for t in [&file, &folder, &index] {
+            assert!(!t.contains(':'), "{t}");
+        }
+    }
+
+    /// Note NP1, on the seam: real files cannot fail a listing or a look on demand. Catches a
+    /// scan that drops errors, one that counts "not found" (the entry left), and one that counts a folder at a recovery
+    /// name; the folder is named once however many entries fail.
+    #[test]
+    fn a_listing_error_or_a_failed_look_marks_discovery_incomplete() {
+        use std::io::{Error, ErrorKind};
+        let folder = Path::new("F:/mods/x");
+        let rec = "sdc.toml.recovery";
+        let at = |n: &str| folder.join(format!("{rec}{n}"));
+        let index = RecoveryIndex {
+            entries: vec![(rec.into(), sha("kept\n"))],
+        };
+        let entries = [
+            Err(Error::other("listing")),
+            Ok(""),
+            Ok(".new-1"),
+            Ok(".new-2"),
+            Ok(".new-3"),
+            Ok(".new-4"),
+            Err(Error::other("listing again")),
+            Ok(".new-5"),
+        ]
+        .map(|e| e.map(|n| std::ffi::OsString::from(format!("{rec}{n}"))));
+        let look = |p: &Path| {
+            let file = |is_file| {
+                Ok(Look {
+                    is_file,
+                    modified: None,
+                })
+            };
+            match p.file_name().and_then(|n| n.to_str()) {
+                Some(n) if n.ends_with(".new-1") => Err(Error::from(ErrorKind::PermissionDenied)),
+                Some(n) if n.ends_with(".new-2") => Err(Error::from(ErrorKind::NotFound)),
+                Some(n) if n.ends_with(".new-3") => file(false),
+                _ => file(true),
+            }
+        };
+        let read = |p: &Path| match p.file_name().and_then(|n| n.to_str()) {
+            Some(n) if n.ends_with(".new-4") => Err(Error::from(ErrorKind::PermissionDenied)),
+            Some(n) if n.ends_with(".new-5") => Err(Error::from(ErrorKind::NotFound)),
+            _ => Ok(b"kept\n".to_vec()),
+        };
+        let (found, unread) = scan(folder, rec, &index, entries.into_iter(), look, read);
+        let found: Vec<&PathBuf> = found.iter().map(|c| &c.path).collect();
+        assert_eq!(found, [&at("")]);
+        assert_eq!(unread, [folder.to_path_buf(), at(".new-1"), at(".new-4")]);
     }
 
     /// Note FC4 (DN3): the restarted process reopens the folder that was open.

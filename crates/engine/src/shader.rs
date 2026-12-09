@@ -2019,6 +2019,7 @@ mod tests {
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
             hdr_source: false,
         }
     }

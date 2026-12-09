@@ -430,8 +430,8 @@ fn one_edit_settles() {
         ("shared_roughness", &|m: &AppModel| {
             sets::shared_roughness(m).len()
         }),
-        ("borrowed_normal", &|m: &AppModel| {
-            sets::borrowed_normal(m).len()
+        ("borrowed_normals", &|m: &AppModel| {
+            sets::borrowed_normals(m).0.len()
         }),
         ("set_shaders", &|m: &AppModel| sets::set_shaders(m).len()),
         ("pinned_files", &|m: &AppModel| sets::pinned_files(m).len()),

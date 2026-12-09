@@ -16,9 +16,11 @@ use super::sets::{
     SlotCommand, SlotKind, NOTHING, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
-use engine::config::{ColorTag, Format, MipFilter, Subtype, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
 use engine::policy::ResolvedJob;
+use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
+use serde::Deserialize as _;
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -1057,22 +1059,42 @@ fn verdict_beside(
         .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
         .map(|(_, w)| (w.0.as_str(), &w.1))
         .collect();
-    let pj = projected(job, &landed);
+    let pj = projected(job, &landed, f);
     let view = field_view(target, &pj, f);
     let op = BulkOp::Set(v.clone());
     skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
 }
 
-/// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
-/// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out.
-// shortcut: a copied sub-type projects only `subtype`, not the preset values it brings. Copy defers BC1/BC3 weighting
-// and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7); upgrade if another lock needs the new type's values.
-fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
+/// Note HS8: `job` as the copy's `landed` writes leave it, for judging the field `judged`. Each value is set at its
+/// field's path in the serialised profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is
+/// left out.
+// shortcut: rules are not matched again. A copied sub-type projects only `subtype`, not the preset values it brings, so
+// Copy defers BC1/BC3 weighting and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7). For the Channel verdict only, a rule's
+// 1-bit alpha is taken as off when the copied alpha policy crosses `remove` (Note NP5), so a Channel pick lands inert
+// with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha, or a `remove` the
+// rules never saw).
+// Upgrade if another lock needs the new type's values, or if inert Channel picks are reported.
+fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
     pj.profile.format = requested_pair(&job.profile).0;
     pj.profile.format_requested = None;
-    if let Some(alpha) = job.bc1_alpha_before_storage {
+    // A rule sees alpha through HR1, where only `remove` changes its match. Fields other than Channel keep the rule's
+    // value, so the clear never skips a cutout field the settled plan allows (Note NP5).
+    let removed = |p: AlphaPolicy| p == AlphaPolicy::Remove;
+    let rule_may_drop = judged == BC1_WEIGHTING
+        && matches!(
+            job.provenance.get("encoder.bc1_alpha"),
+            Some(Provenance::Rule(_))
+        )
+        && landed.iter().any(|&(f, v)| {
+            f == "alpha.policy"
+                && AlphaPolicy::deserialize(v)
+                    .is_ok_and(|a| removed(a) != removed(job.profile.alpha.policy))
+        });
+    if rule_may_drop {
+        pj.profile.encoder.bc1_alpha = false;
+    } else if let Some(alpha) = job.bc1_alpha_before_storage {
         pj.profile.encoder.bc1_alpha = alpha;
     }
     for &(field, v) in landed {
@@ -1382,7 +1404,7 @@ impl AppModel {
                         .filter(|w| w.2[n].1 == Change::Write)
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
-                    let pj = projected(job, &landed);
+                    let pj = projected(job, &landed, f);
                     let view = field_view(self.target, &pj, f);
                     let op = BulkOp::Set(v.clone());
                     match skip_of(
