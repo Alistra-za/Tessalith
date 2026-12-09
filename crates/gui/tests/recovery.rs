@@ -371,7 +371,7 @@ fn an_empty_newest_recovery_leaves_an_older_backup() {
     assert!(!rec.exists(), "the empty one is discarded");
     assert_eq!(holding(CRASHED), backup, "the older backup stays");
     // FS-C114: still recorded, so the next discovery offers it too.
-    let next = sdc_gui::crash_log::recovery_text_held(&file, false).expect("offered next time");
+    let next = sdc_gui::crash_log::recovery_text_held(&file, None).expect("offered next time");
     assert_eq!((next.text.as_str(), &next.chosen), (CRASHED, &backup[0]));
 }
 
@@ -485,7 +485,7 @@ fn a_locked_empty_newest_recovery_does_not_hide_the_older_edit() {
 }
 
 /// Note IO4: after a read-only document is repaired by hand to equal its newest recovery, an older recovery that
-/// predates the document is not restored over it (the held age exemption is for the first candidate only).
+/// predates the document is not restored over it (the held age exemption is for the recovery the banner named only).
 #[test]
 fn a_held_reload_does_not_restore_an_older_recovery_that_predates_the_document() {
     let d = tempfile::tempdir().unwrap();
@@ -533,6 +533,135 @@ fn a_read_only_document_keeps_its_recovery_file() {
         "{:?}",
         m.banner
     );
+}
+
+// ---- final3 #2: the held age exemption covers only the recovery the banner named.
+
+/// The banner line of a read-only `sdc.toml` whose crash edits wait at `sdc.toml.recovery`.
+const NAMED: &str =
+    "Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.";
+
+fn banner(m: &AppModel) -> String {
+    m.banner.clone().unwrap_or_default()
+}
+
+/// The files in `root` that hold exactly `text`.
+fn holding(root: &Path, text: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && std::fs::read(p).unwrap() == text.as_bytes())
+        .collect()
+}
+
+/// final3 #2: the banner named `sdc.toml.recovery`, which is then removed (another window, or the user); the
+/// document is fixed by hand and reloaded. An older backup that predates the document is not restored over it.
+/// Catches a hold that waives the age test for every recovery of the document, not just the one the banner named.
+#[test]
+fn a_held_reload_restores_nothing_when_the_named_recovery_is_gone() {
+    const OLDER: &str = "target = \"older\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, OLDER);
+    let named = crash(&file, CRASHED);
+    let stamped = holding(&root, OLDER);
+    assert_eq!(
+        stamped.len(),
+        1,
+        "precondition: the first crash's text was moved aside"
+    );
+    let stamped = stamped[0].clone();
+    age(&stamped, 1_000);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::remove_file(&named).unwrap();
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "a backup older than the fixed document was restored"
+    );
+    assert!(!restore_toast(&m));
+    assert_eq!(
+        std::fs::read(&stamped).ok().as_deref(),
+        Some(OLDER.as_bytes()),
+        "the older backup stays as it was"
+    );
+}
+
+/// final3 #2: a second crash while the document is read-only rotates the recovery the banner named (A) and writes a
+/// new one (B) at the same name, so the refreshed banner reads the same and only the hash tells them apart. The
+/// reload after the fix restores B. Catches a hold recorded anywhere but the discovery that draws the banner (the
+/// load's own discovery recorded A, and the fix then restores A).
+#[test]
+fn a_refreshed_banner_moves_the_hold_to_the_recovery_it_names() {
+    let a = "target = \"first\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, a);
+    let mut m = open(root.clone());
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let b_path = crash(&file, CRASHED);
+    assert_eq!(
+        holding(&root, a).len(),
+        1,
+        "precondition: the second crash moved A aside"
+    );
+    m.refresh_banner();
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "the reload restored a recovery other than the one the banner named"
+    );
+    assert!(restore_toast(&m));
+    assert!(
+        b_path.exists(),
+        "the named recovery was skipped or deleted before a Save"
+    );
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), CRASHED);
+}
+
+/// final3 #2: a reload while the document is still broken (now newer than its recovery) keeps the banner and the hold,
+/// and the reload after the fix restores the edits. Catches a banner discovery that does not pass the held hash.
+#[test]
+fn a_still_broken_reload_keeps_the_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    crash(&file, CRASHED);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(
+        banner(&m).contains(NAMED),
+        "a still read-only reload dropped the hold: {:?}",
+        m.banner
+    );
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(text(&m), CRASHED);
 }
 
 /// A recovery file older than its document is a stale leftover: it is neither restored nor deleted.

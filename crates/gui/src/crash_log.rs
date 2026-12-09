@@ -874,6 +874,15 @@ pub enum Recovery {
 }
 
 impl RecoveryFound {
+    /// The hash `chosen`'s record holds; empty only if `chosen` is not among `candidates`, which [`discover`] never
+    /// builds, and which then matches no record (the safe direction for a held exemption).
+    pub fn chosen_sha256(&self) -> &str {
+        self.candidates
+            .iter()
+            .find(|(p, _)| *p == self.chosen)
+            .map_or("", |(_, s)| s.as_str())
+    }
+
     /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
         self.kind_of(&self.text, file, doc_text)
@@ -904,20 +913,25 @@ fn lf(s: &str) -> String {
 
 /// What `file`'s recovery holds. `doc_text` is the document as loaded, if any.
 pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
-    recovery_text_held(file, false).map_or(Recovery::None, |f| f.kind(file, doc_text))
+    recovery_text_held(file, None).map_or(Recovery::None, |f| f.kind(file, doc_text))
 }
 
 /// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the
 /// document (or the document is gone), newest first by modification time (the later write first on a tie); `None`
-/// when there are none, or none can be read. An unindexed file is the user's and is never offered. `held` skips the
-/// age test: the document was read-only while the file waited, and fixing it by hand made it newer than the file.
-pub fn recovery_text_held(file: &Path, held: bool) -> Option<RecoveryFound> {
+/// when there are none, or none can be read. An unindexed file is the user's and is never offered. The candidate
+/// whose record holds the hash `held` skips the age test: it is the one a read-only document's banner named, and
+/// fixing the document by hand made it newer than the file (final3 #2). Every other candidate must still be newer.
+pub fn recovery_text_held(file: &Path, held: Option<&str>) -> Option<RecoveryFound> {
     recovery_text_skipping(file, held, &[])
 }
 
 /// [`recovery_text_held`] without the files in `skip`: the ones a load already examined and could not remove, so the
 /// next eligible one is found instead of the same one again.
-pub fn recovery_text_skipping(file: &Path, held: bool, skip: &[PathBuf]) -> Option<RecoveryFound> {
+pub fn recovery_text_skipping(
+    file: &Path,
+    held: Option<&str>,
+    skip: &[PathBuf],
+) -> Option<RecoveryFound> {
     discover(file, held, skip).found
 }
 
@@ -934,7 +948,7 @@ pub struct Discovery {
 
 /// [`recovery_text_skipping`], with the paths it could not read. A non-empty `unread` means Save must not clean this
 /// document's recoveries in that session: one it could not read may be an edit nobody saw (Note IO4 as amended).
-pub fn discover(file: &Path, held: bool, skip: &[PathBuf]) -> Discovery {
+pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery {
     // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
     // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
     // exact-name `.recovery` read-only, never deleting it.
@@ -955,7 +969,10 @@ pub fn discover(file: &Path, held: bool, skip: &[PathBuf]) -> Discovery {
     let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
-        .filter(|c| held || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d)))
+        .filter(|c| {
+            held == Some(c.sha256.as_str())
+                || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
+        })
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
     // The text is the bytes hashed and matched, read once.
@@ -973,17 +990,19 @@ pub fn discover(file: &Path, held: bool, skip: &[PathBuf]) -> Discovery {
 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
 /// the file is fixed and reloaded (Note FB5). It names the file the text was found in. A document that can be edited
-/// gets no banner; its edits are restored.
-pub fn recovery_note(file: &Path, doc_text: &str, held: bool) -> Option<String> {
+/// gets no banner; its edits are restored. Returns the line and the hash of the file it names, from the same
+/// discovery, so the hold the caller records is the file the user was told about (final3 #2).
+pub fn recovery_note(file: &Path, doc_text: &str, held: Option<&str>) -> Option<(String, String)> {
     let found = recovery_text_held(file, held)?;
     let Recovery::Pending(_) = found.kind(file, Some(doc_text)) else {
         return None;
     };
-    Some(format!(
+    let line = format!(
         "Unsaved edits from a crash are in {}; they come back when {} is fixed and reloaded.",
         name_of(&found.chosen),
         name_of(file)
-    ))
+    );
+    Some((line, found.chosen_sha256().to_string()))
 }
 
 /// The Messages warning for `unread`, a path [`discover`] could not read for the document `file`: its folder, its
@@ -996,10 +1015,11 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
     );
     let doc = name_of(file);
     if unread == folder_of(file) {
+        // shortcut: 341-C3 - the load posts one line per folder, naming the first document whose listing failed;
+        // when both did, the second keeps its recovery files unnamed. Name both if users report the gap.
         format!(
-            "The folder {what} could not be listed in full, so crash edits for this project may have been missed. \
-             Save keeps the project's recovery files this session. Open the folder again before you save to look \
-             again."
+            "The folder {what} could not be listed in full, so crash edits for {doc} may have been missed. Save \
+             keeps the recovery files of {doc} this session. Open the folder again before you save to look again."
         )
     } else if what.ends_with(".recovery.index.json") {
         format!(
@@ -1230,7 +1250,7 @@ mod tests {
         let doc = d.path().join("sdc.toml");
         write_recovery_one(&doc, "a = 2\n").unwrap();
         assert_eq!(
-            recovery_note(&doc, "", false).as_deref(),
+            recovery_note(&doc, "", None).map(|(line, _)| line).as_deref(),
             Some("Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.")
         );
     }
@@ -1282,7 +1302,7 @@ mod tests {
     }
 
     fn found(doc: &Path) -> Option<RecoveryFound> {
-        recovery_text_held(doc, false)
+        recovery_text_held(doc, None)
     }
 
     /// [`write_recovery_at`], which must keep the text.
@@ -1792,14 +1812,14 @@ mod tests {
         let rec = recovery_path(&doc);
         write_recovery_one(&doc, "crash\n").unwrap();
         let held = hold(&rec);
-        let seen = discover(&doc, false, &[]);
+        let seen = discover(&doc, None, &[]);
         drop(held);
         assert_eq!((seen.found, seen.unread), (None, vec![rec.clone()]));
-        assert_eq!(discover(&doc, false, &[]).unread, Vec::<PathBuf>::new());
+        assert_eq!(discover(&doc, None, &[]).unread, Vec::<PathBuf>::new());
 
         let index = index_path(&doc);
         let held = hold(&index);
-        let seen = discover(&doc, false, &[]);
+        let seen = discover(&doc, None, &[]);
         drop(held);
         assert_eq!((seen.found, seen.unread), (None, vec![index.clone()]));
 
@@ -1815,7 +1835,7 @@ mod tests {
         let denied = icacls(&index, &["/deny", "*S-1-1-0:(R)"])
             && icacls(d.path(), &["/deny", "*S-1-1-0:(RD)"]);
         let looked = std::fs::symlink_metadata(&index).map(|_| ());
-        let seen = discover(&doc, false, &[]);
+        let seen = discover(&doc, None, &[]);
         // The folder first: icacls cannot change the file's list while its folder denies listing.
         icacls(d.path(), &["/remove:d", "*S-1-1-0"]);
         icacls(&index, &["/remove:d", "*S-1-1-0"]);
@@ -1846,7 +1866,7 @@ mod tests {
         let denied = icacls(d.path(), &["/deny", "*S-1-1-0:(RD)"]);
         let listed = std::fs::read_dir(d.path()).map(|_| ());
         let index = Indexed::open(&doc).map(|i| i.index.entries.len());
-        let seen = discover(&doc, false, &[]);
+        let seen = discover(&doc, None, &[]);
         icacls(d.path(), &["/remove:d", "*S-1-1-0"]);
         if !denied {
             eprintln!("skipped: icacls could not deny listing the folder");
@@ -1886,8 +1906,9 @@ mod tests {
         );
         assert_eq!(
             folder,
-            "The folder x could not be listed in full, so crash edits for this project may have been missed. Save \
-             keeps the project's recovery files this session. Open the folder again before you save to look again."
+            "The folder x could not be listed in full, so crash edits for sdc-project.toml may have been missed. Save \
+             keeps the recovery files of sdc-project.toml this session. Open the folder again before you save to look \
+             again."
         );
         assert_eq!(
             index,
