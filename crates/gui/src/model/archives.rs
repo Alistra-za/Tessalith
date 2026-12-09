@@ -1906,6 +1906,8 @@ pub struct ArchivesModel {
     /// Stop and close (or a close while stopping): the window closes once the job has ended.
     close_after: bool,
     close_ready: bool,
+    /// A recovery report cleared a Stop and close: `SdcApp::ui` shows Archives on Create once, from any view.
+    show_create: bool,
     /// The recent archives the empty page lists, built when the list changes, never per frame.
     pub recent: Vec<RecentRow>,
     /// The archive an open just landed on, until `take_recent_push` takes it.
@@ -3689,6 +3691,12 @@ impl ArchivesModel {
         std::mem::take(&mut self.close_ready)
     }
 
+    /// True once after a recovery report took the place of a Stop and close: the window stays, and the report is on
+    /// Create, which the app must show whichever view is up (fix-r1 F5).
+    pub fn take_show_create(&mut self) -> bool {
+        std::mem::take(&mut self.show_create)
+    }
+
     /// Drains the job's channel; true when something changed. A worker that ends without its result is
     /// `JOB_STOPPED` or `CREATE_STOPPED`. It runs on both inner tabs, so a tab switch or an open loses no message.
     fn poll_job(&mut self) -> bool {
@@ -3905,6 +3913,7 @@ impl ArchivesModel {
         if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
             self.close_after = false;
             self.set_tab(PageTab::Create);
+            self.show_create = true;
         }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
             self.land_create(options, result);

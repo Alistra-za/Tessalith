@@ -709,6 +709,11 @@ impl eframe::App for SdcApp {
             self.seen_folder_epoch = self.model.folder_epoch;
             crate::ui::header::set_archives_view(&ctx, false);
         }
+        // fix-r1 F5 (Note IQ5): a recovery report that kept the window open is shown on the frame it lands, from any
+        // view; the inner Create tab alone would leave it unseen behind Textures or Meshes.
+        if self.archives.take_show_create() {
+            crate::ui::header::set_archives_view(&ctx, true);
+        }
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
             // Textures, then the view; no project line and no "no project" banner.

@@ -3283,11 +3283,17 @@ fn a_recovery_report_stays_reachable_after_stop_and_close() {
     support::widget(&h, Role::Button, "Stop and close").click();
     h.run_steps(1);
     assert!(h.state().archives.job_stopping());
+    // fix-r1 F5: the user switches to Textures while the stopped Create finishes.
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: Textures shows");
     release.send(()).unwrap();
     step_until(&mut h, "the recovery result", |a| {
         matches!(a.archives.job, Job::Created { .. })
     });
     assert!(!sent(&h, is_close), "the recovery report must stay visible");
+    assert!(archives_on(&h), "the recovery report brings Archives back");
+    assert_eq!(h.state().archives.tab, PageTab::Create);
     let archives = &h.state().archives;
     let Job::Created {
         result: Err(CreateFailure::Moved(text)),
