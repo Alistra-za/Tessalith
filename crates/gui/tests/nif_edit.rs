@@ -15760,6 +15760,79 @@ fn export_from_review(h: &mut AppH) {
     h.run_steps(4);
 }
 
+/// Ruling C11 (Note IQ4): a close from the taskbar while minimized, once Review's export has ended but before any frame
+/// took that end, waits for the NIF write that only a drawn frame does. The window comes back, the edit is written,
+/// then the app closes once by itself.
+#[test]
+fn a_minimized_close_after_reviews_export_writes_the_nif_edit_first() {
+    use egui::{ViewportCommand, ViewportId};
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, out) = nif_out(&h);
+    h.state_mut().model.export_clicked();
+    assert!(h.state().model.review.is_some(), "NIF edits open Review");
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state_mut()
+            .model
+            .wait_export_done_queued(Duration::from_secs(120)),
+        "the export did not end within 120 s"
+    );
+    let ctx = h.ctx.clone();
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        ViewportId::ROOT,
+        egui::ViewportInfo {
+            minimized: Some(true),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    let mut frame = eframe::Frame::_new_kittest();
+    // eframe's minimized pass: `App::logic` alone.
+    let logic = ctx.run_logic(&raw, |ctx| {
+        eframe::App::logic(h.state_mut(), ctx, &mut frame)
+    });
+    let cmds = logic
+        .viewport_commands
+        .get(&ViewportId::ROOT)
+        .cloned()
+        .unwrap_or_default();
+    let count =
+        |cmds: &[ViewportCommand], c: &ViewportCommand| cmds.iter().filter(|x| *x == c).count();
+    assert_eq!(
+        count(&cmds, &ViewportCommand::CancelClose),
+        1,
+        "the close waits for the NIF write: {cmds:?}"
+    );
+    assert!(
+        cmds.contains(&ViewportCommand::Minimized(false)),
+        "{cmds:?}"
+    );
+    assert_ne!(
+        std::fs::read(&out_path).ok(),
+        Some(out.clone()),
+        "premise: not written yet"
+    );
+    // The restored window's drawn frames (eframe's next input replaces the viewport info: no close event in them).
+    let mut closes = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        let now = count(
+            &h.output().viewport_output[&ViewportId::ROOT].commands,
+            &ViewportCommand::Close,
+        );
+        if now > 0 {
+            assert_eq!(
+                std::fs::read(&out_path).ok(),
+                Some(out.clone()),
+                "the NIF edit is written by the frame that closes"
+            );
+        }
+        closes += now;
+    }
+    assert_eq!(closes, 1, "the app closes once by itself");
+}
+
 #[test]
 fn reviews_export_writes_the_nif_edit() {
     let (_t, _d, mut h) = review_app();

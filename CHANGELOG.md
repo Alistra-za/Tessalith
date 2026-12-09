@@ -7,9 +7,10 @@
 - The file filter and the texture search keep the keyboard when a mod scan starts or ends.
 - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
 - Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
-- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going. If you already chose Stop, it comes back and closes once the job has stopped.
-- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does. A Pack you already cancelled is not asked about again: the window comes back and closes once Pack has stopped.
-- After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes. Closing the window before you have seen such a report shows it first; the next close closes.
+- Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going. If you already chose Stop, it comes back without asking, waits for the job to stop, then closes as usual (unsaved edits still ask).
+- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does. A Pack you already cancelled is not asked about again: the window comes back, waits for Pack to stop, then closes as usual.
+- Closing as a job finishes now waits for that job's last steps, such as writing Review's NIF edits, then closes by itself. A job that finishes while its close question is still unanswered no longer needs a second close.
+- After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes. Closing the window before you have seen such a report shows it first; the next close goes ahead as usual.
 - An open Pack window no longer covers the Archives close question: it steps aside until you answer, then comes back as you left it.
 - With two Tessalith windows open, Create keeps the leave-out and still-pack rules you typed, even rules typed back to what was saved or a box you emptied, while a box you left alone takes the other window's newer rules.
 - Create no longer saves a rule it cannot use: when another window left one in gui.toml in a box you left alone, Create stops before writing anything and names the box and the rule.

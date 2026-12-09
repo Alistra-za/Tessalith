@@ -63,6 +63,9 @@ pub struct SdcApp {
     hdri_taken: Option<std::path::PathBuf>,
     /// `model.folder_epoch` as the last frame saw it: an open that started since leaves Archives (Note IL4).
     seen_folder_epoch: u64,
+    /// A close that `logic` held because its poll ended a job: the next `ui` does that job's follow-up work, then
+    /// closes if nothing holds the close (Note IQ4, ruling C11).
+    close_wanted: bool,
     /// Test seam (the UI driver, Note HM3): `Some` records Explorer requests instead of spawning explorer.exe.
     #[cfg(feature = "test-hooks")]
     pub shell_log: Option<Vec<crate::model::shell::ShellRequest>>,
@@ -101,6 +104,7 @@ impl SdcApp {
             crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
+            close_wanted: false,
             model,
             meshes,
             archives,
@@ -415,6 +419,25 @@ impl SdcApp {
         self.archives.recheck_project_export();
     }
 
+    /// The jobs whose end a close waits on: the export, Pack, and the Archives job.
+    fn jobs_running(&self) -> [bool; 3] {
+        [
+            self.model.export.running.is_some(),
+            self.model.pack.running(),
+            self.archives.job_running(),
+        ]
+    }
+
+    /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`): true when something holds
+    /// the close, after raising its question or showing its report.
+    fn close_held(&mut self, ctx: &egui::Context) -> bool {
+        if self.archives.blocks_close() {
+            crate::ui::header::set_archives_view(ctx, true);
+            return true;
+        }
+        !self.model.request_close()
+    }
+
     fn pack_dialog_up(&self) -> bool {
         use crate::model::Dialog;
         matches!(self.model.dialog, Some(Dialog::Pack | Dialog::PackRunning))
@@ -476,15 +499,16 @@ impl eframe::App for SdcApp {
         // A Pack, export, extract or Create result already queued ends its job before the close is judged; otherwise the
         // next poll would replace the question it raised and swallow the close (Note IQ4). `ui` polls again on a drawn
         // frame, which takes only what arrived since.
+        let running = self.jobs_running();
         self.model.poll();
         self.archives.poll();
-        // Note IL4: a running archive job holds the close first; its question is on the Archives page.
-        let held = if self.archives.blocks_close() {
-            crate::ui::header::set_archives_view(ctx, true);
-            true
-        } else {
-            !self.model.request_close()
-        };
+        // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
+        // next drawn frame, which closes once that is done (ruling C11).
+        let now = self.jobs_running();
+        if running.iter().zip(now).any(|(&was, is)| was && !is) {
+            self.close_wanted = true;
+        }
+        let held = self.close_wanted || self.close_held(ctx);
         if held {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // Whatever holds the close asks a question, which a minimized window would hide (ruling C2).
@@ -514,6 +538,7 @@ impl eframe::App for SdcApp {
 
         // The export that was in the way of a close has ended; close again (unsaved edits still ask).
         if self.model.take_close_ready() {
+            self.close_wanted = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Folders (or files, which stand for their folder) dropped on the Meshes view open like Open folder (spec
@@ -692,7 +717,15 @@ impl eframe::App for SdcApp {
             .set_recent(&self.model.settings.archives.recent);
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
-        if self.archives.take_close_ready() && self.model.request_close() {
+        if self.archives.take_close_ready() {
+            self.close_wanted = false;
+            if self.model.request_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        // Ruling C11: the close `logic` held for a job's end, now that this frame's polls and the follow-up work above
+        // are done. It closes once, here, unless the ordinary checks hold it (they ask, or show a recovery report).
+        if std::mem::take(&mut self.close_wanted) && !self.close_held(&ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // S-shader-10: a finished scan may change what the meshes report (re-plans when the evidence changed).
@@ -756,7 +789,6 @@ impl eframe::App for SdcApp {
             crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
             self.archives.set_modal_above(modal(self));
             crate::ui::archives::show(ui, &mut self.archives);
-            self.archives.page_drawn();
             // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts with the rules saved; a
             // saved rule Create refuses writes and starts nothing (Note IQ7).
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {

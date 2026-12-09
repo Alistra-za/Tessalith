@@ -3733,11 +3733,10 @@ impl ArchivesModel {
             )
     }
 
-    /// `SdcApp::ui` after it drew the Archives page: a recovery report on the Create tab has now been seen.
-    pub fn page_drawn(&mut self) {
-        if self.tab == PageTab::Create {
-            self.report_unseen = false;
-        }
+    /// The Create tab drew the result band this frame, so a recovery report in it has been seen (ruling C11: only
+    /// where it is drawn, never from the tab value alone).
+    pub fn report_drawn(&mut self) {
+        self.report_unseen = false;
     }
 
     /// Tests: the job's worker has returned, so its result (its last send) waits in the channel for the next poll.
@@ -3960,8 +3959,12 @@ impl ArchivesModel {
     fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
         self.join_worker();
         self.report_unseen = matches!(&result, Err(CreateFailure::Moved(_)));
-        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
+        // A close waiting on the job (a Stop given, or its question still unanswered) gives way to the report.
+        if matches!(&result, Err(CreateFailure::Moved(_)))
+            && (self.close_after || self.close_question)
+        {
             self.close_after = false;
+            self.close_question = false;
             self.set_tab(PageTab::Create);
             self.show_create = true;
         }
@@ -3979,10 +3982,11 @@ impl ArchivesModel {
         }
     }
 
-    /// A question still up when the job ends by itself is dropped; a Stop given earlier closes the window now.
+    /// A Stop given earlier, or a close question still unanswered when the job ends by itself, lets the close run
+    /// again now (ruling C11): the app's ordinary checks follow, so an unsaved edit still asks.
     fn after_job(&mut self) {
-        self.close_question = false;
-        if std::mem::take(&mut self.close_after) {
+        let asked = std::mem::take(&mut self.close_question);
+        if std::mem::take(&mut self.close_after) || asked {
             self.close_ready = true;
         }
     }
@@ -4100,6 +4104,31 @@ impl super::AppModel {
     #[cfg(feature = "test-hooks")]
     pub fn queue_export_done(&self, result: Result<engine::api::BatchSummary, String>) {
         let _ = self.tx.send(crate::worker::WorkerMsg::ExportDone(result));
+    }
+
+    /// Tests: wait, with no poll, until the running export's `ExportDone` is on the worker channel, then queue every
+    /// message taken back in arrival order, so the next poll takes the end as the app would. False on a timeout.
+    #[cfg(feature = "test-hooks")]
+    pub fn wait_export_done_queued(&mut self, timeout: std::time::Duration) -> bool {
+        let end = Instant::now() + timeout;
+        let mut taken = Vec::new();
+        let mut done = false;
+        while !done {
+            match self
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(msg) => {
+                    done = matches!(msg, crate::worker::WorkerMsg::ExportDone(_));
+                    taken.push(msg);
+                }
+                Err(_) => break,
+            }
+        }
+        for msg in taken {
+            let _ = self.tx.send(msg);
+        }
+        done
     }
 }
 

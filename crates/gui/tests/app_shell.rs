@@ -2753,13 +2753,13 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
-/// Review r1 finding 1: a Pack or an export whose result is already queued when the close comes has ended for that
-/// close, as it had when the drawn guard polled first: the close goes through, shown or minimized, with no question
-/// and no second close needed.
+/// Review r1 finding 1, ruling C11: a Pack or an export whose result is already queued when the close comes has ended
+/// for that close, so it asks nothing. The close waits once for the drawn frame that finishes the job's follow-up
+/// work, and the app then closes once by itself, shown or minimized, with no second close needed.
 #[test]
 fn a_close_after_a_queued_result_goes_through() {
     use engine::api::{BatchSummary, CancelToken};
-    use sdc_gui::model::PackState;
+    use sdc_gui::model::{Dialog, PackState};
     use std::time::{Duration, Instant};
     app_data();
     let mut held = Vec::new();
@@ -2817,17 +2817,7 @@ fn a_close_after_a_queued_result_goes_through() {
             m.export.running = Some(CancelToken::default());
             m.queue_export_done(Ok(BatchSummary::default()));
         }
-        let cancels = if minimized {
-            let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
-            cancels(&root)
-        } else {
-            close_event(&mut h);
-            h.run_steps(1);
-            cancels(viewport_commands(&h))
-        };
-        if cancels != 0 {
-            held.push(format!("{case}: {cancels} CancelClose"));
-        }
+        let cmds = close_pass(&mut h, minimized);
         let m = &h.state().model;
         let ended = match job {
             "pack" => matches!(m.pack_state(), PackState::Done(Ok(_))),
@@ -2838,13 +2828,62 @@ fn a_close_after_a_queued_result_goes_through() {
                 "{case}: the close was judged before the result was taken"
             ));
         }
+        held.extend(deferred_close(&mut h, &cmds, minimized, 1, &case));
+        if matches!(
+            h.state().model.dialog,
+            Some(Dialog::PackRunning | Dialog::ExportRunning(_) | Dialog::CloseUnsaved)
+        ) {
+            held.push(format!("{case}: a question: {:?}", h.state().model.dialog));
+        }
     }
     assert!(held.is_empty(), "closes held by an ended job: {held:#?}");
 }
 
-/// Ruling C9: an extract or a Create whose result is already queued when the close comes has ended for that close, so
-/// the close goes through, shown or minimized. A recovery report queued behind a Stop and close still holds the new
-/// close once and is shown (Note IQ5), without a question and without closing.
+/// The close event's pass: a drawn frame, or eframe's minimized `App::logic` pass. Its root commands.
+fn close_pass(h: &mut app_harness::H, minimized: bool) -> Vec<ViewportCommand> {
+    if minimized {
+        root_commands(&app_harness::logic_only(h, &minimized_close()))
+    } else {
+        close_event(h);
+        h.run_steps(1);
+        viewport_commands(h).to_vec()
+    }
+}
+
+/// Ruling C11: a close whose pass ended a job is held once (a minimized window restored) and the app then issues
+/// `want` `Close` commands by itself, the close pass's own and three drawn frames' counted. What differs, by line.
+fn deferred_close(
+    h: &mut app_harness::H,
+    cmds: &[ViewportCommand],
+    minimized: bool,
+    want: usize,
+    case: &str,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if cancels(cmds) != 1 {
+        wrong.push(format!(
+            "{case}: {} CancelClose, want 1: {cmds:?}",
+            cancels(cmds)
+        ));
+    }
+    if minimized && !cmds.contains(&ViewportCommand::Minimized(false)) {
+        wrong.push(format!("{case}: the window is not restored: {cmds:?}"));
+    }
+    let mut closes = cmds.iter().filter(|c| is_close(c)).count();
+    for _ in 0..3 {
+        h.run_steps(1);
+        closes += viewport_commands(h).iter().filter(|c| is_close(c)).count();
+    }
+    if closes != want {
+        wrong.push(format!("{case}: {closes} Close, want {want}"));
+    }
+    wrong
+}
+
+/// Rulings C9, C11: an extract or a Create whose result is already queued when the close comes has ended for that
+/// close, so it asks nothing; the close waits once for the drawn frame and the app then closes once by itself, shown
+/// or minimized. A recovery report queued behind a Stop and close holds the new close once and is shown (Note IQ5),
+/// without a question and without closing.
 #[test]
 fn a_close_after_a_queued_archive_result_goes_through() {
     use egui::accesskit::Role;
@@ -2894,20 +2933,7 @@ fn a_close_after_a_queued_archive_result_goes_through() {
             h.state().archives.job_running(),
             "{case}: premise: not polled yet"
         );
-        let cmds = if minimized {
-            root_commands(&app_harness::logic_only(&mut h, &minimized_close()))
-        } else {
-            close_event(&mut h);
-            h.run_steps(1);
-            viewport_commands(&h).to_vec()
-        };
-        let want = usize::from(job == "recovery");
-        if cancels(&cmds) != want {
-            wrong.push(format!(
-                "{case}: {} CancelClose, want {want}",
-                cancels(&cmds)
-            ));
-        }
+        let cmds = close_pass(&mut h, minimized);
         let a = &h.state().archives;
         let ended = match job {
             "extract" => matches!(a.job, Job::Extracted { .. }),
@@ -2925,24 +2951,21 @@ fn a_close_after_a_queued_archive_result_goes_through() {
                 "{case}: the close was judged before the result was taken"
             ));
         }
-        if job == "recovery" {
-            if minimized {
-                assert!(
-                    cmds.contains(&ViewportCommand::Minimized(false)),
-                    "{case}: the held close restores the window: {cmds:?}"
-                );
-            }
-            // The drawn frame that follows shows the report, asks nothing and does not close.
-            h.run_steps(1);
+        // A recovery report keeps the window open and is shown; the others close once by themselves.
+        let recovery = job == "recovery";
+        wrong.extend(deferred_close(
+            &mut h,
+            &cmds,
+            minimized,
+            usize::from(!recovery),
+            &case,
+        ));
+        if h.state().archives.close_question {
+            wrong.push(format!("{case}: a question"));
+        }
+        if recovery {
             assert!(archives_on(&h), "{case}: the report is shown");
-            assert!(!h.state().archives.close_question, "{case}: no question");
             h.get_by_label_contains("Run the same create again to finish.");
-            let mut closed = sent(&h, is_close);
-            for _ in 0..3 {
-                h.run_steps(1);
-                closed |= sent(&h, is_close);
-            }
-            assert!(!closed, "{case}: the report keeps the window open");
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -3725,6 +3748,11 @@ fn an_unseen_recovery_report_holds_one_close() {
             wrong.push(format!("{case}: {} CancelClose, want 1", cancels(&cmds)));
             continue;
         }
+        // Review r2 finding 5: the held pass itself issues no Close.
+        assert!(
+            !cmds.iter().any(is_close),
+            "{case}: no Close on the held pass: {cmds:?}"
+        );
         if minimized {
             assert!(
                 cmds.contains(&ViewportCommand::Minimized(false)),
@@ -3757,6 +3785,149 @@ fn an_unseen_recovery_report_holds_one_close() {
         );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ruling C11 (review r2 finding 2): a close asked while an extract runs raises its question; when the job ends by
+/// itself before anyone answers (here before the restored or next frame), the close runs again by itself through the
+/// ordinary checks: the app closes once, or an unsaved edit asks.
+#[test]
+fn a_job_that_ends_under_its_unanswered_question_lets_the_close_run() {
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (minimized, unsaved) in [(false, false), (true, false), (false, true)] {
+        let case = format!("minimized {minimized}, unsaved {unsaved}");
+        let d = tempfile::tempdir().unwrap();
+        let m = if unsaved {
+            let mut m = support::opened(&d.path().join("project"));
+            m.set_field(
+                "landscape/rock01.png",
+                "subtype",
+                serde_json::json!("diffuse"),
+            );
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            assert!(m.unsaved(), "premise");
+            m
+        } else {
+            model()
+        };
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        archive_open(&mut h, small_archive(d.path()));
+        let release = held_extract(&mut h, d.path().join("out"));
+        let cmds = close_pass(&mut h, minimized);
+        assert_eq!(cancels(&cmds), 1, "{case}: the close is held: {cmds:?}");
+        assert!(h.state().archives.close_question, "{case}: premise: asked");
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().archives.job_result_queued() {
+            assert!(
+                Instant::now() < end,
+                "{case}: the job did not end within 30 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut closes = 0;
+        for _ in 0..4 {
+            h.run_steps(1);
+            closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+        }
+        let want = usize::from(!unsaved);
+        if closes != want {
+            wrong.push(format!("{case}: {closes} Close, want {want}"));
+        }
+        if unsaved && h.state().model.dialog != Some(sdc_gui::model::Dialog::CloseUnsaved) {
+            wrong.push(format!(
+                "{case}: no unsaved question: {:?}",
+                h.state().model.dialog
+            ));
+        }
+        if h.state().archives.close_question {
+            wrong.push(format!("{case}: the job's question is still up"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ruling C11 with Note IQ5: a Create that ends in a recovery report while its close question is still unanswered
+/// shows the report instead of letting the close run; the next close, once it has been drawn, goes ahead.
+#[test]
+fn a_recovery_report_under_its_unanswered_question_is_shown() {
+    use std::time::{Duration, Instant};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    let cmds = close_pass(&mut h, false);
+    assert_eq!(cancels(&cmds), 1, "{cmds:?}");
+    assert!(h.state().archives.close_question, "premise: asked");
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().archives.job_result_queued() {
+        assert!(Instant::now() < end, "the job did not end within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut closes = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+    }
+    assert_eq!(closes, 0, "the report keeps the window open");
+    assert!(archives_on(&h));
+    assert!(!h.state().archives.close_question, "no question");
+    h.get_by_label_contains("Run the same create again to finish.");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+}
+
+/// Ruling C11 (review r2 finding 3): a recovery report shown on Browse is seen only once the Create tab has drawn it.
+/// A close on the frame right after the click that selects Create, which drew Browse, is held once and shows it.
+#[test]
+fn a_report_counts_as_seen_only_once_create_draws_it() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{Job, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(1);
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    h.run_steps(1);
+    const REPORT: &str = "Run the same create again to finish.";
+    assert!(
+        h.query_all_by_label_contains(REPORT).next().is_none(),
+        "premise: Browse does not draw the report"
+    );
+    support::widget(&h, Role::Button, "Create tab").click();
+    h.run_steps(1);
+    assert_eq!(
+        h.state().archives.tab,
+        PageTab::Create,
+        "premise: the click landed"
+    );
+    assert!(
+        h.query_all_by_label_contains(REPORT).next().is_none(),
+        "premise: the click's frame drew Browse"
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    let cmds = viewport_commands(&h).to_vec();
+    assert_eq!(
+        cancels(&cmds),
+        1,
+        "the unseen report holds the close: {cmds:?}"
+    );
+    assert!(!cmds.iter().any(is_close), "{cmds:?}");
+    h.get_by_label_contains(REPORT);
 }
 
 /// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.

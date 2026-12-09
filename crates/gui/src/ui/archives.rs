@@ -1043,6 +1043,7 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             .show_viewport(ui, |ui, viewport| {
                 if matches!(m.job, Job::Created { .. }) {
                     band(ui, m, act);
+                    m.report_drawn();
                 }
                 let wide = is_wide(ui.available_width());
                 // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
