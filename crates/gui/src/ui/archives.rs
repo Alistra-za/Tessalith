@@ -2084,8 +2084,8 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     let folder_w = names - name_w;
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
     // Headings and rows scroll sideways together (the filter stays put), so a window narrower than the columns'
-    // minimums still reaches Compressed; the rows keep their own vertical scroll below the headings. A horizontal
-    // scroll's content is unbounded, so the table is given its width: the page, or the columns when they are wider.
+    // minimums still reaches Compressed; the rows keep their own vertical scroll below the headings. The scroll's
+    // content starts at the viewport's width, so the table sets its own: the page, or the columns when they are wider.
     let table_w = page_w.max(names + fixed_width(ui));
     egui::ScrollArea::horizontal()
         .id_salt("archives-files-hscroll")
