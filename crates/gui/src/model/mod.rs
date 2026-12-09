@@ -852,10 +852,11 @@ pub struct AppModel {
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
     /// final3 #2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
-    /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer).
-    // shortcut: the hash is kept in memory only. Quit, fix the file by hand and relaunch, and the named recovery, now
-    // older than the document, is neither restored nor named; persist the hash beside the document if users report
-    // orphaned `.recovery` files.
+    /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
+    /// editable load drops it only when its discovery read everything (341-C5).
+    // shortcut: the hash is kept in memory only (owner, 341-C4). Quit, fix the file by hand and relaunch, and the named
+    // recovery, now older than the document, is not offered, and the first Save deletes it unseen; persist the hash
+    // beside the document if users report lost crash edits.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
     /// Note IO4 as amended: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
     /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
@@ -5872,7 +5873,7 @@ impl AppModel {
                 self.recovery_unread.insert(path);
                 continue;
             }
-            let held = self.held_recovery.remove(&path);
+            let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
             let mut missed = first.unread;
@@ -5922,6 +5923,11 @@ impl AppModel {
                     unread.entry(p).or_insert_with(|| path.clone());
                 }
                 self.recovery_unread.insert(path);
+            } else {
+                // 341-C5: the hold goes only after a discovery that read everything. A named file this load could not
+                // read is older than the fixed document, so without the hold the reopen its warning asks for would
+                // not offer it, and the next Save would delete it unseen.
+                self.held_recovery.remove(&path);
             }
         }
         for (p, doc) in unread {
@@ -6863,8 +6869,9 @@ impl AppModel {
     }
 
     /// The banner line for the read-only document at `path`, whose text is `text`, recording the hash of the recovery
-    /// it names as the document's hold (final3 #2). With no line the hold stays, so a reload that is still read-only
-    /// keeps it.
+    /// it names as the document's hold (final3 #2). With no line the hold stays: a refresh that could not see the named
+    /// file (another program holds it) must not drop it, or the reload after the fix skips it and the next Save deletes
+    /// it.
     fn held_recovery_note(&mut self, path: PathBuf, text: &str) -> Option<String> {
         let held = self.held_recovery.get(&path).map(String::as_str);
         let (line, sha256) = crate::crash_log::recovery_note(&path, text, held)?;

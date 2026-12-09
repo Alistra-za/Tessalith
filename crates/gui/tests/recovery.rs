@@ -664,6 +664,91 @@ fn a_still_broken_reload_keeps_the_hold() {
     assert_eq!(text(&m), CRASHED);
 }
 
+/// final3 #2 (341-C5 F1): another program holds the recovery the banner named while the fixed document is reloaded,
+/// so that load cannot read it and warns. The warning's way back, opening the folder again once the file is free,
+/// restores those edits. Catches a load that drops the hold although its discovery could not read everything: the
+/// file is then older than the fixed document, is not offered, and the next Save deletes it unseen.
+#[cfg(windows)]
+#[test]
+fn a_named_recovery_held_at_the_fixed_reload_comes_back_when_the_folder_is_opened_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    let rec = crash(&file, CRASHED);
+    let mut m = open(root.clone());
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&rec)
+        .unwrap();
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "precondition: the held file was not read"
+    );
+    let said = warnings(&m);
+    assert!(
+        said.iter()
+            .any(|t| t.starts_with("sdc.toml.recovery could not be read")),
+        "precondition: {said:?}"
+    );
+    drop(held);
+    m.open_folder(root);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "the warning's way back did not bring back the edits the banner named"
+    );
+    assert!(restore_toast(&m));
+}
+
+/// final3 #2 (341-C5 F2): a banner refresh while another program holds the named recovery draws no line, and the hold
+/// stays, so the reload after the fix still restores the edits. Catches a refresh that drops the hold when it finds no
+/// line.
+#[cfg(windows)]
+#[test]
+fn a_banner_refresh_that_cannot_read_the_named_recovery_keeps_the_hold() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    let rec = crash(&file, CRASHED);
+    let mut m = open(root);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    assert!(banner(&m).contains(NAMED), "precondition: {:?}", m.banner);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&rec)
+        .unwrap();
+    m.refresh_banner();
+    drop(held);
+    assert!(
+        !banner(&m).contains(NAMED),
+        "precondition: the refresh could not read the named file: {:?}",
+        m.banner
+    );
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        text(&m),
+        CRASHED,
+        "a refresh that could not read the named file dropped the hold"
+    );
+}
+
 /// A recovery file older than its document is a stale leftover: it is neither restored nor deleted.
 #[test]
 fn an_older_recovery_file_is_left_alone() {
