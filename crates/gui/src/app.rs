@@ -444,12 +444,14 @@ impl SdcApp {
     }
 
     /// tB3 I4 (Note IQ6): the Pack overlay waits, its dialog kept, under the Archives close question, and (ruling C12)
-    /// while Archives shows Create with a recovery report on it, until that report is dismissed or left.
+    /// while Archives shows Create with a recovery report on it, until that report is dismissed or left. Under the
+    /// report only the Pack draft waits (ruling C14): Pack's close question draws above the report, to be answered.
     fn pack_waits(&self, ctx: &egui::Context) -> bool {
         let report = crate::ui::header::archives_view_active(ctx)
             && self.archives.tab == crate::model::archives::PageTab::Create
             && self.archives.recovery_report_up();
-        (self.archives.close_question || report) && self.pack_dialog_up()
+        (self.archives.close_question && self.pack_dialog_up())
+            || (report && matches!(self.model.dialog, Some(crate::model::Dialog::Pack)))
     }
 
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
