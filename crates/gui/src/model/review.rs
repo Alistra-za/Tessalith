@@ -1018,7 +1018,8 @@ impl AppModel {
         // Save adopts equal bytes without a write, so an unchanged file is not listed, unless Save still removes its
         // crash recovery files, which count under it (3c-48, FS-C95). Note LY: Save removes only indexed plain files,
         // and `removed_on_save` asks the same question; a link at `.recovery` is never one, so it no longer keeps the
-        // row (amends FS-C101). Save removes none of a document whose load could not read one (IO4 as amended).
+        // row (amends FS-C101). Save removes none of a document that was read-only at its load or whose load could not
+        // read one (`recovery_unread`, IO4 as amended).
         if let (Some(p), Some(source)) = (&self.project, self.pending_files_save()) {
             let text = match source {
                 super::FilesSave::Live => Some(p.text()),

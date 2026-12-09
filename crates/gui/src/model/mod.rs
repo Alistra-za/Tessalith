@@ -849,9 +849,10 @@ pub struct AppModel {
     // shortcut: kept in memory only. Quit, fix the file by hand and relaunch, and the older `.recovery` file is
     // neither restored nor named; persist the marker beside the file if users report orphaned `.recovery` files.
     held_recovery: std::collections::BTreeSet<PathBuf>,
-    /// Note IO4 as amended: the editable documents whose last `apply_recovery` could not read a place one of their
-    /// recoveries may be (`crash_log::Discovery::unread`). Save and Overwrite leave those documents' recoveries alone,
-    /// and Review lists no removal for them, until the next open or reload looks again.
+    /// Note IO4 as amended: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
+    /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
+    /// restores nothing (341-C1 P1). Save and Overwrite leave those documents' recoveries alone, and Review lists no
+    /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
     recovery_unread: std::collections::BTreeSet<PathBuf>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
@@ -5830,14 +5831,15 @@ impl AppModel {
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
-    /// themselves go only when the user saves or takes the restore back, and not on a Save of a document whose discovery
-    /// could not read one (`recovery_unread`, Note IO4 as amended).
+    /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
+    /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note IO4 as amended).
     pub fn apply_recovery(&mut self) {
         use crate::crash_log::{discard_chosen, discover, recovery_text, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         self.recovery_unread.clear();
-        let mut unread = std::collections::BTreeSet::new();
+        // Each unread path and the document it was looked for; the folder is named once for both documents.
+        let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
         let docs = [
             self.project
                 .as_ref()
@@ -5854,6 +5856,9 @@ impl AppModel {
                 continue;
             };
             if read_only {
+                // 341-C1 P1: nothing is restored here, and a focus reload that makes the file editable does not look
+                // again, so Save keeps its recoveries until the next load. No warning: the banner names a waiting file.
+                self.recovery_unread.insert(path.clone());
                 if matches!(recovery_text(&path, Some(&doc_text)), Recovery::Pending(_)) {
                     self.held_recovery.insert(path);
                 }
@@ -5905,21 +5910,16 @@ impl AppModel {
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // this session's Save keeps them all and Messages names it.
             if !missed.is_empty() {
+                for p in missed {
+                    unread.entry(p).or_insert_with(|| path.clone());
+                }
                 self.recovery_unread.insert(path);
-                unread.extend(missed);
             }
         }
-        for p in unread {
-            let name = p.file_name().map_or_else(
-                || p.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
+        for (p, doc) in unread {
             self.messages.notify(
                 messages::Severity::Warning,
-                format!(
-                    "{name} could not be read (another program may have it open), so it was not restored; Save keeps \
-                     it. Close that program and choose Reload before saving to see it."
-                ),
+                crate::crash_log::unread_note(&doc, &p),
             );
         }
         if found.iter().all(Option::is_none) {
@@ -6957,8 +6957,8 @@ impl AppModel {
         Ok(())
     }
 
-    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load could not read
-    /// one of its recoveries (`recovery_unread`, Note IO4 as amended).
+    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load left its
+    /// recoveries unexamined (`recovery_unread`, Note IO4 as amended).
     fn discard_saved_recovery(&mut self, path: &Path) {
         if self.recovery_unread.contains(path) {
             return;

@@ -675,14 +675,18 @@ struct Look {
     modified: Option<std::time::SystemTime>,
 }
 
+/// The folder `file`'s recoveries are listed in (`.` for a bare name).
+fn folder_of(file: &Path) -> &Path {
+    file.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 /// FS-C108: every recorded text found at any of Tessalith's names beside `file`, whatever name its record gives, and
 /// the paths [`scan`] could not read.
 fn candidates(file: &Path, index: &RecoveryIndex) -> (Vec<Candidate>, Vec<PathBuf>) {
     let rec = name_of(&recovery_path(file));
-    let folder = file
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let folder = folder_of(file);
     let Ok(listed) = std::fs::read_dir(folder) else {
         return (vec![], vec![folder.to_path_buf()]);
     };
@@ -980,6 +984,35 @@ pub fn recovery_note(file: &Path, doc_text: &str, held: bool) -> Option<String> 
         name_of(&found.chosen),
         name_of(file)
     ))
+}
+
+/// The Messages warning for `unread`, a path [`discover`] could not read for the document `file`: its folder, its
+/// index, or a recovery file. An editable document has no Reload, so the way back each names is opening the folder
+/// again before a Save (Note IO4 as amended). No `:` before the name: Messages groups queued toasts on that prefix.
+pub fn unread_note(file: &Path, unread: &Path) -> String {
+    let what = unread.file_name().map_or_else(
+        || unread.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let doc = name_of(file);
+    if unread == folder_of(file) {
+        format!(
+            "The folder {what} could not be listed in full, so crash edits for this project may have been missed. \
+             Save keeps the project's recovery files this session. Open the folder again before you save to look \
+             again."
+        )
+    } else if what.ends_with(".recovery.index.json") {
+        format!(
+            "{what} could not be read, so {doc}'s crash edits were not looked for. Save keeps its recovery files \
+             this session. If another program has the file open, close it and open the folder again before you save."
+        )
+    } else {
+        format!(
+            "{what} could not be read (another program may have it open), so its crash edits were not restored. \
+             Save keeps {doc}'s recovery files this session. To get them back, close that program and open the \
+             folder again before you save."
+        )
+    }
 }
 
 thread_local! {
@@ -1793,6 +1826,78 @@ mod tests {
         let e = looked.expect_err("precondition: the denied index cannot be looked at");
         assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
         assert_eq!((seen.found, seen.unread), (None, vec![index]));
+    }
+
+    /// Note IO4 as amended (final3 #1). Catches a discovery that takes a folder it cannot list as holding no recovery:
+    /// Everyone is denied listing the folder alone, so the index (opened by name) still loads and the listing fails.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_cannot_be_listed_marks_discovery_incomplete() {
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        write_recovery_one(&doc, "crash\n").unwrap();
+        let icacls = |path: &Path, args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(path)
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let denied = icacls(d.path(), &["/deny", "*S-1-1-0:(RD)"]);
+        let listed = std::fs::read_dir(d.path()).map(|_| ());
+        let index = Indexed::open(&doc).map(|i| i.index.entries.len());
+        let seen = discover(&doc, false, &[]);
+        icacls(d.path(), &["/remove:d", "*S-1-1-0"]);
+        if !denied {
+            eprintln!("skipped: icacls could not deny listing the folder");
+            return;
+        }
+        listed.expect_err("precondition: the folder cannot be listed");
+        assert!(
+            matches!(index, Ok(1)),
+            "precondition: the index still loads"
+        );
+        assert_eq!(
+            (seen.found, seen.unread),
+            (None, vec![d.path().to_path_buf()])
+        );
+    }
+
+    /// Note IO4 as amended (final3 #1), 341-C1 I1: each kind of unread path gets its own warning, naming the action
+    /// that exists for an editable document (open the folder again). No `:` before the name: Messages groups queued
+    /// toasts on the text before the first `:`. Catches one text for all three, and a text that names Reload.
+    #[test]
+    fn each_unread_path_has_its_own_warning() {
+        let doc = Path::new("F:/mods/x/sdc-project.toml");
+        let file = unread_note(
+            doc,
+            Path::new("F:/mods/x/sdc-project.toml.recovery.20261208T101010-1"),
+        );
+        let folder = unread_note(doc, Path::new("F:/mods/x"));
+        let index = unread_note(
+            doc,
+            Path::new("F:/mods/x/sdc-project.toml.recovery.index.json"),
+        );
+        assert_eq!(
+            file,
+            "sdc-project.toml.recovery.20261208T101010-1 could not be read (another program may have it open), so \
+             its crash edits were not restored. Save keeps sdc-project.toml's recovery files this session. To get \
+             them back, close that program and open the folder again before you save."
+        );
+        assert_eq!(
+            folder,
+            "The folder x could not be listed in full, so crash edits for this project may have been missed. Save \
+             keeps the project's recovery files this session. Open the folder again before you save to look again."
+        );
+        assert_eq!(
+            index,
+            "sdc-project.toml.recovery.index.json could not be read, so sdc-project.toml's crash edits were not \
+             looked for. Save keeps its recovery files this session. If another program has the file open, close \
+             it and open the folder again before you save."
+        );
+        for t in [&file, &folder, &index] {
+            assert!(!t.contains(':'), "{t}");
+        }
     }
 
     /// Note IO4 as amended (final3 #1), on the seam: real files cannot fail a listing or a look on demand. Catches a

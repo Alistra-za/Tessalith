@@ -557,15 +557,23 @@ fn an_older_recovery_file_is_left_alone() {
 /// exclusively through the returned handle. Returns `(file, newest, backup, edit, handle)`.
 #[cfg(windows)]
 fn held_sets_recovery(root: &Path) -> (PathBuf, PathBuf, PathBuf, String, std::fs::File) {
-    use std::os::windows::fs::OpenOptionsExt;
     let file = root.join("sdc-project.toml");
     let disk = "[[sets]]\nid = 'landscape/rock01'\n";
     let edit = format!("{disk}roughness_scale = 0.5\n");
-    std::fs::write(&file, disk).unwrap();
-    age(&file, 86_400);
-    crash(&file, &edit);
-    let newest = crash(&file, disk);
-    let holding: Vec<PathBuf> = std::fs::read_dir(root)
+    let (newest, backup, held) = held_recovery(&file, disk, &edit);
+    (file, newest, backup, edit, held)
+}
+
+/// `file` = `disk`, stamped long ago, with two crashes: `edit`, then `disk` again. Returns the newest (Empty), the
+/// stamped name `edit` moved to, and a handle that holds that file exclusively.
+#[cfg(windows)]
+fn held_recovery(file: &Path, disk: &str, edit: &str) -> (PathBuf, PathBuf, std::fs::File) {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::write(file, disk).unwrap();
+    age(file, 86_400);
+    crash(file, edit);
+    let newest = crash(file, disk);
+    let holding: Vec<PathBuf> = std::fs::read_dir(file.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file() && std::fs::read(p).unwrap() == edit.as_bytes())
@@ -578,7 +586,16 @@ fn held_sets_recovery(root: &Path) -> (PathBuf, PathBuf, PathBuf, String, std::f
         .share_mode(0)
         .open(backup)
         .unwrap();
-    (file, newest, backup.clone(), edit, held)
+    (newest, backup.clone(), held)
+}
+
+/// The Warning entries in Messages.
+fn warnings(m: &AppModel) -> Vec<String> {
+    m.messages
+        .entries()
+        .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning)
+        .map(|e| e.text.clone())
+        .collect()
 }
 
 /// An ordinary sets edit (as in the retired-key test above), so the sets document needs a Save.
@@ -679,7 +696,8 @@ fn a_recovery_whose_index_could_not_be_looked_at_during_the_load_survives_a_save
     );
 }
 
-/// Catches a load that keeps quiet about what it could not read: Messages names the held file.
+/// Catches a load that keeps quiet about what it could not read, and a warning whose way back does not exist for an
+/// editable document (Reload): Messages names the held file and says to open the folder again before saving.
 #[cfg(windows)]
 #[test]
 fn a_recovery_held_during_the_load_is_named_in_messages() {
@@ -689,13 +707,145 @@ fn a_recovery_held_during_the_load_is_named_in_messages() {
     let m = open(root);
     drop(held);
     let name = backup.file_name().unwrap().to_str().unwrap();
-    let said: Vec<_> = m
-        .messages
-        .entries()
-        .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning)
-        .map(|e| e.text.clone())
-        .collect();
-    assert!(said.iter().any(|t| t.contains(name)), "{name}: {said:?}");
+    let said = warnings(&m);
+    let want = format!(
+        "{name} could not be read (another program may have it open), so its crash edits were not restored. Save \
+         keeps sdc-project.toml's recovery files this session. To get them back, close that program and open the \
+         folder again before you save."
+    );
+    assert!(said.contains(&want), "{want}: {said:?}");
+}
+
+/// Catches an index the load could not read being named as a recovery file, or not at all: the sets index is held
+/// during the load, Messages names it with the index wording, and a Save keeps the recovery it records.
+#[cfg(windows)]
+#[test]
+fn a_recovery_index_held_during_the_load_is_named_in_messages() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    drop(held);
+    let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&index)
+        .unwrap();
+    let mut m = open(root);
+    drop(held);
+    let said = warnings(&m);
+    let want = "sdc-project.toml.recovery.index.json could not be read, so sdc-project.toml's crash edits were not \
+                looked for. Save keeps its recovery files this session. If another program has the file open, \
+                close it and open the folder again before you save.";
+    assert!(said.iter().any(|t| t == want), "{want}: {said:?}");
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(edit.as_bytes()),
+        "Save removed a recovery whose index the load could not read"
+    );
+}
+
+/// Guard (341-C1 M1): the mark lasts until the next load looks again. Once the held file is free, a reload restores
+/// it and a Save removes it as any restored recovery. Catches a mark that outlives the load that set it.
+#[cfg(windows)]
+#[test]
+fn a_reload_after_the_held_recovery_is_free_restores_it_and_save_removes_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, _, held) = held_sets_recovery(&root);
+    let mut m = open(root);
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(!sets.contains("roughness_scale"), "precondition: {sets}");
+    drop(held);
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let sets = m.sets_doc.as_ref().unwrap().text();
+    assert!(
+        sets.contains("roughness_scale = 0.5"),
+        "the reload restored it: {sets}"
+    );
+    m.save().unwrap();
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("roughness_scale = 0.5"),
+        "Save wrote the restored edit"
+    );
+    assert!(!backup.exists(), "Save removed the recovery it wrote");
+}
+
+/// Guard (341-C1 M3): the `sdc.toml` twin of the test above: its Overwrite answer keeps a recovery the load could not
+/// read.
+#[cfg(windows)]
+#[test]
+fn overwrite_keeps_an_sdc_toml_recovery_the_load_could_not_read() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    let (newest, backup, held) = held_recovery(&file, ORIGINAL, CRASHED);
+    let mut m = open(root);
+    assert!(!newest.exists(), "precondition: the IO4 loop ran");
+    assert_eq!(
+        text(&m),
+        ORIGINAL,
+        "precondition: the held file was not read"
+    );
+    drop(held);
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.unsaved(), "precondition: sdc.toml needs a Save");
+    std::fs::write(&file, "# external edit\n").unwrap();
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    m.resolve_external_change(sdc_gui::model::DocKind::SdcToml, true);
+    assert_ne!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# external edit\n",
+        "Overwrite wrote sdc.toml"
+    );
+    assert_eq!(
+        std::fs::read(&backup).ok().as_deref(),
+        Some(CRASHED.as_bytes()),
+        "Overwrite removed a recovery the load could not read"
+    );
+}
+
+/// 341-C1 P1: a read-only `sdc.toml` is repaired by hand and taken back by the focus check (`check_sources`), which
+/// reloads it without looking for recoveries. The crash edits its banner named were never restored, so the next Save
+/// keeps them, and no warning is posted (the banner named the file). Catches Save cleaning a document whose last load
+/// left its recoveries unexamined.
+#[test]
+fn a_hand_fixed_read_only_document_keeps_its_recovery_through_a_save() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, rec) = crashed(d.path(), "target = = broken\n", CRASHED);
+    assert!(m.project.as_ref().unwrap().read_only(), "precondition");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.check_sources();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(
+        !m.project.as_ref().unwrap().read_only(),
+        "precondition: the focus check reloaded the fixed file"
+    );
+    assert_eq!(text(&m), ORIGINAL, "precondition: nothing was restored");
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.unsaved(), "precondition: sdc.toml needs a Save");
+    m.save().unwrap();
+    assert_ne!(
+        std::fs::read_to_string(&file).unwrap(),
+        ORIGINAL,
+        "precondition: Save wrote sdc.toml"
+    );
+    assert_eq!(
+        std::fs::read(&rec).ok().as_deref(),
+        Some(CRASHED.as_bytes()),
+        "Save removed the crash edits the banner named, never restored"
+    );
+    let said = warnings(&m);
+    assert!(
+        !said.iter().any(|t| t.contains("sdc.toml.recovery")),
+        "{said:?}"
+    );
 }
 
 /// Catches the Overwrite answer removing a recovery the load could not read.
