@@ -3078,6 +3078,7 @@ RDO prices encoded texture bytes using Pack's LZ4 entry rule.
 ## Note IQ - 3.4.1 Archives fixes (NIF team, 2026-12-08)
 
 - **IQ1 The scan row does not move keyboard focus (partB-r1 I1).** `ui::scan_feedback` skips one parent auto id (`skip_ahead_auto_ids(1)`) in the frames where the `textures-scan` panel is not drawn, so the Textures search field and the Archives Filter files field, which take auto ids after it, keep one id whether or not a mod scan is running and keep their focus when a scan starts or ends. The Archives table uses an id of its own and was never affected. It holds where `scan_feedback` is called every frame (the Textures view and Archives); the Meshes view calls it only when the centre is over Meshes.
+- **IQ2 The Browse table scrolls sideways when its columns do not fit (partB-r1 I2).** `ui::archives::files` puts the five headings and the virtualised rows in one horizontal `ScrollArea` (id salt `archives-files-hscroll`), so in a window narrower than the columns' minimums the Compressed column is reached by scrolling right; the filter box stays outside it, the rows keep their own vertical scroll under the headings, and the table id and cursor reveal are unchanged. In a window wide enough for the columns nothing scrolls sideways and the layout is as before.
 
 ## Note NN — BC6H Max refine in the ISPC kernel (owner + controller, 2026-12-07)
 

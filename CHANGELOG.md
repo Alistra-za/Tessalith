@@ -5,6 +5,7 @@
 ### Archives
 
 - The file filter and the texture search keep the keyboard when a mod scan starts or ends.
+- The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
 
 ## 3.4.0
 

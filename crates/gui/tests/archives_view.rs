@@ -815,6 +815,56 @@ fn table_columns_line_up_under_their_headings() {
     );
 }
 
+/// Note IQ2: in a window narrower than the columns' minimums the table scrolls sideways, headings and rows together, so
+/// the Compressed heading and its cells can be reached and clicked.
+#[test]
+fn a_narrow_window_scrolls_the_table_to_its_last_column() {
+    let fx = Fx::new();
+    let path = uneven(&fx);
+    let mut h = harness_at(ArchivesModel::default(), 560.0);
+    h.state_mut().open(path);
+    wait(&mut h, "the sizes", done);
+    let page = h.get_by_role_and_label(Role::TextInput, FILTER_NAME).rect();
+    let before = heading_rects(&h)[4];
+    assert!(
+        before.right() > page.right() + 20.0,
+        "premise: Compressed starts out of reach, {before:?} against {page:?}"
+    );
+    let at = egui::pos2(page.center().x, heading_rects(&h)[0].center().y + 40.0);
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-2000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    // egui spreads a wheel turn over several frames.
+    h.run_steps(20);
+    h.run();
+    let heads = heading_rects(&h);
+    assert!(
+        heads[4].right() <= page.right() + 0.5 && heads[4].left() >= page.left(),
+        "Compressed after scrolling right: {:?} against the page {page:?}",
+        heads[4]
+    );
+    // Rows move with the headings: each cell starts under its heading, the last one inside the page.
+    let stored = row_names(&h);
+    for s in &stored {
+        let cells = row_labels(&h, s);
+        let (last, _) = cells.last().expect("a Compressed cell");
+        assert!(
+            (last.left() - heads[4].left()).abs() <= 1.0 && last.right() <= page.right() + 0.5,
+            "{s}: Compressed cell {last:?}, heading {:?}, page {page:?}",
+            heads[4]
+        );
+    }
+    // A pointer click on the heading sorts by it.
+    click_at(&mut h, heads[4].center(), Modifiers::NONE);
+    assert_eq!(open_of(&h).sort.0, Column::Compressed);
+}
+
 /// A click on a row's Folder, Size, Packed or Compressed cell selects the row as its name button does, Ctrl included;
 /// the name button's AccessKit Click still selects.
 #[test]

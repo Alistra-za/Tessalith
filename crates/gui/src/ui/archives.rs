@@ -2073,11 +2073,42 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     if table.has_focus() && !table.gained_focus() {
         table_keys(ui, table_id, filter_id, act);
     }
-    let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
+    let page_w = ui.available_width();
+    let flexible = (page_w - fixed_width(ui)).max(NAMES_MIN);
     let names = flexible.min(NAMES_MAX_W);
     let name_w = (names * 0.55).min(NAME_MAX_W);
     let folder_w = names - name_w;
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
+    // Headings and rows scroll sideways together (the filter stays put), so a window narrower than the columns'
+    // minimums still reaches Compressed; the rows keep their own vertical scroll below the headings. A horizontal
+    // scroll's content is unbounded, so the table is given its width: the page, or the columns when they are wider.
+    let table_w = page_w.max(names + fixed_width(ui));
+    egui::ScrollArea::horizontal()
+        .id_salt("archives-files-hscroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(table_w);
+            file_table(ui, o, act, table_id, widths);
+        });
+    if table.has_focus() {
+        ui.painter().rect_stroke(
+            table.rect,
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The headings, then the rows on screen, in the columns `widths` (Name, Folder, Size, Packed, Compressed).
+fn file_table(
+    ui: &mut egui::Ui,
+    o: &mut Opened,
+    act: &mut Option<Act>,
+    table_id: egui::Id,
+    widths: [f32; 5],
+) {
+    let [name_w, folder_w, ..] = widths;
     let mut heads = [None; 5];
     ui.horizontal(|ui| {
         for (c, w) in Column::ALL.into_iter().zip(widths) {
@@ -2246,14 +2277,6 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             }
         }
     });
-    if table.has_focus() {
-        ui.painter().rect_stroke(
-            table.rect,
-            0.0,
-            ui.visuals().selection.stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
 }
 
 /// Tab through the stops egui's registration order gets wrong: Extract is drawn above the table and the headings after
