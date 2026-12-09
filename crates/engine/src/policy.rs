@@ -3123,15 +3123,16 @@ pub fn resolve_decided_inheriting(
 }
 
 /// Note IP2: a BC5 `pbr_normal` of a lender set that a set which is not PBR also reads through a shared Normal slot
-/// raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does. The job was resolved under its own set's pick, so
-/// the borrower changes nothing else; the acknowledgement and the status are settled again here.
+/// raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does, in every status but a packing input's. The job was
+/// resolved under its own set's pick, so the borrower changes nothing else; the acknowledgement and a Ready or Blocked
+/// status are settled again here.
 pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
     let p = &job.profile;
     if p.subtype != Subtype::PbrNormal
         || p.format != Format::Bc5
         || p.target != Target::Cs
         || job.warnings.iter().any(|w| w.code == Code::FmtBc5Normal)
-        || !matches!(job.status, JobStatus::Ready | JobStatus::Blocked { .. })
+        || matches!(job.status, JobStatus::PackingInput { .. })
     {
         return;
     }
@@ -3140,6 +3141,10 @@ pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut Re
         w.severity = Severity::Warning;
     }
     job.warnings.push(w);
+    // Error and Unresolved outrank a blocking code (`resolve_decided`'s precedence), so they keep their status.
+    if !matches!(job.status, JobStatus::Ready | JobStatus::Blocked { .. }) {
+        return;
+    }
     let blocking = codes_at(&job.warnings, Severity::Blocking);
     job.status = if blocking.is_empty() {
         JobStatus::Ready
