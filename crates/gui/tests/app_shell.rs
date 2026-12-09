@@ -2681,6 +2681,11 @@ fn is_cancel_close(c: &ViewportCommand) -> bool {
     matches!(c, ViewportCommand::CancelClose)
 }
 
+/// How many `CancelClose` commands `cmds` holds: one close event is cancelled exactly once (review r1 finding 4).
+fn cancels(cmds: &[ViewportCommand]) -> usize {
+    cmds.iter().filter(|c| is_cancel_close(c)).count()
+}
+
 /// The root input of a close asked while the window is minimized (from the taskbar).
 fn minimized_close() -> egui::RawInput {
     let mut raw = egui::RawInput::default();
@@ -2722,9 +2727,10 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     app_harness::settle(&mut h, 3);
     assert!(!h.state().archives.job_running(), "premise: no archive job");
     let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
-    assert!(
-        root.contains(&ViewportCommand::CancelClose),
-        "the unsaved edit holds the close: {root:?}"
+    assert_eq!(
+        cancels(&root),
+        1,
+        "the unsaved edit holds the close once: {root:?}"
     );
     assert!(
         root.contains(&ViewportCommand::Minimized(false)),
@@ -2736,9 +2742,10 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
     close_event(&mut h);
     h.run_steps(1);
-    assert!(
-        sent(&h, is_cancel_close),
-        "premise: the shown window's close is held"
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        1,
+        "the shown window's close is held once"
     );
     assert!(
         !sent(&h, |c| matches!(c, ViewportCommand::Minimized(_))),
@@ -2812,14 +2819,11 @@ fn a_close_after_a_queued_result_goes_through() {
         }
         let cancels = if minimized {
             let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
-            root.iter().filter(|c| is_cancel_close(c)).count()
+            cancels(&root)
         } else {
             close_event(&mut h);
             h.run_steps(1);
-            viewport_commands(&h)
-                .iter()
-                .filter(|c| is_cancel_close(c))
-                .count()
+            cancels(viewport_commands(&h))
         };
         if cancels != 0 {
             held.push(format!("{case}: {cancels} CancelClose"));
@@ -2873,9 +2877,10 @@ fn closing_the_window_waits_for_an_archive_job() {
         h.run_steps(1);
         if case == "minimized" {
             let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
-            assert!(
-                root.contains(&ViewportCommand::CancelClose),
-                "the logic-only pass cancels the close: {root:?}"
+            assert_eq!(
+                cancels(&root),
+                1,
+                "the logic-only pass cancels the close once: {root:?}"
             );
             assert!(
                 root.contains(&ViewportCommand::Minimized(false)),
@@ -2890,7 +2895,11 @@ fn closing_the_window_waits_for_an_archive_job() {
         } else {
             close_event(&mut h);
             h.run_steps(1);
-            assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
+            assert_eq!(
+                cancels(viewport_commands(&h)),
+                1,
+                "{case}: the close is cancelled once"
+            );
         }
         assert!(!sent(&h, is_close), "{case}");
         assert!(archives_on(&h), "{case}: Archives shows");
@@ -2922,7 +2931,8 @@ fn closing_the_window_waits_for_an_archive_job() {
         // Once it is stopping, a close asks nothing and the window waits.
         close_event(&mut h);
         h.run_steps(1);
-        assert!(sent(&h, is_cancel_close) && !sent(&h, is_close), "{case}");
+        assert_eq!(cancels(viewport_commands(&h)), 1, "{case}");
+        assert!(!sent(&h, is_close), "{case}");
         h.run_steps(1);
         assert!(
             h.query_by_label(CLOSE_QUESTION).is_none(),
@@ -2976,7 +2986,11 @@ fn the_close_question_is_answered_over_an_open_pack_dialog() {
         assert!(h.query_by_label(TITLE).is_some(), "premise: Pack shows");
         close_event(&mut h);
         h.run_steps(1);
-        assert!(sent(&h, is_cancel_close), "{how}: the close is cancelled");
+        assert_eq!(
+            cancels(viewport_commands(&h)),
+            1,
+            "{how}: the close is cancelled once"
+        );
         // egui keeps the last frame's top modal layer for one more frame.
         h.run_steps(2);
         h.get_by_label(CLOSE_QUESTION);
@@ -3066,7 +3080,7 @@ fn closing_the_window_while_creating() {
     );
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     h.get_by_label(CLOSE_QUESTION);
     support::widget(&h, Role::Button, "Keep going").click();
@@ -3085,7 +3099,7 @@ fn closing_the_window_while_creating() {
     assert!(!closed, "Keep going leaves the window open");
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     support::widget(&h, Role::Button, "Stop and close").click();
     h.run_steps(1);
@@ -3153,7 +3167,7 @@ fn closing_the_window_while_asked() {
     );
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     h.get_by_label(CLOSE_QUESTION);
     support::widget(&h, Role::Button, "Stop and close").click();
@@ -3517,29 +3531,25 @@ fn tab_with_the_close_prompt_up_stays_on_its_two_buttons() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
-#[test]
-fn a_recovery_report_stays_reachable_after_stop_and_close() {
-    use egui::accesskit::Role;
-    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
+/// Archives on Create, a Create of a mod folder in `dir` that ends in a recovery report (`CreateError::Moved`), held
+/// after its first file; the returned sender lets it finish.
+fn held_moved_create(h: &mut app_harness::H, dir: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    use sdc_gui::model::archives::{Job, PageTab};
     use vfs::archive::CreateError;
     use vfs::pack::PackError;
-
-    app_data();
-    let d = tempfile::tempdir().unwrap();
-    let input = d.path().join("MyMod");
+    let input = dir.join("MyMod");
     bsa_fixture::mod_folder(&input);
-    let mut h = app_harness::plain_harness(model());
-    app_harness::settle(&mut h, 3);
-    enter_archives(&mut h);
+    app_harness::settle(h, 3);
+    enter_archives(h);
     let (release, hold) = std::sync::mpsc::channel();
     let a = &mut h.state_mut().archives;
     a.set_tab(PageTab::Create);
     a.set_create_input(input);
-    a.create.dest = Some(d.path().join("out"));
+    a.create.dest = Some(dir.join("out"));
     a.hold_after_first_file = Some(hold);
     a.create_result_override = Some(CreateError::Moved {
         cause: Box::new(CreateError::Pack(PackError::Io {
-            path: d.path().join("out/MyMod.bsa"),
+            path: dir.join("out/MyMod.bsa"),
             source: std::io::Error::other("archive move failed"),
         })),
         old: Vec::new(),
@@ -3548,10 +3558,49 @@ fn a_recovery_report_stays_reachable_after_stop_and_close() {
     });
     a.create_request = true;
     step_until(
-        &mut h,
+        h,
         "the first file",
         |a| matches!(&a.archives.job, Job::Creating { progress, .. } if progress.files_done > 0),
     );
+    release
+}
+
+/// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.
+#[test]
+fn a_recovery_report_without_a_close_stays_off_screen() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: Textures shows");
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    for _ in 0..3 {
+        assert!(!archives_on(&h), "no close waited, so Textures stays");
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_recovery_report_stays_reachable_after_stop_and_close() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
     close_event(&mut h);
     h.run_steps(2);
     support::widget(&h, Role::Button, "Stop and close").click();
@@ -3587,7 +3636,12 @@ fn a_recovery_report_stays_reachable_after_stop_and_close() {
     );
     h.get_by_label(text);
     h.get_by_label_contains("Run the same create again to finish.");
-    h.run_steps(1);
+    // Review r1 finding 3: the report brought Archives up once; the user's next switch away stands.
+    header::set_meshes_view(&h.ctx, false);
+    for _ in 0..3 {
+        h.run_steps(1);
+        assert!(!archives_on(&h), "Textures stays once chosen again");
+    }
     assert!(!sent(&h, is_close), "the pending close was cleared");
     close_event(&mut h);
     h.run_steps(1);
