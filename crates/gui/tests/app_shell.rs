@@ -2657,7 +2657,8 @@ fn root_commands(out: &egui::LogicOutput) -> Vec<ViewportCommand> {
 }
 
 /// Note IQ4: with no archive job, a close asked while minimized goes through the ordinary close in the logic-only pass;
-/// an unsaved edit holds it and asks, and the window is not restored.
+/// an unsaved edit holds it and asks, and the window comes back so the question can be answered (ruling C2). A close
+/// asked from the shown window restores nothing.
 #[test]
 fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     app_data();
@@ -2679,12 +2680,22 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
         "the unsaved edit holds the close: {root:?}"
     );
     assert!(
-        !root.contains(&ViewportCommand::Minimized(false)),
-        "only a held archive job restores the window: {root:?}"
+        root.contains(&ViewportCommand::Minimized(false)),
+        "a held close restores the minimized window: {root:?}"
     );
     assert_eq!(
         h.state().model.dialog,
         Some(sdc_gui::model::Dialog::CloseUnsaved)
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    assert!(
+        sent(&h, is_cancel_close),
+        "premise: the shown window's close is held"
+    );
+    assert!(
+        !sent(&h, |c| matches!(c, ViewportCommand::Minimized(_))),
+        "a shown window is not restored"
     );
 }
 

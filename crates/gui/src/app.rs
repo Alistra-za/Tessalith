@@ -477,14 +477,18 @@ impl eframe::App for SdcApp {
             return;
         }
         // Note IL4: a running archive job holds the close first; its question is on the Archives page.
-        if self.archives.blocks_close() {
+        let held = if self.archives.blocks_close() {
+            crate::ui::header::set_archives_view(ctx, true);
+            true
+        } else {
+            !self.model.request_close()
+        };
+        if held {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Whatever holds the close asks a question, which a minimized window would hide (ruling C2).
             if ctx.input(|i| i.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             }
-            crate::ui::header::set_archives_view(ctx, true);
-        } else if !self.model.request_close() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
 

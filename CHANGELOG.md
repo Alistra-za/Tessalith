@@ -8,6 +8,7 @@
 - The Browse table scrolls sideways in a narrow window, so the Compressed column can be reached.
 - Leave out a file now refuses a link or a folder with a note, instead of leaving out a regular file with a similar name.
 - Closing Tessalith from the taskbar while it is minimized no longer cuts a running extract or Create short: the window comes back and asks Stop and close or Keep going.
+- A minimized window no longer closes past unsaved edits, a running export or a running Pack: it comes back and asks, as an open window does.
 - After Stop and close, a Create that needs recovery shows its report on the Archives page even when you had switched to Textures or Meshes.
 - An open Pack window no longer covers the Archives close question: it steps aside until you answer, then comes back as you left it.
 
