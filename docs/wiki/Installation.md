@@ -8,7 +8,7 @@ If you make mods on Windows or Linux, you can run Tessalith from the Windows x64
 2. Unzip it anywhere. There's no installer, and nothing is registered with Windows.
 3. On Windows, double-click `tessalith.exe` for the GUI, or open a terminal in the folder and run `sdc`. Add the folder to your `PATH` to run `sdc` from anywhere.
 
-The exes aren't code-signed, so SmartScreen warns on the first run. Click **More info**, then **Run anyway**.
+The exes are code-signed (right-click one, **Properties**, **Digital Signatures** shows it). The signing certificate is new, so SmartScreen may still warn on the first run until it builds a reputation. If it does, click **More info**, then **Run anyway**.
 
 ## What you need
 
