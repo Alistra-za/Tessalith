@@ -847,8 +847,9 @@ pub struct AppModel {
     /// final3 #2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer).
-    // shortcut: kept in memory only. Quit, fix the file by hand and relaunch, and the older `.recovery` file is
-    // neither restored nor named; persist the marker beside the file if users report orphaned `.recovery` files.
+    // shortcut: the hash is kept in memory only. Quit, fix the file by hand and relaunch, and the named recovery, now
+    // older than the document, is neither restored nor named; persist the hash beside the document if users report
+    // orphaned `.recovery` files.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
     /// Note IO4 as amended: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
     /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
