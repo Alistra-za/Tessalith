@@ -729,6 +729,9 @@ impl eframe::App for SdcApp {
         if self.archives.take_show_create() {
             crate::ui::header::set_archives_view(&ctx, true);
         }
+        // Before any view draws, and from the frame's start, so the key or click that answers the question never
+        // reaches Pack as well; it holds in every view while the question waits (Note IQ6).
+        crate::ui::dialogs::set_pack_waits(&ctx, self.pack_waits());
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
             // Textures, then the view; no project line and no "no project" banner.
@@ -738,8 +741,6 @@ impl eframe::App for SdcApp {
                 &mut self.model,
                 self.state.drops.pending.is_some() || self.archives.close_question,
             );
-            // Taken at the frame's start, so the key or click that answers the question never reaches Pack as well.
-            let pack_waits = self.pack_waits();
             let modal = |s: &Self| {
                 s.model.nav.palette.is_some()
                     || s.model.nav.sheet
@@ -759,14 +760,7 @@ impl eframe::App for SdcApp {
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
                 self.start_archive_create(exclude, exclude_except);
             }
-            let held = match pack_waits && self.pack_dialog_up() {
-                true => self.model.dialog.take(),
-                false => None,
-            };
             crate::ui::dialogs::draw(&ctx, &mut self.model);
-            if let Some(pack) = held {
-                self.model.dialog.get_or_insert(pack);
-            }
             crate::ui::centre_tabs::popped(&ctx, &mut self.model);
             // A tool opened for the centre (Settings, Presets, the JSON editor, a Show) needs Textures or Meshes: the
             // flag stays for that view's branch next frame.

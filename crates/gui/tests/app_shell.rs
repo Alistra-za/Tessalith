@@ -2987,6 +2987,21 @@ fn the_close_question_is_answered_over_an_open_pack_dialog() {
         let on =
             |h: &app_harness::H, name: &str| support::widget(h, Role::Button, name).is_focused();
         if how == "click" {
+            // Review r1 finding 2: another view does not bring Pack back while the question waits in Archives.
+            for view in ["Textures view", "Meshes view", "Archives view"] {
+                view_tab(&h, view).click();
+                h.run_steps(2);
+                assert!(
+                    h.query_by_label(TITLE).is_none(),
+                    "Pack stays aside in {view}"
+                );
+                assert!(
+                    h.state().archives.close_question,
+                    "the question waits ({view})"
+                );
+                assert_eq!(h.state().model.dialog, Some(Dialog::Pack), "{view}");
+            }
+            assert!(archives_on(&h), "premise: back in Archives");
             support::widget(&h, Role::Button, "Keep going").click();
         } else {
             assert!(on(&h, "Keep going"), "the question has the keyboard");

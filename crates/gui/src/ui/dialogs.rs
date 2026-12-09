@@ -30,9 +30,28 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
         Dialog::Rename(d) => super::rename_dialog::draw(ctx, model, d),
         Dialog::MakeMarker => super::marker_dialog::draw(ctx, model),
         Dialog::About => super::about::draw(ctx, model),
+        Dialog::Pack | Dialog::PackRunning if pack_waits(ctx) => {}
         Dialog::Pack => super::pack_dialog::draw(ctx, model),
         Dialog::PackRunning => super::pack_dialog::close_question(ctx, model),
     }
+}
+
+fn pack_waits_id() -> egui::Id {
+    egui::Id::unique("dialogs-pack-waits")
+}
+
+/// `SdcApp::ui` says once per frame, before any view draws, whether the Pack dialog waits under the Archives close
+/// question (tB3 I4, Note IQ6): it is then not drawn in any view, and its state stays in the model. Written only when
+/// it changes, so a steady frame stores nothing.
+pub fn set_pack_waits(ctx: &egui::Context, waits: bool) {
+    if pack_waits(ctx) != waits {
+        ctx.data_mut(|d| d.insert_temp(pack_waits_id(), waits));
+    }
+}
+
+fn pack_waits(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(pack_waits_id()))
+        .unwrap_or(false)
 }
 
 /// A dialog's list is at most this share of the window height, so the footer stays on screen (CE19).
