@@ -284,7 +284,7 @@ fn the_other(k: &str) -> &'static str {
     }
 }
 
-/// pbr-bc5-borrowed-item: the borrower reads one member of rock01, so only that one is blocked for BC5. The RED is
+/// Note NP3: the borrower reads one member of rock01, so only that one is blocked for BC5. The RED is
 /// the unlent member's code: the engine knew only the lender set.
 #[test]
 fn bc5_on_the_normal_member_no_borrower_reads_is_not_blocked() {
@@ -296,7 +296,7 @@ fn bc5_on_the_normal_member_no_borrower_reads_is_not_blocked() {
     assert!(!has_bc5_code(&m, unlent), "{unlent}");
 }
 
-/// pbr-bc5-borrowed-item: a TruePBR `_n` an Advanced Skin set borrows offers no BC5 in its own pickers, and its write
+/// Note NP3: a TruePBR `_n` an Advanced Skin set borrows offers no BC5 in its own pickers, and its write
 /// guard refuses it; lent to a PBR set it offers BC5 and takes the write. The RED is the skin rows.
 #[test]
 fn a_pbr_normal_lent_to_a_skin_set_offers_no_bc5() {
@@ -321,7 +321,7 @@ fn a_pbr_normal_lent_to_a_skin_set_offers_no_bc5() {
     }
 }
 
-/// Pin (pbr-bc5-borrowed-item, ruling 341-C6): retyping the lent normal out of the Normal slot moves the borrow to the
+/// Pin (Note NP3): retyping the lent normal out of the Normal slot moves the borrow to the
 /// other normal, and the settled plan blocks BC5 on that one only. The move re-plans once through `finish_plan`'s
 /// compare, which today `output_paths` triggers as well (a PBR lender names its outputs by slot), so a shared run
 /// plans as often as its unshared twin. Not a RED: the old code passes, and it passes without the map in

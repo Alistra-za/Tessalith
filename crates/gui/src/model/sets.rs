@@ -2553,7 +2553,7 @@ pub fn borrowed_normal(m: &AppModel) -> BTreeMap<String, String> {
 }
 
 /// `borrowed_normal` and, from the same walk, borrower id → the input of the item its Normal slot reads
-/// (`BatchRequest::borrowed_normal_input`, Note IP2, pbr-bc5-borrowed-item). A borrower whose item has no job yet gets
+/// (`BatchRequest::borrowed_normal_input`, Notes IP2, NP3). A borrower whose item has no job yet gets
 /// no input entry, so the engine checks every member of its lender. Both are empty off `cs`.
 pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<String, PathBuf>) {
     let mut owners = BTreeMap::new();

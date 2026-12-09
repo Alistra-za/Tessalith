@@ -535,7 +535,7 @@ fn a_read_only_document_keeps_its_recovery_file() {
     );
 }
 
-// ---- final3 #2: the held age exemption covers only the recovery the banner named.
+// ---- Note NP2: the held age exemption covers only the recovery the banner named.
 
 /// The banner line of a read-only `sdc.toml` whose crash edits wait at `sdc.toml.recovery`.
 const NAMED: &str =
@@ -554,7 +554,7 @@ fn holding(root: &Path, text: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// final3 #2: the banner named `sdc.toml.recovery`, which is then removed (another window, or the user); the
+/// Note NP2: the banner named `sdc.toml.recovery`, which is then removed (another window, or the user); the
 /// document is fixed by hand and reloaded. An older backup that predates the document is not restored over it.
 /// Catches a hold that waives the age test for every recovery of the document, not just the one the banner named.
 #[test]
@@ -595,7 +595,7 @@ fn a_held_reload_restores_nothing_when_the_named_recovery_is_gone() {
     );
 }
 
-/// final3 #2: a second crash while the document is read-only rotates the recovery the banner named (A) and writes a
+/// Note NP2: a second crash while the document is read-only rotates the recovery the banner named (A) and writes a
 /// new one (B) at the same name, so the refreshed banner reads the same and only the hash tells them apart. The
 /// reload after the fix restores B. Catches a hold recorded anywhere but the discovery that draws the banner (the
 /// load's own discovery recorded A, and the fix then restores A).
@@ -636,7 +636,7 @@ fn a_refreshed_banner_moves_the_hold_to_the_recovery_it_names() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), CRASHED);
 }
 
-/// final3 #2: a reload while the document is still broken (now newer than its recovery) keeps the banner and the hold,
+/// Note NP2: a reload while the document is still broken (now newer than its recovery) keeps the banner and the hold,
 /// and the reload after the fix restores the edits. Catches a banner discovery that does not pass the held hash.
 #[test]
 fn a_still_broken_reload_keeps_the_hold() {
@@ -664,7 +664,7 @@ fn a_still_broken_reload_keeps_the_hold() {
     assert_eq!(text(&m), CRASHED);
 }
 
-/// final3 #2 (341-C5 F1): another program holds the recovery the banner named while the fixed document is reloaded,
+/// Note NP2: another program holds the recovery the banner named while the fixed document is reloaded,
 /// so that load cannot read it and warns. The warning's way back, opening the folder again once the file is free,
 /// restores those edits. Catches a load that drops the hold although its discovery could not read everything: the
 /// file is then older than the fixed document, is not offered, and the next Save deletes it unseen.
@@ -711,7 +711,7 @@ fn a_named_recovery_held_at_the_fixed_reload_comes_back_when_the_folder_is_opene
     assert!(restore_toast(&m));
 }
 
-/// final3 #2 (341-C5 F2): a banner refresh while another program holds the named recovery draws no line, and the hold
+/// Note NP2: a banner refresh while another program holds the named recovery draws no line, and the hold
 /// stays, so the reload after the fix still restores the edits. Catches a refresh that drops the hold when it finds no
 /// line.
 #[cfg(windows)]
@@ -764,7 +764,7 @@ fn an_older_recovery_file_is_left_alone() {
     assert!(!restore_toast(&m));
 }
 
-// ---- Note IO4 as amended (final3 #1, owner "Warn + keep"): a recovery the load could not read is kept through Save.
+// ---- Note NP1 (owner "Warn + keep"): a recovery the load could not read is kept through Save.
 
 /// `sdc-project.toml` = `disk`, stamped long ago, with two crashes: `edit`, then `disk` again. The newest is Empty
 /// (the IO4 loop discards it) and the first moved to a stamped name, `backup`, which another program now holds
@@ -962,7 +962,7 @@ fn a_recovery_index_held_during_the_load_is_named_in_messages() {
     );
 }
 
-/// Guard (341-C1 M1): the mark lasts until the next load looks again. Once the held file is free, a reload restores
+/// Guard (Note NP1): the mark lasts until the next load looks again. Once the held file is free, a reload restores
 /// it and a Save removes it as any restored recovery. Catches a mark that outlives the load that set it.
 #[cfg(windows)]
 #[test]
@@ -991,7 +991,7 @@ fn a_reload_after_the_held_recovery_is_free_restores_it_and_save_removes_it() {
     assert!(!backup.exists(), "Save removed the recovery it wrote");
 }
 
-/// Guard (341-C1 M3): the `sdc.toml` twin of the test above: its Overwrite answer keeps a recovery the load could not
+/// Guard (Note NP1): the `sdc.toml` twin of the test above: its Overwrite answer keeps a recovery the load could not
 /// read.
 #[cfg(windows)]
 #[test]
@@ -1025,7 +1025,7 @@ fn overwrite_keeps_an_sdc_toml_recovery_the_load_could_not_read() {
     );
 }
 
-/// 341-C1 P1: a read-only `sdc.toml` is repaired by hand and taken back by the focus check (`check_sources`), which
+/// Note NP1: a read-only `sdc.toml` is repaired by hand and taken back by the focus check (`check_sources`), which
 /// reloads it without looking for recoveries. The crash edits its banner named were never restored, so the next Save
 /// keeps them, and no warning is posted (the banner named the file). Catches Save cleaning a document whose last load
 /// left its recoveries unexamined.

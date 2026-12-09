@@ -1070,8 +1070,9 @@ fn verdict_beside(
 /// left out.
 // shortcut: rules are not matched again. A copied sub-type projects only `subtype`, not the preset values it brings, so
 // Copy defers BC1/BC3 weighting and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7). For the Channel verdict only, a rule's
-// 1-bit alpha is taken as off when the copied alpha policy crosses `remove` (Note NH6 as amended, t2 F2), so a Channel
-// pick lands inert with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha).
+// 1-bit alpha is taken as off when the copied alpha policy crosses `remove` (Note NP5), so a Channel pick lands inert
+// with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha, or a `remove` the
+// rules never saw).
 // Upgrade if another lock needs the new type's values, or if inert Channel picks are reported.
 fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> ResolvedJob {
     let mut pj = job.clone();
@@ -1079,7 +1080,7 @@ fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> Reso
     pj.profile.format = requested_pair(&job.profile).0;
     pj.profile.format_requested = None;
     // A rule sees alpha through HR1, where only `remove` changes its match. Fields other than Channel keep the rule's
-    // value, so the clear never skips a cutout field the settled plan allows (Note NH6 as amended, t2 F2).
+    // value, so the clear never skips a cutout field the settled plan allows (Note NP5).
     let removed = |p: AlphaPolicy| p == AlphaPolicy::Remove;
     let rule_may_drop = judged == BC1_WEIGHTING
         && matches!(

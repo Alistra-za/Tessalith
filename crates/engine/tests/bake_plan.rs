@@ -1491,7 +1491,7 @@ fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
     assert_eq!(ok.status, JobStatus::Ready);
 }
 
-/// pbr-bc5-borrowed-item: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
+/// Note NP3: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
 /// `borrowed_normal_input` names the member its Normal slot reads, and only that one gets FMT-BC5-NORMAL; with no entry
 /// every member carries it (the set-wide fallback).
 #[test]
@@ -1548,7 +1548,7 @@ fn a_bc5_block_names_only_the_borrowed_normal() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// pbr-bc5-borrowed-item: the lent file is a planning input, so a fast re-plan never reuses a skeleton planned for the
+/// Note NP3: the lent file is a planning input, so a fast re-plan never reuses a skeleton planned for the
 /// old one.
 #[test]
 fn the_request_signature_covers_the_lent_file() {

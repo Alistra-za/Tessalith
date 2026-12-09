@@ -323,7 +323,7 @@ alpha.policy = "remove"
     assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
 }
 
-/// Note NH6 as amended, t2 F2: a Copy whose alpha policy crosses `remove` does not trust a 1-bit alpha a rule
+/// Note NP5: a Copy whose alpha policy crosses `remove` does not trust a 1-bit alpha a rule
 /// layered on the destination when it judges Channel, on a marked BC3 (`DEST`, fixture 1), an ordinary BC3 (`DEST`,
 /// fixture 2) and a plain BC1 whose first plan locks Channel (`PLAIN`, through the HS8 retry), so Channel weighted is
 /// written. The controls keep the lock for a destination's own 1-bit alpha (`OWN`), for a Copy that keeps the alpha
@@ -514,7 +514,7 @@ fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_destination_writes_chan
     assert!(misses.is_empty(), "{misses:#?}");
 }
 
-/// Note NH6 as amended, t2 F2: only the Channel verdict takes a rule's 1-bit alpha as dropped. A
+/// Note NP5: only the Channel verdict takes a rule's 1-bit alpha as dropped. A
 /// `glob` rule still matches after the Copy, so the destination stays a 1-bit BC1 cutout under the copied `blend`, and
 /// the coverage write the first plan skipped (the destination was `remove`) goes through the HS8 retry.
 #[test]

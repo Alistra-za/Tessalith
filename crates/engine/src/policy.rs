@@ -1637,7 +1637,7 @@ pub struct ResolvedJob {
     /// The destination's layered 1-bit-alpha flag before BC3 storage forced it off (Note NH6).
     #[serde(skip)]
     pub bc1_alpha_before_storage: Option<bool>,
-    /// Note IP2, pbr-bc5-borrowed-item: a set that is not PBR reads this file through a shared Normal slot.
+    /// Notes IP2, NP3: a set that is not PBR reads this file through a shared Normal slot.
     #[serde(skip)]
     pub read_by_non_pbr: bool,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read

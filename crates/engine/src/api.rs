@@ -158,9 +158,9 @@ pub struct BatchRequest {
     /// GUI (DECISIONS Note R M4-final-1): borrower set id → the id of the set whose `_n` its Normal slot borrows. The
     /// engine bakes the borrower's own roughness member from that `_n`, under every usual bake rule. Empty for the CLI.
     pub borrowed_normal: BTreeMap<String, String>,
-    /// GUI: borrower set id → the input path of the lender member its Normal slot reads (Note IP2,
-    /// pbr-bc5-borrowed-item). A borrower with no entry is checked against every member of the lender set. Empty for
-    /// the CLI, which sends no borrowers (`borrowed_normal` is empty too).
+    /// GUI: borrower set id → the input path of the lender member its Normal slot reads (Notes IP2, NP3). A borrower
+    /// with no entry is checked against every member of the lender set. Empty for the CLI, which sends no borrowers
+    /// (`borrowed_normal` is empty too).
     pub borrowed_normal_input: BTreeMap<String, PathBuf>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
@@ -3378,7 +3378,7 @@ impl Engine {
             .collect();
         // 6c. Re-resolve the members of a set whose shader changes member defaults, of a chosen-skin set (DV1) and of a
         // set read with `f` (Fuzz-1a), and every cs fuzz map (its reading follows the pick).
-        // Note IP2 (pbr-bc5-borrowed-item): a borrower reads the lender's finished `_n` under its own shader. A
+        // Notes IP2, NP3: a borrower reads the lender's finished `_n` under its own shader. A
         // non-PBR borrower reads its lent file, or, when the request names none, any member of its lender set; the
         // lender itself resolves under its own pick.
         let mut lent_inputs: BTreeSet<&Path> = BTreeSet::new();

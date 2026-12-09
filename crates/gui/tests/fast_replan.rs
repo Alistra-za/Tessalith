@@ -2766,7 +2766,7 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     }
 }
 
-/// pbr-bc5-borrowed-item: a TruePBR `_n` an Advanced Skin set borrows hides BC5 in its own pickers after a `[files]`
+/// Note NP3: a TruePBR `_n` an Advanced Skin set borrows hides BC5 in its own pickers after a `[files]`
 /// edit, whichever plan lands first. `mips.anti_ringing` neither hides BC5 nor retypes the normal; its new value shows
 /// the job is the edited one.
 #[test]

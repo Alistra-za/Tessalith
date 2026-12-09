@@ -551,7 +551,7 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
 
 /// Note IP2: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or BC5
 /// on a `pbr_normal` read by a shader that does not rebuild Z from it (Advanced Skin, vanilla lighting): its own
-/// set's, or a borrower's through a shared Normal slot (`read_by_non_pbr`, pbr-bc5-borrowed-item). Runs per Format
+/// set's, or a borrower's through a shared Normal slot (`read_by_non_pbr`, Note NP3). Runs per Format
 /// option on every frame, so it reads flags on the job only. The Presets editor has no set, so it uses the
 /// profile-only rule.
 pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {

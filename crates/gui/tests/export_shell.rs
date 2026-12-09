@@ -3872,7 +3872,7 @@ fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
     assert!(!rec.exists(), "the save removed it");
 }
 
-/// Note IO4 as amended (final3 #1): a recovery the load could not read (another program held it) keeps Save from
+/// Note NP1: a recovery the load could not read (another program held it) keeps Save from
 /// cleaning `sdc.toml`'s recoveries, so Review does not list the equal-bytes `sdc.toml` for a removal Save will not
 /// make, and the export's save leaves the file. Catches Review asking `removed_on_save` alone.
 #[cfg(windows)]

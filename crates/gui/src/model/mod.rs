@@ -537,9 +537,8 @@ struct EngineInputs {
     output_paths: std::collections::BTreeMap<engine::sets::OutputKey, PathBuf>,
     shared_roughness: Vec<engine::api::SharedRoughness>,
     borrowed_normal: std::collections::BTreeMap<String, String>,
-    // pbr-bc5-borrowed-item: a plan that changes a type can move the borrow to another file, and the settled plan must
-    // block that file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not
-    // rely on that (ruling 341-C6).
+    // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
+    // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
@@ -850,17 +849,17 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
-    /// final3 #2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
+    /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
-    /// editable load drops it only when its discovery read everything (341-C5).
-    // shortcut: the hash is kept in memory only (owner, 341-C4). Quit, fix the file by hand and relaunch, and the named
-    // recovery, now older than the document, is not offered, and the first Save deletes it unseen; persist the hash
-    // beside the document if users report lost crash edits.
+    /// editable load drops it only when its discovery read everything.
+    // shortcut: the hash is kept in memory only (owner, Note NP2). Quit, fix the file by hand and relaunch, and the
+    // named recovery, now older than the document, is not offered, and the first Save deletes it unseen; persist the
+    // hash beside the document if users report lost crash edits.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note IO4 as amended: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
+    /// Note NP1: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
     /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
-    /// restores nothing (341-C1 P1). Save and Overwrite leave those documents' recoveries alone, and Review lists no
+    /// restores nothing. Save and Overwrite leave those documents' recoveries alone, and Review lists no
     /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
     recovery_unread: std::collections::BTreeSet<PathBuf>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
@@ -5842,7 +5841,7 @@ impl AppModel {
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
-    /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note IO4 as amended).
+    /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
     pub fn apply_recovery(&mut self) {
         use crate::crash_log::{discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
@@ -5866,10 +5865,10 @@ impl AppModel {
                 continue;
             };
             if read_only {
-                // 341-C1 P1: nothing is restored here, and a focus reload that makes the file editable does not look
+                // Note NP1: nothing is restored here, and a focus reload that makes the file editable does not look
                 // again, so Save keeps its recoveries until the next load. No warning: the banner names a waiting file.
                 // No hold is recorded here: it must come from the discovery that draws the banner, or a later crash's
-                // file at the same name would not move it (final3 #2).
+                // file at the same name would not move it (Note NP2).
                 self.recovery_unread.insert(path);
                 continue;
             }
@@ -5907,7 +5906,7 @@ impl AppModel {
                             self.messages.log(messages::Severity::Warning, note);
                         }
                         // A file that could not be removed stays recorded: it is skipped, not found again. The held
-                        // exemption names one file, so passing it again exempts nothing more (final3 #2).
+                        // exemption names one file, so passing it again exempts nothing more (Note NP2).
                         examined.push(rec.chosen);
                         let again = discover(&path, held.as_deref(), &examined);
                         missed.extend(again.unread);
@@ -5924,7 +5923,7 @@ impl AppModel {
                 }
                 self.recovery_unread.insert(path);
             } else {
-                // 341-C5: the hold goes only after a discovery that read everything. A named file this load could not
+                // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it, and the next Save would delete it unseen.
                 self.held_recovery.remove(&path);
@@ -6869,7 +6868,7 @@ impl AppModel {
     }
 
     /// The banner line for the read-only document at `path`, whose text is `text`, recording the hash of the recovery
-    /// it names as the document's hold (final3 #2). With no line the hold stays: a refresh that could not see the named
+    /// it names as the document's hold (Note NP2). With no line the hold stays: a refresh that could not see the named
     /// file (another program holds it) must not drop it, or the reload after the fix skips it and the next Save deletes
     /// it.
     fn held_recovery_note(&mut self, path: PathBuf, text: &str) -> Option<String> {
@@ -6991,7 +6990,7 @@ impl AppModel {
     }
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load left its
-    /// recoveries unexamined (`recovery_unread`, Note IO4 as amended).
+    /// recoveries unexamined (`recovery_unread`, Note NP1).
     fn discard_saved_recovery(&mut self, path: &Path) {
         if self.recovery_unread.contains(path) {
             return;

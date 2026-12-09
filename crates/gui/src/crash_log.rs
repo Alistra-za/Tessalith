@@ -920,7 +920,7 @@ pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
 /// document (or the document is gone), newest first by modification time (the later write first on a tie); `None`
 /// when there are none, or none can be read. An unindexed file is the user's and is never offered. The candidate
 /// whose record holds the hash `held` skips the age test: it is the one a read-only document's banner named, and
-/// fixing the document by hand made it newer than the file (final3 #2). Every other candidate must still be newer.
+/// fixing the document by hand made it newer than the file (Note NP2). Every other candidate must still be newer.
 pub fn recovery_text_held(file: &Path, held: Option<&str>) -> Option<RecoveryFound> {
     recovery_text_skipping(file, held, &[])
 }
@@ -947,7 +947,7 @@ pub struct Discovery {
 }
 
 /// [`recovery_text_skipping`], with the paths it could not read. A non-empty `unread` means Save must not clean this
-/// document's recoveries in that session: one it could not read may be an edit nobody saw (Note IO4 as amended).
+/// document's recoveries in that session: one it could not read may be an edit nobody saw (Note NP1).
 pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery {
     // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
     // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
@@ -991,7 +991,7 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
 /// the file is fixed and reloaded (Note FB5). It names the file the text was found in. A document that can be edited
 /// gets no banner; its edits are restored. Returns the line and the hash of the file it names, from the same
-/// discovery, so the hold the caller records is the file the user was told about (final3 #2).
+/// discovery, so the hold the caller records is the file the user was told about (Note NP2).
 pub fn recovery_note(file: &Path, doc_text: &str, held: Option<&str>) -> Option<(String, String)> {
     let found = recovery_text_held(file, held)?;
     let Recovery::Pending(_) = found.kind(file, Some(doc_text)) else {
@@ -1007,7 +1007,7 @@ pub fn recovery_note(file: &Path, doc_text: &str, held: Option<&str>) -> Option<
 
 /// The Messages warning for `unread`, a path [`discover`] could not read for the document `file`: its folder, its
 /// index, or a recovery file. An editable document has no Reload, so the way back each names is opening the folder
-/// again before a Save (Note IO4 as amended). No `:` before the name: Messages groups queued toasts on that prefix.
+/// again before a Save (Note NP1). No `:` before the name: Messages groups queued toasts on that prefix.
 pub fn unread_note(file: &Path, unread: &Path) -> String {
     let what = unread.file_name().map_or_else(
         || unread.display().to_string(),
@@ -1015,7 +1015,7 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
     );
     let doc = name_of(file);
     if unread == folder_of(file) {
-        // shortcut: 341-C3 - the load posts one line per folder, naming the first document whose listing failed;
+        // shortcut: NP1 - the load posts one line per folder, naming the first document whose listing failed;
         // when both did, the second keeps its recovery files unnamed. Name both if users report the gap.
         format!(
             "The folder {what} could not be listed in full, so crash edits for {doc} may have been missed. Save \
@@ -1794,7 +1794,7 @@ mod tests {
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
     }
 
-    /// Note IO4 as amended (final3 #1). Catches a discovery that drops what it cannot read: a recovery another program
+    /// Note NP1. Catches a discovery that drops what it cannot read: a recovery another program
     /// holds, an index it holds, and an index whose look is denied are each named in `unread`, and nothing else is.
     #[cfg(windows)]
     #[test]
@@ -1848,7 +1848,7 @@ mod tests {
         assert_eq!((seen.found, seen.unread), (None, vec![index]));
     }
 
-    /// Note IO4 as amended (final3 #1). Catches a discovery that takes a folder it cannot list as holding no recovery:
+    /// Note NP1. Catches a discovery that takes a folder it cannot list as holding no recovery:
     /// Everyone is denied listing the folder alone, so the index (opened by name) still loads and the listing fails.
     #[cfg(windows)]
     #[test]
@@ -1883,7 +1883,7 @@ mod tests {
         );
     }
 
-    /// Note IO4 as amended (final3 #1), 341-C1 I1: each kind of unread path gets its own warning, naming the action
+    /// Note NP1: each kind of unread path gets its own warning, naming the action
     /// that exists for an editable document (open the folder again). No `:` before the name: Messages groups queued
     /// toasts on the text before the first `:`. Catches one text for all three, and a text that names Reload.
     #[test]
@@ -1921,7 +1921,7 @@ mod tests {
         }
     }
 
-    /// Note IO4 as amended (final3 #1), on the seam: real files cannot fail a listing or a look on demand. Catches a
+    /// Note NP1, on the seam: real files cannot fail a listing or a look on demand. Catches a
     /// scan that drops errors, one that counts "not found" (the entry left), and one that counts a folder at a recovery
     /// name; the folder is named once however many entries fail.
     #[test]
