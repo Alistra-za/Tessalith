@@ -1,5 +1,6 @@
-//! Note IP3: a texture's own Format pickers and write guard leave BC5 out of a `pbr_normal` whose set is not PBR or
-//! whose normal base level is Keep; a bulk edit and Copy settings follow validation (LA1) and report what landed.
+//! Notes IP3, IR: a texture's own Format pickers and write guard leave BC5 out of a `pbr_normal` whose set's shader
+//! does not rebuild Z (neither PBR nor Advanced Skin) or whose normal base level is Keep; a bulk edit and Copy settings
+//! follow validation (LA1) and report what landed.
 mod support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -88,15 +89,22 @@ fn card_offers_bc5(m: AppModel) -> bool {
     h.query_by_label(&bc5_label()).is_some()
 }
 
-/// The RED of each pair is the Advanced Skin and Keep rows; the PBR control offers BC5 before and after.
+/// Note IR: Advanced Skin rebuilds Z like TruePBR, so its rows offer BC5 (the RED: they hid it); the Default and Keep
+/// rows still hide it.
 #[test]
-fn the_texture_panel_offers_bc5_on_a_pbr_normal_but_not_on_a_skin_or_keep_one() {
+fn the_texture_panel_offers_bc5_on_a_pbr_normal_but_not_on_a_default_or_keep_one() {
     let d = tempfile::tempdir().unwrap();
     assert!(panel_offers_bc5(model(d.path(), None, false)));
     let d = tempfile::tempdir().unwrap();
-    assert!(!panel_offers_bc5(model(
+    assert!(panel_offers_bc5(model(
         d.path(),
         Some(Shader::AdvancedSkin),
+        false
+    )));
+    let d = tempfile::tempdir().unwrap();
+    assert!(!panel_offers_bc5(model(
+        d.path(),
+        Some(Shader::Default),
         false
     )));
     let d = tempfile::tempdir().unwrap();
@@ -104,13 +112,19 @@ fn the_texture_panel_offers_bc5_on_a_pbr_normal_but_not_on_a_skin_or_keep_one() 
 }
 
 #[test]
-fn the_set_card_offers_bc5_on_a_pbr_normal_but_not_on_a_skin_or_keep_one() {
+fn the_set_card_offers_bc5_on_a_pbr_normal_but_not_on_a_default_or_keep_one() {
     let d = tempfile::tempdir().unwrap();
     assert!(card_offers_bc5(model(d.path(), None, false)));
     let d = tempfile::tempdir().unwrap();
-    assert!(!card_offers_bc5(model(
+    assert!(card_offers_bc5(model(
         d.path(),
         Some(Shader::AdvancedSkin),
+        false
+    )));
+    let d = tempfile::tempdir().unwrap();
+    assert!(!card_offers_bc5(model(
+        d.path(),
+        Some(Shader::Default),
         false
     )));
     let d = tempfile::tempdir().unwrap();
@@ -118,10 +132,11 @@ fn the_set_card_offers_bc5_on_a_pbr_normal_but_not_on_a_skin_or_keep_one() {
 }
 
 #[test]
-fn the_write_guard_refuses_bc5_on_a_skin_or_keep_pbr_normal() {
+fn the_write_guard_refuses_bc5_on_a_default_or_keep_pbr_normal() {
     for (shader, keep, want) in [
         (None, false, true),
-        (Some(Shader::AdvancedSkin), false, false),
+        (Some(Shader::AdvancedSkin), false, true),
+        (Some(Shader::Default), false, false),
         (None, true, false),
     ] {
         let d = tempfile::tempdir().unwrap();
@@ -252,8 +267,8 @@ fn has_bc5_code(m: &AppModel, k: &str) -> bool {
 }
 
 /// `pbr_opened` with a second flat normal `SECOND` joined to rock01, both BC5 `pbr_normal`s, and the leaf set picked
-/// Advanced Skin, borrowing rock01's Normal slot when `share`.
-fn two_normals(dir: &Path, share: bool) -> AppModel {
+/// `borrower`, borrowing rock01's Normal slot when `share`.
+fn two_normals(dir: &Path, borrower: Shader, share: bool) -> AppModel {
     flat(&dir.join("textures").join(SECOND));
     let mut m = pbr_opened(dir);
     m.edit_docs("Join the second normal", None, true, |_, s| {
@@ -272,7 +287,7 @@ fn two_normals(dir: &Path, share: bool) -> AppModel {
         assert_eq!(j.profile.subtype, Subtype::PbrNormal, "{k}");
         assert_eq!(j.profile.format, Format::Bc5, "{k}");
     }
-    lend_to(&mut m, Shader::AdvancedSkin, share);
+    lend_to(&mut m, borrower, share);
     m
 }
 
@@ -289,18 +304,23 @@ fn the_other(k: &str) -> &'static str {
 #[test]
 fn bc5_on_the_normal_member_no_borrower_reads_is_not_blocked() {
     let d = tempfile::tempdir().unwrap();
-    let m = two_normals(d.path(), true);
+    let m = two_normals(d.path(), Shader::Default, true);
     let lent = borrowed(&m).expect("the leaf set borrows rock01's normal");
     let unlent = the_other(&lent);
     assert!(has_bc5_code(&m, &lent), "{lent}");
     assert!(!has_bc5_code(&m, unlent), "{unlent}");
 }
 
-/// Note NP3: a TruePBR `_n` an Advanced Skin set borrows offers no BC5 in its own pickers, and its write
-/// guard refuses it; lent to a PBR set it offers BC5 and takes the write. The RED is the skin rows.
+/// Notes NP3, IR: a TruePBR `_n` a Default set borrows offers no BC5 in its own pickers, and its write guard refuses
+/// it; lent to a PBR or Advanced Skin set (both rebuild Z) it offers BC5 and takes the write. The RED is the Advanced
+/// Skin row.
 #[test]
-fn a_pbr_normal_lent_to_a_skin_set_offers_no_bc5() {
-    for (shader, offers) in [(Shader::AdvancedSkin, false), (Shader::Pbr, true)] {
+fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
+    for (shader, offers) in [
+        (Shader::Default, false),
+        (Shader::AdvancedSkin, true),
+        (Shader::Pbr, true),
+    ] {
         let lent = || {
             let d = tempfile::tempdir().unwrap();
             let mut m = model(d.path(), None, false);
@@ -330,7 +350,7 @@ fn a_pbr_normal_lent_to_a_skin_set_offers_no_bc5() {
 fn a_change_of_the_lent_file_settles_on_the_new_one() {
     let run = |share: bool, lent_edit: bool| {
         let d = tempfile::tempdir().unwrap();
-        let mut m = two_normals(d.path(), share);
+        let mut m = two_normals(d.path(), Shader::Default, share);
         let lent = own_normal(&m);
         let edit = if lent_edit {
             lent.clone()

@@ -197,7 +197,7 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 
 ### Formats and mips
 
-- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` a PBR set's `pbr_normal` may be BC5, which only Community Shaders builds with PR 3385 (its `dev` branch from 2026-12-07) read; older CS renders it dark. The presets keep BC7. <!-- D:IP1 -->
+- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` BC5 works for a `pbr_normal` in a PBR set (CS PR 3385) or an Advanced Skin set (PR 3404), in CS's `dev` build only; older CS renders it dark. The presets keep BC7. <!-- D:IP1,IR2 -->
 - **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
 
 ### Model-space normals (MSN)

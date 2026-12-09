@@ -3378,15 +3378,15 @@ impl Engine {
             .collect();
         // 6c. Re-resolve the members of a set whose shader changes member defaults, of a chosen-skin set (DV1) and of a
         // set read with `f` (Fuzz-1a), and every cs fuzz map (its reading follows the pick).
-        // Notes IP2, NP3: a borrower reads the lender's finished `_n` under its own shader. A
-        // non-PBR borrower reads its lent file, or, when the request names none, any member of its lender set; the
-        // lender itself resolves under its own pick.
+        // Notes IP2, NP3, IR: a borrower reads the lender's finished `_n` under its own shader. A borrower whose
+        // shader does not rebuild Z reads its lent file, or, when the request names none, any member of its lender
+        // set; the lender itself resolves under its own pick.
         let mut lent_inputs: BTreeSet<&Path> = BTreeSet::new();
         let mut lent_sets: BTreeSet<String> = BTreeSet::new();
         for (b, o) in &req.borrowed_normal {
             let non_pbr = picks
                 .get(&crate::sets::set_key(&req.output_root, b))
-                .is_some_and(|p| !p.shader.is_pbr_family());
+                .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
             if !non_pbr {
                 continue;
             }
@@ -3432,16 +3432,16 @@ impl Engine {
             // Fuzz-1a: the other members of a set read with `f` are resolved against the copy.
             let read = member_set(set, f, &f_sets);
             let with_f = matches!(read, std::borrow::Cow::Owned(_));
-            // Note IP1, IP2: pass 1 had no pick, and BC5 on a `pbr_normal` passes only where every set that reads the
-            // finished `_n` is PBR. The owner's own pick that is not PBR changes the resolve; a borrower's only adds
-            // the block afterwards (`block_bc5_read_beyond_owner`).
+            // Notes IP1, IP2, IR: pass 1 had no pick, and BC5 on a `pbr_normal` passes only where every set that reads
+            // the finished `_n` rebuilds Z. The owner's own pick that does not changes the resolve; a borrower's only
+            // adds the block afterwards (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && old.profile.format == Format::Bc5
                 && picks
                     .get(&old.set_key)
-                    .is_some_and(|p| !p.shader.is_pbr_family());
+                    .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {

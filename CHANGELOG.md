@@ -5,12 +5,13 @@
 ### Main
 
 - A bug-fix release: crash edits Tessalith could not read are kept for you, and a fixed read-only project no longer restores an older backup.
-- `FMT-BC5-NORMAL` blocks a BC5 PBR normal only where a non-PBR set really borrows it.
+- `FMT-BC5-NORMAL` blocks a BC5 PBR normal only where a borrower whose shader reads Z directly really borrows it.
 - Archives fixes: closing Tessalith while a job runs, Create's checks before it replaces archives, and keyboard focus.
 
 ### Engine
 
-- `FMT-BC5-NORMAL` now blocks BC5 only on the PBR `_n` a non-PBR set really borrows, also while that file waits for your answer or has an error.
+- `FMT-BC5-NORMAL` now blocks BC5 only on the PBR `_n` a borrower whose shader reads Z directly really borrows, also while that file waits for your answer or has an error.
+- An Advanced Skin set's PBR normal can be BC5 under `cs` with Community Shaders' dev build, which rebuilds Z for Advanced Skin as for PBR; other non-PBR shaders still block it.
 
 ### GUI
 
@@ -31,7 +32,7 @@
   - A Create recovery report, which names where the old archives were kept, stays on the Create tab until you dismiss it, even when you start another job, and goes to **Messages** too.
   - With two Tessalith windows open, Create keeps the rules you typed and takes the other window's newer rules only in a box you left alone. A rule it cannot use stops Create before it writes anything, naming the box and the rule.
 - **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
-- The Format pickers of a PBR `_n` that a non-PBR set borrows no longer offer BC5; a BC5 already set stays listed so you can see it.
+- The Format pickers of a PBR `_n` that a borrower whose shader reads Z directly borrows no longer offer BC5; a BC5 already set stays listed so you can see it.
 
 ### Common
 

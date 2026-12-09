@@ -2766,8 +2766,8 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     }
 }
 
-/// Note NP3: a TruePBR `_n` an Advanced Skin set borrows hides BC5 in its own pickers after a `[files]`
-/// edit, whichever plan lands first. `mips.anti_ringing` neither hides BC5 nor retypes the normal; its new value shows
+/// Note NP3: a TruePBR `_n` a Default set (one that reads Z directly, Note IR) borrows hides BC5 in its own pickers
+/// after a `[files]` edit, whichever plan lands first. `mips.anti_ringing` neither hides BC5 nor retypes the normal; its new value shows
 /// the job is the edited one.
 #[test]
 fn either_plan_keeps_a_lent_normal_out_of_bc5() {
@@ -2779,7 +2779,7 @@ fn either_plan_keeps_a_lent_normal_out_of_bc5() {
     for partial_first in [true, false] {
         let d = tempfile::tempdir().unwrap();
         let mut m = model(d.path(), None, false);
-        lend_to(&mut m, Shader::AdvancedSkin, true);
+        lend_to(&mut m, Shader::Default, true);
         let job = |m: &AppModel| m.item(N).unwrap().job.clone().unwrap();
         assert!(!job(&m).profile.mips.anti_ringing, "the starting value");
         m.hold_plan_results = true;
