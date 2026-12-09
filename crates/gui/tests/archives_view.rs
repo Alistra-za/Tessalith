@@ -5248,13 +5248,36 @@ fn a_picked_link_or_folder_or_missing_path_excludes_nothing() {
     }
     let (note, files, _) = pick_leaf("Meshes/A.NIF", Some(LeafKind::File));
     assert_eq!((note, files), (None, vec!["meshes\\a.nif".to_string()]));
-    // The real filesystem: a path that is not there, and a folder.
     let (note, files, _) = pick_leaf("Meshes/gone.nif", None);
     assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
     assert!(files.is_empty());
     let (note, files, _) = pick_leaf("Meshes/Sub", None);
     assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
     assert!(files.is_empty());
+}
+
+/// A link picked as `Meshes/a.nif` keys nothing, and Create still stores the regular `Meshes/A.NIF` beside it.
+#[test]
+fn a_picked_link_leaves_its_case_twin_in_the_archive() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let p = input.join("Meshes").join("A.NIF");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"a").unwrap();
+    let (mut h, dest) = create_tab(&fx, &input);
+    h.state_mut().leaf_kind = Some(LeafKind::Link);
+    dialogs(h.state(), vec![Some(input.join("Meshes").join("a.nif"))]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert!(h.state().create.exclude_files.is_empty());
+    run_create(&mut h);
+    create_ok(h.state());
+    let archive = vfs::archive::Archive::open(&dest.join("Textures.bsa")).unwrap();
+    let names: Vec<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(names, ["meshes\\a.nif"]);
 }
 
 /// The same with a real file symlink; skips, saying why, where the runner cannot make one.

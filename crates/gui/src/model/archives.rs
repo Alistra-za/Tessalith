@@ -58,9 +58,8 @@ pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be le
 /// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
 pub const ROOT_LEVEL_PICK: &str =
     "Files directly in the folder are never packed; no need to leave this one out.";
-/// What a pick of a link, a folder or a missing path says: only a regular file is packed, so only one can be left out.
-pub const NOT_A_FILE_PICK: &str =
-    "Only a regular file can be left out - this one is a link, a folder or no longer there.";
+/// What a pick that is not a regular file says (a link, a folder, a missing or unreadable path): only a regular file is packed.
+pub const NOT_A_FILE_PICK: &str = "Choose a regular file to leave out.";
 
 /// What a picked path is, looked at without following a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
