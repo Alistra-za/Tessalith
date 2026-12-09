@@ -189,6 +189,10 @@ pub(crate) fn drop_blocked(
 pub(crate) fn scan_feedback(ui: &mut egui::Ui, meshes: &mut crate::model::meshes::MeshesModel) {
     if meshes::scan_row_shown(meshes) {
         panel_ids::top(ui, "textures-scan").show(ui, |ui| meshes::scan_row(ui, meshes));
+    } else {
+        // The panel takes one parent auto id; keeping the slot stops every later auto-id widget (the Filter files and
+        // Search textures fields) changing id, and losing keyboard focus, when a scan starts or ends.
+        ui.skip_ahead_auto_ids(1);
     }
     meshes::scan_dialogs(ui.ctx(), meshes);
 }

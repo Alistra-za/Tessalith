@@ -188,6 +188,33 @@ fn settings_over_meshes_with_no_project_keeps_the_banner() {
     assert_eq!(h.query_all_by_label_contains("Back to meshes").count(), 0);
 }
 
+/// Opening or closing a docked tool over Meshes must not move the bottom strip's auto ids (partB-r1 I1 review).
+#[test]
+fn a_docked_tool_toggle_keeps_the_meshes_bottom_bar_focus() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.get_by_label("Meshes view").click();
+    app_harness::settle(&mut h, 3);
+    let role = egui::accesskit::Role::Button;
+    support::widget(&h, role, "Files").focus();
+    app_harness::settle(&mut h, 2);
+    assert!(support::widget(&h, role, "Files").is_focused(), "premise");
+    h.state_mut().model.open_presets();
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.centre_over_meshes);
+    assert!(
+        support::widget(&h, role, "Files").is_focused(),
+        "focus kept as the tool opens"
+    );
+    h.state_mut().model.centre_over_meshes = false;
+    app_harness::settle(&mut h, 3);
+    assert!(
+        support::widget(&h, role, "Files").is_focused(),
+        "focus kept as the tool closes"
+    );
+}
+
 #[test]
 fn settings_and_other_docked_tools_yield_to_meshes_or_view_navigation() {
     use sdc_gui::ui::json_editor::WINDOW_TITLE;
@@ -971,6 +998,113 @@ fn a_running_scan_shows_progress_and_cancel_in_archives() {
     h.state_mut().meshes.set_scanning_for_test(false);
     h.run_steps(3);
     assert!(h.query_by_label("Scanning mods").is_none());
+}
+
+/// Focus the input `name`, show then hide the scan row, send one character and say which field took it. The scan row
+/// is a panel drawn while scanning and for a stopped scan's status or error: showing or hiding it must keep the auto ids
+/// of the fields below it (partB-r1 I1).
+fn typed_after_scan_row(h: &mut app_harness::H, role: egui::accesskit::Role, name: &str) -> bool {
+    support::widget(h, role, name).focus();
+    app_harness::settle(h, 2);
+    assert!(
+        support::widget(h, role, name).is_focused(),
+        "premise: {name} has focus"
+    );
+    for on in [true, false] {
+        h.state_mut().meshes.set_scanning_for_test(on);
+        h.state_mut().meshes.progress = on.then_some(("Reading", 3, 10));
+        h.run_steps(3);
+    }
+    h.event(egui::Event::Text("q".into()));
+    h.run_steps(2);
+    support::widget(h, role, name).is_focused()
+        && support::widget(h, role, name).value().as_deref() == Some("q")
+}
+
+#[test]
+fn the_scan_row_keeps_the_textures_search_focus() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness_no_mo2(support::opened(d.path()));
+    app_harness::settle(&mut h, 3);
+    assert!(!archives_on(&h));
+    let role = egui::accesskit::Role::TextInput;
+    assert!(
+        typed_after_scan_row(&mut h, role, "Search textures"),
+        "the Search textures field kept the key"
+    );
+}
+
+/// The Archives filter and, as a control, the single table widget (its id comes from the stable scope id).
+#[test]
+fn the_scan_row_keeps_the_archives_filter_and_table_focus() {
+    use bsa_fixture::{build, noise, Rec};
+    use sdc_gui::model::archives::Browse;
+    app_data();
+    let mut h = app_harness::plain_harness_no_mo2(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    let a = tempfile::tempdir().unwrap();
+    let bsa = a.path().join("t.bsa");
+    let (x, y) = (noise(50, 1), noise(50, 2));
+    let recs = [
+        Rec {
+            folder: b"textures",
+            file: b"a.dds",
+            data: &x,
+            lz4: false,
+        },
+        Rec {
+            folder: b"textures",
+            file: b"b.dds",
+            data: &y,
+            lz4: false,
+        },
+    ];
+    std::fs::write(&bsa, build(&recs, true, false, 0x2)).unwrap();
+    h.state_mut().archives.open(bsa);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !matches!(&h.state().archives.browse, Browse::Open(o) if o.sizes_done) {
+        assert!(std::time::Instant::now() < end, "the archive never opened");
+        app_harness::settle(&mut h, 1);
+    }
+    let name = sdc_gui::ui::archives::FILTER_NAME;
+    assert!(
+        typed_after_scan_row(&mut h, egui::accesskit::Role::TextInput, name),
+        "the Filter files field kept the key"
+    );
+    // Control (passes on the old code): the table keeps focus across the same toggle.
+    let table = sdc_gui::ui::archives::TABLE_NAME;
+    support::widget(&h, egui::accesskit::Role::TextInput, name).focus();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(
+        support::widget(&h, egui::accesskit::Role::TextInput, name)
+            .value()
+            .as_deref()
+            .unwrap_or(""),
+        ""
+    );
+    support::widget(&h, egui::accesskit::Role::ListBox, table).focus();
+    app_harness::settle(&mut h, 2);
+    assert!(support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused());
+    for on in [true, false] {
+        h.state_mut().meshes.set_scanning_for_test(on);
+        h.run_steps(3);
+    }
+    assert!(
+        support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused(),
+        "the table kept focus"
+    );
+    let cursor = |h: &app_harness::H| match &h.state().archives.browse {
+        Browse::Open(o) => o.cursor(),
+        _ => None,
+    };
+    let before = cursor(&h);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(cursor(&h), before, "the table took ArrowDown");
 }
 
 #[test]
@@ -2547,8 +2681,300 @@ fn is_cancel_close(c: &ViewportCommand) -> bool {
     matches!(c, ViewportCommand::CancelClose)
 }
 
+/// How many `CancelClose` commands `cmds` holds: one close event is cancelled exactly once (review r1 finding 4).
+fn cancels(cmds: &[ViewportCommand]) -> usize {
+    cmds.iter().filter(|c| is_cancel_close(c)).count()
+}
+
+/// The root input of a close asked while the window is minimized (from the taskbar).
+fn minimized_close() -> egui::RawInput {
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo {
+            minimized: Some(true),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    raw
+}
+
+/// The root viewport's commands from a logic-only pass.
+fn root_commands(out: &egui::LogicOutput) -> Vec<ViewportCommand> {
+    out.viewport_commands
+        .get(&egui::ViewportId::ROOT)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Note IQ4: with no archive job, a close asked while minimized goes through the ordinary close in the logic-only pass;
+/// an unsaved edit holds it and asks, and the window comes back so the question can be answered (ruling C2). A close
+/// asked from the shown window restores nothing.
+#[test]
+fn a_minimized_close_with_an_unsaved_edit_asks_first() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(&d.path().join("project"));
+    m.set_field(
+        "landscape/rock01.png",
+        "subtype",
+        serde_json::json!("diffuse"),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.unsaved(), "premise");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(!h.state().archives.job_running(), "premise: no archive job");
+    let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
+    assert_eq!(
+        cancels(&root),
+        1,
+        "the unsaved edit holds the close once: {root:?}"
+    );
+    assert!(
+        root.contains(&ViewportCommand::Minimized(false)),
+        "a held close restores the minimized window: {root:?}"
+    );
+    assert_eq!(
+        h.state().model.dialog,
+        Some(sdc_gui::model::Dialog::CloseUnsaved)
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        1,
+        "the shown window's close is held once"
+    );
+    assert!(
+        !sent(&h, |c| matches!(c, ViewportCommand::Minimized(_))),
+        "a shown window is not restored"
+    );
+}
+
+/// Review r1 finding 1, ruling C11: a Pack or an export whose result is already queued when the close comes has ended
+/// for that close, so it asks nothing. The close waits once for the drawn frame that finishes the job's follow-up
+/// work, and the app then closes once by itself, shown or minimized, with no second close needed.
+#[test]
+fn a_close_after_a_queued_result_goes_through() {
+    use engine::api::{BatchSummary, CancelToken};
+    use sdc_gui::model::{Dialog, PackState};
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut held = Vec::new();
+    for (job, minimized) in [
+        ("pack", false),
+        ("pack", true),
+        ("export", false),
+        ("export", true),
+    ] {
+        let case = format!("{job}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("Mod");
+        for i in 0..3u8 {
+            let p = input.join(format!(r"textures\l\{i}.dds"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![i; 10_000]).unwrap();
+        }
+        let settings = sdc_gui::settings::GuiSettings {
+            export_folder: Some(input),
+            ..Default::default()
+        };
+        let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+        app_harness::settle(&mut h, 3);
+        if job == "pack" {
+            let (release, hold) = std::sync::mpsc::channel::<()>();
+            {
+                let m = &mut h.state_mut().model;
+                m.open_pack_dialog();
+                m.pack.draft.dest = d.path().join("out");
+                m.pack.draft.name = "X".into();
+                m.pack.hold_after_first_file = Some(hold);
+                m.start_pack();
+            }
+            step_until(
+                &mut h,
+                "the first packed file",
+                |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+            );
+            drop(release);
+            // No frame from here on: the result waits in the channel.
+            let end = Instant::now() + Duration::from_secs(30);
+            while !h.state().model.pack.result_queued() {
+                assert!(
+                    Instant::now() < end,
+                    "{case}: the pack did not end within 30 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                h.state().model.pack.running(),
+                "{case}: premise: not polled yet"
+            );
+        } else {
+            let m = &mut h.state_mut().model;
+            m.export.running = Some(CancelToken::default());
+            m.queue_export_done(Ok(BatchSummary::default()));
+        }
+        let cmds = close_pass(&mut h, minimized);
+        let m = &h.state().model;
+        let ended = match job {
+            "pack" => matches!(m.pack_state(), PackState::Done(Ok(_))),
+            _ => m.export.running.is_none(),
+        };
+        if !ended {
+            held.push(format!(
+                "{case}: the close was judged before the result was taken"
+            ));
+        }
+        held.extend(deferred_close(&mut h, &cmds, minimized, 1, &case));
+        if matches!(
+            h.state().model.dialog,
+            Some(Dialog::PackRunning | Dialog::ExportRunning(_) | Dialog::CloseUnsaved)
+        ) {
+            held.push(format!("{case}: a question: {:?}", h.state().model.dialog));
+        }
+    }
+    assert!(held.is_empty(), "closes held by an ended job: {held:#?}");
+}
+
+/// The close event's pass: a drawn frame, or eframe's minimized `App::logic` pass. Its root commands.
+fn close_pass(h: &mut app_harness::H, minimized: bool) -> Vec<ViewportCommand> {
+    if minimized {
+        root_commands(&app_harness::logic_only(h, &minimized_close()))
+    } else {
+        close_event(h);
+        h.run_steps(1);
+        viewport_commands(h).to_vec()
+    }
+}
+
+/// Ruling C11: a close whose pass ended a job is held once (a minimized window restored) and the app then issues
+/// `want` `Close` commands by itself, the close pass's own and three drawn frames' counted. What differs, by line.
+fn deferred_close(
+    h: &mut app_harness::H,
+    cmds: &[ViewportCommand],
+    minimized: bool,
+    want: usize,
+    case: &str,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if cancels(cmds) != 1 {
+        wrong.push(format!(
+            "{case}: {} CancelClose, want 1: {cmds:?}",
+            cancels(cmds)
+        ));
+    }
+    if minimized && !cmds.contains(&ViewportCommand::Minimized(false)) {
+        wrong.push(format!("{case}: the window is not restored: {cmds:?}"));
+    }
+    let mut closes = cmds.iter().filter(|c| is_close(c)).count();
+    for _ in 0..3 {
+        h.run_steps(1);
+        closes += viewport_commands(h).iter().filter(|c| is_close(c)).count();
+    }
+    if closes != want {
+        wrong.push(format!("{case}: {closes} Close, want {want}"));
+    }
+    wrong
+}
+
+/// Rulings C9, C11: an extract or a Create whose result is already queued when the close comes has ended for that
+/// close, so it asks nothing; the close waits once for the drawn frame and the app then closes once by itself, shown
+/// or minimized. A recovery report queued behind a Stop and close holds the new close once and is shown (Note IQ5),
+/// without a question and without closing.
+#[test]
+fn a_close_after_a_queued_archive_result_goes_through() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (job, minimized) in [
+        ("extract", false),
+        ("extract", true),
+        ("create", false),
+        ("create", true),
+        ("recovery", false),
+        ("recovery", true),
+    ] {
+        let case = format!("{job}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        let release = match job {
+            "extract" => {
+                app_harness::settle(&mut h, 3);
+                archive_open(&mut h, small_archive(d.path()));
+                held_extract(&mut h, d.path().join("out"))
+            }
+            _ => held_create(&mut h, d.path(), job == "recovery"),
+        };
+        if job == "recovery" {
+            close_event(&mut h);
+            h.run_steps(2);
+            support::widget(&h, Role::Button, "Stop and close").click();
+            h.run_steps(1);
+            assert!(h.state().archives.job_stopping(), "{case}: premise");
+        }
+        header::set_meshes_view(&h.ctx, false);
+        h.run_steps(1);
+        release.send(()).unwrap();
+        // No frame from here on: the result waits in the channel.
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().archives.job_result_queued() {
+            assert!(
+                Instant::now() < end,
+                "{case}: the job did not end within 30 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            h.state().archives.job_running(),
+            "{case}: premise: not polled yet"
+        );
+        let cmds = close_pass(&mut h, minimized);
+        let a = &h.state().archives;
+        let ended = match job {
+            "extract" => matches!(a.job, Job::Extracted { .. }),
+            "create" => matches!(a.job, Job::Created { result: Ok(_), .. }),
+            _ => matches!(
+                a.job,
+                Job::Created {
+                    result: Err(CreateFailure::Moved(_)),
+                    ..
+                }
+            ),
+        };
+        if !ended {
+            wrong.push(format!(
+                "{case}: the close was judged before the result was taken"
+            ));
+        }
+        // A recovery report keeps the window open and is shown; the others close once by themselves.
+        let recovery = job == "recovery";
+        wrong.extend(deferred_close(
+            &mut h,
+            &cmds,
+            minimized,
+            usize::from(!recovery),
+            &case,
+        ));
+        if h.state().archives.close_question {
+            wrong.push(format!("{case}: a question"));
+        }
+        if recovery {
+            assert!(archives_on(&h), "{case}: the report is shown");
+            h.get_by_label_contains("Run the same create again to finish.");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The close request while an extract runs: it is cancelled, Archives shows with the question. Stop and close closes
 /// once the job has ended; Keep going leaves the window; with an unsaved project edit the ordinary close asks then.
+/// Minimized, eframe runs only `App::logic` for the close (tB3 I1): that pass cancels it and restores the window, and
+/// the question answers on the next drawn frame.
 /// kittest cannot see the OS window close, so the viewport commands and the model's state are what is checked.
 #[test]
 fn closing_the_window_waits_for_an_archive_job() {
@@ -2556,7 +2982,7 @@ fn closing_the_window_waits_for_an_archive_job() {
     use sdc_gui::model::archives::Job;
     use sdc_gui::ui::archives::CLOSE_QUESTION;
     app_data();
-    for case in ["stop", "keep", "unsaved"] {
+    for case in ["stop", "keep", "unsaved", "minimized"] {
         let d = tempfile::tempdir().unwrap();
         let m = if case == "unsaved" {
             let mut m = support::opened(&d.path().join("project"));
@@ -2578,14 +3004,37 @@ fn closing_the_window_waits_for_an_archive_job() {
         // Asked from Textures, the question still shows in Archives.
         header::set_archives_view(&h.ctx, false);
         h.run_steps(1);
-        close_event(&mut h);
-        h.run_steps(1);
-        assert!(sent(&h, is_cancel_close), "{case}: the close is cancelled");
+        if case == "minimized" {
+            let root = root_commands(&app_harness::logic_only(&mut h, &minimized_close()));
+            assert_eq!(
+                cancels(&root),
+                1,
+                "the logic-only pass cancels the close once: {root:?}"
+            );
+            assert!(
+                root.contains(&ViewportCommand::Minimized(false)),
+                "the logic-only pass restores the window: {root:?}"
+            );
+            assert!(
+                archives_on(&h),
+                "Archives is chosen before any frame is drawn"
+            );
+            // The restored window's next drawn frame: eframe's next input replaces the viewport info, so no close.
+            h.run_steps(1);
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            assert_eq!(
+                cancels(viewport_commands(&h)),
+                1,
+                "{case}: the close is cancelled once"
+            );
+        }
         assert!(!sent(&h, is_close), "{case}");
         assert!(archives_on(&h), "{case}: Archives shows");
         h.run_steps(1);
         h.get_by_label(CLOSE_QUESTION);
-        if case == "keep" {
+        if case == "keep" || case == "minimized" {
             support::widget(&h, Role::Button, "Keep going").click();
             // The click acts after its frame is drawn; the next frame has no question.
             h.run_steps(2);
@@ -2611,7 +3060,8 @@ fn closing_the_window_waits_for_an_archive_job() {
         // Once it is stopping, a close asks nothing and the window waits.
         close_event(&mut h);
         h.run_steps(1);
-        assert!(sent(&h, is_cancel_close) && !sent(&h, is_close), "{case}");
+        assert_eq!(cancels(viewport_commands(&h)), 1, "{case}");
+        assert!(!sent(&h, is_close), "{case}");
         h.run_steps(1);
         assert!(
             h.query_by_label(CLOSE_QUESTION).is_none(),
@@ -2636,6 +3086,97 @@ fn closing_the_window_waits_for_an_archive_job() {
         } else {
             assert!(closed, "the window closes once the job has ended");
         }
+    }
+}
+
+/// tB3 I4: a close request while an extract runs and the Pack dialog is open over Archives. Pack steps aside for the
+/// close question with its dialog and draft kept, Keep going answers by a click or from the keyboard, and Pack is back
+/// once it has.
+#[test]
+fn the_close_question_is_answered_over_an_open_pack_dialog() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::Dialog;
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    for how in ["click", "keys"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        archive_open(&mut h, small_archive(d.path()));
+        let release = held_extract(&mut h, d.path().join("out"));
+        {
+            let m = &mut h.state_mut().model;
+            m.open_pack_dialog();
+            m.pack.draft.name = "Kept".into();
+        }
+        h.run_steps(2);
+        assert!(h.query_by_label(TITLE).is_some(), "premise: Pack shows");
+        close_event(&mut h);
+        h.run_steps(1);
+        assert_eq!(
+            cancels(viewport_commands(&h)),
+            1,
+            "{how}: the close is cancelled once"
+        );
+        // egui keeps the last frame's top modal layer for one more frame.
+        h.run_steps(2);
+        h.get_by_label(CLOSE_QUESTION);
+        assert!(
+            h.query_by_label(TITLE).is_none(),
+            "{how}: Pack steps aside for the question"
+        );
+        let on =
+            |h: &app_harness::H, name: &str| support::widget(h, Role::Button, name).is_focused();
+        if how == "click" {
+            // Review r1 finding 2: another view does not bring Pack back while the question waits in Archives.
+            for view in ["Textures view", "Meshes view", "Archives view"] {
+                view_tab(&h, view).click();
+                h.run_steps(2);
+                assert!(
+                    h.query_by_label(TITLE).is_none(),
+                    "Pack stays aside in {view}"
+                );
+                assert!(
+                    h.state().archives.close_question,
+                    "the question waits ({view})"
+                );
+                assert_eq!(h.state().model.dialog, Some(Dialog::Pack), "{view}");
+            }
+            assert!(archives_on(&h), "premise: back in Archives");
+            support::widget(&h, Role::Button, "Keep going").click();
+        } else {
+            assert!(on(&h, "Keep going"), "the question has the keyboard");
+            for then in ["Stop and close", "Keep going"] {
+                h.key_press(Key::Tab);
+                h.step();
+                assert!(on(&h, then), "Tab reaches {then}");
+            }
+            h.key_press(Key::Enter);
+        }
+        h.run_steps(2);
+        assert!(
+            h.query_by_label(CLOSE_QUESTION).is_none(),
+            "{how}: Keep going answered"
+        );
+        let a = &h.state().archives;
+        assert!(
+            a.job_running() && !a.job_stopping(),
+            "{how}: the job still runs"
+        );
+        assert_eq!(h.state().model.dialog, Some(Dialog::Pack), "{how}");
+        assert_eq!(
+            h.state().model.pack.draft.name,
+            "Kept",
+            "{how}: Pack's draft is kept"
+        );
+        h.get_by_label(TITLE);
+        assert!(!sent(&h, is_close), "{how}");
+        release.send(()).unwrap();
+        step_until(&mut h, "the job's end", |a| {
+            matches!(a.archives.job, Job::Extracted { .. })
+        });
     }
 }
 
@@ -2668,7 +3209,7 @@ fn closing_the_window_while_creating() {
     );
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     h.get_by_label(CLOSE_QUESTION);
     support::widget(&h, Role::Button, "Keep going").click();
@@ -2687,7 +3228,7 @@ fn closing_the_window_while_creating() {
     assert!(!closed, "Keep going leaves the window open");
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     support::widget(&h, Role::Button, "Stop and close").click();
     h.run_steps(1);
@@ -2755,7 +3296,7 @@ fn closing_the_window_while_asked() {
     );
     close_event(&mut h);
     h.run_steps(1);
-    assert!(sent(&h, is_cancel_close) && !sent(&h, is_close));
+    assert!(cancels(viewport_commands(&h)) == 1 && !sent(&h, is_close));
     h.run_steps(1);
     h.get_by_label(CLOSE_QUESTION);
     support::widget(&h, Role::Button, "Stop and close").click();
@@ -3119,29 +3660,34 @@ fn tab_with_the_close_prompt_up_stays_on_its_two_buttons() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
 
-#[test]
-fn a_recovery_report_stays_reachable_after_stop_and_close() {
-    use egui::accesskit::Role;
-    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
+/// Archives on Create, a Create of a mod folder in `dir` that ends in a recovery report (`CreateError::Moved`), held
+/// after its first file; the returned sender lets it finish.
+fn held_moved_create(h: &mut app_harness::H, dir: &std::path::Path) -> std::sync::mpsc::Sender<()> {
+    held_create(h, dir, true)
+}
+
+/// `held_moved_create`, or with `moved` false a Create that ends as it would (a successful run).
+fn held_create(
+    h: &mut app_harness::H,
+    dir: &std::path::Path,
+    moved: bool,
+) -> std::sync::mpsc::Sender<()> {
+    use sdc_gui::model::archives::{Job, PageTab};
     use vfs::archive::CreateError;
     use vfs::pack::PackError;
-
-    app_data();
-    let d = tempfile::tempdir().unwrap();
-    let input = d.path().join("MyMod");
+    let input = dir.join("MyMod");
     bsa_fixture::mod_folder(&input);
-    let mut h = app_harness::plain_harness(model());
-    app_harness::settle(&mut h, 3);
-    enter_archives(&mut h);
+    app_harness::settle(h, 3);
+    enter_archives(h);
     let (release, hold) = std::sync::mpsc::channel();
     let a = &mut h.state_mut().archives;
     a.set_tab(PageTab::Create);
     a.set_create_input(input);
-    a.create.dest = Some(d.path().join("out"));
+    a.create.dest = Some(dir.join("out"));
     a.hold_after_first_file = Some(hold);
-    a.create_result_override = Some(CreateError::Moved {
+    a.create_result_override = moved.then(|| CreateError::Moved {
         cause: Box::new(CreateError::Pack(PackError::Io {
-            path: d.path().join("out/MyMod.bsa"),
+            path: dir.join("out/MyMod.bsa"),
             source: std::io::Error::other("archive move failed"),
         })),
         old: Vec::new(),
@@ -3150,20 +3696,489 @@ fn a_recovery_report_stays_reachable_after_stop_and_close() {
     });
     a.create_request = true;
     step_until(
-        &mut h,
+        h,
         "the first file",
         |a| matches!(&a.archives.job, Job::Creating { progress, .. } if progress.files_done > 0),
     );
+    release
+}
+
+/// Ruling C10: a recovery report that has not been drawn yet holds a close once, asking nothing, and that close shows
+/// Archives on Create; once the report has been drawn, the next close goes through. Covered with the result landed
+/// (polled while Textures shows) and queued (not yet polled), shown and minimized.
+#[test]
+fn an_unseen_recovery_report_holds_one_close() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (landed, minimized) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("landed {landed}, minimized {minimized}");
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        let release = held_moved_create(&mut h, d.path());
+        h.state_mut().archives.set_tab(PageTab::Browse);
+        header::set_meshes_view(&h.ctx, false);
+        h.run_steps(1);
+        release.send(()).unwrap();
+        if landed {
+            step_until(&mut h, "the recovery result", |a| {
+                matches!(a.archives.job, Job::Created { .. })
+            });
+            h.run_steps(1);
+            assert!(!archives_on(&h), "{case}: premise: the view is left alone");
+        } else {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !h.state().archives.job_result_queued() {
+                assert!(
+                    Instant::now() < end,
+                    "{case}: the job did not end within 30 s"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let cmds = if minimized {
+            root_commands(&app_harness::logic_only(&mut h, &minimized_close()))
+        } else {
+            close_event(&mut h);
+            h.run_steps(1);
+            viewport_commands(&h).to_vec()
+        };
+        if cancels(&cmds) != 1 {
+            wrong.push(format!("{case}: {} CancelClose, want 1", cancels(&cmds)));
+            continue;
+        }
+        // Review r2 finding 5: the held pass itself issues no Close.
+        assert!(
+            !cmds.iter().any(is_close),
+            "{case}: no Close on the held pass: {cmds:?}"
+        );
+        if minimized {
+            assert!(
+                cmds.contains(&ViewportCommand::Minimized(false)),
+                "{case}: the held close restores the window: {cmds:?}"
+            );
+        }
+        h.run_steps(1);
+        let a = &h.state().archives;
+        assert!(
+            matches!(
+                a.job,
+                Job::Created {
+                    result: Err(CreateFailure::Moved(_)),
+                    ..
+                }
+            ),
+            "{case}: the report landed"
+        );
+        assert!(archives_on(&h), "{case}: the close shows Archives");
+        assert_eq!(a.tab, PageTab::Create, "{case}: on Create");
+        assert!(!a.close_question, "{case}: no question");
+        h.get_by_label_contains("Run the same create again to finish.");
+        assert!(!sent(&h, is_close), "{case}");
+        close_event(&mut h);
+        h.run_steps(1);
+        assert_eq!(
+            cancels(viewport_commands(&h)),
+            0,
+            "{case}: the next close goes through"
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ruling C11 (review r2 finding 2): a close asked while an extract runs raises its question; when the job ends by
+/// itself before anyone answers (here before the restored or next frame), the close runs again by itself through the
+/// ordinary checks: the app closes once, or an unsaved edit asks.
+#[test]
+fn a_job_that_ends_under_its_unanswered_question_lets_the_close_run() {
+    use std::time::{Duration, Instant};
+    app_data();
+    let mut wrong = Vec::new();
+    for (minimized, unsaved) in [(false, false), (true, false), (false, true)] {
+        let case = format!("minimized {minimized}, unsaved {unsaved}");
+        let d = tempfile::tempdir().unwrap();
+        let m = if unsaved {
+            let mut m = support::opened(&d.path().join("project"));
+            m.set_field(
+                "landscape/rock01.png",
+                "subtype",
+                serde_json::json!("diffuse"),
+            );
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            assert!(m.unsaved(), "premise");
+            m
+        } else {
+            model()
+        };
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        archive_open(&mut h, small_archive(d.path()));
+        let release = held_extract(&mut h, d.path().join("out"));
+        let cmds = close_pass(&mut h, minimized);
+        assert_eq!(cancels(&cmds), 1, "{case}: the close is held: {cmds:?}");
+        assert!(h.state().archives.close_question, "{case}: premise: asked");
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().archives.job_result_queued() {
+            assert!(
+                Instant::now() < end,
+                "{case}: the job did not end within 30 s"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut closes = 0;
+        for _ in 0..4 {
+            h.run_steps(1);
+            closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+        }
+        let want = usize::from(!unsaved);
+        if closes != want {
+            wrong.push(format!("{case}: {closes} Close, want {want}"));
+        }
+        if unsaved && h.state().model.dialog != Some(sdc_gui::model::Dialog::CloseUnsaved) {
+            wrong.push(format!(
+                "{case}: no unsaved question: {:?}",
+                h.state().model.dialog
+            ));
+        }
+        if h.state().archives.close_question {
+            wrong.push(format!("{case}: the job's question is still up"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Ruling C11 with Note IQ5: a Create that ends in a recovery report while its close question is still unanswered
+/// shows the report instead of letting the close run; the next close, once it has been drawn, goes ahead.
+#[test]
+fn a_recovery_report_under_its_unanswered_question_is_shown() {
+    use std::time::{Duration, Instant};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    let cmds = close_pass(&mut h, false);
+    assert_eq!(cancels(&cmds), 1, "{cmds:?}");
+    assert!(h.state().archives.close_question, "premise: asked");
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().archives.job_result_queued() {
+        assert!(Instant::now() < end, "the job did not end within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut closes = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+    }
+    assert_eq!(closes, 0, "the report keeps the window open");
+    assert!(archives_on(&h));
+    assert!(!h.state().archives.close_question, "no question");
+    h.get_by_label_contains("Run the same create again to finish.");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+}
+
+/// Ruling C11 (review r2 finding 3): a recovery report shown on Browse is seen only once the Create tab has drawn it.
+/// A close on the frame right after the click that selects Create, which drew Browse, is held once and shows it.
+#[test]
+fn a_report_counts_as_seen_only_once_create_draws_it() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{Job, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(1);
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    h.run_steps(1);
+    const REPORT: &str = "Run the same create again to finish.";
+    assert!(
+        h.query_all_by_label_contains(REPORT).next().is_none(),
+        "premise: Browse does not draw the report"
+    );
+    support::widget(&h, Role::Button, "Create tab").click();
+    h.run_steps(1);
+    assert_eq!(
+        h.state().archives.tab,
+        PageTab::Create,
+        "premise: the click landed"
+    );
+    assert!(
+        h.query_all_by_label_contains(REPORT).next().is_none(),
+        "premise: the click's frame drew Browse"
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    let cmds = viewport_commands(&h).to_vec();
+    assert_eq!(
+        cancels(&cmds),
+        1,
+        "the unseen report holds the close: {cmds:?}"
+    );
+    assert!(!cmds.iter().any(is_close), "{cmds:?}");
+    h.get_by_label_contains(REPORT);
+}
+
+/// Ruling C12: a recovery report that lands while Browse shows is kept when the next job (an Extract) replaces the
+/// result: it goes to the Messages log once, it still holds a close once, and that close shows it, paths and all, on
+/// Create; the next close goes ahead.
+#[test]
+fn a_recovery_report_outlives_the_next_job() {
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_create(&mut h, &d.path().join("create"), true);
+    // Opened once Create runs: a Create start closes Browse when it cannot tell the archive is outside its destination.
+    archive_open(&mut h, small_archive(d.path()));
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(1);
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    let text = match &h.state().archives.job {
+        Job::Created {
+            result: Err(CreateFailure::Moved(text)),
+            ..
+        } => text.clone(),
+        _ => panic!("the result is the recovery failure"),
+    };
+    {
+        let a = &mut h.state_mut().archives;
+        a.extract_dest = Some(d.path().join("extracted"));
+        assert_eq!(a.extract_problem(), None, "premise: Extract is on");
+        let scope = a.extract_scope().expect("a shown file");
+        a.request_extract(scope);
+    }
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(1);
+    let logged = |h: &app_harness::H| {
+        h.state()
+            .model
+            .messages
+            .entries()
+            .filter(|e| e.text == text)
+            .count()
+    };
+    assert_eq!(logged(&h), 1, "the report is in the Messages log once");
+    close_event(&mut h);
+    h.run_steps(1);
+    let cmds = viewport_commands(&h).to_vec();
+    assert_eq!(
+        cancels(&cmds),
+        1,
+        "the unseen report holds the close: {cmds:?}"
+    );
+    assert!(!cmds.iter().any(is_close), "{cmds:?}");
+    h.run_steps(1);
+    assert!(archives_on(&h));
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+    h.get_by_label(&text);
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+    assert_eq!(logged(&h), 1, "still once");
+}
+
+/// Ruling C12: an open Pack dialog waits under a recovery report that a Stop and close brought up, so the report is on
+/// top and its controls take clicks; Pack comes back, as it was, once the report is dismissed.
+#[test]
+fn pack_waits_under_a_recovery_report() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::model::Dialog;
+    use sdc_gui::ui::archives::DISMISS_NAME;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.name = "Kept".into();
+    }
+    h.run_steps(2);
+    close_event(&mut h);
+    h.run_steps(3);
+    support::widget(&h, Role::Button, "Stop and close").click();
+    h.run_steps(1);
+    assert!(h.state().archives.job_stopping(), "premise");
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    for _ in 0..3 {
+        h.run_steps(1);
+        assert!(
+            h.query_by_label(TITLE).is_none(),
+            "Pack does not cover the report"
+        );
+        h.get_by_label_contains("Run the same create again to finish.");
+    }
+    assert!(!sent(&h, is_close));
+    support::widget(&h, Role::Button, DISMISS_NAME).click();
+    h.run_steps(3);
+    assert!(
+        matches!(h.state().archives.job, Job::Idle),
+        "the report's x took the click"
+    );
+    h.get_by_label(TITLE);
+    assert_eq!(h.state().model.dialog, Some(Dialog::Pack));
+    assert_eq!(
+        h.state().model.pack.draft.name,
+        "Kept",
+        "Pack is back as it was"
+    );
+}
+
+/// Ruling C14: a recovery report sets aside only the Pack draft, never Pack's close question. With Pack running,
+/// the first close shows the unseen report; the second asks about Pack above the report, and the answer works.
+#[test]
+fn a_recovery_report_never_hides_packs_close_question() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, PageTab};
+    use sdc_gui::model::{Dialog, PackState};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..3u8 {
+        let p = input.join(format!(r"textures\l\{i}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i; 10_000]).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    let create = held_moved_create(&mut h, d.path());
+    let (pack, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("packed");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    step_until(
+        &mut h,
+        "the first packed file",
+        |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+    );
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(1);
+    create.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    let report = "Run the same create again to finish.";
+    assert!(!archives_on(&h), "premise: the report is not seen yet");
+    let first = close_pass(&mut h, false);
+    assert_eq!(cancels(&first), 1, "the first close is held");
+    h.run_steps(2);
+    assert!(archives_on(&h), "the first close shows the report");
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+    h.get_by_label_contains(report);
+    let second = close_pass(&mut h, false);
+    assert_eq!(cancels(&second), 1, "Pack still runs, so the close is held");
+    h.run_steps(2);
+    assert_eq!(h.state().model.dialog, Some(Dialog::PackRunning));
+    assert!(
+        h.query_by_label("Pack is running").is_some(),
+        "the Pack close question shows above the report"
+    );
+    h.get_by_label_contains(report);
+    support::widget(&h, Role::Button, "Keep packing").click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().model.dialog,
+        Some(Dialog::Pack),
+        "the answer went through"
+    );
+    assert!(h.state().model.pack.running(), "Pack keeps going");
+    assert!(!sent(&h, is_close));
+    h.get_by_label_contains(report);
+    drop(pack);
+}
+
+/// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.
+#[test]
+fn a_recovery_report_without_a_close_stays_off_screen() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: Textures shows");
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    for _ in 0..3 {
+        assert!(!archives_on(&h), "no close waited, so Textures stays");
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_recovery_report_stays_reachable_after_stop_and_close() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{CreateFailure, Job, Mark, PageTab};
+
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
     close_event(&mut h);
     h.run_steps(2);
     support::widget(&h, Role::Button, "Stop and close").click();
     h.run_steps(1);
     assert!(h.state().archives.job_stopping());
+    // fix-r1 F5: the user switches to Textures while the stopped Create finishes.
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: Textures shows");
     release.send(()).unwrap();
     step_until(&mut h, "the recovery result", |a| {
         matches!(a.archives.job, Job::Created { .. })
     });
     assert!(!sent(&h, is_close), "the recovery report must stay visible");
+    assert!(archives_on(&h), "the recovery report brings Archives back");
+    assert_eq!(h.state().archives.tab, PageTab::Create);
     let archives = &h.state().archives;
     let Job::Created {
         result: Err(CreateFailure::Moved(text)),
@@ -3183,7 +4198,12 @@ fn a_recovery_report_stays_reachable_after_stop_and_close() {
     );
     h.get_by_label(text);
     h.get_by_label_contains("Run the same create again to finish.");
-    h.run_steps(1);
+    // Review r1 finding 3: the report brought Archives up once; the user's next switch away stands.
+    header::set_meshes_view(&h.ctx, false);
+    for _ in 0..3 {
+        h.run_steps(1);
+        assert!(!archives_on(&h), "Textures stays once chosen again");
+    }
     assert!(!sent(&h, is_close), "the pending close was cleared");
     close_event(&mut h);
     h.run_steps(1);

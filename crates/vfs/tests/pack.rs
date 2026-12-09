@@ -2240,6 +2240,106 @@ fn crash(fx: &Fx, step: Step) {
     std::fs::remove_file(ack).unwrap();
 }
 
+/// A Pack of `fx.twelve()` stopped at `Step::A` (its record names `X1.esp`; nothing is installed), then a peer Pack `Y`
+/// with a loader in the same destination, whose record names `Y - Textures.bsa` and `Y.esp`.
+fn interrupted_beside_a_peer(fx: &Fx) {
+    fx.twelve();
+    crash(fx, Step::A);
+    assert!(record_files(&fx.record()).contains(&("X1.esp".into(), 1, false)));
+    let peer = fx.root.join("Peer");
+    std::fs::create_dir_all(peer.join(r"textures\p")).unwrap();
+    std::fs::write(peer.join(r"textures\p\p.dds"), noise(1000, 7)).unwrap();
+    let mut o = opts_for(&peer, &fx.dest, CAP3);
+    o.name = "Y".into();
+    o.loader_plugin = true;
+    run(&o).unwrap();
+    assert_eq!(fx.read("Y.esp"), BLANK_PLUGIN);
+}
+
+/// The Pack rerun after `interrupted_beside_a_peer`, with `X1.esp` live as `BLANK_PLUGIN`: the shrunk input leaves it
+/// stale, and its bytes match the record.
+fn rerun_beside_a_peer(fx: &Fx, identity_as: Vec<(PathBuf, Option<PathBuf>)>) -> PackReport {
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    fx.shrink();
+    pack_with_hooks(
+        &fx.opts(CAP3),
+        &|| false,
+        &mut |_| {},
+        TestHooks {
+            identity_as,
+            ..TestHooks::default()
+        },
+    )
+    .unwrap()
+}
+
+fn assert_loader_kept(fx: &Fx, r: &PackReport) {
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN, "the peer's loader stays");
+    assert!(!r.removed.iter().any(|n| n == "X1.esp"), "{:?}", r.removed);
+    assert!(
+        r.warnings.iter().all(|w| !w.contains("X1.esp")),
+        "Pack says nothing new: {:?}",
+        r.warnings
+    );
+    assert_eq!(record_files(&fx.record()), [(T0.to_string(), 1, false)]);
+}
+
+#[test]
+fn a_stale_loader_a_peer_records_under_another_name_is_kept() {
+    // The seam stands for a Windows short name: the peer's `Y.esp` opens the one file, which lists as `X1.esp`.
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    std::fs::rename(fx.dest.join("Y.esp"), fx.dest.join("X1.esp")).unwrap();
+    let alias = vec![(fx.dest.join("Y.esp"), Some(fx.dest.join("X1.esp")))];
+    let r = rerun_beside_a_peer(&fx, alias);
+    assert_loader_kept(&fx, &r);
+}
+
+#[test]
+fn a_stale_loader_hard_linked_to_a_peers_loader_is_kept() {
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    if let Err(e) = std::fs::hard_link(fx.dest.join("Y.esp"), fx.dest.join("X1.esp")) {
+        eprintln!("skipped: this volume makes no hard link ({e})");
+        return;
+    }
+    let r = rerun_beside_a_peer(&fx, Vec::new());
+    assert_loader_kept(&fx, &r);
+    assert_eq!(fx.read("Y.esp"), BLANK_PLUGIN);
+}
+
+#[test]
+fn a_stale_loader_is_kept_when_a_peer_output_cannot_be_identified() {
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+    let r = rerun_beside_a_peer(&fx, vec![(fx.dest.join("Y.esp"), None)]);
+    assert_loader_kept(&fx, &r);
+}
+
+#[test]
+fn a_stale_loader_is_kept_when_its_own_lookup_fails() {
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+    let r = rerun_beside_a_peer(&fx, vec![(fx.dest.join("X1.esp"), None)]);
+    assert_loader_kept(&fx, &r);
+}
+
+#[test]
+fn a_stale_loader_beside_a_peers_own_loader_is_removed() {
+    // Two live files with two identities, and a peer output that is gone: neither keeps the stale loader.
+    let fx = Fx::new();
+    interrupted_beside_a_peer(&fx);
+    std::fs::remove_file(fx.dest.join("Y - Textures.bsa")).unwrap();
+    std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+    let r = rerun_beside_a_peer(&fx, Vec::new());
+    assert!(!fx.dest.join("X1.esp").exists());
+    assert!(r.removed.iter().any(|n| n == "X1.esp"), "{:?}", r.removed);
+    assert_eq!(fx.read("Y.esp"), BLANK_PLUGIN);
+    assert_eq!(record_files(&fx.record()), [(T0.to_string(), 1, false)]);
+}
+
 /// What a clean pack of `fx`'s current input writes for slot 0.
 fn reference_slot0(fx: &Fx) -> Vec<u8> {
     let mut o = fx.opts(CAP3);

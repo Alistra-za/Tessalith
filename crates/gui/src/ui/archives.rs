@@ -152,6 +152,8 @@ enum Act {
     Overwrite,
     OpenFolder(std::path::PathBuf),
     CloseResult,
+    /// The kept recovery report's x.
+    DismissReport,
     ToggleDetails,
     ToggleOptions,
     /// The close question's answer: Stop and close (true) or Keep going.
@@ -506,6 +508,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
         Some(Act::CloseResult) => m.dismiss_result(),
+        Some(Act::DismissReport) => m.dismiss_kept_report(),
         Some(Act::ToggleDetails) => m.toggle_details(),
         Some(Act::ToggleOptions) => m.options_open = !m.options_open,
         Some(Act::Resolve(stop)) => m.resolve_close(stop),
@@ -825,6 +828,32 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
     );
 }
 
+/// The name of the kept recovery report's x.
+pub const DISMISS_REPORT_NAME: &str = "Dismiss the recovery report";
+
+/// A recovery report that a later job took the result band from (ruling C12): its first line with a failed mark and
+/// its x, then the whole report, which names where the old archives were kept.
+fn kept_report(ui: &mut egui::Ui, text: &str, act: &mut Option<Act>) {
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            mark_dot(ui, Mark::Failed);
+            let first = text.lines().next().unwrap_or_default();
+            ui.add(egui::Label::new(first).truncate());
+        },
+        |ui| {
+            let x = ui.button("x");
+            x.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, DISMISS_REPORT_NAME)
+            });
+            if x.clicked() {
+                *act = Some(Act::DismissReport);
+            }
+        },
+    );
+    ui.label(text);
+}
+
 /// Where the result's files went.
 fn result_dest(m: &ArchivesModel) -> Option<&Path> {
     match &m.job {
@@ -1043,6 +1072,12 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
             .show_viewport(ui, |ui, viewport| {
                 if matches!(m.job, Job::Created { .. }) {
                     band(ui, m, act);
+                }
+                if let Some(text) = m.kept_report_apart() {
+                    kept_report(ui, text, act);
+                }
+                if m.recovery_report_up() {
+                    m.report_drawn();
                 }
                 let wide = is_wide(ui.available_width());
                 // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
@@ -1737,19 +1772,21 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
             "Leave out (one pattern per line)",
             EXCLUDE_NAME,
             &mut d.exclude_text,
+            &mut d.exclude_edited,
             RuleKind::Exclude,
         ),
         (
             "But still pack",
             EXCEPT_NAME,
             &mut d.except_text,
+            &mut d.except_edited,
             RuleKind::Except,
         ),
     ];
     // The still-pack count is of the files a leave-out pattern matched, so it needs both texts' rows.
     let exclude_current = std::cell::Cell::new(true);
     ui.horizontal_top(|ui| {
-        for (title, name, text, kind) in boxes {
+        for (title, name, text, edited, kind) in boxes {
             ui.allocate_ui_with_layout(
                 egui::vec2(width, 0.0),
                 egui::Layout::top_down(egui::Align::Min),
@@ -1767,7 +1804,9 @@ fn rule_boxes(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft) {
                                     .desired_rows(4)
                                     .desired_width(f32::INFINITY),
                             );
-                            super::name_input(r, name);
+                            // Latched until a save takes it: a discarded pass of this frame, and every later frame,
+                            // draws the box with no change (Note IQ7).
+                            *edited |= super::name_input(r, name).changed();
                         });
                     // The rows are the old text's until `refresh_check` runs on the next frame.
                     let current = m.rows_current(kind, text);
@@ -2073,11 +2112,42 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
     if table.has_focus() && !table.gained_focus() {
         table_keys(ui, table_id, filter_id, act);
     }
-    let flexible = (ui.available_width() - fixed_width(ui)).max(NAMES_MIN);
+    let page_w = ui.available_width();
+    let flexible = (page_w - fixed_width(ui)).max(NAMES_MIN);
     let names = flexible.min(NAMES_MAX_W);
     let name_w = (names * 0.55).min(NAME_MAX_W);
     let folder_w = names - name_w;
     let widths = [name_w, folder_w, SIZE_W, SIZE_W, COMPRESSED_W];
+    // Headings and rows scroll sideways together (the filter stays put), so a window narrower than the columns'
+    // minimums still reaches Compressed; the rows keep their own vertical scroll below the headings. The scroll's
+    // content starts at the viewport's width, so the table sets its own: the page, or the columns when they are wider.
+    let table_w = page_w.max(names + fixed_width(ui));
+    egui::ScrollArea::horizontal()
+        .id_salt("archives-files-hscroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width(table_w);
+            file_table(ui, o, act, table_id, widths);
+        });
+    if table.has_focus() {
+        ui.painter().rect_stroke(
+            table.rect,
+            0.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// The headings, then the rows on screen, in the columns `widths` (Name, Folder, Size, Packed, Compressed).
+fn file_table(
+    ui: &mut egui::Ui,
+    o: &mut Opened,
+    act: &mut Option<Act>,
+    table_id: egui::Id,
+    widths: [f32; 5],
+) {
+    let [name_w, folder_w, ..] = widths;
     let mut heads = [None; 5];
     ui.horizontal(|ui| {
         for (c, w) in Column::ALL.into_iter().zip(widths) {
@@ -2246,14 +2316,6 @@ fn files(ui: &mut egui::Ui, o: &mut Opened, act: &mut Option<Act>, filter: &mut 
             }
         }
     });
-    if table.has_focus() {
-        ui.painter().rect_stroke(
-            table.rect,
-            0.0,
-            ui.visuals().selection.stroke,
-            egui::StrokeKind::Inside,
-        );
-    }
 }
 
 /// Tab through the stops egui's registration order gets wrong: Extract is drawn above the table and the headings after

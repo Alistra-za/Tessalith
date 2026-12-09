@@ -1543,6 +1543,73 @@ fn interrupted_create_keeps_a_loader_claimed_by_another_pack() {
     );
     assert!(result.pack.removed.is_empty());
     assert_eq!(fx.record_files(), ["X.bsa"]);
+    let kept: Vec<_> = result
+        .pack
+        .warnings
+        .iter()
+        .filter(|w| w.contains("X1.esp"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        kept,
+        ["X1.esp is no longer written and was kept (also listed by pack-x1.json)"]
+    );
+}
+
+#[test]
+fn interrupted_create_keeps_a_loader_another_pack_records_under_another_name() {
+    // The seam stands for a Windows short name: the peer's `Y.esp` opens the file that lists as `X1.esp`. Without it,
+    // the peer's lookup fails, and the loader is kept as unchecked.
+    for alias in [true, false] {
+        let fx = Fx::new();
+        fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+        fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+        create_crash(&fx, Step::A);
+        assert_eq!(fx.record_files(), ["X.bsa", "X1.bsa", "X1.esp"]);
+
+        pack_peer_y(&fx, true);
+        let peer_loader = fx.dest.join("Y.esp");
+        let identity_as = if alias {
+            std::fs::rename(&peer_loader, fx.dest.join("X1.esp")).unwrap();
+            vec![(peer_loader, Some(fx.dest.join("X1.esp")))]
+        } else {
+            std::fs::write(fx.dest.join("X1.esp"), BLANK_PLUGIN).unwrap();
+            vec![(peer_loader, None)]
+        };
+
+        fx.remove(r"meshes\a\b.nif");
+        let mut o = fx.opts();
+        o.max_size = kill_cap();
+        let result = hooked(
+            &o,
+            TestHooks {
+                identity_as,
+                ..TestHooks::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN, "alias {alias}");
+        assert!(result.pack.removed.is_empty(), "alias {alias}");
+        assert_eq!(fx.record_files(), ["X.bsa"]);
+        let reason = if alias {
+            "also listed by pack-y.json"
+        } else {
+            "its ownership could not be checked"
+        };
+        let kept: Vec<_> = result
+            .pack
+            .warnings
+            .iter()
+            .filter(|w| w.contains("X1.esp"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            kept,
+            [format!(
+                "X1.esp is no longer written and was kept ({reason})"
+            )]
+        );
+    }
 }
 
 #[test]
@@ -1580,6 +1647,208 @@ fn a_corrupt_other_record_keeps_stale_outputs() {
     );
     assert!(result.pack.removed.is_empty());
     assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert!(
+        result.pack.warnings.iter().any(|w| w
+            == "X1.esp is no longer written and was kept (its ownership could not be checked)"),
+        "{:?}",
+        result.pack.warnings
+    );
+}
+
+#[test]
+fn a_kept_stale_loader_that_is_gone_gets_no_warning() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", &noise(6000, 1));
+    fx.add(r"meshes\a\b.nif", &noise(6000, 3));
+    let mut o = fx.opts();
+    o.max_size = kill_cap();
+    run(&o).unwrap();
+    std::fs::write(fx.dest.join("_sdc/pack-other.json"), b"not a record").unwrap();
+    std::fs::remove_file(fx.dest.join("X1.esp")).unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let result = run(&o).unwrap();
+    assert!(
+        result.pack.warnings.iter().all(|w| !w.contains("X1.esp")),
+        "nothing is there to keep: {:?}",
+        result.pack.warnings
+    );
+    assert!(!fx.dest.join("X1.esp").exists());
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_stale_archive_another_pack_records_under_another_name_is_kept() {
+    // The seam stands for a Windows short name: the peer's `Y - Textures.bsa` opens the file that lists as `X1.bsa`.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let x1 = fx.read("X1.bsa");
+    pack_peer_y(&fx, false);
+    let peer_archive = fx.dest.join("Y - Textures.bsa");
+    std::fs::remove_file(&peer_archive).unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut questions = Vec::new();
+    let report = ask_with(
+        &opts,
+        TestHooks {
+            identity_as: vec![(peer_archive, Some(fx.dest.join("X1.bsa")))],
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.push(rows.to_vec());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [("X.bsa", ForeignWhy::Recorded)]
+    );
+    assert_eq!(fx.read("X1.bsa"), x1);
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+    let about_x1: Vec<String> = report
+        .pack
+        .warnings
+        .iter()
+        .filter(|w| w.contains("X1.bsa"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        about_x1,
+        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+    );
+}
+
+/// A peer Pack `Y` of one texture into `fx.dest`: it writes `Y - Textures.bsa` (and `Y.esp` with `loader`) and records
+/// them in `pack-y.json`.
+fn pack_peer_y(fx: &Fx, loader: bool) {
+    let pack_input = fx.root.join("PackMod");
+    let texture = pack_input.join(r"textures\a\t.dds");
+    std::fs::create_dir_all(texture.parent().unwrap()).unwrap();
+    std::fs::write(texture, noise(4000, 2)).unwrap();
+    pack(
+        &PackOptions {
+            input: pack_input,
+            name: "Y".into(),
+            dest: fx.dest.clone(),
+            max_size: DEFAULT_MAX_SIZE,
+            keep_main_free: false,
+            loader_plugin: loader,
+        },
+        &|| false,
+        &mut |_| {},
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_kept_stale_archive_is_judged_at_the_spelling_that_is_there() {
+    // A case-sensitive listing: the record says `X1.bsa`, but the only entry is `x1.bsa` (backed outside the
+    // destination, so `out\X1.bsa` itself is absent), and the seam makes the peer's `Y - Textures.bsa` that file.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let live = fx.root.join("x1.bsa");
+    std::fs::rename(fx.dest.join("X1.bsa"), &live).unwrap();
+    let x1 = std::fs::read(&live).unwrap();
+    pack_peer_y(&fx, false);
+    let peer_archive = fx.dest.join("Y - Textures.bsa");
+    std::fs::remove_file(&peer_archive).unwrap();
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut questions = Vec::new();
+    let report = ask_with(
+        &opts,
+        TestHooks {
+            extra_entries: vec![(fx.dest.clone(), live.clone())],
+            identity_as: vec![(peer_archive, Some(live.clone()))],
+            before_move: Some(Box::new(|name| {
+                assert!(!name.eq_ignore_ascii_case("X1.bsa"), "moved {name}");
+                true
+            })),
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.push(rows.to_vec());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(questions.len(), 1, "{questions:?}");
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [("X.bsa", ForeignWhy::Recorded)]
+    );
+    assert_eq!(std::fs::read(&live).unwrap(), x1);
+    assert!(
+        report
+            .pack
+            .removed
+            .iter()
+            .all(|n| !n.eq_ignore_ascii_case("X1.bsa")),
+        "{:?}",
+        report.pack.removed
+    );
+    let about_x1: Vec<String> = report
+        .pack
+        .warnings
+        .iter()
+        .filter(|w| w.to_ascii_lowercase().contains("x1.bsa"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        about_x1,
+        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+    );
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+}
+
+#[test]
+fn a_written_slot_another_pack_records_under_another_name_names_that_pack() {
+    // The seam stands for a Windows short name: the peer's `Y - Textures.bsa` opens the file that lists as `X1.bsa`.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    pack_peer_y(&fx, false);
+    let peer_archive = fx.dest.join("Y - Textures.bsa");
+    std::fs::remove_file(&peer_archive).unwrap();
+
+    let mut questions: Vec<Vec<(String, Vec<String>)>> = Vec::new();
+    let report = ask_with(
+        &opts,
+        TestHooks {
+            identity_as: vec![(peer_archive, Some(fx.dest.join("X1.bsa")))],
+            ..TestHooks::default()
+        },
+        &mut |rows| {
+            questions.push(
+                rows.iter()
+                    .map(|r| (r.name.clone(), r.also_listed_by.clone()))
+                    .collect(),
+            );
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        questions,
+        [
+            vec![("X.bsa".to_string(), Vec::<String>::new())],
+            vec![("X1.bsa".to_string(), vec!["pack-y.json".to_string()])],
+        ]
+    );
+    assert!(
+        report
+            .pack
+            .warnings
+            .iter()
+            .any(|w| w == "X1.bsa also listed by pack-y.json"),
+        "{:?}",
+        report.pack.warnings
+    );
 }
 
 #[test]
@@ -2854,6 +3123,287 @@ fn case_twins_at_a_stale_archive_name_are_refused() {
 #[test]
 fn case_twins_at_a_written_archive_name_are_refused() {
     case_twins_are_refused(true);
+}
+
+/// `two_mains` run once, then a peer record `PACK-X.JSON` (a copy of this base's record, so it lists `X1.bsa`) and a
+/// second spelling `x1.bsa` beside the real `X1.bsa`, both listed through `extra_entries`. Returns the hooks maker that
+/// lists them and refuses any move of `X1.bsa`, and the second spelling's path.
+fn twins_at_a_peer_claimed_slot(fx: &Fx) -> (impl Fn() -> TestHooks + '_, PathBuf) {
+    let peer = fx.root.join("PACK-X.JSON");
+    std::fs::write(&peer, std::fs::read(fx.record_path()).unwrap()).unwrap();
+    let second = fx.root.join("x1.bsa");
+    std::fs::write(&second, b"user archive").unwrap();
+    let sdc = fx.dest.join("_sdc");
+    let hooks = move || TestHooks {
+        extra_entries: vec![
+            (fx.dest.clone(), fx.root.join("x1.bsa")),
+            (sdc.clone(), peer.clone()),
+        ],
+        before_move: Some(Box::new(|name| {
+            assert!(
+                !name.eq_ignore_ascii_case("X1.bsa"),
+                "moved {name}, which has two spellings"
+            );
+            true
+        })),
+        ..TestHooks::default()
+    };
+    (hooks, second)
+}
+
+#[test]
+fn case_twins_at_a_peer_protected_stale_name_are_left_alone() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let x1 = fx.read("X1.bsa");
+    let (hooks, second) = twins_at_a_peer_claimed_slot(&fx);
+
+    fx.remove(r"meshes\a\b.nif");
+    let mut questions = Vec::new();
+    let report = ask_with(&opts, hooks(), &mut |rows| {
+        questions.push(rows.to_vec());
+        true
+    })
+    .unwrap();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        names_and_reasons(&questions[0]),
+        [("X.bsa", ForeignWhy::Recorded)]
+    );
+    assert!(
+        report
+            .pack
+            .warnings
+            .iter()
+            .any(|w| w == "X1.bsa is no longer written and was kept (also listed by PACK-X.JSON)"),
+        "{:?}",
+        report.pack.warnings
+    );
+    assert_eq!(report.replaced, ["X.bsa"]);
+    assert!(report.pack.removed.is_empty(), "{:?}", report.pack.removed);
+    assert_eq!(fx.read("X1.bsa"), x1);
+    assert_eq!(std::fs::read(&second).unwrap(), b"user archive");
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+
+    // Growing with the same peer writes X1.bsa again: two spellings there still block the run.
+    fx.add(r"meshes\a\b.nif", &noise(5000, 2));
+    let main = fx.read("X.bsa");
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let result = ask_with(&opts, hooks(), &mut |_| true);
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("two spellings at a written name must refuse: {result:?}");
+    };
+    let mut paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
+    paths.sort();
+    assert_eq!(paths, [fx.dest.join("X1.bsa"), second.clone()]);
+    assert!(rows.iter().all(|r| r.why == ForeignWhy::AmbiguousName));
+    assert_eq!(fx.read("X1.bsa"), x1);
+    assert_eq!(fx.read("X.bsa"), main);
+    assert_eq!(std::fs::read(&second).unwrap(), b"user archive");
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+/// A second spelling of the archive `name` in `fx.dest`, backed by a file of that name lowercased in `fx.root` and
+/// listed through `extra_entries`: the hooks and the backing path.
+fn second_spelling(fx: &Fx, name: &str) -> (TestHooks, PathBuf) {
+    let second = fx.root.join(name.to_ascii_lowercase());
+    std::fs::write(&second, b"user archive").unwrap();
+    let hooks = TestHooks {
+        extra_entries: vec![(fx.dest.clone(), second.clone())],
+        ..TestHooks::default()
+    };
+    (hooks, second)
+}
+
+/// Runs `opts`, answering No to any question, and requires a refusal with exactly `want` (path, reason) before any
+/// question, with the destination and the record untouched.
+fn refused_before_asking(
+    fx: &Fx,
+    opts: &CreateOptions,
+    hooks: TestHooks,
+    mut want: Vec<(PathBuf, ForeignWhy)>,
+) {
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).ok();
+    let mut calls = 0;
+    let result = ask_with(opts, hooks, &mut |_| {
+        calls += 1;
+        false
+    });
+    assert_eq!(calls, 0, "no question may come first: {result:?}");
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("want a refusal: {result:?}");
+    };
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    let got: Vec<_> = rows.iter().map(|r| (r.path.clone(), r.why)).collect();
+    assert_eq!(got, want);
+    assert!(rows.iter().all(|r| r.fate.is_none()));
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).ok(), record);
+}
+
+#[test]
+fn twins_at_an_unrecorded_numbered_slot_refuse_before_the_first_question() {
+    // A No to the main archive's question must not hide two spellings at a slot the run would write after it.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    put(&fx, "X.bsa", b"an old archive");
+    put(&fx, "X1.bsa", b"an old numbered archive");
+    let (hooks, second) = second_spelling(&fx, "X1.bsa");
+    let want = vec![
+        (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+}
+
+#[test]
+fn twins_at_an_unrecorded_textures_slot_refuse_before_the_first_question() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    put(&fx, "X.bsa", b"an old archive");
+    put(&fx, "X - Textures.bsa", b"an old textures archive");
+    let (hooks, second) = second_spelling(&fx, "X - Textures.bsa");
+    let want = vec![
+        (fx.dest.join("X - Textures.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert_eq!(std::fs::read(second).unwrap(), b"user archive");
+}
+
+#[test]
+fn a_folder_at_the_main_name_is_refused_with_the_twins() {
+    // The listing also repeats the real X1.bsa: a path is one row however often it is listed.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    std::fs::create_dir_all(fx.dest.join("X.bsa")).unwrap();
+    put(&fx, "X1.bsa", b"an old numbered archive");
+    let (mut hooks, second) = second_spelling(&fx, "X1.bsa");
+    hooks
+        .extra_entries
+        .push((fx.dest.clone(), fx.dest.join("X1.bsa")));
+    let want = vec![
+        (fx.dest.join("X.bsa"), ForeignWhy::NotAFile),
+        (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+        (second.clone(), ForeignWhy::AmbiguousName),
+    ];
+    refused_before_asking(&fx, &opts, hooks, want);
+    assert!(fx.dest.join("X.bsa").is_dir());
+}
+
+#[test]
+fn a_second_spelling_that_appears_during_the_first_question_is_refused() {
+    // The listing names `x1.bsa` from the start, but its file appears only inside the first Yes: the initial
+    // inventory has one entry there and only the post-fill one has two.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let second = fx.root.join("x1.bsa");
+    let appears = second.clone();
+    let mut calls = 0;
+    let result = ask_with(
+        &opts,
+        TestHooks {
+            extra_entries: vec![(fx.dest.clone(), second.clone())],
+            before_move: Some(Box::new(|name| panic!("moved {name}"))),
+            ..TestHooks::default()
+        },
+        &mut |_| {
+            calls += 1;
+            std::fs::write(&appears, b"user archive").unwrap();
+            true
+        },
+    );
+    assert_eq!(calls, 1, "{result:?}");
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("two spellings at a written name must refuse: {result:?}");
+    };
+    let got: Vec<_> = rows.iter().map(|r| (r.path.clone(), r.why)).collect();
+    assert_eq!(
+        got,
+        [
+            (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+            (second.clone(), ForeignWhy::AmbiguousName)
+        ]
+    );
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(&second).unwrap(), b"user archive");
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn case_twins_at_a_written_slot_refuse_when_the_peer_scan_is_incomplete() {
+    // A corrupt peer record keeps every stale name, so `ask_first` skips X1.bsa; the unchanged input writes it.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    std::fs::write(fx.dest.join("_sdc/pack-other.json"), b"not a record").unwrap();
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let (mut hooks, second) = second_spelling(&fx, "X1.bsa");
+    hooks.before_move = Some(Box::new(|name| {
+        assert!(!name.eq_ignore_ascii_case("X1.bsa"), "moved {name}");
+        true
+    }));
+    let mut asked = Vec::new();
+    let result = ask_with(&opts, hooks, &mut |rows| {
+        asked.extend(rows.iter().map(|r| r.name.clone()));
+        true
+    });
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("two spellings at a written name must refuse: {result:?}");
+    };
+    let got: Vec<_> = rows.iter().map(|r| (r.path.clone(), r.why)).collect();
+    assert_eq!(
+        got,
+        [
+            (fx.dest.join("X1.bsa"), ForeignWhy::AmbiguousName),
+            (second.clone(), ForeignWhy::AmbiguousName)
+        ]
+    );
+    assert_eq!(asked, ["X.bsa"]);
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+#[test]
+fn case_twins_at_a_peer_protected_name_the_run_writes_are_refused() {
+    // X1.bsa stays recorded and the peer still lists it, but the unchanged input writes it: the twin check applies.
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let (hooks, second) = twins_at_a_peer_claimed_slot(&fx);
+    let mut questions = Vec::new();
+    let result = ask_with(&opts, hooks(), &mut |rows| {
+        questions.push(
+            names_and_reasons(rows)
+                .iter()
+                .map(|(n, _)| n.to_string())
+                .collect::<Vec<_>>(),
+        );
+        true
+    });
+    let Err(CreateError::Foreign(rows)) = result else {
+        panic!("two spellings at a written name must refuse: {result:?}");
+    };
+    let mut paths: Vec<_> = rows.iter().map(|r| r.path.clone()).collect();
+    paths.sort();
+    assert_eq!(paths, [fx.dest.join("X1.bsa"), second.clone()]);
+    assert!(rows.iter().all(|r| r.why == ForeignWhy::AmbiguousName));
+    assert!(
+        questions.iter().flatten().all(|n| n == "X.bsa"),
+        "{questions:?}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(&second).unwrap(), b"user archive");
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
 }
 
 #[test]

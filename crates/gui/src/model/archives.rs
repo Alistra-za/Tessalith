@@ -58,6 +58,29 @@ pub const OUTSIDE_INPUT: &str = "Only files in the folder being packed can be le
 /// What a pick of a file directly in the folder says: Create never packs those, so there is nothing to leave out.
 pub const ROOT_LEVEL_PICK: &str =
     "Files directly in the folder are never packed; no need to leave this one out.";
+/// What a pick that is not a regular file says (a link, a folder, a missing or unreadable path): only a regular file is packed.
+pub const NOT_A_FILE_PICK: &str = "Choose a regular file to leave out.";
+
+/// What a picked path is, looked at without following a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafKind {
+    File,
+    Link,
+    Folder,
+    Missing,
+}
+
+impl LeafKind {
+    fn of(path: &Path) -> LeafKind {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.is_file() => LeafKind::File,
+            Ok(m) if m.is_dir() => LeafKind::Folder,
+            Ok(_) => LeafKind::Link,
+            Err(_) => LeafKind::Missing,
+        }
+    }
+}
+
 /// A picked file's row when a still-pack pattern matches it.
 pub const EXCEPTED: &str = "a still-pack pattern matches this file; it is still left out";
 
@@ -146,6 +169,11 @@ pub struct CreateDraft {
     pub exclude_text: String,
     pub except_text: String,
     pub exclude_files: Vec<String>,
+    /// The leave-out box was typed in since a save last took its rules: Create's save keeps them over another
+    /// window's, even when they equal the saved ones (Note IQ7). Only the box's own text edit sets it.
+    pub exclude_edited: bool,
+    /// [`Self::exclude_edited`] for the still-pack box.
+    pub except_edited: bool,
 }
 
 impl Default for CreateDraft {
@@ -160,6 +188,8 @@ impl Default for CreateDraft {
             exclude_text: String::new(),
             except_text: String::new(),
             exclude_files: Vec::new(),
+            exclude_edited: false,
+            except_edited: false,
         }
     }
 }
@@ -1882,6 +1912,15 @@ pub struct ArchivesModel {
     /// Stop and close (or a close while stopping): the window closes once the job has ended.
     close_after: bool,
     close_ready: bool,
+    /// A recovery report cleared a Stop and close: `SdcApp::ui` shows Archives on Create once, from any view.
+    show_create: bool,
+    /// The kept recovery report has not been drawn on Create yet; while it stands it holds a close (ruling C10).
+    report_unseen: bool,
+    /// The last `Moved` result's report (where the old archives were kept), kept apart from `job` so a later job does
+    /// not drop it (ruling C12): Create shows it until its x, or the result band's, dismisses it.
+    kept_report: Option<String>,
+    /// The same report once, for `SdcApp::ui` to put in the Messages log.
+    recovery_log: Option<String>,
     /// The recent archives the empty page lists, built when the list changes, never per frame.
     pub recent: Vec<RecentRow>,
     /// The archive an open just landed on, until `take_recent_push` takes it.
@@ -1983,6 +2022,9 @@ pub struct ArchivesModel {
     /// Tests: substitute a result after the worker reaches its normal result send.
     #[cfg(feature = "test-hooks")]
     pub create_result_override: Option<CreateError>,
+    /// Tests: Leave out a file… takes the picked path to be this kind (a link needs rights some runners lack).
+    #[cfg(feature = "test-hooks")]
+    pub leaf_kind: Option<LeafKind>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -3190,6 +3232,15 @@ impl ArchivesModel {
             self.exclude_note = Some(ROOT_LEVEL_PICK.into());
             return;
         }
+        // The walk skips a link, so its name would exclude a regular file that differs only by case.
+        #[cfg(feature = "test-hooks")]
+        let kind = self.leaf_kind.unwrap_or_else(|| LeafKind::of(&path));
+        #[cfg(not(feature = "test-hooks"))]
+        let kind = LeafKind::of(&path);
+        if kind != LeafKind::File {
+            self.exclude_note = Some(NOT_A_FILE_PICK.into());
+            return;
+        }
         match exclude_key(&rel.to_string_lossy()) {
             Ok(key) => {
                 if !self.create.exclude_files.contains(&key) {
@@ -3209,7 +3260,8 @@ impl ArchivesModel {
     }
 
     /// The Create button's request, for `SdcApp::ui`: the leave-out and still-pack boxes' rules when the draft passes the
-    /// tab's checks (the app saves them, then calls `start_create`), else `None` and nothing to save.
+    /// tab's checks (the app saves them, then calls `start_create_with` with the rules the save took), else `None` and
+    /// nothing to save.
     pub fn take_create_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         if !std::mem::take(&mut self.create_request) || self.create_problem().is_some() {
             return None;
@@ -3220,10 +3272,18 @@ impl ArchivesModel {
         ))
     }
 
-    /// Runs the draft on the "archive-create" thread. Nothing starts while `create_problem` has a reason. Browse is
-    /// closed first when its archive lies in the destination (or either folder cannot be resolved): a publish cannot
-    /// replace an archive another handle holds open. The picked files go with this run.
+    /// [`Self::start_create_with`] with the boxes' own rules.
     pub fn start_create(&mut self) {
+        let exclude = rule_lines(&self.create.exclude_text);
+        let exclude_except = rule_lines(&self.create.except_text);
+        self.start_create_with(exclude, exclude_except);
+    }
+
+    /// Runs the draft with these leave-out and still-pack rules on the "archive-create" thread (the app passes the
+    /// lists its save published, Note IQ7). Nothing starts while `create_problem` has a reason. Browse is closed first
+    /// when its archive lies in the destination (or either folder cannot be resolved): a publish cannot replace an
+    /// archive another handle holds open. The picked files go with this run.
+    pub fn start_create_with(&mut self, exclude: Vec<String>, exclude_except: Vec<String>) {
         if self.create_problem().is_some() {
             return;
         }
@@ -3243,8 +3303,8 @@ impl ArchivesModel {
             max_size,
             mode: d.mode,
             loader_plugin: d.loader_plugin,
-            exclude: rule_lines(&d.exclude_text),
-            exclude_except: rule_lines(&d.except_text),
+            exclude,
+            exclude_except,
             exclude_files: d.exclude_files.clone(),
         };
         let shown = match &self.browse {
@@ -3522,6 +3582,15 @@ impl ArchivesModel {
 
     /// The result's x, for an extract's or a create's (whatever it says); it drops an Overwrite offer with it.
     pub fn dismiss_result(&mut self) {
+        if matches!(
+            self.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        ) {
+            self.dismiss_kept_report();
+        }
         if matches!(self.job, Job::Extracted { .. } | Job::Created { .. }) {
             self.job = Job::Idle;
             self.band = None;
@@ -3615,9 +3684,16 @@ impl ArchivesModel {
     }
 
     /// The window's close request: true while a job runs, and then the close waits. The page asks Stop and close or
-    /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended.
+    /// Keep going; once the job is stopping it asks nothing and the window closes when the job has ended. Also true,
+    /// asking nothing, while a recovery report has not been drawn yet: the close then shows it on Create (IQ5, ruling
+    /// C10), and once it has been drawn the next close goes through.
     pub fn blocks_close(&mut self) -> bool {
         if !self.job_running() {
+            if self.report_unseen() {
+                self.set_tab(PageTab::Create);
+                self.show_create = true;
+                return true;
+            }
             return false;
         }
         if self.job_stopping() {
@@ -3651,6 +3727,57 @@ impl ArchivesModel {
     /// True once after a job that held a close has ended and its thread is joined.
     pub fn take_close_ready(&mut self) -> bool {
         std::mem::take(&mut self.close_ready)
+    }
+
+    /// True once after a recovery report took the place of a Stop and close: the window stays, and the report is on
+    /// Create, which the app must show whichever view is up (fix-r1 F5).
+    pub fn take_show_create(&mut self) -> bool {
+        std::mem::take(&mut self.show_create)
+    }
+
+    /// A kept recovery report that the Create tab has not drawn yet, whatever job came after it (ruling C12).
+    fn report_unseen(&self) -> bool {
+        self.report_unseen && self.kept_report.is_some()
+    }
+
+    /// The Create tab drew the kept recovery report this frame, in the result band or apart from it, so it has been
+    /// seen (ruling C11: only where it is drawn, never from the tab value alone).
+    pub fn report_drawn(&mut self) {
+        self.report_unseen = false;
+    }
+
+    /// A recovery report is kept, so the Create tab shows it (in the band while its result is the shown job).
+    pub fn recovery_report_up(&self) -> bool {
+        self.kept_report.is_some()
+    }
+
+    /// The kept recovery report when a later job has taken the result band's place, for Create to draw apart.
+    pub fn kept_report_apart(&self) -> Option<&str> {
+        let in_band = matches!(
+            self.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        );
+        self.kept_report.as_deref().filter(|_| !in_band)
+    }
+
+    /// The kept recovery report's own x: it is read and gone.
+    pub fn dismiss_kept_report(&mut self) {
+        self.kept_report = None;
+        self.report_unseen = false;
+    }
+
+    /// The recovery report, once, for the Messages log (ruling C12).
+    pub fn take_recovery_log(&mut self) -> Option<String> {
+        self.recovery_log.take()
+    }
+
+    /// Tests: the job's worker has returned, so its result (its last send) waits in the channel for the next poll.
+    #[cfg(feature = "test-hooks")]
+    pub fn job_result_queued(&self) -> bool {
+        self.worker.as_ref().is_some_and(|h| h.is_finished())
     }
 
     /// Drains the job's channel; true when something changed. A worker that ends without its result is
@@ -3866,9 +3993,19 @@ impl ArchivesModel {
 
     fn create_ended(&mut self, result: Result<CreateReport, CreateFailure>) {
         self.join_worker();
-        if matches!(&result, Err(CreateFailure::Moved(_))) && self.close_after {
+        if let Err(CreateFailure::Moved(text)) = &result {
+            self.report_unseen = true;
+            self.kept_report = Some(text.clone());
+            self.recovery_log = Some(text.clone());
+        }
+        // A close waiting on the job (a Stop given, or its question still unanswered) gives way to the report.
+        if matches!(&result, Err(CreateFailure::Moved(_)))
+            && (self.close_after || self.close_question)
+        {
             self.close_after = false;
+            self.close_question = false;
             self.set_tab(PageTab::Create);
+            self.show_create = true;
         }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
             self.land_create(options, result);
@@ -3884,11 +4021,162 @@ impl ArchivesModel {
         }
     }
 
-    /// A question still up when the job ends by itself is dropped; a Stop given earlier closes the window now.
+    /// A Stop given earlier, or a close question still unanswered when the job ends by itself, lets the close run
+    /// again now (ruling C11): the app's ordinary checks follow, so an unsaved edit still asks.
     fn after_job(&mut self) {
-        self.close_question = false;
-        if std::mem::take(&mut self.close_after) {
+        let asked = std::mem::take(&mut self.close_question);
+        if std::mem::take(&mut self.close_after) || asked {
             self.close_ready = true;
+        }
+    }
+}
+
+/// The rules of the Create boxes the user edited (`ArchivesModel::take_create_request`'s lists); `None` for a box left
+/// alone. An emptied box is `Some` of no rules.
+pub struct CreateRuleEdits {
+    pub exclude: Option<Vec<String>>,
+    pub exclude_except: Option<Vec<String>>,
+}
+
+/// The rules a Create runs with after its save ([`super::AppModel::save_create_rules`]).
+pub struct CreateRules {
+    pub exclude: Vec<String>,
+    pub exclude_except: Vec<String>,
+    /// A save took them (or there is no settings file): the boxes' edits are spent.
+    pub saved: bool,
+}
+
+/// How the warning of a Create that a saved rule stopped begins.
+pub const CREATE_REFUSED: &str = "Create did not start";
+
+/// `a`'s rules with `edits` over them, each list as its box would read it (`rule_lines`), or the warning for the
+/// first rule Create would refuse (`check_exclude`, as `vfs::pack` checks each rule).
+pub(crate) fn create_rules_over(
+    a: &mut crate::settings::ArchivesSettings,
+    edits: &CreateRuleEdits,
+) -> Result<(), String> {
+    for (title, list, edit) in [
+        ("Leave out", &mut a.exclude, &edits.exclude),
+        (
+            "But still pack",
+            &mut a.exclude_except,
+            &edits.exclude_except,
+        ),
+    ] {
+        if let Some(rules) = edit {
+            list.clone_from(rules);
+        }
+        *list = rule_lines(&list.join("\n"));
+        if let Some(e) = list.iter().find_map(|r| check_exclude(r).err()) {
+            return Err(format!(
+                "{CREATE_REFUSED}: gui.toml's \"{title}\" rules, saved outside this window, are refused: {e}. Type \
+                 the rules you want in that box, then click Create again."
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl super::AppModel {
+    /// Create's save of its two rule boxes (tC6-r1 I1, m1; Note IQ7). Every merged candidate, the retry's too, takes
+    /// the boxes in `edits` as they are, and both lists are checked as Create checks them before anything is
+    /// written. `None`: a rule was refused, nothing was written, these settings are as they were and the warning is
+    /// shown. Otherwise the rules Create runs with: the published ones; with no settings file, these settings' with
+    /// the edits over them; after a failed write (warned as `save_settings` warns), this window's own, edits kept.
+    pub fn save_create_rules(&mut self, edits: &CreateRuleEdits) -> Option<CreateRules> {
+        let Some(path) = self.settings_path.clone() else {
+            let own = self.own_create_rules(edits)?;
+            let ran = CreateRules::of(&own, true);
+            self.settings.archives = own;
+            return Some(ran);
+        };
+        let outcome = self
+            .settings
+            .save_merged_finishing(&path, &mut self.settings_base, |s| {
+                create_rules_over(&mut s.archives, edits)
+            });
+        match outcome {
+            Ok(Ok(saved)) => {
+                self.settings_error = None;
+                for note in saved.notes() {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, note);
+                }
+                Some(CreateRules::of(&self.settings.archives, true))
+            }
+            Ok(Err(why)) => {
+                self.messages
+                    .notify(super::messages::Severity::Warning, why);
+                None
+            }
+            Err(e) => {
+                let text = format!("gui.toml: could not save: {e}");
+                if self.settings_error.as_ref() != Some(&text) {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, text.clone());
+                    self.settings_error = Some(text);
+                }
+                let own = self.own_create_rules(edits)?;
+                Some(CreateRules::of(&own, false))
+            }
+        }
+    }
+
+    /// These settings' rules with `edits` over them, or `None` with the warning shown.
+    fn own_create_rules(
+        &mut self,
+        edits: &CreateRuleEdits,
+    ) -> Option<crate::settings::ArchivesSettings> {
+        let mut own = self.settings.archives.clone();
+        match create_rules_over(&mut own, edits) {
+            Ok(()) => Some(own),
+            Err(why) => {
+                self.messages
+                    .notify(super::messages::Severity::Warning, why);
+                None
+            }
+        }
+    }
+
+    /// Tests: queue an export's end on the worker channel, as the export worker's last send does; the next poll
+    /// takes it. Kept here, beside the Archives close work that needs it, so `model/mod.rs` is not touched.
+    #[cfg(feature = "test-hooks")]
+    pub fn queue_export_done(&self, result: Result<engine::api::BatchSummary, String>) {
+        let _ = self.tx.send(crate::worker::WorkerMsg::ExportDone(result));
+    }
+
+    /// Tests: wait, with no poll, until the running export's `ExportDone` is on the worker channel, then queue every
+    /// message taken back in arrival order, so the next poll takes the end as the app would. False on a timeout.
+    #[cfg(feature = "test-hooks")]
+    pub fn wait_export_done_queued(&mut self, timeout: std::time::Duration) -> bool {
+        let end = Instant::now() + timeout;
+        let mut taken = Vec::new();
+        let mut done = false;
+        while !done {
+            match self
+                .rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+            {
+                Ok(msg) => {
+                    done = matches!(msg, crate::worker::WorkerMsg::ExportDone(_));
+                    taken.push(msg);
+                }
+                Err(_) => break,
+            }
+        }
+        for msg in taken {
+            let _ = self.tx.send(msg);
+        }
+        done
+    }
+}
+
+impl CreateRules {
+    fn of(a: &crate::settings::ArchivesSettings, saved: bool) -> CreateRules {
+        CreateRules {
+            exclude: a.exclude.clone(),
+            exclude_except: a.exclude_except.clone(),
+            saved,
         }
     }
 }
@@ -3949,6 +4237,30 @@ mod survey_rows_tests {
         tx.send(SurveyMsg::Done(Ok(Survey::default()))).unwrap();
         m.poll();
         assert_eq!(m.rows_built(), built + 1, "a result rebuilds the rows once");
+    }
+}
+
+#[cfg(test)]
+mod create_rules_tests {
+    use super::*;
+
+    /// Note IQ7: a list a box left alone takes from `gui.toml` is saved and run as the box reads it, so a hand-edited
+    /// rule with spaces or a blank entry runs as the box shows it. Catches a step that saves and runs the file's raw
+    /// list (the blank entry is then refused, and " *.psd " matches no file).
+    #[test]
+    fn an_untouched_list_is_taken_as_its_box_reads_it() {
+        let mut a = crate::settings::ArchivesSettings {
+            exclude: vec![" *.psd ".into(), String::new(), "source\\**".into()],
+            exclude_except: vec!["keep.psd".into()],
+            ..Default::default()
+        };
+        let edits = CreateRuleEdits {
+            exclude: None,
+            exclude_except: Some(Vec::new()),
+        };
+        assert_eq!(create_rules_over(&mut a, &edits), Ok(()));
+        assert_eq!(a.exclude, ["*.psd", "source\\**"]);
+        assert!(a.exclude_except.is_empty(), "the emptied box's edit");
     }
 }
 

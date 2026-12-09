@@ -270,6 +270,19 @@ impl GuiSettings {
         self.merge_and_publish(path, base, promote, |s, disk| s.write_over(path, disk))
     }
 
+    /// [`Self::save_merged`] whose candidate `finish` completes before it is published: on every attempt, the retry's
+    /// too, `finish` gets the freshly merged candidate, and its `Err` ends the save with nothing written (`Ok(Err)`)
+    /// and these settings and `base` as they were. Create's save puts the boxes the user edited over it there and
+    /// checks the rules as Create will (tC6-r1 I1, m1; Note IQ7).
+    pub fn save_merged_finishing<E>(
+        &mut self,
+        path: &Path,
+        base: &mut Option<MergeBase>,
+        finish: impl FnMut(&mut GuiSettings) -> Result<(), E>,
+    ) -> std::io::Result<Result<Saved, E>> {
+        self.merge_finish_publish(path, base, None, finish, |s, disk| s.write_over(path, disk))
+    }
+
     /// [`Self::save_merged_promoting`] with its publication step `publish` passed in (unit tests stand in a refusal
     /// there).
     fn merge_and_publish(
@@ -277,8 +290,22 @@ impl GuiSettings {
         path: &Path,
         base: &mut Option<MergeBase>,
         promote: Option<&Path>,
-        mut publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
+        publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
     ) -> std::io::Result<Saved> {
+        let done = |_: &mut GuiSettings| Ok::<(), std::convert::Infallible>(());
+        self.merge_finish_publish(path, base, promote, done, publish)
+            .map(|saved| saved.unwrap_or_else(|never| match never {}))
+    }
+
+    /// [`Self::merge_and_publish`] with the candidate step of [`Self::save_merged_finishing`].
+    fn merge_finish_publish<E>(
+        &mut self,
+        path: &Path,
+        base: &mut Option<MergeBase>,
+        promote: Option<&Path>,
+        mut finish: impl FnMut(&mut GuiSettings) -> Result<(), E>,
+        mut publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
+    ) -> std::io::Result<Result<Saved, E>> {
         // Each read merges into the app's own settings, never into an earlier merge, whose file values would then
         // look like the app's edits. FS-C98: the candidate stays local; the app's settings and `base` change together,
         // only once it is published, so a failed save changes nothing in memory.
@@ -288,7 +315,7 @@ impl GuiSettings {
         let mut retried = false;
         loop {
             let disk = read_disk(path)?;
-            let candidate = match (base.as_ref(), &disk) {
+            let mut candidate = match (base.as_ref(), &disk) {
                 (
                     Some((b, seen)),
                     Disk::Text {
@@ -314,13 +341,17 @@ impl GuiSettings {
                 }
                 _ => self.clone(),
             };
+            // Before `publish`, which may already move an unreadable file aside (BR8).
+            if let Err(e) = finish(&mut candidate) {
+                return Ok(Err(e));
+            }
             let (moved, outcome) = publish(&candidate, &disk)?;
             kept = kept.or(moved);
             match outcome {
                 Outcome::Done { sha256, .. } => {
                     *self = candidate.clone();
                     *base = Some((candidate, Some(sha256)));
-                    return Ok(Saved { kept, staged_left });
+                    return Ok(Ok(Saved { kept, staged_left }));
                 }
                 Outcome::NotWritten(nw) if retried => {
                     return Err(refused(&nw, staged_left.as_deref()))
@@ -613,6 +644,108 @@ mod tests {
             "{notes:?}"
         );
         assert!(GuiSettings::load(&p).0.live_encode, "the retry wrote");
+    }
+
+    /// Note IQ7: Create's candidate step runs on the retry's candidate too. Another window writes a still-pack rule
+    /// Create refuses between the first read and its publish, which is refused; the retry's merge brings that rule in
+    /// and the step stops the save. Catches a step run on the first candidate only, which publishes the retry.
+    #[test]
+    fn the_create_step_checks_the_retrys_candidate_too() {
+        use crate::model::archives::{create_rules_over, CreateRuleEdits};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let (loaded, _, hash) = GuiSettings::load_hashed(&p);
+        let mut base = Some((loaded, hash));
+        let mut theirs = GuiSettings::default();
+        theirs.archives.exclude_except = vec!["a**b".into()];
+        let edits = CreateRuleEdits {
+            exclude: Some(vec!["*.psd".into()]),
+            exclude_except: None,
+        };
+        let mut s = GuiSettings::default();
+        let (mut first, mut checked) = (true, 0);
+        let out = s
+            .merge_finish_publish(
+                &p,
+                &mut base,
+                None,
+                |c| {
+                    checked += 1;
+                    create_rules_over(&mut c.archives, &edits)
+                },
+                |c, disk| {
+                    if std::mem::take(&mut first) {
+                        theirs.save(&p)?;
+                        let refused = NotWritten {
+                            path: p.clone(),
+                            reason: NotWrittenReason::ChangedDuringExport,
+                            disk_sha256: None,
+                            staged_left: None,
+                        };
+                        return Ok((None, Outcome::NotWritten(refused)));
+                    }
+                    c.write_over(&p, disk)
+                },
+            )
+            .unwrap();
+        assert!(!first, "the stand-in refusal ran");
+        assert_eq!(checked, 2);
+        assert!(
+            out.as_ref().is_err_and(|e| e.contains("\"a**b\"")),
+            "{out:?}"
+        );
+        let file = GuiSettings::load(&p).0.archives;
+        assert_eq!(file, theirs.archives, "the retry published");
+        assert!(
+            s.archives.exclude.is_empty(),
+            "the window's settings took the edit"
+        );
+    }
+
+    /// Note IQ7: when the competing write is a rule Create takes, the retry succeeds and publishes this window's
+    /// explicit edit over the merge. Catches a retry that revalidates but drops the edit (the file would hold `[]`).
+    #[test]
+    fn a_valid_competing_write_lets_the_retry_publish_the_edit() {
+        use crate::model::archives::{create_rules_over, CreateRuleEdits};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let (loaded, _, hash) = GuiSettings::load_hashed(&p);
+        let mut base = Some((loaded, hash));
+        let mut theirs = GuiSettings::default();
+        theirs.archives.exclude = vec!["*.tga".into()];
+        let edits = CreateRuleEdits {
+            exclude: Some(vec!["*.psd".into()]),
+            exclude_except: None,
+        };
+        let mut s = GuiSettings::default();
+        let mut first = true;
+        let out = s
+            .merge_finish_publish(
+                &p,
+                &mut base,
+                None,
+                |c| create_rules_over(&mut c.archives, &edits),
+                |c, disk| {
+                    if std::mem::take(&mut first) {
+                        theirs.save(&p)?;
+                        let refused = NotWritten {
+                            path: p.clone(),
+                            reason: NotWrittenReason::ChangedDuringExport,
+                            disk_sha256: None,
+                            staged_left: None,
+                        };
+                        return Ok((None, Outcome::NotWritten(refused)));
+                    }
+                    c.write_over(&p, disk)
+                },
+            )
+            .unwrap();
+        assert!(!first, "the stand-in refusal ran");
+        assert!(out.is_ok(), "{out:?}");
+        assert_eq!(GuiSettings::load(&p).0.archives.exclude, ["*.psd"]);
+        assert_eq!(s.archives.exclude, ["*.psd"]);
     }
 
     fn list(names: &[&str]) -> toml::Value {

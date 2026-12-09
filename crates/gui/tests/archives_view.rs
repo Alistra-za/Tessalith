@@ -815,6 +815,56 @@ fn table_columns_line_up_under_their_headings() {
     );
 }
 
+/// Note IQ2: in a window narrower than the columns' minimums the table scrolls sideways, headings and rows together, so
+/// the Compressed heading and its cells can be reached and clicked.
+#[test]
+fn a_narrow_window_scrolls_the_table_to_its_last_column() {
+    let fx = Fx::new();
+    let path = uneven(&fx);
+    let mut h = harness_at(ArchivesModel::default(), 560.0);
+    h.state_mut().open(path);
+    wait(&mut h, "the sizes", done);
+    let page = h.get_by_role_and_label(Role::TextInput, FILTER_NAME).rect();
+    let before = heading_rects(&h)[4];
+    assert!(
+        before.right() > page.right() + 20.0,
+        "premise: Compressed starts out of reach, {before:?} against {page:?}"
+    );
+    let at = egui::pos2(page.center().x, heading_rects(&h)[0].center().y + 40.0);
+    h.hover_at(at);
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(-2000.0, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    // egui spreads a wheel turn over several frames.
+    h.run_steps(20);
+    h.run();
+    let heads = heading_rects(&h);
+    assert!(
+        heads[4].right() <= page.right() + 0.5 && heads[4].left() >= page.left(),
+        "Compressed after scrolling right: {:?} against the page {page:?}",
+        heads[4]
+    );
+    // Rows move with the headings: each cell starts under its heading, the last one inside the page.
+    let stored = row_names(&h);
+    for s in &stored {
+        let cells = row_labels(&h, s);
+        let (last, _) = cells.last().expect("a Compressed cell");
+        assert!(
+            (last.left() - heads[4].left()).abs() <= 1.0 && last.right() <= page.right() + 0.5,
+            "{s}: Compressed cell {last:?}, heading {:?}, page {page:?}",
+            heads[4]
+        );
+    }
+    // A pointer click on the heading sorts by it.
+    click_at(&mut h, heads[4].center(), Modifiers::NONE);
+    assert_eq!(open_of(&h).sort.0, Column::Compressed);
+}
+
 /// A click on a row's Folder, Size, Packed or Compressed cell selects the row as its name button does, Ctrl included;
 /// the name button's AccessKit Click still selects.
 #[test]
@@ -2819,8 +2869,9 @@ fn a_folder_stored_with_a_slash_is_labelled_by_its_last_part() {
 use bsa_fixture::mod_folder;
 use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
-    max_size_from_gb, CreateFailure, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH, KEPT_DEST,
-    KEPT_NAME, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST, SIZE_FORMAT, SIZE_OVER,
+    max_size_from_gb, CreateFailure, LeafKind, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH,
+    KEPT_DEST, KEPT_NAME, NOT_A_FILE_PICK, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST,
+    SIZE_FORMAT, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -5161,6 +5212,100 @@ fn a_picked_file_keys_like_the_walk() {
     assert_eq!(summary(r), [("Textures.bsa".to_string(), 1, 0, 1)]);
 }
 
+/// Picks `path` in Leave out a file…, with the leaf taken to be `kind` when given; the input is `Textures` with
+/// `Meshes\A.NIF`, and the model's note and list come back.
+fn pick_leaf(path: &str, kind: Option<LeafKind>) -> (Option<String>, Vec<String>, bool) {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let p = input.join("Meshes").join("A.NIF");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"a").unwrap();
+    std::fs::create_dir(input.join("Meshes").join("Sub")).unwrap();
+    let (mut h, _dest) = create_tab(&fx, &input);
+    h.state_mut().leaf_kind = kind;
+    dialogs(h.state(), vec![Some(input.join(path))]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    let shown = h.query_by_label(NOT_A_FILE_PICK).is_some();
+    let m = h.state();
+    (
+        m.exclude_note.clone(),
+        m.create.exclude_files.clone(),
+        shown,
+    )
+}
+
+/// A link, a folder or a missing path keys nothing and says why (a link's name could exclude a regular file that
+/// differs only by case); a regular file keys as before. Deterministic: the leaf kind is injected.
+#[test]
+fn a_picked_link_or_folder_or_missing_path_excludes_nothing() {
+    for kind in [LeafKind::Link, LeafKind::Folder, LeafKind::Missing] {
+        let (note, files, shown) = pick_leaf("Meshes/A.NIF", Some(kind));
+        assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK), "{kind:?}");
+        assert!(files.is_empty(), "{kind:?}: {files:?}");
+        assert!(shown, "{kind:?}: the warning is on screen");
+    }
+    let (note, files, _) = pick_leaf("Meshes/A.NIF", Some(LeafKind::File));
+    assert_eq!((note, files), (None, vec!["meshes\\a.nif".to_string()]));
+    let (note, files, _) = pick_leaf("Meshes/gone.nif", None);
+    assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(files.is_empty());
+    let (note, files, _) = pick_leaf("Meshes/Sub", None);
+    assert_eq!(note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(files.is_empty());
+}
+
+/// A link picked as `Meshes/a.nif` keys nothing, and Create still stores the regular `Meshes/A.NIF` beside it.
+#[test]
+fn a_picked_link_leaves_its_case_twin_in_the_archive() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let p = input.join("Meshes").join("A.NIF");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b"a").unwrap();
+    let (mut h, dest) = create_tab(&fx, &input);
+    h.state_mut().leaf_kind = Some(LeafKind::Link);
+    dialogs(h.state(), vec![Some(input.join("Meshes").join("a.nif"))]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert!(h.state().create.exclude_files.is_empty());
+    run_create(&mut h);
+    create_ok(h.state());
+    let archive = vfs::archive::Archive::open(&dest.join("Textures.bsa")).unwrap();
+    let names: Vec<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(names, ["meshes\\a.nif"]);
+}
+
+/// The same with a real file symlink; skips, saying why, where the runner cannot make one.
+#[test]
+fn a_picked_real_file_link_excludes_nothing() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let meshes = input.join("Meshes");
+    std::fs::create_dir_all(&meshes).unwrap();
+    std::fs::write(meshes.join("real.nif"), b"a").unwrap();
+    let link = meshes.join("link.nif");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(meshes.join("real.nif"), &link);
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(meshes.join("real.nif"), &link);
+    if let Err(e) = made {
+        eprintln!("skipped: this runner cannot make a file symlink ({e})");
+        return;
+    }
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(h.state(), vec![Some(link)]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert!(h.state().create.exclude_files.is_empty());
+    h.get_by_label(NOT_A_FILE_PICK);
+}
+
 #[test]
 fn picks_last_one_run() {
     let fx = Fx::new();
@@ -5576,6 +5721,189 @@ fn a_create_keeps_another_windows_rules_when_its_boxes_are_untouched() {
     assert_eq!(options.exclude_except, ["keep.psd"]);
     release.send(()).unwrap();
     wait(&mut b, "the create", created);
+
+    // tC6-r1 I1: B changes both rules; A types its leave-out rule away and back to the text it saved (the merge base
+    // too) and leaves its still-pack box alone.
+    let b_rules = |b: &mut Ha, exclude: &[&str], except: &[&str]| {
+        let m = &mut b.state_mut().model;
+        m.settings.archives.exclude = exclude.iter().map(|s| s.to_string()).collect();
+        m.settings.archives.exclude_except = except.iter().map(|s| s.to_string()).collect();
+        m.save_settings();
+    };
+    b_rules(&mut b, &["*.tga"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        rules(&["*.tga"], &["*.dds"]),
+        "premise"
+    );
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.bmp"]);
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    let held_options = |a: &mut Ha, dest: &str| {
+        set_dest(a, fx.dir.path().join(dest));
+        let release = held_create(a, |app: &mut SdcApp, hold| {
+            hold_page(&mut app.archives, hold)
+        });
+        let Job::Creating { options, .. } = &a.state().archives.job else {
+            panic!("the create is not running");
+        };
+        let ran = (options.exclude.clone(), options.exclude_except.clone());
+        release.send(()).unwrap();
+        wait(a, "the create", created);
+        ran
+    };
+    let ran = held_options(&mut a, "out-a2");
+    let mine = rules(&["*.psd"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        mine,
+        "A's edit wins; B's rule stays in A's untouched box"
+    );
+    assert_eq!(ran, (mine.exclude.clone(), mine.exclude_except.clone()));
+
+    // A7: that save took A's edit, so A's next Create, with the box untouched since, takes B's newer rule.
+    b_rules(&mut b, &["*.png"], &["*.dds"]);
+    let ran = held_options(&mut a, "out-a3");
+    let theirs = rules(&["*.png"], &["*.dds"]);
+    assert_eq!(
+        saved(&path).archives,
+        theirs,
+        "A's saved edit is not an edit any more"
+    );
+    assert_eq!(ran, (theirs.exclude.clone(), theirs.exclude_except.clone()));
+}
+
+/// Points the app's Create at a fresh destination, where a run asks no replacement question.
+fn set_dest(h: &mut Ha, dest: PathBuf) {
+    h.state_mut().archives.create.dest = Some(dest);
+    h.run_steps(3);
+    wait(h, "the count", count_done);
+}
+
+/// tC6-r1 I1: a box typed empty again is an edit, and its empty list wins over another window's rules.
+#[test]
+fn an_emptied_rule_box_wins_over_another_windows_rules() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["*.tga"], &["*.dds"]);
+    b.save_settings();
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &[]);
+    wait(&mut a, "the count", ready);
+    let release = held_create(&mut a, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, rules(&[], &["*.dds"]));
+    let Job::Creating { options, .. } = &a.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert!(options.exclude.is_empty(), "{:?}", options.exclude);
+    assert_eq!(options.exclude_except, ["*.dds"]);
+    release.send(()).unwrap();
+    wait(&mut a, "the create", created);
+}
+
+/// How the warning of a Create that a saved rule stopped starts.
+const CREATE_REFUSED: &str = "Create did not start";
+
+/// tC6-r1 m1: a rule Create refuses, saved by another window in a box this one left alone, stops the Create before
+/// `gui.toml` is written, and says so; this window's edit is kept for the next Create.
+#[test]
+fn a_refused_rule_from_another_window_writes_nothing() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["*.tga"], &["a**b"]);
+    b.save_settings();
+    assert_eq!(saved(&path).archives.exclude_except, ["a**b"], "premise");
+    retype(&mut a, Role::MultilineTextInput, EXCLUDE_NAME, &["*.psd"]);
+    wait(&mut a, "the count", ready);
+    let before = std::fs::read(&path).unwrap();
+    a.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    a.run_steps(3);
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "gui.toml was written"
+    );
+    // A pin: the run's own check refused the copied rule before this change too.
+    assert!(
+        matches!(a.state().archives.job, Job::Idle),
+        "a pack started"
+    );
+    // A Label's text is its AccessKit value.
+    let shown = a
+        .get_by_label_contains(CREATE_REFUSED)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains("\"But still pack\"") && shown.contains("\"a**b\""),
+        "{shown}"
+    );
+    // A8: the refused Create's edit stays out of the window's settings, so a later unrelated save does not publish it.
+    let a_model = &mut a.state_mut().model;
+    a_model
+        .settings
+        .push_recent(PathBuf::from("D:\\Mods\\FromA"));
+    a_model.save_settings();
+    assert_eq!(saved(&path).archives, rules(&["*.tga"], &["a**b"]));
+
+    // B saves a rule Create takes; A's edit, kept through the refusal, still wins.
+    b.settings.archives.exclude_except = vec!["keep.psd".into()];
+    b.save_settings();
+    let release = held_create(&mut a, |app: &mut SdcApp, hold| {
+        hold_page(&mut app.archives, hold)
+    });
+    assert_eq!(saved(&path).archives, rules(&["*.psd"], &["keep.psd"]));
+    let Job::Creating { options, .. } = &a.state().archives.job else {
+        panic!("the create is not running");
+    };
+    assert_eq!(options.exclude, ["*.psd"]);
+    assert_eq!(options.exclude_except, ["keep.psd"]);
+    release.send(()).unwrap();
+    wait(&mut a, "the create", created);
+}
+
+/// tC6-r1 m1: the same refusal when the rule sits in "Leave out" and this window edited only "But still pack".
+#[test]
+fn a_refused_leave_out_rule_from_another_window_writes_nothing() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let path = fx.dir.path().join("gui.toml");
+    GuiSettings::default().save(&path).unwrap();
+    let mut a = app_create(&path, &input, &fx.dir.path().join("out"));
+    let mut b = model_on(&path);
+    b.settings.archives = rules(&["a**b"], &["*.tga"]);
+    b.save_settings();
+    assert_eq!(saved(&path).archives.exclude, ["a**b"], "premise");
+    retype(&mut a, Role::MultilineTextInput, EXCEPT_NAME, &["*.psd"]);
+    wait(&mut a, "the count", ready);
+    let before = std::fs::read(&path).unwrap();
+    a.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    a.run_steps(3);
+    assert!(
+        std::fs::read(&path).unwrap() == before,
+        "gui.toml was written"
+    );
+    assert!(
+        matches!(a.state().archives.job, Job::Idle),
+        "a pack started"
+    );
+    let shown = a
+        .get_by_label_contains(CREATE_REFUSED)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(
+        shown.contains("\"Leave out\"") && shown.contains("\"a**b\""),
+        "{shown}"
+    );
 }
 
 #[test]

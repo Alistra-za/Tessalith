@@ -162,7 +162,7 @@ fn cpu_first() -> egui_wgpu::NativeAdapterSelectorMethod {
     })
 }
 
-/// The real `SdcApp` through `eframe::App::ui`, with the app's device setup on kittest's adapter and the manifest's
+/// The real `SdcApp` through `eframe::App::logic` and `ui`, with the app's device setup on kittest's adapter and the manifest's
 /// render settings.
 pub fn harness(m: AppModel) -> H {
     let mut setup = sdc_gui::render::wgpu_configuration().wgpu_setup;
@@ -216,11 +216,24 @@ fn build(mut app: SdcApp, rs: Option<egui_wgpu::RenderState>, mut restore: bool)
             if std::mem::take(&mut restore) {
                 app.restore_ctx(ui.ctx());
             }
+            // eframe's drawn root pass (`EpiIntegration::update`) runs both hooks in this order.
+            eframe::App::logic(app, ui.ctx(), &mut frame);
             eframe::App::ui(app, ui, &mut frame);
         },
         app,
     );
     h
+}
+
+/// One `App::logic` pass with no `App::ui`, as eframe 0.37 runs the root viewport while it is minimized
+/// (`EpiIntegration::update_logic_only`): `raw` reaches the app's own context, and the viewport commands it sent come
+/// back instead of the harness output.
+pub fn logic_only(h: &mut H, raw: &egui::RawInput) -> egui::LogicOutput {
+    let ctx = h.ctx.clone();
+    let mut frame = eframe::Frame::_new_kittest();
+    ctx.run_logic(raw, |ctx| {
+        eframe::App::logic(h.state_mut(), ctx, &mut frame)
+    })
 }
 
 /// `harness` without wgpu: the same size, pixels per point, theme, OS and fonts, for runs that need no pixels from

@@ -44,8 +44,6 @@ pub struct SdcApp {
     pub meshes: crate::model::meshes::MeshesModel,
     /// The Archives view (Note IL4).
     pub archives: crate::model::archives::ArchivesModel,
-    /// The last loaded or saved text of the leave-out and still-pack boxes.
-    last_archive_rule_text: (String, String),
     pub state: crate::ui::State,
     /// The GPU state, `None` when eframe found no usable adapter (the preview is then off).
     pub render_state: Option<egui_wgpu::RenderState>,
@@ -65,6 +63,9 @@ pub struct SdcApp {
     hdri_taken: Option<std::path::PathBuf>,
     /// `model.folder_epoch` as the last frame saw it: an open that started since leaves Archives (Note IL4).
     seen_folder_epoch: u64,
+    /// A close that `logic` held because its poll ended a job: the next `ui` does that job's follow-up work, then
+    /// closes if nothing holds the close (Note IQ4, ruling C11).
+    close_wanted: bool,
     /// Test seam (the UI driver, Note HM3): `Some` records Explorer requests instead of spawning explorer.exe.
     #[cfg(feature = "test-hooks")]
     pub shell_log: Option<Vec<crate::model::shell::ShellRequest>>,
@@ -103,12 +104,9 @@ impl SdcApp {
             crate::model::archives::ArchivesModel::from_settings(&model.settings.archives);
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
+            close_wanted: false,
             model,
             meshes,
-            last_archive_rule_text: (
-                archives.create.exclude_text.clone(),
-                archives.create.except_text.clone(),
-            ),
             archives,
             state: crate::ui::State {
                 set3d,
@@ -128,30 +126,33 @@ impl SdcApp {
         }
     }
 
+    /// `exclude` and `except` are the boxes' rules; only a box the user edited puts its own over the saved rules
+    /// (Note IQ7).
     fn start_archive_create(&mut self, exclude: Vec<String>, except: Vec<String>) {
+        let draft = &self.archives.create;
+        let edits = crate::model::archives::CreateRuleEdits {
+            exclude: draft.exclude_edited.then_some(exclude),
+            exclude_except: draft.except_edited.then_some(except),
+        };
+        let Some(rules) = self.model.save_create_rules(&edits) else {
+            return;
+        };
         let draft = &mut self.archives.create;
-        let (last_exclude, last_except) = &mut self.last_archive_rule_text;
-        let saved = &mut self.model.settings.archives;
-        if draft.exclude_text != *last_exclude {
-            saved.exclude.clone_from(&exclude);
+        if rules.saved {
+            draft.exclude_edited = false;
+            draft.except_edited = false;
         }
-        if draft.except_text != *last_except {
-            saved.exclude_except.clone_from(&except);
-        }
-        self.model.save_settings();
         // The save can also bring in rules from another window.
-        let saved = &self.model.settings.archives;
-        if saved.exclude != exclude {
-            draft.exclude_text = saved.exclude.join("\n");
+        if crate::model::archives::rule_lines(&draft.exclude_text) != rules.exclude {
+            draft.exclude_text = rules.exclude.join("\n");
         }
-        if saved.exclude_except != except {
-            draft.except_text = saved.exclude_except.join("\n");
+        if crate::model::archives::rule_lines(&draft.except_text) != rules.exclude_except {
+            draft.except_text = rules.exclude_except.join("\n");
         }
-        last_exclude.clone_from(&draft.exclude_text);
-        last_except.clone_from(&draft.except_text);
         self.archives
             .set_recent(&self.model.settings.archives.recent);
-        self.archives.start_create();
+        self.archives
+            .start_create_with(rules.exclude, rules.exclude_except);
     }
 
     /// Puts the saved panel widths and the Textures | Meshes view into egui, and the OS's reduced-motion setting
@@ -418,6 +419,41 @@ impl SdcApp {
         self.archives.recheck_project_export();
     }
 
+    /// The jobs whose end a close waits on: the export, Pack, and the Archives job.
+    fn jobs_running(&self) -> [bool; 3] {
+        [
+            self.model.export.running.is_some(),
+            self.model.pack.running(),
+            self.archives.job_running(),
+        ]
+    }
+
+    /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`): true when something holds
+    /// the close, after raising its question or showing its report.
+    fn close_held(&mut self, ctx: &egui::Context) -> bool {
+        if self.archives.blocks_close() {
+            crate::ui::header::set_archives_view(ctx, true);
+            return true;
+        }
+        !self.model.request_close()
+    }
+
+    fn pack_dialog_up(&self) -> bool {
+        use crate::model::Dialog;
+        matches!(self.model.dialog, Some(Dialog::Pack | Dialog::PackRunning))
+    }
+
+    /// tB3 I4 (Note IQ6): the Pack overlay waits, its dialog kept, under the Archives close question, and (ruling C12)
+    /// while Archives shows Create with a recovery report on it, until that report is dismissed or left. Under the
+    /// report only the Pack draft waits (ruling C14): Pack's close question draws above the report, to be answered.
+    fn pack_waits(&self, ctx: &egui::Context) -> bool {
+        let report = crate::ui::header::archives_view_active(ctx)
+            && self.archives.tab == crate::model::archives::PageTab::Create
+            && self.archives.recovery_report_up();
+        (self.archives.close_question && self.pack_dialog_up())
+            || (report && matches!(self.model.dialog, Some(crate::model::Dialog::Pack)))
+    }
+
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
         use crate::model::Dialog;
         let ctx = ui.ctx();
@@ -460,6 +496,34 @@ impl SdcApp {
 }
 
 impl eframe::App for SdcApp {
+    /// The window's close guard. eframe 0.37 runs only this hook for a minimized root viewport and decides the close
+    /// from its commands alone, so a guard in `ui` would let that close through (tB3 I1, Note IQ4).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        // A Pack, export, extract or Create result already queued ends its job before the close is judged; otherwise the
+        // next poll would replace the question it raised and swallow the close (Note IQ4). `ui` polls again on a drawn
+        // frame, which takes only what arrived since.
+        let running = self.jobs_running();
+        self.model.poll();
+        self.archives.poll();
+        // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
+        // next drawn frame, which closes once that is done (ruling C11).
+        let now = self.jobs_running();
+        if running.iter().zip(now).any(|(&was, is)| was && !is) {
+            self.close_wanted = true;
+        }
+        let held = self.close_wanted || self.close_held(ctx);
+        if held {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Whatever holds the close asks a question, which a minimized window would hide (ruling C2).
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Note DN: the last frame lost the device; this frame's paint would panic.
         if crate::crash_log::device_lost() {
@@ -478,17 +542,9 @@ impl eframe::App for SdcApp {
             ctx.request_repaint_after(left);
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) {
-            // Note IL4: a running archive job holds the close first; its question is on the Archives page.
-            if self.archives.blocks_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                crate::ui::header::set_archives_view(&ctx, true);
-            } else if !self.model.request_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            }
-        }
         // The export that was in the way of a close has ended; close again (unsaved edits still ask).
         if self.model.take_close_ready() {
+            self.close_wanted = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // Folders (or files, which stand for their folder) dropped on the Meshes view open like Open folder (spec
@@ -653,6 +709,12 @@ impl eframe::App for SdcApp {
         self.archives
             .set_project_export(self.model.project_export_ref());
         self.archives.poll();
+        // Ruling C12: a recovery report also goes to the Messages log once, with the paths it names.
+        if let Some(report) = self.archives.take_recovery_log() {
+            self.model
+                .messages
+                .log(crate::model::messages::Severity::Warning, report);
+        }
         // Note IN14: saved in whichever view the open lands, as the rules are on a Create.
         // A path the file cannot hold is not remembered: it would send every later merge down its fallback.
         if let Some(opened) = self
@@ -667,7 +729,15 @@ impl eframe::App for SdcApp {
             .set_recent(&self.model.settings.archives.recent);
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
-        if self.archives.take_close_ready() && self.model.request_close() {
+        if self.archives.take_close_ready() {
+            self.close_wanted = false;
+            if self.model.request_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        // Ruling C11: the close `logic` held for a job's end, now that this frame's polls and the follow-up work above
+        // are done. It closes once, here, unless the ordinary checks hold it (they ask, or show a recovery report).
+        if std::mem::take(&mut self.close_wanted) && !self.close_held(&ctx) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         // S-shader-10: a finished scan may change what the meshes report (re-plans when the evidence changed).
@@ -700,6 +770,14 @@ impl eframe::App for SdcApp {
             self.seen_folder_epoch = self.model.folder_epoch;
             crate::ui::header::set_archives_view(&ctx, false);
         }
+        // fix-r1 F5 (Note IQ5): a recovery report that kept the window open is shown on the frame it lands, from any
+        // view; the inner Create tab alone would leave it unseen behind Textures or Meshes.
+        if self.archives.take_show_create() {
+            crate::ui::header::set_archives_view(&ctx, true);
+        }
+        // Before any view draws, and from the frame's start, so the key or click that answers the question never
+        // reaches Pack as well; it holds in every view while the question waits (Note IQ6).
+        crate::ui::dialogs::set_pack_waits(&ctx, self.pack_waits(&ctx));
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in
             // Textures, then the view; no project line and no "no project" banner.
@@ -712,7 +790,7 @@ impl eframe::App for SdcApp {
             let modal = |s: &Self| {
                 s.model.nav.palette.is_some()
                     || s.model.nav.sheet
-                    || s.model.dialog.is_some()
+                    || (s.model.dialog.is_some() && !s.pack_waits(&ctx))
                     || s.model.picker.busy()
             };
             // Before the shared header registers: a focused header tab queues its neighbour as the Tab target.
@@ -723,7 +801,8 @@ impl eframe::App for SdcApp {
             crate::ui::bottom::draw(ui, &mut self.model, &mut self.state.drawer, false);
             self.archives.set_modal_above(modal(self));
             crate::ui::archives::show(ui, &mut self.archives);
-            // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts.
+            // A Create the tab accepts: its rules go to `gui.toml` first, then the run starts with the rules saved; a
+            // saved rule Create refuses writes and starts nothing (Note IQ7).
             if let Some((exclude, exclude_except)) = self.archives.take_create_request() {
                 self.start_archive_create(exclude, exclude_except);
             }
@@ -748,6 +827,10 @@ impl eframe::App for SdcApp {
             }
             if self.model.centre_over_meshes {
                 crate::ui::scan_feedback(ui, &mut self.meshes);
+            } else {
+                // `scan_feedback` takes one parent id; the plain view keeps the slot so the bottom strip's ids (the Files
+                // button) are the same with or without a docked tool, and keyboard focus survives the toggle.
+                ui.skip_ahead_auto_ids(1);
             }
             crate::ui::record_centre_rect(ui);
             let nif_preview = !self.model.centre_over_meshes && self.meshes.selected_nif.is_some();
