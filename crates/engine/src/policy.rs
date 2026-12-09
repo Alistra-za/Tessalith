@@ -1637,6 +1637,9 @@ pub struct ResolvedJob {
     /// The destination's layered 1-bit-alpha flag before BC3 storage forced it off (Note NH6).
     #[serde(skip)]
     pub bc1_alpha_before_storage: Option<bool>,
+    /// Note IP2, pbr-bc5-borrowed-item: a set that is not PBR reads this file through a shared Normal slot.
+    #[serde(skip)]
+    pub read_by_non_pbr: bool,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
     /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
     /// as it was.
@@ -2749,6 +2752,7 @@ fn packing_input_job(
         unknown_suffix: false,
         format_from_preset: false,
         bc1_alpha_before_storage: None,
+        read_by_non_pbr: false,
         hdr_source: false,
     }
 }
@@ -2982,6 +2986,7 @@ pub fn resolve_decided_inheriting(
                 unknown_suffix,
                 format_from_preset: false,
                 bc1_alpha_before_storage: None,
+                read_by_non_pbr: false,
                 hdr_source: is_hdr_source(f),
             };
         }
@@ -3118,15 +3123,18 @@ pub fn resolve_decided_inheriting(
         unknown_suffix,
         format_from_preset,
         bc1_alpha_before_storage,
+        read_by_non_pbr: false,
         hdr_source,
     }
 }
 
-/// Note IP2: a BC5 `pbr_normal` of a lender set that a set which is not PBR also reads through a shared Normal slot
-/// raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does, in every status but a packing input's. The job was
-/// resolved under its own set's pick, so the borrower changes nothing else; the acknowledgement and a Ready or Blocked
-/// status are settled again here.
+/// Note IP2: a file that a set which is not PBR also reads through a shared Normal slot gets `read_by_non_pbr`, in
+/// any format. A BC5 `pbr_normal` among them raises `FMT-BC5-NORMAL`, as one whose own set is not PBR does, in every
+/// status but a packing input's. The job was resolved under its own set's pick, so the borrower changes nothing else;
+/// the acknowledgement and a Ready or Blocked status are settled again here.
 pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
+    // Before the guards: the pickers hide BC5 on a BC7 lender too (`hides_format`).
+    job.read_by_non_pbr = true;
     let p = &job.profile;
     if p.subtype != Subtype::PbrNormal
         || p.format != Format::Bc5

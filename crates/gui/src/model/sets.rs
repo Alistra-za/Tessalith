@@ -2549,21 +2549,33 @@ pub fn shared_roughness(m: &AppModel) -> Vec<engine::api::SharedRoughness> {
 /// Borrower id → owner id for every set whose Normal slot borrows another set's `_n` (DECISIONS Note R
 /// M4-final-1). The engine bakes the borrower's own roughness member from that `_n`. Empty off `cs`.
 pub fn borrowed_normal(m: &AppModel) -> BTreeMap<String, String> {
+    borrowed_normals(m).0
+}
+
+/// `borrowed_normal` and, from the same walk, borrower id → the input of the item its Normal slot reads
+/// (`BatchRequest::borrowed_normal_input`, Note IP2, pbr-bc5-borrowed-item). A borrower whose item has no job yet gets
+/// no input entry, so the engine checks every member of its lender. Both are empty off `cs`.
+pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<String, PathBuf>) {
+    let mut owners = BTreeMap::new();
+    let mut inputs = BTreeMap::new();
     if m.target != Target::Cs {
-        return BTreeMap::new();
+        return (owners, inputs);
     }
     let views = views(m);
-    views
-        .iter()
-        .filter_map(|v| match v.slots.get(&SlotKind::Normal) {
-            Some(SlotFill::Borrowed { from, .. }) => {
-                // The owner's id as the engine knows it (`from` is matched case-insensitively in `set_views`).
-                let owner = views.iter().find(|o| same_id(&o.id, from))?;
-                Some((v.id.clone(), owner.id.clone()))
-            }
-            _ => None,
-        })
-        .collect()
+    for v in views.iter() {
+        let Some(SlotFill::Borrowed { from, item }) = v.slots.get(&SlotKind::Normal) else {
+            continue;
+        };
+        // The owner's id as the engine knows it (`from` is matched case-insensitively in `set_views`).
+        let Some(owner) = views.iter().find(|o| same_id(&o.id, from)) else {
+            continue;
+        };
+        owners.insert(v.id.clone(), owner.id.clone());
+        if let Some(j) = m.item(item).and_then(|i| i.job.as_ref()) {
+            inputs.insert(v.id.clone(), j.input.clone());
+        }
+    }
+    (owners, inputs)
 }
 
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).

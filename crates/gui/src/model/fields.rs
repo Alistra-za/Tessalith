@@ -550,18 +550,21 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
 }
 
 /// Note IP2: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or BC5
-/// on a `pbr_normal` whose set's shader does not rebuild Z from it (Advanced Skin, vanilla lighting). The Presets
-/// editor has no set, so it uses the profile-only rule.
+/// on a `pbr_normal` read by a shader that does not rebuild Z from it (Advanced Skin, vanilla lighting): its own
+/// set's, or a borrower's through a shared Normal slot (`read_by_non_pbr`, pbr-bc5-borrowed-item). Runs per Format
+/// option on every frame, so it reads flags on the job only. The Presets editor has no set, so it uses the
+/// profile-only rule.
 pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
     let p = &job.profile;
     keeps_length(p, format)
         || (p.subtype == Subtype::PbrNormal
             && format == Format::Bc5
             && p.target == Target::Cs
-            && job
-                .shader
-                .as_ref()
-                .is_some_and(|s| !s.shader.is_pbr_family()))
+            && (job.read_by_non_pbr
+                || job
+                    .shader
+                    .as_ref()
+                    .is_some_and(|s| !s.shader.is_pbr_family())))
 }
 
 /// The texture panel's Format choices (Note HI11, HI12): one per format in `encoding_options`' order, labelled by its

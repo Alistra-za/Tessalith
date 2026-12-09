@@ -1470,19 +1470,100 @@ fn bc5_lent_to(
 #[test]
 fn a_bc5_pbr_n_lent_to_a_non_pbr_set_still_blocks() {
     use engine::shader::Shader;
-    let lent = |shader| {
-        codes(&bc5_lent_to(
-            shader,
-            &[],
-            AcceptSuggestions::High,
-            "cloak_n.png",
-        ))
-    };
+    let lent = |shader| bc5_lent_to(shader, &[], AcceptSuggestions::High, "cloak_n.png");
     for shader in [Shader::AdvancedSkin, Shader::Default] {
-        assert!(lent(shader).contains(&Code::FmtBc5Normal), "{shader:?}");
+        let n = lent(shader);
+        assert!(codes(&n).contains(&Code::FmtBc5Normal), "{shader:?}");
+        assert_eq!(
+            n.status,
+            JobStatus::Blocked {
+                codes: vec![Code::FmtBc5Normal]
+            },
+            "{shader:?}"
+        );
     }
     let ok = lent(Shader::Pbr);
-    assert!(!ok.contains(&Code::FmtBc5Normal), "{ok:?}");
+    assert!(
+        !codes(&ok).contains(&Code::FmtBc5Normal),
+        "{:?}",
+        ok.warnings
+    );
+    assert_eq!(ok.status, JobStatus::Ready);
+}
+
+/// pbr-bc5-borrowed-item: a lender `02/cloak` with two BC5 `pbr_normal`s and an Advanced Skin borrower. The borrower's
+/// `borrowed_normal_input` names the member its Normal slot reads, and only that one gets FMT-BC5-NORMAL; with no entry
+/// every member carries it (the set-wide fallback).
+#[test]
+fn a_bc5_block_names_only_the_borrowed_normal() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let (lender, borrower) = ("textures/pbr/02/cloak", "textures/pbr/07/cloak");
+    let second = "textures/pbr/02/cloak_b_n.png";
+    let mut r = req(
+        d.path(),
+        &[
+            "file:**/02/cloak_n.png.format=bc5",
+            "file:**/02/cloak_b_n.png.subtype=pbr_normal",
+            "file:**/02/cloak_b_n.png.format=bc5",
+        ],
+    );
+    normal(d.path(), &format!("{lender}_n.png"), 64, 64);
+    normal(d.path(), second, 64, 64);
+    gray(d.path(), &format!("{lender}_d.png"), 100);
+    gray(d.path(), &format!("{borrower}_d.png"), 100);
+    r.set_edits.push(SetEdit::Move {
+        file: second.into(),
+        to: lender.into(),
+    });
+    r.set_shaders.insert(lender.into(), Shader::Pbr);
+    r.set_shaders.insert(borrower.into(), Shader::AdvancedSkin);
+    r.borrowed_normal.insert(borrower.into(), lender.into());
+    let both = ["02/cloak_n.png", "02/cloak_b_n.png"];
+    let (p, _) = plan(r.clone());
+    for t in both {
+        let n = job(&p, t);
+        assert_eq!(n.set_key, job(&p, both[0]).set_key, "{t}");
+        assert_eq!(
+            n.profile.subtype,
+            Subtype::PbrNormal,
+            "{t}: {:?}",
+            n.warnings
+        );
+        assert_eq!(n.profile.format, Format::Bc5, "{t}");
+        assert!(codes(n).contains(&Code::FmtBc5Normal), "fallback {t}");
+    }
+    let mut wrong = vec![];
+    for named in both {
+        let mut r = r.clone();
+        r.borrowed_normal_input
+            .insert(borrower.into(), job(&p, named).input.clone());
+        let (p, _) = plan(r);
+        for t in both {
+            if codes(job(&p, t)).contains(&Code::FmtBc5Normal) != (t == named) {
+                wrong.push(format!("lent {named}, {t}: {:?}", codes(job(&p, t))));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// pbr-bc5-borrowed-item: the lent file is a planning input, so a fast re-plan never reuses a skeleton planned for the
+/// old one.
+#[test]
+fn the_request_signature_covers_the_lent_file() {
+    let d = tempfile::tempdir().unwrap();
+    let borrower = "textures/pbr/07/cloak";
+    let mut a = req(d.path(), &[]);
+    a.borrowed_normal
+        .insert(borrower.into(), "textures/pbr/02/cloak".into());
+    let mut b = a.clone();
+    let lent = |name: &str| d.path().join("in/textures/pbr/02").join(name);
+    a.borrowed_normal_input
+        .insert(borrower.into(), lent("cloak_n.png"));
+    b.borrowed_normal_input
+        .insert(borrower.into(), lent("cloak_b_n.png"));
+    assert_ne!(a.sig_without_files(), b.sig_without_files());
 }
 
 /// Note IP2: an Error or Unresolved status outranks the borrower's block (`resolve_decided`'s precedence), so the

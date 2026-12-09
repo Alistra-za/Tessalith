@@ -158,6 +158,10 @@ pub struct BatchRequest {
     /// GUI (DECISIONS Note R M4-final-1): borrower set id → the id of the set whose `_n` its Normal slot borrows. The
     /// engine bakes the borrower's own roughness member from that `_n`, under every usual bake rule. Empty for the CLI.
     pub borrowed_normal: BTreeMap<String, String>,
+    /// GUI: borrower set id → the input path of the lender member its Normal slot reads (Note IP2,
+    /// pbr-bc5-borrowed-item). A borrower with no entry is checked against every member of the lender set. Empty for
+    /// the CLI, which sends no borrowers (`borrowed_normal` is empty too).
+    pub borrowed_normal_input: BTreeMap<String, PathBuf>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
     pub set_shaders: BTreeMap<String, Shader>,
@@ -261,6 +265,7 @@ impl BatchRequest {
             shared_roughness: BTreeSet::new(),
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
+            borrowed_normal_input: BTreeMap::new(),
             set_shaders: BTreeMap::new(),
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
@@ -342,6 +347,7 @@ impl BatchRequest {
             shared_roughness,
             shared_roughness_groups,
             borrowed_normal,
+            borrowed_normal_input,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -368,7 +374,7 @@ impl BatchRequest {
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 34] = [
+        let fields: [&dyn std::fmt::Debug; 35] = [
             inputs,
             output_root,
             target,
@@ -386,6 +392,7 @@ impl BatchRequest {
             shared_roughness,
             shared_roughness_groups,
             borrowed_normal,
+            borrowed_normal_input,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -3371,18 +3378,27 @@ impl Engine {
             .collect();
         // 6c. Re-resolve the members of a set whose shader changes member defaults, of a chosen-skin set (DV1) and of a
         // set read with `f` (Fuzz-1a), and every cs fuzz map (its reading follows the pick).
-        // Note IP2: a borrower reads the lender's finished `_n` under its own shader. The lender sets a non-PBR
-        // borrower reads from; the lender itself resolves under its own pick.
-        let read_by_non_pbr: BTreeSet<String> = req
-            .borrowed_normal
-            .iter()
-            .filter(|(b, _)| {
-                picks
-                    .get(&crate::sets::set_key(&req.output_root, b))
-                    .is_some_and(|p| !p.shader.is_pbr_family())
-            })
-            .map(|(_, o)| crate::sets::set_key(&req.output_root, o))
-            .collect();
+        // Note IP2 (pbr-bc5-borrowed-item): a borrower reads the lender's finished `_n` under its own shader. A
+        // non-PBR borrower reads its lent file, or, when the request names none, any member of its lender set; the
+        // lender itself resolves under its own pick.
+        let mut lent_inputs: BTreeSet<&Path> = BTreeSet::new();
+        let mut lent_sets: BTreeSet<String> = BTreeSet::new();
+        for (b, o) in &req.borrowed_normal {
+            let non_pbr = picks
+                .get(&crate::sets::set_key(&req.output_root, b))
+                .is_some_and(|p| !p.shader.is_pbr_family());
+            if !non_pbr {
+                continue;
+            }
+            match req.borrowed_normal_input.get(b) {
+                Some(input) => {
+                    lent_inputs.insert(input.as_path());
+                }
+                None => {
+                    lent_sets.insert(crate::sets::set_key(&req.output_root, o));
+                }
+            }
+        }
         let mut jobs = vec![];
         for (mut old, (wi, a, info)) in pass1_jobs.into_iter().zip(pass1) {
             // PBR grass design §4.4: the albedo's corner texel against CS's grass shadow-pass detector, judged on the
@@ -3419,7 +3435,8 @@ impl Engine {
             // Note IP1, IP2: pass 1 had no pick, and BC5 on a `pbr_normal` passes only where every set that reads the
             // finished `_n` is PBR. The owner's own pick that is not PBR changes the resolve; a borrower's only adds
             // the block afterwards (`block_bc5_read_beyond_owner`).
-            let read_elsewhere = read_by_non_pbr.contains(&old.set_key);
+            let read_elsewhere =
+                lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && old.profile.format == Format::Bc5
                 && picks
@@ -5770,6 +5787,7 @@ mod tests {
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
             hdr_source: false,
         }
     }
@@ -5979,6 +5997,7 @@ mod tests {
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
             hdr_source: false,
         };
         let texels = 48 * 40;
@@ -8133,6 +8152,7 @@ mod tests {
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
             hdr_source: false,
         };
         assert_eq!(job0.profile.format, Format::Bc7);
@@ -8882,6 +8902,7 @@ mod tests {
                 unknown_suffix: false,
                 format_from_preset: false,
                 bc1_alpha_before_storage: None,
+                read_by_non_pbr: false,
                 hdr_source: false,
             });
         }
@@ -9127,6 +9148,7 @@ mod tests {
                 unknown_suffix: false,
                 format_from_preset: false,
                 bc1_alpha_before_storage: None,
+                read_by_non_pbr: false,
                 hdr_source: false,
             });
         }
@@ -9217,6 +9239,7 @@ mod tests {
             unknown_suffix: false,
             format_from_preset: false,
             bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
             hdr_source: false,
         };
         std::fs::write(&job.output, b"dds").unwrap();

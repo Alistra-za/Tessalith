@@ -537,6 +537,10 @@ struct EngineInputs {
     output_paths: std::collections::BTreeMap<engine::sets::OutputKey, PathBuf>,
     shared_roughness: Vec<engine::api::SharedRoughness>,
     borrowed_normal: std::collections::BTreeMap<String, String>,
+    // pbr-bc5-borrowed-item: a plan that changes a type can move the borrow to another file, and the settled plan must
+    // block that file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not
+    // rely on that (ruling 341-C6).
+    borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
@@ -549,11 +553,13 @@ struct EngineInputs {
 impl EngineInputs {
     fn of(m: &AppModel) -> Self {
         let (set_edits, output_paths) = sets::engine_inputs(m);
+        let (borrowed_normal, borrowed_normal_input) = sets::borrowed_normals(m);
         EngineInputs {
             set_edits,
             output_paths,
             shared_roughness: sets::shared_roughness(m),
-            borrowed_normal: sets::borrowed_normal(m),
+            borrowed_normal,
+            borrowed_normal_input,
             set_shaders: sets::set_shaders(m),
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
@@ -1971,7 +1977,7 @@ impl AppModel {
         req.set_edits = edits;
         req.output_paths = paths;
         req.shared_roughness_groups = sets::shared_roughness(self);
-        req.borrowed_normal = sets::borrowed_normal(self);
+        (req.borrowed_normal, req.borrowed_normal_input) = sets::borrowed_normals(self);
         req.set_shaders = sets::set_shaders(self);
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
@@ -2219,6 +2225,7 @@ impl AppModel {
             output_paths: req.output_paths.clone(),
             shared_roughness: req.shared_roughness_groups.clone(),
             borrowed_normal: req.borrowed_normal.clone(),
+            borrowed_normal_input: req.borrowed_normal_input.clone(),
             set_shaders: req.set_shaders.clone(),
             pinned_files: req.pinned_files.clone(),
             mesh_votes: req.mesh_shaders.clone(),

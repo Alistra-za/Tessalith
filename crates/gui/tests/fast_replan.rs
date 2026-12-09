@@ -2766,6 +2766,54 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     }
 }
 
+/// pbr-bc5-borrowed-item: a TruePBR `_n` an Advanced Skin set borrows hides BC5 in its own pickers after a `[files]`
+/// edit, whichever plan lands first. `mips.anti_ringing` neither hides BC5 nor retypes the normal; its new value shows
+/// the job is the edited one.
+#[test]
+fn either_plan_keeps_a_lent_normal_out_of_bc5() {
+    use super::pbr_bc5_pickers::{lend_to, model, N};
+    use engine::config::Format;
+    use engine::shader::Shader;
+    use sdc_gui::model::fields::hides_format;
+
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), None, false);
+        lend_to(&mut m, Shader::AdvancedSkin, true);
+        let job = |m: &AppModel| m.item(N).unwrap().job.clone().unwrap();
+        assert!(!job(&m).profile.mips.anti_ringing, "the starting value");
+        m.hold_plan_results = true;
+        m.set_field(N, "mips.anti_ringing", json!(true));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let (first, held) = if partial_first {
+            (partials, full)
+        } else {
+            (full, partials)
+        };
+        deliver(&mut m, first);
+        if partial_first {
+            assert!(
+                !m.partial_pending,
+                "the partial landed with the full plan held"
+            );
+        }
+        let hidden = |m: &AppModel, when: &str| {
+            let j = job(m);
+            assert!(
+                j.profile.mips.anti_ringing,
+                "{when}, partial first {partial_first}"
+            );
+            assert!(
+                hides_format(&j, Format::Bc5),
+                "{when}, partial first {partial_first}"
+            );
+        };
+        hidden(&m, "first delivery");
+        finish(&mut m, held);
+        hidden(&m, "settled");
+    }
+}
+
 fn copy_checklist_after_landing(format: engine::config::Format, partial_first: bool) {
     use super::bc6h_colour_gui::{harness, project_in};
     use eframe::egui::accesskit::{Role, Toggled};
