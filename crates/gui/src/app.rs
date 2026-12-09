@@ -783,6 +783,10 @@ impl eframe::App for SdcApp {
             }
             if self.model.centre_over_meshes {
                 crate::ui::scan_feedback(ui, &mut self.meshes);
+            } else {
+                // `scan_feedback` takes one parent id; the plain view keeps the slot so the bottom strip's ids (the Files
+                // button) are the same with or without a docked tool, and keyboard focus survives the toggle.
+                ui.skip_ahead_auto_ids(1);
             }
             crate::ui::record_centre_rect(ui);
             let nif_preview = !self.model.centre_over_meshes && self.meshes.selected_nif.is_some();

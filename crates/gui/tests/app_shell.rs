@@ -188,6 +188,33 @@ fn settings_over_meshes_with_no_project_keeps_the_banner() {
     assert_eq!(h.query_all_by_label_contains("Back to meshes").count(), 0);
 }
 
+/// Opening or closing a docked tool over Meshes must not move the bottom strip's auto ids (partB-r1 I1 review).
+#[test]
+fn a_docked_tool_toggle_keeps_the_meshes_bottom_bar_focus() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    h.get_by_label("Meshes view").click();
+    app_harness::settle(&mut h, 3);
+    let role = egui::accesskit::Role::Button;
+    support::widget(&h, role, "Files").focus();
+    app_harness::settle(&mut h, 2);
+    assert!(support::widget(&h, role, "Files").is_focused(), "premise");
+    h.state_mut().model.open_presets();
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.centre_over_meshes);
+    assert!(
+        support::widget(&h, role, "Files").is_focused(),
+        "focus kept as the tool opens"
+    );
+    h.state_mut().model.centre_over_meshes = false;
+    app_harness::settle(&mut h, 3);
+    assert!(
+        support::widget(&h, role, "Files").is_focused(),
+        "focus kept as the tool closes"
+    );
+}
+
 #[test]
 fn settings_and_other_docked_tools_yield_to_meshes_or_view_navigation() {
     use sdc_gui::ui::json_editor::WINDOW_TITLE;
@@ -974,7 +1001,8 @@ fn a_running_scan_shows_progress_and_cancel_in_archives() {
 }
 
 /// Focus the input `name`, show then hide the scan row, send one character and say which field took it. The scan row
-/// is a panel drawn only while scanning: its presence must not shift the auto ids of the fields below it (partB-r1 I1).
+/// is a panel drawn while scanning and for a stopped scan's status or error: showing or hiding it must keep the auto ids
+/// of the fields below it (partB-r1 I1).
 fn typed_after_scan_row(h: &mut app_harness::H, role: egui::accesskit::Role, name: &str) -> bool {
     support::widget(h, role, name).focus();
     app_harness::settle(h, 2);
@@ -1047,6 +1075,17 @@ fn the_scan_row_keeps_the_archives_filter_and_table_focus() {
     );
     // Control (passes on the old code): the table keeps focus across the same toggle.
     let table = sdc_gui::ui::archives::TABLE_NAME;
+    support::widget(&h, egui::accesskit::Role::TextInput, name).focus();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(
+        support::widget(&h, egui::accesskit::Role::TextInput, name)
+            .value()
+            .as_deref()
+            .unwrap_or(""),
+        ""
+    );
     support::widget(&h, egui::accesskit::Role::ListBox, table).focus();
     app_harness::settle(&mut h, 2);
     assert!(support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused());
@@ -1058,6 +1097,14 @@ fn the_scan_row_keeps_the_archives_filter_and_table_focus() {
         support::widget(&h, egui::accesskit::Role::ListBox, table).is_focused(),
         "the table kept focus"
     );
+    let cursor = |h: &app_harness::H| match &h.state().archives.browse {
+        Browse::Open(o) => o.cursor(),
+        _ => None,
+    };
+    let before = cursor(&h);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(cursor(&h), before, "the table took ArrowDown");
 }
 
 #[test]
