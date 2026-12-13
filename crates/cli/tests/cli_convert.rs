@@ -742,6 +742,27 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     assert!(fx.dds("textures/a/wall_n.dds").exists());
 }
 
+/// Note NR8: a derived job that drops its source's per-file format prints one Info line. The CLI shows Info only for
+/// named codes, so a dropped code would pass every engine test.
+#[test]
+fn a_dropped_inherited_format_prints_one_info_line() {
+    let fx = Fx::new();
+    fx.pbr_and_plain();
+    fx.project_config(&format!(
+        "{ALSO_ALL}\n[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n"
+    ));
+    let o = fx.convert(&HI);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let err = text(&o.stderr);
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("CFG-INHERIT-DROPPED"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{err}");
+    assert!(lines[0].starts_with("info "), "{}", lines[0]);
+    assert!(lines[0].contains("steel_n"), "{}", lines[0]);
+}
+
 /// Note NQ9: an ignored `mips.anti_ringing` prints one run-level Info line, with no empty path label. The CLI shows
 /// Info only for named codes, so a dropped code would pass every engine test.
 #[test]

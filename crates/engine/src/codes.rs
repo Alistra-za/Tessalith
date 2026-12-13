@@ -97,6 +97,8 @@ codes! {
     CfgInvalid = "CFG-INVALID" => Error,
     CfgFileUnmatched = "CFG-FILE-UNMATCHED" => Info,
     CfgFilterIgnored = "CFG-FILTER-IGNORED" => Info,
+    // A derived job did not take its source file's `format` or `color.tag` (Note NR8).
+    CfgInheritDropped = "CFG-INHERIT-DROPPED" => Info,
     // Kaiser on an HDR format whose source has an RGB value above 1 (or a non-finite one) uses tent instead.
     CfgFilterRange = "CFG-FILTER-RANGE" => Info,
     // A key this version reads and ignores (Note NQ9).
@@ -279,7 +281,12 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 101);
+        assert_eq!(Code::ALL.len(), 102);
+        assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
+        assert_eq!(
+            Code::parse("CFG-INHERIT-DROPPED"),
+            Some(Code::CfgInheritDropped)
+        );
         assert_eq!(Code::CfgKeyIgnored.severity(), Severity::Info);
         assert_eq!(Code::parse("CFG-KEY-IGNORED"), Some(Code::CfgKeyIgnored));
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);

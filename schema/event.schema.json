@@ -450,6 +450,7 @@
         "CFG-INVALID",
         "CFG-FILE-UNMATCHED",
         "CFG-FILTER-IGNORED",
+        "CFG-INHERIT-DROPPED",
         "CFG-FILTER-RANGE",
         "CFG-KEY-IGNORED",
         "CFG-PRESET-SKIPPED",

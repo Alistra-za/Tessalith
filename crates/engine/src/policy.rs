@@ -712,7 +712,8 @@ pub fn layered_profile_placeholder(
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
 /// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
 /// the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6), and the key that supplied
-/// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5).
+/// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5), and each source-file entry this
+/// derived job did not take (Note NR8).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
@@ -721,6 +722,7 @@ type Layered = (
     bool,
     Option<bool>,
     &'static str,
+    Vec<(String, Value, Provenance)>,
 );
 
 /// Applies BC3 colour-only storage after format and alpha are settled. Returns the layered 1-bit-alpha flag
@@ -972,6 +974,7 @@ fn layered_profile_with(
             && override_applies(ctx, o, Some(st), f, &forms)
             && !format_is_allowed_for(ctx.target, st, &o.value)
     });
+    let mut dropped_inherited = Vec::new();
     for o in overrides {
         if override_applies(ctx, o, Some(st), f, &forms) {
             let reach = match o.scope {
@@ -992,6 +995,11 @@ fn layered_profile_with(
                     _ => false,
                 };
                 if drop {
+                    dropped_inherited.push((
+                        o.field.clone(),
+                        o.value.clone(),
+                        override_provenance(o),
+                    ));
                     continue;
                 }
             }
@@ -1085,6 +1093,7 @@ fn layered_profile_with(
         sources.format_from_preset,
         bc1_alpha_before_storage,
         sources.filter_key.unwrap_or("mips.filter"),
+        dropped_inherited,
     ))
 }
 
@@ -1330,6 +1339,24 @@ fn filter_ignored_notice(
     }
     Warning::new(Code::CfgFilterIgnored, msg)
         .with_data(json!({ "filter": dropped, "used": MipFilter::Box, "reason": why }))
+}
+
+/// The CFG-INHERIT-DROPPED notice (Note NR8): a derived job left out an entry of its source file (Note IP2).
+fn inherit_dropped_notice(
+    st: Subtype,
+    (field, value, from): (String, Value, Provenance),
+) -> Warning {
+    let shown = value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string);
+    Warning::new(
+        Code::CfgInheritDropped,
+        format!(
+            "`{field} = {shown}` from {from} is the source file's, and this {} cannot take it; the preset's {field} is used",
+            st.id()
+        ),
+    )
+    .with_data(json!({ "field": field, "value": value, "from": from.to_string() }))
 }
 
 /// M6 spec §5: the shader's member defaults, written only where the field still holds a built-in value.
@@ -3049,6 +3076,7 @@ pub fn resolve_decided_inheriting(
         format_from_preset,
         bc1_alpha_before_storage,
         filter_key,
+        dropped_inherited,
     ) = match layered_profile_with(ctx, f, subtype, false, inherited) {
         Ok(v) => v,
         Err(e) => {
@@ -3130,6 +3158,11 @@ pub fn resolve_decided_inheriting(
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d, filter_key)));
+    warnings.extend(
+        dropped_inherited
+            .into_iter()
+            .map(|d| inherit_dropped_notice(profile.subtype, d)),
+    );
     if profile.stores_bc3_colour_as_bc1() {
         warnings.push(Warning::new(
             Code::FmtBc3AsBc1,

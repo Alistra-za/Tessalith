@@ -129,6 +129,7 @@ impl EventSink for HumanSink {
                     || matches!(
                         w.code,
                         Code::CfgFilterIgnored
+                            | Code::CfgInheritDropped
                             | Code::CfgFilterRange
                             | Code::CfgKeyIgnored
                             | Code::FmtBc3AsBc1

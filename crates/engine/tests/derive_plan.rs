@@ -1973,3 +1973,102 @@ fn a_derived_landscape_diffuse_still_drops_a_source_bc1() {
         );
     }
 }
+
+fn inherit_notes(j: &ResolvedJob) -> Vec<&engine::codes::Warning> {
+    j.warnings
+        .iter()
+        .filter(|w| w.code == Code::CfgInheritDropped)
+        .collect()
+}
+
+/// Note NR8: a per-file format the derived job's own type forbids is dropped, and the job says so once, naming the
+/// field, the value and where it was set. The RED is the note count.
+#[test]
+fn a_dropped_source_format_is_reported_once() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n",
+    )
+    .unwrap();
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+    assert_eq!(
+        (twin.profile.format, twin.status.clone()),
+        (Format::Bc7, JobStatus::Ready),
+        "{:?}",
+        twin.warnings
+    );
+    let notes = inherit_notes(twin);
+    assert_eq!(notes.len(), 1, "{:?}", twin.warnings);
+    let data = &notes[0].data;
+    assert_eq!(data["field"], "format");
+    assert_eq!(data["value"], "bc5");
+    assert_eq!(data["from"], "project_file");
+    assert!(
+        notes[0].message.contains("format = bc5"),
+        "{}",
+        notes[0].message
+    );
+}
+
+/// Note NR8 guard: a source format this job's type allows is inherited, with no note. Mutation: emit on every
+/// from-source entry.
+#[test]
+fn an_allowed_source_format_is_inherited_silently() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc7\"\n",
+    )
+    .unwrap();
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let twin = out_job(&p, "textures/arm/steel_n.dds").expect("the legacy_n");
+    assert_eq!(twin.profile.format, Format::Bc7, "{:?}", twin.warnings);
+    assert!(inherit_notes(twin).is_empty(), "{:?}", twin.warnings);
+}
+
+/// Note NR8: the tag that goes with a dropped BC6H is a second note, one per field.
+#[test]
+fn a_dropped_bc6h_tag_is_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(&inputs, "textures/pbr/arm", Some([128, 0, 255, 255]), false);
+    steel_albedo_16(&inputs);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/arm/steel.png\"]\nformat = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n",
+    )
+    .unwrap();
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let diffuse = out_job(&p, "textures/arm/steel.dds").expect("the derived diffuse");
+    let mut fields: Vec<String> = inherit_notes(diffuse)
+        .iter()
+        .map(|w| w.data["field"].as_str().unwrap().into())
+        .collect();
+    fields.sort();
+    assert_eq!(fields, ["color.tag", "format"], "{:?}", diffuse.warnings);
+}
+
+/// Note NR8 (Note NR5, Q7): a derived `landscape_diffuse` drops a source's `bc1` and says so, and stays Ready.
+#[test]
+fn a_derived_landscape_diffuse_reports_its_dropped_bc1() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    landscape_in(&inputs, "textures/pbr/landscape", "dirt", false);
+    std::fs::write(
+        inputs.join("sdc.toml"),
+        "[files.\"textures/pbr/landscape/dirt.png\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc1\"\n",
+    )
+    .unwrap();
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), no_tweak);
+    let j = out_job(&p, "textures/landscape/dirt.dds").expect("the derived diffuse");
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    let notes = inherit_notes(j);
+    assert_eq!(notes.len(), 1, "{:?}", j.warnings);
+    assert_eq!(notes[0].data["value"], "bc1");
+}
