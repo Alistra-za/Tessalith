@@ -323,6 +323,105 @@ alpha.policy = "remove"
     assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
 }
 
+/// Note NP5, on packed maps: a rule keyed on the source's alpha sees only a real alpha, so on an `_rmaos` a policy
+/// move across `remove` never makes it stop matching (HR1 reaches colour types only). `projected` still takes the
+/// rule's 1-bit alpha as dropped for the Channel verdict, so a Copy of the alpha policy and Channel weighted onto it is
+/// written (`DEST`), and the settled plan keeps the rule's 1-bit alpha, so the pick lands inert with
+/// ENC-BC1-WEIGHTS-IGNORED (the shortcut on `projected`). The controls keep the lock: a destination's own 1-bit
+/// alpha (`OWN`), and a Copy that keeps the alpha policy (`TWIN`, from `SAME`).
+#[test]
+fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_packed_map_lands_inert() {
+    use engine::codes::Code;
+    use engine::presets::Provenance;
+    use sdc_gui::model::fields::{BC1_CHANNEL_LOCK, BC1_WEIGHTING};
+
+    const DEST: &str = "dest_rmaos.png";
+    const SRC: &str = "src_rmaos.png";
+    const OWN: &str = "own_rmaos.png";
+    const TWIN: &str = "twin_rmaos.png";
+    const SAME: &str = "same_rmaos.png";
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    for key in [DEST, SRC, OWN, TWIN, SAME] {
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([(x * 4) as u8, 90, (y * 4) as u8])
+        })
+        .save(root.join(key))
+        .unwrap();
+    }
+    let entry = |key: &str, alpha: &str, extra: &str| {
+        format!(
+            "\n[files.\"{key}\"]\nsubtype = \"rmaos\"\nformat = \"bc1\"\ncolor.tag = \"unorm\"\n\
+             alpha.policy = \"{alpha}\"\n{extra}"
+        )
+    };
+    let channel = "encoder.bc1_weights = \"channel\"\n";
+    let mut config = String::from(
+        "target = \"cs\"\n\n[[rules]]\nmatch = { alpha = \"none\" }\n\
+         overrides = { encoder = { bc1_alpha = true } }\n",
+    );
+    for e in [
+        entry(DEST, "remove", ""),
+        entry(TWIN, "remove", ""),
+        entry(OWN, "remove", "encoder.bc1_alpha = true\n"),
+        entry(SRC, "data", channel),
+        entry(SAME, "remove", channel),
+    ] {
+        config.push_str(&e);
+    }
+    std::fs::write(root.join("sdc.toml"), config).unwrap();
+    let mut m = support::opened_as_the_app(root, dir.path().join("export"));
+    let job = |m: &AppModel, k: &str| m.item(k).unwrap().job.clone().unwrap();
+    for k in [DEST, TWIN, OWN] {
+        let j = job(&m, k);
+        let ruled = matches!(j.provenance.get(ONE_BIT), Some(Provenance::Rule(_)));
+        assert_eq!(ruled, k != OWN, "{k}: {:?}", j.provenance);
+        assert!(j.profile.bc1_one_bit_alpha(), "premise: {k}");
+    }
+    let copy = |m: &mut AppModel, from: &str, to: &str, fields: &[&str]| {
+        let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+        m.click_item(to, false, false);
+        m.click_item(from, true, false);
+        m.open_copy_settings();
+        m.apply_copy_settings(from, &[to.into()], &fields);
+        idle(m);
+        (m.bulk.report.clone().unwrap(), own(m, to, BC1_WEIGHTING))
+    };
+    // The policy crosses `remove`: the verdict takes the rule's 1-bit alpha as dropped and writes the pick.
+    let (report, weights) = copy(&mut m, SRC, DEST, &["alpha.policy", BC1_WEIGHTING]);
+    assert!(
+        !report.contains(BC1_CHANNEL_LOCK) && weights == Some(json!("channel")),
+        "DEST: {weights:?}; {report}"
+    );
+    let j = job(&m, DEST);
+    assert!(j.profile.bc1_one_bit_alpha(), "the rule still matches");
+    assert_eq!(
+        j.warnings
+            .iter()
+            .filter(|w| w.code == Code::EncBc1WeightsIgnored)
+            .count(),
+        1,
+        "the pick is inert: {:?}",
+        j.warnings
+    );
+    // Controls: the lock stands.
+    for (from, to) in [(SRC, OWN), (SAME, TWIN)] {
+        let (report, weights) = copy(
+            &mut m,
+            from,
+            to,
+            &[
+                if to == OWN { "alpha.policy" } else { "format" },
+                BC1_WEIGHTING,
+            ],
+        );
+        assert!(
+            report.contains(BC1_CHANNEL_LOCK) && weights.is_none(),
+            "{to}: {weights:?}; {report}"
+        );
+    }
+}
 /// Note NP5: only the Channel verdict takes a rule's 1-bit alpha as dropped. A
 /// `glob` rule still matches after the Copy, so the destination stays a 1-bit BC1 cutout under the copied `blend`, and
 /// the coverage write the first plan skipped (the destination was `remove`) goes through the HS8 retry.
@@ -331,7 +430,7 @@ fn copying_alpha_across_remove_still_writes_coverage_a_rules_one_bit_alpha_makes
     use engine::presets::Provenance;
 
     const DEST: &str = "rule/dest.png";
-    const SRC: &str = "src.png";
+    const SRC: &str = "src_rmaos.png";
     const COVERAGE: &str = "mips.coverage";
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("textures");

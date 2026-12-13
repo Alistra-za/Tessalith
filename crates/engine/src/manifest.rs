@@ -37,6 +37,10 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
+        // 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`, `complex_material` and
+        // `generic_data` (Note NR4).
+        // shortcut: a hand-set `channel` on a sub-type outside that list keeps its old bytes under if-changed, on this
+        // arm and on the 3.2.0 and 3.4.0 ones below; move those arms if it is ever reported (owner, Q11).
         Subtype::GenericData
         | Subtype::Envmask
         | Subtype::Flow
@@ -72,10 +76,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // alpha-weighted sRGB colour changes their verdict (Note NQ1).
         // shortcut: an alpha policy set by hand on a cubemap with a scoped Kaiser changes only a never-written
         // verdict; Cubemap stays 2.0.0 (owner, Q2).
-        // 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`, `complex_material` and
-        // `generic_data` (Note NR4).
-        // shortcut: a hand-set `channel` on a sub-type outside Note NR4's list keeps its old bytes under if-changed;
-        // move those arms if it is ever reported (owner, Q11).
         Subtype::PbrEmissive
         | Subtype::Diffuse
         | Subtype::PbrAlbedo

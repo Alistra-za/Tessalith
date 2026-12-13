@@ -824,7 +824,8 @@ pub struct EncoderSpec {
     #[serde(default, skip_serializing_if = "RdoLevel::is_off")]
     pub rdo: RdoLevel,
     /// Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own
-    /// channel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
+    /// channel ranges, for packed maps of three or more channels (Note NR4: `rmaos`, `skin_rfaos`, `complex_material`
+    /// and `generic_data`; other types ignore it with ENC-BC1-WEIGHTS-IGNORED). BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.
     /// Not serialised when unset, so existing profile hashes hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc1_weights: Option<Bc1Weights>,

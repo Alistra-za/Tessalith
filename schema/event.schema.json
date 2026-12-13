@@ -923,7 +923,7 @@
               "type": "null"
             }
           ],
-          "description": "Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps. BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
+          "description": "Plain BC1 and BC3's colour half (Notes NF2, NF3, NF5): `channel` weights each block's colour error by its own\nchannel ranges, for packed maps of three or more channels (Note NR4: `rmaos`, `skin_rfaos`, `complex_material`\nand `generic_data`; other types ignore it with ENC-BC1-WEIGHTS-IGNORED). BC1 with 1-bit alpha and other formats ignore it, and `perceptual` wins over it.\nNot serialised when unset, so existing profile hashes hold."
         },
         "bc45_search_radius": {
           "$ref": "#/$defs/SearchRadius"
