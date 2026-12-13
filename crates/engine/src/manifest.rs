@@ -32,7 +32,8 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 /// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
-/// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move to the current version
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -53,7 +54,8 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
         // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
-        Subtype::HdrSky => "3.3.0",
+        // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
+        Subtype::HdrSky => ENGINE_VERSION,
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
@@ -66,6 +68,10 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
         // shortcut: a hand-written cutout on any other sub-type that is also resized keeps its old bytes under
         // if-changed; move that arm if it is ever reported (Note HR6).
+        // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3), and Kaiser on
+        // alpha-weighted sRGB colour changes their verdict (Note NQ1).
+        // shortcut: an alpha policy set by hand on a cubemap with a scoped Kaiser changes only a never-written
+        // verdict; Cubemap stays 2.0.0 (owner, Q2).
         Subtype::PbrEmissive
         | Subtype::Diffuse
         | Subtype::PbrAlbedo
@@ -76,7 +82,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SubsurfaceTint
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz => "3.3.0",
+        | Subtype::PbrFuzz => ENGINE_VERSION,
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
         Subtype::Msn | Subtype::SkinWet => "3.2.0",
@@ -1014,6 +1020,9 @@ mod tests {
             // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2), and
             // `max` changes `hdr_sky`'s BC6H bytes (the BC6H max levels).
             // 3.4 allows BC5 for `pbr_normal` under cs (Note IP), which changes its verdict.
+            // 3.5 clamps every Kaiser level and resize to its footprint, never Mitchell's, and allows Kaiser on
+            // alpha-weighted sRGB colour (Note NQ): the bytes or verdict of every type that can reach Kaiser or
+            // Mitchell change; not the cubemap (Q2) or complex grass.
             let want = if st == Subtype::PbrNormal {
                 "3.4.0"
             } else if matches!(
@@ -1031,7 +1040,7 @@ mod tests {
                     | Subtype::PbrFuzz
                     | Subtype::HdrSky
             ) {
-                "3.3.0"
+                ENGINE_VERSION
             } else if matches!(
                 st,
                 Subtype::Normal
