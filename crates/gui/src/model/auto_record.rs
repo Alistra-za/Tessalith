@@ -1,6 +1,6 @@
 //! Note FC1 (amends U3/U5): what the settled plan decided on its own is written into `sdc.toml`, so Save keeps it and
 //! `sdc convert` plans the same. An accepted High suggestion (mesh-vote and GRAS sub-types are High suggestions too)
-//! writes `subtype`; a mesh-alpha verdict (`remove` too, Note HR2) writes `alpha.policy` and its threshold; the clamp
+//! writes `subtype`, and so does an explicit shader pick's re-type of a member (Note NR12); a mesh-alpha verdict (`remove` too, Note HR2) writes `alpha.policy` and its threshold; the clamp
 //! mode the meshes agree on for both axes of an `auto` edge writes `mips.edge` (Note NR9). A written value is a plain
 //! project value, as if the user had accepted it: later evidence never rewrites it (an edge the user sets back to
 //! `auto` is the one exception: it is decided again).
