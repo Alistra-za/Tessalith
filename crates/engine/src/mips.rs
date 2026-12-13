@@ -284,8 +284,8 @@ pub(crate) fn seam_ratio(img: &Rgba32F, along_x: bool) -> f64 {
 
 /// The edge pair (across, down) a polyphase resample of `img` uses. An explicit `wrap` or `clamp` is returned for
 /// both axes without reading the image. `auto` resolves per axis (Notes LX5, NR9): `landscape_diffuse` always wraps;
-/// an axis under 4 texels wraps; otherwise the meshes' clamp mode (`p.edge_evidence`) decides it, and where they
-/// disagree or the scan has none, the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else clamps.
+/// the meshes' clamp mode (`p.edge_evidence`) decides an axis at any size; where they disagree or the scan has none,
+/// an axis under 4 texels wraps, else it wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else clamps.
 /// Cost: under `auto`, [`seam_ratio`] on each axis the meshes leave open (4 columns or rows), once per output or resize.
 pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) {
     match p.mips.edge {
@@ -305,16 +305,14 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) 
     )
 }
 
-/// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else the meshes' mode (`Some(true)`
-/// wraps, `Some(false)` clamps), else by `ratio`, which is only measured when nothing before it decided.
+/// One axis of `n` texels under `auto` (not `landscape_diffuse`): the meshes' mode (`Some(true)` wraps, `Some(false)`
+/// clamps, at any size, as the explicit value the GUI records), else wrap under 4 texels, else by `ratio`, which is
+/// only measured when nothing before it decided.
 pub(crate) fn auto_axis(n: u32, mesh_wrap: Option<bool>, ratio: impl FnOnce() -> f64) -> AxisEdge {
-    if n < 4 {
-        return AxisEdge::Wrap;
-    }
     match mesh_wrap {
         Some(true) => AxisEdge::Wrap,
         Some(false) => AxisEdge::Clamp,
-        None if ratio() <= SEAM_WRAP_RATIO => AxisEdge::Wrap,
+        None if n < 4 || ratio() <= SEAM_WRAP_RATIO => AxisEdge::Wrap,
         None => AxisEdge::Clamp,
     }
 }
@@ -2787,10 +2785,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Guards: an undecided or absent hint is the ratio's; an explicit edge, `landscape_diffuse` and an axis under 4
-    /// texels ignore the meshes.
+    /// Guards: an undecided or absent hint is the ratio's; an explicit edge and `landscape_diffuse` ignore the meshes,
+    /// and an undecided narrow axis wraps.
     #[test]
-    fn the_mesh_hint_leaves_the_ratio_explicit_edges_landscape_and_narrow_axes_alone() {
+    fn the_mesh_hint_leaves_the_ratio_explicit_edges_and_landscape_alone() {
         let (w, c) = (AxisEdge::Wrap, AxisEdge::Clamp);
         let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
         for (img, ratio_pick) in [(flat, (w, w)), (step_8x8(), (c, w))] {
@@ -2811,8 +2809,31 @@ pub(crate) mod tests {
         );
         assert_eq!(resolve_edges(&atlas(), &land), (w, w));
         let narrow = image_of(3, 64, |_, y| [y as f32 / 64.0; 3]);
-        let p = with_evidence(auto_edge(Subtype::Diffuse), Some(false), None);
+        let p = with_evidence(auto_edge(Subtype::Diffuse), None, Some(false));
         assert_eq!(resolve_edges(&narrow, &p), (w, c));
+    }
+
+    /// Note NR9: a clamp hint resolves as the explicit `clamp` it is recorded as, at any size, so the GUI's bytes before
+    /// the record equal its bytes and the CLI's after it.
+    #[test]
+    fn a_clamp_hint_on_a_narrow_axis_gives_the_bytes_of_explicit_clamp() {
+        let img = image_of(2, 32, |x, y| [x as f32 / 2.0, y as f32 / 32.0, 0.5]);
+        let mut auto = auto_edge(Subtype::Diffuse);
+        auto.mips.filter = MipFilter::Tent;
+        let hinted = with_evidence(auto.clone(), Some(false), Some(false));
+        let with_edge = |edge| {
+            let mut p = auto.clone();
+            p.mips.edge = edge;
+            p
+        };
+        let (explicit, wrap) = (with_edge(MipEdge::Clamp), with_edge(MipEdge::Wrap));
+        assert_eq!(resolve_edges(&img, &hinted), resolve_edges(&img, &explicit));
+        let chain = |p: &Profile| build_chain(&work(img.clone(), Domain::LinearLight, false), p);
+        let (a, b, w) = (chain(&hinted), chain(&explicit), chain(&wrap));
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(&b).all(|(x, y)| x.px == y.px));
+        // Control: the fixture tells the two edges apart, so the equality above is not a tie.
+        assert!(a.iter().zip(&w).any(|(x, y)| x.px != y.px));
     }
 
     /// R = x/64 makes x an atlas (G and B do not vary across, so its ratio stays 63); G tiles down.

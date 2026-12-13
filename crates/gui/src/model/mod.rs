@@ -2012,7 +2012,7 @@ impl AppModel {
     /// error keeps the previous values (a Messages warning). `after_plan`: the result continues `apply_plan`'s tail.
     pub fn refresh_mesh_votes(&mut self, after_plan: bool) {
         let keys = self.mesh_vote_keys();
-        let edge_keys = self.edge_evidence_keys();
+        let edge_keys = self.recordable_edge_keys();
         // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         if !after_plan {
             // A finished scan (or another database): the "Used by meshes" list reads again.
@@ -2118,12 +2118,6 @@ impl AppModel {
                 key(&j.game_path).into_iter().chain(vanilla)
             })
             .collect()
-    }
-
-    /// Note NR9: the keys of the plan's `mips.edge = auto` outputs the scan may know a clamp mode for. Packed outputs
-    /// are left out: they never take a hint. Read once per scan read, never per frame.
-    fn edge_evidence_keys(&self) -> std::collections::BTreeSet<String> {
-        self.recordable_edge_keys()
     }
 
     /// Note NR9: the read evidence the request carries: only for keys the recorder could write, so the plan, like
