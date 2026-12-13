@@ -22,11 +22,11 @@ A new note goes at the end of this file and adds its letter to the index line of
 - CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR
-- GUI Meshes view: BA, BT, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, JL, JT, JU, JY, LD, LM, IG, LY
+- GUI Meshes view: BA, BT, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY
 - GUI Preview and 3D: N, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ
 - GUI Archives: IL, IM, IN, IQ, IS
-- modscan: BE, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, LY
+- modscan: BE, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ
 - lz4f: IJ, LP
 - esp: GG, GO, GQ, IG
@@ -503,7 +503,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - The Meshes view is a flat NIF list titled "NIFs", with mod chips on the rows, an Any mod picker that takes typed text and a This project pill. [GC1, GC5, GH3, GH4, GK3, LD7]
 - The This project pill reads `AppModel::output_game_paths()` (every item's output, skipped DDS included, from its `textures/` component, ASCII-lowercase with `/`), handed to the Meshes side each frame; its revision moves only when the sorted list changes. [FI15, FI18]
 - The visible list is cached; no read lands across a scan start or a reload (rows, the This project pill, Controllers lines); chips, NIF selection, the mod picker, texture-path clicks and a worklist fix's open wait for a settled store. [GC11, GC14, GC15, GQ4]
-- The lock hover and path pickers read live lighting shapes only (`LIVE_LIGHTING_TEXSET`); the Meshes path filter folds ASCII only. [BT7, CV17]
+- The lock hover and path pickers read live lighting shapes only (`LIVE_LIGHTING_TEXSET` in `modscan::store`, Note IU); the Meshes path filter folds ASCII only. [BT7, CV17]
 - Live shape cards, framed and selectable; the Shapes column is locked while editing. [CZ1, CZ9, CZ12]
 - NIF edits have Review rows and need a chosen export folder. The editor exports through Review. The viewport's Export this NIF uses the same checks (GH9). A blocked NIF row lets the texture export proceed. [GD2, GP10, FC5, LD1, LD2]
 - NIF warnings and blockers are worklist rows. [GD1]
@@ -581,7 +581,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - One shared copy per string-table entry; shader properties decoded once; block type names shared per type; `Lighting.name`, `Effect.name` and `ExtraValue::Str` are `Arc<str>` and serialise as plain strings; `AvHead` decodes no name. [GA1, GB1, GB2, GB3, GB4, GB5]
 - One shape-row builder; one scan read for mesh votes, alpha and Tree_Anim. [GP7, GP11]
 - MATO lookup cuts the EDID the way the scan does. [GP2]
-- Typed mesh-evidence queries are parked (no consumer); `sdc.exe` gets no modscan dependency; the raw-SQL wrappers in the GUI stay. [GD3, CN59]
+- Typed mesh-evidence queries are parked (no consumer); `sdc.exe` gets no modscan dependency; the GUI's raw-SQL wrappers moved into typed `modscan::store` queries. [GD3, CN59, IU1]
 - OPEN (NIF team): write-only modscan columns; scan store writes names once per row; PGPatcher `modrules.json` priority and JSON in BSAs are not read. [BE6, BQ14, BU, GA, CM]
 - OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
 
@@ -3162,3 +3162,9 @@ Amends IO4, IP2, NH6 and LY15's crash-recovery bullet (edited in place; their ol
 - **IT1 `Store::clamp_evidence(tex)` and `clamp_evidence_many(texs)` read the clamp mode of the meshes that use a texture.** The result is `ClampEvidence { u_wrap, v_wrap }`: `Some(true)` every counted shape wraps that axis, `Some(false)` every one clamps it, `None` they disagree (nif.xml `TexClampMode`: 0 clamp both, 1 clamp U wrap V, 2 wrap U clamp V, 3 wrap both). Counted: non-derived copies of enabled origins; a lighting shape using the texture in any texture-set slot (TruePBR shapes count: the clamp mode is the sampler's); an effect shape using it as the source (slot 0) only, because the greyscale is a palette lookup; the result is whether every counted shape's mode agrees on each axis. The mode is `$.texture_clamp_mode` of `shape.params`; a NULL or unparsable `params`, a non-integer mode or a mode outside 0-3 is no evidence for that shape, and a texture with no evidence is `None` (absent from the batch map). Both forms fold each key as `path.p` is stored (Note BF1: `\` read as `/`, ASCII-only lower case, non-ASCII left as is) and share one aggregation function; the batch form is one read with the keys bound as a JSON array (about 2 s for the 23,771 winning-NIF textures of a real scan; an empty list reads nothing), the single form is an indexed query.
 - **IT2 No schema change.** `store::shader_cols` has written `texture_clamp_mode` into `shape.params` since 2026-10-11, before schema 10, so every schema-10 scan.db holds it and `SCHEMA_VERSION` stays 10. The encoder-fixes plan's "schema bump" premise (Task 14) did not hold.
 - **IT3 The consumer is the main team's `resolve_edges` follow-up (encoder-fixes Note NR6c).** Where all counted shapes agree on an axis, the NIF clamp mode beats the ratio for that axis. Nothing reads the query until then.
+
+## Note IU - The GUI reads scan.db through typed queries (NIF team, 2026-12-12)
+
+- **IU1 Every production read of `scan.db` in `sdc-gui` goes through a typed `modscan::store` method; rows, order and error text are unchanged.** Moved, SQL text copied verbatim: `mesh_evidence` (`slot0_source_shapes`), `scan_root` (`enabled_scan_roots`), `pair_of` (`winner_copy_of`, `source_copy_of`), `used_by::query` (`texture_use_rows`), `used_by::slot_textures` (`Store::slot_textures`, the 1-9 guard kept in both places), and every read of `known_paths::read` (`live_lighting_slots`, `winning_txst_slots`, `live_lighting_supplies`, `winning_txst_supplies`, `winning_nif_paths`, `winning_txst_records`). The shared fragments `SLOT0_SOURCE_SHAPES` and `LIVE_LIGHTING_TEXSET` are private constants of `modscan::store`. The methods return plain row structs or tuples; all mapping to engine types (`MeshAlpha`, `Shader`, `tx_to_slot`, the AG96 alpha mark) stays in the GUI, which maps each `ScanError` with the `map_err` it used before. `ScanError::Db` is transparent, so the text a user sees is the same. No schema change, no `SCHEMA_VERSION` move. This ends GD3's "the raw-SQL wrappers stay".
+- **IU2 `Store::conn()` is for tests and fixtures.** Its doc says product code reads through the typed queries; `git grep -n "conn()" crates/gui/src crates/cli/src crates/engine/src` lists no production read. The three raw-SQL `shortcut:` comments are gone; `scan_root`'s own `shortcut:` (an MO2 overwrite outside the instance, the file time) is about something else and stays.
+- **IU3 The shortcut-quality plan's NU5 item and its raw-SQL backlog row are done by this note.**

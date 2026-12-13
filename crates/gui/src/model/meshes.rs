@@ -15,7 +15,6 @@ use modscan::plugins::PluginStats;
 use modscan::scan::{Report, Source};
 use modscan::store::{DerivedState, ModRow, NifRow, ShapeView, Store, TexResolution};
 use modscan::ScanError;
-use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "test-hooks")]
@@ -310,16 +309,6 @@ fn db_err(e: impl std::fmt::Display) -> String {
     format!("Scan database: {e}")
 }
 
-/// The slot-0 source lighting shapes of `<key>.dds` (DECISIONS S-shader-10, Note U5): non-derived copies of enabled
-/// origins, TruePBR shapes (SLSF2 bit 23) left out. `?1` is the texture path.
-const SLOT0_SOURCE_SHAPES: &str = "FROM path tp
-     JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = 0
-     JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
-                  AND (ifnull(s.slsf2, 0) & 8388608) = 0
-     JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
-     JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
-     WHERE tp.p = ?1";
-
 /// NiAlphaProperty flag bits (nif.xml): alpha blending enable, alpha testing enable.
 const ALPHA_BLEND: i64 = 1;
 const ALPHA_TEST: i64 = 1 << 9;
@@ -334,9 +323,6 @@ type MeshFacts = (
     BTreeMap<String, bool>,
 );
 
-/// One shape row of the evidence query: (NIF path id, block, shader type, alpha flags, alpha threshold, SLSF2).
-type EvidenceRow = (i64, i64, Option<i64>, Option<i64>, Option<i64>, i64);
-
 /// One read of the scan's mesh evidence for each key (`engine::shader::mesh_key`), over the shapes that use
 /// `<key>.dds` in slot 0 of non-derived copies of enabled origins (DECISIONS S-shader-10, Note U5): PGPatcher's output
 /// copies and TruePBR shapes (SLSF2 bit 23) do not count. Returns (votes, alpha, Tree_Anim), each without the keys it
@@ -348,34 +334,17 @@ type EvidenceRow = (i64, i64, Option<i64>, Option<i64>, Option<i64>, i64);
 /// - Tree_Anim (DECISIONS AG102): whether any shape is Tree_Anim (SLSF2 bit 29).
 pub fn mesh_evidence(db: &Path, keys: &BTreeSet<String>) -> Result<MeshFacts, String> {
     let store = Store::open_read_only(db).map_err(db_err)?;
-    // shortcut: raw SQL on `Store::conn()` against modscan's schema (breaks silently if `SCHEMA_VERSION` changes
-    // these tables), one query per key; move it into `modscan::store` as a typed query when modscan is next edited.
-    let mut st = store
-        .conn()
-        .prepare(&format!(
-            "SELECT c.path_id, s.block, s.shader_type, s.alpha_flags, s.alpha_threshold, ifnull(s.slsf2, 0) {SLOT0_SOURCE_SHAPES}"
-        ))
-        .map_err(db_err)?;
     let (mut votes, mut alpha, mut tree_anim) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     for k in keys {
-        let rows = st
-            .query_map([format!("{k}.dds")], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })
-            .and_then(|rows| rows.collect::<Result<Vec<EvidenceRow>, _>>())
+        let rows = store
+            .slot0_source_shapes(&format!("{k}.dds"))
             .map_err(db_err)?;
         let (mut v, mut a, mut t) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-        for (path, block, ty, flags, threshold, slsf2) in rows {
-            v.insert((path, block, ty));
-            a.insert((path, block, flags, threshold));
-            t.insert((path, block, slsf2));
+        for s in rows {
+            let path = s.nif_path_id;
+            v.insert((path, s.block, s.shader_type));
+            a.insert((path, s.block, s.alpha_flags, s.alpha_threshold));
+            t.insert((path, s.block, s.slsf2));
         }
         let v: Vec<Shader> = v
             .into_iter()
@@ -492,15 +461,7 @@ pub fn scan_written(db: &Path) -> Option<String> {
 // last write (either file), which any later write moves (a migration, a later NIF-team table); upgrade when modscan
 // records the instance and the scan time. Only enabled origins count: earlier scans stay as disabled rows.
 fn scan_root(store: &Store) -> Option<String> {
-    let mut st = store
-        .conn()
-        .prepare("SELECT kind, root FROM origin WHERE enabled = 1 AND kind IN (1, 2)")
-        .ok()?;
-    let rows: Vec<(i32, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .ok()?
-        .filter_map(Result::ok)
-        .collect();
+    let rows = store.enabled_scan_roots().ok()?;
     if let Some((_, root)) = rows
         .iter()
         .find(|(k, _)| *k == modscan::store::KIND_OVERWRITE)
@@ -2000,31 +1961,15 @@ impl MeshesModel {
         let Some(store) = &self.store else {
             return Ok(None);
         };
-        let c = store.conn();
         if row.patched_in_game {
-            let game: Option<i64> = c
-                .query_row(
-                    "SELECT w.copy_id FROM nif_copy c JOIN nif_winner w ON w.path_id = c.path_id WHERE c.id = ?1",
-                    [copy_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db_err)?;
+            let game = store.winner_copy_of(copy_id).map_err(db_err)?;
             return Ok(game.map(|game| CopyPair {
                 game,
                 source: copy_id,
             }));
         }
         if row.derived {
-            let source: Option<i64> = c
-                .query_row(
-                    "SELECT source_copy_id FROM nif_copy WHERE id = ?1",
-                    [copy_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(db_err)?
-                .flatten();
+            let source = store.source_copy_of(copy_id).map_err(db_err)?;
             return Ok(source.map(|source| CopyPair {
                 game: copy_id,
                 source,

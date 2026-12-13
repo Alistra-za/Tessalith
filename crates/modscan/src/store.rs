@@ -1245,6 +1245,75 @@ pub fn default_path() -> Option<std::path::PathBuf> {
         .map(|a| std::path::PathBuf::from(a).join("sdc").join("scan.db"))
 }
 
+/// The slot-0 source lighting shapes of a texture (DECISIONS S-shader-10, Note U5): non-derived copies of enabled
+/// origins, TruePBR shapes (SLSF2 bit 23) left out. `?1` is the texture path.
+const SLOT0_SOURCE_SHAPES: &str = "FROM path tp
+     JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = 0
+     JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
+                  AND (ifnull(s.slsf2, 0) & 8388608) = 0
+     JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
+     JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
+     WHERE tp.p = ?1";
+
+/// SQL condition on texture set `ts.id`: a lighting shape in a non-derived copy of an enabled origin uses it (the
+/// filters of `SLOT0_SOURCE_SHAPES`, without the TruePBR one).
+const LIVE_LIGHTING_TEXSET: &str = "EXISTS (SELECT 1 FROM shape s
+         JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
+         JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
+         WHERE s.texset_id = ts.id AND s.shader_kind = 1)";
+
+/// One slot-0 source lighting shape of [`Store::slot0_source_shapes`] (Note IU).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot0Shape {
+    /// `nif_copy.path_id`: the NIF's path, the same for every copy of it.
+    pub nif_path_id: i64,
+    pub block: i64,
+    pub shader_type: Option<i64>,
+    pub alpha_flags: Option<i64>,
+    pub alpha_threshold: Option<i64>,
+    /// `shape.slsf2`, 0 when NULL.
+    pub slsf2: i64,
+}
+
+/// One shape row of [`Store::texture_use_rows`] (Note IU): a shape of a copy of an enabled origin whose texture set
+/// holds the texture, in any slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureUseRow {
+    pub nif: String,
+    pub origin_name: String,
+    pub origin_kind: i32,
+    pub origin_priority: i32,
+    /// The texture-set slot the texture is in.
+    pub slot: i64,
+    pub shader_kind: i64,
+    /// `shape.slsf2`, 0 when NULL.
+    pub slsf2: i64,
+    pub derived: bool,
+    pub alpha_flags: Option<i64>,
+    pub alpha_threshold: Option<i64>,
+    pub copy_id: i64,
+    pub block: u32,
+    pub shape_name: Option<String>,
+    /// The path's winning copy (`nif_winner`), when it has one.
+    pub winner_copy_id: Option<i64>,
+    pub winner_origin_name: Option<String>,
+    pub winner_origin_root: Option<String>,
+}
+
+/// One slot of a winning TXST of [`Store::winning_txst_records`] (Note IU).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxstSlotRow {
+    pub plugin_id: i64,
+    pub local: i64,
+    pub edid: Option<String>,
+    /// The plugin whose copy wins.
+    pub winner_plugin: String,
+    pub masters_json: String,
+    pub path: String,
+    /// The raw `TX0n` index (Note HG1).
+    pub slot: i64,
+}
+
 /// How the meshes that use a texture sample it past its edges, per axis, from their shaders' `texture_clamp_mode`
 /// (nif.xml `TexClampMode`: 0 clamp both, 1 clamp U wrap V, 2 wrap U clamp V, 3 wrap both; S is U, T is V).
 /// `Some(true)` every counted shape wraps that axis, `Some(false)` every one clamps it, `None` they disagree.
@@ -2213,7 +2282,219 @@ impl Store {
         Ok(out)
     }
 
-    /// Raw connection for read-only queries by later tasks and tests.
+    /// The slot-0 source lighting shapes of texture `tex` (a game path as `path.p` holds it): shapes using it in
+    /// slot 0 of a lighting shader, in non-derived copies of enabled origins, TruePBR shapes (SLSF2 bit 23) left
+    /// out (Note IU; DECISIONS S-shader-10, Note U5). One row per shape and copy, in the store's order.
+    pub fn slot0_source_shapes(&self, tex: &str) -> Result<Vec<Slot0Shape>, ScanError> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT c.path_id, s.block, s.shader_type, s.alpha_flags, s.alpha_threshold, ifnull(s.slsf2, 0) {SLOT0_SOURCE_SHAPES}"
+        ))?;
+        let v = st
+            .query_map([tex], |r| {
+                Ok(Slot0Shape {
+                    nif_path_id: r.get(0)?,
+                    block: r.get(1)?,
+                    shader_type: r.get(2)?,
+                    alpha_flags: r.get(3)?,
+                    alpha_threshold: r.get(4)?,
+                    slsf2: r.get(5)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// The (kind, root) of every enabled origin of kind mod (1) or overwrite (2), in the store's order (Note IU).
+    pub fn enabled_scan_roots(&self) -> Result<Vec<(i32, String)>, ScanError> {
+        let mut st = self
+            .conn
+            .prepare("SELECT kind, root FROM origin WHERE enabled = 1 AND kind IN (1, 2)")?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// The game-winning copy (`nif_winner`) of the path of copy `copy_id`, `None` when the copy or a winner is
+    /// missing (Note IU).
+    pub fn winner_copy_of(&self, copy_id: i64) -> Result<Option<i64>, ScanError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT w.copy_id FROM nif_copy c JOIN nif_winner w ON w.path_id = c.path_id WHERE c.id = ?1",
+                [copy_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The source copy (`nif_copy.source_copy_id`) of derived copy `copy_id`, `None` when the copy is missing or
+    /// has none (Note IU).
+    pub fn source_copy_of(&self, copy_id: i64) -> Result<Option<i64>, ScanError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT source_copy_id FROM nif_copy WHERE id = ?1",
+                [copy_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Every shape row of every copy of enabled origins whose texture set holds `tex` in any slot, with the origin
+    /// of the path's winning copy (Note IU). Copies of derived and TruePBR shapes are included: the caller decides
+    /// which rows count.
+    pub fn texture_use_rows(&self, tex: &str) -> Result<Vec<TextureUseRow>, ScanError> {
+        let mut st = self.conn.prepare(
+            "SELECT np.p, o.name, o.kind, o.priority, tu.slot, s.shader_kind, ifnull(s.slsf2, 0), c.is_derived,
+                    s.alpha_flags, s.alpha_threshold, c.id, s.block, s.name, w.copy_id, wo.name, wo.root
+             FROM path tp
+             JOIN tex_use tu ON tu.tex_path_id = tp.id
+             JOIN shape s ON s.texset_id = tu.texset_id
+             JOIN nif_copy c ON c.id = s.copy_id
+             JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
+             JOIN path np ON np.id = c.path_id
+             LEFT JOIN nif_winner w ON w.path_id = c.path_id
+             LEFT JOIN nif_copy wc ON wc.id = w.copy_id
+             LEFT JOIN origin wo ON wo.id = wc.origin_id
+             WHERE tp.p = ?1",
+        )?;
+        let v = st
+            .query_map([tex], |r| {
+                Ok(TextureUseRow {
+                    nif: r.get(0)?,
+                    origin_name: r.get(1)?,
+                    origin_kind: r.get(2)?,
+                    origin_priority: r.get(3)?,
+                    slot: r.get(4)?,
+                    shader_kind: r.get(5)?,
+                    slsf2: r.get(6)?,
+                    derived: r.get(7)?,
+                    alpha_flags: r.get(8)?,
+                    alpha_threshold: r.get(9)?,
+                    copy_id: r.get(10)?,
+                    block: r.get(11)?,
+                    shape_name: r.get(12)?,
+                    winner_copy_id: r.get(13)?,
+                    winner_origin_name: r.get(14)?,
+                    winner_origin_root: r.get(15)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Note IU (Note AN): the textures that live lighting texture sets whose slot 0 is `tex` hold in slot `n`
+    /// (1-based, 1-9), distinct, sorted, at most eight. A live set is used by a lighting shape of a non-derived
+    /// copy of an enabled origin. `n` outside 1-9 gives no rows and no query.
+    pub fn slot_textures(&self, tex: &str, n: u8) -> Result<Vec<String>, ScanError> {
+        if !(1..=9).contains(&n) {
+            return Ok(vec![]);
+        }
+        let mut st = self.conn.prepare(&format!(
+            "SELECT DISTINCT p2.p FROM path tp
+         JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = 0
+         JOIN texset ts ON ts.id = tu.texset_id
+         JOIN path p2 ON p2.id = ts.t{}
+         WHERE tp.p = ?1 AND {LIVE_LIGHTING_TEXSET} ORDER BY p2.p LIMIT 8",
+            n - 1
+        ))?;
+        let v = st
+            .query_map([tex], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// The distinct (texture path, texture-set slot) of live lighting texture sets, slots below 16 (Note IU). Live:
+    /// used by a lighting shape of a non-derived copy of an enabled origin, so an effect shape's greyscale does not
+    /// count (trace-debug #42).
+    pub fn live_lighting_slots(&self) -> Result<Vec<(String, i64)>, ScanError> {
+        self.path_slot_rows(&format!(
+            "SELECT DISTINCT p.p, tu.slot FROM tex_use tu JOIN path p ON p.id = tu.tex_path_id \
+             JOIN texset ts ON ts.id = tu.texset_id WHERE tu.slot < 16 AND {LIVE_LIGHTING_TEXSET}"
+        ))
+    }
+
+    /// The distinct (texture path, raw `TX0n` index, Note HG1) of the slots of winning TXSTs whose owner is loaded
+    /// (`owner_ok = 1`), as `txsts_matching` reads them (Notes IU, HC6).
+    pub fn winning_txst_slots(&self) -> Result<Vec<(String, i64)>, ScanError> {
+        self.path_slot_rows(
+            "SELECT DISTINCT p.p, ts.slot FROM txst_slot ts JOIN path p ON p.id = ts.path_id \
+             JOIN rec_winner w ON w.formid = ts.formid AND w.plugin_id = ts.plugin_id \
+             JOIN rec r ON r.plugin_id = ts.plugin_id AND r.local = ts.local AND r.owner_ok = 1",
+        )
+    }
+
+    /// For each diffuse (slot 0) of a live lighting texture set: its path and the bit mask of the other slots 1-7
+    /// the set fills (bit N for slot N) (Note IU).
+    pub fn live_lighting_supplies(&self) -> Result<Vec<(String, i64)>, ScanError> {
+        self.path_slot_rows(&format!(
+            "SELECT d.p, (ts.t1 IS NOT NULL) * 2 + (ts.t2 IS NOT NULL) * 4 + (ts.t3 IS NOT NULL) * 8 \
+             + (ts.t4 IS NOT NULL) * 16 + (ts.t5 IS NOT NULL) * 32 + (ts.t6 IS NOT NULL) * 64 \
+             + (ts.t7 IS NOT NULL) * 128 FROM texset ts JOIN path d ON d.id = ts.t0 WHERE {LIVE_LIGHTING_TEXSET}"
+        ))
+    }
+
+    /// For each diffuse (raw index 0) of a winning TXST whose owner is loaded: its path and the raw `TX0n` index
+    /// (1-7) of each other slot of the same record (Notes IU, HC6).
+    pub fn winning_txst_supplies(&self) -> Result<Vec<(String, i64)>, ScanError> {
+        self.path_slot_rows(
+            "SELECT d.p, o.slot FROM txst_slot d0 JOIN path d ON d.id = d0.path_id \
+             JOIN rec_winner w ON w.formid = d0.formid AND w.plugin_id = d0.plugin_id \
+             JOIN rec r ON r.plugin_id = d0.plugin_id AND r.local = d0.local AND r.owner_ok = 1 \
+             JOIN txst_slot o ON o.plugin_id = d0.plugin_id AND o.local = d0.local \
+             WHERE d0.slot = 0 AND o.slot BETWEEN 1 AND 7",
+        )
+    }
+
+    /// The path of every game-winning NIF (`nif_winner`), in the store's order (Note IU).
+    pub fn winning_nif_paths(&self) -> Result<Vec<String>, ScanError> {
+        let mut st = self
+            .conn
+            .prepare("SELECT p.p FROM nif_winner w JOIN path p ON p.id = w.path_id")?;
+        let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Every slot of every winning TXST (`rec_winner`, `owner_ok = 1`) that names a path, ordered by EDID
+    /// (NOCASE), plugin, local FormID and slot (Note IU).
+    pub fn winning_txst_records(&self) -> Result<Vec<TxstSlotRow>, ScanError> {
+        let mut st = self.conn.prepare(
+            "SELECT r.plugin_id, r.local, r.edid, pl.name, pl.masters_json, p.p, ts.slot FROM rec r \
+             JOIN rec_winner w ON w.formid = r.formid AND w.plugin_id = r.plugin_id \
+             JOIN plugin pl ON pl.id = r.plugin_id \
+             JOIN txst_slot ts ON ts.plugin_id = r.plugin_id AND ts.local = r.local \
+             JOIN path p ON p.id = ts.path_id \
+             WHERE r.sig = 'TXST' AND r.owner_ok = 1 \
+             ORDER BY r.edid COLLATE NOCASE, r.plugin_id, r.local, ts.slot",
+        )?;
+        let v = st
+            .query_map([], |r| {
+                Ok(TxstSlotRow {
+                    plugin_id: r.get(0)?,
+                    local: r.get(1)?,
+                    edid: r.get(2)?,
+                    winner_plugin: r.get(3)?,
+                    masters_json: r.get(4)?,
+                    path: r.get(5)?,
+                    slot: r.get(6)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// A query of (path, number) rows with no parameters.
+    fn path_slot_rows(&self, sql: &str) -> Result<Vec<(String, i64)>, ScanError> {
+        let mut st = self.conn.prepare(sql)?;
+        let v = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// Raw connection for tests and fixtures; product code reads through the typed queries (Note IU).
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
