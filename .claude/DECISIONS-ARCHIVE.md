@@ -2179,6 +2179,9 @@ ARCHIVED (superseded by Note LH, 2026-11-22)
   - `tools/doc-lint.py` (the gate's `doc-lint` step and CI; by hand `py -3.13 -I tools\doc-lint.py`): history words over README.md, docs/gui.md and docs/wiki (JT7); "as above" and "as below" in docs/wiki; the `###` headings of each released CHANGELOG section (Main first, then Engine, GUI, CLI, Common; 0.8.0-alpha.1 allowlisted); wiki page budgets and `_Sidebar.md` coverage; at most two IMPORTANT lines a wiki page; over README.md, docs/gui.md and docs/wiki, no byte-order mark and no image with empty alt text. Six or more top-level bullets in a row print a warning and do not fail.
   - `.githooks/pre-commit` (at each commit where `core.hooksPath` is `.githooks`; neither the gate nor CI runs it), on the staged change, beside fmt, control bytes and duplicate note headings: a `.dds`, `.bsa`, `.ba2`, `.esp`, `.esm` or `.esl` outside `crates/render3d/shaders/cs/`; with `core.autocrlf=true`, a staged `.rs` whose working copy is LF (not one marked `-text` or `eol=lf`) and a CR byte in a staged text blob not marked `-text`; a `## Note` letter missing from the `## Index` block of `.claude/DECISIONS.md`; a `.claude/mistakes/*.md` entry not in the `- YYYY-MM-DD <what> → <instead> (<where>)` form.
 
+ARCHIVED (process record, no live ruling, 2026-12-12)
+- **JT6 This note's letter.** It is JT because JR and JS are used by two unmerged branches. The repo rule is the next free letter on `main` at merge time, so the letter is checked again at the merge.
+
 ## Note LF — Allocation budgets (main team, 2026-11-21)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -2233,6 +2236,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LQ, 2026-11-23)
 
 ARCHIVED (wording before the edit; superseded in part by Note NK, 2026-12-04)
 - **LM2 Plain words in the texture panel and Settings.** Normal handling's bake entry reads "Bake normal detail into roughness or gloss" (`RENORM_BAKE_LABEL`) with `RENORM_BAKE_HOVER` on hover: the bake reads unit directions, the smaller mips gain roughness where they vary, and on a plain normal in a complex material set it also reduces gloss in the smaller mips of the `_m` green channel. While the bake is the row's active value, the Normal handling row's hover is `RENORM_BAKE_HOVER` then `VARIANCE_BAKE_HOVER`: Keep as authored preserves average length in smaller XYZ tangent-space base and coat normal mips (LA), and the bake uses unit directions with either base setting. On a plain `normal` in a complex material set the bake is the explicit gloss opt-in, so that row shows `RENORM_BAKE_HOVER` before the choice too (CL40); any other row, Normal base level included, shows neither (controller ruling on the type facts). The DDS tag's UNORM entry reads "UNORM (as stored)" with `UNORM_HOVER`. Effort's entries read "Ultra fast", "Very fast", "Fast", "Basic", "Very slow", "Slowest" and "Max" (`labels::effort_label`, in the panel and the presets editor). The built-in layer's provenance reads "Tessalith's default". Settings' Mode combo reads "Community Shaders (cs)" and "Base game (vanilla)" (`code_text::target_label`), with the note "This beats the Target set in a preset." Keys and stored values are unchanged. Tests `texture_panel_layout::the_bake_hover_shows_only_for_the_active_bake`, `settings_tab::the_mode_says_community_shaders`.
+
+ARCHIVED (process record, no live ruling, 2026-12-12)
+LM is provisional. At merge the controller rechecks the next free main-team letter and, if needed, renames LM and its references: this note, the index lines, the digest and item cites that name LM, the archive's ARCHIVED lines and `tools/decisions-archive/2026-11-22-LM.tsv`.
 
 ## Note LR - bc7e fixes (main team, 2026-11-22)
 
@@ -2374,6 +2380,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NN, 2026-12-07)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - **LD11 File ownership.** On the owner's authority the main team changed these NIF-team files under `crates/gui/`: `src/model/meshes.rs`, `src/model/meshes/{edit_doc,export,nif_edit}.rs`, `src/ui/meshes.rs`, `src/ui/meshes/{edit_fields,edit_panel,txst_preview}.rs`, `tests/meshes_view.rs` and `tests/nif_edit.rs`. The other changes are GUI integration and tests under `src/{app,crash_log}.rs`, `src/model/{also,mod,review}.rs`, `src/ui/{header,review}.rs` and `tests/{also_export,export_folder,export_shell,header_layout,meshes_txst_preview,mo2_button,review,review_json_answer,review_tab,support/mod,ui_proof}.rs`. No NIF crate changed.
+
+ARCHIVED (process record, no live ruling, 2026-12-12)
+LD is provisional. At merge the controller rechecks the next free main-team letter and renames LD and its references if needed.
 
 ## Note LV - Outputs past MAX_PATH (main team, 2026-11-26)
 
@@ -2635,3 +2644,13 @@ ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
 
 ARCHIVED (wording before the edit; superseded in part by Note NC, 2026-12-12)
 - **LZ2 Kaiser on an HDR format (owner request 2026-11-28; the design calls are the controller's).** `filter::filter_allowed` lets an HDR format (`is_hdr()`: BC6H and RGBA16F) on a colour or HDR sub-type without alpha weighting take tent or Kaiser; Kaiser is not allowed on the cubemap, whose mips are built in direction space. The rule is per image: when every RGB value the job filters is within [0, 1], Kaiser stays; otherwise the profile uses tent and `resolve_decided` reports the Info `CFG-FILTER-RANGE` with the peak to 3 significant digits (a NaN or infinite sample counts as out of range and the message says "a non-finite value"). The peak is Analyse's own maximum from its one pass, as the conversion loads the image (an EXR read straight uses the stored maxima, which introduced `ANALYSIS_VERSION` 4), per output lane under `channels.swizzle` (`a` reads the alpha maximum when alpha is kept, else 1), and is taken before any resize, which picks its filter from the same profile. The decision sits in the shared profile path, so `layered_profile` and `resolve_decided` agree; a packed placeholder is decided later on its assembled image. When the rule replaces a Kaiser, `provenance["mips.filter"]` reads `fallback` and `provenance["mips.filter.replaced"]` keeps where the Kaiser came from; a Kaiser from the texture's own entry keeps the GUI Filter row edited (its reset, and a pick of Tent writes Tent). The CLI prints the code beside `CFG-FILTER-IGNORED`. The clamp at 0 is the existing HDR clamp; on top of it, an HDR job whose filter resolved to Kaiser clamps every built level's RGB to [0, 1] as sRGB Kaiser does, in the chain and the down resize (`mips::clamp_rgb_filtered`, KF-C18; owner decision 2026-11-29 after K1 and K2 failed: "Ship, clamp at 1"). HDR box and tent keep values above 1. `mips.anti_ringing` and `mips.kaiser_width` apply as on sRGB colour. Verdicts: a scoped Kaiser on such an output was CFG-INVALID and an unscoped one fell back to box with CFG-FILTER-IGNORED (S-mips-13); now it is Kaiser, or tent with the range note. That changes the bytes of an unscoped Kaiser on an HDR colour output (box before; KF-C1, intended). The sub-types are `diffuse`, `landscape_diffuse`, `glow`, `subsurface_tint`, `backlight_tint`, `ui_sky`, `skin_albedo`, `pbr_emissive` and `hdr_sky`, all already at `ENGINE_VERSION` 3.2.0, so no arm moves; `cubemap` stays at 2.0.0. Measured on 56 textures promoted to 16-bit: K0, K3 (exact equality of the HDR and sRGB Kaiser levels after the clamp, 0 differing texels), K6 (box and tent outputs and the above-1 sources equal to the base) and K_filter pass; K1 and K2 against tent fail on 5 of 8 view rows and on SSIMULACRA2 at level 4, the owner accepted that with the clamp, which lowered the interval's lower end on 14 of 16 rows and cut the clamped decoded values (K5) at level 1 from 49,433 to 36,154 ([Kaiser on BC6H and RGBA16F](../docs/research/mip-quality.md#kaiser-on-bc6h-and-rgba16f)).
+
+## Note LC — The export path gives way before header controls move (owner, 2026-11-20)
+
+ARCHIVED (process record, no live ruling, 2026-12-12)
+LC is provisional. At merge the controller rechecks the next free main-team letter and renames LC and its references throughout the affected files if needed.
+
+## Note LE — Variance bake for shared roughness (owner, 2026-11-21)
+
+ARCHIVED (process record, no live ruling, 2026-12-12)
+LE is provisional. At merge the controller rechecks the next free main-team letter and renames LE and its references if needed.

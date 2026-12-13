@@ -15,3 +15,8 @@ HZ5	HZ	1459	back	JC		partial	2026-12-12		goes: the title clause "HW4 is still op
 NM2	NM	3012	back	NT		partial	2026-12-12		goes: the second, repeated clause ", and `-Bc7eOnly`, `-Bc7eSource` and `-Ispc512` are refused" (tools/regen-ispc.ps1 refuses them once)
 LZ2	LZ	2703	back	NC		partial	2026-12-12	crates/engine/src/manifest.rs	goes: "all already at `ENGINE_VERSION` 3.2.0, so no arm moves" (NC2 moved the colour arms; manifest::encode_version has them at 3.3.0)
 LY¶- Crash recovery: the new text	LY	2831	back	NP		partial	2026-12-12		goes: "newer than the document" as the only age rule (NP2: a read-only document's held recovery skips the age test; model::held_recovery)
+LC¶LC is provisional.	LC	2160	back			archive-item	2026-12-12		
+LD¶LD is provisional.	LD	2168	back			archive-item	2026-12-12		
+LE¶LE is provisional.	LE	2186	back			archive-item	2026-12-12		
+LM¶LM is provisional.	LM	2270	back			archive-item	2026-12-12		
+JT6	JT	1931	back			archive-item	2026-12-12		
