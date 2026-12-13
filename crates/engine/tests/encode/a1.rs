@@ -429,26 +429,56 @@ fn a_pbr_landscape_normal_takes_the_weights() {
     assert_weighted("pbr_normal under a PbrLandscape pick", &c);
 }
 
-/// Guard (Note NR3b): the stock Landscape pick keeps its `normal` stock. Mutation: drop the shader exclusion.
+/// Branch review #2: the route never reads the GUI-only set shader pick. A Vanilla `normal` with its alpha removed
+/// outside `textures/landscape/` takes the same route from the GUI's request (with the Landscape pick in
+/// `set_shaders`) as from `sdc convert`'s (without it).
 #[test]
-fn a_landscape_pick_keeps_stock() {
-    let c = convert_at(
-        "textures/a/x_n.png",
-        "",
-        &fixture("normal+remove"),
-        &["subtype=normal", "alpha.policy=remove"],
-        Some(("textures/a/x", Shader::Landscape)),
-        Target::Cs,
-        2,
-    );
+fn a_landscape_pick_outside_the_landscape_folder_routes_as_the_cli_does() {
+    let plan = |pick| {
+        convert_at(
+            "textures/a/x_n.png",
+            "",
+            &fixture("normal+remove"),
+            &["subtype=normal", "alpha.policy=remove"],
+            pick,
+            Target::Vanilla,
+            2,
+        )
+    };
+    let gui = plan(Some(("textures/a/x", Shader::Landscape)));
+    let cli = plan(None);
     assert_eq!(
-        c.job.shader.as_ref().map(|s| s.shader),
-        Some(Shader::Landscape)
+        gui.job.shader.as_ref().map(|s| s.shader),
+        Some(Shader::Landscape),
+        "premise"
     );
-    assert_eq!(c.job.profile.subtype, Subtype::Normal);
-    assert_eq!(c.job.profile.alpha.policy, AlphaPolicy::Remove);
-    assert_eq!(route(&c.job), Bc7Route::Std);
-    assert_stock("normal+remove under a Landscape pick", &c, "bc7e-r1-std");
+    assert_eq!(gui.job.profile, cli.job.profile, "premise");
+    assert_eq!(route(&gui.job), route(&cli.job));
+    assert_eq!(gui.encoders["bc7e_fixes"], cli.encoders["bc7e_fixes"]);
+}
+
+/// Guard (R2-3): under `textures/landscape/` a `normal` with its alpha removed, which the Landscape shader reads, keeps
+/// the stock encode, with the pick or without it. Mutation: drop the landscape-path exclusion.
+#[test]
+fn a_landscape_folder_normal_keeps_stock() {
+    for pick in [None, Some(("textures/landscape/x", Shader::Landscape))] {
+        let c = convert_at(
+            "textures/landscape/x_n.png",
+            "",
+            &fixture("normal+remove"),
+            &["subtype=normal", "alpha.policy=remove"],
+            pick,
+            Target::Cs,
+            2,
+        );
+        assert_eq!(c.job.profile.subtype, Subtype::Normal);
+        assert_eq!(c.job.profile.alpha.policy, AlphaPolicy::Remove);
+        assert_stock(
+            &format!("normal+remove under textures/landscape/ ({pick:?})"),
+            &c,
+            "bc7e-r1-std",
+        );
+    }
 }
 
 /// Note NR2 (Q10 ii): uniform and weighted RDO both overran the angle budget on the weighted route, so an admitted cell
@@ -526,24 +556,8 @@ fn a1_terrain_paths_write_the_stock_payload() {
         Target::Cs,
         2,
     );
-    let landscape_pick = c
-        .job
-        .shader
-        .as_ref()
-        .is_some_and(|s| s.shader == Shader::Landscape);
-    eprintln!(
-        "textures/landscape/ pick: {:?}",
-        c.job.shader.as_ref().map(|s| s.shader)
-    );
-    if landscape_pick {
-        assert_stock(
-            "textures/landscape/ with a landscape pick",
-            &c,
-            "bc7e-r1-std",
-        );
-    } else {
-        assert_weighted("textures/landscape/ with an ordinary pick", &c);
-    }
+    // NR3b, NR12: the landscape path keeps only a `normal` stock; a PBR Landscape `pbr_normal` is weighted.
+    assert_weighted("pbr_normal under textures/landscape/", &c);
 }
 
 /// O5: weights reach a compact resize and explicit `linear` and `alphaN` (whose N is the tuple's alpha weight), and the

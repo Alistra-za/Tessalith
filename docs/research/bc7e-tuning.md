@@ -840,7 +840,7 @@ With the kernel built in but the engine not yet using it (`c67ac7710`), all 105 
 
 ### What shipped
 
-- **Admitted:** the three sub-types (`pbr_normal` and `coat_normal` with any alpha policy, `normal` once alpha is removed), each at Fast, Default and Max, with linear BC7 outside `textures/terrain/` and without a `Landscape` shader pick, on any target (3.5 widened this from Community Shaders only (`pbr_normal`, `coat_normal` and an opaque `normal`): Vanilla's opaque `normal` and a PBR Landscape `pbr_normal` joined without a new measurement, because the kernel's bytes depend on the block and its tuple, not on the target; Note NR3b). Ultrafast keeps today's encode. A cell whose job has an RDO level takes `std` instead (Note NR2).
+- **Admitted:** the three sub-types (`pbr_normal` and `coat_normal` with any alpha policy, `normal` once alpha is removed), each at Fast, Default and Max, with linear BC7 outside `textures/terrain/` (and, for a `normal`, outside `textures/landscape/`, which replaced the `Landscape` shader pick test in 3.5 so the GUI and the CLI agree; Note NR12), on any target (3.5 widened this from Community Shaders only (`pbr_normal`, `coat_normal` and an opaque `normal`): Vanilla's opaque `normal` and a PBR Landscape `pbr_normal` joined without a new measurement, because the kernel's bytes depend on the block and its tuple, not on the target; Note NR3b). Ultrafast keeps today's encode. A cell whose job has an RDO level takes `std` instead (Note NR2).
 - **Stock:** `n_spec`, every other sub-type, and terrain LOD textures (R2-2).
 - **Identity:** the record's `bc7e_fixes` becomes `bc7e-r1-nm`, `bc7e-r1-pdm` or `bc7e-r1-std`; currency compares the name only, never a hash (Note NL4).
 

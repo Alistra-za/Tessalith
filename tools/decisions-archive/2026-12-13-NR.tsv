@@ -12,3 +12,5 @@ NH2	NH		back	NR		partial	2026-12-13		goes: a direct landscape diffuse BC1 reques
 NQ8	NQ		back	NR		partial	2026-12-13		goes: every non-colour type stays (NR11: Normal, PbrNormal, CoatNormal, Rmaos moved)
 LT¶- S4 guard (BC6H-C18	LT		back	NR		partial	2026-12-13		goes: that function best_err 1e99 stays (NR7: now 1e30f)
 Digest¶- Compact presets: opaque colour	Digest		back	NR		partial	2026-12-13		goes: landscape_diffuse refuses a direct BC1 request (NR5)
+NL1	NL		back	NR12		partial	2026-12-13		goes: the Landscape shader pick exclusion (now a normal with alpha removed under textures/landscape/, NR12)
+NL4	NL		back	NR12		partial	2026-12-13		goes: a shader pick flips the record (the route reads no pick, NR12)

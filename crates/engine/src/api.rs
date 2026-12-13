@@ -9647,29 +9647,32 @@ mod tests {
         }
     }
 
-    /// A CS project with one 64 x 64 tangent normal `textures/a/x_n.png`, converted with `sets` (and a Landscape pick
-    /// on its set when `landscape`): the folder, the converted job and its record.
+    /// A CS project with one 64 x 64 tangent normal `textures/a/x_n.png` (`textures/landscape/a/x_n.png` when
+    /// `landscape`), converted with `sets`: the folder, the converted job and its record.
     fn a1_converted(
         sets: &[&str],
         landscape: bool,
     ) -> (tempfile::TempDir, ResolvedJob, ManifestEntry) {
         let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("in/textures/a/x_n.png");
+        let src = dir.path().join(if landscape {
+            "in/textures/landscape/a/x_n.png"
+        } else {
+            "in/textures/a/x_n.png"
+        });
         std::fs::create_dir_all(src.parent().unwrap()).unwrap();
         image::RgbImage::from_fn(64, 64, |x, y| {
             image::Rgb([(64 + x * 2) as u8, (200 - y * 2) as u8, 230])
         })
         .save(&src)
         .unwrap();
-        let (job, rec) = a1_replan(dir.path(), sets, landscape, true);
+        let (job, rec) = a1_replan(dir.path(), sets, true);
         (dir, job, rec.expect("the conversion wrote a record"))
     }
 
-    /// Plans `dir`'s project with `sets` (and the pick), and runs it when `run`: the one job and its record, if any.
+    /// Plans `dir`'s project with `sets`, and runs it when `run`: the one job and its record, if any.
     fn a1_replan(
         dir: &std::path::Path,
         sets: &[&str],
-        landscape: bool,
         run: bool,
     ) -> (ResolvedJob, Option<ManifestEntry>) {
         use crate::events::VecSink;
@@ -9682,10 +9685,6 @@ mod tests {
             .iter()
             .map(|s| crate::overrides::parse_set(s).unwrap())
             .collect();
-        if landscape {
-            req.set_shaders
-                .insert("textures/a/x".into(), crate::shader::Shader::Landscape);
-        }
         let engine = Engine::new().unwrap();
         let rep = Reporter::new(Arc::new(VecSink::default()), "a1 route");
         let cancel = Default::default();
@@ -9704,12 +9703,32 @@ mod tests {
         bc7e_fixes_route(e.encoders.as_ref()?.bc7e_fixes.as_deref())
     }
 
-    fn pick(job: &ResolvedJob) -> Option<crate::shader::Shader> {
-        job.shader.as_ref().map(|s| s.shader)
+    /// `job` with its game path moved into `textures/landscape/` (`into`) or out of it, as a file moved there plans.
+    fn moved(job: &ResolvedJob, into: bool) -> ResolvedJob {
+        let (from, to) = if into {
+            ("textures/a/", "textures/landscape/a/")
+        } else {
+            ("textures/landscape/a/", "textures/a/")
+        };
+        let mut j = job.clone();
+        assert!(j.game_path.starts_with(from), "{}", j.game_path);
+        j.game_path = j.game_path.replacen(from, to, 1);
+        j
     }
 
     const A1_DEFAULT: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=default"];
     const A1_ULTRAFAST: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=ultrafast"];
+    /// R2-3 reaches only a `normal` with its alpha removed (Note NR12).
+    const NORMAL_DEFAULT: [&str; 3] = [
+        "subtype=normal",
+        "alpha.policy=remove",
+        "encoder.effort=default",
+    ];
+    const NORMAL_ULTRAFAST: [&str; 3] = [
+        "subtype=normal",
+        "alpha.policy=remove",
+        "encoder.effort=ultrafast",
+    ];
     const LOWER: Currency = Currency::Kept {
         older_encode: false,
         lower_target: true,
@@ -9724,7 +9743,7 @@ mod tests {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
         assert_eq!(recorded_route(&rec), Some("nm"));
         assert_eq!(route_at(&job, Effort::Default), Bc7Route::Nm);
-        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
+        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false);
         assert_eq!(today.profile.encoder.effort, Effort::Ultrafast);
         assert_eq!(
             crate::encode::route(&today),
@@ -9741,18 +9760,18 @@ mod tests {
         }
     }
 
-    /// Review r3 Critical (A1-C17): a record written at Default under a Landscape pick (`bc7e-r1-std`), and today's
-    /// ordinary pick at Default and at Ultrafast. Today's own route at Ultrafast is `std` too, but the ordinary pick at
-    /// the recorded effort gives `nm`, so the output is stale in both, with `--ev` off and on.
+    /// Review r3 Critical (A1-C17): a `normal` record written at Default under `textures/landscape/` (`bc7e-r1-std`,
+    /// R2-3), and today's same file moved out of it at Default and at Ultrafast. Today's own route at Ultrafast is
+    /// `std` too, but outside the folder the recorded effort gives `nm`, so the output is stale in both, with `--ev`
+    /// off and on.
     #[test]
-    fn a_landscape_to_ordinary_pick_with_an_effort_drop_is_stale() {
-        let (dir, job, rec) = a1_converted(&A1_DEFAULT, true);
-        assert_eq!(pick(&job), Some(crate::shader::Shader::Landscape));
+    fn a_landscape_to_ordinary_path_with_an_effort_drop_is_stale() {
+        let (dir, job, rec) = a1_converted(&NORMAL_DEFAULT, true);
+        assert_eq!(route_at(&job, Effort::Default), Bc7Route::Std);
         assert_eq!(recorded_route(&rec), Some("std"));
         let enc = EncoderVersions::current(Bc7Route::Std);
-        // The pick leaves the profile alone: only the route tells the two jobs apart.
-        let (ordinary, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
-        assert_ne!(pick(&ordinary), Some(crate::shader::Shader::Landscape));
+        // The path leaves the profile alone: only the route tells the two jobs apart.
+        let ordinary = moved(&a1_replan(dir.path(), &NORMAL_DEFAULT, false).0, false);
         assert_eq!(
             profile_sha256(&ordinary.profile).unwrap(),
             rec.profile_sha256
@@ -9765,8 +9784,7 @@ mod tests {
                 "at Default, ev {ev}"
             );
         }
-        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
-        assert_eq!(pick(&today), pick(&ordinary));
+        let today = moved(&a1_replan(dir.path(), &NORMAL_ULTRAFAST, false).0, false);
         assert_eq!(
             crate::encode::route(&today),
             Bc7Route::Std,
@@ -9782,15 +9800,14 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's Landscape pick at Ultrafast. The effort drop alone would keep
-    /// the output as a lower target, but the pick's route at the recorded effort is `std`, so it is stale, with `--ev`
-    /// off and on.
+    /// Note NL4: the Default `nm` record of a `normal` and today's same file moved under `textures/landscape/`, at
+    /// Ultrafast. The effort drop alone would keep the output as a lower target, but the moved file's route at the
+    /// recorded effort is `std` (R2-3), so it is stale, with `--ev` off and on.
     #[test]
-    fn an_ordinary_to_landscape_pick_with_an_effort_drop_is_stale() {
-        let (dir, _, rec) = a1_converted(&A1_DEFAULT, false);
+    fn an_ordinary_to_landscape_path_with_an_effort_drop_is_stale() {
+        let (dir, _, rec) = a1_converted(&NORMAL_DEFAULT, false);
         assert_eq!(recorded_route(&rec), Some("nm"));
-        let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, true, false);
-        assert_eq!(pick(&today), Some(crate::shader::Shader::Landscape));
+        let today = moved(&a1_replan(dir.path(), &NORMAL_ULTRAFAST, false).0, true);
         assert_ne!(profile_sha256(&today.profile).unwrap(), rec.profile_sha256);
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Std);
@@ -9811,7 +9828,7 @@ mod tests {
         let (dir, job, rec) = a1_converted(&A1_ULTRAFAST, false);
         assert_eq!(job.profile.encoder.effort, Effort::Ultrafast);
         assert_eq!(recorded_route(&rec), Some("std"));
-        let (today, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
+        let (today, _) = a1_replan(dir.path(), &A1_DEFAULT, false);
         assert_eq!(crate::encode::route(&today), Bc7Route::Nm);
         assert_eq!(route_at(&today, Effort::Ultrafast), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Nm);
@@ -9824,12 +9841,12 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's job at Default under a Landscape pick, then with the file's game
-    /// path below `textures/terrain/`: the route at the recorded effort is `std`, so the output is stale, with `--ev`
-    /// off and on. The job as it was reads current.
+    /// Note NL4: the Default `nm` record of a `normal` and today's job at Default with the file's game path below
+    /// `textures/landscape/`, then below `textures/terrain/`: the route at the recorded effort is `std`, so the output
+    /// is stale, with `--ev` off and on. The job as it was reads current.
     #[test]
-    fn a_shader_or_path_flip_makes_a_weighted_output_stale() {
-        let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
+    fn a_path_flip_makes_a_weighted_output_stale() {
+        let (_dir, job, rec) = a1_converted(&NORMAL_DEFAULT, false);
         assert_eq!(recorded_route(&rec), Some("nm"));
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
@@ -9839,11 +9856,10 @@ mod tests {
                 "as it was"
             );
         }
-        let (landscape, _) = a1_replan(dir.path(), &A1_DEFAULT, true, false);
-        assert_eq!(pick(&landscape), Some(crate::shader::Shader::Landscape));
+        let landscape = moved(&job, true);
         let mut terrain = job.clone();
         terrain.game_path = "textures/terrain/a/x_n.png".into();
-        for (what, today) in [("landscape pick", &landscape), ("terrain path", &terrain)] {
+        for (what, today) in [("landscape path", &landscape), ("terrain path", &terrain)] {
             assert_eq!(route_at(today, Effort::Default), Bc7Route::Std, "{what}");
             for ev in [false, true] {
                 assert_eq!(

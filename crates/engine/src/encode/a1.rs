@@ -3,7 +3,6 @@
 use super::BLOCK_TEXELS;
 use crate::config::{AlphaPolicy, Effort, Format, Profile, Subtype};
 use crate::policy::ResolvedJob;
-use crate::shader::Shader;
 
 /// A row of the admitted-route table (Note NL1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,23 +69,33 @@ fn terrain(game_path: &str) -> bool {
         .is_some_and(|p| p.eq_ignore_ascii_case(TERRAIN))
 }
 
+const LANDSCAPE: &[u8] = b"textures/landscape/";
+
+/// R2-3: a `normal` under `textures/landscape/` is read by the Landscape shader, which A1 was not measured for. Read
+/// from the game path, never the set's shader pick, which only the GUI sends (Note NR12).
+fn landscape_normal(row: A1Row, game_path: &str) -> bool {
+    row == A1Row::NormalRemove
+        && game_path
+            .as_bytes()
+            .get(..LANDSCAPE.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(LANDSCAPE))
+}
+
 /// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
-/// conditions (BC7, not perceptual, not under `textures/terrain/`, no Landscape shader pick; any target, Note NR3b),
-/// else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included).
-/// A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget (Note NR2).
+/// conditions (BC7, not perceptual, not under `textures/terrain/`, not a `normal` under `textures/landscape/`; any
+/// target, Note NR3b), else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7
+/// output included). A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget
+/// (Note NR2).
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     let p = &job.profile;
     if p.format != Format::Bc7 {
         return Bc7Route::Std;
     }
-    let admitted = row(p).is_some_and(|r| A1_ADMITTED.contains(&(r, effort)))
-        && !p.encoder.perceptual
+    let admitted = row(p).is_some_and(|r| {
+        A1_ADMITTED.contains(&(r, effort)) && !landscape_normal(r, &job.game_path)
+    }) && !p.encoder.perceptual
         && crate::rdo::lambda(p).is_none()
-        && !terrain(&job.game_path)
-        && !job
-            .shader
-            .as_ref()
-            .is_some_and(|s| s.shader == Shader::Landscape);
+        && !terrain(&job.game_path);
     if admitted {
         Bc7Route::Nm
     } else if matches!(

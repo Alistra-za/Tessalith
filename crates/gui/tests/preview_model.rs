@@ -948,11 +948,11 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     assert_eq!(got, want);
 }
 
-/// Note NL4 (A1 review r2 F1): a Landscape pick turns a Default `pbr_normal`'s direction weights off (`nm` to `std`)
-/// and leaves its profile alone. The open preview's encode goes stale and Live encodes it again. A set edit sends no
-/// partial plan, so the full plan is the one that lands the pick.
+/// Note NR12: the route reads no shader pick, so a Landscape pick leaves a Default `pbr_normal`'s direction weights
+/// and its profile alone, and the open preview's weighted encode stays shown. A set edit sends no partial plan, so the
+/// full plan is the one that lands the pick.
 #[test]
-fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_open_preview() {
+fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
     use engine::config::{Effort, Subtype};
     use engine::encode::a1_applies;
     use engine::shader::Shader;
@@ -975,22 +975,13 @@ fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_open_preview() {
     assert!(!m.partial_pending, "a set edit sends no partial");
     settle(&mut m);
     let now = job(&m);
-    assert!(!a1_applies(&now), "the landscape pick is stock");
+    assert!(a1_applies(&now), "the route reads no pick");
     assert_eq!(now.profile, before.profile, "premise");
-    assert!(
-        matches!(m.preview.encoded, EncodedState::Stale(_)),
-        "the weighted encode is stale"
-    );
     let t = Instant::now();
     m.tick(t);
     m.tick(t + DEBOUNCE + Duration::from_millis(1));
     assert!(
-        matches!(
-            m.preview.encoded,
-            EncodedState::Encoding { previous: Some(_) }
-        ),
-        "Live encodes again"
+        matches!(m.preview.encoded, EncodedState::Done(_)),
+        "the weighted encode stays shown"
     );
-    settle(&mut m);
-    assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
 }
