@@ -138,6 +138,67 @@ fn the_ispc_objects_are_the_five_combined_artifacts() {
     );
 }
 
+/// Every float literal in `src` (comments already removed) that is above `f32::MAX`: ISPC folds `1e99` to +inf in a
+/// float context, which a sentinel must never be (Note NR7). A literal starts at a digit that does not continue an
+/// identifier or number, so `0x1e5` and `x1e99` never match.
+fn oversized_literals(src: &str) -> Vec<String> {
+    let b = src.as_bytes();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut out = vec![];
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_digit() || (i > 0 && word(b[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+            i += 1;
+        }
+        if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+            i += 1;
+            if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+                i += 1;
+            }
+            let digits = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i > digits {
+                let lit = &src[start..i];
+                if lit.parse::<f64>().is_ok_and(|v| v > f32::MAX as f64) {
+                    out.push(lit.to_string());
+                }
+            }
+        }
+        // An identifier or hex tail (`0x1e5`) is skipped whole.
+        while i < b.len() && word(b[i]) {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn kernel_sources_hold_no_infinite_float_literal() {
+    let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+    let mut hits = vec![];
+    for rel in ["ispctc/kernel.ispc", "bc7e/bc7e.ispc"] {
+        let text = std::fs::read_to_string(vendor.join(rel)).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            for lit in oversized_literals(code) {
+                hits.push(format!("{rel}:{}: {lit}", n + 1));
+            }
+        }
+    }
+    assert_eq!(hits, Vec::<String>::new());
+    assert_eq!(
+        oversized_literals("a = 1e99; b = 0x1e99; c = x1e99; d = 1e30f; e = 3.5E+40f;"),
+        ["1e99", "3.5E+40"]
+    );
+}
+
 /// Each kind of drift `problems` must report, on a temp tree with two listed files.
 #[test]
 fn every_kind_of_vendor_drift_is_reported() {

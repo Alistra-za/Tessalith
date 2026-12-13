@@ -51,7 +51,7 @@
 // astra #6    slow levels: bc6h_test_mode runs the widest variant and also the lowest-bound widened one, if lower.
 // astra #5    bc6h_peak_retry lifts a texel below half 0.25 to 2^-12 of its largest channel as a subnormal half code.
 // Q3 top-N    at the slow levels bc6h_enc_2p_list refines the Q3_N lowest-error partitions, not only the lowest.
-// S4 guard    best_err starts at the finite 1e30f, not 1e99, and bc6h_mode_cannot_win prunes only once it is below it.
+// S4 guard    best_err and block_segment_core's extents start at the finite 1e30f, not 1e99, and bc6h_mode_cannot_win prunes only once it is below it.
 // S3 quant    bc6h_block_quant loads each region's endpoints and reciprocal distance once per call, not per texel.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Modified for Tessalith (sdc patch 0008, 2026-11-30, ../README-VENDOR.md (BC6H patch history)): a value-domain error
@@ -445,8 +445,9 @@ void block_segment_core(float ep[], float block[64], int mask, uniform int chann
 	block_pca_axis(axis, dc, block, mask, channels);
 	
 	float ext[2];
-	ext[0] = +1e99;
-	ext[1] = -1e99;
+	// sdc patch 0007 (S4 guard): finite, see :54
+	ext[0] = +1e30f;
+	ext[1] = -1e30f;
 
 	// find min/max
 	int mask_shifted = mask<<1;
@@ -1649,7 +1650,8 @@ void bc6h_enc_2p_list(bc6h_enc_state state[], int part_list[], uniform int part_
     int best_qep[24];
     uint32 best_qblock[2];
     int best_part_id = -1;
-    float best_err = 1e99;
+    // sdc patch 0007 (S4 guard): finite, see :54
+    float best_err = 1e30f;
 
     // sdc patch 0007 (Q3): the `keep` lowest-error first quantisations, in ascending error. keep is 1 below the slow
     // levels, so they refine only the lowest, as before. Each slot starts empty and zeroed, so no slot is read before

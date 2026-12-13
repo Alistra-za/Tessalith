@@ -191,6 +191,18 @@ five MATCH and every test above passing unchanged on the same paths; `encoders.o
 | encoders_avx512skx.obj | 1,529,307 | 340eb94e2257331159136fee1e26f9ef794fe0bf9d22a0af86c238eedc9a8f10 |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
+The finite sentinels (sdc patch 0007, S4 guard, Note NR7: `block_segment_core`'s extents and `bc6h_enc_2p_list`'s
+`best_err` start at +/-1e30f instead of `1e99`, which ISPC folds to infinity in a float) rebuilt the same five files
+with ISPC 1.32.0 the same way; `encoders.obj` and the header did not change.
+
+| File under `ispc-objs/combined/` | Bytes (finite sentinels) | SHA-256 (finite sentinels) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,426,769 | a50bc4998f5c3bdb27bad4321daad961421e7a5b0b368dc0812cf998ed4c3866 |
+| encoders_avx2.obj | 1,933,990 | 704f67035d7f6020b40eb605f7fa19616d8b77faba051b3e345ab4de9a713458 |
+| encoders_avx512skx.obj | 1,529,307 | e880b3c19250b53fcfeb119ca04496b758e686dcf62dcc69783702fdceb8c3e9 |
+| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
