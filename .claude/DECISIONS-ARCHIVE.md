@@ -1311,6 +1311,9 @@ ARCHIVED (wording before the edit; superseded in part by Note HS10, 2026-11-10)
 ARCHIVED (wording before the edit; superseded in part by Note LM, 2026-11-22)
 - **IB9 The fill kind comes from the engine's own name reading, and a name with no sub-type is data.** The stem goes through `group::split_vocab`/`split_suffix` and `suggest::suggest` (vanilla, no set) and the first sub-type decides: Normal-category except `coat_normal` and `skin_wet` is a normal map, an sRGB `sdc-base` colour content is colour, everything else is data, and a stem with no known suffix is filled as stored with "no sub-type from the name" on stdout. Colour is filled in linear light (alpha never decoded); a normal map is filled as stored and each filled texel is renormalised over all three channels (a zero vector becomes 0,0,1).
 
+ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
+- **IB6 Output mirrors the matched path below the pattern's literal folder part, and an existing file is kept.** `FS6_Arrow_IR` writes `out\fs6_arrow_ir_uvmask.png`; the folder `Harry2135` with `--recursive` writes `out\fantasyseries6\fs6_arrow_ir_uvmask.png`; `--out` defaults to the current folder. A file that exists is kept and reported unless `--overwrite` is given; writes use `write_atomic`. One stdout line per written file: path, islands, pad, too-close texels, meshes (NIF files read). Exit codes follow the CLI table: 0 all written; 1 a texture wrote nothing (no UV triangles, or the file exists without `--overwrite`); 2 a usage error, including a pattern that matches no texture and a missing scan database (the message names the GUI's Meshes scan and `--meshes`); 3 a write failed, and the other textures are still written (as in `sdc dilate`).
+
 ## Note HY — bcenc, rgbcx's block encoders in Rust (main team, 2026-11-13)
 
 ARCHIVED (wording before the edit; superseded in part by Note HY9, 2026-11-13)
@@ -2139,6 +2142,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
   - **Before a write (3c-23, 25 to 27, 29 to 33, 35, 37 to 41).** Every export entry, deferred callback and queued delivery checks for a dialog first. A dialog drops the click with a warning before arming a write or clearing scope. A deferred press or queued Review confirmation drops on a changed scope revision. A scoped click during a pending plan or with changed sources opens its scoped Review immediately. Only a whole-project click can arm a write. An immediate or landed write walks the sources, then reads eligibility fresh once. A click can request one source replan. A second change opens Review, and a reload of a hand-edited `sdc.toml` may start its own plan.
   - A waiting click carries the original scope revision, destination, resolved destination, target-mod revision and **Re-encode every output** setting through its replan. Only the replanned bit changes. A changed destination, target or Re-encode setting, another scope or an open Review sends the click to Review, even if the file count still matches. A plain directory created meanwhile at the same resolved path counts as the same destination. Resolution compares the canonical nearest existing ancestor plus missing components, and an indeterminate result never matches. Edits, Undo and Redo during the wait take effect on the landed plan. It writes only if it still qualifies at the displayed count, otherwise Review opens. Known limits (3c-42): a plan, picker or dialog can change in the frame before a deferred callback checks it, so the count or destination can differ from the press. Replacing a dangling destination link with a directory while the plan runs can compare equal. A share can change during an immediate source walk.
 
+ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
+  - Count four bookkeeping changes under the listed entry. A completed initial document save may remove its own `.recovery` sibling. A JSON finisher that actually ran may remove its owned old spelling in the same parent, with its recorded pre-run hash. This excludes `_sdc/generated.json`. One new move-aside beside a listed NIF record must hold that record's old bytes. A listed NIF can remove its autosave under the session's `nif-edits` store. A single case-only replacement on a case-insensitive volume is one change. Distinct case-sensitive twins remain distinct. Every other changed path must be covered, and a listed but unchanged file must be marked.
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -2354,6 +2360,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - **LV2 The other output-side writes already took the long form.** `write_atomic` (replaced outputs, Also outputs, the cube marker, the analysis store, manifest compaction, `sdc.toml`, presets, `gui.toml` and the JSON exports), the manifest append, `create_dir_all` and the removal of a failed output are `std::fs` calls, and stay unchanged, with `write_atomic`'s flush before the rename (BC10) and the checks that keep a file Tessalith did not write. `dds_write::atomic_write_works_past_max_path` passed before the fix and stays as a pin; the convert test covers the manifest append, its compaction and a replaced output under the long folder.
+
+ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
+- **LV2 The other output-side writes already took the long form.** `write_atomic` (the analysis store), the manifest append, `create_dir_all` and the removal of a failed output are `std::fs` calls, and stay unchanged, with the flush before the rename (BC10). Every other output-side write (outputs, Also copies, the cube marker, manifest compaction, the documents and the JSON exports) stages through `engine::publish`, which applies LV1's rule (LY4). `dds_write::atomic_write_works_past_max_path` passed before the fix and stays as a pin; the convert test covers the manifest append, its compaction and a replaced output under the long folder.
 
 ## Note LY - File safety: never overwrite a file Tessalith did not write (owner, 2026-11-27)
 
@@ -2577,3 +2586,8 @@ ARCHIVED (superseded by Note NP, 2026-12-08)
 ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
 - **NP3 The borrowed `_n` is a file.**
   - The engine stamps `ResolvedJob::read_by_non_pbr` (serde-skipped) on every file a non-PBR borrower reads (every member of the lender set for a borrower with no entry), BC7 included. `fields::hides_format` reads it, so that file's texture-panel and set-card Format pickers and its write guard leave BC5 out; the current BC5 stays listed.
+
+## Note HT — audit 2026-11-10: one guarded write, per-crate test runs (main team, 2026-11-10)
+
+ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
+- **HT1 Every JSON finisher writes through `json_finish::guarded_write` (agent ruling).** CS PBR and XPMF call it as complex material and CS skin do, so the never-overwrite order (drop the own case twin, `may_replace`, atomic write, record the hash) has one copy; notes and files are unchanged (extends FW2). Two pins came with it: `presets_creator::a_new_preset_is_not_saved_over_a_file_that_did_not_load` (AM8) and `cm_json::without_a_cm_phase_the_cm_json_follows_the_pbr_phase` (the fall-back of FW1).

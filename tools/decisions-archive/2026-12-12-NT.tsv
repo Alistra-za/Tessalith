@@ -1,0 +1,5 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+HT1	HT	1370	back	LY		partial	2026-12-12		goes: "drop the own case twin" and "may_replace" in the never-overwrite order (json_finish::guarded_write; LY14)
+JY¶- Count four bookkeeping changes	JY	2102	back	LY		partial	2026-12-12		goes: "A JSON finisher that actually ran may remove its owned old spelling …" (LY14)
+LV2	LV	2656	back	LY		partial	2026-12-12	crates/engine/src/api.rs	goes: "the removal of a failed output" from the std::fs list (api::cleanup_after_failure uses publish::remove_if)
+IB6	IB	1306	back	LY		partial	2026-12-12	crates/cli/src/uv.rs	goes: "writes use write_atomic" (sdc uv publishes)
