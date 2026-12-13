@@ -122,8 +122,8 @@ impl EventSink for HumanSink {
             EventKind::FileFailed { stage, error } => {
                 Some(format!("FAIL  {path} at {stage:?}: {error}"))
             }
-            // Ignored filters, an ignored key and BC3-to-BC1 storage affect what the user gets (Notes LZ2, NH, NQ9);
-            // the key's note is run-level, so it has no path label.
+            // Ignored filters, an ignored key, textures RDO leaves alone and BC3-to-BC1 storage affect what the user gets
+            // (Notes LZ2, NH, NQ9, NR2); the run-level notes have no path label.
             EventKind::Warning(w)
                 if w.severity >= Severity::Warning
                     || matches!(
@@ -132,6 +132,7 @@ impl EventSink for HumanSink {
                             | Code::CfgInheritDropped
                             | Code::CfgFilterRange
                             | Code::CfgKeyIgnored
+                            | Code::RdoNoLevel
                             | Code::FmtBc3AsBc1
                     ) =>
             {

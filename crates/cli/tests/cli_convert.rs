@@ -793,6 +793,37 @@ fn an_ignored_key_prints_one_info_line() {
     assert!(lines[0].contains("mips.anti_ringing"), "{}", lines[0]);
 }
 
+/// Note NR2: `rdo` on a Perceptual BC7 albedo, which RDO does not touch, prints one run-level Info line naming
+/// Perceptual, once however many files; the opaque BC1 albedo of cs-standard has a level and prints none. The CLI shows
+/// Info only for named codes, so a dropped code would pass every engine test.
+#[test]
+fn rdo_on_a_perceptual_albedo_prints_one_info_line() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    fx.rgb("floor.png");
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "--set",
+            "subtype=diffuse",
+            "--set",
+            "alpha.policy=remove",
+            "--set",
+            "encoder.rdo=balanced",
+        ];
+        args.extend_from_slice(extra);
+        let o = fx.convert(&args);
+        assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+        text(&o.stderr)
+    };
+    let all = run(&["--set", "format=bc7", "--set", "encoder.perceptual=true"]);
+    let lines: Vec<&str> = all.lines().filter(|l| l.contains("RDO-NO-LEVEL")).collect();
+    assert_eq!(lines.len(), 1, "{all}");
+    assert!(lines[0].starts_with("info RDO-NO-LEVEL "), "{}", lines[0]);
+    assert!(lines[0].contains("Perceptual"), "{}", lines[0]);
+    let all = run(&["--set", "format=bc1", "--set", "encoder.perceptual=true"]);
+    assert!(!all.contains("RDO-NO-LEVEL"), "{all}");
+}
+
 /// Note NC2: BC6H on an 8-bit colour map is blocked, and the console names why.
 #[test]
 fn an_8_bit_bc6h_colour_prints_the_reason() {

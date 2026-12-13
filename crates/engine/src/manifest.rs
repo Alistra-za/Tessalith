@@ -101,11 +101,10 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         Subtype::Normal => ENGINE_VERSION,
         // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
         // above, the per-type BC7 settings (Note LR, LR8).
-        Subtype::LandscapeNormal
-        | Subtype::CoatNormal
-        | Subtype::Rmaos
-        | Subtype::SkinRfaos
-        | Subtype::ComplexMaterial => "3.2.0",
+        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.2.0",
+        // 3.5: with RDO on, a `coat_normal` takes the stock route instead of the weighted one, and an opaque BC1 `rmaos`
+        // gains an RDO level (Note NR2).
+        Subtype::CoatNormal | Subtype::Rmaos => ENGINE_VERSION,
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b).
         Subtype::PbrNormal => ENGINE_VERSION,
@@ -1035,9 +1034,12 @@ mod tests {
             // 3.5 fills the colour under alpha 0 smoothly (Note NQ11), which changes complex grass, a built-in
             // cutout (X12).
             // 3.5 weights a Vanilla opaque `normal` and a PBR Landscape `pbr_normal` (Note NR3b).
+            // 3.5 takes an RDO `coat_normal` off the weighted route and gives an opaque BC1 `rmaos` an RDO level (NR2).
             let want = if matches!(
                 st,
                 Subtype::Normal
+                    | Subtype::CoatNormal
+                    | Subtype::Rmaos
                     | Subtype::PbrNormal
                     | Subtype::PbrEmissive
                     | Subtype::Diffuse
@@ -1057,12 +1059,10 @@ mod tests {
             } else if matches!(
                 st,
                 Subtype::LandscapeNormal
-                    | Subtype::Rmaos
                     | Subtype::SkinDetail
                     | Subtype::DetailNormal
                     | Subtype::SkinRfaos
                     | Subtype::ComplexMaterial
-                    | Subtype::CoatNormal
                     | Subtype::Msn
                     | Subtype::SkinWet
             ) {

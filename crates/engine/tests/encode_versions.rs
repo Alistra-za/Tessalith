@@ -1443,7 +1443,7 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
             (name, path, job.profile.format, no_level)
         })
         .collect();
-    assert_eq!(jobs.len(), 11, "{:#?}", sink.take());
+    assert_eq!(jobs.len(), 14, "{:#?}", sink.take());
     let summary = {
         let _encode = FIXTURE_ENCODE.lock().unwrap();
         engine.run(plan, &rep, &cancel).unwrap()
@@ -1478,6 +1478,10 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
         match name.as_str() {
             "bc7_normal" => assert_eq!(route(&record.raw), (json!("data"), json!("bc7e-r1-std"))),
             "bc7_rmaos" => assert_eq!(record.raw["encoders"]["bc7e_fixes"], "bc7e-r1-pdm"),
+            // Note NR2 (Q10 ii): an admitted cell with RDO takes the stock route, so this pin is RDO over stock.
+            "bc7_normal_nm" => {
+                assert_eq!(route(&record.raw), (json!("remove"), json!("bc7e-r1-std")))
+            }
             _ => {}
         }
         let bytes = std::fs::read(path).unwrap();
@@ -1610,6 +1614,34 @@ fn rdo_fixtures(dir: &Path) -> Vec<String> {
             "alpha.policy=remove",
             "encoder.rdo=strong",
         ],
+    );
+    // Note NR2: the two BC1 classes Task 10 measured, and an opaque `normal` whose RDO takes the stock route.
+    add(
+        "bc1_perceptual",
+        colour(128),
+        &[
+            "subtype=diffuse",
+            "format=bc1",
+            "alpha.policy=remove",
+            "encoder.perceptual=true",
+        ],
+    );
+    add(
+        "bc1_data",
+        colour(128),
+        &["subtype=rmaos", "format=bc1", "alpha.policy=remove"],
+    );
+    add(
+        "bc7_normal_nm",
+        ImageBuffer::from_fn(128, 128, |x, y| {
+            Rgba([
+                (104 + (x * 11 + y * 3) % 49) as u8,
+                (104 + (x * 5 + y * 7) % 49) as u8,
+                253,
+                255,
+            ])
+        }),
+        &["subtype=normal", "format=bc7", "alpha.policy=remove"],
     );
     add(
         "bc3_cutout",

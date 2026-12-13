@@ -164,12 +164,14 @@ const fn row(class: RdoClass, lambdas: [f32; 3]) -> Row {
     }
 }
 
-static TEST_TABLE: [Row; 5] = [
+static TEST_TABLE: [Row; 7] = [
     row(RdoClass::Bc7Colour, [0.25, 1.0, 3.0]),
     row(RdoClass::Bc7ColourAlpha, [0.25, 1.5, 4.0]),
     row(RdoClass::Bc7Data, [0.1, 1.3, 8.0]),
     row(RdoClass::Bc1Colour, [0.9, 1.7, STRONG_BC1]),
     row(RdoClass::Bc3ColourAlpha, [0.25, 1.5, 6.0]),
+    row(RdoClass::Bc1Perceptual, [0.7, 2.0, 4.2]),
+    row(RdoClass::Bc1Data, [0.5, 1.0, 2.2]),
 ];
 
 fn install_table() {
@@ -852,9 +854,10 @@ fn bc7_remove_alpha_keeps_the_unguarded_rdo_bytes() {
         .session
         .preview(job, 128, &CancelToken::default())
         .unwrap();
+    // Note NR2: the admitted cell yields its weights to RDO, so the reference mips below start from the stock encode.
     assert!(
-        engine::encode::a1_applies(job),
-        "pbr_normal at its effort is an admitted A1 route"
+        !engine::encode::a1_applies(job),
+        "RDO takes an admitted pbr_normal to the stock route"
     );
     let job = job.clone();
     let bytes = fixture.export(plan);

@@ -728,7 +728,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
 /// are never locked, so Copy settings still carries them (Note FM44).
 pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
-        "encoder.rdo" => rdo_no_effect_reason(p),
+        "encoder.rdo" => engine::rdo::no_level_reason(p),
         "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
             Some("no effect on a cubemap: Face size sizes it")
         }
@@ -737,47 +737,6 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-fn rdo_no_effect_reason(p: &Profile) -> Option<&'static str> {
-    use engine::rdo::{class, predicted};
-
-    if let Some(class) = class(p) {
-        return RDO_LEVELS
-            .iter()
-            .all(|&(level, _, _)| predicted(class, level).is_none())
-            .then_some("no effect: no measured level for this texture type");
-    }
-    let category = p.subtype.category();
-    if matches!(category, Category::Grayscale | Category::Hdr)
-        || matches!(
-            p.subtype,
-            Subtype::ComplexMaterial | Subtype::ComplexGrass | Subtype::Cubemap
-        )
-    {
-        return Some("no effect: not used for this texture type");
-    }
-    let supported_format = match p.format {
-        Format::Bc7 => true,
-        Format::Bc1 => {
-            category == Category::Color
-                && p.alpha.policy == AlphaPolicy::Remove
-                && !p.bc1_one_bit_alpha()
-        }
-        Format::Bc3 => category == Category::Color && p.alpha.policy != AlphaPolicy::Remove,
-        _ => false,
-    };
-    if !supported_format {
-        return Some("no effect: not used for this format");
-    }
-    if p.encoder.perceptual {
-        return Some("no effect: not used with Perceptual");
-    }
-    if p.format == Format::Bc7 && !matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
-    {
-        return Some("no effect: not used with BC7 weighting");
-    }
-    Some("no effect: not used for this format")
 }
 
 /// Hover text of the "Enable parallax" check box (DECISIONS AH2).

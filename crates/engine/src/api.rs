@@ -4203,6 +4203,32 @@ impl Engine {
                     ),
                 );
             }
+            // Note NR2: one run-level note for textures RDO leaves alone for a reason a later measurement could lift.
+            let reasons: BTreeSet<&str> = jobs
+                .iter()
+                .filter(|j| j.profile.encoder.rdo != crate::config::RdoLevel::Off)
+                .filter_map(|j| crate::rdo::noted_no_level_reason(&j.profile))
+                .collect();
+            if !reasons.is_empty() {
+                let said: Vec<&str> = reasons
+                    .iter()
+                    .map(|r| r.trim_start_matches("no effect: "))
+                    .collect();
+                rep.emit(
+                    None,
+                    None,
+                    EventKind::Warning(
+                        Warning::new(
+                            Code::RdoNoLevel,
+                            format!(
+                                "encoder.rdo is on, but some textures get no Archive size saving: {}",
+                                said.join("; ")
+                            ),
+                        )
+                        .with_data(serde_json::json!({ "reasons": reasons })),
+                    ),
+                );
+            }
         }
         // Audits 08d-1 / 08e-3 (Note BV2): the last word on output paths, whatever made two jobs meet (default
         // packed names, moved raw maps, re-encoded DDS). Both would write the path (the last rename wins) and append

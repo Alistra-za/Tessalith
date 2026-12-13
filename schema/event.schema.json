@@ -453,6 +453,7 @@
         "CFG-INHERIT-DROPPED",
         "CFG-FILTER-RANGE",
         "CFG-KEY-IGNORED",
+        "RDO-NO-LEVEL",
         "CFG-PRESET-SKIPPED",
         "CFG-GREEN-CONFLICT",
         "DIM-NPOT",

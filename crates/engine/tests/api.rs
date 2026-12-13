@@ -2907,3 +2907,81 @@ fn an_old_anti_ringing_key_loads_and_is_noted_once() {
         .expect("a full plan");
     assert!(notes(&sink.take()).is_empty());
 }
+
+/// Note NR2: with RDO on, a texture whose RDO has no level (here Perceptual BC7) is named once per full plan, with
+/// the sorted reasons. The by-design exclusions (grayscale, complex material) never raise it, a partial plan emits
+/// none, and neither does a plan with RDO off or with every texture classed.
+#[test]
+fn rdo_with_no_level_is_noted_once_per_full_plan() {
+    let notes = |ev: &[EngineEvent]| -> Vec<Warning> {
+        ev.iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::Warning(w) if w.code == Code::RdoNoLevel => {
+                    assert_eq!(e.path, None, "a run-level note has no path");
+                    Some(w.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let project = |toml: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let mut req = anti_ringing_project(d.path(), toml);
+        req.overrides.clear();
+        (d, req)
+    };
+    let perceptual = "[defaults]\nformat = \"bc7\"\nencoder = { rdo = \"balanced\", perceptual = true }\n[files.\"a/a.png\"]\nsubtype = \"diffuse\"\n[files.\"a/b.png\"]\nsubtype = \"diffuse\"\n[files.\"a/c.png\"]\nsubtype = \"diffuse\"\n";
+    let cancel = CancelToken::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let session = Session::new().unwrap();
+
+    let (_d, req) = project(perceptual);
+    let plan = session
+        .plan_and_keep(req.clone(), &rep, &cancel)
+        .expect("a full plan");
+    assert_eq!(plan.jobs.len(), 3);
+    let found = notes(&sink.take());
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        found[0].data["reasons"],
+        serde_json::json!(["no effect: not used with Perceptual"])
+    );
+    assert!(found[0].message.contains("Perceptual"), "{found:#?}");
+
+    // A partial plan of c alone emits none (the GUI keeps the last full plan's note).
+    let mut edited = req.clone();
+    let entry = serde_json::json!({ "subtype": "diffuse", "mips": { "kaiser_width": 4 } });
+    edited
+        .project_config_inline
+        .as_mut()
+        .unwrap()
+        .files
+        .insert("a/c.png".into(), entry);
+    let changed = [(
+        "a/c.png".to_string(),
+        Some(
+            toml::from_str::<toml::Table>("subtype = \"diffuse\"\nmips.kaiser_width = 4").unwrap(),
+        ),
+    )];
+    let partial = session
+        .replan_sets(&edited, &changed, &rep, &cancel)
+        .expect("a partial plan");
+    assert_eq!(partial.plan.jobs.len(), 1);
+    assert!(notes(&sink.take()).is_empty());
+
+    // Controls: RDO off; every texture classed; and only by-design types (grayscale, complex material).
+    let silent = [
+        perceptual.replace("rdo = \"balanced\"", "rdo = \"off\""),
+        perceptual.replace("perceptual = true", "perceptual = false"),
+        "[defaults]\nencoder = { rdo = \"balanced\" }\n[files.\"a/a.png\"]\nsubtype = \"gray\"\n[files.\"a/b.png\"]\nsubtype = \"complex_material\"\nformat = \"bc7\"\n[files.\"a/c.png\"]\nsubtype = \"gray\"\n".to_string(),
+    ];
+    for toml in &silent {
+        let (_d, req) = project(toml);
+        Session::new()
+            .unwrap()
+            .plan(req, &rep, &cancel)
+            .expect("a full plan");
+        assert!(notes(&sink.take()).is_empty(), "{toml}");
+    }
+}

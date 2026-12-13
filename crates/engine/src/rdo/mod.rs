@@ -20,10 +20,15 @@ pub enum RdoClass {
     Bc7Data,
     Bc1Colour,
     Bc3ColourAlpha,
+    /// Opaque colour BC1 under `encoder.perceptual` (Note NR2).
+    Bc1Perceptual,
+    /// An opaque BC1 `rmaos`, plain or `channel` weighted (Note NR2).
+    Bc1Data,
 }
 
 /// Classify a resolved profile by the format, subtype and alpha semantics used in the measurements.
-/// The perceptual exclusion is provisional (RDO-Q5).
+/// Perceptual has a level only on opaque colour BC1 (Note NR2); the other perceptual exclusions are provisional
+/// (RDO-Q5).
 pub fn class(p: &Profile) -> Option<RdoClass> {
     use AlphaPolicy::Remove;
     use Format::{Bc1, Bc3, Bc7};
@@ -32,25 +37,27 @@ pub fn class(p: &Profile) -> Option<RdoClass> {
 
     // BC5 missed the owner's 10% saving criterion within the angle budget (RDO-C-R16).
     if !matches!(p.format, Bc1 | Bc3 | Bc7)
-        || p.encoder.perceptual
         || (p.format == Bc7 && !matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear)))
         || p.bc1_one_bit_alpha()
     {
         return None;
     }
 
-    match p.subtype {
+    let found = match p.subtype {
         Diffuse | LandscapeDiffuse | PbrAlbedo | SkinAlbedo | Glow | PbrSubsurface | PbrFuzz
         | PbrEmissive | SubsurfaceTint | BacklightTint | UiSky => {
             match (p.format, p.alpha.policy) {
                 (Bc7, Remove) => Some(Bc7Colour),
                 (Bc7, _) => Some(Bc7ColourAlpha),
+                (Bc1, Remove) if p.encoder.perceptual => Some(Bc1Perceptual),
                 (Bc1, Remove) => Some(Bc1Colour),
                 (Bc3, Remove) => None,
                 (Bc3, _) => Some(Bc3ColourAlpha),
                 _ => None,
             }
         }
+        // Note NR2 measured only the opaque `rmaos`; the other packed maps share its BC1 packing but not its numbers.
+        Rmaos if p.format == Bc1 => (p.alpha.policy == Remove).then_some(Bc1Data),
         Normal | LandscapeNormal | PbrNormal | DetailNormal | Msn | CoatNormal | SkinWet
         | SkinDetail | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
             (p.format == Bc7).then_some(Bc7Data)
@@ -59,7 +66,90 @@ pub fn class(p: &Profile) -> Option<RdoClass> {
         ComplexGrass => None,    // Corner-block guard.
         Cubemap => None,         // Six faces.
         Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray | HdrSky => None, // Grayscale or HDR by design.
+    };
+    found.filter(|&c| !p.encoder.perceptual || c == Bc1Perceptual)
+}
+
+/// Why RDO does nothing for a profile. The private variants decide which reasons the run-level RDO-NO-LEVEL note
+/// names (Note NR2): the two a later measurement could lift, not the types RDO excludes by design.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoLevel {
+    Unmeasured,
+    ByType,
+    ByFormat,
+    Perceptual,
+    Bc7Weights,
+}
+
+impl NoLevel {
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Unmeasured => "no effect: no measured level for this texture type",
+            Self::ByType => "no effect: not used for this texture type",
+            Self::ByFormat => "no effect: not used for this format",
+            Self::Perceptual => "no effect: not used with Perceptual",
+            Self::Bc7Weights => "no effect: not used with BC7 weighting",
+        }
     }
+
+    const fn is_noted(self) -> bool {
+        matches!(self, Self::Unmeasured | Self::Perceptual)
+    }
+}
+
+fn no_level(p: &Profile) -> Option<NoLevel> {
+    use crate::config::Category;
+
+    if let Some(class) = class(p) {
+        return [RdoLevel::Light, RdoLevel::Balanced, RdoLevel::Strong]
+            .iter()
+            .all(|&level| predicted(class, level).is_none())
+            .then_some(NoLevel::Unmeasured);
+    }
+    let category = p.subtype.category();
+    if matches!(category, Category::Grayscale | Category::Hdr)
+        || matches!(
+            p.subtype,
+            Subtype::ComplexMaterial | Subtype::ComplexGrass | Subtype::Cubemap
+        )
+    {
+        return Some(NoLevel::ByType);
+    }
+    let supported_format = match p.format {
+        Format::Bc7 => true,
+        Format::Bc1 => {
+            category == Category::Color
+                && p.alpha.policy == AlphaPolicy::Remove
+                && !p.bc1_one_bit_alpha()
+        }
+        Format::Bc3 => category == Category::Color && p.alpha.policy != AlphaPolicy::Remove,
+        _ => false,
+    };
+    Some(if !supported_format {
+        NoLevel::ByFormat
+    } else if p.encoder.perceptual {
+        NoLevel::Perceptual
+    } else if p.format == Format::Bc7
+        && !matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
+    {
+        NoLevel::Bc7Weights
+    } else {
+        NoLevel::ByFormat
+    })
+}
+
+/// Why `encoder.rdo` changes nothing for `p`, in the words the GUI shows beside the field; `None` when RDO applies.
+/// A class without a measured level reads "no measured level for this texture type" (Note NR2).
+pub fn no_level_reason(p: &Profile) -> Option<&'static str> {
+    no_level(p).map(NoLevel::text)
+}
+
+/// The reason RDO-NO-LEVEL names for `p`: [`no_level_reason`] when a later measurement could lift it (Perceptual, a
+/// class with no level), `None` for a type RDO excludes by design, so an RDO run does not print it for every file.
+pub(crate) fn noted_no_level_reason(p: &Profile) -> Option<&'static str> {
+    no_level(p)
+        .filter(|reason| reason.is_noted())
+        .map(NoLevel::text)
 }
 
 #[doc(hidden)]
@@ -102,7 +192,7 @@ pub const TABLE_SHA256: &str = table::TABLE_SHA256;
 /// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
 /// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
 /// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
-pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t3";
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t4";
 
 /// Every shipped class and non-Off level, including absent levels.
 #[doc(hidden)]
@@ -537,6 +627,12 @@ mod tests {
                         .zip(expected[usize::from(policy != Remove)])
                     {
                         p.format = format;
+                        // Note NR2: the opaque BC1 `rmaos` is the one data map with a BC1 class.
+                        let want = if (subtype, format, policy) == (Rmaos, Format::Bc1, Remove) {
+                            Some(Bc1Data)
+                        } else {
+                            want
+                        };
                         assert_eq!(class(&p), want, "{subtype:?} {policy:?} {format:?}");
                     }
                 }
@@ -564,12 +660,101 @@ mod tests {
         assert_eq!(class(&p), None);
         p.encoder.bc7_weights = Some(Bc7Weights::Linear);
         assert_eq!(class(&p), Some(Bc7Colour));
+        // Note NR2: Perceptual has a level only on opaque colour BC1.
         p.encoder.perceptual = true;
         for format in [Format::Bc1, Format::Bc3, Format::Bc7] {
             p.format = format;
             p.alpha.policy = if format == Format::Bc3 { Blend } else { Remove };
-            assert_eq!(class(&p), None, "{format:?}");
+            assert_eq!(
+                class(&p),
+                (format == Format::Bc1).then_some(Bc1Perceptual),
+                "{format:?}"
+            );
         }
+        p.format = Format::Bc1;
+        p.alpha.policy = Blend;
+        assert_eq!(class(&p), None);
+        p.alpha.policy = Remove;
+        p.subtype = Rmaos;
+        assert_eq!(class(&p), None);
+    }
+
+    /// Note NR2: the two BC1 classes Task 10 measured take their rows' lambdas at every level.
+    fn assert_takes_its_measured_lambda(p: &mut Profile, class_: RdoClass, bits: [u32; 3]) {
+        assert_eq!(class(p), Some(class_));
+        for (level, bits) in LEVELS.into_iter().zip(bits) {
+            p.encoder.rdo = level;
+            let (got, lambda) = lambda_in(&TABLE, p).unwrap();
+            assert_eq!((got, lambda.to_bits()), (class_, bits), "{level:?}");
+        }
+    }
+
+    #[test]
+    fn bc1_perceptual_takes_its_measured_lambda() {
+        let mut p = profile(Subtype::PbrAlbedo);
+        p.format = Format::Bc1;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.encoder.perceptual = true;
+        p.encoder.bc1_alpha = false;
+        assert_takes_its_measured_lambda(
+            &mut p,
+            RdoClass::Bc1Perceptual,
+            [0x3f2767cf, 0x3ffe3308, 0x40858656],
+        );
+    }
+
+    #[test]
+    fn bc1_data_takes_its_measured_lambda() {
+        let mut p = profile(Subtype::Rmaos);
+        p.format = Format::Bc1;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.encoder.perceptual = false;
+        p.encoder.bc1_alpha = false;
+        for weights in [None, Some(crate::config::Bc1Weights::Channel)] {
+            p.encoder.bc1_weights = weights;
+            assert_takes_its_measured_lambda(
+                &mut p,
+                RdoClass::Bc1Data,
+                [0x3f00e7cc, 0x3f8046d0, 0x400c9562],
+            );
+        }
+    }
+
+    /// The reasons RDO-NO-LEVEL names are the two a later measurement could lift; the by-design ones stay silent.
+    #[test]
+    fn only_the_liftable_reasons_are_noted() {
+        let mut p = profile(Subtype::Diffuse);
+        p.format = Format::Bc7;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.encoder.perceptual = true;
+        assert_eq!(
+            noted_no_level_reason(&p),
+            Some("no effect: not used with Perceptual")
+        );
+        for (subtype, format) in [
+            (Subtype::Gray, Format::Bc4),
+            (Subtype::HdrSky, Format::Bc6hUf16),
+            (Subtype::Normal, Format::Bc5),
+            (Subtype::Cubemap, Format::Bc7),
+            (Subtype::ComplexMaterial, Format::Bc7),
+            (Subtype::ComplexGrass, Format::Bc7),
+        ] {
+            p.subtype = subtype;
+            p.format = format;
+            assert!(no_level_reason(&p).is_some(), "{subtype:?} {format:?}");
+            assert_eq!(noted_no_level_reason(&p), None, "{subtype:?} {format:?}");
+        }
+        p.subtype = Subtype::Diffuse;
+        p.format = Format::Bc7;
+        p.encoder.perceptual = false;
+        p.encoder.bc7_weights = Some(Bc7Weights::Alpha4);
+        assert_eq!(
+            no_level_reason(&p),
+            Some("no effect: not used with BC7 weighting")
+        );
+        assert_eq!(noted_no_level_reason(&p), None);
+        p.encoder.bc7_weights = None;
+        assert_eq!(no_level_reason(&p), None);
     }
 
     fn registry_with_rdo_preset() -> PresetRegistry {

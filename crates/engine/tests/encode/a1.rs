@@ -451,6 +451,39 @@ fn a_landscape_pick_keeps_stock() {
     assert_stock("normal+remove under a Landscape pick", &c, "bc7e-r1-std");
 }
 
+/// Note NR2 (Q10 ii): uniform and weighted RDO both overran the angle budget on the weighted route, so an admitted cell
+/// with RDO on takes the stock route and RDO's own `Bc7Data` budget holds. Every admitted row, and the route is in the
+/// record, so a plain run rewrites an old weighted output.
+#[test]
+fn rdo_turns_the_route_to_std() {
+    for (label, _) in ROWS {
+        let mut sets = row_sets(label).to_vec();
+        sets.push("encoder.rdo=balanced");
+        let c = convert(label, &fixture(label), &sets);
+        assert_eq!(c.job.profile.encoder.rdo, RdoLevel::Balanced, "{label}");
+        assert_eq!(route(&c.job), Bc7Route::Std, "{label}");
+        assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r1-std", "{label}");
+    }
+}
+
+/// Guard (Note NR2): the route yields to RDO only where RDO applies. An `alphaN` weighting has no RDO class, so the
+/// cell keeps the weights it was given. Mutation: key the route on `encoder.rdo != Off`.
+#[test]
+fn a_set_rdo_with_no_class_keeps_the_weighted_route() {
+    let c = convert(
+        "alpha16",
+        &fixture("coat_normal"),
+        &[
+            "subtype=coat_normal",
+            "encoder.bc7_weights=alpha16",
+            "encoder.rdo=balanced",
+        ],
+    );
+    assert_eq!(engine::rdo::class(&c.job.profile), None);
+    assert_eq!(route(&c.job), Bc7Route::Nm);
+    assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r1-nm");
+}
+
 /// R2-2: a game path under `textures/terrain/` is stock whatever the input root and spelling; `terrainx` is not
 /// terrain.
 #[test]

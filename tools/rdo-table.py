@@ -1,13 +1,21 @@
-# Usage: py -3.13 -I tools/rdo-table.py <knees.csv> <table.rs> --guarded-alpha <t1c/knees.csv> --guarded-data <t1e/knees.csv> --bc1-strong <prefilter-bc1/levels.csv> --production <confirm/step3.csv>
+# Usage: py -3.13 -I tools/rdo-table.py <knees.csv> <table.rs> --guarded-alpha <t1c/knees.csv> --guarded-data <t1e/knees.csv> --bc1-strong <prefilter-bc1/levels.csv> --production <confirm/step3.csv> --nr2 tools/rdo-table-nr2.csv
 # Tasks 1, 1c and 1e supply the confirmed knees. Task 1d supplies BC1 Strong's lambda and loss,
-# and Task 10 supplies its measured record saving S.
+# and Task 10 supplies its measured record saving S. The NR2 rows (Bc1Perceptual, Bc1Data) are Task 10 of the 3.5 plan.
 import argparse
 import csv
 import hashlib
 import struct
 from pathlib import Path
 
-CLASSES = ("Bc7Colour", "Bc7ColourAlpha", "Bc7Data", "Bc1Colour", "Bc3ColourAlpha")
+CLASSES = (
+    "Bc7Colour",
+    "Bc7ColourAlpha",
+    "Bc7Data",
+    "Bc1Colour",
+    "Bc3ColourAlpha",
+    "Bc1Perceptual",
+    "Bc1Data",
+)
 LEVELS = ("light", "balanced", "strong")
 BASE = "b5d02196ed553e4f619f730b8172811f405dbdb4"
 BC1_STRONG_BITS = 0x404787ED
@@ -38,20 +46,23 @@ def level_literal(bits, decimal, loss, saving):
     )
 
 
-def generate(knees, alpha, data, strong, production):
+def generate(knees, alpha, data, strong, production, nr2):
     rows, knees_hash = read_csv(knees)
     alpha_rows, alpha_hash = read_csv(alpha)
     data_rows, data_hash = read_csv(data)
     strong_rows, strong_hash = read_csv(strong)
     production_rows, production_hash = read_csv(production)
-    # Hash all five fixed-width hex digests in input order.
-    hashes = (knees_hash, alpha_hash, data_hash, strong_hash, production_hash)
+    nr2_rows, nr2_hash = read_csv(nr2)
+    # Hash all six fixed-width hex digests in input order.
+    hashes = (knees_hash, alpha_hash, data_hash, strong_hash, production_hash, nr2_hash)
     table_hash = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
     rows = {row["class"]: row for row in rows}
     by_alpha_class = {row["class"]: row for row in alpha_rows}
     for name in ("Bc7ColourAlpha", "Bc3ColourAlpha"):
         rows[name] = by_alpha_class[name]
     rows["Bc7Data"], = (row for row in data_rows if row["class"] == "Bc7Data")
+    for row in nr2_rows:
+        rows[row["class"]] = row
     filtered, = (row for row in strong_rows if row["level"] == "Strong" and row["strength"] == "4")
     assert filtered["status"] == "matched" and int(filtered["lambda_bits"], 16) == BC1_STRONG_BITS
     measured, = (row for row in production_rows if row["cls"] == "Bc1Colour" and row["level"] == "strong")
@@ -66,11 +77,13 @@ def generate(knees, alpha, data, strong, production):
         f"// phase2/t1e/knees.csv SHA-256: {data_hash}",
         f"// phase2/prefilter-bc1/levels.csv SHA-256: {strong_hash}",
         f"// phase2/confirm/step3.csv SHA-256: {production_hash}",
+        f"// tools/rdo-table-nr2.csv SHA-256: {nr2_hash}",
         "// Colour knees: 0.01 dB grid, D = 3 dB (or measured span), P >= 0.10.",
-        "// Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval.",
+        "// Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval; none for Bc1Perceptual and Bc1Data.",
         "// Data levels use pooled normal angle budgets of +2.5%, +5%, +10%. Bc5Data failed qualification.",
         "// Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.",
-        "// BC1 Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.",
+        "// Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.",
+        "// Bc1Perceptual and Bc1Data (Note NR2) take Task 10's unfiltered levels, with colour PSNR as their loss.",
         "",
         "use super::{Level, RdoClass, Row};",
         "",
@@ -114,8 +127,11 @@ def main():
     parser.add_argument("--guarded-data", required=True, type=Path)
     parser.add_argument("--bc1-strong", required=True, type=Path)
     parser.add_argument("--production", required=True, type=Path)
+    parser.add_argument("--nr2", required=True, type=Path)
     args = parser.parse_args()
-    output = generate(args.knees, args.guarded_alpha, args.guarded_data, args.bc1_strong, args.production)
+    output = generate(
+        args.knees, args.guarded_alpha, args.guarded_data, args.bc1_strong, args.production, args.nr2
+    )
     args.output.write_text(output, encoding="utf-8")
 
 

@@ -1,6 +1,6 @@
 {
-  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t3",
-  "table_sha256": "63d8b4ba2a26978b46862ca3f4865a799ead96a772a38d08a77cda809ac77a1e",
+  "rdo_encode_id": "lz4n-u64k-r64k-s2048-t4",
+  "table_sha256": "86bf393af6a3f3791a589623e8387c8c80ce800ff5fe1f410df8e67c7b9f31cd",
   "bc1_strong_weights_sha256": "9cc4f4b28d7cd737d42f21858f00ed3538085eccb86fa831da713881b13fda19",
   "liblz4_version": 11101,
   "independent_above": 262144,
@@ -9,6 +9,16 @@
       "balanced": "0x3fd8c575",
       "light": "0x3f2829bd",
       "strong": "0x404787ed"
+    },
+    "Bc1Data": {
+      "balanced": "0x3f8046d0",
+      "light": "0x3f00e7cc",
+      "strong": "0x400c9562"
+    },
+    "Bc1Perceptual": {
+      "balanced": "0x3ffe3308",
+      "light": "0x3f2767cf",
+      "strong": "0x40858656"
     },
     "Bc3ColourAlpha": {
       "balanced": "0x3fb6cf75",
@@ -40,6 +50,14 @@
       "no_level": false,
       "payload_sha256": "03e153f89ec475592ba6410b1313583a715c52f068a1fd6293414844c933408f"
     },
+    "bc1_data": {
+      "no_level": false,
+      "payload_sha256": "95e883f26a720b688f2bcb69df3ddc0be8b214c23658b9c8d855414c6b198549"
+    },
+    "bc1_perceptual": {
+      "no_level": false,
+      "payload_sha256": "9f3df5feb59f419d611701a8551baac8e9bda45049c127f28ae058aad513ba4b"
+    },
     "bc3_cutout": {
       "no_level": false,
       "payload_sha256": "17206101e21e3d6c26df096166724f0a4602f67c30bc2976275073bbd8a7b91e"
@@ -69,6 +87,10 @@
       "payload_sha256@avx2": "0e0048f893c61d364e69612bb884bed1f52d0f226010d2978b3d11e73a5b4857"
     },
     "bc7_normal": {
+      "no_level": false,
+      "payload_sha256@avx2": "e81754d7468af4891e1fccdefaf6c673a75c4432f5e14cacc39a05236e479079"
+    },
+    "bc7_normal_nm": {
       "no_level": false,
       "payload_sha256@avx2": "e81754d7468af4891e1fccdefaf6c673a75c4432f5e14cacc39a05236e479079"
     },

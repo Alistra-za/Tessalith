@@ -284,6 +284,8 @@ fn rdo_hover(ui: &mut egui::Ui, level: Option<RdoLevel>) {
         (RdoClass::Bc7ColourAlpha, "BC7 colour with alpha"),
         (RdoClass::Bc7Data, "BC7 data"),
         (RdoClass::Bc1Colour, "BC1 colour"),
+        (RdoClass::Bc1Perceptual, "BC1 colour, Perceptual"),
+        (RdoClass::Bc1Data, "BC1 packed map (_rmaos)"),
         (RdoClass::Bc3ColourAlpha, "BC3 colour with alpha"),
     ] {
         match predicted(class, level) {

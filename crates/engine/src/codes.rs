@@ -103,6 +103,8 @@ codes! {
     CfgFilterRange = "CFG-FILTER-RANGE" => Info,
     // A key this version reads and ignores (Note NQ9).
     CfgKeyIgnored = "CFG-KEY-IGNORED" => Info,
+    // RDO is on and some textures have no measured level (Perceptual, a class without one), once per full plan (Note NR2).
+    RdoNoLevel = "RDO-NO-LEVEL" => Info,
     CfgPresetSkipped = "CFG-PRESET-SKIPPED" => Warning,
     CfgGreenConflict = "CFG-GREEN-CONFLICT" => Warning,
     // Note FM29: only a `mips.levels = "none"` texture keeps an odd size, and it may.
@@ -281,7 +283,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 102);
+        assert_eq!(Code::ALL.len(), 103);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
         assert_eq!(
             Code::parse("CFG-INHERIT-DROPPED"),
@@ -289,6 +291,8 @@ mod tests {
         );
         assert_eq!(Code::CfgKeyIgnored.severity(), Severity::Info);
         assert_eq!(Code::parse("CFG-KEY-IGNORED"), Some(Code::CfgKeyIgnored));
+        assert_eq!(Code::RdoNoLevel.severity(), Severity::Info);
+        assert_eq!(Code::parse("RDO-NO-LEVEL"), Some(Code::RdoNoLevel));
         assert_eq!(Code::EncBc1WeightsIgnored.severity(), Severity::Warning);
         assert_eq!(
             Code::parse("ENC-BC1-WEIGHTS-IGNORED"),

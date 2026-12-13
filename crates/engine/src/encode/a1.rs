@@ -73,6 +73,7 @@ fn terrain(game_path: &str) -> bool {
 /// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
 /// conditions (BC7, not perceptual, not under `textures/terrain/`, no Landscape shader pick; any target, Note NR3b),
 /// else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included).
+/// A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget (Note NR2).
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     let p = &job.profile;
     if p.format != Format::Bc7 {
@@ -80,6 +81,7 @@ pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     }
     let admitted = row(p).is_some_and(|r| A1_ADMITTED.contains(&(r, effort)))
         && !p.encoder.perceptual
+        && crate::rdo::lambda(p).is_none()
         && !terrain(&job.game_path)
         && !job
             .shader
