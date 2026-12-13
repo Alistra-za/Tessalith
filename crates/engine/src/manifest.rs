@@ -40,7 +40,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`, `complex_material` and
         // `generic_data` (Note NR4).
         // shortcut: a hand-set `channel` on a sub-type outside that list keeps its old bytes under if-changed, on this
-        // arm and on the 3.2.0 and 3.4.0 ones below; move those arms if it is ever reported (owner, Q11).
+        // arm and on the 3.2.0 ones below; move those arms if it is ever reported (owner, Q11).
         Subtype::GenericData
         | Subtype::Envmask
         | Subtype::Flow

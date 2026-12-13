@@ -2679,6 +2679,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
 ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
 - **IR4 Versions (owner, 2026-12-09: "Exempt it").** The change moves a `pbr_normal` validation verdict (an Advanced Skin BC5 `_n` goes from Blocked to Ready; no output byte moves). It is exempt from Note DM, like NP6: `encode_version(PbrNormal)` stays the literal "3.4.0", with no version bump. It ships in 3.4.1 (not yet tagged): CHANGELOG's `## 3.4.1` section and RELEASE-NOTES point 2 carry it.
 
+ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
+- **IR4 Versions (owner, 2026-12-09: "Exempt it").** The change moves a `pbr_normal` validation verdict (an Advanced Skin BC5 `_n` goes from Blocked to Ready; no output byte moves). It is exempt from Note DM, like NP6: `encode_version(PbrNormal)` stays the literal "3.4.0", with no version bump. It ships in 3.4.1 (`v3.4.1`): CHANGELOG's `## 3.4.1` section and RELEASE-NOTES point 2 carry it.
+
 ## Note LX - Mip quality, phase 1 (main team, 2026-11-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note NQ, 2026-12-10)

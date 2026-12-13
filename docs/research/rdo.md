@@ -132,7 +132,7 @@ RDO skips BC1 one-bit alpha, BC3 with `remove` alpha, complex material, complex 
 
 ## Perceptual BC1 and BC1 data (Note NR2)
 
-Measured for 3.5 with the production encoders, the real RDO pass and size guard (`sdc convert` with the real presets), bytes sized with the Pack sizer and scored against an rgba8 reference of the same profile. A class passes when its median per-file record saving is at least 10 % within its loss budget, the BC5 rule's statistic. Colour classes budget a 3 dB mean colour PSNR drop (the knee rule's cap), read by interpolation between measured lambdas; the worst-channel loss is a check.
+Measured for 3.5 on a build of `0273179f5` with a bench-only lambda override (not committed), with the production encoders, the real RDO pass and size guard (`sdc convert` with the real presets), bytes sized with the Pack sizer and scored against an rgba8 reference of the same profile. A class passes when its median per-file record saving is at least 10 % within its loss budget, the BC5 rule's statistic. Colour classes budget a 3 dB mean colour PSNR drop (the knee rule's cap), read by interpolation between measured lambdas; the worst-channel loss is a check.
 
 | Class | Files | Median saving at 3 dB | Geometric-mean S | Worst-channel check |
 |---|---|---|---|---|

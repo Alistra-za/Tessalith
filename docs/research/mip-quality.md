@@ -599,7 +599,7 @@ Statistic: balanced accuracy of `ratio <= c => wrap`, c over every distinct fini
 | V | 0.5332 | 1.28 | 0.5686 | +0.0355 | -0.023 to 0.103 | mean -0.011 |
 | T10K subset | 0.4860 | 1.28 | 0.6383 | +0.152 | 0.141 to 0.163 | not run (4 clamp axes) |
 
-The gate was a gain of at least 0.05 with a bootstrap interval above 0. The pooled gain is 0.007, eight times under the margin; the per-axis gains have intervals across 0 and the held-out check is negative; the T10K row rests on 4 clamp axes. The ratio barely separates the classes (BA 0.58, near chance), and 2.0 already sits at the pooled optimum, so it stays. 99.1 % of labelled axes wrap, because nearly every mesh sets mode 3 (wrap both), so the label says little about what a texture needs; that is why a mesh's clamp mode beats the ratio where the scan has it (Note NR9).
+The gate was a gain of at least 0.05 with a bootstrap interval above 0. The pooled gain is 0.007, eight times under the margin; the per-axis gains have intervals across 0 and the held-out check is negative; the T10K row rests on 4 clamp axes. The ratio barely separates the classes (BA 0.58, near chance), and 2.0 is within 0.007 of the pooled optimum (2.07, on a plateau from 2.005 to 2.224), so it stays. 99.1 % of labelled axes wrap, because nearly every mesh sets mode 3 (wrap both), so the label says little about what a texture needs; that is why a mesh's clamp mode beats the ratio where the scan has it (Note NR9).
 
 `VERDICT: NR6 cut 2.07 0.586 +0.007 vs 2.0 (0.580)`; gate not met, 2.0 stays.
 ## What the numbers say
