@@ -370,10 +370,12 @@ impl AppModel {
         else {
             return Default::default();
         };
-        let tables = super::shared_alpha::Tables::of(doc);
-        let safe = super::shared_alpha::subtype_write_guard(self, &tables);
+        // Built only once an output qualifies: a project with no `auto` edge pays nothing per plan.
+        let tables = std::cell::LazyCell::new(|| super::shared_alpha::Tables::of(doc));
+        let safe =
+            std::cell::LazyCell::new(|| super::shared_alpha::subtype_write_guard(self, &*tables));
         // The plan's output root, which the engine keys the evidence under.
-        let root = self.sets_root();
+        let root = std::cell::LazyCell::new(|| self.sets_root());
         self.items
             .iter()
             .filter(|i| {
