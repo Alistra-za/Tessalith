@@ -1,5 +1,5 @@
 //! Float mip chain (spec §5.5). Box (the default) is recursive and unchanged; tent, Mitchell and Kaiser (S-mips-3)
-//! build each level's RGB directly from mip 0 with `crate::filter::resample_rgb`, the kernel widened by the
+//! build each level's RGB directly from mip 0 with `crate::filter::resample_rgb_xy`, the kernel widened by the
 //! level's scale. How the two compose:
 //! - **Box:** recursive means, including the authored lengths of standalone kept normals.
 //! - **Non-box:** the box loop still runs, so the accumulation, alpha and the roughness and coat bakes are exactly
@@ -10,7 +10,7 @@
 //! - **Coverage:** the coverage fit stores a remap of the (box) alpha; with `mips.coverage_rank = tent` it also ranks
 //!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6).
 //! - **Alpha-weighted RGB** takes box, tent or Kaiser (Note NQ1). Tent weights each tap by the source alpha
-//!   (`crate::filter::resample_rgb_weighted`); Kaiser is the guarded weighted resample
+//!   (`crate::filter::resample_rgb_weighted_xy`); Kaiser is the guarded weighted resample
 //!   ([`crate::filter::resample_rgb_weighted_kaiser_xy`]); Mitchell would ring at cutout edges.
 //! - **Box-only contents:** normal renormalisation, the `_cnr` self-bake, `LengthPyramid` and roughness r² are box
 //!   only (S-mips-2); `effective_filter` returns box for them, and for Mitchell on alpha-weighted RGB, even if a
@@ -237,7 +237,9 @@ pub(crate) fn resample_direct(
     }
 }
 
-// shortcut: picked without data; Note LX7 reports the measured distribution of seam ratios. Revisit the cut with it.
+// Note NR6b: 2.0 kept. Over 8450 labelled axes (72 clamp) the ratio barely separates wrap from clamp: balanced
+// accuracy 0.580 at 2.0, best cut 2.07 at 0.586 (gain 0.007, bootstrap 95% 0.005 to 0.008), under the 0.05 needed to move it.
+// The label is the mesh's sampler mode, which almost every mesh sets to wrap, so a mesh's clamp mode (NR9) is the better signal.
 pub(crate) const SEAM_WRAP_RATIO: f64 = 2.0;
 
 /// The seam ratio of one axis of `img` (spec §4), on RGB only: `d_seam` is the mean over the lines and channels of

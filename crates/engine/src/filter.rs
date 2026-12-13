@@ -415,9 +415,9 @@ pub(crate) fn resample_rgb_weighted_kaiser_xy(
     out
 }
 
-/// The alpha channel of `src` resampled to `to` with tent taps from `axis_taps` (`ex` across, `ey` down), separable, horizontal then vertical, accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha
-/// of a tent-ranked coverage fit, never stored). Tent only, so no Kaiser width reaches it (MQ-C17). Row-major, `to.0`
-/// values a row.
+/// The alpha channel of `src` resampled to `to` with tent taps from `axis_taps` (`ex` across, `ey` down), separable, horizontal then vertical,
+/// accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha of a tent-ranked coverage fit, never
+/// stored). Tent only, so no Kaiser width reaches it (MQ-C17). Row-major, `to.0` values a row.
 pub(crate) fn resample_alpha(
     src: &Rgba32F,
     to: (u32, u32),
