@@ -1123,7 +1123,7 @@ fn the_avx512_row_is_not_the_avx2_row() {
 }
 
 /// The engine calls the plain functions. They must encode on `ispc_target()`, whatever ISPC would dispatch to.
-/// No pin is read here, so the test cannot fail for the reason HW4 describes.
+/// No pin is read here, so the test cannot fail for the reason JC1 describes.
 #[test]
 fn the_plain_calls_encode_on_the_process_target() {
     let p = Bc7Params {

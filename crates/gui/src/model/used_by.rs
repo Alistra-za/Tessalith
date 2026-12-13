@@ -155,62 +155,37 @@ struct ShapeRow {
 
 fn query(db: &Path, tex: &str) -> Result<Vec<ShapeRow>, String> {
     let store = Store::open_read_only(db).map_err(|e| e.to_string())?;
-    // shortcut: raw SQL on `Store::conn()` against modscan's schema, as `meshes::mesh_evidence`; move it into
-    // `modscan::store` as a typed query when modscan is next edited.
-    let mut st = store
-        .conn()
-        .prepare(
-            "SELECT np.p, o.name, o.kind, o.priority, tu.slot, s.shader_kind, ifnull(s.slsf2, 0), c.is_derived,
-                    s.alpha_flags, s.alpha_threshold, c.id, s.block, s.name, w.copy_id, wo.name, wo.root
-             FROM path tp
-             JOIN tex_use tu ON tu.tex_path_id = tp.id
-             JOIN shape s ON s.texset_id = tu.texset_id
-             JOIN nif_copy c ON c.id = s.copy_id
-             JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
-             JOIN path np ON np.id = c.path_id
-             LEFT JOIN nif_winner w ON w.path_id = c.path_id
-             LEFT JOIN nif_copy wc ON wc.id = w.copy_id
-             LEFT JOIN origin wo ON wo.id = wc.origin_id
-             WHERE tp.p = ?1",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = st
-        .query_map([tex], |r| {
-            let (slot, kind, slsf2, derived): (i64, i64, i64, bool) =
-                (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?);
-            // `meshes::SLOT0_SOURCE_SHAPES`: slot 0 of a lighting shape, not TruePBR (SLSF2 bit 23), not derived.
-            let source = slot == 0 && kind == 1 && slsf2 & (1 << 23) == 0 && !derived;
-            let flags = r.get::<_, Option<i64>>(8)?.unwrap_or(0);
-            let threshold = r.get::<_, Option<i64>>(9)?.unwrap_or(0);
-            let copy_id: i64 = r.get(10)?;
-            let winner: Option<i64> = r.get(13)?;
-            Ok(ShapeRow {
-                copy_id,
-                nif: r.get(0)?,
-                mod_name: r.get(1)?,
-                kind: r.get(2)?,
-                priority: r.get(3)?,
-                block: r.get(11)?,
-                shape_name: r.get(12)?,
-                overridden_by: if winner == Some(copy_id) {
-                    None
-                } else {
-                    r.get(14)?
-                },
-                overridden_root: if winner == Some(copy_id) {
-                    None
-                } else {
-                    r.get(15)?
-                },
+    let rows = store
+        .texture_use_rows(tex)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| {
+            // The slot-0 source lighting shapes of `Store::slot0_source_shapes`: slot 0 of a lighting shape, not
+            // TruePBR (SLSF2 bit 23), not derived.
+            let source =
+                r.slot == 0 && r.shader_kind == 1 && r.slsf2 & (1 << 23) == 0 && !r.derived;
+            let flags = r.alpha_flags.unwrap_or(0);
+            let threshold = r.alpha_threshold.unwrap_or(0);
+            let winner = r.winner_copy_id;
+            let own = winner == Some(r.copy_id);
+            ShapeRow {
+                copy_id: r.copy_id,
+                nif: r.nif,
+                mod_name: r.origin_name,
+                kind: r.origin_kind,
+                priority: r.origin_priority,
+                block: r.block,
+                shape_name: r.shape_name,
+                overridden_by: if own { None } else { r.winner_origin_name },
+                overridden_root: if own { None } else { r.winner_origin_root },
                 alpha: source.then(|| MeshAlpha {
                     blend: flags & 1 != 0,
                     test: flags & (1 << 9) != 0,
                     threshold: threshold.clamp(0, 255) as u8,
                 }),
-            })
+            }
         })
-        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| e.to_string())?;
+        .collect();
     Ok(rows)
 }
 
@@ -404,13 +379,6 @@ impl AppModel {
     }
 }
 
-/// SQL condition on texture set `ts.id`: a lighting shape in a non-derived copy of an enabled origin uses it (the
-/// filters of `meshes::SLOT0_SOURCE_SHAPES`, without the TruePBR one).
-pub(super) const LIVE_LIGHTING_TEXSET: &str = "EXISTS (SELECT 1 FROM shape s
-         JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
-         JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
-         WHERE s.texset_id = ts.id AND s.shader_kind = 1)";
-
 /// Note AN: the textures the scanned meshes that use `tex` as their diffuse have in slot `n` (1-based), at most
 /// eight, sorted. These are what a PGPatcher lock on that slot keeps. Only lighting shapes of enabled, non-derived
 /// copies count (trace-debug #42).
@@ -419,22 +387,7 @@ pub fn slot_textures(db: &Path, tex: &str, n: u8) -> Result<Vec<String>, String>
         return Ok(vec![]);
     }
     let store = Store::open_read_only(db).map_err(|e| e.to_string())?;
-    // shortcut: raw SQL on `Store::conn()` against modscan's schema, as `query` above; move it into
-    // `modscan::store` as a typed query when modscan is next edited.
-    let sql = format!(
-        "SELECT DISTINCT p2.p FROM path tp
-         JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = 0
-         JOIN texset ts ON ts.id = tu.texset_id
-         JOIN path p2 ON p2.id = ts.t{}
-         WHERE tp.p = ?1 AND {LIVE_LIGHTING_TEXSET} ORDER BY p2.p LIMIT 8",
-        n - 1
-    );
-    let mut st = store.conn().prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = st
-        .query_map([tex], |r| r.get::<_, String>(0))
-        .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-        .map_err(|e| e.to_string());
-    rows
+    store.slot_textures(tex, n).map_err(|e| e.to_string())
 }
 
 /// Note AN: the hover list of PGPatcher-locked slots, one worker read per (diffuse scan path, slot). A finished scan

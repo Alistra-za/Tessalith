@@ -9,6 +9,7 @@
 - The colour hidden under fully transparent texels is now filled smoothly instead of in square blocks, so cutout and blended textures, complex grass included, compress a little cleaner at their edges. Their settings are unchanged, so a plain `if-changed` run counts their files as an older encode and keeps them. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property alpha`.
 
 ## 3.4.1
+
 ### Main
 
 - A bug-fix release: crash edits Tessalith could not read are kept for you, and a fixed read-only project no longer restores an older backup.

@@ -1,0 +1,22 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+HT1	HT	1370	back	LY		partial	2026-12-12		goes: "drop the own case twin" and "may_replace" in the never-overwrite order (json_finish::guarded_write; LY14)
+JY¶- Count four bookkeeping changes	JY	2102	back	LY		partial	2026-12-12		goes: "A JSON finisher that actually ran may remove its owned old spelling …" (LY14)
+LV2	LV	2656	back	LY		partial	2026-12-12	crates/engine/src/api.rs	goes: "the removal of a failed output" from the std::fs list (api::cleanup_after_failure uses publish::remove_if)
+IB6	IB	1306	back	LY		partial	2026-12-12	crates/cli/src/uv.rs	goes: "writes use write_atomic" (sdc uv publishes)
+FM¶- **Which states ask.**	FM	843	back	HR		partial	2026-12-12		goes: "a mesh remove stays mesh:alpha and GUI-only" (HR2; problems_rows::a_mesh_remove_is_recorded_and_not_asked records alpha.policy = remove, provenance project_file)
+FY4	FY	1032	back	NT		partial	2026-12-12		goes: "no preset row shows" encoder.bc1_alpha and the test name value_of_shares_the_unset_defaults (ui/presets.rs bc1_alpha_row; fields::value_of_agrees_with_the_field_views)
+FM¶- **Rule.** `pack::common_size`	FM	804	back	NT		partial	2026-12-12		goes: "a fill's target [is] premultiplied" (helper apply_fill enlarges the target with enlarge(img, to, false), plain interpolation)
+HB3	HB	1078	back	NT		partial	2026-12-12		goes: "skin_wet is BC7 only" (policy::cs_skin_loader_ok accepts BC1, BC3, BC7, RGBA8 for SkinWet)
+HF3	HF	1272	back	HI15		partial	2026-12-12		goes: "stays NeedsDecision and is never asked" (HI15: the no-set panel offers Confirm)
+NP7	NP	3141	back	IR,NT		partial	2026-12-12		goes: "no encode_version arm returns ENGINE_VERSION ... no preset, pin or schema file changed" as an absolute (IR4 moved a verdict, exempt) and "The release tag v3.4.1 waits for the owner's word and a passing CI"
+IR4	IR	3148	back	NT		partial	2026-12-12		goes: "(not yet tagged)"
+HW4	HW	1409	back	JC		archive-item	2026-12-12	crates/encoders-sys/tests/level_identity.rs	JC1 found the cause (CPU vendor); Intel runners skip the byte pins (encoders_sys::skip_byte_pins; bc6h.rs, level_identity.rs, encode_versions.rs)
+HZ5	HZ	1459	back	JC		partial	2026-12-12		goes: the title clause "HW4 is still open" and the sentence "So if HW4's cause is the CPU vendor, this test can fail there in more rows."; stays: the forced SSE2 check
+NM2	NM	3012	back	NT		partial	2026-12-12		goes: the second, repeated clause ", and `-Bc7eOnly`, `-Bc7eSource` and `-Ispc512` are refused" (tools/regen-ispc.ps1 refuses them once)
+LZ2	LZ	2703	back	NC		partial	2026-12-12	crates/engine/src/manifest.rs	goes: "all already at `ENGINE_VERSION` 3.2.0, so no arm moves" (NC2 moved the colour arms; manifest::encode_version has them at 3.3.0)
+LY¶- Crash recovery: the new text	LY	2831	back	NP		partial	2026-12-12		goes: "newer than the document" as the only age rule (NP2: a read-only document's held recovery skips the age test; model::held_recovery)
+LC¶LC is provisional.	LC	2160	back			archive-item	2026-12-12		
+LD¶LD is provisional.	LD	2168	back			archive-item	2026-12-12		
+LE¶LE is provisional.	LE	2186	back			archive-item	2026-12-12		
+LM¶LM is provisional.	LM	2270	back			archive-item	2026-12-12		
+JT6	JT	1931	back			archive-item	2026-12-12		
