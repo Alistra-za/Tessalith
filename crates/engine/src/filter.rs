@@ -354,6 +354,47 @@ pub fn resample_rgb_weighted_xy(
     out
 }
 
+/// The guard of [`resample_rgb_weighted_kaiser_xy`]: a texel keeps its weighted Kaiser colour only where the Kaiser
+/// weight sum (its Kaiser-filtered alpha) is at least this, and at least [`WEIGHTED_KAISER_TENT_SHARE`] of the weighted
+/// tent's sum (Note NQ2).
+pub const WEIGHTED_KAISER_MIN_SUM: f64 = 1.0 / 255.0;
+/// See [`WEIGHTED_KAISER_MIN_SUM`].
+pub const WEIGHTED_KAISER_TENT_SHARE: f64 = 0.5;
+
+/// Alpha-weighted Kaiser RGB at half-width `kaiser_width`: each tap is multiplied by the source alpha and RGB divided
+/// by the weighted sum. Kaiser's negative lobes can leave that sum tiny or negative next to transparent texels, so a
+/// texel whose sum is under max([`WEIGHTED_KAISER_MIN_SUM`], [`WEIGHTED_KAISER_TENT_SHARE`] x the weighted tent's
+/// sum) takes the weighted tent colour ([`resample_rgb_weighted_xy`], bit for bit), or the plain tent where the tent
+/// sum is not positive. Alpha of the result is 0.0; there is no clamping here (the caller clamps overshoot). Note NQ2.
+pub fn resample_rgb_weighted_kaiser_xy(
+    src: &Rgba32F,
+    to: (u32, u32),
+    kaiser_width: u8,
+    ex: MipEdge,
+    ey: MipEdge,
+) -> Rgba32F {
+    let mut out = resample_core_sums::<4, true>(src, to, MipFilter::Kaiser, kaiser_width, ex, ey);
+    let tent = resample_core_sums::<4, true>(src, to, MipFilter::Tent, kaiser_width, ex, ey);
+    let mut plain: Option<Rgba32F> = None;
+    for (i, o) in out.px.iter_mut().enumerate() {
+        let t = tent.px[i];
+        let floor = WEIGHTED_KAISER_MIN_SUM.max(WEIGHTED_KAISER_TENT_SHARE * f64::from(t[3]));
+        if f64::from(o[3]) >= floor {
+            o[3] = 0.0;
+            continue;
+        }
+        *o = if t[3] > 0.0 {
+            [t[0], t[1], t[2], 0.0]
+        } else {
+            let p = plain.get_or_insert_with(|| {
+                resample_core::<3>(src, to, MipFilter::Tent, kaiser_width, ex, ey)
+            });
+            p.px[i]
+        };
+    }
+    out
+}
+
 /// The alpha channel of `src` resampled to `to` with tent taps from [`axis_taps`] (`ex` across, `ey` down, neither
 /// `Auto`), separable, horizontal then vertical, accumulated in f64 with an f64 intermediate (Note LX6: the rank alpha
 /// of a tent-ranked coverage fit, never stored). Tent only, so no Kaiser width reaches it (MQ-C17). Row-major, `to.0`
@@ -394,6 +435,19 @@ pub fn resample_alpha(src: &Rgba32F, to: (u32, u32), ex: MipEdge, ey: MipEdge) -
 /// path has a 3-channel intermediate and does the same arithmetic as before. The edge pair only picks which taps are
 /// built, once per axis; the loops below never read it.
 fn resample_core<const N: usize>(
+    src: &Rgba32F,
+    to: (u32, u32),
+    f: MipFilter,
+    kaiser_width: u8,
+    ex: MipEdge,
+    ey: MipEdge,
+) -> Rgba32F {
+    resample_core_sums::<N, false>(src, to, f, kaiser_width, ex, ey)
+}
+
+/// [`resample_core`]; with `SUMS` a weighted texel with weight keeps its weight sum in alpha (at least
+/// `f32::MIN_POSITIVE`, so a positive sum never reads as 0), for the guard of [`resample_rgb_weighted_kaiser_xy`].
+fn resample_core_sums<const N: usize, const SUMS: bool>(
     src: &Rgba32F,
     (w, h): (u32, u32),
     f: MipFilter,
@@ -467,7 +521,12 @@ fn resample_core<const N: usize>(
                 [acc[0] as f32, acc[1] as f32, acc[2] as f32, 0.0]
             } else if wsum > 0.0 {
                 let [r, g, b] = [acc[0], acc[1], acc[2]].map(|v| (v / wsum) as f32);
-                [r, g, b, 0.0]
+                let sum = if SUMS {
+                    (wsum as f32).max(f32::MIN_POSITIVE)
+                } else {
+                    0.0
+                };
+                [r, g, b, sum]
             } else {
                 [0.0, 0.0, 0.0, -1.0]
             };
@@ -1679,6 +1738,124 @@ pub(crate) mod tests {
         let w = resample_rgb_weighted(&img, (4, 4), MipEdge::Wrap);
         let plain = resample_rgb(&img, (4, 4), MipFilter::Tent, MipEdge::Wrap);
         assert!(close(&w, &plain));
+    }
+
+    // Seeded LCG image, RGB in [0, 1), alpha from `alpha(x, y, random)`.
+    fn seeded(seed: u64, size: u32, alpha: impl Fn(u32, u32, f32) -> f32) -> Rgba32F {
+        let mut s = seed;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 40) as f32) / 16_777_216.0
+        };
+        let mut img = Rgba32F::new(size, size, [0.0; 4]);
+        for y in 0..size {
+            for x in 0..size {
+                let (r, g, b, a) = (next(), next(), next(), next());
+                *img.at_mut(x, y) = [r, g, b, alpha(x, y, a)];
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn weighted_kaiser_of_a_constant_colour_is_that_colour() {
+        for a in [1.0, 0.5] {
+            let src = Rgba32F::new(16, 16, [0.25, 0.5, 0.75, a]);
+            let out =
+                resample_rgb_weighted_kaiser_xy(&src, (8, 8), 3, MipEdge::Wrap, MipEdge::Wrap);
+            for p in &out.px {
+                for (c, want) in [0.25f32, 0.5, 0.75].into_iter().enumerate() {
+                    assert!((p[c] - want).abs() < 1e-6, "a={a}: {p:?}");
+                }
+                assert_eq!(p[3], 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn an_all_transparent_footprint_takes_the_plain_tent() {
+        let mut src = Rgba32F::new(16, 16, [0.0; 4]);
+        for y in 0..16 {
+            for x in 0..16 {
+                *src.at_mut(x, y) = [x as f32 / 15.0, 0.5, 0.75, 0.0];
+            }
+        }
+        let (w, e) = (MipEdge::Wrap, MipEdge::Wrap);
+        let got = resample_rgb_weighted_kaiser_xy(&src, (8, 8), 3, w, e);
+        let want = resample_rgb_xy(&src, (8, 8), MipFilter::Tent, 3, w, e);
+        for (g, t) in got.px.iter().zip(&want.px) {
+            assert!(
+                (0..3).all(|c| g[c].to_bits() == t[c].to_bits()),
+                "{g:?} {t:?}"
+            );
+        }
+    }
+
+    // The weight sum of each level-1 texel (its filtered alpha), from the public tap tables, in f64.
+    fn weight_sums(img: &Rgba32F, f: MipFilter) -> Vec<f64> {
+        let (w, h) = (img.width / 2, img.height / 2);
+        let tx = axis_taps_width(img.width, w, f, DEFAULT_KAISER_WIDTH, MipEdge::Wrap);
+        let ty = axis_taps_width(img.height, h, f, DEFAULT_KAISER_WIDTH, MipEdge::Wrap);
+        let mut out = vec![];
+        for row in &ty {
+            for col in &tx {
+                let mut s = 0.0;
+                for &(j, wy) in row {
+                    for &(i, wx) in col {
+                        s += wy * wx * f64::from(img.at(i, j)[3]);
+                    }
+                }
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    /// Sparse opaque texels on transparent ones put Kaiser's negative lobes on some texels' only opaque neighbours.
+    /// A guard that refuses only a sum of 0 or below divides by a tiny sum and keeps a spike instead of the tent.
+    #[test]
+    fn a_texel_whose_kaiser_sum_collapses_takes_the_weighted_tent_bit_for_bit() {
+        let img = seeded(5, 32, |_, _, a| if a < 0.15 { 1.0 } else { 0.0 });
+        let (w, e) = (MipEdge::Wrap, MipEdge::Wrap);
+        let got = resample_rgb_weighted_kaiser_xy(&img, (16, 16), DEFAULT_KAISER_WIDTH, w, e);
+        let tent = resample_rgb_weighted_xy(&img, (16, 16), w, e);
+        let (k, t) = (
+            weight_sums(&img, MipFilter::Kaiser),
+            weight_sums(&img, MipFilter::Tent),
+        );
+        let (mut fell_back, mut kept) = (0, 0);
+        for (i, (&ks, &ts)) in k.iter().zip(&t).enumerate() {
+            let floor = (1.0f64 / 255.0).max(0.5 * ts);
+            let same = (0..3).all(|c| got.px[i][c].to_bits() == tent.px[i][c].to_bits());
+            if ks < floor - 1e-6 && ts > 1e-6 {
+                fell_back += 1;
+                assert!(same, "texel {i}: {:?} {:?}", got.px[i], tent.px[i]);
+            } else if ks > floor + 1e-3 && !same {
+                kept += 1;
+            }
+        }
+        assert!(fell_back > 0, "the fixture has no texel under the guard");
+        assert!(kept > 0, "no texel above the guard kept its Kaiser colour");
+    }
+
+    /// With every texel opaque the weights are the plain Kaiser taps. Catches the weighted path running another
+    /// kernel or ignoring `kaiser_width`.
+    #[test]
+    fn opaque_weighted_kaiser_is_the_plain_kaiser() {
+        let img = seeded(11, 32, |_, _, _| 1.0);
+        for width in [3u8, 8] {
+            for edge in [MipEdge::Wrap, MipEdge::Clamp] {
+                let got = resample_rgb_weighted_kaiser_xy(&img, (16, 16), width, edge, edge);
+                let want = resample_rgb_xy(&img, (16, 16), MipFilter::Kaiser, width, edge, edge);
+                for (g, p) in got.px.iter().zip(&want.px) {
+                    for c in 0..3 {
+                        assert!((g[c] - p[c]).abs() < 1e-5, "w{width} {edge:?}: {g:?} {p:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
