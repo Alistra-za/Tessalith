@@ -439,8 +439,9 @@ fn max_keeps_a_landscape_mask_with_zero_specks_in_bc7() {
     assert_eq!(px[(y * w + x) as usize][3], 255, "opaque texel at {x},{y}");
 }
 
-/// The unscoped Kaiser: an opaque albedo (BC7 or BC6H) keeps it; a blended albedo and a normal map fall back to box,
-/// Ready, with CFG-FILTER-IGNORED and no CFG-INVALID; a float glow above 1 takes tent with CFG-FILTER-RANGE (LZ2).
+/// The unscoped Kaiser: an opaque albedo (BC7 or BC6H) and a blended albedo keep it (Note NQ1), Ready and with no
+/// CFG-FILTER-IGNORED; a normal map falls back to box, Ready, with CFG-FILTER-IGNORED and no CFG-INVALID; a float glow
+/// above 1 takes tent with CFG-FILTER-RANGE (LZ2).
 #[test]
 fn max_uses_kaiser_where_it_is_allowed() {
     let d = tempfile::tempdir().unwrap();
@@ -470,29 +471,34 @@ fn max_uses_kaiser_where_it_is_allowed() {
     }
     let veil = job(&p, "veil.png");
     assert_eq!(veil.profile.alpha.policy, AlphaPolicy::Blend);
-    for (name, st) in [
-        ("veil.png", Subtype::PbrAlbedo),
-        ("wall_n.png", Subtype::Normal),
-    ] {
-        let j = job(&p, name);
-        assert_eq!(j.profile.subtype, st, "{name}");
-        assert_eq!(
-            (j.profile.mips.filter, &j.provenance["mips.filter"]),
-            (MipFilter::Box, &Provenance::Fallback),
-            "{name}"
-        );
-        assert!(
-            codes(j).contains(&Code::CfgFilterIgnored),
-            "{name}: {:?}",
-            j.warnings
-        );
-        assert!(
-            !codes(j).contains(&Code::CfgInvalid),
-            "{name}: {:?}",
-            j.warnings
-        );
-        assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
-    }
+    assert_eq!(veil.profile.subtype, Subtype::PbrAlbedo);
+    assert_eq!(
+        (veil.profile.mips.filter, &veil.provenance["mips.filter"]),
+        (MipFilter::Kaiser, &Provenance::Preset("cs-max".into()))
+    );
+    assert!(
+        !codes(veil).contains(&Code::CfgFilterIgnored),
+        "{:?}",
+        veil.warnings
+    );
+    assert_eq!(veil.status, JobStatus::Ready, "{:?}", veil.warnings);
+    let wall = job(&p, "wall_n.png");
+    assert_eq!(wall.profile.subtype, Subtype::Normal);
+    assert_eq!(
+        (wall.profile.mips.filter, &wall.provenance["mips.filter"]),
+        (MipFilter::Box, &Provenance::Fallback)
+    );
+    assert!(
+        codes(wall).contains(&Code::CfgFilterIgnored),
+        "{:?}",
+        wall.warnings
+    );
+    assert!(
+        !codes(wall).contains(&Code::CfgInvalid),
+        "{:?}",
+        wall.warnings
+    );
+    assert_eq!(wall.status, JobStatus::Ready, "{:?}", wall.warnings);
     let lamp = job(&p, "lamp_g.tif");
     assert_eq!(lamp.profile.subtype, Subtype::Glow);
     assert_eq!(

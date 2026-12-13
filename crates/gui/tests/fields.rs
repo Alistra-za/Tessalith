@@ -414,12 +414,11 @@ fn filter_options_lock_per_s_mips_2() {
     let mut c = p.clone();
     c.alpha.policy = AlphaPolicy::Cutout;
     assert_eq!(filter_option_lock(&c, Box), None);
-    for f in [Mitchell, Kaiser] {
-        assert!(
-            filter_option_lock(&c, f).is_some_and(|r| r.contains("box or tent")),
-            "cutout {f:?}"
-        );
-    }
+    assert!(
+        filter_option_lock(&c, Mitchell).is_some_and(|r| r.contains("Mitchell rings")),
+        "cutout Mitchell"
+    );
+    assert_eq!(filter_option_lock(&c, Kaiser), None, "cutout Kaiser");
     // Note LZ2: an unweighted HDR colour output takes tent or Kaiser; Mitchell stays locked.
     let mut e = reg.base_profile(Target::Cs, Subtype::PbrEmissive);
     e.format = Format::Bc6hUf16;
@@ -438,10 +437,10 @@ fn filter_options_lock_per_s_mips_2() {
     assert!(filter_option_lock(&r, Kaiser).is_some_and(|m| m.contains("alpha weighting")));
 }
 
-/// Note FM28: alpha-weighted colour (cutout, blend, cutout_blend) can pick tent; Mitchell and Kaiser stay barred
+/// Notes FM28, NQ1: alpha-weighted colour (cutout, blend, cutout_blend) can pick tent or Kaiser; Mitchell stays barred
 /// with the reason as the option's hover text.
 #[test]
-fn the_filter_menu_offers_tent_for_a_cutout_texture() {
+fn the_filter_menu_offers_tent_and_kaiser_for_a_cutout_texture() {
     use MipFilter::*;
     let reg = PresetRegistry::builtin().unwrap();
     for policy in [
@@ -453,9 +452,8 @@ fn the_filter_menu_offers_tent_for_a_cutout_texture() {
         p.alpha.policy = policy;
         assert_eq!(filter_option_lock(&p, Box), None, "{policy:?}");
         assert_eq!(filter_option_lock(&p, Tent), None, "{policy:?}");
-        for f in [Mitchell, Kaiser] {
-            assert!(filter_option_lock(&p, f).is_some(), "{policy:?} {f:?}");
-        }
+        assert_eq!(filter_option_lock(&p, Kaiser), None, "{policy:?}");
+        assert!(filter_option_lock(&p, Mitchell).is_some(), "{policy:?}");
     }
 }
 

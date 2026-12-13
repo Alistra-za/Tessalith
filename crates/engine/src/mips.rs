@@ -5,16 +5,16 @@
 //! - **Non-box:** the box loop still runs, so the accumulation, alpha and the roughness and coat bakes are exactly
 //!   as for box. After `finalize` and before the bakes, RGB is overwritten by the direct resample and clamped to
 //!   the domain again (linear light [0, 1], HDR ≥ 0). Alpha always stays the recursive box.
-//! - **Anti-ringing** (`mips.anti_ringing`, off by default; Note LX4): Mitchell and Kaiser RGB is clamped to each
-//!   texel's mip-0 footprint ([`footprint_bounds`]) before that domain clamp.
+//! - **Footprint clamp** (Note NQ3): Kaiser RGB, on every texture type, is clamped to each texel's mip-0 footprint
+//!   ([`footprint_bounds`]) before that domain clamp. Mitchell's never is. `mips.anti_ringing` is ignored (NQ9).
 //! - **Coverage:** the coverage fit stores a remap of the (box) alpha; with `mips.coverage_rank = tent` it also ranks
-//!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6). Tent is the only supported non-box RGB
-//!   filter for `cutout` and `cutout_blend` (S-mips-2, Note FM28).
-//! - **Alpha-weighted RGB** takes box or tent. Tent weights each tap by the source alpha
-//!   ([`crate::filter::resample_rgb_weighted`]); Mitchell and Kaiser would ring at cutout edges.
+//!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6).
+//! - **Alpha-weighted RGB** takes box, tent or Kaiser (Note NQ1). Tent weights each tap by the source alpha
+//!   ([`crate::filter::resample_rgb_weighted`]); Kaiser is the guarded weighted resample
+//!   ([`crate::filter::resample_rgb_weighted_kaiser_xy`]); Mitchell would ring at cutout edges.
 //! - **Box-only contents:** normal renormalisation, the `_cnr` self-bake, `LengthPyramid` and roughness r² are box
-//!   only (S-mips-2); `effective_filter` returns box for them, and for Mitchell or Kaiser on alpha-weighted RGB,
-//!   even if a blocked profile reached the chain.
+//!   only (S-mips-2); `effective_filter` returns box for them, and for Mitchell on alpha-weighted RGB, even if a
+//!   blocked profile reached the chain.
 //! - **Odd sizes**: the level size is the box chain's, and the resample takes any n -> m.
 //!
 //! An *accumulation* chain is built by repeated box filtering of the unnormalised base; every output
@@ -203,10 +203,11 @@ pub(crate) fn weighted_rgb(work: &Work, p: &Profile) -> bool {
 }
 
 /// The filter the RGB levels use (S-mips-3): `p.mips.filter` when policy allows it ([`crate::filter::filter_allowed`]),
-/// else box. Alpha-weighted RGB takes box or tent only (Note FM28). The policy check is the gate; this is a backstop
-/// for a blocked job.
+/// else box. Alpha-weighted RGB takes box, tent or Kaiser (Notes FM28, NQ1). The policy check is the gate; this is a
+/// backstop for a blocked job.
 pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
-    let weighted_ok = !weighted_rgb(work, p) || p.mips.filter == MipFilter::Tent;
+    let weighted_ok =
+        !weighted_rgb(work, p) || matches!(p.mips.filter, MipFilter::Tent | MipFilter::Kaiser);
     if crate::filter::filter_allowed(p).is_ok() && weighted_ok {
         p.mips.filter
     } else {
@@ -214,9 +215,10 @@ pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
     }
 }
 
-/// The non-box RGB of a level or resize from `src` (mip 0): the weighted tent for alpha-weighted colour, else the
-/// plain polyphase resample with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`), with edge `ex` across and
-/// `ey` down ([`resolve_edges`]). Alpha of the result is 0.
+/// The non-box RGB of a level or resize from `src` (mip 0): for alpha-weighted colour the guarded weighted Kaiser
+/// ([`crate::filter::resample_rgb_weighted_kaiser_xy`]) or the weighted tent, else the plain polyphase resample, with
+/// Kaiser at half-width `kaiser_width` (`mips.kaiser_width`), with edge `ex` across and `ey` down ([`resolve_edges`]).
+/// Alpha of the result is 0.
 pub(crate) fn resample_direct(
     src: &Rgba32F,
     to: (u32, u32),
@@ -225,7 +227,9 @@ pub(crate) fn resample_direct(
     weighted: bool,
     (ex, ey): (MipEdge, MipEdge),
 ) -> Rgba32F {
-    if weighted {
+    if weighted && filt == MipFilter::Kaiser {
+        crate::filter::resample_rgb_weighted_kaiser_xy(src, to, kaiser_width, ex, ey)
+    } else if weighted {
         crate::filter::resample_rgb_weighted_xy(src, to, ex, ey)
     } else {
         crate::filter::resample_rgb_xy(src, to, filt, kaiser_width, ex, ey)
@@ -331,10 +335,11 @@ pub(crate) fn clamp_rgb_filtered(px: &mut [f32; 4], domain: Domain, filt: MipFil
     }
 }
 
-/// Whether the footprint clamp (`mips.anti_ringing`, Note LX4) runs for effective filter `filt`: only for Mitchell
-/// and Kaiser, whose negative lobes ring; box and tent have none and are left as they are.
-pub(crate) fn anti_ringing(p: &Profile, filt: MipFilter) -> bool {
-    p.mips.anti_ringing && matches!(filt, MipFilter::Mitchell | MipFilter::Kaiser)
+/// Whether the footprint clamp runs for effective filter `filt`. Kaiser's negative lobes ring past the source range on
+/// every texture type, and the clamp measured better than none (Note NQ3); Mitchell is never clamped (NQ3). Not
+/// `mips.anti_ringing`, which is ignored (NQ9).
+pub(crate) fn anti_ringing(filt: MipFilter) -> bool {
+    filt == MipFilter::Kaiser
 }
 
 /// The source texels of destination texel `i` of `m` from `n`: every texel [`axis_footprint`] gives a nonzero
@@ -348,8 +353,8 @@ fn footprint_span(i: u32, n: u32, m: u32) -> std::ops::Range<usize> {
 
 /// Per-channel min and max of RGB over each `to` texel's source footprint ([`axis_footprint`] on both axes, odd sizes
 /// included); alpha 0. Separable: rows to `to.0` x `src.height`, then columns. Cost: reads every source texel about
-/// once (a boundary texel or row shared by two spans is read twice), once per level or resize and only with
-/// `mips.anti_ringing` on; both passes run in parallel; it holds the two row-pass images and the two bounds
+/// once (a boundary texel or row shared by two spans is read twice), once per level and down resize of every Kaiser
+/// texture (Note NQ3); both passes run in parallel; it holds the two row-pass images and the two bounds
 /// images (`api::job_bytes` charges them).
 pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
     use rayon::prelude::*;
@@ -569,7 +574,7 @@ pub(crate) fn build_chain_for_output(
     let rough = bake.filter(|_| work.roughness_r_squared);
     let gloss = bake.filter(|_| p.subtype == Subtype::ComplexMaterial);
     let filt = effective_filter(work, p);
-    let ringing = anti_ringing(p, filt);
+    let ringing = anti_ringing(filt);
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
@@ -686,10 +691,20 @@ fn bake_coat(level: &mut Rgba32F, acc: &Rgba32F, clamp_t: f64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ops::preprocess;
     use crate::presets::PresetRegistry;
+
+    /// `raw` with RGB clamped per texel to the footprint bounds of `src` at `raw`'s size (the production Kaiser clamp,
+    /// Note NQ3, as a reference); alpha untouched.
+    pub(crate) fn footprint_clamped(src: &Rgba32F, mut raw: Rgba32F) -> Rgba32F {
+        let (lo, hi) = footprint_bounds(src, (raw.width, raw.height));
+        for (i, px) in raw.px.iter_mut().enumerate() {
+            clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
+        }
+        raw
+    }
 
     fn profile(st: Subtype) -> Profile {
         PresetRegistry::builtin()
@@ -1650,12 +1665,15 @@ mod tests {
             let img = rnd_image(16, 16, 7);
             let c = build_chain(&work(img.clone(), Domain::LinearLight, false), &p);
             for (k, level) in c.iter().enumerate().skip(1) {
-                let d = crate::filter::resample_rgb(
+                let mut d = crate::filter::resample_rgb(
                     &img,
                     (level.width, level.height),
                     f,
                     MipEdge::Wrap,
                 );
+                if f == MipFilter::Kaiser {
+                    d = footprint_clamped(&img, d);
+                }
                 for (a, b) in level.px.iter().zip(&d.px) {
                     for ch in 0..3 {
                         assert!(
@@ -1712,7 +1730,7 @@ mod tests {
     }
 
     #[test]
-    fn tent_is_the_effective_filter_for_alpha_weighted_colour_but_kaiser_is_not() {
+    fn tent_and_kaiser_are_effective_on_alpha_weighted_colour_but_mitchell_is_not() {
         let w = work(
             green_with_red_transparent_columns(),
             Domain::LinearLight,
@@ -1721,7 +1739,149 @@ mod tests {
         let mut p = cutout_tent();
         assert_eq!(effective_filter(&w, &p), MipFilter::Tent);
         p.mips.filter = MipFilter::Kaiser;
+        assert_eq!(effective_filter(&w, &p), MipFilter::Kaiser);
+        p.mips.filter = MipFilter::Mitchell;
         assert_eq!(effective_filter(&w, &p), MipFilter::Box);
+    }
+
+    /// Note NQ1: the weighted Kaiser leaves alpha as the box chain's, bit for bit, under every weighted policy, and
+    /// its RGB is neither the box's nor the weighted tent's. Catches Kaiser falling back to box (equal RGB) and a
+    /// weighted Kaiser that writes alpha.
+    #[test]
+    fn weighted_kaiser_keeps_the_box_alpha_bit_for_bit() {
+        let mut img = rnd_image(32, 32, 7);
+        for y in 0..32 {
+            for x in 10..14 {
+                img.at_mut(x, y)[3] = 0.0;
+            }
+        }
+        let w = work(img, Domain::LinearLight, true);
+        for policy in [
+            AlphaPolicy::Cutout,
+            AlphaPolicy::Blend,
+            AlphaPolicy::CutoutBlend,
+        ] {
+            let mut kaiser = cutout_tent();
+            kaiser.alpha.policy = policy;
+            kaiser.mips.filter = MipFilter::Kaiser;
+            let mut boxed = kaiser.clone();
+            boxed.mips.filter = MipFilter::Box;
+            let mut tent = kaiser.clone();
+            tent.mips.filter = MipFilter::Tent;
+            let (k, b, t) = (
+                build_chain(&w, &kaiser),
+                build_chain(&w, &boxed),
+                build_chain(&w, &tent),
+            );
+            assert!(k.len() > 2 && k.len() == b.len());
+            for (lk, lb) in k.iter().zip(&b) {
+                assert!(
+                    lk.px
+                        .iter()
+                        .zip(&lb.px)
+                        .all(|(x, y)| x[3].to_bits() == y[3].to_bits()),
+                    "{policy:?}"
+                );
+            }
+            assert_ne!(k[1].px, b[1].px, "{policy:?}: RGB equals box");
+            assert_ne!(k[1].px, t[1].px, "{policy:?}: RGB equals tent");
+        }
+    }
+
+    /// [`hard_step_off_the_pairs`] with alpha 1 on the left and 0.4 from column 33.
+    fn hard_step_with_alpha() -> Rgba32F {
+        let mut img = hard_step_off_the_pairs();
+        for (i, px) in img.px.iter_mut().enumerate() {
+            px[3] = if i % 64 >= 33 { 0.4 } else { 1.0 };
+        }
+        img
+    }
+
+    /// Note NQ3: the weighted Kaiser is clamped to each footprint like the plain one, whatever the key, and its alpha
+    /// is the box's. Premise: the unclamped weighted resample rings (at level 1, by more than 1/255). Catches a
+    /// weighted path that skips the clamp, and a chain that falls back to box (the assert_ne).
+    #[test]
+    fn weighted_kaiser_stays_inside_each_footprint() {
+        let img = hard_step_with_alpha();
+        let w = work(img.clone(), Domain::LinearLight, true);
+        for (width, edge) in [
+            (3u8, MipEdge::Wrap),
+            (8, MipEdge::Clamp),
+            (8, MipEdge::Auto),
+        ] {
+            let mut p = cutout_tent();
+            p.mips.filter = MipFilter::Kaiser;
+            (p.mips.kaiser_width, p.mips.edge) = (width, edge);
+            let chain = build_chain(&w, &p);
+            let (ex, ey) = resolve_edges(&img, &p);
+            let size = (chain[1].width, chain[1].height);
+            let raw = crate::filter::resample_rgb_weighted_kaiser_xy(&img, size, width, ex, ey);
+            let ring = worst_outside(&img, &raw);
+            assert!(ring > 1.0 / 255.0, "{width} {edge:?}: premise {ring}");
+            for (l, level) in chain.iter().enumerate().skip(1) {
+                assert_eq!(
+                    worst_outside(&chain[0], level),
+                    0.0,
+                    "{width} {edge:?} level {l}"
+                );
+            }
+            let mut off = p.clone();
+            off.mips.anti_ringing = false;
+            let mut on = p.clone();
+            on.mips.anti_ringing = true;
+            assert_eq!(
+                build_chain(&w, &off),
+                build_chain(&w, &on),
+                "{width} {edge:?}"
+            );
+            let mut bx = p.clone();
+            bx.mips.filter = MipFilter::Box;
+            let boxed = build_chain(&w, &bx);
+            assert_ne!(chain[1].px, boxed[1].px, "{width} {edge:?}: chain is box");
+            for (lk, lb) in chain.iter().zip(&boxed) {
+                assert!(lk
+                    .px
+                    .iter()
+                    .zip(&lb.px)
+                    .all(|(x, y)| x[3].to_bits() == y[3].to_bits()));
+            }
+        }
+    }
+
+    /// Note NQ1: with alpha 1 everywhere the weighted Kaiser is the clamped plain Kaiser (the weighted kernel with
+    /// unit weights). Catches a weighted path that runs another kernel; the chain is box before the change.
+    #[test]
+    fn opaque_weighted_kaiser_is_the_clamped_plain_kaiser() {
+        let mut img = rnd_image(32, 32, 23);
+        for px in &mut img.px {
+            px[3] = 1.0;
+        }
+        let mut cutout = cutout_tent();
+        cutout.mips.filter = MipFilter::Kaiser;
+        let mut remove = cutout.clone();
+        remove.alpha.policy = AlphaPolicy::Remove;
+        let weighted = build_chain(&work(img.clone(), Domain::LinearLight, true), &cutout);
+        let plain = build_chain(&work(img, Domain::LinearLight, false), &remove);
+        assert!(weighted.len() > 2 && weighted.len() == plain.len());
+        for (k, (a, b)) in weighted.iter().zip(&plain).enumerate().skip(1) {
+            for (x, y) in a.px.iter().zip(&b.px) {
+                assert!((0..3).all(|c| (x[c] - y[c]).abs() < 1e-5), "level {k}");
+            }
+        }
+    }
+
+    /// Review Focus 1: a cutout policy on an image without alpha (`alpha_present` false) is not weighted, so it takes
+    /// the plain clamped Kaiser, the same chain as `Remove`. Catches the filter still barred on a cutout policy.
+    #[test]
+    fn a_cutout_policy_without_alpha_takes_the_clamped_plain_kaiser() {
+        let img = rnd_image(32, 32, 29);
+        let mut cutout = cutout_tent();
+        cutout.mips.filter = MipFilter::Kaiser;
+        let mut remove = cutout.clone();
+        remove.alpha.policy = AlphaPolicy::Remove;
+        let w = work(img, Domain::LinearLight, false);
+        assert_eq!(effective_filter(&w, &cutout), MipFilter::Kaiser);
+        assert_eq!(build_chain(&w, &cutout), build_chain(&w, &remove));
     }
 
     #[test]
@@ -1824,11 +1984,11 @@ mod tests {
             let w = work(img, dom, true);
             assert_eq!(build_chain(&w, &p), build_chain(&w, &k), "{st:?}");
         }
-        // Alpha-weighted colour.
+        // Alpha-weighted colour; Mitchell is still barred there.
         let mut p = profile(Subtype::Diffuse);
         p.alpha.policy = AlphaPolicy::Cutout;
         let mut k = p.clone();
-        k.mips.filter = MipFilter::Kaiser;
+        k.mips.filter = MipFilter::Mitchell;
         let w = work(rnd_image(8, 8, 9), Domain::LinearLight, true);
         assert_eq!(build_chain(&w, &p), build_chain(&w, &k));
     }
@@ -1988,7 +2148,7 @@ mod tests {
 
     /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser chain of a 64x32 noise
     /// image at widths 3 and 6, edge Wrap, has every level's RGB equal to the self-contained frozen Kaiser resample of
-    /// mip 0 after the domain clamp, bit for bit. Catches a chain that changes any Kaiser bit or builds from the level above.
+    /// mip 0 after the footprint clamp (Note NQ3) and the domain clamp, bit for bit. Catches a chain that changes any Kaiser bit or builds from the level above.
     #[test]
     fn kaiser_chains_keep_their_bits() {
         use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
@@ -2002,8 +2162,10 @@ mod tests {
             assert!(c.len() > 3);
             for (k, level) in c.iter().enumerate().skip(1) {
                 let size = (level.width, level.height);
-                let want =
-                    frozen_kaiser_resample(&c[0], size, width, FrozenEdge::Wrap, FrozenEdge::Wrap);
+                let want = footprint_clamped(
+                    &c[0],
+                    frozen_kaiser_resample(&c[0], size, width, FrozenEdge::Wrap, FrozenEdge::Wrap),
+                );
                 assert_eq!(level.px.len(), want.px.len(), "width {width} level {k}");
                 for (got, mut d) in level.px.iter().zip(want.px) {
                     clamp_rgb(&mut d, Domain::LinearLight);
@@ -2015,7 +2177,7 @@ mod tests {
     }
 
     /// Note LX8: `mips.kaiser_width` reaches the chain. On a noisy opaque 32x32, every Kaiser level at width 6 is the
-    /// width-6 resample of mip 0 after the domain clamp, bit for bit, and differs from width 3; a tent chain is the
+    /// width-6 resample of mip 0 after the footprint and domain clamps, bit for bit, and differs from width 3; a tent chain is the
     /// same at both widths. Catches a chain that drops the width (width-3 bytes) and one that hands it to tent.
     #[test]
     fn kaiser_width_reaches_the_chain() {
@@ -2030,8 +2192,10 @@ mod tests {
         let wrap = MipEdge::Wrap;
         for (k, (level, old)) in six.iter().zip(&three).enumerate().skip(1) {
             let size = (level.width, level.height);
-            let want =
-                crate::filter::resample_rgb_xy(&six[0], size, MipFilter::Kaiser, 6, wrap, wrap);
+            let want = footprint_clamped(
+                &six[0],
+                crate::filter::resample_rgb_xy(&six[0], size, MipFilter::Kaiser, 6, wrap, wrap),
+            );
             for (got, mut d) in level.px.iter().zip(want.px) {
                 clamp_rgb(&mut d, Domain::LinearLight);
                 let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
@@ -2081,21 +2245,39 @@ mod tests {
         worst
     }
 
+    /// Note NQ3: every Kaiser level is clamped to its footprint, with `mips.anti_ringing` off or on. The premise is the
+    /// raw level-1 resample, which rings. Catches a clamp that still reads the key (the key-off chain rings).
     #[test]
-    fn anti_ringing_keeps_kaiser_inside_each_footprint() {
+    fn kaiser_is_footprint_clamped_whatever_the_key() {
         let w = work(step_image(), Domain::LinearLight, false);
-        let keyless = build_chain(&w, &kaiser_diffuse(false));
-        let keyed = build_chain(&w, &kaiser_diffuse(true));
-        let ring = worst_outside(&keyless[0], &keyless[1]);
+        let off = build_chain(&w, &kaiser_diffuse(false));
+        let on = build_chain(&w, &kaiser_diffuse(true));
+        let p = kaiser_diffuse(false);
+        let (ex, ey) = resolve_edges(&off[0], &p);
+        let size = (off[1].width, off[1].height);
+        let raw = crate::filter::resample_rgb_xy(&off[0], size, MipFilter::Kaiser, 3, ex, ey);
+        let ring = worst_outside(&off[0], &raw);
         assert!(ring > 1e-4, "the fixture must ring: {ring}");
-        for (k, level) in keyed.iter().enumerate().skip(1) {
-            let out = worst_outside(&keyed[0], level);
+        for (k, level) in off.iter().enumerate().skip(1) {
+            let out = worst_outside(&off[0], level);
             assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
         }
-        assert!(
-            keyed.iter().zip(&keyless).any(|(a, b)| a.px != b.px),
-            "the key changed nothing"
-        );
+        assert_eq!(off, on);
+    }
+
+    /// Note NQ3: Mitchell is never clamped, the key on or off. Premise: its key-off level 1 rings outside its
+    /// footprint. Catches a clamp that still reads the key for Mitchell.
+    #[test]
+    fn mitchell_is_never_footprint_clamped() {
+        let w = work(step_image(), Domain::LinearLight, false);
+        let mut off = kaiser_diffuse(false);
+        off.mips.filter = MipFilter::Mitchell;
+        let mut on = off.clone();
+        on.mips.anti_ringing = true;
+        let (a, b) = (build_chain(&w, &off), build_chain(&w, &on));
+        let ring = worst_outside(&a[0], &a[1]);
+        assert!(ring > 1e-4, "the fixture must ring: {ring}");
+        assert_eq!(a, b);
     }
 
     /// A 64x32 hard step, 0 left of the middle column and 1 from it, opaque: Kaiser rings below 0 and above 1 at it.
@@ -2104,6 +2286,19 @@ mod tests {
         for (i, px) in img.px.iter_mut().enumerate() {
             if i % 64 >= 32 {
                 px[..3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        img
+    }
+
+    /// [`hard_step`] with column 32 at 0.25: the level-1 texel over columns 32 and 33 holds two different values, and
+    /// its kernel is not symmetric about the step (a step on the pair's boundary leaves every footprint flat, and one
+    /// in its middle gives 0.5 at every width).
+    fn hard_step_off_the_pairs() -> Rgba32F {
+        let mut img = hard_step();
+        for (i, px) in img.px.iter_mut().enumerate() {
+            if i % 64 == 32 {
+                px[..3].copy_from_slice(&[0.25; 3]);
             }
         }
         img
@@ -2218,28 +2413,28 @@ mod tests {
         assert_ne!(digest(MipFilter::Box), digest(MipFilter::Tent));
     }
 
-    /// `mips.anti_ringing` and `mips.kaiser_width` apply on the HDR Kaiser path as on sRGB colour: keyless, level 1
-    /// rings outside its footprint, keyed every level stays inside; width 6 changes level 1. Catches the two settings
-    /// ignored on the Hdr domain (a box chain is inside its footprints and the same at every width).
+    /// The HDR Kaiser path is footprint-clamped without the key (Note NQ3) and takes `mips.kaiser_width`: the raw
+    /// level-1 resample rings outside its footprint, every level of the key-off chain stays inside; width 6 changes
+    /// level 1. Catches a clamp skipped on the Hdr domain and a width ignored there.
     #[test]
-    fn hdr_kaiser_takes_anti_ringing_and_kaiser_width() {
-        let w = work(hard_step(), Domain::Hdr, false);
+    fn hdr_kaiser_is_clamped_and_takes_kaiser_width() {
+        let w = work(hard_step_off_the_pairs(), Domain::Hdr, false);
         let mut p = kaiser_glow_bc6h();
-        let keyless = build_chain_for_output(&w, &p, None, Subtype::Glow);
-        assert!(
-            worst_outside(&keyless[0], &keyless[1]) > 1e-4,
-            "keyless must ring"
-        );
-        p.mips.anti_ringing = true;
-        let keyed = build_chain_for_output(&w, &p, None, Subtype::Glow);
-        for (k, level) in keyed.iter().enumerate().skip(1) {
-            let out = worst_outside(&keyed[0], level);
+        let chain = build_chain_for_output(&w, &p, None, Subtype::Glow);
+        let (ex, ey) = resolve_edges(&chain[0], &p);
+        let size = (chain[1].width, chain[1].height);
+        let mut raw = crate::filter::resample_rgb_xy(&chain[0], size, MipFilter::Kaiser, 3, ex, ey);
+        for px in &mut raw.px {
+            clamp_rgb(px, Domain::Hdr);
+        }
+        assert!(worst_outside(&chain[0], &raw) > 1e-4, "raw must ring");
+        for (k, level) in chain.iter().enumerate().skip(1) {
+            let out = worst_outside(&chain[0], level);
             assert!(out <= 1e-7, "level {k}: {out} outside its footprint");
         }
-        p.mips.anti_ringing = false;
         p.mips.kaiser_width = 6;
         let wide = build_chain_for_output(&w, &p, None, Subtype::Glow);
-        assert_ne!(wide[1].px, keyless[1].px, "width 6 must change level 1");
+        assert_ne!(wide[1].px, chain[1].px, "width 6 must change level 1");
     }
 
     /// Passes without the key too (a pin of the exact value): wrap edges, columns alternating 0.25 and 0.75 (alpha 0
@@ -2258,7 +2453,7 @@ mod tests {
         }
         let w = work(img, Domain::LinearLight, false);
         for f in [MipFilter::Mitchell, MipFilter::Kaiser] {
-            let mut p = kaiser_diffuse(true);
+            let mut p = kaiser_diffuse(false);
             (p.mips.filter, p.mips.edge) = (f, MipEdge::Wrap);
             let c = build_chain(&w, &p);
             assert_eq!((c[1].width, c[1].height), (8, 8));
@@ -2271,7 +2466,7 @@ mod tests {
     #[test]
     fn a_constant_footprint_keeps_its_value_exactly() {
         let w = work(step_image(), Domain::LinearLight, false);
-        let c = build_chain(&w, &kaiser_diffuse(true));
+        let c = build_chain(&w, &kaiser_diffuse(false));
         let b = crate::mip_metrics::footprint_bounds(&c[0], (c[1].width, c[1].height));
         let mut flat = 0;
         for (i, px) in c[1].px.iter().enumerate() {
@@ -2283,9 +2478,9 @@ mod tests {
         assert!(flat > 0, "no all-0.2 footprint at level 1");
     }
 
-    /// Passes at RED (the default and the gate); the mutation that drops the Mitchell/Kaiser gate fails it on tent.
+    /// Passes at RED (the default and the gate): the old key changes no box or tent chain.
     #[test]
-    fn anti_ringing_is_off_by_default_and_a_no_op_for_box_and_tent() {
+    fn the_old_key_changes_no_box_or_tent_chain() {
         assert!(!profile(Subtype::Diffuse).mips.anti_ringing);
         let w = work(rnd_image(16, 16, 13), Domain::LinearLight, false);
         for f in [MipFilter::Box, MipFilter::Tent] {
@@ -2317,7 +2512,7 @@ mod tests {
             Domain::LinearLight,
             false,
         );
-        let c = build_chain(&w, &kaiser_diffuse(true));
+        let c = build_chain(&w, &kaiser_diffuse(false));
         assert!(c.len() > 2);
         for (k, level) in c.iter().enumerate().skip(1) {
             for px in &level.px {
@@ -2361,23 +2556,33 @@ mod tests {
     #[test]
     fn the_halo_guard_sees_the_ringing_and_reads_zero_once_clamped() {
         let w = work(step_image(), Domain::LinearLight, false);
-        let halo = |p: &Profile| {
-            let c = build_chain(&w, p);
-            let (lw, lh) = (c[1].width, c[1].height);
+        let c = build_chain(&w, &kaiser_diffuse(false));
+        let halo = |l1: &Rgba32F| {
+            let (lw, lh) = (l1.width, l1.height);
             let b = crate::mip_metrics::footprint_bounds(&c[0], (lw, lh));
-            let level: Vec<[f64; 3]> = c[1]
+            let level: Vec<[f64; 3]> = l1
                 .px
                 .iter()
                 .map(|q| [0, 1, 2].map(|i| f64::from(q[i])))
                 .collect();
             crate::mip_metrics::halo(&level, &b, lw, lh, 0.1, 3)
         };
-        let (ring, n) = halo(&kaiser_diffuse(false));
-        assert!(ring > 1e-4 && n > 0, "keyless halo {ring} over {n}");
-        let (clamped, n) = halo(&kaiser_diffuse(true));
+        let p = kaiser_diffuse(false);
+        let (ex, ey) = resolve_edges(&c[0], &p);
+        let raw = crate::filter::resample_rgb_xy(
+            &c[0],
+            (c[1].width, c[1].height),
+            MipFilter::Kaiser,
+            p.mips.kaiser_width,
+            ex,
+            ey,
+        );
+        let (ring, n) = halo(&raw);
+        assert!(ring > 1e-4 && n > 0, "raw halo {ring} over {n}");
+        let (clamped, n) = halo(&c[1]);
         assert!(
             clamped.abs() <= 1e-6 && n > 0,
-            "keyed halo {clamped} over {n}"
+            "chain halo {clamped} over {n}"
         );
     }
 
@@ -2537,7 +2742,7 @@ mod tests {
         let boxed = build_chain(&w, &bx);
         assert!(c.len() > 2 && c.len() == boxed.len());
         let clamped = |(ex, ey): (MipEdge, MipEdge), size: (u32, u32)| {
-            let mut img = crate::filter::resample_rgb_xy(
+            let raw = crate::filter::resample_rgb_xy(
                 base,
                 size,
                 MipFilter::Kaiser,
@@ -2545,6 +2750,7 @@ mod tests {
                 ex,
                 ey,
             );
+            let mut img = footprint_clamped(base, raw);
             for px in &mut img.px {
                 clamp_rgb(px, Domain::LinearLight);
             }

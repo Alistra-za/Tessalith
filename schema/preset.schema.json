@@ -591,7 +591,7 @@
       "additionalProperties": false,
       "properties": {
         "anti_ringing": {
-          "description": "Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).\nBox and tent are unaffected.",
+          "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
           "type": "boolean"
         },
         "bake_clamp": {
@@ -616,7 +616,7 @@
           "$ref": "#/$defs/MipFilter"
         },
         "kaiser_width": {
-          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further. Other\nfilters ignore it.",
           "format": "uint8",
           "maximum": 8,
           "minimum": 3,
@@ -1076,7 +1076,7 @@
       "additionalProperties": false,
       "properties": {
         "anti_ringing": {
-          "description": "Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).\nBox and tent are unaffected.",
+          "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
           "type": "boolean"
         },
         "bake_clamp": {
@@ -1101,7 +1101,7 @@
           "$ref": "#/$defs/MipFilter"
         },
         "kaiser_width": {
-          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other\nfilters ignore it.",
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further. Other\nfilters ignore it.",
           "format": "uint8",
           "maximum": 8,
           "minimum": 3,

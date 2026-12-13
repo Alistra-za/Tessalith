@@ -3,8 +3,8 @@
 //! `mips.levels = "none"` keeps its own size and still shrinks. A growing axis is first enlarged by linear
 //! interpolation ([`enlarge`]); a shrinking one uses the down path, in the content's domain and with the mip filter.
 //! Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
-//! Kaiser. With `mips.anti_ringing` a Mitchell or Kaiser down path clamps RGB to each texel's footprint in the grown
-//! image before the domain clamp (Note LX4). Roughness is resized on r², alpha-weighted colour on area × alpha,
+//! Kaiser. A Kaiser down path clamps RGB to each texel's footprint in the grown image before the domain clamp, a
+//! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
 //! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job).
 use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
 use crate::image::Rgba32F;
@@ -218,7 +218,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     }
     let down = grown != to;
     if down {
-        // Alpha (and RGB for box) is the area-exact box; `filt` is tent or box while `weighted`.
+        // Alpha (and RGB for box) is the area-exact box; `filt` is box, tent or Kaiser while `weighted`.
         let mut out = mips::area_resample(&work.img, to, weighted);
         if filt != MipFilter::Box {
             // Note LX5: the edges of the grown image the filter reads, resolved once per resize.
@@ -226,7 +226,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
             let direct =
                 mips::resample_direct(&work.img, to, filt, p.mips.kaiser_width, weighted, edges);
             // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
-            if mips::anti_ringing(p, filt) {
+            if mips::anti_ringing(filt) {
                 let (lo, hi) = mips::footprint_bounds(&work.img, to);
                 for (i, (px, d)) in out.px.iter_mut().zip(&direct.px).enumerate() {
                     px[..3].copy_from_slice(&d[..3]);
@@ -257,6 +257,7 @@ mod tests {
     use super::*;
     use crate::config::*;
     use crate::image::Rgba32F;
+    use crate::mips::tests::footprint_clamped;
     use crate::mips::{area_resample, build_chain};
     use crate::ops::{preprocess, Domain};
     use crate::presets::PresetRegistry;
@@ -485,8 +486,11 @@ mod tests {
         p.mips.edge = MipEdge::Clamp;
         let mut w = work(img.clone(), Domain::LinearLight, false);
         resize_work(&mut w, &p);
-        let clamp = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, MipEdge::Clamp);
-        let wrap = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, MipEdge::Wrap);
+        let kaiser = |edge| {
+            let raw = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, edge);
+            footprint_clamped(&img, raw)
+        };
+        let (clamp, wrap) = (kaiser(MipEdge::Clamp), kaiser(MipEdge::Wrap));
         for (a, b) in w.img.px.iter().zip(&clamp.px) {
             for c in 0..3 {
                 assert_eq!(a[c], b[c].clamp(0.0, 1.0));
@@ -501,7 +505,7 @@ mod tests {
     }
 
     /// Note LX8: `mips.kaiser_width` reaches a down resize, 12x12 to 8x8: at width 6 the RGB is the width-6 resample
-    /// after the domain clamp, bit for bit, and differs from width 3. Catches a resize that drops the width.
+    /// after the footprint and domain clamps (Note NQ3), bit for bit, and differs from width 3. Catches a resize that drops the width.
     #[test]
     fn kaiser_width_reaches_a_down_resize() {
         let img = rnd_image(12, 12, 23);
@@ -518,7 +522,10 @@ mod tests {
         p.mips.kaiser_width = 6;
         let six = resized(&p);
         let wrap = MipEdge::Wrap;
-        let want = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, 6, wrap, wrap);
+        let want = footprint_clamped(
+            &img,
+            crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, 6, wrap, wrap),
+        );
         for (got, mut d) in six.px.iter().zip(want.px) {
             mips::clamp_rgb(&mut d, Domain::LinearLight);
             assert!(
@@ -551,7 +558,8 @@ mod tests {
         assert_eq!((w.img.width, w.img.height), (8, 8));
         let explicit = |ex, ey| {
             let w = p.mips.kaiser_width;
-            let mut o = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, w, ex, ey);
+            let raw = crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, w, ex, ey);
+            let mut o = footprint_clamped(&img, raw);
             for px in &mut o.px {
                 mips::clamp_rgb(px, Domain::LinearLight);
             }
@@ -596,8 +604,9 @@ mod tests {
         assert_eq!((w.img.width, w.img.height), (32, 16));
         let explicit = |ex, ey| {
             let w = p.mips.kaiser_width;
-            let mut o =
+            let raw =
                 crate::filter::resample_rgb_xy(&grown, (32, 16), MipFilter::Kaiser, w, ex, ey);
+            let mut o = footprint_clamped(&grown, raw);
             for px in &mut o.px {
                 mips::clamp_rgb(px, Domain::LinearLight);
             }
@@ -670,7 +679,7 @@ mod tests {
 
     /// Pin (passes at RED; the mutation `KAISER_SAMPLES` 32 -> 16 makes it fail): a Kaiser resize of a 48x24 noise
     /// source to 32x16 (no enlarge step, so the source is the resampled image) has RGB equal to the self-contained
-    /// frozen Kaiser resample after the domain clamp, bit for bit. Catches a resize that changes any Kaiser bit.
+    /// frozen Kaiser resample after the footprint and domain clamps (Note NQ3), bit for bit. Catches a resize that changes any Kaiser bit.
     #[test]
     fn kaiser_resizes_keep_their_bits() {
         use crate::filter::tests::{frozen_kaiser_resample, FrozenEdge};
@@ -681,12 +690,15 @@ mod tests {
         assert_eq!(target_dims((48, 24), &p), (32, 16));
         let mut w = work(img.clone(), Domain::LinearLight, false);
         resize_work(&mut w, &p);
-        let want = frozen_kaiser_resample(
+        let want = footprint_clamped(
             &img,
-            (32, 16),
-            p.mips.kaiser_width,
-            FrozenEdge::Wrap,
-            FrozenEdge::Wrap,
+            frozen_kaiser_resample(
+                &img,
+                (32, 16),
+                p.mips.kaiser_width,
+                FrozenEdge::Wrap,
+                FrozenEdge::Wrap,
+            ),
         );
         assert_eq!(p.mips.kaiser_width, 3, "the default width");
         assert_eq!((w.img.width, w.img.height), (32, 16));
@@ -706,27 +718,43 @@ mod tests {
         p
     }
 
+    /// Whether any RGB value of `img` lies outside `b` by more than `tol`.
+    fn outside(img: &Rgba32F, b: &crate::mip_metrics::Bounds, tol: f64) -> bool {
+        img.px.iter().enumerate().any(|(i, px)| {
+            px[..3].iter().enumerate().any(|(c, &v)| {
+                let v = f64::from(v);
+                v < b.min[i][c] - tol || v > b.max[i][c] + tol
+            })
+        })
+    }
+
+    /// Note NQ3: a Kaiser resize is clamped to its footprint with the key off or on, and a Mitchell resize never is.
+    /// Premise for Mitchell: its resample rings outside the bounds. Catches a clamp that still reads the key (the
+    /// key-off Kaiser resize rings; the key-on Mitchell resize is clamped).
     #[test]
-    fn anti_ringing_clamps_a_kaiser_resize() {
+    fn the_resize_clamps_kaiser_and_never_mitchell() {
         let source = rnd_image(12, 12, 17);
         let b = crate::mip_metrics::footprint_bounds(&source, (8, 8));
-        let mut keyed = work(source.clone(), Domain::LinearLight, false);
-        resize_work(&mut keyed, &kaiser_key(true));
-        assert_eq!((keyed.img.width, keyed.img.height), (8, 8));
-        for (i, px) in keyed.img.px.iter().enumerate() {
-            for (c, &v) in px[..3].iter().enumerate() {
-                let v = f64::from(v);
-                assert!(
-                    v >= b.min[i][c] - 1e-7 && v <= b.max[i][c] + 1e-7,
-                    "texel {i} channel {c}: {v} outside [{}, {}]",
-                    b.min[i][c],
-                    b.max[i][c]
-                );
-            }
-        }
-        let mut keyless = work(source, Domain::LinearLight, false);
-        resize_work(&mut keyless, &kaiser_key(false));
-        assert_ne!(keyed.img.px, keyless.img.px, "the key changed nothing");
+        let run = |f: MipFilter, key: bool| {
+            let mut p = kaiser_key(key);
+            p.mips.filter = f;
+            let mut w = work(source.clone(), Domain::LinearLight, false);
+            resize_work(&mut w, &p);
+            assert_eq!((w.img.width, w.img.height), (8, 8));
+            w.img
+        };
+        let (off, on) = (run(MipFilter::Kaiser, false), run(MipFilter::Kaiser, true));
+        assert!(!outside(&off, &b, 1e-7), "the key-off Kaiser resize rings");
+        assert_eq!(off.px, on.px);
+        let (m_off, m_on) = (
+            run(MipFilter::Mitchell, false),
+            run(MipFilter::Mitchell, true),
+        );
+        assert!(
+            outside(&m_off, &b, 1e-4),
+            "the Mitchell premise: it must ring"
+        );
+        assert_eq!(m_off.px, m_on.px);
     }
 
     /// Passes without the key too (a pin of the exact value): the resize twin of
@@ -744,7 +772,7 @@ mod tests {
             }
         }
         for f in [MipFilter::Mitchell, MipFilter::Kaiser] {
-            let mut p = kaiser_key(true);
+            let mut p = kaiser_key(false);
             (p.mips.filter, p.mips.edge) = (f, MipEdge::Wrap);
             (p.resize, p.resize_floor) = (ResizeMode::Half, 1);
             let mut w = work(img.clone(), Domain::LinearLight, false);
@@ -772,7 +800,7 @@ mod tests {
                 px[2] = 0.5;
             }
         }
-        let mut p = kaiser_key(true);
+        let mut p = kaiser_key(false);
         p.mips.edge = MipEdge::Clamp;
         assert_eq!(target_dims((31, 20), &p), (32, 16));
         let mut w = work(img.clone(), Domain::LinearLight, false);
@@ -807,7 +835,7 @@ mod tests {
             Domain::LinearLight,
             false,
         );
-        resize_work(&mut w, &kaiser_key(true));
+        resize_work(&mut w, &kaiser_key(false));
         assert_eq!((w.img.width, w.img.height), (8, 8));
         for px in &w.img.px {
             assert_eq!(&px[..3], &[1.0, 1.0, 1.0], "{px:?}");
@@ -843,9 +871,10 @@ mod tests {
             "the fixture must ring above 1: {:?}",
             raw.px
         );
-        for (got, raw) in w.img.px.iter().zip(&raw.px) {
+        let clamped = footprint_clamped(&img, raw.clone());
+        for (got, raw) in w.img.px.iter().zip(&clamped.px) {
             for c in 0..3 {
-                assert_eq!(got[c], raw[c].clamp(0.0, 1.0), "{got:?} vs raw {raw:?}");
+                assert_eq!(got[c], raw[c].clamp(0.0, 1.0), "{got:?} vs clamped {raw:?}");
             }
         }
     }
@@ -949,6 +978,49 @@ mod tests {
             assert!(
                 close(a[0], 0.0) && close(a[1], 1.0) && close(a[2], 0.0),
                 "{a:?}"
+            );
+        }
+    }
+
+    /// Notes NQ1, NQ3: a weighted Kaiser resize keeps the area-exact box alpha, stays inside the footprint bounds of
+    /// the grown image (both fixtures only shrink, so it is the source), and ignores transparent colour. Catches a
+    /// resize that barred Kaiser (the box RGB), one that writes alpha, and one that skips the clamp.
+    #[test]
+    fn weighted_kaiser_resize_keeps_box_alpha_and_stays_in_the_footprint() {
+        let mut thin = Rgba32F::new(6, 1, [0.0, 1.0, 0.0, 1.0]);
+        thin.px[1] = [1.0, 0.0, 0.0, 0.0];
+        thin.px[4] = [1.0, 0.0, 0.0, 0.0];
+        let seeded = rnd_image(40, 24, 31);
+        for (img, to, thin_fixture) in [(thin, (4, 1), true), (seeded, (32, 16), false)] {
+            let mut p = profile(Subtype::Diffuse);
+            p.alpha.policy = AlphaPolicy::Cutout;
+            p.mips.filter = MipFilter::Kaiser;
+            let mut w = work(img.clone(), Domain::LinearLight, true);
+            assert_eq!(mips::effective_filter(&w, &p), MipFilter::Kaiser);
+            assert_eq!(target_dims((img.width, img.height), &p), to);
+            resize_work(&mut w, &p);
+            assert_eq!((w.img.width, w.img.height), to);
+            let boxed = area_resample(&img, to, true);
+            let b = crate::mip_metrics::footprint_bounds(&img, to);
+            assert!(!outside(&w.img, &b, 1e-7), "outside its footprint");
+            for (a, bx) in w.img.px.iter().zip(&boxed.px) {
+                assert_eq!(a[3].to_bits(), bx[3].to_bits());
+                if thin_fixture {
+                    assert!(
+                        close(a[0], 0.0) && close(a[1], 1.0) && close(a[2], 0.0),
+                        "{a:?}"
+                    );
+                }
+            }
+            // The thin fixture's box RGB is the same green, so only the noisy one tells Kaiser from box.
+            assert!(
+                thin_fixture
+                    || w.img
+                        .px
+                        .iter()
+                        .zip(&boxed.px)
+                        .any(|(a, bx)| a[..3] != bx[..3]),
+                "RGB equals the box"
             );
         }
     }

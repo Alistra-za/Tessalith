@@ -616,6 +616,7 @@ mod breakdown {
                     with(p, MipFilter::Box, DEFAULT_KAISER_WIDTH, false),
                 ),
                 (CHAINS[1], pk.clone()),
+                // shortcut: since Note NQ3 every Kaiser chain is clamped, so this row repeats chain_kaiser; drop it when the harness runs again
                 (CHAINS[2], with(p, filter, DEFAULT_KAISER_WIDTH, true)),
                 (CHAINS[3], with(p, filter, 6, false)),
             ]
@@ -790,7 +791,7 @@ mod breakdown {
             let d = median5(|| {
                 let mut out = fin.clone();
                 let t = Instant::now();
-                // `build_chain_for_output`'s loop without the footprint clamp (`mips.anti_ringing` off).
+                // The copy loop alone; production Kaiser also clamps to the footprint (Note NQ3), which `footprint_bounds` above and this loop do not include.
                 for (px, d) in out.px.iter_mut().zip(&direct.px) {
                     px[..3].copy_from_slice(&d[..3]);
                     clamp_rgb_filtered(px, work.domain, MipFilter::Kaiser);
@@ -1036,7 +1037,8 @@ mod breakdown {
             assert_eq!(get("all", "chain_kaiser"), Some((200, 1.0)));
         }
 
-        /// A texture whose alpha weighting forces the box path emits one `box_step` per level 1.. and no resample part.
+        /// A texture whose alpha weighting forces the box path (Mitchell, which alpha weighting still bars, Note NQ1)
+        /// emits one `box_step` per level 1.. and no resample part.
         /// Catches a harness that skips the box step of a fallback texture (no rows) or measures a wrong level count.
         #[test]
         fn a_fallback_texture_measures_its_box_step_per_level() {
@@ -1045,7 +1047,7 @@ mod breakdown {
                 .profile("cs-quality", Target::Cs, Subtype::Diffuse)
                 .unwrap();
             pk.alpha.policy = AlphaPolicy::Cutout;
-            pk.mips.filter = MipFilter::Kaiser;
+            pk.mips.filter = MipFilter::Mitchell;
             let mut img = Rgba32F::new(16, 16, [0.5, 0.25, 0.75, 1.0]);
             for (i, p) in img.px.iter_mut().enumerate() {
                 p[3] = (i % 5) as f32 / 4.0;

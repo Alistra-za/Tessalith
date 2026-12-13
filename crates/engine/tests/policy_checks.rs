@@ -2757,19 +2757,71 @@ fn non_box_filters_are_cfg_invalid_outside_srgb_colour() {
     }
 }
 
+/// Note NQ1: on alpha-weighted sRGB colour a file-scoped Mitchell is CFG-INVALID and Kaiser is allowed, like tent. The
+/// Ready status of Kaiser is asserted only where its tent twin is Ready (a status the fixture cannot reach is not a
+/// Kaiser verdict); else both must agree.
 #[test]
-fn alpha_weighted_colour_keeps_box_or_tent() {
+fn alpha_weighted_colour_bars_mitchell_only() {
     for alpha in ["cutout", "blend", "cutout_blend"] {
         let a = format!("alpha.policy={alpha}");
-        for f in ["mitchell", "kaiser"] {
-            let m = format!("file:**/x.png.mips.filter={f}");
-            let j = m6_job(&["subtype=diffuse", &a, &m]);
+        let job = |f: &str| {
+            m6_job(&[
+                "subtype=diffuse",
+                &a,
+                &format!("file:**/x.png.mips.filter={f}"),
+            ])
+        };
+        let j = job("mitchell");
+        assert!(
+            cfg_invalid(&j)
+                .iter()
+                .any(|m| m.contains("Mitchell rings at cutout edges")),
+            "{alpha} mitchell: {:?}",
+            j.warnings
+        );
+        let tent = job("tent");
+
+        let j = job("kaiser");
+        assert!(
+            cfg_invalid(&j).is_empty(),
+            "{alpha} kaiser: {:?}",
+            j.warnings
+        );
+        assert_eq!(j.profile.mips.filter, MipFilter::Kaiser, "{alpha}");
+        if matches!(tent.status, JobStatus::Ready) {
             assert!(
-                cfg_invalid(&j).iter().any(|m| m.contains("box or tent")),
-                "{alpha} {f}: {:?}",
-                j.warnings
+                matches!(j.status, JobStatus::Ready),
+                "{alpha}: {:?}",
+                j.status
+            );
+        } else {
+            assert_eq!(
+                format!("{:?}", j.status),
+                format!("{:?}", tent.status),
+                "{alpha}"
             );
         }
+    }
+}
+
+/// Note NQ1: HDR alpha-weighted colour stays box only; Kaiser and tent are both refused there.
+#[test]
+fn hdr_alpha_weighted_colour_stays_box_only() {
+    for f in ["kaiser", "tent"] {
+        let m = format!("file:**/x.png.mips.filter={f}");
+        let j = m6_job(&[
+            "subtype=diffuse",
+            "format=rgba16f",
+            "alpha.policy=cutout",
+            &m,
+        ]);
+        assert!(
+            cfg_invalid(&j)
+                .iter()
+                .any(|m| m.contains("without alpha weighting")),
+            "{f}: {:?}",
+            j.warnings
+        );
     }
 }
 
@@ -3172,12 +3224,12 @@ fn unscoped_filter_falls_back_to_box() {
     let j = m6_job(&[
         "subtype=diffuse",
         "alpha.policy=cutout",
-        "mips.filter=kaiser",
+        "mips.filter=mitchell",
     ]);
     assert_eq!(j.profile.mips.filter, MipFilter::Box);
     assert!(
         warning(&j, Code::CfgFilterIgnored).message.ends_with(
-            "uses box: alpha-tested and blended colour takes box or tent; Mitchell and Kaiser ring at cutout edges"
+            "uses box: alpha-tested and blended colour takes box, tent or Kaiser; Mitchell rings at cutout edges"
         ),
         "{:?}",
         j.warnings
@@ -3210,19 +3262,31 @@ fn unscoped_filter_falls_back_to_box() {
     }
 }
 
-/// Note FM28: an unscoped Kaiser on a cutout falls back to box with the notice; an unscoped tent is kept silently.
+/// Notes FM28, NQ1: an unscoped Kaiser on alpha-weighted colour is kept, not a fallback and with no notice; an unscoped
+/// Mitchell falls back to box with the notice; an unscoped tent is kept silently.
 #[test]
-fn kaiser_on_cutout_falls_back_to_box_with_cfg_filter_ignored() {
-    let k = m6_job(&[
+fn an_unscoped_kaiser_on_alpha_weighted_colour_is_kept() {
+    for alpha in ["cutout", "blend", "cutout_blend"] {
+        let a = format!("alpha.policy={alpha}");
+        let k = m6_job(&["subtype=diffuse", &a, "mips.filter=kaiser"]);
+        assert_eq!(k.profile.mips.filter, MipFilter::Kaiser, "{alpha}");
+        assert_ne!(k.provenance["mips.filter"], Provenance::Fallback, "{alpha}");
+        assert!(
+            !codes(&k).contains(&Code::CfgFilterIgnored),
+            "{alpha}: {:?}",
+            k.warnings
+        );
+    }
+    let m = m6_job(&[
         "subtype=diffuse",
         "alpha.policy=cutout",
-        "mips.filter=kaiser",
+        "mips.filter=mitchell",
     ]);
-    assert_eq!(k.profile.mips.filter, MipFilter::Box);
+    assert_eq!(m.profile.mips.filter, MipFilter::Box);
     assert!(
-        codes(&k).contains(&Code::CfgFilterIgnored),
+        codes(&m).contains(&Code::CfgFilterIgnored),
         "{:?}",
-        k.warnings
+        m.warnings
     );
     let t = m6_job(&["subtype=diffuse", "alpha.policy=cutout", "mips.filter=tent"]);
     assert_eq!(t.profile.mips.filter, MipFilter::Tent);

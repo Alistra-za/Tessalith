@@ -708,12 +708,12 @@ pub struct MipSpec {
     /// Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB).
     #[serde(default, skip_serializing_if = "MipEdge::is_wrap")]
     pub edge: MipEdge,
-    /// Clamp Mitchell and Kaiser levels and resizes to each texel's source footprint (min to max per channel).
-    /// Box and tent are unaffected.
+    /// Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,
+    /// Mitchell's never. Kept so older projects load.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anti_ringing: bool,
     /// Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine
-    /// detail and passed less false pattern, with halos that reach further (pair with `mips.anti_ringing`). Other
+    /// detail and passed less false pattern, with halos that reach further. Other
     /// filters ignore it.
     #[serde(
         default = "default_kaiser_width",

@@ -151,6 +151,21 @@ fn identity_entries(
         .collect()
 }
 
+/// The alpha half (the first 8 bytes) of every 16-byte BC3 block of every level of the DDS at `path`.
+fn bc3_alpha_blocks(path: &Path) -> Vec<[u8; 8]> {
+    let dds = engine::dds::read_dds(&std::fs::read(path).unwrap()).unwrap();
+    assert!(matches!(
+        dds.format,
+        engine::dds::DdsPixelFormat::Bc3 { .. }
+    ));
+    dds.data
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|b| b[..8].try_into().unwrap())
+        .collect()
+}
+
 /// The `cutout_bc3_t200` pin only means something if the cutoff changes bytes: its mip 0 alpha blocks equal `bcenc`'s
 /// BC3 encode with cutoff 201 (`gt` 200), and at least one of them differs from the default-cutoff (128) encode. The
 /// written alpha halves are pinned under the caller's name (`pins/encode_versions/<caller>.json`); the run that wrote
@@ -480,7 +495,7 @@ fn normal_fixture(dir: &Path) {
 
 /// Byte-identity coverage the per-sub-type fixtures lack (identity.json only; encode_inputs.json does not pin it):
 /// opaque BC1, a BC1 1-bit alpha cutout, BC3 and BC7 colour with a cutout alpha (box mips) and with a blend alpha, a
-/// BC3 cutout at alpha.threshold 200, a BC3 cutout with the alpha-weighted tent, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), a Gray R8, plus BC4 and BC5. Returns the
+/// BC3 cutout at alpha.threshold 200, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), a Gray R8, plus BC4 and BC5. Returns the
 /// `[files]` overrides.
 fn coverage_fixture(dir: &Path) -> Vec<String> {
     let mut sets = vec![];
@@ -555,6 +570,27 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
             "format=bc3",
             "alpha.policy=cutout",
             "mips.filter=tent",
+        ],
+    );
+    // The alpha-weighted Kaiser (Note NQ1): the same cutout, and the blend ramp, with `mips.filter = kaiser`.
+    add(
+        "cutout_bc3_kaiser",
+        checker(),
+        &[
+            "subtype=diffuse",
+            "format=bc3",
+            "alpha.policy=cutout",
+            "mips.filter=kaiser",
+        ],
+    );
+    add(
+        "blend_bc3_kaiser",
+        rgba64(),
+        &[
+            "subtype=diffuse",
+            "format=bc3",
+            "alpha.policy=blend",
+            "mips.filter=kaiser",
         ],
     );
     // `_SRGB`-tagged BC1 and BC3 (pbr_albedo is the cs sub-type that carries the tag), an opaque and a blend source.
@@ -980,6 +1016,16 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
     let sha =
         |name: &str| identity[&format!("cov/textures/c/{name}.dds")]["payload_sha256"].clone();
     assert_ne!(sha("cutout_bc3_tent"), sha("cutout_bc3"));
+    // Note NQ1: the weighted Kaiser changes the RGB blocks against box and tent, and leaves every BC3 alpha block as
+    // the box job's (the literal "alpha bytes equal box's" pin).
+    assert_ne!(sha("cutout_bc3_kaiser"), sha("cutout_bc3"));
+    assert_ne!(sha("cutout_bc3_kaiser"), sha("cutout_bc3_tent"));
+    assert_ne!(sha("blend_bc3_kaiser"), sha("blend_bc3"));
+    let alpha = |name: &str| {
+        bc3_alpha_blocks(&out_dir(c.path(), "cov/").join(format!("textures/c/{name}.dds")))
+    };
+    assert_eq!(alpha("cutout_bc3_kaiser"), alpha("cutout_bc3"));
+    assert_eq!(alpha("blend_bc3_kaiser"), alpha("blend_bc3"));
     assert_ne!(sha("perceptual_bc1"), sha("opaque_bc1"));
     assert_ne!(sha("channel_bc1"), sha("rmaos_bc1_data255"));
     // `_rmaos` is BC7, so its hash is the ISA-keyed one.

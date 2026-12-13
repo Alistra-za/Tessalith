@@ -2708,3 +2708,77 @@ fn hdr_kaiser_range_reads_both_exr_interpretations_from_the_cache() {
         .iter()
         .all(|w| w.code != Code::CfgFilterRange));
 }
+
+/// Converts a 64x32 opaque 0/255 step PNG (diffuse, RGBA8) under the project file `sdc_toml` and returns the DDS bytes.
+fn convert_step_under(sdc_toml: &str) -> Vec<u8> {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures");
+    std::fs::create_dir_all(&t).unwrap();
+    ImageBuffer::from_fn(64, 32, |x, _| {
+        let v = if x < 32 { 0u8 } else { 255 };
+        Rgb([v, v, v])
+    })
+    .save(t.join("step.png"))
+    .unwrap();
+    std::fs::write(t.join("sdc.toml"), sdc_toml).unwrap();
+    let mut req = BatchRequest::new(vec![t], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.overrides = vec![parse_set("subtype=diffuse").unwrap()];
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let e = Engine::new().unwrap();
+    let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    assert_eq!(plan.jobs.len(), 1);
+    let job = plan.jobs[0].clone();
+    let s = e.run(plan, &rep, &CancelToken::default()).unwrap();
+    assert_eq!(s.converted, 1, "{:#?}", sink.take());
+    std::fs::read(&job.output).unwrap()
+}
+
+/// Note NQ3 (owner, 2026-12-10): an old project with `mips.anti_ringing = false` still loads and its Kaiser level 1 is
+/// clamped to each texel's mip-0 footprint (within one 8-bit code). Catches a clamp that still reads the key.
+#[test]
+fn an_old_project_with_anti_ringing_false_gets_the_clamp() {
+    let bytes = convert_step_under(
+        "[defaults]\nformat = \"rgba8\"\nmips = { filter = \"kaiser\", anti_ringing = false }\n",
+    );
+    let f = engine::dds::read_dds(&bytes).unwrap();
+    let ldr = |l: usize| {
+        let (w, h, r) = f.levels[l].clone();
+        match engine::decode::decode_level(f.format, w, h, &f.data[r]).unwrap() {
+            engine::decode::Decoded::Ldr(px) => (w, px),
+            _ => panic!("RGBA8 decodes to 8-bit"),
+        }
+    };
+    let ((w0, base), (w1, level)) = (ldr(0), ldr(1));
+    assert_eq!((w0, w1), (64, 32));
+    for (i, px) in level.iter().enumerate() {
+        let (x, y) = (i % 32, i / 32);
+        for c in 0..3 {
+            // The footprint of level-1 texel (x, y) is the 2x2 block at (2x, 2y) of mip 0.
+            let src = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .map(|(dx, dy)| base[(2 * y + dy) * 64 + 2 * x + dx][c]);
+            let (lo, hi) = (
+                src.into_iter().min().unwrap(),
+                src.into_iter().max().unwrap(),
+            );
+            let (v, lo, hi) = (i32::from(px[c]), i32::from(lo), i32::from(hi));
+            assert!(
+                v + 1 >= lo && v <= hi + 1,
+                "texel {x},{y} channel {c}: {v} outside [{lo}, {hi}]"
+            );
+        }
+    }
+}
+
+/// Note NQ3: `mips.anti_ringing = true` no longer clamps Mitchell: the project's bytes equal the same project without
+/// the key. Catches a clamp that still reads the key for Mitchell.
+#[test]
+fn an_old_project_with_mitchell_and_anti_ringing_true_is_unclamped() {
+    let keyed = convert_step_under(
+        "[defaults]\nformat = \"rgba8\"\nmips = { filter = \"mitchell\", anti_ringing = true }\n",
+    );
+    let plain =
+        convert_step_under("[defaults]\nformat = \"rgba8\"\nmips = { filter = \"mitchell\" }\n");
+    assert_eq!(keyed, plain);
+}

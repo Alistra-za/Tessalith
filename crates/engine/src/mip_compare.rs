@@ -91,7 +91,8 @@ fn classify(prep: &Prepared) -> Class {
 
 // What `mips::effective_filter` returns, from the prepared job's weighting (that function wants the pipeline's `Work`).
 fn effective_filter(prep: &Prepared, p: &Profile) -> MipFilter {
-    let weighted_ok = !prep.weighted || p.mips.filter == MipFilter::Tent;
+    let weighted_ok =
+        !prep.weighted || matches!(p.mips.filter, MipFilter::Tent | MipFilter::Kaiser);
     if crate::filter::filter_allowed(p).is_ok() && weighted_ok {
         p.mips.filter
     } else {

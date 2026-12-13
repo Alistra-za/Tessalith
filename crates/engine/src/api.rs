@@ -914,6 +914,29 @@ fn anti_ringing_bytes(src: (u32, u32), dst: (u32, u32)) -> u64 {
     32 * dw * sh + 32 * dw * dh + span * (dw + dh)
 }
 
+/// The footprint bounds a clamped job holds (Note NQ3) for an input of `(w, h)` written at `to`: its largest step,
+/// level 1 (each axis halved, at least 1) or the down resize from the grown image, whichever is larger; 0 when its
+/// filter is not clamped. The caller skips a cube.
+fn footprint_bytes(p: &Profile, (w, h): (u32, u32), to: (u32, u32)) -> u64 {
+    if !crate::mips::anti_ringing(p.mips.filter) {
+        return 0;
+    }
+    let level1 = ((to.0 / 2).max(1), (to.1 / 2).max(1));
+    let grown = (to.0.max(w), to.1.max(h));
+    let resize = if grown != to {
+        anti_ringing_bytes(grown, to)
+    } else {
+        0
+    };
+    // MQ-C14: no chain term when only mip 0 is built (`mips.levels` none or one level).
+    let chain = if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
+        anti_ringing_bytes(to, level1)
+    } else {
+        0
+    };
+    chain.max(resize)
+}
+
 /// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
 /// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
 /// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps`
@@ -997,7 +1020,7 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
 /// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
-/// `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds of its largest step ([`anti_ringing_bytes`]),
+/// for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
 /// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
 fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
@@ -1038,24 +1061,9 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         } else {
             32
         };
-        // Note LX4: the footprint bounds of the largest Mitchell or Kaiser step, level 1 (each axis halved, at least 1)
-        // or the down resize from the grown image, whichever is larger.
         // A cube builds its mips in direction space: no footprint pass and no ranked fit (so no charge for either).
-        let ringing = if job.cube.is_none() && crate::mips::anti_ringing(p, p.mips.filter) {
-            let level1 = ((to.0 / 2).max(1), (to.1 / 2).max(1));
-            let grown = (to.0.max(w), to.1.max(h));
-            let resize = if grown != to {
-                anti_ringing_bytes(grown, to)
-            } else {
-                0
-            };
-            // MQ-C14: no chain term when only mip 0 is built (`mips.levels` none or one level).
-            let chain = if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
-                anti_ringing_bytes(to, level1)
-            } else {
-                0
-            };
-            chain.max(resize)
+        let ringing = if job.cube.is_none() {
+            footprint_bytes(p, (w, h), to)
         } else {
             0
         };
@@ -5662,9 +5670,11 @@ mod tests {
         let at3 = job_bytes(&j);
         j.profile.mips.kaiser_width = 6;
         assert_eq!(job_bytes(&j), at3);
-        // Nor anti-ringing or the ranked coverage fit: a cube builds its mips in direction space.
-        j.profile.mips.anti_ringing = true;
-        assert_eq!(job_bytes(&j), at3);
+        // Nor the Kaiser footprint charge (Note NQ3) or the ranked coverage fit: a cube builds its mips in direction
+        // space, so its Kaiser job costs what its tent job does.
+        let mut tent = j.clone();
+        tent.profile.mips.filter = MipFilter::Tent;
+        assert_eq!(job_bytes(&j), job_bytes(&tent));
         // Coverage preservation applies here, so only the cube gate keeps the rank term out.
         j.profile.alpha.policy = AlphaPolicy::Cutout;
         assert!(j.profile.coverage_enabled());
@@ -6037,52 +6047,65 @@ mod tests {
         assert_eq!(job_bytes(&job), input_bytes(31, 20) + 31 * 20 * 64);
     }
 
-    /// Note LX4: with `mips.anti_ringing` on a Mitchell or Kaiser job, the footprint bounds are charged from the
-    /// actual sizes: the larger of the chain's level-1 term and the down resize's term.
+    /// Note NQ3: every Kaiser job is charged the footprint bounds of its largest step, whatever `mips.anti_ringing`
+    /// says, and no other filter is: the larger of the chain's level-1 term and the down resize's term.
     #[test]
-    fn job_bytes_counts_anti_ringing() {
+    fn job_bytes_counts_the_kaiser_footprint() {
         let d = tempfile::tempdir().unwrap();
-        let added = |name: &str, dims: (u32, u32), filter: MipFilter| {
+        let charge = |name: &str, dims: (u32, u32), filter: MipFilter, key: bool| {
             let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
-            j.profile.mips.filter = filter;
-            let off = job_bytes(&j);
-            j.profile.mips.anti_ringing = true;
-            job_bytes(&j) - off
+            (j.profile.mips.filter, j.profile.mips.anti_ringing) = (filter, key);
+            let to = crate::resize::target_dims(dims, &j.profile);
+            footprint_bytes(&j.profile, dims, to)
         };
         // One span table entry is a `Range<usize>`: two words.
         let span = std::mem::size_of::<std::ops::Range<usize>>() as u64;
         // (a) 64x64, level 1 is 32x32: the row pass (32 x 64) and the bounds (32 x 32), 32 B a texel each, and the
         // 32 + 32 span entries.
-        for f in [MipFilter::Kaiser, MipFilter::Mitchell] {
+        for key in [false, true] {
             assert_eq!(
-                added("a.png", (64, 64), f),
+                charge("a.png", (64, 64), MipFilter::Kaiser, key),
                 32 * 32 * 64 + 32 * 32 * 32 + span * (32 + 32),
-                "{f:?}"
+                "key {key}"
             );
+            for f in [MipFilter::Mitchell, MipFilter::Tent, MipFilter::Box] {
+                assert_eq!(charge("a.png", (64, 64), f, key), 0, "{f:?} key {key}");
+            }
+            // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32 and 1 + 32 span entries.
+            assert_eq!(
+                charge("b.png", (1, 64), MipFilter::Kaiser, key),
+                32 * 64 + 32 * 32 + span * (1 + 32)
+            );
+            // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 + span·(64 + 32) beats
+            // level 1's (32x16) 32·32·32 + 32·32·16 + span·(32 + 16).
+            assert_eq!(
+                charge("c.png", (64, 40), MipFilter::Kaiser, key),
+                32 * 64 * 40 + 32 * 64 * 32 + span * (64 + 32)
+            );
+            // (d) MQ-C14: only mip 0 is built and nothing resizes, so there is no footprint pass.
+            let mut j = png_job(d.path(), "d.png", (64, 64), Subtype::Diffuse);
+            j.profile.mips.filter = MipFilter::Kaiser;
+            j.profile.mips.anti_ringing = key;
+            j.profile.mips.levels =
+                crate::config::MipLevels::Keyword(crate::config::MipKeyword::None);
+            assert_eq!(footprint_bytes(&j.profile, (64, 64), (64, 64)), 0);
         }
-        for f in [MipFilter::Tent, MipFilter::Box] {
-            assert_eq!(added("a.png", (64, 64), f), 0, "{f:?}");
-        }
-        // (b) 1x64 keeps its width of 1: level 1 is 1x32, so 32·1·64 + 32·1·32 and 1 + 32 span entries.
+        // The job itself: a Kaiser job is its tent twin plus the footprint charge plus the larger tap tables.
+        let mut kaiser = png_job(d.path(), "e.png", (64, 64), Subtype::Diffuse);
+        kaiser.profile.mips.filter = MipFilter::Kaiser;
+        let mut tent = kaiser.clone();
+        tent.profile.mips.filter = MipFilter::Tent;
+        let p = &kaiser.profile;
+        let levels = crate::mips::level_count(64, 64, &p.mips.levels);
+        let taps = |f| polyphase_tap_bytes(f, p.mips.kaiser_width, (64, 64), (64, 64), levels);
         assert_eq!(
-            added("b.png", (1, 64), MipFilter::Kaiser),
-            32 * 64 + 32 * 32 + span * (1 + 32)
+            job_bytes(&kaiser),
+            job_bytes(&tent)
+                + (32 * 32 * 64 + 32 * 32 * 32 + span * (32 + 32))
+                + taps(MipFilter::Kaiser)
+                - taps(MipFilter::Tent)
         );
-        // (c) 64x40 is written 64x32 (only y shrinks): the resize's 32·64·40 + 32·64·32 + span·(64 + 32) beats
-        // level 1's (32x16) 32·32·32 + 32·32·16 + span·(32 + 16).
-        assert_eq!(
-            added("c.png", (64, 40), MipFilter::Kaiser),
-            32 * 64 * 40 + 32 * 64 * 32 + span * (64 + 32)
-        );
-        // (d) MQ-C14: only mip 0 is built and nothing resizes, so there is no footprint pass and nothing is charged.
-        let mut j = png_job(d.path(), "d.png", (64, 64), Subtype::Diffuse);
-        j.profile.mips.filter = MipFilter::Kaiser;
-        j.profile.mips.levels = crate::config::MipLevels::Keyword(crate::config::MipKeyword::None);
-        let off = job_bytes(&j);
-        j.profile.mips.anti_ringing = true;
-        assert_eq!(job_bytes(&j) - off, 0);
     }
-
     /// MQ-C17, Note LX8: a polyphase job (tent, Mitchell and Kaiser alike) is charged, beyond the box job and its 8 B a
     /// texel, the two tap tables of its largest resample. A row is a 24 B `Vec` header and 2·reach + 2 entries of 16 B
     /// (`(u32, f64)` on the 64-bit targets built), reach = ceil(radius · stretch) + 1, with the Kaiser radius its width.
@@ -6098,7 +6121,11 @@ mod tests {
             (j.profile.mips.filter, j.profile.mips.kaiser_width) = (MipFilter::Box, width);
             let boxed = job_bytes(&j);
             j.profile.mips.filter = filter;
-            job_bytes(&j) - boxed - 8 * u64::from(dims.0) * u64::from(dims.1)
+            let to = crate::resize::target_dims(dims, &j.profile);
+            job_bytes(&j)
+                - boxed
+                - 8 * u64::from(dims.0) * u64::from(dims.1)
+                - footprint_bytes(&j.profile, dims, to)
         };
         // (a) 64x64: level 1 (32x32, stretch 2) has the largest tables, 32 rows an axis. Kaiser width 3: reach 7, 16
         // entries a row; width 6: reach 13, 28 entries. Kaiser at an integer stretch also holds one raw-weight vector

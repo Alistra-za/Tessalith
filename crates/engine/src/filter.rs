@@ -8,11 +8,11 @@ const NOT_SRGB_COLOUR: &str =
     "tent, Mitchell and Kaiser are for sRGB colour only; this texture uses box";
 const HDR_NOT_COLOUR: &str = "HDR mips use box, tent or Kaiser, and tent or Kaiser only on colour or HDR maps without alpha weighting";
 const ALPHA_WEIGHTED: &str =
-    "alpha-tested and blended colour takes box or tent; Mitchell and Kaiser ring at cutout edges";
+    "alpha-tested and blended colour takes box, tent or Kaiser; Mitchell rings at cutout edges";
 const CUBE_KAISER: &str = "a cubemap builds its mips in direction space; Kaiser does not apply";
 
 /// Why `p.mips.filter` cannot be used for this profile (S-mips-2), or Ok. Box is always allowed. Tent, Mitchell
-/// and Kaiser need sRGB colour; alpha-weighted colour takes box or tent (Note FM28). An HDR format (`is_hdr()`) on
+/// and Kaiser need sRGB colour; alpha-weighted sRGB colour takes box, tent or Kaiser (Notes FM28, NQ1). An HDR format (`is_hdr()`) on
 /// a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a cubemap (Note LZ2); policy
 /// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE). An HDR Kaiser result is clamped
 /// to [0, 1] like sRGB (KF-C18, `mips::clamp_rgb_filtered`); HDR box and tent keep values above 1.
@@ -41,7 +41,7 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
         if domain.is_hdr() {
             return Err(HDR_NOT_COLOUR);
         }
-        if f != MipFilter::Tent {
+        if !matches!(f, MipFilter::Tent | MipFilter::Kaiser) {
             return Err(ALPHA_WEIGHTED);
         }
     }

@@ -477,8 +477,9 @@ fn explicit_layers_beat_the_shader_default() {
     assert_eq!(job(&p, "wall_n.dds").profile.subtype.id(), "normal");
 }
 
-/// S-mips-0 / S-mips-13 (Track C): the hair `cutout` bars a non-box filter. Unscoped, the filter falls back to box
-/// with CFG-FILTER-IGNORED (Info); file-scoped, it stays and is CFG-INVALID.
+/// S-mips-0 / S-mips-13 (Track C), Note NQ1: the hair `cutout` keeps an unscoped Kaiser (not a fallback, no notice)
+/// and bars Mitchell: unscoped, Mitchell falls back to box with CFG-FILTER-IGNORED (Info); file-scoped, it stays and
+/// is CFG-INVALID.
 #[test]
 fn hair_cutout_and_a_non_box_filter() {
     let soft = |x: u32, _| [90, 60, 30, (x * 16) as u8];
@@ -487,6 +488,18 @@ fn hair_cutout_and_a_non_box_filter() {
     let (p, _) = plan(d.path(), Target::Vanilla, &["mips.filter=kaiser"], &[]);
     let j = job(&p, "braid.dds");
     assert_eq!(prov(j, "alpha.policy"), "shader:hair");
+    assert_eq!(
+        serde_json::to_value(j.profile.mips.filter).unwrap(),
+        "kaiser"
+    );
+    assert_ne!(prov(j, "mips.filter"), "fallback");
+    assert!(
+        !j.warnings.iter().any(|w| w.code == Code::CfgFilterIgnored),
+        "{:?}",
+        j.warnings
+    );
+    let (p, _) = plan(d.path(), Target::Vanilla, &["mips.filter=mitchell"], &[]);
+    let j = job(&p, "braid.dds");
     assert_eq!(
         (
             serde_json::to_value(j.profile.mips.filter).unwrap(),
@@ -502,7 +515,7 @@ fn hair_cutout_and_a_non_box_filter() {
     let (p, _) = plan(
         d.path(),
         Target::Vanilla,
-        &["file:**/braid.png.mips.filter=kaiser"],
+        &["file:**/braid.png.mips.filter=mitchell"],
         &[],
     );
     let j = job(&p, "braid.dds");
