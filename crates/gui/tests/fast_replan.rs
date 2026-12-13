@@ -1226,7 +1226,7 @@ fn an_ignored_bc1_weighting_note_clears_on_the_fast_replan() {
         .unwrap();
     });
     // Undecided, rock01 has a Decide row and no Note.
-    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Rmaos);
     let notes = |m: &AppModel| -> Vec<(Level, String)> {
         problems(m)
             .iter()
@@ -1278,7 +1278,7 @@ fn a_format_reset_drops_the_channel_pick_after_the_full_plan() {
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
-    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Rmaos);
     m.hold_plan_results = false;
     m.set_format(ROCK, Format::Bc1, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -1322,10 +1322,10 @@ fn a_format_reset_drops_the_channel_pick_after_the_full_plan() {
 fn two_channel_picks(m: &mut AppModel) -> Vec<String> {
     use engine::config::{ColorTag, Format};
     use sdc_gui::model::fields::BC1_WEIGHTING;
-    decided(m, ROCK, Subtype::Diffuse);
-    decided(m, LEAF, Subtype::Diffuse);
+    decided(m, ROCK, Subtype::Rmaos);
+    decided(m, LEAF, Subtype::Rmaos);
     m.hold_plan_results = false;
-    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Remove));
     let keys = vec![ROCK.to_string(), LEAF.to_string()];
     for k in &keys {
         m.set_format(k, Format::Bc1, ColorTag::Unorm);
@@ -1411,7 +1411,7 @@ fn a_redo_after_an_early_undo_completes_the_format_reset() {
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
-    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Rmaos);
     m.hold_plan_results = false;
     m.set_format(ROCK, Format::Bc1, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -1478,10 +1478,10 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
             )
             .unwrap();
         });
-        decided(&mut m, ROCK, Subtype::Diffuse);
-        decided(&mut m, LEAF, Subtype::Diffuse);
+        decided(&mut m, ROCK, Subtype::Rmaos);
+        decided(&mut m, LEAF, Subtype::Rmaos);
         m.hold_plan_results = false;
-        m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+        m.decide(LEAF, Answer::Alpha(AlphaPolicy::Remove));
         for k in [ROCK, LEAF] {
             m.set_format(k, Format::Bc1, ColorTag::Unorm);
             assert!(m.wait_idle(Duration::from_secs(60)));
@@ -1562,10 +1562,10 @@ fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
         )
         .unwrap();
     });
-    decided(&mut m, ROCK, Subtype::Diffuse);
-    decided(&mut m, LEAF, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Rmaos);
+    decided(&mut m, LEAF, Subtype::Rmaos);
     m.hold_plan_results = false;
-    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Remove));
     for k in [ROCK, LEAF] {
         m.set_format(k, Format::Bc1, ColorTag::Unorm);
         assert!(m.wait_idle(Duration::from_secs(60)));
@@ -1829,11 +1829,12 @@ fn a_copied_legacy_perceptual_off_reads_linear_on_the_fast_replan() {
 
 const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
 
-/// Colour types other than diffuse, one of which takes BC1 (the copy destinations' type).
+/// Packed maps of three or more channels other than `_rmaos` (Note NR4), one of which takes BC1 (the copy destinations'
+/// type).
 const OTHER_TYPES: [Subtype; 3] = [
-    Subtype::Glow,
-    Subtype::SubsurfaceTint,
-    Subtype::BacklightTint,
+    Subtype::GenericData,
+    Subtype::SkinRfaos,
+    Subtype::ComplexMaterial,
 ];
 
 fn job_of(m: &AppModel, k: &str) -> engine::policy::ResolvedJob {
@@ -1858,7 +1859,7 @@ fn weighting_line(m: &AppModel) -> String {
 }
 
 /// Note NF4 (re-review item 2): a project on `target` whose user preset `mine` sets `diffuse_encoder` under
-/// `[subtypes.diffuse.encoder]`. rock01 is a BC3 diffuse with its own Channel weighted pick, leaf its own BC1 of
+/// `[subtypes.rmaos.encoder]`. rock01 is a BC3 diffuse with its own Channel weighted pick, leaf its own BC1 of
 /// another colour type that takes BC1 (returned). `extra` adds files first. Plans run through, then results are held.
 fn copy_type_fixture(
     dir: &Path,
@@ -1880,7 +1881,7 @@ fn copy_type_fixture(
         presets.join("mine.toml"),
         format!(
             "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"{base}\"\n\n\
-             [subtypes.diffuse.encoder]\n{diffuse_encoder}\n{plain}"
+             [subtypes.rmaos.encoder]\n{diffuse_encoder}\n{plain}"
         ),
     )
     .unwrap();
@@ -1908,18 +1909,18 @@ fn copy_type_fixture(
     assert_eq!(m.target, target, "premise: the project's target");
     let allowed = |st: Subtype| sdc_gui::model::format_rule::allowed(st, m.target);
     assert!(
-        allowed(Subtype::Diffuse).contains(&(Format::Bc1, ColorTag::Unorm))
-            && allowed(Subtype::Diffuse).contains(&(Format::Bc3, ColorTag::Unorm)),
+        allowed(Subtype::Rmaos).contains(&(Format::Bc1, ColorTag::Unorm))
+            && allowed(Subtype::Rmaos).contains(&(Format::Bc3, ColorTag::Unorm)),
         "premise: diffuse takes BC1 and BC3"
     );
     let other = OTHER_TYPES
         .into_iter()
         .find(|st| allowed(*st).contains(&(Format::Bc1, ColorTag::Unorm)))
         .expect("a colour type that takes BC1");
-    decided(&mut m, ROCK, Subtype::Diffuse);
+    decided(&mut m, ROCK, Subtype::Rmaos);
     decided(&mut m, LEAF, other);
     m.hold_plan_results = false;
-    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    m.set_field(ROCK, "alpha.policy", json!("data"));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_format(ROCK, Format::Bc3, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -1931,7 +1932,7 @@ fn copy_type_fixture(
     let rock = job_of(&m, ROCK);
     assert_eq!(
         (rock.profile.subtype, rock.profile.format),
-        (Subtype::Diffuse, Format::Bc3),
+        (Subtype::Rmaos, Format::Bc3),
         "premise: the source"
     );
     assert_eq!(
@@ -1980,7 +1981,7 @@ fn a_copied_type_skips_the_weighting_at_the_click() {
     use engine::config::{Format, Target};
     for (diffuse_encoder, one_bit) in [("", false), ("bc1_alpha = true", true)] {
         let d = tempfile::tempdir().unwrap();
-        let (mut m, _) = copy_type_fixture(d.path(), Target::Vanilla, diffuse_encoder, |_| {});
+        let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, diffuse_encoder, |_| {});
         assert_eq!(
             job_of(&m, ROCK).profile.encoder.bc1_alpha,
             one_bit,
@@ -1997,7 +1998,7 @@ fn a_copied_type_skips_the_weighting_at_the_click() {
                 bc1_state(m, LEAF),
             )
         };
-        let want = (Subtype::Diffuse, one_bit, None, (Format::Bc1, None, false));
+        let want = (Subtype::Rmaos, one_bit, None, (Format::Bc1, None, false));
         let (partials, full) = collect(&mut m, 1, 1);
         assert!(
             matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
@@ -2032,7 +2033,7 @@ fn a_copied_type_skips_the_weighting_when_only_the_full_plan_lands() {
     deliver(&mut m, partials);
     finish(&mut m, full);
     let leaf = job_of(&m, LEAF);
-    assert_eq!(leaf.profile.subtype, Subtype::Diffuse);
+    assert_eq!(leaf.profile.subtype, Subtype::Rmaos);
     assert!(leaf.profile.bc1_one_bit_alpha(), "the full plan: 1-bit");
     assert_eq!(
         bc1_state(&m, LEAF),
@@ -2052,9 +2053,9 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     use engine::config::{Format, Target};
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
-    let (mut m, other) = copy_type_fixture(d.path(), Target::Vanilla, "perceptual = true", |_| {});
+    let (mut m, other) = copy_type_fixture(d.path(), Target::Cs, "perceptual = true", |_| {});
     m.hold_plan_results = false;
-    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    m.set_field(LEAF, "alpha.policy", json!("data"));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.hold_plan_results = true;
     assert!(
@@ -2079,7 +2080,7 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
             bc1_state(m, LEAF),
         )
     };
-    let want = (Subtype::Diffuse, None, (Format::Bc3, None, false));
+    let want = (Subtype::Rmaos, None, (Format::Bc3, None, false));
     let (partials, full) = collect(&mut m, 1, 1);
     assert!(
         matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. }),
@@ -2106,7 +2107,7 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
 fn a_copied_type_replaces_an_earlier_lock_reason() {
     use engine::config::{Format, Target};
     let d = tempfile::tempdir().unwrap();
-    let (mut m, _) = copy_type_fixture(d.path(), Target::Vanilla, "", |_| {});
+    let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, "", |_| {});
     m.hold_plan_results = false;
     m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -2114,7 +2115,7 @@ fn a_copied_type_replaces_an_earlier_lock_reason() {
     copy_type_and_channel(&mut m);
     assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Diffuse);
+    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Rmaos);
     assert_eq!(
         bc1_state(&m, LEAF),
         (Format::Bc1, None, false),
@@ -2129,14 +2130,14 @@ const BC1_WEIGHTING_FIELD: &str = sdc_gui::model::fields::BC1_WEIGHTING;
 /// weighting pick, and leaf's other type (returned). Plans run through; results are not held.
 fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
     use engine::config::{ColorTag, Format, Target};
-    let (mut m, other) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
+    let (mut m, other) = copy_type_fixture(dir, Target::Cs, "", |root| {
         image::RgbImage::from_fn(64, 64, |x, y| {
             image::Rgb([(x * 4) as u8, 60, (y * 4) as u8])
         })
         .save(root.join(STONE))
         .unwrap();
     });
-    decided(&mut m, STONE, Subtype::Diffuse);
+    decided(&mut m, STONE, Subtype::Rmaos);
     m.hold_plan_results = false;
     m.set_format(STONE, Format::Bc1, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -2148,7 +2149,7 @@ fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
             p.bc1_one_bit_alpha(),
             own_of(&m, STONE, BC1_WEIGHTING_FIELD)
         ),
-        (Subtype::Diffuse, Format::Bc1, false, None),
+        (Subtype::Rmaos, Format::Bc1, false, None),
         "premise: stone"
     );
     (m, other)
@@ -2166,7 +2167,7 @@ fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
     let (partials, full) = collect(&mut m, 1, 1);
     assert_eq!(
         job_of(&m, STONE).profile.subtype,
-        Subtype::Diffuse,
+        Subtype::Rmaos,
         "premise: stale"
     );
     m.apply_copy_settings(
@@ -2176,7 +2177,7 @@ fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
     );
     assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
     finish(&mut m, partials.into_iter().chain(full).collect());
-    assert_eq!(job_of(&m, STONE).profile.subtype, Subtype::Diffuse);
+    assert_eq!(job_of(&m, STONE).profile.subtype, Subtype::Rmaos);
     assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
 }
 
@@ -2204,7 +2205,7 @@ fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
     let (partials, full) = collect(&mut m, 1, 1);
     assert_eq!(
         job_of(&m, STONE).profile.subtype,
-        Subtype::Diffuse,
+        Subtype::Rmaos,
         "premise: stale"
     );
     let copy = |m: &mut AppModel| {
@@ -2238,53 +2239,40 @@ fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
 #[test]
 fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
     use engine::config::{Format, Target};
-    for (window, target) in [
-        ("both out", Target::Vanilla),
-        ("partial landed", Target::Vanilla),
-        ("full plan only", Target::Cs),
-    ] {
+    // A type change to `_rmaos` does not take the fast re-plan, so the old "partial landed" window (a current fast plan
+    // judging the 1-bit lock) cannot happen here; `copying_only_the_weighting_onto_one_bit_alpha_keeps_the_lock`
+    // covers that lock.
+    for window in ["both out", "full plan only"] {
         let d = tempfile::tempdir().unwrap();
         let fuzz = |root: &Path| {
             image::GrayImage::from_fn(64, 64, |x, _| image::Luma([x as u8]))
                 .save(root.join("landscape/leaf_fuzz.png"))
                 .unwrap();
         };
-        let (mut m, other) = if target == Target::Cs {
-            copy_type_fixture(d.path(), target, "bc1_alpha = true", fuzz)
-        } else {
-            copy_type_fixture(d.path(), target, "bc1_alpha = true", |_| {})
-        };
-        m.set_field(LEAF, "subtype", json!(Subtype::Diffuse));
+        let (mut m, other) = copy_type_fixture(d.path(), Target::Cs, "bc1_alpha = true", fuzz);
+        m.set_field(LEAF, "subtype", json!(Subtype::Rmaos));
         let (partials, full) = collect(&mut m, 1, 1);
         let rest = match window {
             "both out" => partials.into_iter().chain(full).collect(),
             _ => {
-                let fast = matches!(partials[0], WorkerMsg::Partial { result: Ok(_), .. });
-                assert_eq!(fast, window == "partial landed", "premise: {window}");
+                assert!(
+                    matches!(&partials[0], WorkerMsg::Partial { result: Err(e), .. } if e.contains("full")),
+                    "premise: {window}: the fast path asks for a full plan"
+                );
                 deliver(&mut m, partials);
                 full
             }
         };
-        let landed = job_of(&m, LEAF).profile;
-        assert_eq!(
-            landed.subtype,
-            if window == "partial landed" {
-                Subtype::Diffuse
-            } else {
-                other
-            },
-            "premise: {window}"
-        );
+        assert_eq!(job_of(&m, LEAF).profile.subtype, other, "premise: {window}");
         copy_type_and_channel(&mut m);
-        let want = if window == "partial landed" {
-            format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {ONE_BIT}")
-        } else {
-            plan_running_line()
-        };
-        assert_eq!(weighting_line(&m), want, "at the click: {window}");
+        assert_eq!(
+            weighting_line(&m),
+            plan_running_line(),
+            "at the click: {window}"
+        );
         finish(&mut m, rest);
         let leaf = job_of(&m, LEAF);
-        assert_eq!(leaf.profile.subtype, Subtype::Diffuse, "{window}");
+        assert_eq!(leaf.profile.subtype, Subtype::Rmaos, "{window}");
         assert!(leaf.profile.bc1_one_bit_alpha(), "{window}: 1-bit");
         assert_eq!(
             bc1_state(&m, LEAF),
@@ -2338,7 +2326,7 @@ fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
 /// owns Channel weighted too, wall has no pick. Plans run through, then results are held.
 fn channel_trio(dir: &Path) -> AppModel {
     use engine::config::{ColorTag, Format, Target};
-    let (mut m, _) = copy_type_fixture(dir, Target::Vanilla, "", |root| {
+    let (mut m, _) = copy_type_fixture(dir, Target::Cs, "", |root| {
         for k in [STONE, WALL] {
             image::RgbImage::from_fn(64, 64, |x, y| {
                 image::Rgb([(x * 4) as u8, 60, (y * 4) as u8])
@@ -2348,7 +2336,7 @@ fn channel_trio(dir: &Path) -> AppModel {
         }
     });
     for k in [STONE, WALL] {
-        decided(&mut m, k, Subtype::Diffuse);
+        decided(&mut m, k, Subtype::Rmaos);
         m.hold_plan_results = false;
         m.set_format(k, Format::Bc1, ColorTag::Unorm);
         assert!(m.wait_idle(Duration::from_secs(60)));
@@ -2412,90 +2400,6 @@ fn an_equal_channel_copy_leaves_no_follow_up_behind() {
     }
 }
 
-/// Final re-review round 2 (controller ruling: the batch's outcome decides): leaf, a BC3 diffuse with Blend alpha,
-/// owns Channel weighted and the `perceptual = false` that hides the preset's Perceptual; moss, a BC3 diffuse with
-/// Data alpha (which bars Perceptual), owns Channel weighted alone. Copying Alpha and the weighting writes moss's
-/// weighting pair as it was, but the same Copy changes its alpha to Blend, which brings the preset's Perceptual back:
-/// the follow-up stays queued and the settled plan writes `perceptual = false`, in the Copy's step. Moss ends on Blend
-/// encoding Channel weighted, whether the fast re-plan lands first or the full plan alone, and one Undo restores its
-/// Data alpha and its Channel pick.
-#[test]
-fn a_copy_that_changes_alpha_keeps_the_equal_weightings_follow_up() {
-    use engine::config::{ColorTag, Format};
-    const MOSS: &str = "landscape/moss.png";
-    for window in ["fast re-plan", "full plan"] {
-        let d = tempfile::tempdir().unwrap();
-        let mut m = open(d.path(), |root| {
-            image::RgbaImage::from_fn(64, 64, |x, y| {
-                image::Rgba([(x * 4) as u8, 90, (y * 4) as u8, (x * 4) as u8])
-            })
-            .save(root.join(MOSS))
-            .unwrap();
-            std::fs::write(
-                root.join("sdc.toml"),
-                "target = \"vanilla\"\npreset = \"vanilla-quality\"\n",
-            )
-            .unwrap();
-        });
-        m.hold_plan_results = false;
-        for (k, alpha) in [(LEAF, AlphaPolicy::Blend), (MOSS, AlphaPolicy::Data)] {
-            m.decide(k, Answer::Subtype(Subtype::Diffuse));
-            assert!(m.wait_idle(Duration::from_secs(60)));
-            m.set_field(k, "alpha.policy", json!(alpha));
-            assert!(m.wait_idle(Duration::from_secs(60)));
-            m.set_format(k, Format::Bc3, ColorTag::Unorm);
-            assert!(m.wait_idle(Duration::from_secs(60)));
-        }
-        assert!(
-            job_of(&m, LEAF).profile.encoder.perceptual,
-            "premise: Blend takes the preset's Perceptual"
-        );
-        for k in [LEAF, MOSS] {
-            m.set_field(k, BC1_WEIGHTING_FIELD, json!("channel"));
-            assert!(m.wait_idle(Duration::from_secs(60)));
-        }
-        let state = |m: &AppModel| {
-            (
-                own_of(m, MOSS, "alpha.policy"),
-                own_of(m, MOSS, "encoder.perceptual"),
-                encodes_channel(m, MOSS),
-            )
-        };
-        let before = (Some(json!("data")), None, true);
-        assert_eq!(state(&m), before, "premise: {window}: moss");
-        assert_eq!(
-            own_of(&m, LEAF, "encoder.perceptual"),
-            Some(json!(false)),
-            "premise: {window}: leaf"
-        );
-        assert!(encodes_channel(&m, LEAF), "premise: {window}: leaf");
-        let steps = m.history.undo.len();
-        m.hold_plan_results = true;
-        m.apply_copy_settings(
-            LEAF,
-            &[MOSS.to_string()],
-            &["alpha.policy".to_string(), BC1_WEIGHTING_FIELD.to_string()],
-        );
-        let (partials, full) = collect(&mut m, 1, 1);
-        if window == "fast re-plan" {
-            deliver(&mut m, partials);
-            finish(&mut m, full);
-        } else {
-            // The full plan always wins: the partial after it is dropped.
-            finish(&mut m, full.into_iter().chain(partials).collect());
-        }
-        assert_eq!(
-            state(&m),
-            (Some(json!("blend")), Some(json!(false)), true),
-            "{window}: moss settles on Blend, Channel weighted"
-        );
-        assert_eq!(m.history.undo.len(), steps + 1, "{window}: one step");
-        m.undo();
-        assert!(m.wait_idle(Duration::from_secs(60)));
-        assert_eq!(state(&m), before, "{window}: one Undo");
-    }
-}
-
 /// Whether `k` encodes Channel weighted from its own pick.
 fn encodes_channel(m: &AppModel, k: &str) -> bool {
     let p = job_of(m, k).profile;
@@ -2521,7 +2425,7 @@ fn a_copy_skips_the_weighting_only_where_the_type_changes() {
         "at the click"
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Diffuse);
+    assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Rmaos);
     assert_eq!(own_of(&m, LEAF, BC1_WEIGHTING_FIELD), None, "leaf skipped");
     assert!(encodes_channel(&m, STONE), "stone written");
 }
@@ -2553,7 +2457,7 @@ fn copying_only_the_weighting_still_writes_it() {
     use engine::config::{Bc1Weights, Format, Target};
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
-    let (mut m, other) = copy_type_fixture(d.path(), Target::Vanilla, "", |_| {});
+    let (mut m, other) = copy_type_fixture(d.path(), Target::Cs, "", |_| {});
     m.apply_copy_settings(ROCK, &[LEAF.to_string()], &[BC1_WEIGHTING.to_string()]);
     assert_eq!(
         weighting_line(&m),
@@ -2584,7 +2488,7 @@ fn copying_only_the_weighting_onto_one_bit_alpha_keeps_the_lock() {
     use engine::config::{Format, Target};
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
-    let (mut m, _) = copy_type_fixture(d.path(), Target::Vanilla, "", |_| {});
+    let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, "", |_| {});
     m.hold_plan_results = false;
     m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -2613,6 +2517,8 @@ fn a_copy_onto_one_bit_alpha_leaves_no_ignored_channel_pick() {
     m.set_field(LEAF, BC1_WEIGHTING, json!("linear"));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(LEAF, "alpha.policy", json!("data"));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_format(LEAF, Format::Bc3, ColorTag::Unorm);
     assert!(m.wait_idle(Duration::from_secs(60)));

@@ -989,6 +989,25 @@ impl Profile {
             && self.alpha.policy == AlphaPolicy::Remove
     }
 
+    /// Whether `encoder.bc1_weights = channel` shapes this BC1/BC3 encode (Notes NF2, NF5, NR4): packed maps of three
+    /// or more channels only (an explicit list, because `MixedPacked` also holds the two-channel `Flow` and
+    /// `GenericTwoChannel`), not perceptual, and on BC1 only without 1-bit alpha.
+    pub fn bc1_channel_applies(&self) -> bool {
+        self.encoder.bc1_weights == Some(Bc1Weights::Channel)
+            && !self.encoder.perceptual
+            && (self.format == Format::Bc3
+                || (self.format == Format::Bc1 && !self.encoder.bc1_alpha))
+            && self.bc1_channel_subtype()
+    }
+
+    /// Note NR4: a packed map of three or more channels.
+    pub fn bc1_channel_subtype(&self) -> bool {
+        matches!(
+            self.subtype,
+            Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
+        )
+    }
+
     /// Coverage preservation: on for `cutout` and `cutout_blend` unless `mips.coverage = off` (DECISIONS Note E).
     /// Never on for other policies, even with `mips.coverage = on` (spec §5.5: blended alpha keeps box-averaged
     /// opacity), except `blend` on a BC1 with `encoder.bc1_alpha`: its 1-bit alpha is a cutout (Note FM).

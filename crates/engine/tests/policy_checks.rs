@@ -4135,6 +4135,19 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
         all.extend_from_slice(sets);
         run(target, "textures/a/x.png", None, &[], opaque(), &all, &[])
     };
+    let rmaos = |sets: &[&str]| {
+        let mut all = vec!["subtype=rmaos", "alpha.policy=data"];
+        all.extend_from_slice(sets);
+        run(
+            Target::Cs,
+            "textures/a/x_rmaos.png",
+            Some("rmaos"),
+            &["rmaos"],
+            opaque(),
+            &all,
+            &[],
+        )
+    };
     let channel = "encoder.bc1_weights=channel";
     let (alpha, perceptual) = ("encoder.bc1_alpha=true", "encoder.perceptual=true");
     for (sets, why) in [
@@ -4156,26 +4169,29 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
     ] {
         let mut sets = sets;
         sets.push(channel);
-        assert_eq!(ignored(&diffuse(Target::Cs, &sets)), says(why), "{sets:?}");
+        assert_eq!(ignored(&rmaos(&sets)), says(why), "{sets:?}");
+    }
+    // Note NR4: a map that is not a packed one of three or more channels is the first reason, ahead of the rest.
+    let packed = "the texture is not a packed map of three or more channels";
+    for sets in [
+        vec!["format=bc1"],
+        vec!["format=bc3"],
+        vec!["format=bc7", alpha, perceptual],
+        vec!["format=bc1", alpha, perceptual],
+    ] {
+        let mut sets = sets;
+        sets.push(channel);
+        assert_eq!(
+            ignored(&diffuse(Target::Cs, &sets)),
+            says(packed),
+            "{sets:?}"
+        );
     }
     // The vanilla preset makes a diffuse perceptual (FM43); nothing here sets it.
     let j = diffuse(Target::Vanilla, &["format=bc1", channel]);
     assert!(j.profile.encoder.perceptual, "{:?}", j.profile.encoder);
-    assert_eq!(ignored(&j), says("encoder.perceptual is on"));
-    // Plain BC1 and BC3: the setting applies.
-    let rmaos = |sets: &[&str]| {
-        let mut all = vec!["subtype=rmaos", "alpha.policy=data"];
-        all.extend_from_slice(sets);
-        run(
-            Target::Cs,
-            "textures/a/x_rmaos.png",
-            Some("rmaos"),
-            &["rmaos"],
-            opaque(),
-            &all,
-            &[],
-        )
-    };
+    assert_eq!(ignored(&j), says(packed));
+    // Plain BC1 and BC3 of a packed map: the setting applies.
     for format in ["format=bc1", "format=bc3"] {
         let j = rmaos(&[format, channel]);
         assert_eq!(j.status, JobStatus::Ready, "{format}: {:?}", j.warnings);

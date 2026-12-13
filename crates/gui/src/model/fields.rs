@@ -176,12 +176,16 @@ pub const BC1_WEIGHTING_OPTIONS: [(&str, &str, &str); 3] = [
     (
         "channel",
         "Channel weighted",
-        "Channel weighted: for packed maps such as _rmaos. Usually keeps more roughness and AO detail, at the cost of metallic accuracy.",
+        "Channel weighted: for packed maps of three or more channels, such as _rmaos. Usually keeps more roughness and AO detail, at the cost of metallic accuracy.",
     ),
 ];
 
 /// Why Channel weighted cannot be picked on BC1 with 1-bit alpha: the engine ignores the weights there (Note NF4).
 pub const BC1_CHANNEL_LOCK: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
+
+/// Why Channel weighted cannot be picked outside a packed map of three or more channels (Note NR4).
+pub const BC1_CHANNEL_PACKED_LOCK: &str =
+    "Channel weighted is only for packed maps of three or more channels, such as _rmaos";
 
 /// Whether `field` is one of the two weighting rows (BC7's, Note CP; BC1/BC3's, Note NF4): a dropdown over
 /// `encoder.perceptual` and the row's own weights field, which is also the row's id.
@@ -230,7 +234,9 @@ pub fn weighting_row(p: &Profile) -> &'static str {
 pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'static str> {
     match v {
         "perceptual" => field_lock(target, p, "encoder.perceptual"),
-        "channel" => p.bc1_one_bit_alpha().then_some(BC1_CHANNEL_LOCK),
+        "channel" => (!p.bc1_channel_subtype())
+            .then_some(BC1_CHANNEL_PACKED_LOCK)
+            .or_else(|| p.bc1_one_bit_alpha().then_some(BC1_CHANNEL_LOCK)),
         _ => None,
     }
 }

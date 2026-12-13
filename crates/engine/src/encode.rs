@@ -299,9 +299,7 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool) {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
             let bc1s = bc1_search(e.bc1_search);
-            // Notes NF2, NF5: channel weights reach plain BC1 (the `bc1_alpha` arm comes first) and BC3's colour half;
-            // perceptual wins.
-            let channel = e.bc1_weights == Some(Bc1Weights::Channel) && !e.perceptual;
+            let channel = p.bc1_channel_applies();
             let stores_bc3_colour_as_bc1 = p.stores_bc3_colour_as_bc1();
             // A closure: `alpha_cut` asserts a cut of 1 or more, which only BC3 needs.
             let cut = || bc3_cut(alpha_cut(&p.alpha));

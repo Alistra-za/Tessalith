@@ -72,6 +72,10 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // alpha-weighted sRGB colour changes their verdict (Note NQ1).
         // shortcut: an alpha policy set by hand on a cubemap with a scoped Kaiser changes only a never-written
         // verdict; Cubemap stays 2.0.0 (owner, Q2).
+        // 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`, `complex_material` and
+        // `generic_data` (Note NR4).
+        // shortcut: a hand-set `channel` on a sub-type outside Note NR4's list keeps its old bytes under if-changed;
+        // move those arms if it is ever reported (owner, Q11).
         Subtype::PbrEmissive
         | Subtype::Diffuse
         | Subtype::PbrAlbedo

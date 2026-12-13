@@ -1419,6 +1419,48 @@ fn channel_weights_are_ignored_where_they_do_not_apply() {
     );
 }
 
+/// Note NR4: `base` converted with and without `encoder.bc1_weights=channel` writes the same file, and only the
+/// channel run carries ENC-BC1-WEIGHTS-IGNORED (once). The fixture is one the channel entry encodes differently.
+fn channel_is_plain(base: &[&str]) {
+    let px = packed64();
+    let (w, h) = (64, 64);
+    assert_ne!(
+        channel_bc1(&px, w, h),
+        plain_bc1(&px, w, h, false),
+        "the fixture"
+    );
+    let img =
+        image::DynamicImage::ImageRgba8(image::ImageBuffer::from_raw(w, h, px.concat()).unwrap());
+    let on = convert_raw(&img, &[base, &["encoder.bc1_weights=channel"]].concat());
+    let off = convert_raw(&img, base);
+    assert_eq!(on.0.encoder.bc1_weights, Some(Bc1Weights::Channel));
+    assert_eq!(on.2, off.2, "{base:?}: the bytes of the unweighted job");
+    let ignored = |c: &[engine::codes::Code]| {
+        c.iter()
+            .filter(|c| **c == engine::codes::Code::EncBc1WeightsIgnored)
+            .count()
+    };
+    assert_eq!((ignored(&on.3), ignored(&off.3)), (1, 0), "{base:?}");
+}
+
+/// Note NR4 (Q4): a colour map takes no channel weights, on BC1 and on BC3's colour half.
+#[test]
+fn channel_on_a_colour_map_encodes_plain_bc1() {
+    channel_is_plain(&["subtype=diffuse", "format=bc1", "alpha.policy=remove"]);
+}
+
+#[test]
+fn channel_on_a_colour_bc3_encodes_plain() {
+    channel_is_plain(&["subtype=diffuse", "format=bc3", "alpha.policy=data"]);
+}
+
+/// Note NR4: a normal map and a two-channel packed map (`flow`) take none either.
+#[test]
+fn channel_on_normal_and_two_channel_maps_encodes_plain_bc1() {
+    channel_is_plain(&["subtype=normal", "format=bc1", "alpha.policy=remove"]);
+    channel_is_plain(&["subtype=flow", "format=bc1"]);
+}
+
 /// Summed squared alpha error of a BC7 encode against `px` (bcdec decode), and the texel count it sums over.
 fn alpha_sse(bc7: &[u8], px: &[[u8; 4]], w: u32, h: u32) -> (f64, usize) {
     let blocks = encoders_sys::gather_blocks(px, w, h);

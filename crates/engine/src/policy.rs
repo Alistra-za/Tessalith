@@ -2471,11 +2471,13 @@ fn check_profile_with(
             );
         }
     }
-    // Notes NF2, NF5: channel weights reach plain BC1 and BC3's colour half, and perceptual wins over them; `p` is the
-    // resolved profile, so a preset's perceptual counts. The first reason is named. `bc1_alpha` is a reason on BC1
-    // only (BC3 ignores it). `linear` is the plain encode, so it is never "ignored".
+    // Notes NF2, NF5, NR4: `Profile::bc1_channel_applies` is the rule; `p` is the resolved profile, so a preset's
+    // perceptual counts. The first reason is named. `bc1_alpha` is a reason on BC1 only (BC3 ignores it). `linear` is
+    // the plain encode, so it is never "ignored".
     if p.encoder.bc1_weights == Some(Bc1Weights::Channel) {
-        let why = if !matches!(p.format, Format::Bc1 | Format::Bc3) {
+        let why = if !p.bc1_channel_subtype() {
+            Some("the texture is not a packed map of three or more channels")
+        } else if !matches!(p.format, Format::Bc1 | Format::Bc3) {
             Some("the format is not BC1 or BC3")
         } else if p.format == Format::Bc1 && p.encoder.bc1_alpha {
             Some("encoder.bc1_alpha is on")

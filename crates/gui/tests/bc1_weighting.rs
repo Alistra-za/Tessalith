@@ -9,8 +9,8 @@ use engine::codes::Code;
 use engine::config::{Bc1Weights, ColorTag, Format, Subtype, Target};
 use sdc_gui::model::bulk::{bulk_fields, BulkOp, MenuAction};
 use sdc_gui::model::fields::{
-    field_view, hidden_reason, weighting_option_lock, BC1_WEIGHTING, BC1_WEIGHTING_OPTIONS,
-    PERCEPTUAL_HOVER, WEIGHTING,
+    field_view, hidden_reason, weighting_option_lock, BC1_CHANNEL_PACKED_LOCK, BC1_WEIGHTING,
+    BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER, WEIGHTING,
 };
 use sdc_gui::model::{AppModel, Dialog};
 use sdc_gui::settings::GuiSettings;
@@ -58,6 +58,28 @@ fn as_format(m: &mut AppModel, key: &str, f: Format) {
     m.set_format(key, f, ColorTag::Unorm);
     idle(m);
     assert_eq!(profile(m, key).format, f, "premise: {key} is {f:?}");
+}
+
+/// `key` as a packed `_rmaos` (the one packed map that takes Channel weighted, Note NR4) in format `f`; BC1 drops its
+/// alpha.
+fn as_packed(m: &mut AppModel, key: &str, f: Format) {
+    m.set_field(key, "subtype", json!("rmaos"));
+    idle(m);
+    if f == Format::Bc1 {
+        m.set_field(key, "alpha.policy", json!("remove"));
+        idle(m);
+    }
+    m.set_format(key, f, ColorTag::Unorm);
+    idle(m);
+    assert_eq!(profile(m, key).subtype, Subtype::Rmaos, "premise: {key}");
+    assert_eq!(profile(m, key).format, f, "premise: {key} is {f:?}");
+}
+
+/// The fixture with rock01 a BC1 or BC3 `_rmaos`.
+fn packed_in(dir: &Path, f: Format) -> AppModel {
+    let mut m = ready_with(dir, None);
+    as_packed(&mut m, ROCK, f);
+    m
 }
 
 /// The fixture with rock01 a BC1 or BC3 diffuse.
@@ -209,9 +231,10 @@ fn the_options_are_linear_perceptual_channel() {
     let mut h = harness(m);
     open_combo(&mut h);
     for label in labels {
-        assert!(
-            !h.get_by_label(label).accesskit_node().is_disabled(),
-            "{label} can be picked on a BC1 diffuse"
+        assert_eq!(
+            h.get_by_label(label).accesskit_node().is_disabled(),
+            label == "Channel weighted",
+            "{label} on a BC1 diffuse: only Channel weighted is off (Note NR4)"
         );
     }
 }
@@ -221,32 +244,50 @@ fn the_options_are_linear_perceptual_channel() {
 /// write, `set_field`): Channel adds `perceptual = false`, Linear writes `false` and `"linear"`.
 #[test]
 fn picking_each_option_sets_the_two_fields() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = rock_in(d.path(), Format::Bc1);
-    m.select_item(ROCK);
-    let mut h = harness(m);
-    for (label, value, want, params) in [
+    // Perceptual is for colour and Channel weighted for packed maps (Note NR4), so each is picked on its own host.
+    for (packed, picks) in [
         (
-            "Perceptual",
-            "perceptual",
-            (Some(json!(true)), None),
-            (true, false),
+            false,
+            [
+                (
+                    "Perceptual",
+                    "perceptual",
+                    (Some(json!(true)), None),
+                    (true, false),
+                ),
+                ("Linear", "linear", (None, None), (false, false)),
+            ],
         ),
         (
-            "Channel weighted",
-            "channel",
-            (None, Some(json!("channel"))),
-            (false, true),
+            true,
+            [
+                (
+                    "Channel weighted",
+                    "channel",
+                    (None, Some(json!("channel"))),
+                    (false, true),
+                ),
+                ("Linear", "linear", (None, None), (false, false)),
+            ],
         ),
-        ("Linear", "linear", (None, None), (false, false)),
     ] {
-        pick(&mut h, label);
-        let m = h.state();
-        assert_eq!(own(m, ROCK), want, "{label}");
-        assert_eq!(row_value(m, ROCK), json!(value), "{label}");
-        assert_eq!(shown(&h).as_deref(), Some(label), "{label}");
-        assert_eq!(encode_params(m, ROCK), params, "{label}");
-        assert_eq!(ignored(m, ROCK), Vec::<String>::new(), "{label}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = if packed {
+            packed_in(d.path(), Format::Bc1)
+        } else {
+            rock_in(d.path(), Format::Bc1)
+        };
+        m.select_item(ROCK);
+        let mut h = harness(m);
+        for (label, value, want, params) in picks {
+            pick(&mut h, label);
+            let m = h.state();
+            assert_eq!(own(m, ROCK), want, "{label}");
+            assert_eq!(row_value(m, ROCK), json!(value), "{label}");
+            assert_eq!(shown(&h).as_deref(), Some(label), "{label}");
+            assert_eq!(encode_params(m, ROCK), params, "{label}");
+            assert_eq!(ignored(m, ROCK), Vec::<String>::new(), "{label}");
+        }
     }
     for (toml, pick, want) in [
         (
@@ -338,7 +379,7 @@ fn an_rmaos_can_pick_channel_but_not_perceptual() {
 #[test]
 fn channel_is_locked_under_one_bit_alpha() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock_in(d.path(), Format::Bc1);
+    let mut m = packed_in(d.path(), Format::Bc1);
     m.set_field(ROCK, "encoder.bc1_alpha", json!(true));
     idle(&mut m);
     let p = profile(&m, ROCK);
@@ -347,7 +388,6 @@ fn channel_is_locked_under_one_bit_alpha() {
         weighting_option_lock(m.target, &p, "channel"),
         Some(ONE_BIT)
     );
-    assert_eq!(weighting_option_lock(m.target, &p, "perceptual"), None);
     m.select_item(ROCK);
     let mut h = harness(m);
     open_combo(&mut h);
@@ -355,7 +395,6 @@ fn channel_is_locked_under_one_bit_alpha() {
         .get_by_label("Channel weighted")
         .accesskit_node()
         .is_disabled());
-    assert!(!h.get_by_label("Perceptual").accesskit_node().is_disabled());
     // BC3 with the same `bc1_alpha`: no lock.
     let mut q = p.clone();
     q.format = Format::Bc3;
@@ -363,12 +402,51 @@ fn channel_is_locked_under_one_bit_alpha() {
     assert_eq!(weighting_option_lock(Target::Cs, &q, "channel"), None);
 }
 
+/// Note NR4: Channel weighted is only for packed maps of three or more channels. A BC1 colour, normal, grey or `flow`
+/// map is locked with the reason; an `_rmaos` is not. Bulk skips the locked one and writes the other.
+#[test]
+fn channel_is_locked_outside_packed_maps() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_in(d.path(), Format::Bc1);
+    as_format(&mut m, LEAF, Format::Bc1);
+    m.set_field(ROCK, "subtype", json!("rmaos"));
+    idle(&mut m);
+    m.set_format(ROCK, Format::Bc1, ColorTag::Unorm);
+    idle(&mut m);
+    assert_eq!(profile(&m, ROCK).subtype, Subtype::Rmaos, "premise");
+    let mut p = profile(&m, LEAF);
+    for st in [
+        Subtype::Diffuse,
+        Subtype::Normal,
+        Subtype::Gray,
+        Subtype::Flow,
+    ] {
+        p.subtype = st;
+        assert_eq!(
+            weighting_option_lock(Target::Cs, &p, "channel"),
+            Some(BC1_CHANNEL_PACKED_LOCK),
+            "{st:?}"
+        );
+    }
+    assert_eq!(
+        weighting_option_lock(Target::Cs, &profile(&m, ROCK), "channel"),
+        None
+    );
+    let keys = vec![ROCK.to_string(), LEAF.to_string()];
+    m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("channel")));
+    idle(&mut m);
+    assert_eq!(own(&m, ROCK), (None, Some(json!("channel"))));
+    assert_eq!(own(&m, LEAF), (None, None));
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(report.contains(BC1_CHANNEL_PACKED_LOCK), "{report}");
+}
+
 /// A stored Channel pick that 1-bit alpha later makes inert is shown as it is, never rewritten; the engine's Note
 /// says why.
 #[test]
 fn channel_stays_shown_when_one_bit_alpha_arrives_later() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock_in(d.path(), Format::Bc1);
+    let mut m = packed_in(d.path(), Format::Bc1);
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
     idle(&mut m);
     m.set_field(ROCK, "encoder.bc1_alpha", json!(true));
@@ -502,8 +580,8 @@ fn copy_settings_lists_one_weighting_row_per_format() {
 #[test]
 fn copy_format_and_weighting_onto_a_bc7_texture() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock_in(d.path(), Format::Bc1);
-    m.set_field(ODD, "subtype", json!("diffuse"));
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ODD, "subtype", json!("rmaos"));
     idle(&mut m);
     assert_eq!(profile(&m, ODD).format, Format::Bc7, "premise");
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
@@ -571,7 +649,7 @@ fn the_reset_clears_both_fields() {
 fn bulk_and_copy_handle_both_fields() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock_in(d.path(), Format::Bc1);
-    as_format(&mut m, LEAF, Format::Bc3);
+    as_packed(&mut m, LEAF, Format::Bc3);
     m.set_field(LEAF, "alpha.policy", json!("data"));
     idle(&mut m);
     let keys = vec![ROCK.to_string(), LEAF.to_string()];
@@ -584,9 +662,10 @@ fn bulk_and_copy_handle_both_fields() {
         .iter()
         .map(|(l, _, k)| (l.as_str(), *k))
         .collect();
+    // Perceptual is for colour and Channel weighted for packed maps (Note NR4): each reaches one of the two.
     assert_eq!(
         reach,
-        [("Linear", 2), ("Perceptual", 1), ("Channel weighted", 2)]
+        [("Linear", 2), ("Perceptual", 1), ("Channel weighted", 1)]
     );
     m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("perceptual")));
     idle(&mut m);
@@ -602,9 +681,8 @@ fn bulk_and_copy_handle_both_fields() {
     );
     m.apply_bulk_edit(&keys, BC1_WEIGHTING, BulkOp::Set(json!("channel")));
     idle(&mut m);
-    for k in [ROCK, LEAF] {
-        assert_eq!(own(&m, k), (None, Some(json!("channel"))), "{k}");
-    }
+    assert_eq!(own(&m, ROCK), (Some(json!(true)), None), "skipped");
+    assert_eq!(own(&m, LEAF), (None, Some(json!("channel"))));
     m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
     as_format(&mut m, ODD, Format::Bc1);
     m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.into()]);
@@ -613,6 +691,11 @@ fn bulk_and_copy_handle_both_fields() {
 }
 
 fn presets_harness(m: AppModel) -> Harness<'static, AppModel> {
+    presets_harness_for(m, Subtype::Diffuse)
+}
+
+fn presets_harness_for(m: AppModel, st: Subtype) -> Harness<'static, AppModel> {
+    let prefix = format!("{} — ", sdc_gui::model::labels::subtype_name(st));
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -620,34 +703,47 @@ fn presets_harness(m: AppModel) -> Harness<'static, AppModel> {
         .with_size(eframe::egui::vec2(1400.0, 1000.0))
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     h.run();
-    h.get_by_label("PBR / Community Shaders").click();
-    h.run();
-    let row = h
-        .query_all_by_role(Role::DisclosureTriangle)
+    // The families start open; a click on the PBR / CS heading folds it, which a Vanilla row does not need.
+    if sdc_gui::model::presets::family_of(st) != "PBR / Community Shaders" {
+        h.get_by_label("PBR / Community Shaders").click();
+        h.run();
+    }
+    h.query_all_by_role(Role::DisclosureTriangle)
         .find(|n| {
             n.accesskit_node()
                 .label()
-                .is_some_and(|l| l.starts_with("Diffuse — "))
+                .is_some_and(|l| l.starts_with(&prefix))
         })
-        .expect("the Diffuse row");
-    row.click();
+        .expect("the sub-type's row")
+        .click();
     h.run();
     h
 }
 
 /// The Diffuse row's own `encoder.perceptual` and `encoder.bc1_weights` in the draft.
 fn preset_own(h: &mut Harness<'static, AppModel>) -> (Option<Value>, Option<Value>) {
+    preset_own_of(h, Subtype::Diffuse)
+}
+
+fn preset_own_of(
+    h: &mut Harness<'static, AppModel>,
+    st: Subtype,
+) -> (Option<Value>, Option<Value>) {
     let pm = h.state_mut().presets_model();
     (
-        pm.field(Subtype::Diffuse, "encoder.perceptual"),
-        pm.field(Subtype::Diffuse, BC1_WEIGHTING),
+        pm.field(st, "encoder.perceptual"),
+        pm.field(st, BC1_WEIGHTING),
     )
 }
 
 fn preset_format(h: &mut Harness<'static, AppModel>, f: &str) {
+    preset_format_of(h, Subtype::Diffuse, f);
+}
+
+fn preset_format_of(h: &mut Harness<'static, AppModel>, st: Subtype, f: &str) {
     h.state_mut()
         .presets_model()
-        .set_field(Subtype::Diffuse, "format", json!([f, "unorm"]));
+        .set_field(st, "format", json!([f, "unorm"]));
     h.run();
 }
 
@@ -666,7 +762,6 @@ fn the_preset_weighting_writes_the_preset() {
         preset_format(&mut h, f);
         assert_eq!(perceptual_ticks(&h), 0, "{f}: no Perceptual tick");
         for (label, want) in [
-            ("Channel weighted", (None, Some(json!("channel")))),
             ("Perceptual", (Some(json!(true)), None)),
             ("Linear", (None, None)),
         ] {
@@ -676,9 +771,37 @@ fn the_preset_weighting_writes_the_preset() {
             assert_eq!(preset_own(&mut h), want, "{f}: {label}");
             assert_eq!(shown(&h).as_deref(), Some(label), "{f}: {label}");
         }
+        open_combo(&mut h);
+        assert!(
+            h.get_by_label("Channel weighted")
+                .accesskit_node()
+                .is_disabled(),
+            "{f}: Channel weighted is for packed maps (Note NR4)"
+        );
+        h.key_press(eframe::egui::Key::Escape);
+        h.run();
     }
-    // A base that sets perceptual (vanilla-quality's diffuse, FM43): Channel and Linear override it in the preset, also
-    // after an own Perceptual pick that hides the base's value from the row's own profile.
+    // A packed map takes Channel weighted.
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    let mut h = presets_harness_for(m, Subtype::Rmaos);
+    for f in ["bc1", "bc3"] {
+        preset_format_of(&mut h, Subtype::Rmaos, f);
+        for (label, want) in [
+            ("Channel weighted", (None, Some(json!("channel")))),
+            ("Linear", (None, None)),
+        ] {
+            open_combo(&mut h);
+            h.get_by_label(label).click();
+            h.run();
+            assert_eq!(preset_own_of(&mut h, Subtype::Rmaos), want, "{f}: {label}");
+            assert_eq!(shown(&h).as_deref(), Some(label), "{f}: {label}");
+        }
+    }
+    // A base that sets perceptual (vanilla-quality's diffuse, FM43): Linear overrides it in the preset, also after an
+    // own Perceptual pick that hides the base's value from the row's own profile.
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.open_presets();
     m.presets_model().new_preset(Target::Vanilla);
@@ -691,10 +814,6 @@ fn the_preset_weighting_writes_the_preset() {
         "premise: inherited"
     );
     for (label, want) in [
-        (
-            "Channel weighted",
-            (Some(json!(false)), Some(json!("channel"))),
-        ),
         ("Linear", (Some(json!(false)), Some(json!("linear")))),
         ("Perceptual", (Some(json!(true)), None)),
         ("Linear", (Some(json!(false)), Some(json!("linear")))),
@@ -909,13 +1028,13 @@ fn a_child_branch_linear_pick_holds_over_the_parents_same_suffix_rule() {
 #[test]
 fn copy_checks_channel_against_the_copied_one_bit_alpha() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock_in(d.path(), Format::Bc1);
+    let mut m = packed_in(d.path(), Format::Bc1);
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
     idle(&mut m);
-    as_format(&mut m, ODD, Format::Bc1);
+    as_packed(&mut m, ODD, Format::Bc1);
     m.set_field(ODD, "encoder.bc1_alpha", json!(true));
     idle(&mut m);
-    m.set_field(ODD, "alpha.policy", json!("blend"));
+    m.set_field(ODD, "alpha.policy", json!("data"));
     idle(&mut m);
     m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
     idle(&mut m);
@@ -949,14 +1068,14 @@ fn copy_into_marked_bc1_checks_the_destinations_layered_one_bit_alpha() {
         let toml = inherited.then_some(
             r#"
 [files."landscape/odd.png"]
-subtype = "diffuse"
+subtype = "rmaos"
 
-[subtypes.diffuse.encoder]
+[subtypes.rmaos.encoder]
 bc1_alpha = true
 "#,
         );
         let mut m = ready_with(d.path(), toml);
-        as_format(&mut m, ROCK, Format::Bc1);
+        as_packed(&mut m, ROCK, Format::Bc1);
         if inherited {
             m.set_field(ROCK, "encoder.bc1_alpha", json!(false));
             idle(&mut m);
@@ -964,7 +1083,7 @@ bc1_alpha = true
         m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
         idle(&mut m);
         assert_eq!(row_value(&m, ROCK), json!("channel"));
-        as_format(&mut m, ODD, Format::Bc1);
+        as_packed(&mut m, ODD, Format::Bc1);
         if !inherited {
             m.set_field(ODD, "encoder.bc1_alpha", json!(true));
         }
