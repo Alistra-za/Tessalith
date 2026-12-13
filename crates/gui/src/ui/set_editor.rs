@@ -14,7 +14,7 @@ use crate::model::bottom::{
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     channel_text, encoding_options, field_hidden, field_lock, field_view, format_label,
-    format_option_lock, requested_pair, BC3_STORAGE_LABEL, PARALLAX_HOVER,
+    format_option_lock, landscape_bc1_lock, requested_pair, BC3_STORAGE_LABEL, PARALLAX_HOVER,
 };
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
@@ -1274,7 +1274,11 @@ fn row(
                                         i.source.as_ref(),
                                         alpha,
                                         e.0,
-                                    ) {
+                                    )
+                                    .or_else(|| {
+                                        landscape_bc1_lock(&job.profile, alpha, e.0)
+                                            .map(String::from)
+                                    }) {
                                         Some(why) => {
                                             let b = egui::Button::selectable(choice == e, label);
                                             ui.add_enabled(false, b).on_disabled_hover_text(why);

@@ -84,7 +84,7 @@ fn dds(dir: &Path) -> DdsFile {
 }
 
 #[test]
-fn direct_landscape_bc1_is_blocked_but_bc3_remove_writes_bc1() {
+fn direct_landscape_bc1_with_remove_writes_bc1() {
     for format in ["bc1", "bc3"] {
         let dir = tempfile::tempdir().unwrap();
         rgb(dir.path());
@@ -101,37 +101,152 @@ fn direct_landscape_bc1_is_blocked_but_bc3_remove_writes_bc1() {
         );
         let p = plan(&engine, req, &rep);
         let job = &p.jobs[0];
-        if format == "bc3" {
-            assert_eq!(job.status, JobStatus::Ready, "{:?}", job.warnings);
+        assert_eq!(job.status, JobStatus::Ready, "{format}: {:?}", job.warnings);
+        assert!(job.warnings.iter().all(|w| w.code != Code::FmtLandscapeBc1));
+        let marked = format == "bc3";
+        if marked {
             assert_storage(job, true);
-            assert!(job.warnings.iter().all(|w| w.code != Code::FmtLandscapeBc1));
-            let summary = engine.run(p, &rep, &CancelToken::default()).unwrap();
-            assert_eq!(summary.converted, 1);
-            assert_eq!(dds(dir.path()).format, DdsPixelFormat::Bc1 { srgb: false });
-            assert_eq!(
-                sink.take()
-                    .iter()
-                    .filter(|e| {
-                        matches!(&e.kind, EventKind::Warning(w) if w.code == Code::FmtBc3AsBc1)
-                    })
-                    .count(),
-                1
-            );
         } else {
-            assert!(
-                matches!(&job.status, JobStatus::Blocked { codes } if codes.contains(&Code::FmtLandscapeBc1))
-            );
-            assert!(serde_json::to_value(&job.profile)
-                .unwrap()
-                .get("format_requested")
-                .is_none());
-            let summary = engine.run(p, &rep, &CancelToken::default()).unwrap();
-            assert_eq!(summary.converted, 0);
-            assert!(!dir.path().join("out").join(KEY).exists());
+            assert_eq!(job.profile.format, Format::Bc1);
         }
+        let summary = engine.run(p, &rep, &CancelToken::default()).unwrap();
+        assert_eq!(summary.converted, 1, "{format}");
+        assert_eq!(dds(dir.path()).format, DdsPixelFormat::Bc1 { srgb: false });
+        assert_eq!(
+            sink.take()
+                .iter()
+                .filter(|e| {
+                    matches!(&e.kind, EventKind::Warning(w) if w.code == Code::FmtBc3AsBc1)
+                })
+                .count(),
+            usize::from(marked)
+        );
     }
 }
 
+/// 256 blocks (a 64 x 64 image) of the three tones of rgbcx's three-colour mode: two endpoints, their midpoint and
+/// black, which that mode keeps as the transparent index 3.
+fn three_colour_blocks() -> Vec<[[u8; 4]; 16]> {
+    let mut s = 0x2545_F491_u32;
+    let mut next = || {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (s >> 16) as u8
+    };
+    (0..256)
+        .map(|_| {
+            let (a, b) = ([next(), next(), next()], [next(), next(), next()]);
+            let mid = [0, 1, 2].map(|i| ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8);
+            let tones = [a, mid, b, [0; 3]];
+            std::array::from_fn(|_| {
+                let t = tones[usize::from(next() & 3)];
+                [t[0], t[1], t[2], 255]
+            })
+        })
+        .collect()
+}
+
+/// Writes `three_colour_blocks` as the source; `alpha` false writes an RGB file.
+fn three_colour_source(dir: &Path, alpha: bool) {
+    let blocks = three_colour_blocks();
+    let px = |x: u32, y: u32| blocks[(y / 4 * 16 + x / 4) as usize][(y % 4 * 4 + x % 4) as usize];
+    if alpha {
+        ImageBuffer::from_fn(64, 64, |x, y| Rgba(px(x, y)))
+            .save(source(dir))
+            .unwrap();
+    } else {
+        ImageBuffer::from_fn(64, 64, |x, y| {
+            let p = px(x, y);
+            Rgb([p[0], p[1], p[2]])
+        })
+        .save(source(dir))
+        .unwrap();
+    }
+}
+
+/// Plans and runs one landscape diffuse with `settings` over `three_colour_source`; asserts it is Ready and writes
+/// no FMT-LANDSCAPE-BC1, and returns the DDS payload.
+fn landscape_payload(alpha: bool, settings: &[&str]) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    three_colour_source(dir.path(), alpha);
+    let engine = Engine::new().unwrap();
+    let (rep, _) = reporter();
+    let mut all = vec!["subtype=landscape_diffuse"];
+    all.extend_from_slice(settings);
+    let p = plan(&engine, request(dir.path(), Target::Vanilla, &all), &rep);
+    let job = &p.jobs[0];
+    assert_eq!(
+        job.status,
+        JobStatus::Ready,
+        "{settings:?}: {:?}",
+        job.warnings
+    );
+    assert!(job.warnings.iter().all(|w| w.code != Code::FmtLandscapeBc1));
+    assert_eq!(
+        engine
+            .run(p, &rep, &CancelToken::default())
+            .unwrap()
+            .converted,
+        1
+    );
+    dds(dir.path()).data
+}
+
+#[test]
+fn direct_landscape_bc1_writes_four_colour_blocks() {
+    // The fixture bites: rgbcx picks the three-colour mode (c0 <= c1) for some block when it may.
+    let three = three_colour_blocks()
+        .iter()
+        .filter(|b| {
+            let e = bcenc::bc1_encode_block_with(b, true, false, bcenc::Bc1Search::Default);
+            u16::from_le_bytes([e[0], e[1]]) <= u16::from_le_bytes([e[2], e[3]])
+        })
+        .count();
+    assert!(three > 0, "no three-colour block in the fixture");
+    let direct = landscape_payload(false, &["alpha.policy=remove", "format=bc1"]);
+    let stored = landscape_payload(false, &["alpha.policy=remove", "format=bc3"]);
+    assert_eq!(direct, stored);
+}
+
+/// The guard: the alpha is the snow mask, and BC1 keeps none of it.
+#[test]
+fn direct_landscape_bc1_with_its_mask_is_still_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    rgba(dir.path(), |x| x as u8 * 4);
+    let engine = Engine::new().unwrap();
+    let (rep, _) = reporter();
+    let req = request(
+        dir.path(),
+        Target::Vanilla,
+        &["subtype=landscape_diffuse", "format=bc1"],
+    );
+    let p = plan(&engine, req, &rep);
+    assert!(
+        matches!(&p.jobs[0].status, JobStatus::Blocked { codes } if codes.contains(&Code::FmtLandscapeBc1)),
+        "{:?}",
+        p.jobs[0].status
+    );
+    assert_eq!(
+        engine
+            .run(p, &rep, &CancelToken::default())
+            .unwrap()
+            .converted,
+        0
+    );
+    assert!(!dir.path().join("out").join(KEY).exists());
+}
+
+/// Q5: a source with no alpha, or alpha 255 everywhere, has no mask to lose, so the default `data` policy is enough.
+#[test]
+fn direct_landscape_bc1_from_a_source_without_alpha_writes_bc1() {
+    let want = landscape_payload(false, &["alpha.policy=remove", "format=bc1"]);
+    for alpha in [false, true] {
+        assert_eq!(
+            landscape_payload(alpha, &["format=bc1"]),
+            want,
+            "alpha channel {alpha}"
+        );
+    }
+}
 #[test]
 fn bc3_substitution_respects_alpha_policy_even_on_varying_sources() {
     for policy in ["remove", "cutout", "blend", "cutout_blend", "data"] {

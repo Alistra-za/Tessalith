@@ -81,16 +81,21 @@ fn a_texture_without_a_job_or_gone_from_the_plan_is_skipped() {
         "fixture: {RAW} is a raw source packed into rock01_rmaos"
     );
     // Note NC5 (Task 5 fix round 1): a bare format pairs with each texture's own tag, as the write guard pairs it, so
-    // BC1 is skipped on rock01, whose tag BC1 does not take here, and the single write refuses it too. rock01's own
-    // format is the write below.
+    // BC6H is skipped on rock01, whose tag BC6H does not take, and the single write refuses it too. (BC1 is not the
+    // example: a landscape diffuse with no alpha takes it, Note NR5.) rock01's own format is the write below.
     assert_eq!(
-        plan_bulk_edit(&m, &strings(&[ROCK]), "format", &BulkOp::Set(json!("bc1"))),
+        plan_bulk_edit(
+            &m,
+            &strings(&[ROCK]),
+            "format",
+            &BulkOp::Set(json!("bc6h_uf16"))
+        ),
         [(
             ROCK.to_string(),
             Change::Skip("not valid for this map".into())
         )]
     );
-    m.set_field(ROCK, "format", json!("bc1"));
+    m.set_field(ROCK, "format", json!("bc6h_uf16"));
     assert_eq!(m.project.as_ref().unwrap().file_value(ROCK, "format"), None);
     let rock = m
         .item(ROCK)

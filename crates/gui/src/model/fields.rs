@@ -241,6 +241,25 @@ pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'s
     }
 }
 
+pub const LANDSCAPE_BC1_LOCK: &str =
+    "Landscape BC1 needs Alpha set to Remove, or a source with no alpha";
+
+/// Note NR5: why BC1 cannot be picked for the landscape diffuse `p`: its alpha is the snow mask, so BC1 needs it
+/// removed or the source to have none (`engine::policy::landscape_bc1_alpha_ok`). An unread source counts as varying.
+pub fn landscape_bc1_lock(
+    p: &Profile,
+    alpha: Option<AlphaContent>,
+    pick: Format,
+) -> Option<&'static str> {
+    (p.subtype == Subtype::LandscapeDiffuse
+        && pick == Format::Bc1
+        && !engine::policy::landscape_bc1_alpha_ok(
+            p.alpha.policy,
+            alpha.unwrap_or(AlphaContent::Varying),
+        ))
+    .then_some(LANDSCAPE_BC1_LOCK)
+}
+
 /// Note NC5 (P5): why BC6H is not offered on a colour map whose source Tessalith has no facts for yet (no plan has
 /// landed, or a derived job).
 pub const NO_SOURCE_FACTS: &str = "Tessalith hasn't read this source yet";

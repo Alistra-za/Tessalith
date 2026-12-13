@@ -11,11 +11,11 @@ use crate::model::code_text::{
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
     filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
-    is_weighting, mips_on, provenance_text, requested_pair, weighting_option_lock,
-    weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
-    BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
-    NOT_VALID, PARALLAX_HOVER,
+    is_weighting, landscape_bc1_lock, mips_on, provenance_text, requested_pair,
+    weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD,
+    FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP,
+    LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -972,6 +972,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
     let lock = |v: &Value| {
         let pick = Format::deserialize(&v[0]).ok()?;
         format_option_lock(cx.target, p.subtype, source, alpha, pick)
+            .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
     };
     let id = egui::Id::unique((cx.key, f.field));
     let (picked, response) = combo_locked(f.field, ui, id, &current, &options, shown, lock);

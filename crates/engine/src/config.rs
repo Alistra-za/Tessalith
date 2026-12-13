@@ -990,6 +990,15 @@ impl Profile {
             && self.alpha.policy == AlphaPolicy::Remove
     }
 
+    /// BC1 blocks must be four-colour: BC3's colour half, and a direct landscape BC1 (Note NR5), whose three-colour
+    /// index 3 decodes as alpha 0 into the alpha the landscape shader reads.
+    pub fn bc1_four_colour_only(&self) -> bool {
+        self.stores_bc3_colour_as_bc1()
+            || (self.subtype == Subtype::LandscapeDiffuse
+                && self.format == Format::Bc1
+                && !self.encoder.bc1_alpha)
+    }
+
     /// Whether `encoder.bc1_weights = channel` shapes this BC1/BC3 encode (Notes NF2, NF5, NR4): packed maps of three
     /// or more channels only (an explicit list, because `MixedPacked` also holds the two-channel `Flow` and
     /// `GenericTwoChannel`), not perceptual, and on BC1 only without 1-bit alpha.

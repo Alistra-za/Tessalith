@@ -2659,7 +2659,8 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
             assert!(options
                 .iter()
                 .any(|(e, _)| *e == (Format::Bc3, ColorTag::Unorm)));
-            assert!(options.iter().all(|(e, _)| e.0 != Format::Bc1));
+            // Alpha is removed here, so a direct BC1 is offered too (Note NR5).
+            assert!(options.iter().any(|(e, _)| e.0 == Format::Bc1));
             assert_eq!(
                 m.project.as_ref().unwrap().file_value(LANDSCAPE, "format"),
                 Some(json!("bc3"))

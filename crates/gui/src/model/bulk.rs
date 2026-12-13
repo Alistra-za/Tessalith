@@ -2,10 +2,11 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    format_option_lock, hidden_reason, is_weighting, no_effect_reason, requested_pair, views_of,
-    weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
-    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
-    FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    format_option_lock, hidden_reason, is_weighting, landscape_bc1_lock, no_effect_reason,
+    requested_pair, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
+    BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS,
+    FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
+    WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -621,13 +622,17 @@ fn skip_of(
                 return Some(NOT_ALLOWED.into());
             }
             // Note NC5: a format the source cannot take (FMT-BC6H-SOURCE), or BC6H with no facts yet (P5).
+            let alpha = facts.as_ref().map(|f| f.1);
+            // Note NR5: a landscape diffuse takes BC1 only with its alpha removed or absent.
             if let Some(why) = format_option_lock(
                 target,
                 job.profile.subtype,
                 facts.as_ref().map(|f| &f.0),
-                facts.map(|f| f.1),
+                alpha,
                 e.0,
-            ) {
+            )
+            .or_else(|| landscape_bc1_lock(&job.profile, alpha, e.0).map(Into::into))
+            {
                 return Some(why);
             }
         }

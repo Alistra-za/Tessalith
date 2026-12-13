@@ -109,6 +109,8 @@ impl super::AppModel {
                     e.0,
                 )
                 .is_none()
+                && super::fields::landscape_bc1_lock(p, i.analysis.as_ref().map(|a| a.alpha), e.0)
+                    .is_none()
         })
     }
 }

@@ -744,7 +744,7 @@ fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
     serde_json::from_value::<Format>(named.clone()).map_or(true, |f| {
         [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable]
             .into_iter()
-            .any(|t| pair_allowed(st, target, f, t))
+            .any(|t| pair_allowed(st, target, f, t, false))
     })
 }
 
@@ -987,7 +987,7 @@ fn layered_profile_with(
                         let kept = doc.get("format").cloned().unwrap_or_default();
                         drops_format
                             && serde_json::from_value::<(Format, ColorTag)>(json!([kept, o.value]))
-                                .is_ok_and(|(f, t)| !pair_allowed(st, ctx.target, f, t))
+                                .is_ok_and(|(f, t)| !pair_allowed(st, ctx.target, f, t, false))
                     }
                     _ => false,
                 };
@@ -1867,15 +1867,24 @@ pub fn bc6h_source_fault(
     (fault.depth.is_some() || fault.alpha).then_some(fault)
 }
 
+/// Note NR5: whether a landscape diffuse with alpha `policy` and a source whose alpha class is `alpha` can be BC1: the
+/// alpha is removed, or the source has none. Only `AlphaContent::None` is certainly empty: `Constant255` also covers
+/// near-opaque and speckled alpha, which FM39's exact test (`check_profile`) refuses, so a picker built on this never
+/// offers what validation would block.
+pub fn landscape_bc1_alpha_ok(policy: AlphaPolicy, alpha: AlphaContent) -> bool {
+    policy == AlphaPolicy::Remove || (policy == AlphaPolicy::Data && alpha == AlphaContent::None)
+}
+
 /// The checks of `check_profile` that read only the sub-type, its category, the target, the format and the tag: the
-/// one source of [`allowed_encodings`], so a format picker and validation never disagree.
+/// one source of [`allowed_encodings`], so a format picker and validation never disagree. `alpha_removed`: the alpha
+/// is gone before the encode (policy `remove`, or a `data` alpha that is empty).
 fn encoding_warnings(
     st: Subtype,
     category: Category,
     target: Target,
     format: Format,
     tag: ColorTag,
-    stores_bc3_colour_as_bc1: bool,
+    alpha_removed: bool,
 ) -> Vec<Warning> {
     use Code::*;
     let mut w = vec![];
@@ -1977,10 +1986,10 @@ fn encoding_warnings(
             "BC4/BC5/R8/RG8 on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost".into(),
         );
     }
-    if st == Subtype::LandscapeDiffuse && format == Format::Bc1 && !stores_bc3_colour_as_bc1 {
+    if st == Subtype::LandscapeDiffuse && format == Format::Bc1 && !alpha_removed {
         add(
             FmtLandscapeBc1,
-            "BC1 destroys the landscape snow mask / height alpha".into(),
+            "BC1 destroys the landscape snow mask / height alpha; set alpha.policy = remove to drop it".into(),
         );
     }
     if st == Subtype::ComplexGrass && grass_encoding_bad(format, tag) {
@@ -2192,15 +2201,16 @@ pub fn allowed_encodings_for(
     formats
         .into_iter()
         .flat_map(|f| tags.map(|t| (f, t)))
-        .filter(|&(f, t)| pair_allowed(st, target, f, t))
+        .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
         .collect()
 }
 
-/// Whether `allowed_encodings` lists `(f, t)` for an available `st`.
-fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag) -> bool {
+/// Whether `allowed_encodings` lists `(f, t)` for an available `st`. `alpha_removed` is whether the texture's alpha is
+/// gone by the time it is encoded (Note NR5): the picker's list assumes it, IP2's inheritance test cannot.
+fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag, alpha_removed: bool) -> bool {
     availability(target, st) == Availability::Available
         && !hdr_outside_cs(f, target)
-        && encoding_warnings(st, st.category(), target, f, t, false)
+        && encoding_warnings(st, st.category(), target, f, t, alpha_removed)
             .iter()
             .all(|w| w.severity < Severity::Blocking)
 }
@@ -2334,13 +2344,21 @@ fn check_profile_with(
         }
     }
     let hdr = p.format.is_hdr();
+    // Note FM39: an opaque BC1 or RGB8 decodes alpha as 255, so `data` alpha that is 255 everywhere is kept exactly.
+    // The profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does. A
+    // complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
+    let alpha_empty = a.alpha == AlphaContent::None
+        || a.alpha_hist.eq255 == u64::from(a.width) * u64::from(a.height);
+    let empty_data_alpha =
+        p.alpha.policy == AlphaPolicy::Data && alpha_empty && st != Subtype::ComplexMaterial;
+    // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
     let encoding = encoding_warnings(
         st,
         p.category,
         p.target,
         p.format,
         p.color.tag,
-        p.stores_bc3_colour_as_bc1(),
+        p.alpha.policy == AlphaPolicy::Remove || empty_data_alpha,
     );
     w.extend(encoding);
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
@@ -2379,13 +2397,6 @@ fn check_profile_with(
             "roughness member with sRGB content: roughness is linear data, so it is not variance-baked".into(),
         );
     }
-    // Note FM39: an opaque BC1 or RGB8 decodes alpha as 255, so `data` alpha that is 255 everywhere is kept exactly.
-    // The profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does. A
-    // complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
-    let alpha_empty = a.alpha == AlphaContent::None
-        || a.alpha_hist.eq255 == u64::from(a.width) * u64::from(a.height);
-    let empty_data_alpha =
-        p.alpha.policy == AlphaPolicy::Data && alpha_empty && st != Subtype::ComplexMaterial;
     // Note FM: BC1 stores alpha only as 1-bit alpha, which `encoder.bc1_alpha` turns on; `data` alpha never fits,
     // except an empty one (FM39).
     if p.format == Format::Bc1 && p.alpha.policy != AlphaPolicy::Remove && !empty_data_alpha {

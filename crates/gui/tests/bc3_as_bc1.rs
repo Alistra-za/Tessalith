@@ -142,8 +142,9 @@ fn bulk_and_copy_keep_the_bc3_request_for_either_alpha_policy() {
             assert_eq!(own(&m, key, "format"), Some(json!("bc3")));
             assert_eq!(own(&m, key, "color.tag"), Some(json!("unorm")));
         }
-        m.set_format(REMOVE, Format::Bc1, ColorTag::Unorm);
-        assert_eq!(own(&m, REMOVE, "format"), Some(json!("bc3")));
+        // BLEND keeps its alpha, so a direct BC1 is refused and the BC3 request stays (Note NR5).
+        m.set_format(BLEND, Format::Bc1, ColorTag::Unorm);
+        assert_eq!(own(&m, BLEND, "format"), Some(json!("bc3")));
         m.save().unwrap();
         let doc: toml::Value = toml::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
         for key in &keys {
@@ -173,7 +174,7 @@ fn a_tag_only_edit_pairs_with_the_landscapes_bc3_request() {
                 .any(|(_, v, n)| *v == json!("unorm") && *n == 1));
             assert!(bulk_encodings(&m, &keys)
                 .iter()
-                .all(|(e, _)| e.0 != Format::Bc1));
+                .any(|(e, _)| e.0 == Format::Bc1));
             m.apply_bulk_edit(&keys, "color.tag", BulkOp::Set(json!("unorm")));
             let report = m.bulk.report.as_deref().unwrap();
             assert!(
@@ -600,7 +601,8 @@ fn the_texture_picker_shows_storage_and_offers_legal_requests() {
         h.get_by_label("BC3").accesskit_node().toggled(),
         Some(Toggled::True)
     );
-    assert!(h.query_by_label("BC1").is_none());
+    // Alpha is removed, so a direct BC1 is offered beside the stored one (Note NR5).
+    assert!(h.query_by_label("BC1").is_some());
     assert!(h
         .query_by_label_contains("not valid for this map")
         .is_none());
@@ -618,21 +620,22 @@ fn the_texture_picker_shows_storage_and_offers_legal_requests() {
 }
 
 #[test]
-fn a_direct_bc1_landscape_pin_still_clears() {
+fn a_direct_bc1_landscape_pin_with_remove_stays() {
     let dir = tempfile::tempdir().unwrap();
     let (mut m, config) = opened(dir.path(), "bc1", "remove");
     let doc = m.project.as_ref().unwrap();
-    assert_eq!(doc.file_value(ROCK, "format"), None);
-    assert_eq!(doc.file_value(ROCK, "color.tag"), None);
+    assert_eq!(doc.file_value(ROCK, "format"), Some(json!("bc1")));
+    assert_eq!(doc.file_value(ROCK, "color.tag"), Some(json!("unorm")));
     assert_eq!(job(&m).profile.format_requested, None);
-    assert!(m.encoding_note.is_some());
+    assert_eq!(job(&m).status, JobStatus::Ready);
+    assert!(m.encoding_note.is_none());
     m.save().unwrap();
     let text = std::fs::read_to_string(config).unwrap();
-    assert!(!text.contains("format = \"bc1\""), "{text}");
+    assert!(text.contains("format = \"bc1\""), "{text}");
 }
 
 #[test]
-fn a_cleared_landscape_bc1_pin_names_the_inherited_bc3_request() {
+fn a_landscape_bc1_pin_with_remove_overrides_the_inherited_bc3_request() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("textures");
     support::colour(&root.join(ROCK), 91);
@@ -655,15 +658,9 @@ format = "bc1"
     )
     .unwrap();
     let m = support::opened_as_the_app(root, dir.path().join("export"));
-    assert_eq!(own(&m, ROCK, "format"), None);
+    assert_eq!(own(&m, ROCK, "format"), Some(json!("bc1")));
     let p = &job(&m).profile;
-    assert_eq!(
-        (p.format, p.format_requested),
-        (Format::Bc1, Some(Format::Bc3))
-    );
-    let (note, _) = m.encoding_note.as_ref().unwrap();
-    assert!(
-        note.contains("format reset to the default (BC3 · linear)"),
-        "{note}"
-    );
+    assert_eq!((p.format, p.format_requested), (Format::Bc1, None));
+    assert_eq!(job(&m).status, JobStatus::Ready);
+    assert!(m.encoding_note.is_none());
 }

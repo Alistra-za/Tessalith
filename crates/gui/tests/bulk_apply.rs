@@ -424,6 +424,7 @@ fn the_bulk_format_row_offers_the_shared_pairs_and_writes_both() {
 /// sub-type does not allow the pair.
 #[test]
 fn copy_settings_copies_the_format_pair_and_skips_where_not_allowed() {
+    use engine::config::Format;
     use engine::policy::allowed_encodings;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
@@ -432,11 +433,12 @@ fn copy_settings_copies_the_format_pair_and_skips_where_not_allowed() {
         let st = m.item(k).unwrap().job.as_ref().unwrap().profile.subtype;
         allowed_encodings(st, m.target)
     };
-    // A pair the two landscape diffuses allow and the TruePBR albedo does not.
+    // A pair the two landscape diffuses allow and the TruePBR albedo does not. Not BC1: a landscape diffuse takes it
+    // only with its alpha removed (Note NR5), which these two do not have.
     let (leaf, odd, rock) = (allowed(&m, LEAF), allowed(&m, ODD), allowed(&m, ROCK));
     let (f, t) = *leaf
         .iter()
-        .find(|e| odd.contains(e) && !rock.contains(e))
+        .find(|e| e.0 != Format::Bc1 && odd.contains(e) && !rock.contains(e))
         .expect("fixture: such a pair");
     m.set_format(LEAF, f, t);
     idle(&mut m);

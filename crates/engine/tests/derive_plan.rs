@@ -1939,3 +1939,37 @@ fn a_tag_aimed_at_the_vanilla_output_alone_keeps_its_diagnostic() {
     );
     assert!(has(diffuse, Code::CfgInvalid), "{:?}", diffuse.warnings);
 }
+
+/// Note NR5 (Q7): a derived `landscape_diffuse` is never blocked by an inherited value. IP2 decides the drop while it
+/// layers, before the alpha policy is known, so a source's `bc1` is dropped whether or not `remove` follows.
+#[test]
+fn a_derived_landscape_diffuse_still_drops_a_source_bc1() {
+    for remove in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        landscape_in(&inputs, "textures/pbr/landscape", "dirt", false);
+        std::fs::write(
+            inputs.join("sdc.toml"),
+            "[files.\"textures/pbr/landscape/dirt.png\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc1\"\n",
+        )
+        .unwrap();
+        let (cs, _) = plan(request(&inputs, &d.path().join("pbr"), Target::Cs));
+        let own = out_job(&cs, "textures/pbr/landscape/dirt.dds").expect("the albedo");
+        assert_eq!(own.profile.format, Format::Bc1, "{:?}", own.warnings);
+        assert_eq!(own.profile.subtype, Subtype::PbrAlbedo);
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |r, derive| {
+            if derive.is_some() && remove {
+                r.overrides
+                    .push(parse_set("subtype:landscape_diffuse.alpha.policy=remove").unwrap());
+            }
+        });
+        let j = out_job(&p, "textures/landscape/dirt.dds").expect("the derived diffuse");
+        assert_eq!(j.profile.subtype, Subtype::LandscapeDiffuse);
+        assert_eq!(
+            (j.profile.format, j.status.clone()),
+            (Format::Bc7, JobStatus::Ready),
+            "remove {remove}: {:?}",
+            j.warnings
+        );
+    }
+}

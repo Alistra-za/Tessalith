@@ -164,6 +164,8 @@ mod keyboard;
 mod known_paths_txst;
 #[path = "../labels.rs"]
 mod labels;
+#[path = "../landscape_bc1.rs"]
+mod landscape_bc1;
 #[path = "../landscape_slots.rs"]
 mod landscape_slots;
 #[path = "../look_036.rs"]
