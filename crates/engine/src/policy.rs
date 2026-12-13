@@ -580,6 +580,13 @@ const FILE: Reach = Reach { level: 2 };
 #[derive(Debug, Default)]
 struct FormatSources {
     filter: Option<Reach>,
+    /// Counts `apply` calls; orders the writes of `mips.filter` and `mips.alpha_filter.*` (Note NQ5).
+    layer: u32,
+    filter_layer: Option<u32>,
+    /// Layer and reach of each `mips.alpha_filter` entry, indexed as [`ALPHA_FILTER_KEYS`].
+    alpha_filter_at: [Option<(u32, Reach)>; 3],
+    /// The key `mips.filter` was set through when an alpha entry supplied it; `None` = `mips.filter` (Note NQ5).
+    filter_key: Option<&'static str>,
     /// Note NC5 (P1): the layer `apply` is given is the file's preset chain (a preset's table or rule).
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
@@ -597,14 +604,60 @@ fn apply(
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
     merge_json(doc, patch);
+    sources.layer += 1;
     for p in paths {
         if p == "mips.filter" {
             sources.filter = Some(reach);
+            sources.filter_layer = Some(sources.layer);
+            sources.filter_key = None;
+        } else if let Some(i) = ALPHA_FILTER_KEYS.iter().position(|k| *k == p) {
+            sources.alpha_filter_at[i] = Some((sources.layer, reach));
         }
         if p == "format" {
             sources.format_from_preset = sources.preset_layer;
         }
         prov.insert(p, source.clone());
+    }
+}
+
+/// The `mips.alpha_filter` keys: cutout, blend, cutout_blend.
+const ALPHA_FILTER_KEYS: [&str; 3] = [
+    "mips.alpha_filter.cutout",
+    "mips.alpha_filter.blend",
+    "mips.alpha_filter.cutout_blend",
+];
+
+/// Note NQ5: the `mips.alpha_filter` entry for the final alpha policy replaces `mips.filter` unless a later layer set
+/// `mips.filter` (a tie goes to the entry), then the key is cleared so profile hashes stay those of a project
+/// without it (the DS4 pattern). It sets `sources` as if the entry's layer had written `mips.filter`, so
+/// `unscoped_filter_falls_back` judges it at that layer's reach. Runs once per resolved job.
+fn alpha_filter_applies(
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    sources: &mut FormatSources,
+) {
+    let slot = match p.alpha.policy {
+        AlphaPolicy::Cutout => Some(0),
+        AlphaPolicy::Blend => Some(1),
+        AlphaPolicy::CutoutBlend => Some(2),
+        AlphaPolicy::Remove | AlphaPolicy::Data => None,
+    };
+    if let (Some(i), Some(f)) = (slot, p.mips.alpha_filter.get(p.alpha.policy)) {
+        if let Some((layer, reach)) = sources.alpha_filter_at[i] {
+            if layer >= sources.filter_layer.unwrap_or(0) {
+                let key = ALPHA_FILTER_KEYS[i];
+                p.mips.filter = f;
+                if let Some(from) = prov.get(key).cloned() {
+                    prov.insert("mips.filter".into(), from);
+                }
+                sources.filter = Some(reach);
+                sources.filter_key = Some(key);
+            }
+        }
+    }
+    if !p.mips.alpha_filter.is_empty() {
+        p.mips.alpha_filter = AlphaFilters::default();
+        prov.retain(|k, _| !k.starts_with("mips.alpha_filter."));
     }
 }
 
@@ -658,7 +711,8 @@ pub fn layered_profile_placeholder(
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
 /// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
-/// and the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6).
+/// the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6), and the key that supplied
+/// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
@@ -666,6 +720,7 @@ type Layered = (
     Option<Peak>,
     bool,
     Option<bool>,
+    &'static str,
 );
 
 /// Applies BC3 colour-only storage after format and alpha are settled. Returns the layered 1-bit-alpha flag
@@ -1008,6 +1063,7 @@ fn layered_profile_with(
         profile.cubemap = CubemapSpec::default();
         prov.retain(|k, _| !k.starts_with("cubemap."));
     }
+    alpha_filter_applies(&mut profile, &mut prov, &mut sources);
     // Note NQ9: read from older projects and ignored; the provenance stays so the plan can name where it was set.
     if prov.contains_key("mips.anti_ringing") {
         profile.mips.anti_ringing = false;
@@ -1028,6 +1084,7 @@ fn layered_profile_with(
         range,
         sources.format_from_preset,
         bc1_alpha_before_storage,
+        sources.filter_key.unwrap_or("mips.filter"),
     ))
 }
 
@@ -1252,7 +1309,12 @@ fn green_conflict(
 }
 
 /// The CFG-FILTER-IGNORED notice (S-mips-13): the owner's line, plus the reason when the texture is a colour map.
-fn filter_ignored_notice(p: &Profile, f: &FileFacts, (dropped, why): (MipFilter, &str)) -> Warning {
+fn filter_ignored_notice(
+    p: &Profile,
+    f: &FileFacts,
+    (dropped, why): (MipFilter, &str),
+    key: &str,
+) -> Warning {
     let id = serde_json::to_value(dropped).unwrap_or_default();
     let id = id.as_str().unwrap_or("?");
     let file = f
@@ -1261,7 +1323,7 @@ fn filter_ignored_notice(p: &Profile, f: &FileFacts, (dropped, why): (MipFilter,
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let mut msg = format!("mips.filter = {id} only affects colour maps; {file} uses box");
+    let mut msg = format!("{key} = {id} only affects colour maps; {file} uses box");
     // A cutout, linear or HDR colour map is a colour map: say what bars the filter there.
     if matches!(p.category, Category::Color | Category::Hdr) {
         msg = format!("{msg}: {why}");
@@ -2148,6 +2210,16 @@ fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag) -> bool {
 /// A sub-type unavailable under the target (spec §3.1, §4.2) reports CFG-UNAVAILABLE only: that profile is never
 /// written, so its format, tag, alpha and dimension checks would be a cascade of the one root cause.
 pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Warning> {
+    check_profile_with(p, f, alpha_explicit, "mips.filter")
+}
+
+/// [`check_profile`], naming `filter_key` where it blames the filter (Note NQ5).
+fn check_profile_with(
+    p: &Profile,
+    f: &FileFacts,
+    alpha_explicit: bool,
+    filter_key: &str,
+) -> Vec<Warning> {
     use Code::*;
     let a = f.analysis;
     let st = p.subtype;
@@ -2283,7 +2355,7 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         let id = serde_json::to_value(p.mips.filter).unwrap_or_default();
         add(
             CfgInvalid,
-            format!("mips.filter = {}: {why}", id.as_str().unwrap_or("?")),
+            format!("{filter_key} = {}: {why}", id.as_str().unwrap_or("?")),
         );
     }
     let srgb = p.srgb_tag();
@@ -2963,6 +3035,7 @@ pub fn resolve_decided_inheriting(
         range_peak,
         format_from_preset,
         bc1_alpha_before_storage,
+        filter_key,
     ) = match layered_profile_with(ctx, f, subtype, false, inherited) {
         Ok(v) => v,
         Err(e) => {
@@ -3043,7 +3116,7 @@ pub fn resolve_decided_inheriting(
         }
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
-    warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d)));
+    warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d, filter_key)));
     if profile.stores_bc3_colour_as_bc1() {
         warnings.push(Warning::new(
             Code::FmtBc3AsBc1,
@@ -3051,10 +3124,11 @@ pub fn resolve_decided_inheriting(
         ));
     }
     warnings.extend(range_peak.map(filter_range_notice));
-    warnings.extend(check_profile(
+    warnings.extend(check_profile_with(
         &profile,
         f,
         alpha_policy_explicit(ctx, &provenance),
+        filter_key,
     ));
     // Notes IP1, IR: CS rebuilds a two-channel normal's Z only under a shader for which `rebuilds_bc5_normal_z` holds,
     // so a `pbr_normal` of any other pick keeps the block. No pick is no evidence: the type's own rule holds.

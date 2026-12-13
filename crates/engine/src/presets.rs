@@ -153,7 +153,7 @@ pub struct Rule {
     #[serde(default)]
     pub subtype: Option<Subtype>,
     #[serde(default)]
-    #[schemars(schema_with = "crate::schemas::partial_profile_schema")]
+    #[schemars(schema_with = "crate::schemas::rule_overrides_schema")]
     pub overrides: Value,
 }
 

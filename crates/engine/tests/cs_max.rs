@@ -19,6 +19,12 @@ const BLEND: MeshAlpha = MeshAlpha {
     threshold: 0,
 };
 
+const TESTED: MeshAlpha = MeshAlpha {
+    blend: false,
+    test: true,
+    threshold: 128,
+};
+
 const NO_ALPHA: MeshAlpha = MeshAlpha {
     blend: false,
     test: false,
@@ -124,6 +130,18 @@ fn plan_config(dir: &Path, config: &str) -> Plan {
     let mut req = request(dir, None, &[]);
     req.project_config_inline =
         Some(engine::presets::ConfigFile::parse(config, "sdc.toml").unwrap());
+    plan_req(req)
+}
+
+/// `plan_config` with the meshes of `plan_mesh`.
+fn plan_config_mesh(dir: &Path, config: &str, mesh: &[(&str, MeshAlpha)]) -> Plan {
+    let mut req = request(dir, None, &[]);
+    req.project_config_inline =
+        Some(engine::presets::ConfigFile::parse(config, "sdc.toml").unwrap());
+    req.mesh_alpha = mesh
+        .iter()
+        .map(|(k, v)| (k.to_string(), vec![*v]))
+        .collect();
     plan_req(req)
 }
 
@@ -511,6 +529,143 @@ fn max_uses_kaiser_where_it_is_allowed() {
         lamp.warnings
     );
     assert_eq!(lamp.status, JobStatus::Ready, "{:?}", lamp.warnings);
+}
+
+const ALPHA_MESHES: [(&str, MeshAlpha); 2] =
+    [("textures/pbr/leaf", TESTED), ("textures/pbr/veil", BLEND)];
+
+fn put_alpha_textures(dir: &Path) {
+    put(dir, "pbr/leaf.png", rgba8(64, 128));
+    put(dir, "pbr/veil.png", rgba8(64, 128));
+    put(dir, "pbr/rock.png", rgb8(64));
+}
+
+const TENT_ON_CUTOUTS: &str = r#"
+preset = "cs-max"
+
+[defaults]
+mips = { alpha_filter = { cutout = "tent" } }
+"#;
+
+/// Note NQ5: `mips.alpha_filter` picks the filter of the texture's alpha policy; a policy without an entry and an
+/// opaque texture keep the preset's Kaiser, and the key never reaches a job's profile.
+#[test]
+fn alpha_filter_picks_the_filter_per_policy() {
+    let d = tempfile::tempdir().unwrap();
+    put_alpha_textures(d.path());
+    let p = plan_config_mesh(d.path(), TENT_ON_CUTOUTS, &ALPHA_MESHES);
+    let leaf = job(&p, "leaf.png");
+    assert_eq!(leaf.profile.alpha.policy, AlphaPolicy::Cutout);
+    assert_eq!(
+        (leaf.profile.mips.filter, &leaf.provenance["mips.filter"]),
+        (MipFilter::Tent, &Provenance::ProjectConfig)
+    );
+    assert!(
+        !codes(leaf).contains(&Code::CfgFilterIgnored),
+        "{:?}",
+        leaf.warnings
+    );
+    let veil = job(&p, "veil.png");
+    assert_eq!(veil.profile.alpha.policy, AlphaPolicy::Blend);
+    assert_eq!(
+        (veil.profile.mips.filter, &veil.provenance["mips.filter"]),
+        (MipFilter::Kaiser, &Provenance::Preset("cs-max".into()))
+    );
+    assert_eq!(job(&p, "rock.png").profile.mips.filter, MipFilter::Kaiser);
+    for j in &p.jobs {
+        assert!(j.profile.mips.alpha_filter.is_empty(), "{:?}", j.input);
+        assert!(
+            !j.provenance
+                .keys()
+                .any(|k| k.starts_with("mips.alpha_filter.")),
+            "{:?}",
+            j.provenance
+        );
+    }
+}
+
+/// A `mips.filter` from a later layer wins; one set by the same table as the entry loses (a tie goes to the entry).
+#[test]
+fn a_later_mips_filter_beats_alpha_filter() {
+    let d = tempfile::tempdir().unwrap();
+    put_alpha_textures(d.path());
+    let later =
+        format!("{TENT_ON_CUTOUTS}\n[files.\"textures/pbr/leaf.png\"]\nmips.filter = \"box\"\n");
+    let p = plan_config_mesh(d.path(), &later, &ALPHA_MESHES);
+    let leaf = job(&p, "leaf.png");
+    assert_eq!(leaf.profile.mips.filter, MipFilter::Box);
+    assert_eq!(leaf.provenance["mips.filter"], Provenance::ProjectFile);
+    let tie = r#"
+preset = "cs-max"
+
+[defaults]
+mips = { filter = "kaiser", alpha_filter = { cutout = "tent" } }
+"#;
+    let p = plan_config_mesh(d.path(), tie, &ALPHA_MESHES);
+    assert_eq!(job(&p, "leaf.png").profile.mips.filter, MipFilter::Tent);
+}
+
+/// An entry the texture cannot use follows S-mips-13 and names the entry, not `mips.filter`: unscoped it falls back
+/// to box with CFG-FILTER-IGNORED, in a sub-type table it is CFG-INVALID.
+#[test]
+fn an_alpha_filter_the_texture_cannot_use_follows_s_mips_13() {
+    let d = tempfile::tempdir().unwrap();
+    put_alpha_textures(d.path());
+    let unscoped = r#"
+preset = "cs-max"
+
+[defaults]
+mips = { alpha_filter = { cutout = "mitchell" } }
+"#;
+    let p = plan_config_mesh(d.path(), unscoped, &ALPHA_MESHES);
+    let leaf = job(&p, "leaf.png");
+    assert_eq!(
+        (leaf.profile.mips.filter, &leaf.provenance["mips.filter"]),
+        (MipFilter::Box, &Provenance::Fallback)
+    );
+    let note = leaf
+        .warnings
+        .iter()
+        .find(|w| w.code == Code::CfgFilterIgnored)
+        .unwrap_or_else(|| panic!("{:?}", leaf.warnings));
+    assert!(
+        note.message
+            .starts_with("mips.alpha_filter.cutout = mitchell"),
+        "{}",
+        note.message
+    );
+    let scoped = r#"
+preset = "cs-max"
+
+[subtypes.pbr_albedo]
+mips = { alpha_filter = { cutout = "mitchell" } }
+"#;
+    let p = plan_config_mesh(d.path(), scoped, &ALPHA_MESHES);
+    let leaf = job(&p, "leaf.png");
+    assert_eq!(leaf.profile.subtype, Subtype::PbrAlbedo);
+    let bad = leaf
+        .warnings
+        .iter()
+        .find(|w| w.code == Code::CfgInvalid)
+        .unwrap_or_else(|| panic!("{:?}", leaf.warnings));
+    assert!(
+        bad.message
+            .starts_with("mips.alpha_filter.cutout = mitchell"),
+        "{}",
+        bad.message
+    );
+}
+
+/// Guard: the key is cleared from every resolved profile, so a job's profile hash is the one of a project without it
+/// (mutation: skip the clear).
+#[test]
+fn alpha_filter_leaves_profile_hashes_alone() {
+    let d = tempfile::tempdir().unwrap();
+    put_alpha_textures(d.path());
+    let with = plan_config_mesh(d.path(), TENT_ON_CUTOUTS, &ALPHA_MESHES);
+    let without = plan_config_mesh(d.path(), "preset = \"cs-max\"\n", &ALPHA_MESHES);
+    let hash = |p: &Plan| engine::manifest::profile_sha256(&job(p, "rock.png").profile).unwrap();
+    assert_eq!(hash(&with), hash(&without));
 }
 
 fn generated_hdr(seed: u32) -> DynamicImage {

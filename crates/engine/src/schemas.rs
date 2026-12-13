@@ -260,6 +260,39 @@ pub fn partial_profile_schema(gen: &mut schemars::SchemaGenerator) -> schemars::
     schemars::json_schema!({ "$ref": format!("{prefix}{name}") })
 }
 
+/// Points `props.mips` at `FileMipSpec`, a copy of `PartialMipSpec` without `alpha_filter` (Note NQ5): `[files]`
+/// entries and `[[rules]]` overrides refuse that key (it is no `FIELD_PATHS` entry), so their schemas do not offer it.
+fn without_alpha_filter(gen: &mut schemars::SchemaGenerator, props: &mut Map<String, Value>) {
+    let prefix = defs_prefix(gen);
+    let defs = gen.definitions_mut();
+    if !defs.contains_key("FileMipSpec") {
+        let mut spec = defs.get("PartialMipSpec").cloned().unwrap_or_default();
+        if let Some(Value::Object(p)) = spec.get_mut("properties") {
+            p.remove("alpha_filter");
+        }
+        defs.insert("FileMipSpec".into(), spec);
+    }
+    if let Some(Value::Object(mips)) = props.get_mut("mips") {
+        mips.insert("$ref".into(), Value::String(format!("{prefix}FileMipSpec")));
+    }
+}
+
+/// A rule's `overrides`: a partial profile without `mips.alpha_filter`.
+pub fn rule_overrides_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let prefix = defs_prefix(gen);
+    partial_profile_schema(gen);
+    let mut def = gen
+        .definitions()
+        .get("PartialProfile")
+        .cloned()
+        .unwrap_or_default();
+    if let Some(Value::Object(props)) = def.get_mut("properties") {
+        without_alpha_filter(gen, props);
+    }
+    gen.definitions_mut().insert("RuleOverrides".into(), def);
+    schemars::json_schema!({ "$ref": format!("{prefix}RuleOverrides") })
+}
+
 /// `subtypes`: sub-type id → partial profile.
 pub fn subtypes_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let partial = partial_profile_schema(gen);
@@ -283,6 +316,7 @@ pub fn files_table_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Sche
         .cloned()
         .unwrap_or_default();
     if let Some(Value::Object(props)) = entry.get_mut("properties") {
+        without_alpha_filter(gen, props);
         props.remove("target");
         props.remove("category");
         props.insert(

@@ -27,6 +27,46 @@
       ],
       "type": "string"
     },
+    "AlphaFilters": {
+      "additionalProperties": false,
+      "description": "`mips.alpha_filter` (Note NQ5): one optional filter for each alpha policy that keeps alpha.",
+      "properties": {
+        "blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = blend`."
+        },
+        "cutout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout`."
+        },
+        "cutout_blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout_blend`."
+        }
+      },
+      "type": "object"
+    },
     "AlphaPolicy": {
       "enum": [
         "remove",
@@ -1306,6 +1346,10 @@
     "MipSpec": {
       "additionalProperties": false,
       "properties": {
+        "alpha_filter": {
+          "$ref": "#/$defs/AlphaFilters",
+          "description": "A mip filter per alpha policy, read after the policy is decided: the entry for the texture's `alpha.policy`\nreplaces `mips.filter`, unless a later layer sets `mips.filter`. For presets and config tables."
+        },
         "anti_ringing": {
           "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
           "type": "boolean"

@@ -15,6 +15,46 @@
       ],
       "type": "string"
     },
+    "AlphaFilters": {
+      "additionalProperties": false,
+      "description": "`mips.alpha_filter` (Note NQ5): one optional filter for each alpha policy that keeps alpha.",
+      "properties": {
+        "blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = blend`."
+        },
+        "cutout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout`."
+        },
+        "cutout_blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout_blend`."
+        }
+      },
+      "type": "object"
+    },
     "AlphaPolicy": {
       "enum": [
         "remove",
@@ -577,7 +617,7 @@
           "type": "object"
         },
         "mips": {
-          "$ref": "#/$defs/PartialMipSpec"
+          "$ref": "#/$defs/FileMipSpec"
         },
         "packing": {
           "$ref": "#/$defs/PartialPackingSpec"
@@ -607,6 +647,55 @@
         "validation": {
           "$ref": "#/$defs/PartialValidationSpec",
           "default": {}
+        }
+      },
+      "type": "object"
+    },
+    "FileMipSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "anti_ringing": {
+          "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
+          "type": "boolean"
+        },
+        "bake_clamp": {
+          "default": 0.25,
+          "description": "Clamp `t` of the variance bake (spec §6.2, DECISIONS Note E): the added variance is at most `t²`. 0.25;\nallowed (0, 1]. Read from the profile the bake writes into: a roughness member, or a `_cnr`.",
+          "format": "double",
+          "type": "number"
+        },
+        "coverage": {
+          "$ref": "#/$defs/CoverageMode",
+          "description": "Coverage preservation (spec §5.5). It only ever applies to the alpha-tested policies `cutout` and\n`cutout_blend`: `auto` and `on` both enable it there, `off` disables it, and on any other policy (`blend`,\n`data`, `remove`) every mode is a no-op, because blended alpha must keep box-averaged opacity."
+        },
+        "coverage_rank": {
+          "$ref": "#/$defs/CoverageRank",
+          "description": "Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored\nbox alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha\nremapped either way."
+        },
+        "edge": {
+          "$ref": "#/$defs/MipEdge",
+          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
+        },
+        "filter": {
+          "$ref": "#/$defs/MipFilter"
+        },
+        "kaiser_width": {
+          "description": "Kaiser filter half-width in destination texels, 3 to 8. 3 matches NVTT. In 1-D tests wider kept more fine\ndetail and passed less false pattern, with halos that reach further. Other\nfilters ignore it.",
+          "format": "uint8",
+          "maximum": 8,
+          "minimum": 3,
+          "type": "integer"
+        },
+        "levels": {
+          "$ref": "#/$defs/MipLevels"
+        },
+        "normal": {
+          "$ref": "#/$defs/NormalMips"
+        },
+        "normal_base": {
+          "$ref": "#/$defs/NormalBase",
+          "default": "renormalize",
+          "description": "Normal length after resizing. `renormalize` (default) stores unit vectors.\nAdvanced Skin detail normals and tangent-space normal outputs in formats that drop Z always start from unit length.\nFor other normal maps, `keep` preserves mip 0 as authored.\nOn XYZ tangent-space base normals and coat normals, lower mips carry the mean authored length,\nup to what XYZ can hold. Other normal maps renormalize lower mips."
         }
       },
       "type": "object"
@@ -878,6 +967,10 @@
     "MipSpec": {
       "additionalProperties": false,
       "properties": {
+        "alpha_filter": {
+          "$ref": "#/$defs/AlphaFilters",
+          "description": "A mip filter per alpha policy, read after the policy is decided: the entry for the texture's `alpha.policy`\nreplaces `mips.filter`, unless a later layer sets `mips.filter`. For presets and config tables."
+        },
         "anti_ringing": {
           "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
           "type": "boolean"
@@ -1000,6 +1093,46 @@
         "roughness_default",
         "prefer"
       ],
+      "type": "object"
+    },
+    "PartialAlphaFilters": {
+      "additionalProperties": false,
+      "description": "`mips.alpha_filter` (Note NQ5): one optional filter for each alpha policy that keeps alpha.",
+      "properties": {
+        "blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = blend`."
+        },
+        "cutout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout`."
+        },
+        "cutout_blend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MipFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The filter for `alpha.policy = cutout_blend`."
+        }
+      },
       "type": "object"
     },
     "PartialAlphaSpec": {
@@ -1363,6 +1496,10 @@
     "PartialMipSpec": {
       "additionalProperties": false,
       "properties": {
+        "alpha_filter": {
+          "$ref": "#/$defs/PartialAlphaFilters",
+          "description": "A mip filter per alpha policy, read after the policy is decided: the entry for the texture's `alpha.policy`\nreplaces `mips.filter`, unless a later layer sets `mips.filter`. For presets and config tables."
+        },
         "anti_ringing": {
           "description": "Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,\nMitchell's never. Kept so older projects load.",
           "type": "boolean"
@@ -1637,7 +1774,7 @@
           "$ref": "#/$defs/RuleMatch"
         },
         "overrides": {
-          "$ref": "#/$defs/PartialProfile",
+          "$ref": "#/$defs/RuleOverrides",
           "default": null
         },
         "subtype": {
@@ -1723,6 +1860,68 @@
             "string",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "RuleOverrides": {
+      "additionalProperties": false,
+      "properties": {
+        "alpha": {
+          "$ref": "#/$defs/PartialAlphaSpec"
+        },
+        "category": {
+          "$ref": "#/$defs/Category"
+        },
+        "channels": {
+          "$ref": "#/$defs/PartialChannelSpec"
+        },
+        "color": {
+          "$ref": "#/$defs/PartialColorSpec"
+        },
+        "cubemap": {
+          "$ref": "#/$defs/PartialCubemapSpec",
+          "description": "Cubemap settings; read only by `Subtype::Cubemap`, reset for every other sub-type."
+        },
+        "encoder": {
+          "$ref": "#/$defs/PartialEncoderSpec"
+        },
+        "format": {
+          "$ref": "#/$defs/Format"
+        },
+        "header": {
+          "$ref": "#/$defs/HeaderForm"
+        },
+        "mips": {
+          "$ref": "#/$defs/FileMipSpec"
+        },
+        "packing": {
+          "$ref": "#/$defs/PartialPackingSpec"
+        },
+        "resize": {
+          "$ref": "#/$defs/ResizeMode",
+          "description": "Preprocess step 6 (spec §5.4): `half`, `quarter` and `eighth` halve both sides up to 1, 2 or 3 times, each time\nonly while the longer side stays at or above `resize_floor`. The power-of-two step before it is automatic."
+        },
+        "resize_floor": {
+          "description": "The longer side `resize` never halves below, in pixels (Note FM29).",
+          "format": "uint32",
+          "maximum": 16384,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "resize_relative_to": {
+          "$ref": "#/$defs/ResizeRelativeTo",
+          "description": "What `resize` is measured from (Note FM44): `self`, the map's own size, or `slot1` … `slot8`, the source size\nof the set's map in that texture-set slot. The map is halved while its longer side is above that size halved\nby `resize`; it is never enlarged. Read only when `resize` is not `none`."
+        },
+        "subtype": {
+          "$ref": "#/$defs/Subtype"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "validation": {
+          "$ref": "#/$defs/PartialValidationSpec",
+          "default": {}
         }
       },
       "type": "object"

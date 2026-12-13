@@ -158,6 +158,8 @@ pub struct Row {
     pub(crate) own_effort: Option<OwnEffort>,
     /// Note NC9: `profile`'s `mips.filter` came from an unscoped layer (a `[defaults]` table) and `profile` may not use
     /// it, so its jobs use another filter (`policy::unscoped_filter_fallback`). The stored value is unchanged.
+    // shortcut: the editor does not read `mips.alpha_filter` (Note NQ5), so the Filter row's "Kaiser (uses Box)"
+    // qualifier ignores it; upgrade if a preset author reports the row label wrong.
     pub filter_fallback: Option<FilterFallback>,
     /// Note NF4: `profile` without the sub-type's own `encoder.perceptual` and `encoder.bc1_weights` (the draft's
     /// `[defaults]` kept), which the BC1/BC3 weighting row writes over; `None` when the sub-type sets neither, or when

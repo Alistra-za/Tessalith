@@ -742,6 +742,41 @@ pub struct MipSpec {
     /// remapped either way.
     #[serde(default, skip_serializing_if = "CoverageRank::is_box")]
     pub coverage_rank: CoverageRank,
+    /// A mip filter per alpha policy, read after the policy is decided: the entry for the texture's `alpha.policy`
+    /// replaces `mips.filter`, unless a later layer sets `mips.filter`. For presets and config tables.
+    #[serde(default, skip_serializing_if = "AlphaFilters::is_empty")]
+    pub alpha_filter: AlphaFilters,
+}
+
+/// `mips.alpha_filter` (Note NQ5): one optional filter for each alpha policy that keeps alpha.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AlphaFilters {
+    /// The filter for `alpha.policy = cutout`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<MipFilter>,
+    /// The filter for `alpha.policy = blend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<MipFilter>,
+    /// The filter for `alpha.policy = cutout_blend`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout_blend: Option<MipFilter>,
+}
+
+impl AlphaFilters {
+    /// The entry for `policy`; `remove` and `data` have none.
+    pub fn get(&self, policy: AlphaPolicy) -> Option<MipFilter> {
+        match policy {
+            AlphaPolicy::Cutout => self.cutout,
+            AlphaPolicy::Blend => self.blend,
+            AlphaPolicy::CutoutBlend => self.cutout_blend,
+            AlphaPolicy::Remove | AlphaPolicy::Data => None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn default_normal_base() -> NormalBase {

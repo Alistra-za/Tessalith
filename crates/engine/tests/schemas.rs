@@ -330,3 +330,37 @@ fn the_files_entry_schema_accepts_every_field_path() {
         }
     }
 }
+
+/// Note NQ5: `mips.alpha_filter` is for presets and config tables only, so the `[files]` entry and the `[[rules]]`
+/// overrides do not offer it (`file_entry` and the rule check refuse it), while `PartialMipSpec` still does.
+#[test]
+fn the_files_entry_schema_has_no_alpha_filter() {
+    let v: serde_json::Value = serde_json::from_str(&schema_json(SchemaKind::Config)).unwrap();
+    let defs = &v["$defs"];
+    let resolve = |s: &serde_json::Value| -> serde_json::Value {
+        match s["$ref"].as_str() {
+            Some(r) => defs[r.trim_start_matches("#/$defs/")].clone(),
+            None => s.clone(),
+        }
+    };
+    for root in ["FileEntry", "RuleOverrides"] {
+        let mips = resolve(&resolve(&defs[root])["properties"]["mips"]);
+        assert!(!mips["properties"].is_null(), "{root} mips: {mips}");
+        assert!(
+            mips["properties"].get("alpha_filter").is_none(),
+            "{root}: {mips}"
+        );
+        assert!(mips["properties"].get("filter").is_some(), "{root}");
+    }
+    assert_eq!(
+        resolve(&defs["Rule"]["properties"]["overrides"]),
+        defs["RuleOverrides"]
+    );
+    assert!(
+        defs["PartialMipSpec"]["properties"]
+            .get("alpha_filter")
+            .is_some(),
+        "{}",
+        defs["PartialMipSpec"]
+    );
+}
