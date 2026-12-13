@@ -1294,6 +1294,7 @@ fn clamp_of(modes: &[i64]) -> Option<ClampEvidence> {
         v_wrap: axis(1),
     })
 }
+
 impl Store {
     pub fn open(path: &Path) -> Result<Store, ScanError> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -2097,6 +2098,7 @@ impl Store {
             .filter_map(|(p, v)| clamp_of(&v).map(|e| (p, e)))
             .collect())
     }
+
     /// Every texture path (canonical) that [`Self::winning_shapes_of_texture`] would find a shape for: the texture
     /// is in a lighting slot or is an effect source, on a game-winning copy of an enabled origin. `sdc uv` matches
     /// its pattern against these.
