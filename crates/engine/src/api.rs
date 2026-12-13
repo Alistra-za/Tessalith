@@ -937,6 +937,33 @@ fn footprint_bytes(p: &Profile, (w, h): (u32, u32), to: (u32, u32)) -> u64 {
     chain.max(resize)
 }
 
+/// The guarded weighted Kaiser's two extra images (Note NQ7): the weighted tent's output and the plain tent
+/// fallback's, 16 B a destination texel each. The 4-channel intermediates run one at a time inside the 8 B a
+/// texel filter charge, and the tent tap tables are smaller than the Kaiser ones already charged.
+fn weighted_kaiser_bytes(dst: (u32, u32)) -> u64 {
+    32 * u64::from(dst.0) * u64::from(dst.1)
+}
+
+/// The guarded resample's charge for a Kaiser job on alpha-weighted colour (Note NQ7), for an input of `(w, h)`
+/// written at `to`: its largest step, as [`footprint_bytes`] takes it. The caller skips a cube.
+fn weighted_bytes(p: &Profile, (w, h): (u32, u32), to: (u32, u32)) -> u64 {
+    if p.mips.filter != MipFilter::Kaiser || !p.alpha_weighted_mips() {
+        return 0;
+    }
+    let resize = if (to.0.max(w), to.1.max(h)) != to {
+        weighted_kaiser_bytes(to)
+    } else {
+        0
+    };
+    // MQ-C14: no chain term when only mip 0 is built.
+    let chain = if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
+        weighted_kaiser_bytes(((to.0 / 2).max(1), (to.1 / 2).max(1)))
+    } else {
+        0
+    };
+    chain.max(resize)
+}
+
 /// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
 /// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
 /// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps`
@@ -1019,8 +1046,9 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
-/// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`), plus, with
-/// for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
+/// plus a non-box filter's tap tables ([`polyphase_tap_bytes`]), plus, for complex grass, one more float chain (both half chains and the stacked chain are live together in `grass::build`),
+/// plus, for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
+/// plus, for Kaiser on alpha-weighted colour, the guarded resample's two extra images (Note NQ7),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
 /// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
 fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
@@ -1062,10 +1090,13 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             32
         };
         // A cube builds its mips in direction space: no footprint pass and no ranked fit (so no charge for either).
-        let ringing = if job.cube.is_none() {
-            footprint_bytes(p, (w, h), to)
+        let (ringing, weighted) = if job.cube.is_none() {
+            (
+                footprint_bytes(p, (w, h), to),
+                weighted_bytes(p, (w, h), to),
+            )
         } else {
-            0
+            (0, 0)
         };
         // Note LX6: whatever the RGB filter (box charges nothing above), on the written size. Complex grass is charged
         // for the whole job, more than its top half needs.
@@ -1111,7 +1142,16 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             0
         };
         let rdo = crate::rdo::search_scratch_bytes(p, to, search_workers);
-        texels * (filter + resize) + taps + grass + derived + lengths + ringing + rank + bc6h + rdo
+        texels * (filter + resize)
+            + taps
+            + grass
+            + derived
+            + lengths
+            + ringing
+            + weighted
+            + rank
+            + bc6h
+            + rdo
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
     let cube = job.cube.as_ref().map_or(0, |c| {
@@ -6106,6 +6146,43 @@ mod tests {
                 - taps(MipFilter::Tent)
         );
     }
+
+    /// Note NQ7: Kaiser on alpha-weighted colour is charged the guarded resample's two extra images, 32 B a texel of
+    /// the larger of level 1 and the down resize; the same job with the alpha removed, tent or box is not.
+    #[test]
+    fn job_bytes_counts_the_weighted_kaiser() {
+        let d = tempfile::tempdir().unwrap();
+        // `job_bytes` of the cutout job minus the remove job's: both carry the same footprint and tap charges.
+        let extra = |name: &str, dims: (u32, u32), filter: MipFilter, none: bool| {
+            let mut j = png_job(d.path(), name, dims, Subtype::Diffuse);
+            j.profile.mips.filter = filter;
+            if none {
+                j.profile.mips.levels =
+                    crate::config::MipLevels::Keyword(crate::config::MipKeyword::None);
+            }
+            j.profile.alpha.policy = AlphaPolicy::Remove;
+            let plain = job_bytes(&j);
+            j.profile.alpha.policy = AlphaPolicy::Cutout;
+            job_bytes(&j) - plain
+        };
+        // (a) 64x64: level 1 is 32x32.
+        assert_eq!(
+            extra("a.png", (64, 64), MipFilter::Kaiser, false),
+            32 * 32 * 32
+        );
+        // (b) 64x40 is written 64x32: the resize's 64x32 term beats level 1's 32x16.
+        assert_eq!(
+            extra("b.png", (64, 40), MipFilter::Kaiser, false),
+            32 * 64 * 32
+        );
+        // (c) Only mip 0 is built and nothing resizes.
+        assert_eq!(extra("c.png", (64, 64), MipFilter::Kaiser, true), 0);
+        // (d) Only Kaiser has the guarded resample.
+        for f in [MipFilter::Tent, MipFilter::Box] {
+            assert_eq!(extra("d.png", (64, 64), f, false), 0, "{f:?}");
+        }
+    }
+
     /// MQ-C17, Note LX8: a polyphase job (tent, Mitchell and Kaiser alike) is charged, beyond the box job and its 8 B a
     /// texel, the two tap tables of its largest resample. A row is a 24 B `Vec` header and 2·reach + 2 entries of 16 B
     /// (`(u32, f64)` on the 64-bit targets built), reach = ceil(radius · stretch) + 1, with the Kaiser radius its width.

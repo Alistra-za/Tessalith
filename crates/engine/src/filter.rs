@@ -12,10 +12,11 @@ const ALPHA_WEIGHTED: &str =
 const CUBE_KAISER: &str = "a cubemap builds its mips in direction space; Kaiser does not apply";
 
 /// Why `p.mips.filter` cannot be used for this profile (S-mips-2), or Ok. Box is always allowed. Tent, Mitchell
-/// and Kaiser need sRGB colour; alpha-weighted sRGB colour takes box, tent or Kaiser (Notes FM28, NQ1). An HDR format (`is_hdr()`) on
-/// a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a cubemap (Note LZ2); policy
-/// turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE). An HDR Kaiser result is clamped
-/// to [0, 1] like sRGB (KF-C18, `mips::clamp_rgb_filtered`); HDR box and tent keep values above 1.
+/// and Kaiser need sRGB colour; alpha-weighted sRGB colour takes box, tent or Kaiser (Notes FM28, NQ1). An HDR
+/// format (`is_hdr()`) on a colour or HDR sub-type without alpha weighting takes tent or Kaiser, Kaiser not on a
+/// cubemap (Note LZ2); policy turns that Kaiser into tent for an image with a value above 1 (CFG-FILTER-RANGE). An
+/// HDR Kaiser result is clamped to [0, 1] like sRGB (KF-C18, `mips::clamp_rgb_filtered`); HDR box and tent keep
+/// values above 1.
 pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
     use crate::ops::{domain_for, Domain};
     let f = p.mips.filter;
@@ -939,7 +940,8 @@ pub(crate) mod tests {
 
     /// The seeded fixture of the frozen guards: a `w`x`h` image of LCG noise with RGB in [0, 0.25) left of the middle
     /// column and [0.75, 1) from it, alpha in [0, 1). Noise alone stays inside its footprints; the hard step makes
-    /// Mitchell and Kaiser ring, so a footprint clamp that ran with the key off would change these bytes.
+    /// Mitchell and Kaiser ring, so a footprint clamp on Mitchell, or one missing from Kaiser, would change the
+    /// chain and resize bytes the guards built on it pin (Note NQ3).
     pub(crate) fn guard_image(w: u32, h: u32, seed: u32) -> Rgba32F {
         let mut seed = seed;
         let mut rnd = || {
