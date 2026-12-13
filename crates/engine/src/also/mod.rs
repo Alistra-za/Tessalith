@@ -490,7 +490,7 @@ pub fn derive_sets(
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
 /// pack and bake, not derived, the same profile but for the target, and the same A1 decision (Note NL5, NR3b): a twin
 /// that took direction weights is copied when its vanilla job takes them too, and differs only where one twin's
-/// shader pick (Landscape) or path (`textures/terrain/`) excludes it.
+/// path excludes it (`textures/terrain/`, or an alpha-removed `normal` under `textures/landscape/`, Note NR12).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
     let folded = vanilla_rel(Path::new(&output_key(cs_root, &cs.output)), &cs.game_path)
         .to_string_lossy()
