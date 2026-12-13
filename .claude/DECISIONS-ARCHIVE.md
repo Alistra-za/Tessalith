@@ -1,6 +1,3 @@
-ARCHIVED (wording before the edit; superseded in part by Note HR, 2026-12-12)
-  - **Which states ask.** Only a texture with no mesh evidence asks. Where a scan covers the texture, `mesh_alpha_policy` decides and `Provenance::MeshAlpha` counts as explicit, so neither `Need::AlphaMeaning` nor LOSS-ALPHA-DATA is raised and the texture is Ready; a non-remove mesh type is then written into the project at once ("Set 1 value automatically", `auto_record`), and a mesh `remove` stays `mesh:alpha` and GUI-only. A mesh-decided texture is not turned back into a question. Its panel shows the Alpha row's dropdown on the mesh's type, with "from the meshes that use this texture" beside it.
-
 # DECISIONS archive
 
 Rulings here are **not in force**. They moved verbatim from DECISIONS.md under their original IDs (docs/DOCUMENTATION.md §7). Never cite one as a reason for current behaviour.
