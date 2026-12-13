@@ -33,14 +33,19 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move to the current version
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves to the current version, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
-        // 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`, `complex_material` and
-        // `generic_data` (Note NR4).
-        // shortcut: a hand-set `channel` on a sub-type outside that list keeps its old bytes under if-changed, on this
-        // arm and on the 3.2.0 ones below; move those arms if it is ever reported (owner, Q11).
+        // The cube chain never reaches `enlarge` (its faces are sized by `face_size`), so the 3.5 enlarge move below
+        // skips it.
+        // shortcut: a hand-written cutout, blend or cutout_blend with alpha-0 texels (Note NQ11), or a hand-set
+        // `channel` on BC1/BC3 (Note NR4), on the cubemap keeps its old bytes under if-changed; move the `Cubemap`
+        // arm if it is ever reported.
+        Subtype::Cubemap => "2.0.0",
+        // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
+        // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,
+        // `complex_material` and `generic_data` (Note NR4).
         Subtype::GenericData
         | Subtype::Envmask
         | Subtype::Flow
@@ -49,8 +54,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::GenericTwoChannel
         | Subtype::SkinSk
         | Subtype::ProjectedNoise
-        | Subtype::Cubemap
-        | Subtype::Gray => "2.0.0",
+        | Subtype::Gray => ENGINE_VERSION,
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
@@ -69,9 +73,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // `pbr_albedo`, `ui_sky` and `skin_albedo` were on 3.0.0 before that, where a resized cutout began to be
         // fitted to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh
         // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
-        // shortcut: a hand-written cutout, blend or cutout_blend on any other sub-type, the cubemap included (owner
-        // Q2), keeps its old bytes under if-changed when it is resized (Note HR6) or has texels at alpha 0 (Note
-        // NQ11); move that arm if it is ever reported.
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3), and Kaiser on
         // alpha-weighted sRGB colour changes their verdict (Note NQ1).
         // shortcut: an alpha policy set by hand on a cubemap with a scoped Kaiser changes only a never-written
@@ -90,18 +91,19 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
         // NQ11).
         Subtype::ComplexGrass => ENGINE_VERSION,
-        // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
-        // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
-        Subtype::Msn | Subtype::SkinWet => "3.2.0",
-        // XY-only normal outputs need unit directions even with Keep (Note LA7).
-        Subtype::DetailNormal => "3.2.0",
-        // Advanced Skin detail needs a unit base even with Keep (Note LA6).
-        Subtype::SkinDetail => "3.2.0",
+        // 3.5: the enlarge move above (Note NS17) reaches these too.
+        // 3.2: `sdc-base` gives `msn` and `skin_wet` the per-type BC7 flat tolerance (Note LR, LR8), which changes their
+        // profile hash and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` already.
+        Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
+        // 3.2: XY-only normal outputs need unit directions even with Keep (Note LA7).
+        Subtype::DetailNormal => ENGINE_VERSION,
+        // 3.2: Advanced Skin detail needs a unit base even with Keep (Note LA6).
+        Subtype::SkinDetail => ENGINE_VERSION,
         // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
         Subtype::Normal => ENGINE_VERSION,
-        // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
-        // above, the per-type BC7 settings (Note LR, LR8).
-        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.2.0",
+        // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and these get the per-type BC7
+        // settings (Note LR, LR8).
+        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => ENGINE_VERSION,
         // 3.5: with RDO on, a `coat_normal` takes the stock route instead of the weighted one, and an opaque BC1 `rmaos`
         // gains an RDO level (Note NR2).
         Subtype::CoatNormal | Subtype::Rmaos => ENGINE_VERSION,
@@ -1035,40 +1037,12 @@ mod tests {
             // cutout (X12).
             // 3.5 weights a Vanilla opaque `normal` and a PBR Landscape `pbr_normal` (Note NR3b).
             // 3.5 takes an RDO `coat_normal` off the weighted route and gives an opaque BC1 `rmaos` an RDO level (NR2).
-            let want = if matches!(
-                st,
-                Subtype::Normal
-                    | Subtype::CoatNormal
-                    | Subtype::Rmaos
-                    | Subtype::PbrNormal
-                    | Subtype::PbrEmissive
-                    | Subtype::Diffuse
-                    | Subtype::PbrAlbedo
-                    | Subtype::UiSky
-                    | Subtype::SkinAlbedo
-                    | Subtype::LandscapeDiffuse
-                    | Subtype::Glow
-                    | Subtype::SubsurfaceTint
-                    | Subtype::BacklightTint
-                    | Subtype::PbrSubsurface
-                    | Subtype::PbrFuzz
-                    | Subtype::HdrSky
-                    | Subtype::ComplexGrass
-            ) {
-                ENGINE_VERSION
-            } else if matches!(
-                st,
-                Subtype::LandscapeNormal
-                    | Subtype::SkinDetail
-                    | Subtype::DetailNormal
-                    | Subtype::SkinRfaos
-                    | Subtype::ComplexMaterial
-                    | Subtype::Msn
-                    | Subtype::SkinWet
-            ) {
-                "3.2.0"
-            } else {
+            // 3.5 enlarges a rounded-up source with the resolved edge (Note NS17), which reaches every sub-type but
+            // the cubemap.
+            let want = if st == Subtype::Cubemap {
                 "2.0.0"
+            } else {
+                ENGINE_VERSION
             };
             assert_eq!(encode_version(st), want, "{st:?}");
         }

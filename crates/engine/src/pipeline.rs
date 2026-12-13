@@ -418,7 +418,7 @@ fn prepare_then<T>(
     // Note DY: the helper's channel becomes the alpha, as the plan analysed it (Ruling 11: a cube returned above).
     if let Some(f) = &job.fill {
         let _span = profile::span(Timing::Fill);
-        crate::helper::apply_fill(&mut img, &mut info, f).map_err(fail(Stage::Load))?;
+        crate::helper::apply_fill(&mut img, &mut info, f, p).map_err(fail(Stage::Load))?;
     }
     let transfer = SourceTransfer::for_profile(&info, p);
     if crate::ops::complex_alpha_zero(p, info.has_alpha) {

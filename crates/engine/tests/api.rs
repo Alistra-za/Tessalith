@@ -212,23 +212,25 @@ mod legacy_effort {
             let conversion = Conversion::seed(record);
             let encoder = &record["profile"]["encoder"];
             let effort = encoder["effort"].as_str().unwrap();
+            // A record on an arm that has since moved reads as an older encode: `normal` (3.2.0) in 3.5 (Note NR3b),
+            // and every arm but the cubemap's (2.0.0, 3.2.0) in 3.5 (Note NS17).
+            let moved = conversion.original["encode_version"]
+                != engine::manifest::encode_version(conversion.profile.subtype);
             let (older, lower, property) = match conversion.profile.format {
-                // A `normal` record is on the 3.2.0 arm, which moved in 3.5 (Note NR3b).
                 Format::Bc7 => (
-                    matches!(effort, "veryfast" | "fast" | "slowest")
-                        || record["profile"]["subtype"] == "normal",
+                    matches!(effort, "veryfast" | "fast" | "slowest") || moved,
                     false,
                     "bc7",
                 ),
                 Format::Bc6hUf16 => (
-                    matches!(effort, "veryfast" | "fast" | "veryslow"),
+                    matches!(effort, "veryfast" | "fast" | "veryslow") || moved,
                     false,
                     "bc6h_uf16",
                 ),
-                Format::Bc1 => (false, false, "bc1"),
-                Format::Bc3 => (false, encoder["bc45_search_radius"] == "slowest", "bc3"),
-                Format::Bc4 => (false, encoder["bc45_search_radius"] == "slowest", "bc4"),
-                Format::Bc5 => (false, encoder["bc45_search_radius"] == "slowest", "bc5"),
+                Format::Bc1 => (moved, false, "bc1"),
+                Format::Bc3 => (moved, encoder["bc45_search_radius"] == "slowest", "bc3"),
+                Format::Bc4 => (moved, encoder["bc45_search_radius"] == "slowest", "bc4"),
+                Format::Bc5 => (moved, encoder["bc45_search_radius"] == "slowest", "bc5"),
                 other => panic!("{name}: unexpected format {other:?}"),
             };
             if name.ends_with("fast-preview") {

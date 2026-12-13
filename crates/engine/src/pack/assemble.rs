@@ -7,6 +7,7 @@
 use super::{common_size, same_aspect, ChannelSource, PackJob, PackSource};
 use crate::analyse::{code8, is_flat, FLAT_CODES};
 use crate::config::GraySource;
+use crate::filter::AxisEdge;
 use crate::image::{luma, Rgba32F, SourceInfo};
 use crate::load::{image_size, load_image, LoadError};
 use crate::resize::enlarge;
@@ -113,7 +114,10 @@ pub(crate) fn fit_source(
             (path.to_path_buf(), d.0, d.1),
         ]));
     }
-    Ok(enlarge(&src, to, weighted))
+    // shortcut: a smaller packed source is enlarged with clamped edges whatever `mips.edge` says; thread the job's
+    // edges through `assemble_into` if a seam is reported (Note NS17).
+    let clamp = (AxisEdge::Clamp, AxisEdge::Clamp);
+    Ok(enlarge(&src, to, weighted, clamp))
 }
 
 /// The analysis' grey test (`analyse.rs`): the whole R/G/B spread within 4 codes (same `code8` rounding).

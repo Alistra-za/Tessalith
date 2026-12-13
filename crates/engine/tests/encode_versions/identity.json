@@ -107,7 +107,7 @@
   "cov/textures/c/npot_1000_bc1.dds": {
     "format": "Bc1 { srgb: false }",
     "height": 1024,
-    "payload_sha256": "05ccd4b3843360b68218dddf9c27566e0fc695d56c33c78ace04e6f31ec8549c",
+    "payload_sha256": "87c715ae8543dd5aa56391f5a7cc357a6467cd85e02dca8b84dd250305486d14",
     "subtype": "diffuse",
     "width": 1024
   },

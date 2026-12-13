@@ -406,7 +406,7 @@ fn sixteen_bit_helper_fills_eight_bit_target() {
     assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
     let (mut img, mut info) = load_image(&j.input).unwrap();
     assert_eq!(info.bit_depth, 8);
-    apply_fill(&mut img, &mut info, f).unwrap();
+    apply_fill(&mut img, &mut info, f, &j.profile).unwrap();
     assert_eq!(info.bit_depth, 8);
     assert!(!info.is_float);
     assert!(info.has_alpha);
@@ -482,7 +482,7 @@ fn fill_size_changed_since_planning_fails_at_load() {
         .save(&f.source.path)
         .unwrap();
     let (mut img, mut info) = load_image(&j.input).unwrap();
-    let e = apply_fill(&mut img, &mut info, f).unwrap_err();
+    let e = apply_fill(&mut img, &mut info, f, &j.profile).unwrap_err();
     assert!(e.contains("size changed since planning"), "{e}");
     // The run's stamp check names the helper.
     let (s, ev) = run(p);
@@ -548,7 +548,7 @@ fn owner_skin_f_files_plan() {
         );
         let f = j.fill.as_ref().expect("x.png takes the fill");
         let (mut img, mut info) = load_image(&j.input).unwrap();
-        apply_fill(&mut img, &mut info, f).unwrap();
+        apply_fill(&mut img, &mut info, f, &j.profile).unwrap();
         assert!(
             img.px.iter().any(|p| p[3] < 1.0),
             "{}: alpha is all 1.0",
@@ -610,11 +610,119 @@ fn assigned_helper_of_another_size_is_resized() {
         assert_eq!(s.converted, 1, "{n}: {ev:#?}");
         let f = read_dds(&std::fs::read(out(d.path(), "x.dds")).unwrap()).unwrap();
         assert_eq!((f.width, f.height), (want, want), "{n}");
-        // The alpha ramp spans the whole width, whichever image was enlarged.
         let a = alpha(d.path(), "x.dds").1;
         let row = &a[(want as usize / 2) * want as usize..][..want as usize];
-        assert!(row[0] <= 8 && row[want as usize - 1] >= 240, "{n}: {row:?}");
-        assert!(row.windows(2).all(|w| w[0] <= w[1]), "{n}: {row:?}");
+        if n == 128 {
+            // The helper is the larger image and is not enlarged: its ramp spans the whole width.
+            assert!(row[0] <= 8 && row[want as usize - 1] >= 240, "{n}: {row:?}");
+            assert!(row.windows(2).all(|w| w[0] <= w[1]), "{n}: {row:?}");
+        } else {
+            // Note NS17: the 32 px ramp (0, 8, .. 248) is enlarged with the default wrap edge. Output texel 0 sits
+            // a quarter texel before the first centre: 248 + (0 - 248) * 0.75 = 62; the last, a quarter texel past
+            // the last centre: 248 + (0 - 248) * 0.25 = 186. A clamped enlarge gave 0 and 248.
+            let near = |i: usize, want: u8| row[i].abs_diff(want) <= 1;
+            assert!(near(0, 62) && near(63, 186), "{n}: {row:?}");
+            assert!(near(1, 2) && near(62, 246), "{n}: {row:?}");
+        }
+    }
+}
+
+/// Smallest red code of mip 0 of a written DDS.
+fn min_red(d: &Path, name: &str) -> u8 {
+    let f = read_dds(&std::fs::read(out(d, name)).unwrap()).unwrap();
+    let (w, h, r) = f.surfaces()[0].clone();
+    let px = decode_level_rgba(f.format, w, h, &f.data[r]).unwrap();
+    px.iter()
+        .map(|p| (p[0] * 255.0).round() as u8)
+        .min()
+        .unwrap()
+}
+
+/// A 64 px target whose red is a ramp of 4 per texel (0 to 252) and an opaque helper of twice its size: the target is
+/// enlarged to 128, so its smallest red is 0 with clamped edges and 1 with wrapped ones (texel 1 sits at source
+/// position 0.25; texel 0, wrapped to the far end, is 63).
+fn ramp_target_with_big_helper(d: &Path) {
+    rgb(d, "x.png");
+    ImageBuffer::from_pixel(2 * N, 2 * N, Luma([255u8]))
+        .save(at(d, "x_opacity.png"))
+        .unwrap();
+}
+
+/// What the plan analysed for `x.png` as its smallest red code, the cache's own filled analysis.
+fn planned_min_red(r: BatchRequest) -> u8 {
+    let cache = engine::session::AnalysisCache::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink, "helper-fill");
+    let p = Engine::new()
+        .unwrap()
+        .plan_cached(r, &rep, &CancelToken::default(), &cache)
+        .unwrap();
+    let a = cache
+        .analysis(job(&p, "x.png"))
+        .expect("the filled analysis is cached");
+    (a.channels[0].min * 255.0).round() as u8
+}
+
+/// Note NS17, Note M6: a rule on the filled alpha sets `mips.edge = wrap` on a target planned with `clamp`, so the
+/// plan loads again and enlarges with the edge the run uses. The plan analysed, and the run wrote, the wrap-enlarged
+/// image (smallest red 1), not the clamped one (0). Without the reload the plan would read the clamped image.
+#[test]
+fn a_rule_wrap_edge_reaches_the_planned_fill() {
+    let rule = "[[rules]]\nmatch = { alpha = \"constant255\" }\noverrides = { mips = { edge = \"wrap\" } }\n";
+    for (edge_rule, want) in [(rule, 1u8), ("", 0)] {
+        let d = tempfile::tempdir().unwrap();
+        ramp_target_with_big_helper(d.path());
+        toml(
+            d.path(),
+            &format!("[defaults]\nmips = {{ edge = \"clamp\" }}\n{OPACITY_ASSIGNED}\n{edge_rule}"),
+        );
+        let r = req(d.path(), Target::Cs, &RGBA8);
+        assert_eq!(
+            planned_min_red(r),
+            want,
+            "plan, rule: {}",
+            !edge_rule.is_empty()
+        );
+        let p = plan(d.path(), Target::Cs, &RGBA8);
+        assert_eq!(
+            job(&p, "x.png").profile.mips.edge,
+            if want == 1 {
+                MipEdge::Wrap
+            } else {
+                MipEdge::Clamp
+            }
+        );
+        let (s, ev) = run(p);
+        assert_eq!(s.converted, 1, "{ev:#?}");
+        assert_eq!(min_red(d.path(), "x.dds"), want, "run");
+    }
+}
+
+/// Note NR9, NS17: under `auto`, the meshes' hint (wrap) beats the ramp's seam ratio (clamp), and the plan's fill and
+/// the run agree on it: both enlarge with the wrap edge.
+#[test]
+fn an_edge_hint_under_auto_reaches_the_planned_fill() {
+    let key = "textures/a/x.dds";
+    let wrap_hint = engine::edge_evidence::EdgeEvidence {
+        u_wrap: Some(true),
+        v_wrap: Some(true),
+    };
+    for (hint, want) in [(Some(wrap_hint), 1u8), (None, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        ramp_target_with_big_helper(d.path());
+        toml(
+            d.path(),
+            &format!("[defaults]\nmips = {{ edge = \"auto\" }}\n{OPACITY_ASSIGNED}"),
+        );
+        let mk = || {
+            let mut r = req(d.path(), Target::Cs, &RGBA8);
+            r.edge_evidence.extend(hint.map(|e| (key.to_string(), e)));
+            r
+        };
+        assert_eq!(planned_min_red(mk()), want, "plan, hint: {hint:?}");
+        let (s, ev) = run(plan_of(mk()).0);
+        assert_eq!(s.converted, 1, "{ev:#?}");
+        assert_eq!(min_red(d.path(), "x.dds"), want, "run, hint: {hint:?}");
     }
 }
 

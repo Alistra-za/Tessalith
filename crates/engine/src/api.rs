@@ -3804,23 +3804,25 @@ impl Engine {
                 let set: &TextureSet = &read;
                 let split = split_for((set, f));
                 let gras_diffuse = gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
-                // Review 4 I2: the resolved profile may change `alpha.exr_straight` (a rule on the filled alpha), so the
-                // image is loaded again under the final setting: the analysed image is the one the run writes.
+                // Review 4 I2, Note NS17: the resolved profile may change `alpha.exr_straight` or what the fill's enlarge
+                // resolves its edges from (`mips.edge`, sub-type, mesh evidence), so the image is loaded again under the
+                // final profile: the analysed image is the one the run writes.
                 // shortcut: a second change is not chased (the filled alpha, which rules match, is the same under both
                 // settings); loop until stable if a rule ever reads RGB.
-                let mut straight = old.profile.alpha.exr_straight;
+                let mut later: Option<crate::config::Profile> = None;
                 let mut tries = 0;
                 let (mut job, a) = loop {
+                    let prof = later.as_ref().unwrap_or(&old.profile);
                     let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
-                    let key = fill_cache_key(&c.target, old.source, &c.fill, straight);
+                    let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
                     let (a, info) = match key.as_deref().and_then(|k| cache.fill(k, hints)) {
                         Some(hit) => hit,
                         None => {
                             stage.set(Stage::Load);
                             let (mut img, mut info) =
-                                crate::load::load_image_as(&c.target, straight)
+                                crate::load::load_image_as(&c.target, prof.alpha.exr_straight)
                                     .map_err(PlanFailure::Load)?;
-                            crate::helper::apply_fill(&mut img, &mut info, &c.fill)
+                            crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
                                 .map_err(PlanFailure::Pack)?;
                             cache.count_loads(2);
                             stage.set(Stage::Analyse);
@@ -3845,10 +3847,12 @@ impl Engine {
                         info: &info,
                     };
                     let job = resolve_file_with(&ctx, &facts, gras_diffuse);
-                    if job.profile.alpha.exr_straight == straight || tries == 1 {
+                    if crate::session::fill_shape(&job.profile) == crate::session::fill_shape(prof)
+                        || tries == 1
+                    {
                         break (job, a);
                     }
-                    straight = job.profile.alpha.exr_straight;
+                    later = Some(job.profile);
                     tries += 1;
                 };
                 drop(admitted);

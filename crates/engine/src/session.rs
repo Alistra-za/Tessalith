@@ -5,7 +5,7 @@ use crate::analyse::{code8, AnalyseHints, Analysis};
 use crate::analysis_store::AnalysisStore;
 use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
 use crate::codes::Warning;
-use crate::config::{Category, Format};
+use crate::config::{Category, Format, Profile};
 use crate::dds::{dds_bytes, read_dds};
 use crate::decode::{decode_level, Decoded};
 use crate::events::{NullSink, Reporter, Stage};
@@ -126,17 +126,36 @@ pub fn pack_cache_key(pk: &PackJob) -> Option<String> {
 }
 
 /// The key of a filled target's analysis (Note FM31): the target and the helper with their stamps, the fill's own
-/// settings and the EXR straight-alpha setting the target was loaded under. `None` when either file has no stamp.
+/// settings, and what of `p` shapes the filled image: the EXR straight-alpha setting the target was loaded under, and
+/// the `mips.edge` setting, sub-type and mesh evidence its enlarge resolves its edges from (Note NS17; the setting,
+/// not the resolved edges, since the key is built before any image loads). `None` when either file has no stamp.
 pub fn fill_cache_key(
     target: &Path,
     target_stamp: Option<SourceStamp>,
     fill: &FillJob,
-    straight: bool,
+    p: &Profile,
 ) -> Option<String> {
     let stamps = (target_stamp?, fill.source.stamp?);
-    sha256_json(&(target, stamps, fill, straight))
+    sha256_json(&(target, stamps, fill, fill_shape(p)))
         .ok()
         .map(|k| format!("fill:{k}"))
+}
+
+/// What of `p` shapes a filled image ([`fill_cache_key`]); the plan loads again when it changes.
+pub(crate) fn fill_shape(
+    p: &Profile,
+) -> (
+    bool,
+    crate::config::MipEdge,
+    crate::config::Subtype,
+    Option<crate::edge_evidence::EdgeEvidence>,
+) {
+    (
+        p.alpha.exr_straight,
+        p.mips.edge,
+        p.subtype,
+        p.edge_evidence,
+    )
 }
 
 impl AnalysisCache {
@@ -271,7 +290,7 @@ impl AnalysisCache {
             .filter_map(pack_cache_key)
             .chain(plan.jobs.iter().filter_map(|j| {
                 let fill = j.fill.as_ref()?;
-                fill_cache_key(&j.input, j.source, fill, j.profile.alpha.exr_straight)
+                fill_cache_key(&j.input, j.source, fill, &j.profile)
             }))
             .collect();
         lock(&self.packs).retain(|k, _| keep.contains(k));
@@ -313,7 +332,7 @@ impl AnalysisCache {
             return None;
         }
         if let Some(fill) = &job.fill {
-            let key = fill_cache_key(&job.input, job.source, fill, job.profile.alpha.exr_straight)?;
+            let key = fill_cache_key(&job.input, job.source, fill, &job.profile)?;
             return lock(&self.packs)
                 .get(&key)
                 .map(|e| read(&e.analysis, &e.info));

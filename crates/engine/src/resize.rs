@@ -7,6 +7,7 @@
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
 //! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job).
 use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
+use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::mips;
 use crate::ops::Work;
@@ -126,8 +127,9 @@ pub(crate) fn plan_references(
     }
 }
 
-/// One axis resampled to `n` texels by linear interpolation, texel-centre aligned, edges clamped.
-fn lerp_axis(img: &Rgba32F, n: u32, along_x: bool) -> Rgba32F {
+/// One axis resampled to `n` texels by linear interpolation, texel-centre aligned; past the ends the taps clamp or
+/// wrap by `edge`.
+fn lerp_axis(img: &Rgba32F, n: u32, along_x: bool, edge: AxisEdge) -> Rgba32F {
     let (w, h) = (img.width, img.height);
     let len = if along_x { w } else { h };
     if n == len {
@@ -136,9 +138,19 @@ fn lerp_axis(img: &Rgba32F, n: u32, along_x: bool) -> Rgba32F {
     let last = f64::from(len - 1);
     let taps: Vec<(u32, u32, f32)> = (0..n)
         .map(|i| {
-            let s = ((f64::from(i) + 0.5) * f64::from(len) / f64::from(n) - 0.5).clamp(0.0, last);
-            let i0 = s.floor() as u32;
-            (i0, (i0 + 1).min(len - 1), (s - f64::from(i0)) as f32)
+            let s = (f64::from(i) + 0.5) * f64::from(len) / f64::from(n) - 0.5;
+            match edge {
+                AxisEdge::Clamp => {
+                    let s = s.clamp(0.0, last);
+                    let i0 = s.floor() as u32;
+                    (i0, (i0 + 1).min(len - 1), (s - f64::from(i0)) as f32)
+                }
+                AxisEdge::Wrap => {
+                    let f = s.floor();
+                    let i0 = f.rem_euclid(f64::from(len)) as u32;
+                    (i0, (i0 + 1) % len, (s - f) as f32)
+                }
+            }
         })
         .collect();
     let (ow, oh) = if along_x { (n, h) } else { (w, n) };
@@ -171,9 +183,17 @@ fn lerp_axis(img: &Rgba32F, n: u32, along_x: bool) -> Rgba32F {
 }
 
 /// `img` enlarged to `to` (each side ≥ the source's) by linear interpolation on all four channels; with `weighted`,
-/// RGB is interpolated premultiplied by alpha, and where the interpolated alpha is 0 the plain RGB is kept.
-pub(crate) fn enlarge(img: &Rgba32F, to: (u32, u32), weighted: bool) -> Rgba32F {
-    let lerp = |src: &Rgba32F| lerp_axis(&lerp_axis(src, to.0, true), to.1, false);
+/// RGB is interpolated premultiplied by alpha, and where the interpolated alpha is 0 the plain RGB is kept. `edges`
+/// (across, down) say whether each axis clamps or wraps past its ends (Note NS17). Cost: allocates a tap table and
+/// one image per axis; no per-texel allocation.
+pub(crate) fn enlarge(
+    img: &Rgba32F,
+    to: (u32, u32),
+    weighted: bool,
+    edges: (AxisEdge, AxisEdge),
+) -> Rgba32F {
+    let lerp =
+        |src: &Rgba32F| lerp_axis(&lerp_axis(src, to.0, true, edges.0), to.1, false, edges.1);
     if !weighted {
         return lerp(img);
     }
@@ -214,7 +234,9 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     }
     let grown = (to.0.max(w), to.1.max(h));
     if grown != (w, h) {
-        work.img = enlarge(&work.img, grown, weighted);
+        // Note NS17: the source's own edges; the down path resolves the grown image's again (LX5).
+        let edges = mips::resolve_edges(&work.img, p);
+        work.img = enlarge(&work.img, grown, weighted, edges);
     }
     let down = grown != to;
     if down {
@@ -256,7 +278,6 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
 mod tests {
     use super::*;
     use crate::config::*;
-    use crate::filter::AxisEdge;
     use crate::image::Rgba32F;
     use crate::mips::tests::footprint_clamped;
     use crate::mips::{area_resample, build_chain};
@@ -389,12 +410,18 @@ mod tests {
         );
     }
 
+    const CLAMP: (AxisEdge, AxisEdge) = (AxisEdge::Clamp, AxisEdge::Clamp);
+    const WRAP: (AxisEdge, AxisEdge) = (AxisEdge::Wrap, AxisEdge::Wrap);
+
     #[test]
     fn enlarge_keeps_a_constant_image_constant() {
         let c = [0.25, 0.5, 0.75, 0.4];
         let img = Rgba32F::new(5, 3, c);
-        assert!(enlarge(&img, (8, 4), false).px.iter().all(|p| *p == c));
-        for p in &enlarge(&img, (8, 4), true).px {
+        assert!(enlarge(&img, (8, 4), false, CLAMP)
+            .px
+            .iter()
+            .all(|p| *p == c));
+        for p in &enlarge(&img, (8, 4), true, CLAMP).px {
             assert!(p.iter().zip(c).all(|(a, b)| (a - b).abs() < 1e-6), "{p:?}");
         }
         // One axis grows, the other shrinks: 31x20 is written 32x16, still constant.
@@ -417,14 +444,78 @@ mod tests {
     fn enlarge_is_linear_and_weighted_by_alpha() {
         let mut img = Rgba32F::new(2, 1, [0.0, 0.0, 0.0, 1.0]);
         img.px[1] = [1.0, 1.0, 1.0, 1.0];
-        let out = enlarge(&img, (4, 1), false);
+        let out = enlarge(&img, (4, 1), false, CLAMP);
         let r: Vec<f32> = out.px.iter().map(|p| p[0]).collect();
         assert_eq!(r, [0.0, 0.25, 0.75, 1.0]);
         img.px[1] = [1.0, 1.0, 1.0, 0.0];
-        let out = enlarge(&img, (4, 1), true);
+        let out = enlarge(&img, (4, 1), true, CLAMP);
         assert!(out.px[..3].iter().all(|p| p[0] == 0.0), "{:?}", out.px);
         assert_eq!(out.px[3], [1.0, 1.0, 1.0, 0.0]);
         assert!(close(out.px[1][3], 0.75));
+    }
+
+    /// Note NS17: Wrap blends the far edge in. Texel 0 sits 0.25 texels before texel 0's centre, so it is a quarter of
+    /// the way from texel 1 (wrapped) to texel 0: 0.25; Clamp gives 0.0.
+    #[test]
+    fn enlarge_with_wrap_blends_the_far_edge() {
+        let mut img = Rgba32F::new(2, 1, [0.0, 0.0, 0.0, 1.0]);
+        img.px[1] = [1.0, 1.0, 1.0, 1.0];
+        let r = |e| -> Vec<f32> {
+            enlarge(&img, (4, 1), false, e)
+                .px
+                .iter()
+                .map(|p| p[0])
+                .collect()
+        };
+        assert_eq!(r(WRAP), [0.25, 0.25, 0.75, 0.75]);
+        assert_eq!(r(CLAMP)[0], 0.0);
+        // Each axis takes its own edge; the image has one row, so only the across edge shows.
+        assert_eq!(r((AxisEdge::Wrap, AxisEdge::Clamp)), r(WRAP));
+        assert_eq!(r((AxisEdge::Clamp, AxisEdge::Wrap)), r(CLAMP));
+    }
+
+    /// A guard: a clamped enlarge keeps the bytes it had before it took edges (hash taken on the old code).
+    #[test]
+    fn enlarge_with_clamp_is_unchanged() {
+        let out = enlarge(&rnd_image(3, 2, 7), (5, 4), false, CLAMP);
+        let hash = out
+            .px
+            .iter()
+            .flatten()
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+                (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+            });
+        assert_eq!(hash, 5_910_494_635_672_167_307);
+    }
+
+    /// Note NS17: a 31x31 gradient written at 32x32 with `mips.edge = wrap` is enlarged with wrapped edges, so output
+    /// column 0 blends in the source's last column, as the hand reference does: texel 0 sits 1/64 texel before the
+    /// first centre, so it is 63/64 of the way from column 30 (1.0) to column 0 (0.0).
+    #[test]
+    fn a_rounded_up_wrap_source_blends_its_far_edge() {
+        let mut img = Rgba32F::new(31, 31, [0.0, 0.0, 0.0, 1.0]);
+        for (i, px) in img.px.iter_mut().enumerate() {
+            px[..3].fill((i % 31) as f32 / 30.0);
+        }
+        let run = |edge| {
+            let mut p = profile(Subtype::GenericData);
+            p.mips.edge = edge;
+            assert_eq!(target_dims((31, 31), &p), (32, 32));
+            let mut w = work(img.clone(), Domain::Stored, false);
+            resize_work(&mut w, &p);
+            w.img
+        };
+        let (wrap, clamp) = (run(MipEdge::Wrap), run(MipEdge::Clamp));
+        assert_eq!(clamp.at(0, 5)[0], 0.0);
+        for y in [0, 5, 31] {
+            assert!(
+                close(wrap.at(0, y)[0], 1.0 - 63.0 / 64.0),
+                "{:?}",
+                wrap.at(0, y)
+            );
+        }
+        // The inner texels do not depend on the far edge.
+        assert_eq!(wrap.at(10, 5)[0], clamp.at(10, 5)[0]);
     }
 
     #[test]
@@ -597,7 +688,7 @@ mod tests {
         p.mips.filter = MipFilter::Kaiser;
         p.mips.edge = MipEdge::Auto;
         assert_eq!(target_dims((31, 20), &p), (32, 16));
-        let grown = enlarge(&img, (32, 20), false);
+        let grown = enlarge(&img, (32, 20), false, CLAMP);
         assert_eq!(mips::seam_ratio(&img, false), 3.0);
         assert_eq!(mips::seam_ratio(&grown, false), 1.505859375);
         let (ex, ey) = mips::resolve_edges(&grown, &p);
@@ -814,7 +905,7 @@ mod tests {
         let mut w = work(img.clone(), Domain::LinearLight, false);
         resize_work(&mut w, &p);
         assert_eq!((w.img.width, w.img.height), (32, 16));
-        let grown = enlarge(&img, (32, 20), false);
+        let grown = enlarge(&img, (32, 20), false, CLAMP);
         let b = crate::mip_metrics::footprint_bounds(&grown, (32, 16));
         let plain = crate::filter::resample_rgb(
             &grown,
