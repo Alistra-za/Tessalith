@@ -97,16 +97,18 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         Subtype::DetailNormal => "3.2.0",
         // Advanced Skin detail needs a unit base even with Keep (Note LA6).
         Subtype::SkinDetail => "3.2.0",
+        // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
+        Subtype::Normal => ENGINE_VERSION,
         // Keep carries authored normal length and bakes angular spread (Note LA). 3.2 also gives these, and the two
         // above, the per-type BC7 settings (Note LR, LR8).
-        Subtype::Normal
-        | Subtype::LandscapeNormal
+        Subtype::LandscapeNormal
         | Subtype::CoatNormal
         | Subtype::Rmaos
         | Subtype::SkinRfaos
         | Subtype::ComplexMaterial => "3.2.0",
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
-        Subtype::PbrNormal => "3.4.0",
+        // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b).
+        Subtype::PbrNormal => ENGINE_VERSION,
     }
 }
 
@@ -1032,11 +1034,12 @@ mod tests {
             // Mitchell change; not the cubemap (Q2).
             // 3.5 fills the colour under alpha 0 smoothly (Note NQ11), which changes complex grass, a built-in
             // cutout (X12).
-            let want = if st == Subtype::PbrNormal {
-                "3.4.0"
-            } else if matches!(
+            // 3.5 weights a Vanilla opaque `normal` and a PBR Landscape `pbr_normal` (Note NR3b).
+            let want = if matches!(
                 st,
-                Subtype::PbrEmissive
+                Subtype::Normal
+                    | Subtype::PbrNormal
+                    | Subtype::PbrEmissive
                     | Subtype::Diffuse
                     | Subtype::PbrAlbedo
                     | Subtype::UiSky
@@ -1053,8 +1056,7 @@ mod tests {
                 ENGINE_VERSION
             } else if matches!(
                 st,
-                Subtype::Normal
-                    | Subtype::LandscapeNormal
+                Subtype::LandscapeNormal
                     | Subtype::Rmaos
                     | Subtype::SkinDetail
                     | Subtype::DetailNormal

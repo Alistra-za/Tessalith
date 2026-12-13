@@ -866,6 +866,18 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         put(d.path(), rel, img);
     }
     normal_fixture(d.path());
+    // Note NR3b: an opaque `normal` (alpha removed) takes the weighted route on Vanilla too.
+    put(
+        d.path(),
+        "textures/vn/opaque_n.png",
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
+            let (dx, dy) = ((f64::from(x) - 31.5) / 40.0, (f64::from(y) - 31.5) / 40.0);
+            let (nx, ny) = (0.6 * dx, 0.6 * dy);
+            let nz = (1.0 - nx * nx - ny * ny).sqrt();
+            Rgb([nx, ny, nz].map(|c| (127.5 + 127.5 * c).round() as u8))
+        })),
+    );
+    sets.push("file:**/vn/opaque_n.png.subtype=normal".into());
     let guarded = || {
         Subtype::ALL
             .into_iter()
@@ -925,6 +937,25 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "sub-types with a vanilla encode-input pin"
     );
     identity.extend(identity_entries(d.path(), "vanilla/", &vanilla));
+    let vrecords = engine::manifest::Manifest::at(&out_dir(d.path(), "vanilla/"))
+        .read()
+        .unwrap();
+    let vn = &vrecords["textures/vn/opaque_n.dds"].raw;
+    assert_eq!(
+        (
+            &vn["profile"]["target"],
+            &vn["profile"]["subtype"],
+            &vn["profile"]["alpha"]["policy"],
+            &vn["encoders"]["bc7e_fixes"],
+        ),
+        (
+            &json!("vanilla"),
+            &json!("normal"),
+            &json!("remove"),
+            &json!("bc7e-r1-nm")
+        ),
+        "{vn:#}"
+    );
     observed.extend(vanilla);
 
     // Note NG5: production Max needs both the input fingerprint and the strict written payload pin.

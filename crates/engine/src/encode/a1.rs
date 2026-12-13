@@ -71,9 +71,8 @@ fn terrain(game_path: &str) -> bool {
 }
 
 /// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
-/// conditions (BC7, linear, not under `textures/terrain/`, not under the Landscape shader pick; either target, and a
-/// PBR Landscape `pbr_normal` is admitted, Note NR3b), else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or
-/// `complex_material`, else `Std` (every non-BC7 output included).
+/// conditions (BC7, not perceptual, not under `textures/terrain/`, no Landscape shader pick; any target, Note NR3b),
+/// else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included).
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     let p = &job.profile;
     if p.format != Format::Bc7 {

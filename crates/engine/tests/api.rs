@@ -213,8 +213,10 @@ mod legacy_effort {
             let encoder = &record["profile"]["encoder"];
             let effort = encoder["effort"].as_str().unwrap();
             let (older, lower, property) = match conversion.profile.format {
+                // A `normal` record is on the 3.2.0 arm, which moved in 3.5 (Note NR3b).
                 Format::Bc7 => (
-                    matches!(effort, "veryfast" | "fast" | "slowest"),
+                    matches!(effort, "veryfast" | "fast" | "slowest")
+                        || record["profile"]["subtype"] == "normal",
                     false,
                     "bc7",
                 ),

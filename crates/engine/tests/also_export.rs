@@ -1949,6 +1949,9 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         ] {
             twin[key] = old[key].clone();
         }
+        // The twin stays current: an older arm would keep it and stop the copy (the `normal` arm moved in 3.5, NR3b).
+        twin["encode_version"] =
+            engine::manifest::encode_version(engine::config::Subtype::Normal).into();
         twin["output_sha256"] = serde_json::json!(other);
         twin.as_object_mut().unwrap().remove("spelling").unwrap();
         twin["encoders"]["bc7e_patch"] = PATCH.into();

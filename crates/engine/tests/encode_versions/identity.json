@@ -531,6 +531,13 @@
     "subtype": "rmaos",
     "width": 32
   },
+  "textures/vn/opaque_n.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "2e5266d658abaa6ffd15ed5b59542af0d468f882df324081707bd991e7e0a88a",
+    "subtype": "normal",
+    "width": 64
+  },
   "vanilla/textures/h/backlight_tint.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
@@ -698,5 +705,12 @@
     "payload_sha256@avx2": "07c8fe7460a326996db3a1266b406efa409491c90d3f521414298b8ea95b7216",
     "subtype": "normal",
     "width": 32
+  },
+  "vanilla/textures/vn/opaque_n.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "2e5266d658abaa6ffd15ed5b59542af0d468f882df324081707bd991e7e0a88a",
+    "subtype": "normal",
+    "width": 64
   }
 }

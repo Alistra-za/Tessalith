@@ -167,6 +167,10 @@
     "sha256": "dc7a74fcb15aa507e5c01ad9183322d87bb44d617df10fd7ccb6b076087455fb",
     "subtype": "rmaos"
   },
+  "textures/vn/opaque_n.dds": {
+    "sha256": "657d2215baf59c2019e6f71f4572d3050e7dd7364445a6b89b512ae7feaf5615",
+    "subtype": "normal"
+  },
   "vanilla/textures/h/backlight_tint.dds": {
     "sha256": "928c006265adc11ecb3053384d08aded506203debf4f9be9592109fd033a991a",
     "subtype": "backlight_tint"
@@ -261,6 +265,10 @@
   },
   "vanilla/textures/rnm/iron_n.dds": {
     "sha256": "2de000a68f17164a59df2e953b6c716e8b856aff2ed463449a0995ebbf776f30",
+    "subtype": "normal"
+  },
+  "vanilla/textures/vn/opaque_n.dds": {
+    "sha256": "512205d516be2d682b630f458c4da9b770c2530684345ab953a7787d0b933c3e",
     "subtype": "normal"
   }
 }

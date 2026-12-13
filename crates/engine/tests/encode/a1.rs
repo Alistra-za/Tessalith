@@ -408,7 +408,7 @@ fn a_vanilla_opaque_normal_takes_the_weights() {
     assert_weighted("vanilla normal+remove", &c);
 }
 
-/// Note NR3b: a PBR Landscape pick no longer excludes `pbr_normal` (CS-only, Q6: no measurement).
+/// Note NR3b: a PBR Landscape pick does not exclude `pbr_normal`.
 #[test]
 fn a_pbr_landscape_normal_takes_the_weights() {
     let c = convert_at(
