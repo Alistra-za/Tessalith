@@ -2,14 +2,16 @@
 //!
 //! Texels whose alpha rounds to 8-bit code 0 carry no meaningful colour, but mip filtering and
 //! bilinear sampling would otherwise blend that garbage into visible neighbours. They are given
-//! colour pulled from a push-pull pyramid built only from visible texels. Alpha is never touched.
+//! colour from a push-pull pyramid built only from visible texels, pulled by bilinear sampling of
+//! the parent level so the fill varies smoothly instead of in 2x2 blocks (Note NQ11). Alpha is
+//! never touched.
 use crate::image::Rgba32F;
 
-/// One coarser pyramid level; `rgb[i]` is meaningful only where `filled[i]`.
-struct Level {
+/// One pyramid level of `N` channels; `px[i]` is meaningful only where `filled[i]`.
+struct Level<const N: usize> {
     w: usize,
     h: usize,
-    rgb: Vec<[f32; 3]>,
+    px: Vec<[f32; N]>,
     filled: Vec<bool>,
 }
 
@@ -18,112 +20,8 @@ fn visible(a: f32) -> bool {
     (a * 255.0).round() >= 1.0
 }
 
-/// Mean RGB of the filled texels among the (up to) 2x2 children of coarse texel `(x, y)`.
-/// Children beyond the edge of an odd-sized parent are skipped, so every parent texel is
-/// covered exactly once and no source texel is dropped.
-fn push_texel(
-    x: usize,
-    y: usize,
-    pw: usize,
-    ph: usize,
-    child: impl Fn(usize) -> Option<[f32; 3]>,
-) -> Option<[f32; 3]> {
-    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
-    for sy in (y * 2)..(y * 2 + 2).min(ph) {
-        for sx in (x * 2)..(x * 2 + 2).min(pw) {
-            if let Some(c) = child(sy * pw + sx) {
-                for (s, v) in sum.iter_mut().zip(c) {
-                    *s += v;
-                }
-                n += 1.0;
-            }
-        }
-    }
-    (n > 0.0).then(|| sum.map(|v| v / n))
-}
-
-/// Replace the RGB of every texel whose alpha rounds to code 0 with colour from the nearest
-/// coarser level of a push-pull pyramid built from visible texels. Alpha is never changed.
-///
-/// An image with no visible texel (including an empty one) is left unchanged: there is no
-/// colour to propagate, and inventing one would be a guess. Any size is accepted, including
-/// non-power-of-two and 1x1.
-///
-/// Memory: level 0 is read and written in place in `img`; only the coarser levels (about a
-/// third of the image, 13 bytes per texel) are allocated.
-pub fn dilate_under_zero_alpha(img: &mut Rgba32F) {
-    if !img.px.iter().any(|p| visible(p[3])) {
-        return;
-    }
-    let (w0, h0) = (img.width as usize, img.height as usize);
-
-    // push: mean of the visible children, down to 1x1
-    let mut levels: Vec<Level> = Vec::new();
-    let (mut pw, mut ph) = (w0, h0);
-    while pw > 1 || ph > 1 {
-        let (w, h) = (pw.div_ceil(2), ph.div_ceil(2));
-        let mut rgb = vec![[0.0f32; 3]; w * h];
-        let mut filled = vec![false; w * h];
-        for y in 0..h {
-            for x in 0..w {
-                let c = match levels.last() {
-                    None => push_texel(x, y, pw, ph, |i| {
-                        let p = img.px[i];
-                        visible(p[3]).then_some([p[0], p[1], p[2]])
-                    }),
-                    Some(prev) => {
-                        push_texel(x, y, pw, ph, |i| prev.filled[i].then_some(prev.rgb[i]))
-                    }
-                };
-                if let Some(c) = c {
-                    rgb[y * w + x] = c;
-                    filled[y * w + x] = true;
-                }
-            }
-        }
-        levels.push(Level { w, h, rgb, filled });
-        (pw, ph) = (w, h);
-    }
-
-    // pull: fill empty texels from the parent, coarse to fine
-    // (the 1x1 top is filled because at least one texel is visible)
-    for l in (0..levels.len().saturating_sub(1)).rev() {
-        let (lo, hi) = levels.split_at_mut(l + 1);
-        let (cur, parent) = (&mut lo[l], &hi[0]);
-        for y in 0..cur.h {
-            for x in 0..cur.w {
-                let i = y * cur.w + x;
-                if !cur.filled[i] {
-                    cur.rgb[i] = parent.rgb[(y / 2) * parent.w + x / 2];
-                    cur.filled[i] = true;
-                }
-            }
-        }
-    }
-    // A 1x1 image has no pyramid: its single texel is visible here, so there is nothing to fill.
-    if let Some(first) = levels.first() {
-        for y in 0..h0 {
-            for x in 0..w0 {
-                let p = &mut img.px[y * w0 + x];
-                if !visible(p[3]) {
-                    let c = first.rgb[(y / 2) * first.w + x / 2];
-                    p[..3].copy_from_slice(&c);
-                }
-            }
-        }
-    }
-}
-
-/// One pyramid level of `push_pull_fill`: all four channels, `filled[i]` marks meaningful texels.
-struct Level4 {
-    w: usize,
-    h: usize,
-    px: Vec<[f32; 4]>,
-    filled: Vec<bool>,
-}
-
 /// Bilinear sample of a fully filled level at fractional texel coordinates, clamped to its edges.
-fn sample_bilinear(l: &Level4, fx: f32, fy: f32) -> [f32; 4] {
+fn sample_bilinear<const N: usize>(l: &Level<N>, fx: f32, fy: f32) -> [f32; N] {
     let (x0f, y0f) = (fx.floor(), fy.floor());
     let (tx, ty) = (fx - x0f, fy - y0f);
     let cl = |v: f32, n: usize| (v as isize).clamp(0, n as isize - 1) as usize;
@@ -133,7 +31,7 @@ fn sample_bilinear(l: &Level4, fx: f32, fy: f32) -> [f32; 4] {
         cl(y0f, l.h),
         cl(y0f + 1.0, l.h),
     );
-    let mut out = [0.0f32; 4];
+    let mut out = [0.0f32; N];
     for (c, o) in out.iter_mut().enumerate() {
         let top = l.px[ya * l.w + xa][c] * (1.0 - tx) + l.px[ya * l.w + xb][c] * tx;
         let bot = l.px[yb * l.w + xa][c] * (1.0 - tx) + l.px[yb * l.w + xb][c] * tx;
@@ -142,34 +40,36 @@ fn sample_bilinear(l: &Level4, fx: f32, fy: f32) -> [f32; 4] {
     out
 }
 
-/// Fill every texel where `valid` is false (all four channels) by masked push-pull with a
-/// smooth pull: each coarser level holds the mean of its valid 2x2 children (children past an
-/// odd edge are skipped), and an unfilled texel takes the bilinear sample of its parent level at
-/// `((x + 0.5) / 2 - 0.5, (y + 0.5) / 2 - 0.5)`, so the fill varies smoothly instead of in blocks.
-///
-/// Valid texels are never written. Returns false, leaving `img` unchanged, when no texel is valid.
-/// Panics if `valid.len()` differs from the texel count.
-pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
-    assert_eq!(valid.len(), img.px.len(), "valid mask size mismatch");
-    if !valid.iter().any(|&v| v) {
-        return false;
-    }
-    let (w0, h0) = (img.width as usize, img.height as usize);
+/// Coordinate in the parent level of texel `v` of the finer one.
+fn parent_xy(v: usize) -> f32 {
+    (v as f32 + 0.5) / 2.0 - 0.5
+}
 
-    let mut levels: Vec<Level4> = Vec::new();
+/// The push-pull pyramid of a `w0` x `h0` image whose valid texels are `base(i)`, filled coarse to
+/// fine. Each coarser level holds the mean of its valid 2x2 children (children past an odd edge are
+/// skipped, so every texel is counted once), and an empty texel takes the bilinear sample of its
+/// parent. The last level is 1x1. Empty when the image is 1x1 or smaller.
+///
+/// The caller guarantees one valid texel; the 1x1 top is filled because of it.
+fn fill_pyramid<const N: usize>(
+    w0: usize,
+    h0: usize,
+    base: impl Fn(usize) -> Option<[f32; N]>,
+) -> Vec<Level<N>> {
+    let mut levels: Vec<Level<N>> = Vec::new();
     let (mut pw, mut ph) = (w0, h0);
     while pw > 1 || ph > 1 {
         let (w, h) = (pw.div_ceil(2), ph.div_ceil(2));
-        let mut px = vec![[0.0f32; 4]; w * h];
+        let mut px = vec![[0.0f32; N]; w * h];
         let mut filled = vec![false; w * h];
         for y in 0..h {
             for x in 0..w {
-                let (mut sum, mut n) = ([0.0f32; 4], 0.0f32);
+                let (mut sum, mut n) = ([0.0f32; N], 0.0f32);
                 for sy in (y * 2)..(y * 2 + 2).min(ph) {
                     for sx in (x * 2)..(x * 2 + 2).min(pw) {
                         let i = sy * pw + sx;
                         let c = match levels.last() {
-                            None => valid[i].then_some(img.px[i]),
+                            None => base(i),
                             Some(prev) => prev.filled[i].then_some(prev.px[i]),
                         };
                         if let Some(c) = c {
@@ -186,12 +86,10 @@ pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
                 }
             }
         }
-        levels.push(Level4 { w, h, px, filled });
+        levels.push(Level { w, h, px, filled });
         (pw, ph) = (w, h);
     }
 
-    // pull, coarse to fine; the 1x1 top is filled because a texel is valid
-    let parent_xy = |v: usize| (v as f32 + 0.5) / 2.0 - 0.5;
     for l in (0..levels.len().saturating_sub(1)).rev() {
         let (lo, hi) = levels.split_at_mut(l + 1);
         let (cur, parent) = (&mut lo[l], &hi[0]);
@@ -205,6 +103,53 @@ pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
             }
         }
     }
+    levels
+}
+
+/// Replace the RGB of every texel whose alpha rounds to code 0 with the smooth push-pull fill of the
+/// visible texels (Note NQ11). Alpha and visible RGB are never changed.
+///
+/// An image with no visible texel (including an empty one) is left unchanged: there is no
+/// colour to propagate, and inventing one would be a guess. Any size is accepted, including
+/// non-power-of-two and 1x1.
+///
+/// Memory: level 0 is read and written in place in `img`; only the coarser levels (about a
+/// third of the image, 13 bytes per texel) are allocated.
+pub fn dilate_under_zero_alpha(img: &mut Rgba32F) {
+    if !img.px.iter().any(|p| visible(p[3])) {
+        return;
+    }
+    let (w0, h0) = (img.width as usize, img.height as usize);
+    let levels = fill_pyramid::<3>(w0, h0, |i| {
+        let p = img.px[i];
+        visible(p[3]).then_some([p[0], p[1], p[2]])
+    });
+    // A 1x1 image has no pyramid: its single texel is visible here, so there is nothing to fill.
+    if let Some(first) = levels.first() {
+        for y in 0..h0 {
+            for x in 0..w0 {
+                let p = &mut img.px[y * w0 + x];
+                if !visible(p[3]) {
+                    let c = sample_bilinear(first, parent_xy(x), parent_xy(y));
+                    p[..3].copy_from_slice(&c);
+                }
+            }
+        }
+    }
+}
+
+/// Fill every texel where `valid` is false (all four channels) by masked push-pull with the smooth
+/// pull of `fill_pyramid`, so the fill varies smoothly instead of in blocks.
+///
+/// Valid texels are never written. Returns false, leaving `img` unchanged, when no texel is valid.
+/// Panics if `valid.len()` differs from the texel count.
+pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
+    assert_eq!(valid.len(), img.px.len(), "valid mask size mismatch");
+    if !valid.iter().any(|&v| v) {
+        return false;
+    }
+    let (w0, h0) = (img.width as usize, img.height as usize);
+    let levels = fill_pyramid::<4>(w0, h0, |i| valid[i].then_some(img.px[i]));
     if let Some(first) = levels.first() {
         for y in 0..h0 {
             for x in 0..w0 {
@@ -216,7 +161,6 @@ pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
     }
     true
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +407,60 @@ mod tests {
         dilate_under_zero_alpha(&mut img);
         assert!(img.at(1, 0)[0] > img.at(1, 0)[2]);
         assert!(img.at(14, 0)[2] > img.at(14, 0)[0]);
+    }
+
+    #[test]
+    fn zero_alpha_fill_has_no_blocks() {
+        // Blocks of equal RGB are the nearest-parent pull; a smooth pull never repeats a texel (Note NQ11).
+        let mut img = Rgba32F::new(16, 16, [0.0; 4]);
+        *img.at_mut(0, 0) = [1.0, 0.0, 0.0, 1.0];
+        *img.at_mut(15, 15) = [0.0, 0.0, 1.0, 1.0];
+        dilate_under_zero_alpha(&mut img);
+        for y in 4..12 {
+            for x in 0..15 {
+                assert_ne!(
+                    img.at(x, y)[..3],
+                    img.at(x + 1, y)[..3],
+                    "equal pair at ({x},{y})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_alpha_fill_matches_push_pull_on_rgb() {
+        let (w, h) = (13u32, 7u32);
+        let mut img = Rgba32F::new(w, h, [0.0; 4]);
+        for y in 0..h {
+            for x in 0..w {
+                let a = if (x * 5 + y * 3) % 7 == 0 { 0.5 } else { 0.0 };
+                *img.at_mut(x, y) = [
+                    x as f32 / 13.0,
+                    y as f32 / 7.0,
+                    ((x * y) % 5) as f32 / 5.0,
+                    a,
+                ];
+            }
+        }
+        let valid: Vec<bool> = img.px.iter().map(|p| visible(p[3])).collect();
+        let mut want = img.clone();
+        assert!(push_pull_fill(&mut want, &valid));
+        let before = img.clone();
+        dilate_under_zero_alpha(&mut img);
+        for i in 0..img.px.len() {
+            for c in 0..3 {
+                assert_eq!(
+                    img.px[i][c].to_bits(),
+                    want.px[i][c].to_bits(),
+                    "texel {i} ch {c}"
+                );
+            }
+            assert_eq!(
+                img.px[i][3].to_bits(),
+                before.px[i][3].to_bits(),
+                "alpha {i}"
+            );
+        }
     }
 
     #[test]

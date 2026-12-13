@@ -42,7 +42,7 @@
     },
     "bc3_cutout": {
       "no_level": false,
-      "payload_sha256": "46d06277d4fee5961ab55e975e3eb9d4d280e6ae35d15044ddc3655832bd1633"
+      "payload_sha256": "17206101e21e3d6c26df096166724f0a4602f67c30bc2976275073bbd8a7b91e"
     },
     "bc3_subsurface_data_alpha": {
       "no_level": false,
@@ -62,7 +62,7 @@
     },
     "bc7_cutout": {
       "no_level": false,
-      "payload_sha256@avx2": "a1ea85aa28e3e8b7751c21e9490b4eb613f52a8b0a8447e747fdb42644f92062"
+      "payload_sha256@avx2": "4af67aaf26cf8cc690e82e900910f74b996d3b2bc0fb56534af047269ae68eb1"
     },
     "bc7_data_alpha": {
       "no_level": false,

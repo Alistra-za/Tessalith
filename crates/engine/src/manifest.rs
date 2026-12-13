@@ -33,7 +33,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move to the current version
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -45,7 +45,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::GenericTwoChannel
         | Subtype::SkinSk
         | Subtype::ProjectedNoise
-        | Subtype::ComplexGrass
         | Subtype::Cubemap
         | Subtype::Gray => "2.0.0",
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
@@ -66,8 +65,9 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // `pbr_albedo`, `ui_sky` and `skin_albedo` were on 3.0.0 before that, where a resized cutout began to be
         // fitted to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh
         // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
-        // shortcut: a hand-written cutout on any other sub-type that is also resized keeps its old bytes under
-        // if-changed; move that arm if it is ever reported (Note HR6).
+        // shortcut: a hand-written cutout, blend or cutout_blend on any other sub-type, the cubemap included (owner
+        // Q2), keeps its old bytes under if-changed when it is resized (Note HR6) or has texels at alpha 0 (Note
+        // NQ11); move that arm if it is ever reported.
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3), and Kaiser on
         // alpha-weighted sRGB colour changes their verdict (Note NQ1).
         // shortcut: an alpha policy set by hand on a cubemap with a scoped Kaiser changes only a never-written
@@ -83,6 +83,9 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
         | Subtype::PbrFuzz => ENGINE_VERSION,
+        // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
+        // NQ11).
+        Subtype::ComplexGrass => ENGINE_VERSION,
         // 3.2: `sdc-base` gives these the per-type BC7 flat tolerance (Note LR, LR8), which changes their profile hash
         // and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` below already.
         Subtype::Msn | Subtype::SkinWet => "3.2.0",
@@ -1022,7 +1025,9 @@ mod tests {
             // 3.4 allows BC5 for `pbr_normal` under cs (Note IP), which changes its verdict.
             // 3.5 clamps every Kaiser level and resize to its footprint, never Mitchell's, and allows Kaiser on
             // alpha-weighted sRGB colour (Note NQ): the bytes or verdict of every type that can reach Kaiser or
-            // Mitchell change; not the cubemap (Q2) or complex grass.
+            // Mitchell change; not the cubemap (Q2).
+            // 3.5 fills the colour under alpha 0 smoothly (Note NQ11), which changes complex grass, a built-in
+            // cutout (X12).
             let want = if st == Subtype::PbrNormal {
                 "3.4.0"
             } else if matches!(
@@ -1039,6 +1044,7 @@ mod tests {
                     | Subtype::PbrSubsurface
                     | Subtype::PbrFuzz
                     | Subtype::HdrSky
+                    | Subtype::ComplexGrass
             ) {
                 ENGINE_VERSION
             } else if matches!(
