@@ -107,7 +107,6 @@ fn resolve_img(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let stem = Path::new(name)
         .file_stem()
@@ -493,7 +492,6 @@ fn accepted_fallback_keeps_the_alias_preset() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let split = split_suffix_with("iron_normalhq", reg.alias_table());
     let f = InputFile {

@@ -60,7 +60,6 @@ fn run_info(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let name = game.rsplit('/').next().unwrap();
     let f = InputFile {
@@ -124,7 +123,6 @@ fn run_picked(
         shaders: &shaders,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let name = game.rsplit('/').next().unwrap();
     let f = InputFile {
@@ -625,7 +623,6 @@ fn run_with(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let f = InputFile {
         path: rel.into(),
@@ -1140,7 +1137,6 @@ fn preset_alpha_policy_counts_as_explicit() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let j = resolve_file(&ctx("mine"), &facts);
     assert_eq!(
@@ -1406,7 +1402,6 @@ fn allow_cfg_unavailable_accepts_fallbacks_only() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let j = resolve_in(&ctx, "a/x_m.png", Some("m"), &m);
     assert_eq!(
@@ -1500,7 +1495,6 @@ fn builtin_presets_never_confirm_mesh_alpha() {
                 shaders: &NO_SHADERS,
                 mesh_alpha: &NO_MESH_ALPHA,
                 edge_evidence: &NO_EDGE_EVIDENCE,
-                output_root: std::path::Path::new(""),
             };
             let j = resolve_in(&ctx, "a/x.png", None, &img);
             match &j.status {
@@ -1539,7 +1533,6 @@ fn builtin_presets_never_confirm_mesh_alpha() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let j = resolve_in(&ctx, "a/x.png", None, &img);
     assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
@@ -2980,7 +2973,6 @@ fn range_job(a: &engine::analyse::Analysis, sets_cli: &[&str]) -> (ResolvedJob, 
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let f = InputFile {
         path: "x.png".into(),
@@ -3672,7 +3664,6 @@ fn cube_src_named(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let f = InputFile {
         path: name.into(),

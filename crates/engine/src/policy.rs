@@ -21,7 +21,7 @@ use crate::presets::*;
 use crate::suggest::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -55,8 +55,6 @@ pub struct ResolveCtx<'a> {
     /// Note NR9: `edge_evidence::edge_key` → the scanned meshes' clamp mode (`BatchRequest::edge_evidence`). Empty
     /// (`NO_EDGE_EVIDENCE`) = the seam ratio decides every `auto` edge.
     pub edge_evidence: &'a BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
-    /// `BatchRequest::output_root`: `edge_evidence::edge_key` reads an output's game path below it.
-    pub output_root: &'a Path,
 }
 
 /// For `ResolveCtx` literals made before the shaders are picked (pass 1, tests, `inspect`).
@@ -3050,7 +3048,7 @@ pub fn resolve_decided_inheriting(
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(job) {
-        job.profile.edge_evidence = crate::edge_evidence::edge_key(ctx.output_root, job)
+        job.profile.edge_evidence = crate::edge_evidence::edge_key(job)
             .and_then(|k| ctx.edge_evidence.get(&k))
             .copied();
     }

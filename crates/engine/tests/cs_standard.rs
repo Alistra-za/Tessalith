@@ -403,7 +403,6 @@ overrides = { encoder = { effort = "fast" } }
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
         edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
-        output_root: std::path::Path::new(""),
     };
     let info = SourceInfo {
         bit_depth: 8,

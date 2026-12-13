@@ -155,6 +155,53 @@ fn a_mapped_output_reads_the_evidence_of_its_own_path() {
     assert_eq!(job.profile.edge_evidence, Some(CLAMP));
 }
 
+/// Branch review #3a, as the GUI plans: its output paths are under the export folder, above the output root when the
+/// input root is a `Textures` folder (spelled with a capital on disk) or a folder inside `textures`, so the mapped
+/// output lies outside the output root. It still reads `textures/b/body.dds`.
+#[test]
+fn a_mapped_output_outside_the_output_root_reads_its_own_evidence() {
+    for (src, root) in [
+        ("in/Textures/a/wall.png", "in/Textures"),
+        ("in/textures/a/wall.png", "in/textures/a"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(src);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        ImageBuffer::from_fn(32, 32, |x, y| Rgb([(x * 8) as u8, (y * 8) as u8, 90]))
+            .save(&p)
+            .unwrap();
+        let mut req =
+            BatchRequest::new(vec![d.path().join(root)], d.path().join("out"), Target::Cs);
+        req.recursive = true;
+        req.project_config_inline =
+            Some(ConfigFile::parse("[defaults]\nmips = { edge = \"auto\" }\n", "edge").unwrap());
+        req.output_paths.insert(
+            engine::sets::OutputKey::File(
+                if root.ends_with("/a") {
+                    "wall.png"
+                } else {
+                    "a/wall.png"
+                }
+                .into(),
+            ),
+            "textures/b/body.dds".into(),
+        );
+        req.edge_evidence
+            .insert("textures/b/body.dds".to_string(), CLAMP);
+        let plan = Engine::new()
+            .unwrap()
+            .plan(req, &reporter(), &CancelToken::default())
+            .unwrap();
+        let job = &plan.jobs[0];
+        assert!(
+            job.output.ends_with("textures/b/body.dds"),
+            "{root}: {:?}",
+            job.output
+        );
+        assert_eq!(job.profile.edge_evidence, Some(CLAMP), "{root}");
+    }
+}
+
 /// Branch review #3b: a CS `_fuzz` map typed `pbr_fuzz` is written `<base>_f.dds` (Fuzz-10), and its evidence is read
 /// under that final name.
 #[test]

@@ -26,12 +26,15 @@ pub fn qualifies(job: &ResolvedJob) -> bool {
         && job.cube.is_none()
 }
 
-/// The scan key of an output (N2): the game path of its final output path below `output_root` (the plan's), as
-/// `discover::game_path` reads an input's, with the `.dds` extension, folded per Note BF. `None` for an output outside
-/// `output_root`.
-pub fn edge_key(output_root: &Path, job: &ResolvedJob) -> Option<String> {
-    let rel = job.output.strip_prefix(output_root).ok()?;
-    let mut key = crate::discover::game_path(&job.output, rel);
+/// The scan key of an output (N2): the game path of its final output path, from the last `textures` folder in it (as
+/// `discover::game_path` reads a path with no root below it), with the `.dds` extension, folded per Note BF. Read from
+/// the output alone, so an output path the GUI chose under the export folder, or one outside the plan's output root,
+/// keys the same in the engine and in the GUI's request filter.
+// shortcut: a `textures` folder nested inside the game path keys from the inner one; read the export root if that
+// layout shows up.
+pub fn edge_key(job: &ResolvedJob) -> Option<String> {
+    let name = Path::new(job.output.file_name()?);
+    let mut key = crate::discover::game_path(&job.output, name);
     if !key.ends_with(".dds") {
         key = Path::new(&key).with_extension("dds").to_str()?.to_string();
     }
@@ -121,11 +124,7 @@ mod tests {
         );
         assert!(qualifies(&auto));
         assert!(!qualifies(&wrap) && !qualifies(&cube) && !qualifies(&land));
-        assert_eq!(
-            edge_key(Path::new("out"), &auto).as_deref(),
-            Some("textures/b/wall_d.dds")
-        );
-        assert_eq!(edge_key(Path::new("elsewhere"), &auto), None);
+        assert_eq!(edge_key(&auto).as_deref(), Some("textures/b/wall_d.dds"));
         let e = |u, v| EdgeEvidence {
             u_wrap: u,
             v_wrap: v,

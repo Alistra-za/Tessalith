@@ -374,8 +374,6 @@ impl AppModel {
         let tables = std::cell::LazyCell::new(|| super::shared_alpha::Tables::of(doc));
         let safe =
             std::cell::LazyCell::new(|| super::shared_alpha::subtype_write_guard(self, &*tables));
-        // The plan's output root, which the engine keys the evidence under.
-        let root = std::cell::LazyCell::new(|| self.sets_root());
         self.items
             .iter()
             .filter(|i| {
@@ -390,7 +388,7 @@ impl AppModel {
                     .and_then(|k| doc.file_value(k, EDGE_FIELD));
                 edge_write_allowed(held.as_ref(), || safe(&i.key))
             })
-            .filter_map(|(_, j)| engine::edge_evidence::edge_key(&root, j))
+            .filter_map(|(_, j)| engine::edge_evidence::edge_key(j))
             .collect()
     }
 

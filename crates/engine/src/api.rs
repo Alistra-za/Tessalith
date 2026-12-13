@@ -2246,7 +2246,6 @@ fn base_ctx<'a>(
         shaders: &NO_SHADERS,
         mesh_alpha: &req.mesh_alpha,
         edge_evidence: &req.edge_evidence,
-        output_root: &req.output_root,
     }
 }
 
