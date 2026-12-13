@@ -122,15 +122,19 @@ impl EventSink for HumanSink {
             EventKind::FileFailed { stage, error } => {
                 Some(format!("FAIL  {path} at {stage:?}: {error}"))
             }
-            // Ignored filters and BC3-to-BC1 storage affect what the user gets (Notes LZ2 and NH).
+            // Ignored filters, an ignored key and BC3-to-BC1 storage affect what the user gets (Notes LZ2, NH, NQ9);
+            // the key's note is run-level, so it has no path label.
             EventKind::Warning(w)
                 if w.severity >= Severity::Warning
                     || matches!(
                         w.code,
-                        Code::CfgFilterIgnored | Code::CfgFilterRange | Code::FmtBc3AsBc1
+                        Code::CfgFilterIgnored
+                            | Code::CfgFilterRange
+                            | Code::CfgKeyIgnored
+                            | Code::FmtBc3AsBc1
                     ) =>
             {
-                Some(warning_line(Some(path), w))
+                Some(warning_line((!path.is_empty()).then_some(path), w))
             }
             // A set's SHADER-* warnings, as `inspect` lists them; the set takes the file's place.
             EventKind::SetResolved { warnings, .. } => {

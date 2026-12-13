@@ -189,6 +189,8 @@ pub struct PlanView {
     pub items: Vec<TextureItem>,
     pub sets: Vec<SetItem>,
     pub unmatched: Vec<String>,
+    /// The full plan's CFG-KEY-IGNORED warnings (Note NQ9); the model logs them to Messages when they change.
+    pub ignored_keys: Vec<Warning>,
     /// The export folder the plan ran with: set keys are under it (audit 08c-3).
     pub output_root: PathBuf,
 }
@@ -555,6 +557,7 @@ impl PlanView {
             });
         let mut sets = vec![];
         let mut unmatched = vec![];
+        let mut ignored_keys = vec![];
         let mut skipped_user_presets = vec![];
         let mut unreadable = vec![];
         for e in events {
@@ -596,6 +599,9 @@ impl PlanView {
                         unmatched.push(k.to_string());
                     }
                 }
+                EventKind::Warning(w) if w.code == Code::CfgKeyIgnored => {
+                    ignored_keys.push(w.clone())
+                }
                 EventKind::Warning(w) if w.code == Code::CfgPresetSkipped => {
                     let s = |k: &str| w.data[k].as_str().unwrap_or_default().to_string();
                     skipped_user_presets.push((s("file"), s("reason")));
@@ -626,6 +632,7 @@ impl PlanView {
             items,
             sets,
             unmatched,
+            ignored_keys,
             output_root: out_root.clone(),
         }
     }

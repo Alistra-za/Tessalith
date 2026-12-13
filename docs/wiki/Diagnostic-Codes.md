@@ -76,6 +76,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `CFG-FILE-UNMATCHED` | info | A `[files]` key matches no file. | Fix or remove the entry. |
 | `CFG-FILTER-IGNORED` | info | An unscoped [`mips.filter`](Project-Config-Fields.md#mipmaps) this texture can't use; it uses box. | Scope the filter to colour maps, or ignore. |
 | `CFG-FILTER-RANGE` | info | Kaiser on a BC6H or RGBA16F colour output whose source has a colour value above 1 (or a NaN or infinite one); it uses tent. The message gives the peak. | Ignore, or pick tent for that file. |
+| `CFG-KEY-IGNORED` | info | `mips.anti_ringing` is set, and ignored: Kaiser mips and resizes are always clamped to their source range, Mitchell's never. Shown once per run; the message names the layers that set it. | Delete the key. |
 | `CFG-PRESET-SKIPPED` | warning | A user preset file failed to load ([presets](Presets-and-Targets.md#checking-and-installing)). | Fix the file. When another preset already declares its suffix aliases, the Problems row has **Remove aliases from {id}**. |
 | `CFG-GREEN-CONFLICT` | warning | An explicit `flip_green` contradicts the [green convention](Project-Config-Fields.md#channels). | Remove one. |
 

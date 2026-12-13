@@ -2767,8 +2767,8 @@ fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
 }
 
 /// Note NP3: a TruePBR `_n` a Default set (one that reads Z directly, Note IR) borrows hides BC5 in its own pickers
-/// after a `[files]` edit, whichever plan lands first. `mips.anti_ringing` neither hides BC5 nor retypes the normal; its new value shows
-/// the job is the edited one.
+/// after a `[files]` edit, whichever plan lands first. `mips.kaiser_width` neither hides BC5 nor retypes the normal; its
+/// new value shows the job is the edited one (`mips.anti_ringing` cannot: Note NQ9 resets it on every job).
 #[test]
 fn either_plan_keeps_a_lent_normal_out_of_bc5() {
     use super::pbr_bc5_pickers::{lend_to, model, N};
@@ -2781,9 +2781,9 @@ fn either_plan_keeps_a_lent_normal_out_of_bc5() {
         let mut m = model(d.path(), None, false);
         lend_to(&mut m, Shader::Default, true);
         let job = |m: &AppModel| m.item(N).unwrap().job.clone().unwrap();
-        assert!(!job(&m).profile.mips.anti_ringing, "the starting value");
+        assert_eq!(job(&m).profile.mips.kaiser_width, 3, "the starting value");
         m.hold_plan_results = true;
-        m.set_field(N, "mips.anti_ringing", json!(true));
+        m.set_field(N, "mips.kaiser_width", json!(6));
         let (partials, full) = collect(&mut m, 1, 1);
         let (first, held) = if partial_first {
             (partials, full)
@@ -2799,8 +2799,8 @@ fn either_plan_keeps_a_lent_normal_out_of_bc5() {
         }
         let hidden = |m: &AppModel, when: &str| {
             let j = job(m);
-            assert!(
-                j.profile.mips.anti_ringing,
+            assert_eq!(
+                j.profile.mips.kaiser_width, 6,
                 "{when}, partial first {partial_first}"
             );
             assert!(

@@ -272,6 +272,44 @@ fn harness(model: AppModel) -> Harness<'static, AppModel> {
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), model)
 }
 
+/// Note NQ9: an ignored `mips.anti_ringing` is one Info row in Messages, however many full plans land, and never a
+/// Problems row. Catches a log on every full plan (the second plan would add a row) and a row routed to Problems.
+#[test]
+fn an_ignored_key_is_one_messages_row() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, tint) in [("brick", 40), ("stone", 90)] {
+        support::colour(&d.path().join(format!("textures/{name}.png")), tint);
+    }
+    std::fs::write(
+        d.path().join("sdc.toml"),
+        "[defaults]\nmips = { anti_ringing = true }\n\n[files.\"textures/brick.png\"]\nsubtype = \"diffuse\"\n\n[files.\"textures/stone.png\"]\nsubtype = \"diffuse\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        support::session(),
+    );
+    m.open_folder(d.path().to_path_buf());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let rows = |m: &AppModel| -> Vec<Severity> {
+        m.messages
+            .entries()
+            .filter(|e| e.text.contains("mips.anti_ringing"))
+            .map(|e| e.severity)
+            .collect()
+    };
+    assert_eq!(rows(&m), [Severity::Info]);
+    m.set_target(engine::config::Target::Vanilla);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(rows(&m), [Severity::Info], "a second full plan adds no row");
+    assert!(!sdc_gui::model::bottom::problems(&m)
+        .iter()
+        .any(|p| p.code == Some(engine::codes::Code::CfgKeyIgnored)));
+}
+
 /// Task 7: a log row can carry a Show button that selects its set; a set no longer listed disables it.
 #[test]
 fn a_show_button_selects_its_set() {

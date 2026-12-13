@@ -4162,6 +4162,31 @@ impl Engine {
                 );
             }
         }
+        // Note NQ9: one run-level note for an ignored key, naming the layers that set it. A partial keeps the full plan's.
+        if scope.is_none() {
+            let from: BTreeSet<String> = jobs
+                .iter()
+                .filter_map(|j| j.provenance.get("mips.anti_ringing"))
+                .map(ToString::to_string)
+                .collect();
+            if !from.is_empty() {
+                let from: Vec<String> = from.into_iter().collect();
+                rep.emit(
+                    None,
+                    None,
+                    EventKind::Warning(
+                        Warning::new(
+                            Code::CfgKeyIgnored,
+                            format!(
+                                "mips.anti_ringing is ignored: Kaiser mips and resizes are always clamped to their source range, Mitchell's never; delete it from {}",
+                                from.join(", ")
+                            ),
+                        )
+                        .with_data(serde_json::json!({ "key": "mips.anti_ringing", "from": from })),
+                    ),
+                );
+            }
+        }
         // Audits 08d-1 / 08e-3 (Note BV2): the last word on output paths, whatever made two jobs meet (default
         // packed names, moved raw maps, re-encoded DDS). Both would write the path (the last rename wins) and append
         // two manifest records; the first in plan order keeps it and every later one is IN-DUPLICATE.

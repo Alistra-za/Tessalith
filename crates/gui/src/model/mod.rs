@@ -1034,6 +1034,8 @@ pub struct AppModel {
     /// The rename dialog's last plan, for drawing only (Note FA).
     rename_cache: std::cell::RefCell<Option<rename::PlanCache>>,
     pub unmatched_keys: Vec<String>,
+    /// The last full plan's CFG-KEY-IGNORED warnings (Note NQ9); a Messages row is logged when they change.
+    pub ignored_keys: Vec<engine::codes::Warning>,
     /// The preset id the last plan resolved (empty before the first plan).
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
@@ -1505,6 +1507,7 @@ impl AppModel {
             slot_paths: BTreeMap::new(),
             pending_slot_paths: BTreeMap::new(),
             unmatched_keys: vec![],
+            ignored_keys: vec![],
             batch_preset: String::new(),
             batch: false,
             batch_merge: None,
@@ -1790,6 +1793,7 @@ impl AppModel {
         self.sets_root = None;
         self.also_written = None;
         self.unmatched_keys.clear();
+        self.ignored_keys.clear();
         self.selection = Selection::None;
         self.reset_multi();
         self.bulk = Default::default();
@@ -4452,6 +4456,14 @@ impl AppModel {
         // Note HQ6: after the output root lands, since the game paths are read under it.
         self.refresh_game_paths();
         self.unmatched_keys = view.unmatched;
+        // Note NQ9: the log is append-only, so only a changed list adds rows.
+        if view.ignored_keys != self.ignored_keys {
+            for w in &view.ignored_keys {
+                self.messages
+                    .log(messages::Severity::Info, w.message.clone());
+            }
+        }
+        self.ignored_keys = view.ignored_keys;
         self.batch_preset = view.preset_id;
         self.loaded_user_presets = view.user_presets;
         self.suffix_aliases = view.suffix_aliases;

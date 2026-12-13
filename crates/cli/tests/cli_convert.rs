@@ -742,6 +742,36 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     assert!(fx.dds("textures/a/wall_n.dds").exists());
 }
 
+/// Note NQ9: an ignored `mips.anti_ringing` prints one run-level Info line, with no empty path label. The CLI shows
+/// Info only for named codes, so a dropped code would pass every engine test.
+#[test]
+fn an_ignored_key_prints_one_info_line() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    fx.rgb("floor.png");
+    fx.project_config("[defaults]\nmips = { anti_ringing = true }\n");
+    let o = fx
+        .sdc()
+        .args(["convert", "--recursive", "--set", "subtype=diffuse", "-o"])
+        .arg(fx.p("out"))
+        .arg(fx.p("in"))
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let all = format!("{}\n{}", text(&o.stdout), text(&o.stderr));
+    let lines: Vec<&str> = all
+        .lines()
+        .filter(|l| l.contains("CFG-KEY-IGNORED"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{all}");
+    assert!(
+        lines[0].starts_with("info CFG-KEY-IGNORED "),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains("mips.anti_ringing"), "{}", lines[0]);
+}
+
 /// Note NC2: BC6H on an 8-bit colour map is blocked, and the console names why.
 #[test]
 fn an_8_bit_bc6h_colour_prints_the_reason() {

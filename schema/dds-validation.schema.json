@@ -79,6 +79,7 @@
         "CFG-FILE-UNMATCHED",
         "CFG-FILTER-IGNORED",
         "CFG-FILTER-RANGE",
+        "CFG-KEY-IGNORED",
         "CFG-PRESET-SKIPPED",
         "CFG-GREEN-CONFLICT",
         "DIM-NPOT",

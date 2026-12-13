@@ -1,10 +1,11 @@
 use engine::api::*;
-use engine::codes::Code;
+use engine::codes::{Code, Warning};
 use engine::config::Target;
 use engine::events::*;
 use engine::manifest::Manifest;
 use engine::overrides::parse_set;
 use engine::policy::AcceptSuggestions;
+use engine::session::Session;
 use image::{ImageBuffer, Rgb, Rgba};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2748,6 +2749,11 @@ fn an_old_project_with_anti_ringing_false_gets_the_clamp() {
     let bytes = convert_step_under(
         "[defaults]\nformat = \"rgba8\"\nmips = { filter = \"kaiser\", anti_ringing = false }\n",
     );
+    // Note NQ9: the reset changes no pixel.
+    assert_eq!(
+        bytes,
+        convert_step_under("[defaults]\nformat = \"rgba8\"\nmips = { filter = \"kaiser\" }\n")
+    );
     let f = engine::dds::read_dds(&bytes).unwrap();
     let ldr = |l: usize| {
         let (w, h, r) = f.levels[l].clone();
@@ -2787,4 +2793,108 @@ fn an_old_project_with_mitchell_and_anti_ringing_true_is_unclamped() {
     let plain =
         convert_step_under("[defaults]\nformat = \"rgba8\"\nmips = { filter = \"mitchell\" }\n");
     assert_eq!(keyed, plain);
+}
+
+/// Three 64x32 opaque diffuse step PNGs under `<dir>/in/a`, and a session request over them with `toml` as the project
+/// file.
+fn anti_ringing_project(dir: &Path, toml: &str) -> BatchRequest {
+    let a = dir.join("in/a");
+    std::fs::create_dir_all(&a).unwrap();
+    for name in ["a", "b", "c"] {
+        ImageBuffer::from_fn(64, 32, |x, _| {
+            let v = if x < 32 { 0u8 } else { 255 };
+            Rgb([v, v, v])
+        })
+        .save(a.join(format!("{name}.png")))
+        .unwrap();
+    }
+    let mut req = BatchRequest::new(vec![dir.join("in")], dir.join("out"), Target::Cs);
+    req.recursive = true;
+    req.overrides = vec![parse_set("subtype=diffuse").unwrap()];
+    req.project_config_inline = Some(engine::presets::ConfigFile::parse(toml, "t").unwrap());
+    req
+}
+
+/// Note NQ9: an old project's `mips.anti_ringing` loads, is reset on every job, and is noted once per full plan, with
+/// the layers that set it. Catches a key that still reaches the profile (c's hash would differ), a note per job, a
+/// note on a partial plan, and a note for a project without the key.
+#[test]
+fn an_old_anti_ringing_key_loads_and_is_noted_once() {
+    let with_key = "[defaults]\nmips = { filter = \"kaiser\", anti_ringing = false }\n\n[files.\"a/c.png\"]\nmips.anti_ringing = true\n";
+    let without_key = "[defaults]\nmips = { filter = \"kaiser\" }\n";
+    let notes = |ev: &[EngineEvent]| -> Vec<Warning> {
+        ev.iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::Warning(w) if w.code == Code::CfgKeyIgnored => {
+                    assert_eq!(e.path, None, "a run-level note has no path");
+                    Some(w.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let cancel = CancelToken::default();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+
+    let d = tempfile::tempdir().unwrap();
+    let req = anti_ringing_project(d.path(), with_key);
+    let session = Session::new().unwrap();
+    let plan = session
+        .plan_and_keep(req.clone(), &rep, &cancel)
+        .expect("a full plan");
+    assert_eq!(plan.jobs.len(), 3);
+    let hash = |name: &str| {
+        let j = plan
+            .jobs
+            .iter()
+            .find(|j| j.input.ends_with(format!("{name}.png")))
+            .unwrap();
+        assert!(!j.profile.mips.anti_ringing, "{name}");
+        engine::manifest::profile_sha256(&j.profile).unwrap()
+    };
+    assert_eq!(hash("c"), hash("a"));
+    let found = notes(&sink.take());
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].data["key"], "mips.anti_ringing");
+    let from: Vec<&str> = found[0].data["from"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(from, ["project_config", "project_file"], "{found:#?}");
+    assert!(found[0].message.contains("project_file"), "{found:#?}");
+
+    // A partial plan of a/c.png alone emits none (the GUI keeps the last full plan's note).
+    let mut edited = req.clone();
+    let entry = serde_json::json!({ "mips": { "anti_ringing": true, "kaiser_width": 4 } });
+    edited
+        .project_config_inline
+        .as_mut()
+        .unwrap()
+        .files
+        .insert("a/c.png".into(), entry);
+    let changed = [(
+        "a/c.png".to_string(),
+        Some(
+            toml::from_str::<toml::Table>("mips.anti_ringing = true\nmips.kaiser_width = 4")
+                .unwrap(),
+        ),
+    )];
+    let partial = session
+        .replan_sets(&edited, &changed, &rep, &cancel)
+        .expect("a partial plan");
+    assert_eq!(partial.plan.jobs.len(), 1);
+    assert!(!partial.plan.jobs[0].profile.mips.anti_ringing);
+    assert!(notes(&sink.take()).is_empty());
+
+    // Control: the same project with both keys deleted notes nothing.
+    let d2 = tempfile::tempdir().unwrap();
+    let req = anti_ringing_project(d2.path(), without_key);
+    Session::new()
+        .unwrap()
+        .plan(req, &rep, &cancel)
+        .expect("a full plan");
+    assert!(notes(&sink.take()).is_empty());
 }
