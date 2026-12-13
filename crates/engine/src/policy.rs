@@ -21,7 +21,7 @@ use crate::presets::*;
 use crate::suggest::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -55,6 +55,8 @@ pub struct ResolveCtx<'a> {
     /// Note NR9: `edge_evidence::edge_key` → the scanned meshes' clamp mode (`BatchRequest::edge_evidence`). Empty
     /// (`NO_EDGE_EVIDENCE`) = the seam ratio decides every `auto` edge.
     pub edge_evidence: &'a BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
+    /// `BatchRequest::output_root`: `edge_evidence::edge_key` reads an output's game path below it.
+    pub output_root: &'a Path,
 }
 
 /// For `ResolveCtx` literals made before the shaders are picked (pass 1, tests, `inspect`).
@@ -2967,10 +2969,11 @@ pub fn resolve_file_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) ->
     if gras_diffuse {
         suggest_grass(ctx, f, &mut d);
     }
-    let mut job = resolve_decided(ctx, f, d);
+    let mut job = resolve_unhinted(ctx, f, d, None);
     if let Some(out) = fuzz_f_output(ctx, f, &job) {
         job.output = out;
     }
+    attach_edge_evidence(ctx, &mut job);
     job
 }
 
@@ -3032,6 +3035,29 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
 /// [`resolve_decided`] for a derived job (Note IP2). `inherited` is its source file when that has another sub-type, so
 /// the per-file format and tag that matched the source are the source's own and a forbidden one is dropped.
 pub fn resolve_decided_inheriting(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    d: SubtypeDecision,
+    inherited: Option<&InputFile>,
+) -> ResolvedJob {
+    let mut job = resolve_unhinted(ctx, f, d, inherited);
+    attach_edge_evidence(ctx, &mut job);
+    job
+}
+
+/// Note NR9: the scanned meshes' clamp mode for an `auto` output, keyed by its final output path, so it runs once,
+/// after anything that renames the output (Fuzz-10's `_f`). The last word on the profile, so the hash,
+/// `resolve_edges` and the plan-time fill all read it.
+fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
+    if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(job) {
+        job.profile.edge_evidence = crate::edge_evidence::edge_key(ctx.output_root, job)
+            .and_then(|k| ctx.edge_evidence.get(&k))
+            .copied();
+    }
+}
+
+/// [`resolve_decided_inheriting`] before the clamp evidence is attached.
+fn resolve_unhinted(
     ctx: &ResolveCtx,
     f: &FileFacts,
     d: SubtypeDecision,
@@ -3238,7 +3264,7 @@ pub fn resolve_decided_inheriting(
         JobStatus::Ready
     };
     let hdr_source = converts_above_one(&profile, f);
-    let mut job = ResolvedJob {
+    ResolvedJob {
         input: f.input.path.clone(),
         output: f.input.output.clone(),
         game_path: f.input.game_path.clone(),
@@ -3261,14 +3287,7 @@ pub fn resolve_decided_inheriting(
         bc1_alpha_before_storage,
         read_by_non_pbr: false,
         hdr_source,
-    };
-    // Note NR9: the last word on the profile, so the hash, `resolve_edges` and the plan-time fill all read it.
-    if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(&job) {
-        job.profile.edge_evidence = crate::edge_evidence::edge_key(&job)
-            .and_then(|k| ctx.edge_evidence.get(&k))
-            .copied();
     }
-    job
 }
 
 /// Notes IP2, IR: a file that a set whose shader does not rebuild Z also reads through a shared Normal slot gets

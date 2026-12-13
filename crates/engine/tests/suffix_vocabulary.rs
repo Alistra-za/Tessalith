@@ -64,6 +64,7 @@ fn resolve_img(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        output_root: std::path::Path::new(""),
     };
     let stem = Path::new(name)
         .file_stem()

@@ -1684,6 +1684,7 @@ overrides = { alpha = { policy = "data" } }
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            output_root: std::path::Path::new(""),
         };
         let first = InputFile {
             path: "textures/a/varying_roughness.png".into(),

@@ -121,6 +121,73 @@ fn a_session_export_writes_what_the_hint_says() {
     assert!(bytes[0] == export(request(d.path(), "explicit", &explicit("clamp"), None)));
 }
 
+const WRAP: EdgeEvidence = EdgeEvidence {
+    u_wrap: Some(true),
+    v_wrap: Some(true),
+};
+
+/// Branch review #3a: the evidence key is the final output's game path. A GUI output path that moves
+/// `textures/a/wall.png` to `textures/b/body.dds` reads `textures/b/body.dds`, never the input folder's
+/// `textures/a/body.dds`.
+#[test]
+fn a_mapped_output_reads_the_evidence_of_its_own_path() {
+    let d = tempfile::tempdir().unwrap();
+    put_tiling(d.path());
+    let mut req = request(d.path(), "out", "", None);
+    req.output_paths.insert(
+        engine::sets::OutputKey::File(GAME_PATH.into()),
+        "textures/b/body.dds".into(),
+    );
+    req.edge_evidence
+        .insert("textures/b/body.dds".to_string(), CLAMP);
+    req.edge_evidence
+        .insert("textures/a/body.dds".to_string(), WRAP);
+    let plan = Engine::new()
+        .unwrap()
+        .plan(req, &reporter(), &CancelToken::default())
+        .unwrap();
+    let job = &plan.jobs[0];
+    assert!(
+        job.output.ends_with("textures/b/body.dds"),
+        "{:?}",
+        job.output
+    );
+    assert_eq!(job.profile.edge_evidence, Some(CLAMP));
+}
+
+/// Branch review #3b: a CS `_fuzz` map typed `pbr_fuzz` is written `<base>_f.dds` (Fuzz-10), and its evidence is read
+/// under that final name.
+#[test]
+fn a_fuzz_map_written_as_f_reads_the_evidence_of_the_f_path() {
+    let d = tempfile::tempdir().unwrap();
+    put_tiling(d.path());
+    let a = d.path().join("in/textures/a");
+    std::fs::copy(a.join("wall.png"), a.join("wall_fuzz.png")).unwrap();
+    let mut req = request(
+        d.path(),
+        "out",
+        "[files.\"textures/a/wall_fuzz.png\"]\nsubtype = \"pbr_fuzz\"\n",
+        None,
+    );
+    req.edge_evidence
+        .insert("textures/a/wall_f.dds".to_string(), CLAMP);
+    let plan = Engine::new()
+        .unwrap()
+        .plan(req, &reporter(), &CancelToken::default())
+        .unwrap();
+    let job = plan
+        .jobs
+        .iter()
+        .find(|j| j.game_path == "textures/a/wall_fuzz.png")
+        .expect("the fuzz job");
+    assert!(
+        job.output.ends_with("textures/a/wall_f.dds"),
+        "{:?}",
+        job.output
+    );
+    assert_eq!(job.profile.edge_evidence, Some(CLAMP));
+}
+
 fn explicit(edge: &str) -> String {
     format!("[files.\"textures/a/wall.png\"]\nmips = {{ edge = \"{edge}\" }}\n")
 }

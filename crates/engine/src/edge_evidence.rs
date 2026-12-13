@@ -5,6 +5,7 @@
 use crate::config::{MipEdge, Subtype};
 use crate::policy::ResolvedJob;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Per axis: `Some(true)` the meshes wrap it, `Some(false)` they clamp it, `None` they disagree. U is across, V down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,11 +26,16 @@ pub fn qualifies(job: &ResolvedJob) -> bool {
         && job.cube.is_none()
 }
 
-/// The scan key of an output (N2): its full game path with the `.dds` extension, folded per Note BF. `None` when the
-/// output has no stem.
-pub fn edge_key(job: &ResolvedJob) -> Option<String> {
-    let stem = job.output.file_stem()?.to_str()?;
-    Some(crate::shader::mesh_key(&job.game_path, stem) + ".dds")
+/// The scan key of an output (N2): the game path of its final output path below `output_root` (the plan's), as
+/// `discover::game_path` reads an input's, with the `.dds` extension, folded per Note BF. `None` for an output outside
+/// `output_root`.
+pub fn edge_key(output_root: &Path, job: &ResolvedJob) -> Option<String> {
+    let rel = job.output.strip_prefix(output_root).ok()?;
+    let mut key = crate::discover::game_path(&job.output, rel);
+    if !key.ends_with(".dds") {
+        key = Path::new(&key).with_extension("dds").to_str()?.to_string();
+    }
+    Some(key)
 }
 
 /// The one value that says what the evidence says on both axes, which is all `[files] mips.edge` can hold. `None`
@@ -84,10 +90,10 @@ mod tests {
 
     #[test]
     fn only_auto_non_cube_non_landscape_outputs_qualify_and_key_by_folded_game_path() {
-        // The key is the output's stem (`wall_d`, the name the meshes reference), not the source file's.
+        // The key is the output's own path (`B/wall_d`, the name the meshes reference), not the source file's.
         let auto = job(
             "textures/A/Wall.png",
-            "wall_d.dds",
+            "out/Textures/B/Wall_D.dds",
             Subtype::Diffuse,
             MipEdge::Auto,
             false,
@@ -115,7 +121,11 @@ mod tests {
         );
         assert!(qualifies(&auto));
         assert!(!qualifies(&wrap) && !qualifies(&cube) && !qualifies(&land));
-        assert_eq!(edge_key(&auto).as_deref(), Some("textures/a/wall_d.dds"));
+        assert_eq!(
+            edge_key(Path::new("out"), &auto).as_deref(),
+            Some("textures/b/wall_d.dds")
+        );
+        assert_eq!(edge_key(Path::new("elsewhere"), &auto), None);
         let e = |u, v| EdgeEvidence {
             u_wrap: u,
             v_wrap: v,

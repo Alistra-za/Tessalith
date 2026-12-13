@@ -170,6 +170,7 @@ fn fills_and_reports_pin_first_match_order() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        output_root: std::path::Path::new(""),
     };
     let plan: FillPlan = plan_fills(
         &ctx,
