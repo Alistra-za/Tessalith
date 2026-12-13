@@ -2949,7 +2949,7 @@ fn rdo_with_no_level_is_noted_once_per_full_plan() {
     );
     assert!(found[0].message.contains("Perceptual"), "{found:#?}");
 
-    // A partial plan of c alone emits none (the GUI keeps the last full plan's note).
+    // A partial plan of c alone emits none (the GUI discards this note when it ingests a plan).
     let mut edited = req.clone();
     let entry = serde_json::json!({ "subtype": "diffuse", "mips": { "kaiser_width": 4 } });
     edited

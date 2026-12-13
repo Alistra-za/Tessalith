@@ -2817,9 +2817,10 @@ pub(crate) mod tests {
     /// the record equal its bytes and the CLI's after it.
     #[test]
     fn a_clamp_hint_on_a_narrow_axis_gives_the_bytes_of_explicit_clamp() {
-        let img = image_of(2, 32, |x, y| [x as f32 / 2.0, y as f32 / 32.0, 0.5]);
+        // A centre impulse on a 3-texel axis, constant down the rows, so only the narrow axis can tell the edges apart.
+        let img = image_of(3, 32, |x, _| [if x == 1 { 1.0 } else { 0.0 }, 0.25, 0.5]);
         let mut auto = auto_edge(Subtype::Diffuse);
-        auto.mips.filter = MipFilter::Tent;
+        auto.mips.filter = MipFilter::Mitchell;
         let hinted = with_evidence(auto.clone(), Some(false), Some(false));
         let with_edge = |edge| {
             let mut p = auto.clone();
@@ -2827,13 +2828,13 @@ pub(crate) mod tests {
             p
         };
         let (explicit, wrap) = (with_edge(MipEdge::Clamp), with_edge(MipEdge::Wrap));
-        assert_eq!(resolve_edges(&img, &hinted), resolve_edges(&img, &explicit));
         let chain = |p: &Profile| build_chain(&work(img.clone(), Domain::LinearLight, false), p);
         let (a, b, w) = (chain(&hinted), chain(&explicit), chain(&wrap));
         assert_eq!(a.len(), b.len());
         assert!(a.iter().zip(&b).all(|(x, y)| x.px == y.px));
         // Control: the fixture tells the two edges apart, so the equality above is not a tie.
-        assert!(a.iter().zip(&w).any(|(x, y)| x.px != y.px));
+        assert!(b.iter().zip(&w).any(|(x, y)| x.px != y.px));
+        assert_eq!(resolve_edges(&img, &hinted), resolve_edges(&img, &explicit));
     }
 
     /// R = x/64 makes x an atlas (G and B do not vary across, so its ratio stays 63); G tiles down.
