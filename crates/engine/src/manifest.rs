@@ -33,7 +33,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.4.1";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move to the current version
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves to the current version, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves to the current version, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -58,8 +58,8 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // shortcut: a format = "bc6h_uf16" set by hand on any other sub-type is not marked. If that is reported, add a
-        // BC6H-scoped `ispctc_patch` tag compared like `rgbcx_patch` (in api::currency) instead of moving more arms.
+        // Since 3.5 every sub-type but the cubemap is on the current arm (Note NS17) and the cubemap refuses BC6H, so
+        // a format = "bc6h_uf16" set by hand reads as an older encode on every sub-type that can write it.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
         Subtype::HdrSky => ENGINE_VERSION,

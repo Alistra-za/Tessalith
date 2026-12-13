@@ -648,54 +648,81 @@ fn ramp_target_with_big_helper(d: &Path) {
         .unwrap();
 }
 
-/// What the plan analysed for `x.png` as its smallest red code, the cache's own filled analysis.
-fn planned_min_red(r: BatchRequest) -> u8 {
-    let cache = engine::session::AnalysisCache::default();
+/// A plan of `r` on `cache`, and the filled analysis the plan kept for `x.png` (what the cache holds under the job's
+/// own profile).
+fn plan_kept(
+    cache: &engine::session::AnalysisCache,
+    r: BatchRequest,
+) -> (Plan, engine::analyse::Analysis) {
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink, "helper-fill");
     let p = Engine::new()
         .unwrap()
-        .plan_cached(r, &rep, &CancelToken::default(), &cache)
+        .plan_cached(r, &rep, &CancelToken::default(), cache)
         .unwrap();
     let a = cache
         .analysis(job(&p, "x.png"))
         .expect("the filled analysis is cached");
-    (a.channels[0].min * 255.0).round() as u8
+    (p, a)
 }
 
-/// Note NS17, Note M6: a rule on the filled alpha sets `mips.edge = wrap` on a target planned with `clamp`, so the
-/// plan loads again and enlarges with the edge the run uses. The plan analysed, and the run wrote, the wrap-enlarged
-/// image (smallest red 1), not the clamped one (0). Without the reload the plan would read the clamped image.
+fn code(v: f32) -> u8 {
+    (v * 255.0).round() as u8
+}
+
+/// Note NS17, Note M6: a rule on the filled alpha sets `mips.edge = wrap` on a target planned with `clamp`. The same
+/// files and cache are planned again after the rule is added: the first plan's clamped fill is a cache hit, the rule
+/// then fires on its alpha, and the plan loads the fill again (2 decodes) and enlarges with the wrap edge the run
+/// uses. The plan analysed, and the run wrote, the wrap-enlarged image (smallest red 1), not the clamped one (0).
 #[test]
 fn a_rule_wrap_edge_reaches_the_planned_fill() {
     let rule = "[[rules]]\nmatch = { alpha = \"constant255\" }\noverrides = { mips = { edge = \"wrap\" } }\n";
-    for (edge_rule, want) in [(rule, 1u8), ("", 0)] {
-        let d = tempfile::tempdir().unwrap();
-        ramp_target_with_big_helper(d.path());
-        toml(
-            d.path(),
-            &format!("[defaults]\nmips = {{ edge = \"clamp\" }}\n{OPACITY_ASSIGNED}\n{edge_rule}"),
-        );
-        let r = req(d.path(), Target::Cs, &RGBA8);
-        assert_eq!(
-            planned_min_red(r),
-            want,
-            "plan, rule: {}",
-            !edge_rule.is_empty()
-        );
-        let p = plan(d.path(), Target::Cs, &RGBA8);
-        assert_eq!(
-            job(&p, "x.png").profile.mips.edge,
-            if want == 1 {
-                MipEdge::Wrap
-            } else {
-                MipEdge::Clamp
-            }
-        );
-        let (s, ev) = run(p);
-        assert_eq!(s.converted, 1, "{ev:#?}");
-        assert_eq!(min_red(d.path(), "x.dds"), want, "run");
-    }
+    let d = tempfile::tempdir().unwrap();
+    ramp_target_with_big_helper(d.path());
+    let cache = engine::session::AnalysisCache::default();
+    let base = format!("[defaults]\nmips = {{ edge = \"clamp\" }}\n{OPACITY_ASSIGNED}\n");
+    toml(d.path(), &base);
+    let (p, a) = plan_kept(&cache, req(d.path(), Target::Cs, &RGBA8));
+    assert_eq!(job(&p, "x.png").profile.mips.edge, MipEdge::Clamp);
+    assert_eq!(code(a.channels[0].min), 0);
+    toml(d.path(), &format!("{base}{rule}"));
+    let loads = cache.loads();
+    let (p, a) = plan_kept(&cache, req(d.path(), Target::Cs, &RGBA8));
+    assert_eq!(cache.loads() - loads, 2, "the fill is loaded again");
+    assert_eq!(job(&p, "x.png").profile.mips.edge, MipEdge::Wrap);
+    assert_eq!(code(a.channels[0].min), 1, "plan");
+    let (s, ev) = run(p);
+    assert_eq!(s.converted, 1, "{ev:#?}");
+    assert_eq!(min_red(d.path(), "x.dds"), 1, "run");
+}
+
+/// Note NS17, review I1: a rule can flip back. A 32 px helper has its first column at 250 and the rest 255; the
+/// target is 64 px, so the helper is enlarged. With the default clamp that column stays at 250, so the alpha is
+/// `varying` and the rule sets wrap; wrapped, the smallest alpha is 251.25, which reads as constant 255, so the rule
+/// no longer matches and the job is clamp again. The kept analysis is the clamped fill the job exports with.
+/// A pin: on the code before the fix this also held, because the cache is keyed by the job's own profile; the fix
+/// makes the `Analysis` the job is paired with in the plan loop (`corner_err`) come from the same edges too.
+#[test]
+fn a_rule_that_flips_the_edge_back_keeps_the_analysis_of_the_exported_edge() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    ImageBuffer::from_fn(32, 32, |x, _| Luma([if x == 0 { 250u8 } else { 255 }]))
+        .save(at(d.path(), "x_opacity.png"))
+        .unwrap();
+    toml(
+        d.path(),
+        &format!(
+            "[defaults]\nmips = {{ edge = \"clamp\" }}\n{OPACITY_ASSIGNED}\n[[rules]]\nmatch = {{ alpha = \"varying\" }}\noverrides = {{ mips = {{ edge = \"wrap\" }} }}\n"
+        ),
+    );
+    let cache = engine::session::AnalysisCache::default();
+    let (p, a) = plan_kept(&cache, req(d.path(), Target::Cs, &RGBA8));
+    assert_eq!(job(&p, "x.png").profile.mips.edge, MipEdge::Clamp);
+    assert_eq!(code(a.channels[3].min), 250, "the plan's analysis");
+    let (s, ev) = run(p);
+    assert_eq!(s.converted, 1, "{ev:#?}");
+    let written = alpha(d.path(), "x.dds").1;
+    assert_eq!(*written.iter().min().unwrap(), 250, "the run's alpha");
 }
 
 /// Note NR9, NS17: under `auto`, the meshes' hint (wrap) beats the ramp's seam ratio (clamp), and the plan's fill and
@@ -707,20 +734,27 @@ fn an_edge_hint_under_auto_reaches_the_planned_fill() {
         u_wrap: Some(true),
         v_wrap: Some(true),
     };
-    for (hint, want) in [(Some(wrap_hint), 1u8), (None, 0)] {
-        let d = tempfile::tempdir().unwrap();
-        ramp_target_with_big_helper(d.path());
-        toml(
-            d.path(),
-            &format!("[defaults]\nmips = {{ edge = \"auto\" }}\n{OPACITY_ASSIGNED}"),
-        );
+    let d = tempfile::tempdir().unwrap();
+    ramp_target_with_big_helper(d.path());
+    toml(
+        d.path(),
+        &format!("[defaults]\nmips = {{ edge = \"auto\" }}\n{OPACITY_ASSIGNED}"),
+    );
+    // One cache over both plans of the same files: the hint joins the fill's key, so the second plan loads again.
+    let cache = engine::session::AnalysisCache::default();
+    for (hint, want, reloads) in [(None, 0u8, false), (Some(wrap_hint), 1, true)] {
         let mk = || {
             let mut r = req(d.path(), Target::Cs, &RGBA8);
             r.edge_evidence.extend(hint.map(|e| (key.to_string(), e)));
             r
         };
-        assert_eq!(planned_min_red(mk()), want, "plan, hint: {hint:?}");
-        let (s, ev) = run(plan_of(mk()).0);
+        let loads = cache.loads();
+        let (p, a) = plan_kept(&cache, mk());
+        if reloads {
+            assert_eq!(cache.loads() - loads, 2, "the fill is loaded again");
+        }
+        assert_eq!(code(a.channels[0].min), want, "plan, hint: {hint:?}");
+        let (s, ev) = run(p);
         assert_eq!(s.converted, 1, "{ev:#?}");
         assert_eq!(min_red(d.path(), "x.dds"), want, "run, hint: {hint:?}");
     }

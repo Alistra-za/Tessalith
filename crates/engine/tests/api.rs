@@ -209,7 +209,15 @@ mod legacy_effort {
     #[test]
     fn old_writer_profiles_keep_only_the_changed_routes_and_lower_targets() {
         for (name, record) in records()["records"].as_object().unwrap() {
-            let conversion = Conversion::seed(record);
+            let mut conversion = Conversion::seed(record);
+            // The 2.0.0 records (BC4, BC5) test the effort rules, not the arm move: only each format's `-default`
+            // record stays on its old arm, so the move itself is covered once and the rest follow the arm.
+            if record["encode_version"] == "2.0.0" && !name.ends_with("-default") {
+                conversion.original["encode_version"] =
+                    engine::manifest::encode_version(conversion.profile.subtype).into();
+                let seeded = conversion.original.clone();
+                conversion.write_record(&seeded);
+            }
             let encoder = &record["profile"]["encoder"];
             let effort = encoder["effort"].as_str().unwrap();
             // A record on an arm that has since moved reads as an older encode: `normal` (3.2.0) in 3.5 (Note NR3b),

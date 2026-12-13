@@ -454,8 +454,9 @@ mod tests {
         assert!(close(out.px[1][3], 0.75));
     }
 
-    /// Note NS17: Wrap blends the far edge in. Texel 0 sits 0.25 texels before texel 0's centre, so it is a quarter of
-    /// the way from texel 1 (wrapped) to texel 0: 0.25; Clamp gives 0.0.
+    /// Note NS17: Wrap blends the far edge in. Texel 0 sits 0.25 texels before texel 0's centre, so it is three
+    /// quarters of the way from texel 1 (wrapped) to texel 0: 1 + (0 - 1) * 0.75 = 0.25; Clamp gives 0.0. The same
+    /// holds down a column, where only the down edge shows.
     #[test]
     fn enlarge_with_wrap_blends_the_far_edge() {
         let mut img = Rgba32F::new(2, 1, [0.0, 0.0, 0.0, 1.0]);
@@ -472,6 +473,20 @@ mod tests {
         // Each axis takes its own edge; the image has one row, so only the across edge shows.
         assert_eq!(r((AxisEdge::Wrap, AxisEdge::Clamp)), r(WRAP));
         assert_eq!(r((AxisEdge::Clamp, AxisEdge::Wrap)), r(CLAMP));
+        let mut col = Rgba32F::new(1, 2, [0.0, 0.0, 0.0, 1.0]);
+        col.px[1] = [1.0, 1.0, 1.0, 1.0];
+        let c = |e| -> Vec<f32> {
+            enlarge(&col, (1, 4), false, e)
+                .px
+                .iter()
+                .map(|p| p[0])
+                .collect()
+        };
+        assert_eq!(
+            c((AxisEdge::Clamp, AxisEdge::Wrap)),
+            [0.25, 0.25, 0.75, 0.75]
+        );
+        assert_eq!(c((AxisEdge::Wrap, AxisEdge::Clamp)), [0.0, 0.25, 0.75, 1.0]);
     }
 
     /// A guard: a clamped enlarge keeps the bytes it had before it took edges (hash taken on the old code).

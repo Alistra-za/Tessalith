@@ -3809,13 +3809,14 @@ impl Engine {
                 // final profile: the analysed image is the one the run writes.
                 // shortcut: a second change is not chased (the filled alpha, which rules match, is the same under both
                 // settings); loop until stable if a rule ever reads RGB.
-                let mut later: Option<crate::config::Profile> = None;
-                let mut tries = 0;
-                let (mut job, a) = loop {
-                    let prof = later.as_ref().unwrap_or(&old.profile);
-                    let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
+                // When the limit is reached with the shape still differing (a rule on the filled alpha flips back and
+                // forth, as a wrap edge can lift a stray low column to constant 255), the fill is analysed once more
+                // under the final job's profile and paired with that job: the kept analysis always comes from the
+                // edges the job exports with.
+                let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
+                let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
-                    let (a, info) = match key.as_deref().and_then(|k| cache.fill(k, hints)) {
+                    Ok(match key.as_deref().and_then(|k| cache.fill(k, hints)) {
                         Some(hit) => hit,
                         None => {
                             stage.set(Stage::Load);
@@ -3836,7 +3837,13 @@ impl Engine {
                             }
                             (a, info)
                         }
-                    };
+                    })
+                };
+                let mut later: Option<crate::config::Profile> = None;
+                let mut tries = 0;
+                let (mut job, a) = loop {
+                    let prof = later.as_ref().unwrap_or(&old.profile);
+                    let (a, info) = filled(prof)?;
                     stage.set(Stage::Resolve);
                     let facts = FileFacts {
                         input: f,
@@ -3847,9 +3854,13 @@ impl Engine {
                         info: &info,
                     };
                     let job = resolve_file_with(&ctx, &facts, gras_diffuse);
-                    if crate::session::fill_shape(&job.profile) == crate::session::fill_shape(prof)
-                        || tries == 1
-                    {
+                    let same = crate::session::fill_shape(&job.profile)
+                        == crate::session::fill_shape(prof);
+                    if same {
+                        break (job, a);
+                    }
+                    if tries == 1 {
+                        let (a, _) = filled(&job.profile)?;
                         break (job, a);
                     }
                     later = Some(job.profile);
