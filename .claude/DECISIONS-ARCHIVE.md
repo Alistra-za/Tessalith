@@ -256,9 +256,6 @@ ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
 ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
   - **Rule.** `pack::common_size` is the largest source by area when every source has one aspect ratio (`w_a·h_b == w_b·h_a`, exact, in `u64`), else none. A pack, a derived job and an assigned alpha fill bring every smaller source up to that size by `resize::enlarge` (linear, FM29); nothing is ever shrunk to the common size. Packed channels are data, so a pack's sources and a fill helper are interpolated unweighted; a derived job's colour maps and a fill's target are premultiplied by their alpha. The packed image then goes through `target_dims` like any output: 1000×500 and 512×256 sources pack at 1000×500 and are written 1024×512.
 
-ARCHIVED (wording before the edit; superseded in part by Note HR, 2026-12-12)
-  - **Which states ask.** Only a texture with no mesh evidence asks. Where a scan covers the texture, `mesh_alpha_policy` decides and `Provenance::MeshAlpha` counts as explicit, so neither `Need::AlphaMeaning` nor LOSS-ALPHA-DATA is raised and the texture is Ready; a non-remove mesh type is then written into the project at once ("Set 1 value automatically", `auto_record`), and a mesh `remove` is recorded into the project the same way (HR2; `problems_rows::a_mesh_remove_is_recorded_and_not_asked`). A mesh-decided texture is not turned back into a question. Its panel shows the Alpha row's dropdown on the mesh's type, with "from the meshes that use this texture" beside it.
-
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -1405,6 +1402,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LX8, 2026-11-27)
 ARCHIVED (wording before the edit; narrowed by Note JA, 2026-11-14)
 - **HW1 The workspace version is 3.0.0.** The 2.1 work never shipped on its own, so it ships in 3.0 (Note DM8: MAJOR, because v3 removes features). The `encode_version` arms that read `ENGINE_VERSION` (the 2.1.0 and HR6 arms) now name 3.0.0, so their types re-encode once against a 2.0.0 record, as before. `RELEASED_ENGINE_VERSION` stays 2.0.0 until the release commit sets it.
 
+ARCHIVED (superseded by Note JC, 2026-12-12)
+- **HW4 OPEN: encoder byte-identity on hosted CI runners (owner, 2026-11-12: "release without it").** Four tests (`bc6h::shipped_levels_are_byte_identical_to_the_recorded_objects`, `level_identity::every_shipped_level_is_byte_identical_to_the_recorded_objects`, `encode::exact_opaque_off_still_fixes_rotated_blocks_and_nothing_else`, `encode_versions::encode_inputs_are_pinned_or_their_type_was_bumped`) failed on main da8b8445 and 885ab05a and passed on the same tree on other runners, with the same wrong BC7 and BC6H hashes both times. CI prints the runner's CPU since d69d1f11; the one run since passed on an AMD EPYC 7763. Unverified guess: the CPU vendor (the ISPC objects use `rcpps`; the hashes were recorded on an AMD CPU). 3.0.0 ships as it is; the fix is chosen once a failing run shows its CPU.
+
 ## Note HZ — AVX-512 ISPC target for BC7 and BC6H (main team, 2026-11-13)
 
 ARCHIVED (wording before the edit; narrowed by Note JA, 2026-11-14)
@@ -1426,6 +1426,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LU3, 2026-11-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
 - **HZ1 The ISPC objects have an AVX-512 target, `avx512skx-x16`, and all ten files are ISPC 1.32.0 builds (LU3).** ISPC 1.31.0 has a known AVX-512 miscompile (ISPC issue 3891); in the measurement both compilers' AVX-512 objects wrote the same bytes, and the fixed compiler builds every object. ISPC's dispatcher picks the target on a CPU with AVX-512 (seen on a Ryzen 7 9800X3D, which has F, DQ, CD, BW and VL; `IspcTarget::Avx512.supported()` asks for those five). On that CPU it takes 0.61 to 0.81 of the AVX2 time: [docs/research/avx512-ispc.md](../docs/research/avx512-ispc.md). `avx512skx-x8` and `avx512icl-x16` write the same bytes and are not faster, so they are not built.
+
+ARCHIVED (wording before the edit; superseded in part by Note JC, 2026-12-12)
+- **HZ5 HW4 is still open, and one of its four tests now checks more.** `bc6h::shipped_levels_are_byte_identical_to_the_recorded_objects` checked the AVX2 path only and skipped on a CPU without AVX2. It now also checks the forced SSE2 path against five hashes recorded on an AMD Zen 5 CPU, and a CPU without AVX2 checks its own path. So if HW4's cause is the CPU vendor, this test can fail there in more rows. `level_identity` already checks its forced rows this way; it gains the AVX-512 row, read only with the cap lifted. The two engine tests encode on the same path as before on every CPU (the cap keeps them on the AVX2 path on a CPU with AVX-512). The new plain-call tests read no pin. The AVX-512 pins were recorded on an AMD Zen 5 CPU only; whether an Intel AVX-512 CPU writes the same bytes is not known.
 
 ## Note FO — trace-debug fixes 2026-11-04 (main team, 2026-11-04)
 
