@@ -1109,6 +1109,120 @@ fn search_q3o_witnesses() {
     }
 }
 
+/// Near-tie opaque block `i`: random endpoints, each texel at the midpoint of a random adjacent pair of mode 6's 16
+/// palette entries (so two indices' errors are equal or one rounding apart) plus 0 or 1 of noise in one channel.
+fn near_tie_block(i: u32) -> [[u8; 4]; 16] {
+    let mut s = 0x7E57_71E5u32 ^ i.wrapping_mul(0x9E37_79B9);
+    let mut next = move || {
+        s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (s >> 24) as i32
+    };
+    let ends = [[next(), next(), next()], [next(), next(), next()]];
+    std::array::from_fn(|_| {
+        let j = next() % 15;
+        let mut px = [0, 0, 0, 255u8];
+        for c in 0..3 {
+            let (a, b) = (ends[0][c], ends[1][c]);
+            let wj = BC7_WEIGHTS4[j as usize] + BC7_WEIGHTS4[j as usize + 1];
+            px[c] = ((a * (128 - wj as i32) + b * wj as i32 + 64) >> 7).clamp(0, 255) as u8;
+        }
+        let c = (next() % 3) as usize;
+        px[c] = px[c].saturating_add((next() & 1) as u8);
+        px
+    })
+}
+
+/// Every unequal-RGB-weight input of Note NR1 that must write the same bytes on every ISPC target: the opaque mode-6
+/// witnesses, the one-colour p-bit witnesses, 20,000 `q3o_candidate`s and 20,000 `near_tie_block`s per tuple.
+fn cross_target_inputs() -> Vec<([[u8; 4]; 16], [u32; 4])> {
+    let mut v = vec![];
+    for &(i, w) in Q3O_WITNESSES {
+        v.push((q3o_candidate(i), w));
+    }
+    for &(mode, w, col, k) in ONE_COLOUR_WITNESSES {
+        v.push((one_colour_block(mode, col, k), w));
+    }
+    for w in NR1_WEIGHTS {
+        for i in 0..20_000 {
+            v.push((q3o_candidate(i), w));
+            v.push((near_tie_block(i), w));
+        }
+    }
+    v
+}
+
+/// Each input encoded alone (so no gang neighbour matters) on `target`, raw.
+fn encode_inputs(
+    inputs: &[([[u8; 4]; 16], [u32; 4])],
+    p: Bc7Params,
+    target: IspcTarget,
+) -> Vec<[u8; 16]> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = inputs.len().div_ceil(threads).max(1);
+    let mut outs = vec![[0u8; 16]; inputs.len()];
+    std::thread::scope(|sc| {
+        for (ins, outs) in inputs.chunks(chunk).zip(outs.chunks_mut(chunk)) {
+            sc.spawn(move || {
+                for ((b, w), o) in ins.iter().zip(outs) {
+                    encoders_sys::bc7e_compress_blocks_weighted_on(
+                        b,
+                        o,
+                        p,
+                        encoders_sys::Bc7Tune::default(),
+                        &[*w],
+                        target,
+                    );
+                }
+            });
+        }
+    });
+    outs
+}
+
+/// Note NR1: the weighted window and the weighted p-bit ranking are float multiply-add chains with a first-lowest tie
+/// rule, so a fused multiply-add on one ISPC target and not on another could pick another index on a near-tie. Every
+/// input of `cross_target_inputs` writes the same bytes on every target this CPU runs, at basic and veryslow.
+#[test]
+fn unequal_rgb_weights_write_the_same_bytes_on_every_target() {
+    let targets = paths();
+    if targets.len() < 2 {
+        eprintln!("skipped: fewer than two ISPC targets run here");
+        return;
+    }
+    let inputs = cross_target_inputs();
+    let mut bad = vec![];
+    for level in [Bc7Level::Basic, Bc7Level::Veryslow] {
+        let p = Bc7Params { level, ..U5 };
+        let base = encode_inputs(&inputs, p, targets[0]);
+        for &t in &targets[1..] {
+            let other = encode_inputs(&inputs, p, t);
+            // Whole blocks differ across targets on the base objects too (the endpoint search's float code, HZ2 and
+            // JC1), so only the selectors are compared: two mode-6 blocks with the same mode, endpoints and p-bits
+            // (the low 65 bits) must have the same indices.
+            let low = |b: &[u8; 16]| u128::from_le_bytes(*b) & ((1u128 << 65) - 1);
+            let whole = base.iter().zip(&other).filter(|(a, b)| a != b).count();
+            let n = base
+                .iter()
+                .zip(&other)
+                .filter(|(a, b)| a[0] & 0x7f == 0x40 && b[0] & 0x7f == 0x40)
+                .filter(|(a, b)| low(a) == low(b) && a != b)
+                .count();
+            println!(
+                "{level:?} {t:?} vs {:?}: {whole} of {} blocks differ, {n} with equal endpoints",
+                targets[0],
+                inputs.len()
+            );
+            if n > 0 {
+                bad.push(format!(
+                    "{level:?}: {t:?} picks other indices than {:?} for {n} mode-6 blocks with the same endpoints",
+                    targets[0]
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "targets disagree:\n{}", bad.join("\n"));
+}
+
 /// SHA-256 of the 64 `q3o_candidate` blocks (0 to 63) encoded alone at veryslow with weights `w` on `target`.
 fn alphan_opaque_hash(w: [u32; 4], target: IspcTarget) -> String {
     use sha2::{Digest, Sha256};
