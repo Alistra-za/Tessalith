@@ -2864,7 +2864,14 @@ fn an_old_anti_ringing_key_loads_and_is_noted_once() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(from, ["project_config", "project_file"], "{found:#?}");
-    assert!(found[0].message.contains("project_file"), "{found:#?}");
+    // The message names the layers as a modder knows them; `from` keeps the raw ids for machines.
+    assert!(
+        found[0]
+            .message
+            .ends_with("delete it from sdc.toml, the texture's own [files] entry"),
+        "{found:#?}"
+    );
+    assert!(!found[0].message.contains("project_"), "{found:#?}");
 
     // A partial plan of a/c.png alone emits none (the GUI keeps the last full plan's note).
     let mut edited = req.clone();

@@ -832,7 +832,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "alpha.compare" => "How the mesh tests alpha against the threshold: greater than, or greater than or equal.",
         "mips.coverage" => "Keeps a cutout from thinning out in smaller mipmaps. Applies to Cutout, Cutout + Blend, and Blend with BC1 1-bit alpha; Auto and On both turn it on there.",
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
-        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box or Tent, and RGBA16F takes Box only.",
+        "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box, Tent or Kaiser, and RGBA16F takes Box only. Kaiser is always kept within the source's range; Mitchell never is.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
         "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness stored in the same texture, or into a complex material's gloss.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",
@@ -878,6 +878,14 @@ pub fn filter_option_lock(p: &Profile, f: MipFilter) -> Option<&'static str> {
     let mut q = p.clone();
     q.mips.filter = f;
     engine::filter::filter_allowed(&q).err()
+}
+
+/// Kaiser's trade-off on see-through colour, the hover text of its option (Note NQ6).
+pub const KAISER_ALPHA_NOTE: &str = "Sharper than Box on see-through colour. On alpha-tested cutouts the gain over Box is small, and Tent shimmers least in motion.";
+
+/// A note for an option [`filter_option_lock`] leaves open; only meaningful for such an option. Two field reads, no clone.
+pub fn filter_option_note(p: &Profile, f: MipFilter) -> Option<&'static str> {
+    (f == MipFilter::Kaiser && p.alpha_weighted_mips()).then_some(KAISER_ALPHA_NOTE)
 }
 
 /// Whether the level value means mipmaps are on: anything but `"none"`.

@@ -161,7 +161,6 @@ pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
     }
     true
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

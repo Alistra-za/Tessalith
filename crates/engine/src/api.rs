@@ -4171,6 +4171,16 @@ impl Engine {
                 .collect();
             if !from.is_empty() {
                 let from: Vec<String> = from.into_iter().collect();
+                let named = from
+                    .iter()
+                    .map(|id| match id.as_str() {
+                        "project_config" => "sdc.toml".to_string(),
+                        "project_file" => "the texture's own [files] entry".to_string(),
+                        "user_config" => "your config.toml".to_string(),
+                        "user" => "the command line".to_string(),
+                        other => other.replace(':', " "),
+                    })
+                    .collect::<Vec<_>>();
                 rep.emit(
                     None,
                     None,
@@ -4179,7 +4189,7 @@ impl Engine {
                             Code::CfgKeyIgnored,
                             format!(
                                 "mips.anti_ringing is ignored: Kaiser mips and resizes are always clamped to their source range, Mitchell's never; delete it from {}",
-                                from.join(", ")
+                                named.join(", ")
                             ),
                         )
                         .with_data(serde_json::json!({ "key": "mips.anti_ringing", "from": from })),

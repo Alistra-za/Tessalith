@@ -457,8 +457,35 @@ fn the_filter_menu_offers_tent_and_kaiser_for_a_cutout_texture() {
     }
 }
 
-/// The Filter tooltip names what the picker leaves open under see-through alpha: Tent for sRGB colour, nothing but Box
-/// for RGBA16F (`filter_option_lock` bars Tent there). Catches a tooltip that offers Tent to a cutout RGBA16F job.
+/// Note NQ6: Kaiser's option carries the trade-off note on every see-through policy and nowhere else. Catches a note
+/// shown on Tent, on an opaque texture, or dropped from a policy.
+#[test]
+fn kaiser_carries_a_note_on_see_through_colour() {
+    use MipFilter::*;
+    let reg = PresetRegistry::builtin().unwrap();
+    for policy in [
+        AlphaPolicy::Cutout,
+        AlphaPolicy::Blend,
+        AlphaPolicy::CutoutBlend,
+    ] {
+        let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+        p.alpha.policy = policy;
+        assert_eq!(filter_option_lock(&p, Kaiser), None, "{policy:?}");
+        assert_eq!(
+            filter_option_note(&p, Kaiser),
+            Some(KAISER_ALPHA_NOTE),
+            "{policy:?}"
+        );
+        assert_eq!(filter_option_note(&p, Tent), None, "{policy:?}");
+    }
+    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    p.alpha.policy = AlphaPolicy::Remove;
+    assert_eq!(filter_option_note(&p, Kaiser), None);
+}
+
+/// The Filter tooltip names what the picker leaves open under see-through alpha: Tent or Kaiser for sRGB colour,
+/// nothing but Box for RGBA16F (`filter_option_lock` bars both there). Catches a tooltip that offers Tent to a cutout
+/// RGBA16F job.
 #[test]
 fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     use MipFilter::*;
@@ -472,7 +499,8 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     assert_eq!(filter_option_lock(&r, Box), None);
     let help = field_help("mips.filter").unwrap();
     assert!(
-        help.contains("sRGB colour takes Box or Tent") && help.contains("RGBA16F takes Box only"),
+        help.contains("sRGB colour takes Box, Tent or Kaiser")
+            && help.contains("RGBA16F takes Box only"),
         "{help}"
     );
     assert!(!help.contains("the only other choice is Tent"), "{help}");
@@ -1081,6 +1109,73 @@ fn picking_tent_over_a_kaiser_fallback_writes_tent() {
             .unwrap()
             .file_value(LAMP, "mips.filter"),
         Some(serde_json::json!("tent"))
+    );
+}
+
+/// Note NQ6: on an alpha-tested cutout, hovering Kaiser in the open Filter popup shows its trade-off note, and picking
+/// it writes `kaiser` into the texture's own entry. Catches an option with no note, and a note that blocks the pick.
+#[test]
+fn kaiser_on_a_cutout_shows_its_note_and_can_be_picked() {
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    const LEAF: &str = "fx/leaf.png";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("fx")).unwrap();
+    image::RgbaImage::from_fn(64, 64, |x, _| {
+        image::Rgba([40, 160, 60, if x % 2 == 0 { 255 } else { 0 }])
+    })
+    .save(root.join(LEAF))
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"fx/leaf.png\"]\nsubtype = \"diffuse\"\nalpha.policy = \"cutout\"\n",
+    )
+    .unwrap();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    let mut m = sdc_gui::model::AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.select_item(LEAF);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| {
+                model.poll();
+                sdc_gui::ui::draw(ui, model)
+            },
+            m,
+        );
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Filter").click();
+    h.run();
+    let kaiser = h
+        .query_all_by_label("Kaiser")
+        .find(|n| n.accesskit_node().role() != Role::ComboBox)
+        .expect("the Kaiser option");
+    kaiser.hover();
+    h.run();
+    assert!(
+        h.query_by_label_contains("Tent shimmers least").is_some(),
+        "the hover shows {KAISER_ALPHA_NOTE:?}"
+    );
+    h.get_by_role_and_label(Role::Button, "Kaiser").click();
+    h.step();
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(LEAF, "mips.filter"),
+        Some(serde_json::json!("kaiser"))
     );
 }
 

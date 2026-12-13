@@ -10,11 +10,12 @@ use crate::model::code_text::{
 };
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
-    format_choices, format_option_lock, guard_channel_lock, guard_on, is_weighting, mips_on,
-    provenance_text, requested_pair, weighting_option_lock, weighting_options, FieldView,
-    BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD,
-    EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS,
-    GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
+    filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
+    is_weighting, mips_on, provenance_text, requested_pair, weighting_option_lock,
+    weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
+    NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -1475,13 +1476,18 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
                         Some(why) => {
                             r.on_disabled_hover_text(why);
                         }
-                        // A pick equal to the shown filter writes only over a fallback of the texture's own Kaiser.
-                        None if r.clicked()
-                            && (m != current || f.edited && f.provenance == "fallback") =>
-                        {
-                            picked = Some(m);
+                        None => {
+                            let r = match filter_option_note(&cx.job.profile, m) {
+                                Some(note) => r.on_hover_text(note),
+                                None => r,
+                            };
+                            // A pick equal to the shown filter writes only over a fallback of the texture's own Kaiser.
+                            if r.clicked()
+                                && (m != current || f.edited && f.provenance == "fallback")
+                            {
+                                picked = Some(m);
+                            }
                         }
-                        None => {}
                     }
                 }
             })
