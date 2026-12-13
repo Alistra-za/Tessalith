@@ -110,7 +110,6 @@ nif = { path = "../nif", features = ["serde"] }
 render3d = { path = "../render3d" }
 vfs = { path = "../vfs" }
 pgpsim = { path = "../pgpsim" }
-rusqlite.workspace = true
 # F3b: find/replace patterns in the rename dialog (linear time, no look-around).
 regex = "1"
 # Item 12 Copy image: already in the lock through egui-winit, with the same features.
@@ -137,6 +136,7 @@ tempfile.workspace = true
 walkdir.workspace = true
 crc32fast.workspace = true
 lz4f.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

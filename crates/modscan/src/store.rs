@@ -2286,7 +2286,7 @@ impl Store {
     /// slot 0 of a lighting shader, in non-derived copies of enabled origins, TruePBR shapes (SLSF2 bit 23) left
     /// out (Note IU; DECISIONS S-shader-10, Note U5). One row per shape and copy, in the store's order.
     pub fn slot0_source_shapes(&self, tex: &str) -> Result<Vec<Slot0Shape>, ScanError> {
-        let mut st = self.conn.prepare(&format!(
+        let mut st = self.conn.prepare_cached(&format!(
             "SELECT c.path_id, s.block, s.shader_type, s.alpha_flags, s.alpha_threshold, ifnull(s.slsf2, 0) {SLOT0_SOURCE_SHAPES}"
         ))?;
         let v = st

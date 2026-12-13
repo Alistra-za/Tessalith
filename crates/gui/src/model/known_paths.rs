@@ -136,6 +136,7 @@ fn read_records(store: &Store) -> Result<Vec<TxstRecord>, String> {
     }
     Ok(out)
 }
+
 // modscan's TX_TO_NIF, +1; private there, and held equal by the_slots_match_txst_textures.
 /// The 1-based lighting slot of raw TXST index `tx` (`TX0n`), `None` outside 0..=7.
 pub(crate) fn tx_to_slot(tx: i64) -> Option<u8> {

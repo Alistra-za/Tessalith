@@ -188,6 +188,7 @@ fn query(db: &Path, tex: &str) -> Result<Vec<ShapeRow>, String> {
         .collect();
     Ok(rows)
 }
+
 /// One entry per copy, sorted and capped, then grouped by (NIF, mod name). The decided mark follows
 /// `mesh_alpha_policy` over every row, before the cap: blend comes from every blending shape, the cutout threshold
 /// from the shapes testing at the largest one; "remove" singles none out. Returns the rows, the distinct copies
@@ -388,6 +389,7 @@ pub fn slot_textures(db: &Path, tex: &str, n: u8) -> Result<Vec<String>, String>
     let store = Store::open_read_only(db).map_err(|e| e.to_string())?;
     store.slot_textures(tex, n).map_err(|e| e.to_string())
 }
+
 /// Note AN: the hover list of PGPatcher-locked slots, one worker read per (diffuse scan path, slot). A finished scan
 /// clears it and drops reads in flight (their generation is old).
 #[derive(Debug, Default)]

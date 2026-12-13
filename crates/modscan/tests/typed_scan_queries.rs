@@ -330,6 +330,9 @@ fn live_lighting_slots_are_distinct_below_16_of_live_sets() {
     f.texset(1, &[Some(TEX), Some("textures/t/n.dds")]);
     f.copy(1, "meshes/a.nif", 1, Sh::new(false, None, 1, None, 1));
     f.copy(2, "meshes/b.nif", 1, Sh::new(false, None, 1, None, 1));
+    // A second live set holding TEX in slot 0: (TEX, 0) comes from two sets and is one row.
+    f.texset(4, &[Some(TEX), Some("textures/t/n2.dds")]);
+    f.copy(5, "meshes/c.nif", 1, Sh::new(false, None, 1, None, 4));
     // An effect-only set (greyscale in slot 1) and a derived-only set are not live.
     f.texset(2, &[Some("textures/t/fx.dds"), Some("textures/t/grey.dds")]);
     f.copy(3, "meshes/fx.nif", 1, Sh::new(false, None, 2, None, 2));
@@ -344,7 +347,11 @@ fn live_lighting_slots_are_distinct_below_16_of_live_sets() {
     got.sort();
     assert_eq!(
         got,
-        vec![(TEX.to_string(), 0), ("textures/t/n.dds".to_string(), 1)]
+        vec![
+            (TEX.to_string(), 0),
+            ("textures/t/n.dds".to_string(), 1),
+            ("textures/t/n2.dds".to_string(), 1)
+        ]
     );
 }
 
@@ -359,6 +366,8 @@ fn txsts(f: &Fx) {
          INSERT INTO rec(formid, local, plugin_id, sig, edid, owner_ok) VALUES (768, 768, 2, 'TXST', 'Gamma', 1);
          INSERT INTO rec(formid, local, plugin_id, sig, edid, owner_ok) VALUES (768, 768, 1, 'TXST', 'Gamma', 1);
          INSERT INTO rec(formid, local, plugin_id, sig, edid, owner_ok) VALUES (1024, 1024, 1, 'STAT', 'Stat', 1);
+         INSERT INTO rec(formid, local, plugin_id, sig, edid, owner_ok) VALUES (1280, 1280, 1, 'TXST', 'aardvark', 1);
+         INSERT INTO rec_winner(formid, plugin_id, n_overrides) VALUES (1280, 1, 0);
          INSERT INTO rec_winner(formid, plugin_id, n_overrides) VALUES (256, 1, 0);
          INSERT INTO rec_winner(formid, plugin_id, n_overrides) VALUES (512, 2, 0);
          INSERT INTO rec_winner(formid, plugin_id, n_overrides) VALUES (768, 1, 1);
@@ -379,6 +388,9 @@ fn txsts(f: &Fx) {
     ts(512, 2, 1, "textures/t/a1.dds");
     // The loser (plugin 2's copy of 0x300): out; plugin 1's copy wins.
     ts(768, 2, 0, "textures/t/lose0.dds");
+    ts(768, 2, 1, "textures/t/lose1.dds");
+    // Another winner holding a path another winner holds in the same raw slot: one row in `winning_txst_slots`.
+    ts(1280, 1, 0, "textures/t/b0.dds");
     ts(768, 1, 0, "textures/t/g0.dds");
     ts(768, 1, 7, "textures/t/g7.dds");
 }
@@ -456,6 +468,11 @@ fn winning_nif_paths_are_the_winner_rows() {
 fn winning_txst_records_are_ordered_by_edid_then_slot() {
     let f = Fx::new();
     txsts(&f);
+    // A winning, owner-ok record that is not a TXST but has a slot row: `r.sig = 'TXST'` leaves it out.
+    let stat = f.path("textures/t/stat0.dds");
+    f.x(&format!(
+        "INSERT INTO txst_slot(formid, local, plugin_id, slot, path_id) VALUES (1024, 1024, 1, 0, {stat})"
+    ));
     let got = f.s.winning_txst_records().unwrap();
     let row = |plugin_id, local, edid: &str, w: &str, m: &str, p: &str, slot| TxstSlotRow {
         plugin_id,
@@ -466,10 +483,12 @@ fn winning_txst_records_are_ordered_by_edid_then_slot() {
         path: p.into(),
         slot,
     };
-    // `Beta` before `Gamma` (NOCASE); `alpha` (owner not loaded) and the STAT and the losing copy are out.
+    // `aardvark` before `Beta` before `Gamma` (NOCASE; BINARY puts `Beta` first); `alpha` (owner not loaded), the
+    // STAT with a slot row and the losing copy are out.
     assert_eq!(
         got,
         vec![
+            row(1, 1280, "aardvark", "a.esp", "[]", "textures/t/b0.dds", 0),
             row(1, 256, "Beta", "a.esp", "[]", "textures/t/b0.dds", 0),
             row(1, 256, "Beta", "a.esp", "[]", "textures/t/b1.dds", 1),
             row(1, 256, "Beta", "a.esp", "[]", "textures/t/b3.dds", 3),
