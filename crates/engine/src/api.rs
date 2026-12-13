@@ -3807,12 +3807,10 @@ impl Engine {
                 // Review 4 I2, Note NS17: the resolved profile may change `alpha.exr_straight` or what the fill's enlarge
                 // resolves its edges from (`mips.edge`, sub-type, mesh evidence), so the image is loaded again under the
                 // final profile: the analysed image is the one the run writes.
-                // shortcut: a second change is not chased (the filled alpha, which rules match, is the same under both
-                // settings); loop until stable if a rule ever reads RGB.
-                // When the limit is reached with the shape still differing (a rule on the filled alpha flips back and
-                // forth, as a wrap edge can lift a stray low column to constant 255), the fill is analysed once more
-                // under the final job's profile and paired with that job: the kept analysis always comes from the
-                // edges the job exports with.
+                // shortcut: one retry is not chased further (the edge changes the filled alpha, so a rule on it can
+                // flip back and forth, as a wrap edge can lift a stray low column to constant 255); loop until stable
+                // if a real set needs it. At the limit the fill is analysed once more under the final job's profile
+                // and paired with that job: the kept analysis always comes from the edges the job exports with.
                 let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
                 let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);

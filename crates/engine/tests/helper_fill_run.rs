@@ -699,9 +699,8 @@ fn a_rule_wrap_edge_reaches_the_planned_fill() {
 /// Note NS17, review I1: a rule can flip back. A 32 px helper has its first column at 250 and the rest 255; the
 /// target is 64 px, so the helper is enlarged. With the default clamp that column stays at 250, so the alpha is
 /// `varying` and the rule sets wrap; wrapped, the smallest alpha is 251.25, which reads as constant 255, so the rule
-/// no longer matches and the job is clamp again. The kept analysis is the clamped fill the job exports with.
-/// A pin: on the code before the fix this also held, because the cache is keyed by the job's own profile; the fix
-/// makes the `Analysis` the job is paired with in the plan loop (`corner_err`) come from the same edges too.
+/// no longer matches and a second rule makes the job clamp again. The kept analysis is the clamped fill the job
+/// exports with, which the plan loop only caches by running the fill once more under the final profile.
 #[test]
 fn a_rule_that_flips_the_edge_back_keeps_the_analysis_of_the_exported_edge() {
     let d = tempfile::tempdir().unwrap();
@@ -709,10 +708,11 @@ fn a_rule_that_flips_the_edge_back_keeps_the_analysis_of_the_exported_edge() {
     ImageBuffer::from_fn(32, 32, |x, _| Luma([if x == 0 { 250u8 } else { 255 }]))
         .save(at(d.path(), "x_opacity.png"))
         .unwrap();
+    // Default `auto` clamps this ramp; the two rules make each outcome flip the edge to the other one.
     toml(
         d.path(),
         &format!(
-            "[defaults]\nmips = {{ edge = \"clamp\" }}\n{OPACITY_ASSIGNED}\n[[rules]]\nmatch = {{ alpha = \"varying\" }}\noverrides = {{ mips = {{ edge = \"wrap\" }} }}\n"
+            "[defaults]\nmips = {{ edge = \"auto\" }}\n{OPACITY_ASSIGNED}\n[[rules]]\nmatch = {{ alpha = \"varying\" }}\noverrides = {{ mips = {{ edge = \"wrap\" }} }}\n[[rules]]\nmatch = {{ alpha = \"constant255\" }}\noverrides = {{ mips = {{ edge = \"clamp\" }} }}\n"
         ),
     );
     let cache = engine::session::AnalysisCache::default();
