@@ -12,3 +12,6 @@ NP7	NP	3141	back	IR,NT		partial	2026-12-12		goes: "no encode_version arm returns
 IR4	IR	3148	back	NT		partial	2026-12-12		goes: "(not yet tagged)"
 HW4	HW	1409	back	JC		archive-item	2026-12-12	crates/encoders-sys/tests/level_identity.rs	JC1 found the cause (CPU vendor); Intel runners skip the byte pins (encoders_sys::skip_byte_pins; bc6h.rs, level_identity.rs, encode_versions.rs)
 HZ5	HZ	1459	back	JC		partial	2026-12-12		goes: the title clause "HW4 is still open" and the sentence "So if HW4's cause is the CPU vendor, this test can fail there in more rows."; stays: the forced SSE2 check
+NM2	NM	3012	back	NT		partial	2026-12-12		goes: the second, repeated clause ", and `-Bc7eOnly`, `-Bc7eSource` and `-Ispc512` are refused" (tools/regen-ispc.ps1 refuses them once)
+LZ2	LZ	2703	back	NC		partial	2026-12-12	crates/engine/src/manifest.rs	goes: "all already at `ENGINE_VERSION` 3.2.0, so no arm moves" (NC2 moved the colour arms; manifest::encode_version has them at 3.3.0)
+LY¶- Crash recovery: the new text	LY	2831	back	NP		partial	2026-12-12		goes: "newer than the document" as the only age rule (NP2: a read-only document's held recovery skips the age test; model::held_recovery)
