@@ -514,7 +514,10 @@ fn manifest_round_trip_and_if_changed_use_the_resolved_storage() {
         let rec: ManifestRecord = serde_json::from_value(raw.clone()).unwrap();
         assert_eq!(serde_json::to_value(&rec).unwrap(), raw);
         assert_eq!(rec.schema, 2);
-        assert_eq!(rec.encode_version.as_deref(), Some("3.3.0"));
+        assert_eq!(
+            rec.encode_version.as_deref(),
+            Some(engine::manifest::encode_version(Subtype::Diffuse))
+        );
         rec
     };
     let before = record();

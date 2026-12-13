@@ -136,6 +136,12 @@ mod legacy_effort {
             ] {
                 original[key] = old[key].clone();
             }
+            // These tests isolate route and target changes. A colour record written at 3.3.0 stays on the arm
+            // it had then, so follow the arm as it moves; records on an older arm keep it.
+            if old["encode_version"] == "3.3.0" {
+                original["encode_version"] =
+                    engine::manifest::encode_version(profile.subtype).into();
+            }
             if old["engine_version"] == "3.2.0" {
                 let fields = original.as_object_mut().unwrap();
                 fields.remove("output_sha256");
