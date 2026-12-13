@@ -3,3 +3,8 @@ HT1	HT	1370	back	LY		partial	2026-12-12		goes: "drop the own case twin" and "may
 JY¶- Count four bookkeeping changes	JY	2102	back	LY		partial	2026-12-12		goes: "A JSON finisher that actually ran may remove its owned old spelling …" (LY14)
 LV2	LV	2656	back	LY		partial	2026-12-12	crates/engine/src/api.rs	goes: "the removal of a failed output" from the std::fs list (api::cleanup_after_failure uses publish::remove_if)
 IB6	IB	1306	back	LY		partial	2026-12-12	crates/cli/src/uv.rs	goes: "writes use write_atomic" (sdc uv publishes)
+FM¶- **Which states ask.**	FM	843	back	HR		partial	2026-12-12		goes: "a mesh remove stays mesh:alpha and GUI-only" (HR2; problems_rows::a_mesh_remove_is_recorded_and_not_asked records alpha.policy = remove, provenance project_file)
+FY4	FY	1032	back	NT		partial	2026-12-12		goes: "no preset row shows" encoder.bc1_alpha and the test name value_of_shares_the_unset_defaults (ui/presets.rs bc1_alpha_row; fields::value_of_agrees_with_the_field_views)
+FM¶- **Rule.** `pack::common_size`	FM	804	back	NT		partial	2026-12-12		goes: "a fill's target [is] premultiplied" (helper apply_fill enlarges the target with enlarge(img, to, false), plain interpolation)
+HB3	HB	1078	back	NT		partial	2026-12-12		goes: "skin_wet is BC7 only" (policy::cs_skin_loader_ok accepts BC1, BC3, BC7, RGBA8 for SkinWet)
+HF3	HF	1272	back	HI15		partial	2026-12-12		goes: "stays NeedsDecision and is never asked" (HI15: the no-set panel offers Confirm)

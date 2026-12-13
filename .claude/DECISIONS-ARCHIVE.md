@@ -1,3 +1,6 @@
+ARCHIVED (wording before the edit; superseded in part by Note HR, 2026-12-12)
+  - **Which states ask.** Only a texture with no mesh evidence asks. Where a scan covers the texture, `mesh_alpha_policy` decides and `Provenance::MeshAlpha` counts as explicit, so neither `Need::AlphaMeaning` nor LOSS-ALPHA-DATA is raised and the texture is Ready; a non-remove mesh type is then written into the project at once ("Set 1 value automatically", `auto_record`), and a mesh `remove` stays `mesh:alpha` and GUI-only. A mesh-decided texture is not turned back into a question. Its panel shows the Alpha row's dropdown on the mesh's type, with "from the meshes that use this texture" beside it.
+
 # DECISIONS archive
 
 Rulings here are **not in force**. They moved verbatim from DECISIONS.md under their original IDs (docs/DOCUMENTATION.md §7). Never cite one as a reason for current behaviour.
@@ -245,6 +248,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NK, 2026-12-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
   - **Patches are required.** `build.rs` stops the build when `bc7e_ispc.h` lacks `m_exact_opaque_alpha` (patch 0001) or `m_endpoint_search` (patch 0002). `encode_band` loses its `native` parameter, `bc7_opaque_fix` its `mode6_patch` arm, and `bc7_fixup::force_opaque_mode6` goes with its tests. `check_profile` no longer refuses `encoder.effort = "max"`. The rotated mode 4/5 fix stays. The `BC7E_*_NATIVE` constants, their asserts, the `sdc_bc7e_patched` cfgs and function and the shim's `#if` branches are gone; the `build.rs` check is the only guard.
+
+ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
+  - **Rule.** `pack::common_size` is the largest source by area when every source has one aspect ratio (`w_a·h_b == w_b·h_a`, exact, in `u64`), else none. A pack, a derived job and an assigned alpha fill bring every smaller source up to that size by `resize::enlarge` (linear, FM29); nothing is ever shrunk to the common size. Packed channels are data, so a pack's sources and a fill helper are interpolated unweighted; a derived job's colour maps and a fill's target are premultiplied by their alpha. The packed image then goes through `target_dims` like any output: 1000×500 and 512×256 sources pack at 1000×500 and are written 1024×512.
 
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
@@ -1176,6 +1182,9 @@ ARCHIVED (wording before the edit; superseded in part by Note GW2, 2026-11-07)
 ARCHIVED (wording before the edit; superseded in part by Note JI7, 2026-11-15)
 - **FY1 One commit-once-per-gesture widget (L29).** `advanced::held` holds the in-flight and the sent value in egui memory (pending, sent, busy: R2) and settles on a drag end, on leaving the box (FN2: typed text and arrow keys on a number box are one edit), or on a click. `settled_drag` (Advanced fill boxes, busy), the cube section's `num` and `held_value` (busy false) wrap it; `colour` and `settings_panel::commit_slider` stay. A number box defers an arrow key to leaving the box. `held_value` also settles on `lost_focus` now, which changes nothing a caller sees: its boxes took an arrow key at once and still do. Tests in `ui/advanced.rs` and `cube_section.rs` (a typed value and an arrow key commit once in both; a slider click commits once in `advanced.rs`).
 
+ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
+- **FY4 One unset-default table (L62).** `fields::unset_default` serves the field views and the preset editor's `value_of`. `value_of` now also answers `mips.edge` (`wrap`) and `encoder.bc1_alpha` (false), which no preset row shows yet. Test `ui::presets::tests::value_of_shares_the_unset_defaults`.
+
 ## Note HC — 2.1 bug batch (main team, 2026-11-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note JS, 2026-11-18)
@@ -1297,6 +1306,9 @@ ARCHIVED (wording before the edit; superseded in part by Note JY, 2026-11-20)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - **HF12 Files of sets outside the run (agent rulings).** Per-set files (CS PBR, complex material, XPMF, `.csskin.json`, the Vanilla borrowed-slot copies) are prepared for sets in the run only, and Review's JSON lines list only those. The PGPatcher JSON is one file, so it keeps every entry: on a run that leaves sets out (`untouched_root`), a dep that the run did not touch passes while its file is under the plan's output root, else the entry is left out with `not exported yet` (`pbr_export::dep_ok`, used by `finish` and `copy_files`); a dep the run touched needs its row done or up to date, as before. An edited PGPatcher JSON still asks. Orphan notes ("no set binds this EDID any more" and the per-set kinds) are not made on a scoped run or while a group is excluded (`reports_orphans`), because a set left out would read as gone; a no-set texture alone does not suppress them, and the PGPatcher JSON path-move note is unchanged.
+
+ARCHIVED (wording before the edit; superseded in part by Note HI15, 2026-12-12)
+- **HF3 What counts a no-set texture (agent rulings).** `card_hidden` hides a set whose non-packed members are all no-set (so `views`, `has_card`, `carded_sets` agree), and a packed output of it stays out of the Textures column (only of such a set, `no_set_sets`: an excluded or out-of-scope set's packed outputs stay listed, as its raw maps do). `AppModel::in_run(set_key)` is false for such a set (and for one outside the scope or excluded, HF10, HF11), `item_in_run(item)` also asks `is_no_set`, and every counter or lister of undecided, warnings or written files asks it: `undecided`, `undecided_keys`, the Problems Decide, warning and check rows, `count_export_files`, the folder size, and the Textures column's Undecided and Warnings pills and filters. The *Not in a set* pill still counts a lone texture in a one-file set and also counts a no-set one. The GY1 guard lives in the GUI: `PlanView::build` sets `waiting` false for a `NoSet` input (the engine keeps it waiting; exempting it there would give it the colour suggestion at High, which the GUI records into `[files]`). The item stays `NeedsDecision` and is never asked. A no-set tile's border is never amber, and its row says `No set` in place of a type or a role. Everything that opens or reveals a texture's set goes through `set_of_item` / `set_key_of_item`, which answer `None` for it. The preview's "suggested settings" notice asks `item_in_run` too, so a no-set texture shows none. Two readers are left as they are, on purpose: the Problems export-file dedupe (`bottom.rs`, the live item beside a last-export row) only decides whether a row of the last export still stands, and `problems_inner` is a cache key; neither counts or lists a question.
 
 ## Note IA — Model-space normal baker conversion (NIF team for the owner, 2026-11-08)
 
@@ -2376,6 +2388,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note NH, 2026-12-02)
 - **HB4 `skin_detail`, suffix `_detail_n` (owner, 2026-11-05).** A new sub-type, recognised only in an Advanced skin set on `cs` (elsewhere `x_detail_n` groups as before, a normal of base `x_detail`). Its source becomes BC5 when every alpha value is 255 or it has no alpha, else BC7; an explicit format wins within the loader list. It is exempt from `FMT-BC5-NORMAL`, since BC5 is the intended form for CS's detail normal.
+
+ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
+- **HB3 A grey `_wet` is not written (owner, 2026-11-05).** Community Shaders removed the grey/height wet form (CS commit 176a0083), so `skin_wet` is BC7 only (a normal with a mask in alpha) and the `skin-wet-form` fact and the BC4 exception are gone. The engine moves a grey `_wet` to `plan.skipped` with the warning `SKIN-WET-GREY`, so the CLI and GUI agree and the rest of the batch still writes. `skin_rfaos`, `skin_wet` and `skin_detail` accept only the formats CS's texture loader reads (BC1, BC3, BC7, RGBA8; BC5 too for `skin_detail`); any other explicit format is `FMT-CS-SKIN-LOADER`, a Blocking code that `--allow` cannot downgrade. The grey wet's skip keeps `SkipKind::PackingInput` (controller ruling, final review M10): the code `SKIN-WET-GREY` names the reason, and a new `SkipKind` would churn the event schema.
 
 ## Note JG — Grey maps are BC4 or R8 in the GUI; a format the type does not allow resolves itself (owner, 2026-11-15)
 
