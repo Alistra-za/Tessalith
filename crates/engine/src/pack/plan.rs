@@ -1655,7 +1655,7 @@ mod tests {
     fn rmaos_placeholder_resolves_remove_without_matching_assembled_alpha() {
         use crate::config::{AlphaPolicy, Format, Target};
         use crate::overrides::NO_FILE_SCOPES;
-        use crate::policy::{AcceptSuggestions, NO_MESH_ALPHA, NO_SHADERS};
+        use crate::policy::{AcceptSuggestions, NO_EDGE_EVIDENCE, NO_MESH_ALPHA, NO_SHADERS};
         use crate::presets::{ConfigFile, PresetRegistry};
 
         let config: ConfigFile = toml::from_str(
@@ -1683,6 +1683,7 @@ overrides = { alpha = { policy = "data" } }
             files: &NO_FILE_SCOPES,
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
         };
         let first = InputFile {
             path: "textures/a/varying_roughness.png".into(),

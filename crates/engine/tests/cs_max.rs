@@ -243,6 +243,7 @@ overrides = { encoder = { bc1_search = "fast" } }
         files: &engine::overrides::NO_FILE_SCOPES,
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
+        edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
     };
     // The placeholder's own facts (`pack::plan::placeholder`).
     let info = SourceInfo {

@@ -973,6 +973,11 @@ pub struct Profile {
     /// in that slot (the map is then resized from its own size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resize_reference: Option<(u32, u32)>,
+    /// Written by the planner, not a setting (left out of the schemas; a config value is refused): what the scanned
+    /// meshes say about this output's clamp mode, read by `mips.edge = auto` (Note NR9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub edge_evidence: Option<crate::edge_evidence::EdgeEvidence>,
     pub encoder: EncoderSpec,
     #[serde(default)]
     pub validation: ValidationSpec,

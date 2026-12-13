@@ -8,6 +8,7 @@ use crate::model::picker::PickerPurpose;
 use crate::model::viewport3d::{FileSource, MeshSpec, Viewport3d};
 use crate::settings::MeshesSettings;
 use crate::worker::{start_scan, WorkerMsg};
+use engine::edge_evidence::{recordable, EdgeEvidence};
 use engine::shader::{MeshAlpha, Shader};
 use modscan::mo2::Instance;
 use modscan::plugin_store::MeshUse;
@@ -386,6 +387,68 @@ pub fn gras_all_diffuses(db: &Path) -> Result<BTreeSet<String>, String> {
     let store = Store::open_read_only(db).map_err(db_err)?;
     let paths = store.gras_all_diffuse_textures().map_err(db_err)?;
     Ok(paths.iter().map(|p| engine::grass::path_key(p)).collect())
+}
+
+/// Note NR9: the clamp mode the scanned meshes agree on for both axes, for each key (`edge_evidence::edge_key`), in one
+/// `Store::clamp_evidence_many` call. Only evidence `edge_evidence::recordable` can write into `[files]` is returned,
+/// so the request carries nothing the project could not say. No keys means no database read.
+pub fn clamp_evidence(
+    db: &Path,
+    keys: &BTreeSet<String>,
+) -> Result<BTreeMap<String, EdgeEvidence>, String> {
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    #[cfg(feature = "test-hooks")]
+    clamp_reads::note(db, keys.len());
+    let store = Store::open_read_only(db).map_err(db_err)?;
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let found = store.clamp_evidence_many(&keys).map_err(db_err)?;
+    Ok(found
+        .into_iter()
+        .map(|(k, e)| {
+            (
+                k,
+                EdgeEvidence {
+                    u_wrap: e.u_wrap,
+                    v_wrap: e.v_wrap,
+                },
+            )
+        })
+        .filter(|(_, e)| recordable(e).is_some())
+        .collect())
+}
+
+/// Tests: the key count of each `clamp_evidence` call per database, so a test can say how many calls a read made.
+#[cfg(feature = "test-hooks")]
+mod clamp_reads {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static CALLS: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    pub(super) fn note(db: &Path, keys: usize) {
+        CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((db.to_path_buf(), keys));
+    }
+
+    pub fn of(db: &Path) -> Vec<usize> {
+        CALLS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(p, _)| p == db)
+            .map(|(_, n)| *n)
+            .collect()
+    }
+}
+
+/// Tests: the key count of every `clamp_evidence` call made on `db` so far.
+#[cfg(feature = "test-hooks")]
+pub fn clamp_evidence_calls(db: &Path) -> Vec<usize> {
+    clamp_reads::of(db)
 }
 
 /// The scan details line of the plugin pass (esp spec §4.3).

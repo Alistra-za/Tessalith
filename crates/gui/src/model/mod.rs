@@ -544,6 +544,7 @@ struct EngineInputs {
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
     mesh_alpha: std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>>,
+    edge_evidence: std::collections::BTreeMap<String, engine::edge_evidence::EdgeEvidence>,
     gras_diffuses: std::collections::BTreeSet<String>,
     gras_all_diffuses: std::collections::BTreeSet<String>,
     cs_txst_sets: std::collections::BTreeSet<String>,
@@ -563,6 +564,7 @@ impl EngineInputs {
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
             mesh_alpha: m.mesh_alpha.clone(),
+            edge_evidence: m.edge_evidence.clone(),
             gras_diffuses: m.gras_diffuses.clone(),
             gras_all_diffuses: m.gras_all_diffuses.clone(),
             cs_txst_sets: sets::cs_txst_sets(m),
@@ -766,7 +768,7 @@ pub(crate) struct PickKey {
     project: Option<u64>,
     /// `evidence_rev`: the Tree_Anim and known-path scan evidence.
     evidence: u64,
-    /// `mesh_rev`: the mesh votes, mesh alpha and grass diffuses the plan request carries.
+    /// `mesh_rev`: the mesh votes, mesh alpha, clamp evidence and grass diffuses the plan request carries.
     mesh: u64,
     /// `plan_failed`.
     plan_failed: bool,
@@ -814,8 +816,13 @@ impl ArmedWrite {
     }
 }
 
-/// What a scan-database read reads: the mesh keys, the database and its stamp.
-type VoteInputs = (BTreeSet<String>, Option<PathBuf>, cs_pbr::Stamp);
+/// What a scan-database read reads: the mesh keys, the clamp-evidence keys, the database and its stamp.
+type VoteInputs = (
+    BTreeSet<String>,
+    BTreeSet<String>,
+    Option<PathBuf>,
+    cs_pbr::Stamp,
+);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutomaticStep {
@@ -905,14 +912,18 @@ pub struct AppModel {
     /// M6 Track E (DECISIONS Note U5): `shader::colour_mesh_key` → the alpha property of each scanned shape that uses
     /// the colour member; sent as `BatchRequest::mesh_alpha`.
     pub mesh_alpha: std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>>,
+    /// Note NR9: `edge_evidence::edge_key` → the clamp mode the scanned meshes agree on for both axes (only what
+    /// `edge_evidence::recordable` can write into `[files]`), for the `mips.edge = auto` outputs of the last plan; sent
+    /// as `BatchRequest::edge_evidence`.
+    pub edge_evidence: std::collections::BTreeMap<String, engine::edge_evidence::EdgeEvidence>,
     /// Scan evidence for the Subsurface auto mode (DECISIONS AG102): `shader::colour_mesh_key` → whether any scanned
     /// source shape that uses the colour member is Tree_Anim (SLSF2 bit 29). Not sent to the engine. Written only
     /// through `set_tree_anim`: the cached `export_asks` is keyed on the `evidence_rev` it bumps.
     pub mesh_tree_anim: std::collections::BTreeMap<String, bool>,
     /// Bumped whenever `mesh_tree_anim` or `known` is replaced (DECISIONS AG109); part of `json_key`.
     pub evidence_rev: u64,
-    /// Ruling 3b-F24: bumped when a scan-database read replaces `mesh_votes`, `mesh_alpha`, `gras_diffuses` or
-    /// `gras_all_diffuses` with other values (`put_mesh_evidence`); part of `PickKey`.
+    /// Ruling 3b-F24: bumped when a scan-database read replaces `mesh_votes`, `mesh_alpha`, `edge_evidence`,
+    /// `gras_diffuses` or `gras_all_diffuses` with other values (`put_mesh_evidence`); part of `PickKey`.
     mesh_rev: u64,
     /// Complex grass design §5: the GRAS diffuses of the scan (`engine::grass::path_key` keys), read with the mesh
     /// evidence; sent as `BatchRequest::gras_diffuses`.
@@ -1438,6 +1449,7 @@ impl AppModel {
             scan_db_error: None,
             mesh_votes: Default::default(),
             mesh_alpha: Default::default(),
+            edge_evidence: Default::default(),
             mesh_tree_anim: Default::default(),
             evidence_rev: 0,
             mesh_rev: 0,
@@ -1986,6 +1998,7 @@ impl AppModel {
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
         req.mesh_alpha = self.mesh_alpha.clone();
+        req.edge_evidence = self.edge_evidence.clone();
         req.gras_diffuses.clone_from(&self.gras_diffuses);
         req.gras_all_diffuses.clone_from(&self.gras_all_diffuses);
         req.cs_txst_sets = sets::cs_txst_sets(self);
@@ -1999,6 +2012,7 @@ impl AppModel {
     /// error keeps the previous values (a Messages warning). `after_plan`: the result continues `apply_plan`'s tail.
     pub fn refresh_mesh_votes(&mut self, after_plan: bool) {
         let keys = self.mesh_vote_keys();
+        let edge_keys = self.edge_evidence_keys();
         // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         if !after_plan {
             // A finished scan (or another database): the "Used by meshes" list reads again.
@@ -2007,7 +2021,12 @@ impl AppModel {
         // Note FL6: a post-plan read of the inputs (mesh keys, database, stamp) the last landed read had would return
         // the same evidence, so the kept evidence lands at once and the plan's tail runs now: no read is pending, so
         // the panel never greys for it and no edit can drop that tail. Any other read goes to the worker.
-        let inputs: VoteInputs = (keys.clone(), self.scan_db.clone(), self.scan_stamp);
+        let inputs: VoteInputs = (
+            keys.clone(),
+            edge_keys.clone(),
+            self.scan_db.clone(),
+            self.scan_stamp,
+        );
         let same =
             after_plan && self.votes_pending.is_none() && self.votes_read.as_ref() == Some(&inputs);
         self.votes_inputs = Some(inputs);
@@ -2024,6 +2043,7 @@ impl AppModel {
             let kept = MeshEvidence {
                 votes: self.mesh_votes.clone(),
                 alpha: self.mesh_alpha.clone(),
+                edge: self.edge_evidence.clone(),
                 tree_anim: self.mesh_tree_anim.clone(),
                 gras: self.gras_diffuses.clone(),
                 gras_all: self.gras_all_diffuses.clone(),
@@ -2039,6 +2059,7 @@ impl AppModel {
                 Ok(MeshEvidence {
                     votes,
                     alpha,
+                    edge: meshes::clamp_evidence(&db, &edge_keys)?,
                     tree_anim,
                     gras: meshes::gras_diffuses(&db)?,
                     gras_all: meshes::gras_all_diffuses(&db)?,
@@ -2099,6 +2120,17 @@ impl AppModel {
             .collect()
     }
 
+    /// Note NR9: the keys of the plan's `mips.edge = auto` outputs the scan may know a clamp mode for. Packed outputs
+    /// are left out: they never take a hint. Read once per scan read, never per frame.
+    fn edge_evidence_keys(&self) -> std::collections::BTreeSet<String> {
+        self.items
+            .iter()
+            .filter_map(|i| i.job.as_ref())
+            .filter(|j| j.pack.is_none() && engine::edge_evidence::qualifies(j))
+            .filter_map(engine::edge_evidence::edge_key)
+            .collect()
+    }
+
     /// A newer plan or another folder makes the pending scan-database read stale: its result is dropped.
     fn drop_pending_votes(&mut self) {
         self.votes_gen += 1;
@@ -2119,7 +2151,7 @@ impl AppModel {
             Ok(e) => {
                 self.scan_db_error = None;
                 self.set_tree_anim(e.tree_anim);
-                self.put_mesh_evidence(e.votes, e.alpha, e.gras, e.gras_all)
+                self.put_mesh_evidence(e.votes, e.alpha, e.edge, e.gras, e.gras_all)
             }
             Err(e) => {
                 self.scan_db_warning(format!(
@@ -2234,6 +2266,7 @@ impl AppModel {
             pinned_files: req.pinned_files.clone(),
             mesh_votes: req.mesh_shaders.clone(),
             mesh_alpha: req.mesh_alpha.clone(),
+            edge_evidence: req.edge_evidence.clone(),
             gras_diffuses: req.gras_diffuses.clone(),
             gras_all_diffuses: req.gras_all_diffuses.clone(),
             cs_txst_sets: req.cs_txst_sets.clone(),
@@ -4933,20 +4966,24 @@ impl AppModel {
         Some(changed)
     }
 
-    /// Replace the mesh evidence the plan request carries (the votes, the mesh alpha and the two grass sets); true when
-    /// any of it changed, which bumps `mesh_rev` (ruling 3b-F24: the From another set rows' cache key).
+    /// Replace the mesh evidence the plan request carries (the votes, the mesh alpha, the clamp evidence and the two
+    /// grass sets); true when any of it changed, which bumps `mesh_rev` (ruling 3b-F24: the From another set rows'
+    /// cache key).
     fn put_mesh_evidence(
         &mut self,
         votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
         alpha: std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>>,
+        edge: std::collections::BTreeMap<String, engine::edge_evidence::EdgeEvidence>,
         gras: std::collections::BTreeSet<String>,
         gras_all: std::collections::BTreeSet<String>,
     ) -> bool {
         let changed = votes != self.mesh_votes
             || alpha != self.mesh_alpha
+            || edge != self.edge_evidence
             || gras != self.gras_diffuses
             || gras_all != self.gras_all_diffuses;
         (self.mesh_votes, self.mesh_alpha) = (votes, alpha);
+        self.edge_evidence = edge;
         (self.gras_diffuses, self.gras_all_diffuses) = (gras, gras_all);
         if changed {
             self.mesh_rev += 1;
@@ -4960,12 +4997,13 @@ impl AppModel {
         &mut self,
         votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
     ) -> bool {
-        let (alpha, gras, all) = (
+        let (alpha, edge, gras, all) = (
             self.mesh_alpha.clone(),
+            self.edge_evidence.clone(),
             self.gras_diffuses.clone(),
             self.gras_all_diffuses.clone(),
         );
-        self.put_mesh_evidence(votes, alpha, gras, all)
+        self.put_mesh_evidence(votes, alpha, edge, gras, all)
     }
 
     /// Replace the Tree_Anim scan evidence; the JSON editor's cache sees it (DECISIONS AG109).

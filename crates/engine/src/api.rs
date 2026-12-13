@@ -175,6 +175,10 @@ pub struct BatchRequest {
     /// shape that uses `<key>.dds` in slot 0. The GUI fills it from the scan database; the CLI sends none (empty: no
     /// evidence, and the alpha question is asked as before).
     pub mesh_alpha: BTreeMap<String, Vec<MeshAlpha>>,
+    /// GUI (Note NR9): `edge_evidence::edge_key` → what the scanned meshes say about the clamp mode of an
+    /// `mips.edge = auto` output. The GUI fills it from the scan and records the verdict into the project; the CLI
+    /// sends none, so it plans from the project alone (empty: the seam ratio decides).
+    pub edge_evidence: BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
     /// GUI (complex grass design §5): the slot-0 textures of the NIFs that GRAS records of the active load order use,
     /// as `grass::path_key` keys. A listed 1:2 file that passes the detection tests gets a high-confidence
     /// `complex_grass` suggestion. Empty for the CLI, which therefore never auto-tags.
@@ -270,6 +274,7 @@ impl BatchRequest {
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
             mesh_alpha: BTreeMap::new(),
+            edge_evidence: BTreeMap::new(),
             gras_diffuses: BTreeSet::new(),
             gras_all_diffuses: BTreeSet::new(),
             cs_txst_sets: BTreeSet::new(),
@@ -352,6 +357,7 @@ impl BatchRequest {
             pinned_files,
             mesh_shaders,
             mesh_alpha,
+            edge_evidence,
             gras_diffuses,
             gras_all_diffuses,
             cs_txst_sets,
@@ -374,7 +380,7 @@ impl BatchRequest {
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 35] = [
+        let fields: [&dyn std::fmt::Debug; 36] = [
             inputs,
             output_root,
             target,
@@ -397,6 +403,7 @@ impl BatchRequest {
             pinned_files,
             mesh_shaders,
             mesh_alpha,
+            edge_evidence,
             gras_diffuses,
             gras_all_diffuses,
             cs_txst_sets,
@@ -2238,6 +2245,7 @@ fn base_ctx<'a>(
         files: file_scopes,
         shaders: &NO_SHADERS,
         mesh_alpha: &req.mesh_alpha,
+        edge_evidence: &req.edge_evidence,
     }
 }
 

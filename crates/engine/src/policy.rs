@@ -52,6 +52,9 @@ pub struct ResolveCtx<'a> {
     /// the colour member (`BatchRequest::mesh_alpha`). Empty (`NO_MESH_ALPHA`) = no evidence. A key there also means a
     /// scanned mesh uses that file in slot 0 (Note GY6).
     pub mesh_alpha: &'a BTreeMap<String, Vec<crate::shader::MeshAlpha>>,
+    /// Note NR9: `edge_evidence::edge_key` → the scanned meshes' clamp mode (`BatchRequest::edge_evidence`). Empty
+    /// (`NO_EDGE_EVIDENCE`) = the seam ratio decides every `auto` edge.
+    pub edge_evidence: &'a BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
 }
 
 /// For `ResolveCtx` literals made before the shaders are picked (pass 1, tests, `inspect`).
@@ -59,6 +62,9 @@ pub static NO_SHADERS: BTreeMap<String, crate::shader::ShaderPick> = BTreeMap::n
 
 /// For `ResolveCtx` literals with no mesh evidence (tests).
 pub static NO_MESH_ALPHA: BTreeMap<String, Vec<crate::shader::MeshAlpha>> = BTreeMap::new();
+
+/// For `ResolveCtx` literals with no clamp evidence (tests, pack outputs).
+pub static NO_EDGE_EVIDENCE: BTreeMap<String, crate::edge_evidence::EdgeEvidence> = BTreeMap::new();
 
 pub struct FileFacts<'a> {
     pub input: &'a InputFile,
@@ -3232,7 +3238,7 @@ pub fn resolve_decided_inheriting(
         JobStatus::Ready
     };
     let hdr_source = converts_above_one(&profile, f);
-    ResolvedJob {
+    let mut job = ResolvedJob {
         input: f.input.path.clone(),
         output: f.input.output.clone(),
         game_path: f.input.game_path.clone(),
@@ -3255,7 +3261,14 @@ pub fn resolve_decided_inheriting(
         bc1_alpha_before_storage,
         read_by_non_pbr: false,
         hdr_source,
+    };
+    // Note NR9: the last word on the profile, so the hash, `resolve_edges` and the plan-time fill all read it.
+    if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(&job) {
+        job.profile.edge_evidence = crate::edge_evidence::edge_key(&job)
+            .and_then(|k| ctx.edge_evidence.get(&k))
+            .copied();
     }
+    job
 }
 
 /// Notes IP2, IR: a file that a set whose shader does not rebuild Z also reads through a shared Normal slot gets

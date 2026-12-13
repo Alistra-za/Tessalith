@@ -1,7 +1,9 @@
 //! Note FC1 (amends U3/U5): what the settled plan decided on its own is written into `sdc.toml`, so Save keeps it and
 //! `sdc convert` plans the same. An accepted High suggestion (mesh-vote and GRAS sub-types are High suggestions too)
-//! writes `subtype`; a mesh-alpha verdict (`remove` too, Note HR2) writes `alpha.policy` and its threshold. A written
-//! value is a plain project value, as if the user had accepted it: later evidence never rewrites it.
+//! writes `subtype`; a mesh-alpha verdict (`remove` too, Note HR2) writes `alpha.policy` and its threshold; the clamp
+//! mode the meshes agree on for both axes of an `auto` edge writes `mips.edge` (Note NR9). A written value is a plain
+//! project value, as if the user had accepted it: later evidence never rewrites it (an edge the user sets back to
+//! `auto` is the one exception: it is decided again).
 //!
 //! R5 (amends R1): a user action that re-types (a set-shader pick, PBR follow, a preset alias change) treats an
 //! untouched recorded sub-type, one equal to what auto-accept picks from the plan, as not set, as before FC1. Scan
@@ -12,7 +14,8 @@ use super::items::{ItemKind, ItemStatus};
 use super::sets::{SlotFill, SlotKind};
 use super::{fields, AppModel, PlanCause};
 use crate::project::AutoWrite;
-use engine::config::{PackRecipe, Subtype, Target};
+use engine::config::{MipEdge, PackRecipe, Subtype, Target};
+use engine::edge_evidence::recordable;
 use engine::group::{is_fuzz_stem, split_suffix_with};
 use engine::policy::{AcceptSuggestions, Provenance};
 use engine::shader::{member_subtype, Shader, ShaderOrigin};
@@ -54,6 +57,12 @@ fn show_type(v: &serde_json::Value) -> String {
 /// Ends the row's hover, after a blank line, only when a first automatic sub-type was set, not a guarded retype such
 /// as a normal follow (Note FI11, A17).
 const HIGH_CONFIDENCE: &str = "Tessalith sets a type on its own only when the evidence is clear: a known file ending such as _n, the folder it is in, or the meshes and grass that use it. Anything less sure stays Undecided for you.";
+
+/// Note NR9: the field the scanned meshes' clamp mode is recorded into.
+const EDGE_FIELD: &str = "mips.edge";
+
+/// Note NR9: follows the per-file lines of a recorded edge, after a blank line.
+const EDGE_RECORDED: &str = "The meshes that use it decide this edge, so Tessalith recorded it. It stays until you set the file's edge back to auto.";
 
 /// Fuzz-8: ends the switch row's hover.
 pub const FUZZ_SWITCH_HOVER: &str = "A _fuzz or _sheen map alone no longer makes a set Advanced Skin. To keep a set skin, choose Advanced Skin as its shader.";
@@ -450,17 +459,25 @@ impl AppModel {
             let alpha = mesh_policy.then(|| json!(j.profile.alpha.policy));
             let threshold =
                 (mesh_policy && mesh("alpha.threshold")).then(|| json!(j.profile.alpha.threshold));
+            // Note NR9: the planner's hint on an `auto` output; `recordable` is the one filter.
+            let edge = (j.profile.mips.edge == MipEdge::Auto)
+                .then(|| j.profile.edge_evidence.and_then(|e| recordable(&e)))
+                .flatten()
+                .map(|e| json!(e));
             for (f, v) in [
                 ("subtype", st),
                 ("alpha.policy", alpha),
                 ("alpha.threshold", threshold),
+                (EDGE_FIELD, edge),
             ] {
                 let Some(v) = v else { continue };
-                if tables
-                    .file_key(&i.key)
-                    .and_then(|k| doc.file_value(k, f))
-                    .is_some()
-                {
+                let held = tables.file_key(&i.key).and_then(|k| doc.file_value(k, f));
+                // Note NR9: `auto` written into `[files]` is the user's re-arm, so the verdict replaces it.
+                let rearm = f == EDGE_FIELD && held == Some(json!(MipEdge::Auto));
+                if held.is_some() && !rearm {
+                    continue;
+                }
+                if f == EDGE_FIELD && !safe(&i.key) {
                     continue;
                 }
                 if f == "subtype" {
@@ -490,7 +507,7 @@ impl AppModel {
                     key: i.key.clone(),
                     field: f,
                     value: v,
-                    only_if: None,
+                    only_if: held.filter(|_| rearm),
                 });
             }
         }
@@ -584,6 +601,8 @@ impl AppModel {
                         }
                         None => format!("{name}: {}", show_type(&w.value)),
                     }
+                } else if w.field == EDGE_FIELD {
+                    format!("{name}: edge {}", show(&w.value))
                 } else {
                     format!("{name}: {}", show(&w.value))
                 };
@@ -709,6 +728,7 @@ impl AppModel {
             let typed = writes[..decisions]
                 .iter()
                 .any(|w| w.field == "subtype" && w.only_if.is_none());
+            let edged = writes[..decisions].iter().any(|w| w.field == EDGE_FIELD);
             // Distinct file names in recording order; same-named files in different folders read as one name.
             let mut seen = HashSet::new();
             let mut files: Vec<&str> = Vec::new();
@@ -739,6 +759,7 @@ impl AppModel {
                 lines: lines
                     .into_iter()
                     .map(|(_, l)| l)
+                    .chain(edged.then(|| format!("\n{EDGE_RECORDED}")))
                     .chain(typed.then(|| format!("\n{HIGH_CONFIDENCE}")))
                     .collect(),
             });

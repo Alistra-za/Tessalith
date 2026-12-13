@@ -3,7 +3,7 @@
 //! `textures/clutter/plate` (a raw `_height`: cs packs a `_p`, vanilla a complex `_m`, Note AZ2), in `<tmp>/mods/Mod`.
 #![allow(
     dead_code,
-    reason = "shared by also_export, also_export_bc1 and events_manifest; each uses a subset"
+    reason = "shared by also_export, also_export_bc1, edge_evidence and events_manifest; each uses a subset"
 )]
 use engine::also::*;
 use engine::api::*;

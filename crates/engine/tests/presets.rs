@@ -1681,6 +1681,14 @@ fn defaults_tables_refuse_keys_that_would_do_nothing() {
         m.contains("'resize_reference'") && m.contains("skews"),
         "{m}"
     );
+    let m = msg(check(
+        json!({ "edge_evidence": { "u_wrap": false, "v_wrap": false } }),
+        json!({}),
+    ));
+    assert!(
+        m.contains("'edge_evidence'") && m.contains("from the scan"),
+        "{m}"
+    );
     assert!(check(json!({ "resize": "half" }), json!({})).is_ok());
 }
 

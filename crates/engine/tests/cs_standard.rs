@@ -402,6 +402,7 @@ overrides = { encoder = { effort = "fast" } }
         files: &engine::overrides::NO_FILE_SCOPES,
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
+        edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
     };
     let info = SourceInfo {
         bit_depth: 8,

@@ -98,6 +98,8 @@ mod dds_thumbs;
 mod detail_tails;
 #[path = "../dialog_keys.rs"]
 mod dialog_keys;
+#[path = "../edge_evidence.rs"]
+mod edge_evidence;
 #[path = "../edges.rs"]
 mod edges;
 #[path = "../effort_search.rs"]

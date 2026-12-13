@@ -1115,12 +1115,16 @@ pub fn check_chain(
                 "target",
                 "category",
                 "resize_reference",
+                "edge_evidence",
                 "format_requested",
             ] {
                 if v.get(key).is_some() {
                     let why = match key {
                         "resize_reference" => {
                             "the planner sets it itself and a hand-written value skews the size checks"
+                        }
+                        "edge_evidence" => {
+                            "the planner sets it from the scan; write mips.edge to decide an edge yourself"
                         }
                         "format_requested" => "the planner records it from the resolved format request",
                         _ => "it has no effect there",

@@ -169,6 +169,7 @@ fn fills_and_reports_pin_first_match_order() {
         files: &engine::overrides::NO_FILE_SCOPES,
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
     };
     let plan: FillPlan = plan_fills(
         &ctx,

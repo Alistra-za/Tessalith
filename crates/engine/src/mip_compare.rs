@@ -468,21 +468,24 @@ fn candidate_metrics(
     Ok((Value::Array(levels), Value::Array(views), clamped_counts))
 }
 
-// A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type, whatever `p` sets, and
+// A job's `edges` row: what `mips.edge = auto` picks per axis on `mip0` under `p`'s sub-type and mesh clamp hint, whatever `p` sets, and
 // the two seam ratios. A ratio is a number, or "inf" when only `d_in` is 0 (JSON has no infinity); one that cannot be
 // measured (a 1-texel axis) is left out. Cost: the ratios read 4 columns and 4 rows of mip 0, once per texture; the
 // picks reuse them.
 pub(crate) fn edges_row(mip0: &Rgba32F, p: &Profile) -> Value {
     let ratio = |n: u32, along_x: bool| (n >= 2).then(|| seam_ratio(mip0, along_x));
     let (rx, ry) = (ratio(mip0.width, true), ratio(mip0.height, false));
-    let pick = |n: u32, r: Option<f64>| {
+    let (mu, mv) = p
+        .edge_evidence
+        .map_or((None, None), |e| (e.u_wrap, e.v_wrap));
+    let pick = |n: u32, r: Option<f64>, mesh: Option<bool>| {
         if p.subtype == Subtype::LandscapeDiffuse {
             MipEdge::Wrap
         } else {
-            auto_axis(n, || r.unwrap_or(0.0)).into()
+            auto_axis(n, mesh, || r.unwrap_or(0.0)).into()
         }
     };
-    let mut row = json!({"x": pick(mip0.width, rx), "y": pick(mip0.height, ry)});
+    let mut row = json!({"x": pick(mip0.width, rx, mu), "y": pick(mip0.height, ry, mv)});
     for (key, r) in [("seam_ratio_x", rx), ("seam_ratio_y", ry)] {
         if let Some(r) = r {
             row[key] = if r.is_infinite() {

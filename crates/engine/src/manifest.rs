@@ -1099,6 +1099,33 @@ mod tests {
         assert_eq!(profile_sha256(&p).unwrap(), profile_sha256(&q).unwrap());
     }
 
+    /// Note NR9: no hint is no key (no built-in hash moves); a hint is hashed, and each axis's value counts.
+    #[test]
+    fn profile_hash_moves_only_with_the_mesh_clamp_hint() {
+        use crate::edge_evidence::EdgeEvidence;
+        let p = PresetRegistry::builtin()
+            .unwrap()
+            .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+            .unwrap();
+        assert!(p.edge_evidence.is_none());
+        assert!(serde_json::to_value(&p)
+            .unwrap()
+            .get("edge_evidence")
+            .is_none());
+        let hashed = |u, v| {
+            let mut q = p.clone();
+            q.edge_evidence = Some(EdgeEvidence {
+                u_wrap: u,
+                v_wrap: v,
+            });
+            profile_sha256(&q).unwrap()
+        };
+        let base = profile_sha256(&p).unwrap();
+        let (wrap_u, clamp_u) = (hashed(Some(true), None), hashed(Some(false), None));
+        assert_ne!(wrap_u, base);
+        assert_ne!(wrap_u, clamp_u);
+    }
+
     /// Note LX: the mip quality opt-ins serialise only when on, so no built-in profile's hash moves. Passes at RED (the
     /// field exists in the stub); the mutation that drops `skip_serializing_if` fails it.
     #[test]

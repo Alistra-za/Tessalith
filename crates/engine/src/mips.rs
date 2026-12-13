@@ -283,9 +283,10 @@ pub(crate) fn seam_ratio(img: &Rgba32F, along_x: bool) -> f64 {
 }
 
 /// The edge pair (across, down) a polyphase resample of `img` uses. An explicit `wrap` or `clamp` is returned for
-/// both axes without reading the image. `auto` resolves per axis (Note LX5): `landscape_diffuse` always wraps; an
-/// axis under 4 texels wraps; otherwise the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else
-/// clamps. Cost: under `auto`, [`seam_ratio`] on each axis (4 columns and 4 rows), once per output or resize.
+/// both axes without reading the image. `auto` resolves per axis (Notes LX5, NR9): `landscape_diffuse` always wraps;
+/// an axis under 4 texels wraps; otherwise the meshes' clamp mode (`p.edge_evidence`) decides it, and where they
+/// disagree or the scan has none, the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else clamps.
+/// Cost: under `auto`, [`seam_ratio`] on each axis the meshes leave open (4 columns or rows), once per output or resize.
 pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) {
     match p.mips.edge {
         MipEdge::Wrap => return (AxisEdge::Wrap, AxisEdge::Wrap),
@@ -295,19 +296,26 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) 
     if p.subtype == Subtype::LandscapeDiffuse {
         return (AxisEdge::Wrap, AxisEdge::Wrap);
     }
+    let (u, v) = p
+        .edge_evidence
+        .map_or((None, None), |e| (e.u_wrap, e.v_wrap));
     (
-        auto_axis(img.width, || seam_ratio(img, true)),
-        auto_axis(img.height, || seam_ratio(img, false)),
+        auto_axis(img.width, u, || seam_ratio(img, true)),
+        auto_axis(img.height, v, || seam_ratio(img, false)),
     )
 }
 
-/// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else by `ratio`, which is only
-/// measured when the axis is long enough.
-pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> AxisEdge {
-    if n < 4 || ratio() <= SEAM_WRAP_RATIO {
-        AxisEdge::Wrap
-    } else {
-        AxisEdge::Clamp
+/// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else the meshes' mode (`Some(true)`
+/// wraps, `Some(false)` clamps), else by `ratio`, which is only measured when nothing before it decided.
+pub(crate) fn auto_axis(n: u32, mesh_wrap: Option<bool>, ratio: impl FnOnce() -> f64) -> AxisEdge {
+    if n < 4 {
+        return AxisEdge::Wrap;
+    }
+    match mesh_wrap {
+        Some(true) => AxisEdge::Wrap,
+        Some(false) => AxisEdge::Clamp,
+        None if ratio() <= SEAM_WRAP_RATIO => AxisEdge::Wrap,
+        None => AxisEdge::Clamp,
     }
 }
 
@@ -2747,6 +2755,64 @@ pub(crate) mod tests {
                 assert_eq!(resolve_edges(&img, &p), want, "{edge:?}");
             }
         }
+    }
+
+    fn with_evidence(mut p: Profile, u: Option<bool>, v: Option<bool>) -> Profile {
+        p.edge_evidence = Some(crate::edge_evidence::EdgeEvidence {
+            u_wrap: u,
+            v_wrap: v,
+        });
+        p
+    }
+
+    fn step_8x8() -> Rgba32F {
+        image_of(8, 8, |x, _| [if x < 4 { 0.0 } else { 1.0 }; 3])
+    }
+
+    /// Note NR9: a flat image says wrap on both axes; the meshes clamp U, so U clamps and V (undecided) keeps the ratio.
+    #[test]
+    fn a_mesh_clamp_mode_beats_the_ratio_per_axis() {
+        let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
+        let p = with_evidence(auto_edge(Subtype::Diffuse), Some(false), None);
+        assert_eq!(resolve_edges(&flat, &p), (AxisEdge::Clamp, AxisEdge::Wrap));
+    }
+
+    /// The step image's ratio clamps U; the meshes wrap U and clamp V, so both axes follow the meshes.
+    #[test]
+    fn a_mesh_wrap_mode_beats_a_clamping_ratio() {
+        let p = with_evidence(auto_edge(Subtype::Diffuse), Some(true), Some(false));
+        assert_eq!(
+            resolve_edges(&step_8x8(), &p),
+            (AxisEdge::Wrap, AxisEdge::Clamp)
+        );
+    }
+
+    /// Guards: an undecided or absent hint is the ratio's; an explicit edge, `landscape_diffuse` and an axis under 4
+    /// texels ignore the meshes.
+    #[test]
+    fn the_mesh_hint_leaves_the_ratio_explicit_edges_landscape_and_narrow_axes_alone() {
+        let (w, c) = (AxisEdge::Wrap, AxisEdge::Clamp);
+        let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
+        for (img, ratio_pick) in [(flat, (w, w)), (step_8x8(), (c, w))] {
+            let auto = auto_edge(Subtype::Diffuse);
+            assert_eq!(resolve_edges(&img, &auto), ratio_pick);
+            let none = with_evidence(auto.clone(), None, None);
+            assert_eq!(resolve_edges(&img, &none), ratio_pick);
+            for (edge, want) in [(MipEdge::Wrap, (w, w)), (MipEdge::Clamp, (c, c))] {
+                let mut p = with_evidence(auto.clone(), Some(false), Some(true));
+                p.mips.edge = edge;
+                assert_eq!(resolve_edges(&img, &p), want, "{edge:?}");
+            }
+        }
+        let land = with_evidence(
+            auto_edge(Subtype::LandscapeDiffuse),
+            Some(false),
+            Some(false),
+        );
+        assert_eq!(resolve_edges(&atlas(), &land), (w, w));
+        let narrow = image_of(3, 64, |_, y| [y as f32 / 64.0; 3]);
+        let p = with_evidence(auto_edge(Subtype::Diffuse), Some(false), None);
+        assert_eq!(resolve_edges(&narrow, &p), (w, c));
     }
 
     /// R = x/64 makes x an atlas (G and B do not vary across, so its ratio stays 63); G tiles down.

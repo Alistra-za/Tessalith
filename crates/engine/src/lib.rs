@@ -17,6 +17,7 @@ pub use texcore::decode;
 pub mod derive;
 pub mod dilate;
 pub mod discover;
+pub mod edge_evidence;
 pub mod encode;
 pub mod ev_scope;
 pub mod events;
