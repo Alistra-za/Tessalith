@@ -234,7 +234,7 @@ fn a_recorded_edge_is_not_rewritten_and_setting_it_back_to_auto_decides_again() 
 }
 
 #[test]
-fn a_key_in_a_shared_files_table_is_planned_with_the_hint_but_not_recorded() {
+fn a_key_in_a_shared_files_table_gets_no_hint_and_plans_what_the_cli_plans() {
     // Two `[files]` tables spelled apart from the file's own name both match it: a write has no one table to go to.
     let mut f = open(
         &["a/wall.png"],
@@ -244,15 +244,27 @@ fn a_key_in_a_shared_files_table_is_planned_with_the_hint_but_not_recorded() {
     );
     scan(&f.db, &[(WALL, &[0])]);
     f.read_scan();
+    // The verdict cannot be recorded there, so it is neither read nor sent, and the plan is the CLI's (the ratio).
     assert_eq!(f.edge("a/wall.png"), None);
     assert!(!f.edge_row());
-    assert_eq!(f.hints(), vec![WALL.to_string()]);
+    assert!(f.hints().is_empty());
+    assert_eq!(clamp_evidence_calls(&f.db), Vec::<usize>::new());
+    let gui = f.m.item("a/wall.png").unwrap().job.clone().unwrap();
+    let cli = cli_job(&f.root, &f.m.project.as_ref().unwrap().text());
+    assert_eq!(
+        (gui.profile.mips.edge, gui.profile.edge_evidence),
+        (MipEdge::Auto, None)
+    );
+    assert_eq!(
+        (cli.profile.mips.edge, cli.profile.edge_evidence),
+        (MipEdge::Auto, None)
+    );
 }
 
 /// The fast re-plan keeps what the full plan keeps: an edit to another file re-plans only that file's set, and the
-/// wall's job, which the shared tables keep from being recorded, still carries the hint.
+/// wall's job, whose shared tables keep its verdict from being recorded, stays unhinted.
 #[test]
-fn an_edit_elsewhere_keeps_a_hinted_job_hinted() {
+fn an_edit_elsewhere_leaves_an_unrecordable_job_unhinted() {
     let mut f = open(
         &["a/wall.png", "a/rock.png"],
         &format!(
@@ -270,11 +282,11 @@ fn an_edit_elsewhere_keeps_a_hinted_job_hinted() {
             .profile
             .edge_evidence
     };
-    assert!(hint(&f).is_some());
+    assert!(hint(&f).is_none());
     f.m.set_field("a/rock.png", "format", json!("bc7"));
     assert!(f.m.wait_idle(WAIT));
-    assert!(hint(&f).is_some());
-    assert_eq!(f.hints(), vec![WALL.to_string()]);
+    assert!(hint(&f).is_none());
+    assert!(f.hints().is_empty());
 }
 
 #[test]

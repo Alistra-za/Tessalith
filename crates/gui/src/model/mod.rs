@@ -564,7 +564,7 @@ impl EngineInputs {
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
             mesh_alpha: m.mesh_alpha.clone(),
-            edge_evidence: m.edge_evidence.clone(),
+            edge_evidence: m.sent_edge_evidence(),
             gras_diffuses: m.gras_diffuses.clone(),
             gras_all_diffuses: m.gras_all_diffuses.clone(),
             cs_txst_sets: sets::cs_txst_sets(m),
@@ -1998,7 +1998,7 @@ impl AppModel {
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
         req.mesh_alpha = self.mesh_alpha.clone();
-        req.edge_evidence = self.edge_evidence.clone();
+        req.edge_evidence = self.sent_edge_evidence();
         req.gras_diffuses.clone_from(&self.gras_diffuses);
         req.gras_all_diffuses.clone_from(&self.gras_all_diffuses);
         req.cs_txst_sets = sets::cs_txst_sets(self);
@@ -2123,12 +2123,20 @@ impl AppModel {
     /// Note NR9: the keys of the plan's `mips.edge = auto` outputs the scan may know a clamp mode for. Packed outputs
     /// are left out: they never take a hint. Read once per scan read, never per frame.
     fn edge_evidence_keys(&self) -> std::collections::BTreeSet<String> {
-        self.items
-            .iter()
-            .filter_map(|i| i.job.as_ref())
-            .filter(|j| j.pack.is_none() && engine::edge_evidence::qualifies(j))
-            .filter_map(engine::edge_evidence::edge_key)
-            .collect()
+        self.recordable_edge_keys()
+    }
+
+    /// Note NR9: the read evidence the request carries: only for keys the recorder could write, so the plan, like
+    /// `sdc convert`, uses the seam ratio everywhere else.
+    fn sent_edge_evidence(
+        &self,
+    ) -> std::collections::BTreeMap<String, engine::edge_evidence::EdgeEvidence> {
+        let mut sent = self.edge_evidence.clone();
+        if !sent.is_empty() {
+            let keep = self.recordable_edge_keys();
+            sent.retain(|k, _| keep.contains(k));
+        }
+        sent
     }
 
     /// A newer plan or another folder makes the pending scan-database read stale: its result is dropped.

@@ -64,6 +64,13 @@ const EDGE_FIELD: &str = "mips.edge";
 /// Note NR9: follows the per-file lines of a recorded edge, after a blank line.
 const EDGE_RECORDED: &str = "The meshes that use it decide this edge, so Tessalith recorded it. It stays until you set the file's edge back to auto.";
 
+/// Note NR9: whether the recorder may write an edge verdict into a file's `[files]` entry: nothing is held there but
+/// `auto` (the user's re-arm), and the table is the file's alone (`safe`). The one predicate of the recorder and of the
+/// request filter (`recordable_edge_keys`), so a hint is sent only where it can be recorded.
+fn edge_write_allowed(held: Option<&serde_json::Value>, safe: impl FnOnce() -> bool) -> bool {
+    held.is_none_or(|v| *v == json!(MipEdge::Auto)) && safe()
+}
+
 /// Fuzz-8: ends the switch row's hover.
 pub const FUZZ_SWITCH_HOVER: &str = "A _fuzz or _sheen map alone no longer makes a set Advanced Skin. To keep a set skin, choose Advanced Skin as its shader.";
 
@@ -349,6 +356,37 @@ impl AppModel {
         self.replan();
     }
 
+    /// Note NR9: the scan keys (`edge_evidence::edge_key`) of the plan's `auto` outputs whose edge verdict
+    /// `record_auto_decisions` could write (`edge_write_allowed`). Evidence for any other key is neither read nor sent, so
+    /// the GUI plans the seam ratio there, as `sdc convert` does from the same project.
+    pub(super) fn recordable_edge_keys(&self) -> std::collections::BTreeSet<String> {
+        let Some(doc) = self
+            .project
+            .as_ref()
+            .filter(|p| !p.read_only() && self.sets_doc.is_some())
+        else {
+            return Default::default();
+        };
+        let tables = super::shared_alpha::Tables::of(doc);
+        let safe = super::shared_alpha::subtype_write_guard(self, &tables);
+        self.items
+            .iter()
+            .filter(|i| {
+                matches!(i.kind, ItemKind::Image | ItemKind::Dds)
+                    && !matches!(i.status, ItemStatus::PackedInto(_) | ItemStatus::Skipped(_))
+            })
+            .filter_map(|i| Some((i, i.job.as_ref()?)))
+            .filter(|(_, j)| j.pack.is_none() && engine::edge_evidence::qualifies(j))
+            .filter(|(i, _)| {
+                let held = tables
+                    .file_key(&i.key)
+                    .and_then(|k| doc.file_value(k, EDGE_FIELD));
+                edge_write_allowed(held.as_ref(), || safe(&i.key))
+            })
+            .filter_map(|(_, j)| engine::edge_evidence::edge_key(j))
+            .collect()
+    }
+
     /// Record planner decisions into the baseline. Only a recording caused by a re-encode joins its step.
     pub(super) fn record_auto_decisions(&mut self) -> bool {
         // Never over a running export, nor over the crash restore its toast can still undo (Note FB5).
@@ -473,11 +511,12 @@ impl AppModel {
                 let Some(v) = v else { continue };
                 let held = tables.file_key(&i.key).and_then(|k| doc.file_value(k, f));
                 // Note NR9: `auto` written into `[files]` is the user's re-arm, so the verdict replaces it.
-                let rearm = f == EDGE_FIELD && held == Some(json!(MipEdge::Auto));
-                if held.is_some() && !rearm {
-                    continue;
-                }
-                if f == EDGE_FIELD && !safe(&i.key) {
+                let rearm = f == EDGE_FIELD && held.is_some();
+                if f == EDGE_FIELD {
+                    if !edge_write_allowed(held.as_ref(), || safe(&i.key)) {
+                        continue;
+                    }
+                } else if held.is_some() {
                     continue;
                 }
                 if f == "subtype" {
