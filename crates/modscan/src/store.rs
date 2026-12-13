@@ -1254,45 +1254,46 @@ pub struct ClampEvidence {
     pub v_wrap: Option<bool>,
 }
 
-/// The counted shapes of [`Store::clamp_evidence`] with their clamp mode: (NIF path id, block, mode, texture path).
-/// The mode is read only from valid JSON holding an integer 0-3; anything else is no row. Ends in a WHERE for the
-/// caller to extend with ` AND ...`.
-const CLAMP_SELECT: &str = "SELECT c.path_id, s.block,
-            CASE WHEN json_valid(s.params) THEN
-                 CASE WHEN json_type(s.params, '$.texture_clamp_mode') = 'integer'
-                      THEN json_extract(s.params, '$.texture_clamp_mode') END
-            END AS mode, tp.p
-     FROM path tp
-     JOIN tex_use tu ON tu.tex_path_id = tp.id
-     JOIN shape s ON s.texset_id = tu.texset_id
-                  AND (s.shader_kind = 1 OR (s.shader_kind = 2 AND tu.slot = 0))
-     JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
-     JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
-     WHERE mode BETWEEN 0 AND 3";
+/// The counted shapes of [`Store::clamp_evidence`] as (clamp mode, texture path) rows, for `filter` (a condition on
+/// `tp`, e.g. `tp.p = ?1`). The mode is read only from valid JSON holding an integer; the outer select keeps 0-3, so
+/// NULL, unparsable, non-integer and out-of-range modes give no row.
+fn clamp_sql(filter: &str) -> String {
+    format!(
+        "SELECT mode, p FROM (
+            SELECT CASE WHEN json_valid(s.params) THEN
+                        CASE WHEN json_type(s.params, '$.texture_clamp_mode') = 'integer'
+                             THEN json_extract(s.params, '$.texture_clamp_mode') END
+                   END AS mode, tp.p AS p
+            FROM path tp
+            JOIN tex_use tu ON tu.tex_path_id = tp.id
+            JOIN shape s ON s.texset_id = tu.texset_id
+                         AND (s.shader_kind = 1 OR (s.shader_kind = 2 AND tu.slot = 0))
+            JOIN nif_copy c ON c.id = s.copy_id AND c.is_derived = 0
+            JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
+            WHERE {filter})
+         WHERE mode BETWEEN 0 AND 3"
+    )
+}
 
 /// A texture key as `path.p` stores it (Note BF1): `\` read as `/`, ASCII-only lower case.
 fn fold_key(t: &str) -> String {
     t.replace('\\', "/").to_ascii_lowercase()
 }
 
-/// The aggregation both clamp queries share: each (NIF path, block, mode) once; an axis is `Some` when all agree.
-fn clamp_of(rows: &[(i64, i64, i64)]) -> Option<ClampEvidence> {
-    let modes: HashSet<(i64, i64, i64)> = rows.iter().copied().collect();
+/// The aggregation both clamp queries share: an axis is `Some` when every counted shape's mode agrees on it.
+fn clamp_of(modes: &[i64]) -> Option<ClampEvidence> {
     let axis = |bit: i64| {
-        let mut it = modes.iter().map(|m| m.2 & bit != 0);
+        let mut it = modes.iter().map(|m| m & bit != 0);
         let first = it.next()?;
         it.all(|w| w == first).then_some(first)
     };
-    if modes.is_empty() {
-        return None;
-    }
     // mode 0 clamp both, 1 clamp U wrap V, 2 wrap U clamp V, 3 wrap both
+    modes.first()?;
     Some(ClampEvidence {
         u_wrap: axis(2),
         v_wrap: axis(1),
     })
 }
-
 impl Store {
     pub fn open(path: &Path) -> Result<Store, ScanError> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -2060,44 +2061,42 @@ impl Store {
     /// The clamp evidence of texture `tex` (a game path as `path.p` holds it, e.g. `textures/foo/bar.dds`), `None`
     /// when no counted shape gives a mode 0-3 for it (Note IT1). Counted: non-derived copies of enabled origins; a
     /// lighting shape using `tex` in any texture-set slot (TruePBR included); an effect shape using it as the
-    /// source (slot 0) only; each (NIF path, block) once. A NULL or unparsable `params` or a mode outside 0-3 is no
-    /// evidence for that shape.
+    /// source (slot 0) only. The result is whether every counted shape's mode agrees on each axis. A NULL or
+    /// unparsable `params`, a non-integer mode or a mode outside 0-3 is no evidence for that shape.
     /// `tex` is folded as `path.p` is stored (Note BF1): `\` as `/`, ASCII-only lower case.
     pub fn clamp_evidence(&self, tex: &str) -> Result<Option<ClampEvidence>, ScanError> {
         let key = fold_key(tex);
-        let mut st = self
-            .conn
-            .prepare(&format!("{CLAMP_SELECT} AND tp.p = ?1"))?;
-        let rows = st
-            .query_map([&key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<(i64, i64, i64)>, _>>()?;
-        Ok(clamp_of(&rows))
+        let mut st = self.conn.prepare(&clamp_sql("tp.p = ?1"))?;
+        let modes = st
+            .query_map([&key], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        Ok(clamp_of(&modes))
     }
 
-    /// [`Self::clamp_evidence`] for a list in one pass over the counted shapes. The map is keyed by the folded keys
-    /// (Note BF1); a texture with no evidence is absent.
+    /// [`Self::clamp_evidence`] for a list in one read: the keys go in as one JSON array. The map is keyed by the
+    /// folded keys (Note BF1); a texture with no evidence is absent.
     pub fn clamp_evidence_many(
         &self,
         texs: &[&str],
     ) -> Result<HashMap<String, ClampEvidence>, ScanError> {
-        let want: HashSet<String> = texs.iter().map(|t| fold_key(t)).collect();
-        let mut st = self.conn.prepare(&format!("{CLAMP_SELECT} AND 1"))?;
-        let mut by: HashMap<String, Vec<(i64, i64, i64)>> = HashMap::new();
-        let mut rows = st.query([])?;
+        if texs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let keys: Vec<String> = texs.iter().map(|t| fold_key(t)).collect();
+        let list = serde_json::Value::from(keys).to_string();
+        let mut st = self
+            .conn
+            .prepare(&clamp_sql("tp.p IN (SELECT value FROM json_each(?1))"))?;
+        let mut by: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut rows = st.query([&list])?;
         while let Some(r) = rows.next()? {
-            let p: String = r.get(3)?;
-            if want.contains(&p) {
-                by.entry(p)
-                    .or_default()
-                    .push((r.get(0)?, r.get(1)?, r.get(2)?));
-            }
+            by.entry(r.get(1)?).or_default().push(r.get(0)?);
         }
         Ok(by
             .into_iter()
             .filter_map(|(p, v)| clamp_of(&v).map(|e| (p, e)))
             .collect())
     }
-
     /// Every texture path (canonical) that [`Self::winning_shapes_of_texture`] would find a shape for: the texture
     /// is in a lighting slot or is an effect source, on a game-winning copy of an enabled origin. `sdc uv` matches
     /// its pattern against these.

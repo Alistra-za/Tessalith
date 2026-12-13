@@ -1,6 +1,6 @@
 //! `Store::clamp_evidence` (Note IT): the clamp mode of the meshes that use a texture, read from `shape.params`.
 use modscan::store::{ClampEvidence, Store};
-use nif::props::EffectParams;
+use nif::props::{EffectParams, LightingParams, LightingTrailer};
 
 const TEX: &str = "textures/t/a.dds";
 
@@ -87,16 +87,25 @@ impl Fx {
     }
 }
 
-/// The `shape.params` JSON of a lighting shape. `LightingParams` carries a trailer that needs no value here, so the
-/// object holds the fields the clamp query and a reader of `texture_clamp_mode` look at.
+/// The `shape.params` JSON of a lighting shape, as a scan writes it.
 fn lighting_params(mode: u32) -> String {
-    serde_json::json!({
-        "uv_offset": [0.0, 0.0], "uv_scale": [1.0, 1.0], "emissive_color": [0.0, 0.0, 0.0],
-        "emissive_multiple": 1.0, "texture_clamp_mode": mode, "alpha": 1.0,
+    serde_json::to_string(&LightingParams {
+        uv_offset: [0.0; 2],
+        uv_scale: [1.0; 2],
+        emissive_color: [0.0; 3],
+        emissive_multiple: 1.0,
+        texture_clamp_mode: mode,
+        alpha: 1.0,
+        refraction_strength: 0.0,
+        glossiness: 80.0,
+        specular_color: [1.0; 3],
+        specular_strength: 1.0,
+        lighting_effect_1: 0.0,
+        lighting_effect_2: 0.0,
+        trailer: LightingTrailer::None,
     })
-    .to_string()
+    .unwrap()
 }
-
 fn effect_params(mode: u8) -> String {
     serde_json::to_string(&EffectParams {
         uv_offset: [0.0; 2],
@@ -153,15 +162,6 @@ fn meshes_that_disagree_leave_that_axis_open() {
     f.lit("meshes/a.nif", 1);
     f.lit("meshes/b.nif", 3);
     assert_eq!(f.ev(), ev(None, Some(true)));
-}
-
-#[test]
-fn the_same_mesh_in_two_mods_counts_once() {
-    let mut f = Fx::new();
-    f.texset(1, TEX, 0);
-    f.shape("meshes/a.nif", 1, false, 1, 1, Some(lighting_params(3)));
-    f.shape("meshes/a.nif", 3, false, 1, 1, Some(lighting_params(3)));
-    assert_eq!(f.ev(), ev(Some(true), Some(true)));
 }
 
 #[test]
