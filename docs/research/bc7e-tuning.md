@@ -840,6 +840,31 @@ With the kernel built in but the engine not yet using it (`c67ac7710`), all 105 
 
 ### What shipped
 
-- **Admitted:** `pbr_normal` and `coat_normal` with any alpha policy, and `normal` with `alpha.policy = remove`, each at Fast, Default and Max, under Community Shaders with linear BC7 outside `textures/terrain/` and without a `Landscape` or `PbrLandscape` shader pick. Ultrafast keeps today's encode.
+- **Admitted:** the three sub-types (`pbr_normal` and `coat_normal` with any alpha policy, `normal` once alpha is removed), each at Fast, Default and Max, with linear BC7 outside `textures/terrain/` and without a `Landscape` shader pick, on any target (3.5 widened this from Community Shaders with `pbr_normal` and `coat_normal` only: Vanilla's opaque `normal` and a PBR Landscape `pbr_normal` joined without a new measurement, because the kernel's bytes depend on the block and its tuple, not on the target; Note NR3b). Ultrafast keeps today's encode. A cell whose job has an RDO level takes `std` instead (Note NR2).
 - **Stock:** `n_spec`, every other sub-type, and terrain LOD textures (R2-2).
 - **Identity:** the record's `bc7e_fixes` becomes `bc7e-r1-nm`, `bc7e-r1-pdm` or `bc7e-r1-std`; currency compares the name only, never a hash (Note NL4).
+
+## Opaque weighted selectors: tried and not kept (Note NR1)
+
+For 3.5 the opaque mode 6 selector window and the mode 0/1 one-colour p-bit choice were made to follow unequal RGB weights, so a weighted normal-map block (Note NL) would not pick its selectors in the unweighted metric. Today those paths assume equal R, G and B weights, which every shipped tuning has except the direction weights. The change cost time, so it was reverted and the stock kernel stays (the `nm` route tag stays too).
+
+Method: head `35994c4e6` against its parent `63dc9cedf`, each built as a release engine test exe with the same harness, on the NL7 corpus (the A1 r2 normal corpus, pooled mean renormalised angle and p99 over all mips, nine admitted cells: `pbr_normal`, `coat_normal` and `normal` with alpha removed, each at Fast, Default and Max). The parent reproduced NL7's recorded A1 means exactly. Quality decided on AVX2; AVX-512 is reported and agreed within 0.0003. Time: the Linux VM under Wine (AVX2, 4 workers), the 12 NL7 timing cells at fast, max and veryslow, at least 5 samples per process, 5 rounds with the order alternated, ratio head over parent.
+
+Quality (AVX2, mean angle in degrees, parent to head; p99 did not move in any cell):
+
+| Cell | Parent | Head | Change |
+|---|---|---|---|
+| `pbr_normal`, Fast | 0.840972 | 0.840817 | -0.000155 |
+| `pbr_normal`, Default | 0.806822 | 0.806764 | -0.000058 |
+| `pbr_normal`, Max | 0.792477 | 0.792426 | -0.000051 |
+| `coat_normal` (any level) | unchanged | unchanged | 0 |
+| `normal` opaque, Fast | 0.943364 | 0.943249 | -0.000115 |
+| `normal` opaque, Default | 0.898952 | 0.898924 | -0.000028 |
+| `normal` opaque, Max | 0.881270 | 0.881234 | -0.000036 |
+
+Time (head over parent, median of 5 rounds): the whole chain 1.050x (rounds 1.064, 1.050, 1.045, 1.054, 1.048); by level about 1.03 at fast, 1.05 to 1.065 at max and 1.07 at veryslow; worst cell 1.075x (`bake_mid` at veryslow). `coat_normal`, which has alpha and so never takes the opaque branch, is 1.00. The gate was 1.03x, so the change failed on time while its quality gain was at most 0.0002 degrees.
+
+- `VERDICT: NR1 quality PASS` (AVX2 and AVX-512)
+- `VERDICT: NR1 time FAIL 1.050x`
+
+Separately, a sweep of 80,040 random opaque blocks under unequal weights found the stock kernel already writes different whole blocks on AVX2 and SSE2 (38 at basic, 3 at veryslow), and more on AVX-512. That is the ISPC rule in CLAUDE.md, not a defect (Note NR10).

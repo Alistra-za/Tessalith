@@ -575,8 +575,33 @@ For description only, the 80 `landscape_diffuse` axes (all wrap): 71 at most 2.0
 - **Atlases split almost in half.** 111 of 212 finite atlas axes are at most 2.0 and would wrap; the median is 1.891, right at the cut. A ratio of 0 (identical edge columns, such as a flat padding colour) counts as wrap. Whether the atlas axes that wrap would look better clamped is not measured here; in the border band (A, above) `kaiser-auto` stays close to `kaiser-clamp` on atlases.
 - **`inf` is rare:** 8 atlas and 6 `other` axes; auto clamps them.
 
-The cut was picked without data and is marked `shortcut:` in the code. Whether it suits the tiling textures auto decides is not shown by 4 axes, and whether a lower cut would serve atlases better is untested.
+This table only describes the distribution; the next section tests the cut against what the meshes say. Whether a lower cut would serve atlases better is untested.
 
+### The seam cut against the meshes' clamp modes (NR6b)
+
+Question for 3.5: does a cut other than 2.0 predict the sampler's clamp mode better? The label is the clamp mode of the meshes that use the texture (the NIF `texture_clamp_mode`, read with the scan's `clamp_evidence_many`, Note IT); an axis whose meshes disagree is dropped.
+
+Corpus: a copy of the owner's `scan.db` (read from the copy only), every slot-0 texture of a lighting shape that is a `.dds` outside `textures/landscape/` (10,789 with evidence), source images read from the loose files in the mod folders (4,276 resolved; the rest live in BSAs or the Stock Game and were not read). Axes under 4 texels are skipped (auto wraps them without a ratio). The ratio is the engine's own `mips::seam_ratio` on mip 0, U along x and V along y. LX7's 252-colour set cannot be rebuilt exactly, so 815 of the 4,276 textures that also sit in the T10K manifest are reported as a subset.
+
+| Set | Textures | Axes | Wrap | Clamp |
+|---|---|---|---|---|
+| all, pooled | 4,276 | 8,450 | 8,378 | 72 |
+| U | | 4,226 | 4,190 | 36 |
+| V | | 4,224 | 4,188 | 36 |
+| T10K subset | 815 | 1,627 | 1,623 | 4 |
+
+Statistic: balanced accuracy of `ratio <= c => wrap`, c over every distinct finite ratio, ties to the lowest; the bootstrap resamples textures (2,000, both axes of a texture together) with c fixed at the best value.
+
+| Set | BA at 2.0 | Best c | BA at best c | Gain | Bootstrap 95 % of the gain | Split-half held-out gain |
+|---|---|---|---|---|---|---|
+| all, pooled | 0.5795 | 2.07 (plateau 2.005 to 2.224) | 0.5862 | +0.0066 | 0.0054 to 0.0079 | mean -0.027 |
+| U | 0.6259 | 3.56 | 0.6492 | +0.0233 | -0.041 to 0.077 | mean -0.012 |
+| V | 0.5332 | 1.28 | 0.5686 | +0.0355 | -0.023 to 0.103 | mean -0.011 |
+| T10K subset | 0.4860 | 1.28 | 0.6383 | +0.152 | 0.141 to 0.163 | not run (4 clamp axes) |
+
+The gate was a gain of at least 0.05 with a bootstrap interval above 0. The pooled gain is 0.007, eight times under the margin; the per-axis gains have intervals across 0 and the held-out check is negative; the T10K row rests on 4 clamp axes. The ratio barely separates the classes (BA 0.58, near chance), and 2.0 already sits at the pooled optimum, so it stays. 99.1 % of labelled axes wrap, because nearly every mesh sets mode 3 (wrap both), so the label says little about what a texture needs; that is why a mesh's clamp mode beats the ratio where the scan has it (Note NR9).
+
+`VERDICT: NR6 cut 2.07 0.586 +0.007 vs 2.0 (0.580)`; gate not met, 2.0 stays.
 ## What the numbers say
 
 No default changed. These are data for the owner's call on the mip defaults.

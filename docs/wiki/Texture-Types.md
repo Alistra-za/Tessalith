@@ -48,7 +48,7 @@ Matched case-insensitively, longest first, so `_msn` wins over `_n` and `_envmas
 | Suffix | Suggested type | Confidence |
 |---|---|---|
 | none, or `_d` | `diffuse`; `pbr_albedo` in a PBR set; `skin_albedo` in an Advanced skin set; `landscape_diffuse` when a folder in the path is named `landscape`; `ui_sky` under `interface` or `sky` folders; `hdr_sky` for a float source under `sky` | High (`hdr_sky` Medium) |
-| `_n` | `normal`, `pbr_normal` in a PBR set, or `landscape_normal` under a `landscape` folder. See [Picking a shader for a normal](Set-Shaders.md#picking-a-shader-for-a-normal). | High |
+| `_n` | `normal`, `pbr_normal` in a PBR set (a PBR Landscape set too), or `landscape_normal` under a `landscape` folder. See [Picking a shader for a normal](Set-Shaders.md#picking-a-shader-for-a-normal). | High |
 | `_msn` | `msn` (model-space normal) | High |
 | `_s` | `msn_specular` when the set has `_msn`; `pbr_subsurface` in a PBR set; otherwise `subsurface_tint` | High, High, Low |
 | `_m`, `_em`, `_envmask` | `envmask`; `complex_material` when the alpha minimum is below 251 | High for both |
@@ -109,7 +109,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | Type | In the window | Category | Default format | Tag (`cs`) | Default alpha | vanilla | Notes |
 |---|---|---|---|---|---|---|---|
 | `diffuse` | Diffuse | Color | BC7 | UNORM | remove | yes | The mesh decides the alpha. |
-| `landscape_diffuse` | Landscape diffuse | Color | BC7 | UNORM | data | yes | Alpha is the snow/height mask. Direct BC1 is refused. A BC3 request with removed alpha can store BC1 ([format settings](Project-Config-Fields.md#format-and-size)). |
+| `landscape_diffuse` | Landscape diffuse | Color | BC7 | UNORM | data | yes | Alpha is the snow/height mask. BC1 is offered once its alpha is removed (or the source has none, or alpha 255 everywhere) and then writes four-colour blocks only; with the mask kept, a direct BC1 request is refused. A BC3 request with removed alpha stores BC1 too ([format settings](Project-Config-Fields.md#format-and-size)). <!-- D:NR5 --> |
 | `pbr_albedo` | PBR albedo | Color | BC7 | sRGB | remove | `diffuse` | `cs` only. |
 | `pbr_emissive` | PBR emissive | Color | BC6H for a float source above 1.0, else BC7 | n/a or sRGB | remove | `glow` | `cs` only. `FMT-HDR-SOURCE`. A 16-bit source can take BC6H by choice: [When to use BC6H for colour](#when-to-use-bc6h-for-colour). |
 | `glow` | Glow | Color | BC7 | UNORM | remove | yes | |

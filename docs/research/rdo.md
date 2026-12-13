@@ -108,6 +108,8 @@ Tessalith resolves the format, sub-type and alpha policy first. A class shares o
 | Bc7Colour | 0.71 [0.48, 0.84] | `0x3d9660c6` / `0x3e356070` / `0x3f062570` | BC7 colour with `remove` alpha |
 | Bc7ColourAlpha | 0.95 [0.61, 1.20] | `0x3da1ef92` / `0x3e973737` / `0x3f47bcd9` | BC7 colour with cutout, cutout-blend, blend or data alpha |
 | Bc1Colour | 0.55 [0.48, 0.70] | `0x3f2829bd` / `0x3fd8c575` / `0x404787ed` | BC1 colour with `remove` alpha |
+| Bc1Perceptual | 0.67 dB, no interval | `0x3f2767cf` / `0x3ffe3308` / `0x40858656` | BC1 colour with `remove` alpha under `encoder.perceptual` |
+| Bc1Data | 0.26 dB, no interval | `0x3f00e7cc` / `0x3f8046d0` / `0x400c9562` | BC1 `rmaos` with `remove` alpha, plain or `channel` |
 | Bc3ColourAlpha | 0.31 [0.21, 0.38] | `0x3e7ae4d5` / `0x3fb6cf75` / `0x400d9cb2` | BC3 colour with cutout, cutout-blend, blend or data alpha |
 | Bc7Data | 0.70 [0.53, 0.88] angle-dB | `0x3d927136` / `0x3e05aac3` / `0x3e957dbb` | BC7 `normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`, `rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data` |
 
@@ -126,8 +128,34 @@ At the guarded data lambdas, `_rmaos` (30 files) lost 0.174 / 0.459 / 1.601 dB R
 
 The other inherited combinations are unmeasured. For example, the data curve gives BC7 `detail_normal`, `skin_wet`, `skin_detail`, `flow` and `generic_two_channel` a level without a dedicated sample. `skin_albedo` follows the colour classes. BC5 normals were tested as a proxy. They saved a median 4.14 % [1.45, 7.85] within the 10 % pooled angle budget, below the 10 % median saving required to qualify. BC5 therefore has no shipped RDO level.
 
-RDO skips BC1 one-bit alpha, BC3 with `remove` alpha, complex material, complex grass, cubemaps, and grayscale or HDR sub-types. Perceptual profiles are provisionally excluded because the sweep used linear error. BC7 also requires absent or linear BC7 weighting. Perceptual scoring beyond the BC1 filter check is outside the level fit.
+RDO skips BC1 one-bit alpha, BC3 with `remove` alpha, complex material, complex grass, cubemaps, and grayscale or HDR sub-types. Perceptual BC7 and BC3 profiles are excluded because the sweep used linear error; perceptual opaque BC1 is its own class, measured below. `skin_rfaos` and `generic_data` get no BC1 class: only an `rmaos` was measured. BC7 also requires absent or linear BC7 weighting. Perceptual scoring beyond the BC1 filter check is outside the level fit.
 
+## Perceptual BC1 and BC1 data (Note NR2)
+
+Measured for 3.5 with the production encoders, the real RDO pass and size guard (`sdc convert` with the real presets), bytes sized with the Pack sizer and scored against an rgba8 reference of the same profile. A class passes when its median per-file record saving is at least 10 % within its loss budget, the BC5 rule's statistic. Colour classes budget a 3 dB mean colour PSNR drop (the knee rule's cap), read by interpolation between measured lambdas; the worst-channel loss is a check.
+
+| Class | Files | Median saving at 3 dB | Geometric-mean S | Worst-channel check |
+|---|---|---|---|---|
+| Bc1Perceptual | 42 (30 `pbr_albedo` on cs-standard, 12 `diffuse` on vanilla-compact) | 20.19 % | 22.99 % | 15.4 % |
+| Bc1Data | 60 (30 `rmaos`, plain and `channel`) | 16.48 % | 17.05 % | 13.48 % |
+
+Per subset: `cs-standard` alone 22.27 %, `vanilla-compact` alone 14.20 % (worst-channel check 10.54 %, the thinnest margin); `rmaos` plain 14.62 %, `channel` 18.81 % (worst-channel 13.51 %). The levels use the colour knee rule on the pooled envelope (unfiltered arm): Bc1Perceptual's knee is 0.67 dB (Light 0.110 dB, Balanced 0.670, Strong 1.890) and Bc1Data's 0.26 dB (Light 0.000, Balanced 0.260, Strong 1.520); their lambda bits are in the class table above. The filtered Strong arm reaches 3.00 dB at lambda `0x40ae399e` (Bc1Perceptual, S 29.42 %) and `0x4068dce8` (Bc1Data, S 20.04 %), but only `Bc1Colour`'s Strong keeps the prefilter.
+
+Two flags. BC1 data has no stated budget, so colour PSNR stands in (angle means nothing for an `rmaos`). On `channel` BC1 the mean loss misleads: the RDO error is plain MSE, so it undoes part of the channel weighting. The mean drop is negative at low lambda (-0.12 dB at lambda 0.25) while red and blue lose 0.27 dB, and at lambda 4 the mean is 2.75 dB with red at 3.94 and blue at 3.08 while green stays flat.
+
+NL outputs (`nm`, the direction-weighted BC7 route) were measured against their angle budget: the pooled renormalised-angle ratio against the RDO-off `nm` baseline (n = 40: 30 `pbr_normal`, 10 `normal` with alpha removed), at the three shipped Bc7Data lambdas.
+
+| Level | Limit | Uniform RDO error | Weighted RDO error |
+|---|---|---|---|
+| Light | 1.025 | 1.0514 | 1.0387 |
+| Balanced | 1.050 | 1.0981 | 1.0804 |
+| Strong | 1.100 | 1.1997 | 1.1626 |
+
+Every cell is over its budget, and the best point inside +10 % (Balanced) saves a median 4.12 % uniform or 3.57 % weighted, under the 10 % rule. The two `coat_normal` files alone stayed inside (Strong ratio 1.052 uniform, 1.033 weighted), too few to decide. So an NL job whose RDO runs takes the `std` route and `Bc7Data`'s own budget holds.
+
+- `VERDICT: NR2 Bc1Perceptual PASS 20.2 3.00 dB`
+- `VERDICT: NR2 Bc1Data PASS 16.5 3.00 dB`
+- `VERDICT: NR2 nm neither`
 ## How much longer does conversion take?
 
 These are release `sdc` ratios over **Off** on the Linux test VM under Wine, six cores. Both runs include loading, mips, encoding and writing. The figures are ratios of minimum wall times over three rounds, eight textures per class. They are presented as measured (RDO-C-R32).

@@ -53,7 +53,7 @@ A `_fuzz` or `_sheen` map picks no shader before rule 11: another map, such as a
 | `hair` | Diffuse: `alpha.policy = "cutout_blend"` and `mips.coverage = "on"`. |
 | `eye` | `_n` is treated as `msn` (no tangent space re-normalization). `_m` is BC4. |
 | `landscape` | Colour becomes `landscape_diffuse` (alpha is the snow mask). |
-| `pbr_landscape` | Nothing: members convert exactly as under `pbr`. |
+| `pbr_landscape` | `_n` becomes `pbr_normal` (its alpha is removed, and under BC7 it takes the [direction weights](GUI-Texture-Panel.md#bc7-weighting-against-bc3)), because PBR landscape normals are Community Shaders only. A plain **PBR** pick keeps `landscape_normal` there. Other members convert as under `pbr`. <!-- D:NR3a --> |
 | `multilayer` | Diffuse alpha is `data`. |
 | `envmap` | `_m` is BC4. |
 

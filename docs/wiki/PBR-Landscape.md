@@ -4,7 +4,7 @@ This page is for terrain, projected-material (snow, ash), skin and grass authors
 
 ## PBR Landscape sets
 
-Under the `cs` target, a PBR set gets the **PBR Landscape** shader on its own when it sits under `textures\landscape\`, has a `landscape` folder in its path, or has a Community Shaders texture-set block. Trees, grass and mountains under that folder count too, so pick **PBR** in the Shader list for anything that isn't terrain. The set converts exactly like a PBR set; only the cards change. Its maps are the albedo (a landscape diffuse fills it too), `_n`, and optionally `_rmaos` and `_p`.
+Under the `cs` target, a PBR set gets the **PBR Landscape** shader on its own when it sits under `textures\landscape\`, has a `landscape` folder in its path, or has a Community Shaders texture-set block. Trees, grass and mountains under that folder count too, so pick **PBR** in the Shader list for anything that isn't terrain. The set converts like a PBR set, but its `_n` is a `pbr_normal` without alpha; the cards change. Its maps are the albedo (a landscape diffuse fills it too), `_n`, and optionally `_rmaos` and `_p`.
 
 ![The PBR Landscape card.](../img/gui/PBR-Landscape/landscape-card.png)
 
