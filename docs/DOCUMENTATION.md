@@ -145,11 +145,11 @@ Every menu, context menu, panel and tab the guide documents has a screenshot on 
 
 ## 7. DECISIONS.md: live rulings only
 DECISIONS.md is the ruling log: why the code behaves as it does. It keeps only rulings that are in force. Three files hold the record:
-- **`.claude/DECISIONS.md`:** an index (one line per crate or area, naming the notes that govern it), a digest of the 1.x rulings still in force (each line cites its 1.x IDs), then the 2.x notes in full. A new note goes at the end and adds its letter to the index line of every crate or area it governs.
+- **`.claude/DECISIONS.md`:** an index (one line per crate or area, naming the notes that govern it), a digest of the 1.x rulings still in force (each line cites its 1.x IDs), then the notes from 2.0 on in full. A new note goes at the end and adds its letter to the index line of every crate or area it governs.
 - **`.claude/DECISIONS-1.x.md`:** the 1.x record, frozen at 2.0 and never edited. Its IDs stay citable. Rulings archived before 2.0 sit under its `# Archived` heading.
-- **`.claude/DECISIONS-ARCHIVE.md`:** superseded 2.x rulings.
+- **`.claude/DECISIONS-ARCHIVE.md`:** superseded rulings from 2.0 on.
 - **A letter is free only when none of the three files uses it.**
-- **Fully reverted or superseded 2.x rulings move to `.claude/DECISIONS-ARCHIVE.md`.** They move verbatim, under their original ID, headed `ARCHIVED (superseded by Note XX, <date>)`.
+- **Fully reverted or superseded rulings from 2.0 on move to `.claude/DECISIONS-ARCHIVE.md`.** They move verbatim, under their original ID, headed `ARCHIVED (superseded by Note XX, <date>)`.
 - **A partly superseded item is edited in place to the current rule.** The replaced wording goes to the archive under the same ID.
 - **IDs are permanent.** Code comments and commits cite them ("Note BC10"), so a letter is never reused. An archived ID stays findable by grep in the archive.
 - **When you archive a ruling, update the code comments that cite it** to cite the ruling that replaced it.

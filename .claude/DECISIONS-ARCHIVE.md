@@ -2,7 +2,14 @@
 
 Rulings here are **not in force**. They moved verbatim from DECISIONS.md under their original IDs (docs/DOCUMENTATION.md §7). Never cite one as a reason for current behaviour.
 
-This file holds 2.x rulings only. Rulings archived before 2.0 are in `.claude/DECISIONS-1.x.md` under `# Archived`.
+This file holds only rulings from 2.0 on. Rulings archived before 2.0 are in `.claude/DECISIONS-1.x.md` under `# Archived`.
+
+## Preamble
+
+ARCHIVED (superseded by Note NT, 2026-12-12)
+Live rulings for Tessalith 2.x. Three files hold the record:
+- this file: the index, a digest of the 1.x rulings still in force, then the 2.x notes (Note FM first) in full;
+- `.claude/DECISIONS-ARCHIVE.md`: superseded 2.x rulings.
 
 ## Note FM — Tessalith 2.0 (main team, 2026-11-02)
 
@@ -248,6 +255,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NM, 2026-12-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
   - **Rule.** `pack::common_size` is the largest source by area when every source has one aspect ratio (`w_a·h_b == w_b·h_a`, exact, in `u64`), else none. A pack, a derived job and an assigned alpha fill bring every smaller source up to that size by `resize::enlarge` (linear, FM29); nothing is ever shrunk to the common size. Packed channels are data, so a pack's sources and a fill helper are interpolated unweighted; a derived job's colour maps and a fill's target are premultiplied by their alpha. The packed image then goes through `target_dims` like any output: 1000×500 and 512×256 sources pack at 1000×500 and are written 1024×512.
+
+ARCHIVED (wording before the edit; superseded in part by Note HR, 2026-12-12)
+  - **Which states ask.** Only a texture with no mesh evidence asks. Where a scan covers the texture, `mesh_alpha_policy` decides and `Provenance::MeshAlpha` counts as explicit, so neither `Need::AlphaMeaning` nor LOSS-ALPHA-DATA is raised and the texture is Ready; a non-remove mesh type is then written into the project at once ("Set 1 value automatically", `auto_record`), and a mesh `remove` is recorded into the project the same way (HR2; `problems_rows::a_mesh_remove_is_recorded_and_not_asked`). A mesh-decided texture is not turned back into a question. Its panel shows the Alpha row's dropdown on the mesh's type, with "from the meshes that use this texture" beside it.
 
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
@@ -2599,7 +2609,15 @@ ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
 - **NP3 The borrowed `_n` is a file.**
   - The engine stamps `ResolvedJob::read_by_non_pbr` (serde-skipped) on every file a non-PBR borrower reads (every member of the lender set for a borrower with no entry), BC7 included. `fields::hides_format` reads it, so that file's texture-panel and set-card Format pickers and its write guard leave BC5 out; the current BC5 stays listed.
 
+ARCHIVED (wording before the edit; superseded in part by Note IR and Note NT, 2026-12-12)
+- **NP7 Release commit (3.4.1).** 3.4.1 is a PATCH release: it fixes bugs and adds no feature (Note DM8). The version bump before it writes `PbrNormal`'s arm and its test mirror as the literal "3.4.0" (NP6), so no `encode_version` arm returns `ENGINE_VERSION` and no arm moved this cycle: both teams report output byte-identical to `f509a2abf`, and no preset, pin or schema file changed since `v3.4.0`. `RELEASED_ENGINE_VERSION` is "3.4.1", so `bumped()` is false for every sub-type; with it set, `encode_versions` passed and left `identity.json`, `encode_inputs.json`, `profile_hashes.json` and `rdo.json` unchanged. `docs/presets-changelog.md` gets no entry. CHANGELOG's `## Unreleased`, the NIF team's Archives fixes (Note IQ) included, is `## 3.4.1` in release shape (`docs/DOCUMENTATION.md` section 6; no date in the heading, NO1), and RELEASE-NOTES.md is headed `## 3.4.1` with four bullets and the source line `https://github.com/Alistra-za/Tessalith/tree/v3.4.1` (NM7). The backlog rows fixed in 3.4.1 are dropped. The release tag `v3.4.1` waits for the owner's word and a passing CI; `release.yml` uploads it to the Nexus page.
+
 ## Note HT — audit 2026-11-10: one guarded write, per-crate test runs (main team, 2026-11-10)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)
 - **HT1 Every JSON finisher writes through `json_finish::guarded_write` (agent ruling).** CS PBR and XPMF call it as complex material and CS skin do, so the never-overwrite order (drop the own case twin, `may_replace`, atomic write, record the hash) has one copy; notes and files are unchanged (extends FW2). Two pins came with it: `presets_creator::a_new_preset_is_not_saved_over_a_file_that_did_not_load` (AM8) and `cm_json::without_a_cm_phase_the_cm_json_follows_the_pbr_phase` (the fall-back of FW1).
+
+## Note IR - BC5 for an Advanced Skin pbr_normal under cs, in 3.4.1 (owner, 2026-12-09)
+
+ARCHIVED (wording before the edit; superseded in part by Note NT, 2026-12-12)
+- **IR4 Versions (owner, 2026-12-09: "Exempt it").** The change moves a `pbr_normal` validation verdict (an Advanced Skin BC5 `_n` goes from Blocked to Ready; no output byte moves). It is exempt from Note DM, like NP6: `encode_version(PbrNormal)` stays the literal "3.4.0", with no version bump. It ships in 3.4.1 (not yet tagged): CHANGELOG's `## 3.4.1` section and RELEASE-NOTES point 2 carry it.
