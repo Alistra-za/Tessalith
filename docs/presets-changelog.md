@@ -4,6 +4,10 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
+## 2026-12-12 - sdc 3.5.0 (presets stay at their versions)
+
+- `cs-max`'s unscoped Kaiser now resolves to Kaiser, not box, on `cutout`, `blend` and `cutout_blend` colour, and every Kaiser level is clamped to its source range.
+
 ## 2026-11-30 - sdc 3.3.0 (presets stay 3.0.0; new `cs-standard` and `cs-max` 3.3.0)
 
 - New built-in `cs-standard` 3.3.0, based on `cs-quality`, for `cs`. It is opt-in: `cs-quality` stays the default.

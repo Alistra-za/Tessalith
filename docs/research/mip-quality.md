@@ -1,6 +1,6 @@
 # Mip filters and coverage ranking, measured on the decoded output
 
-For modders and contributors weighing `mips.filter`, `mips.anti_ringing`, `mips.edge`, `mips.kaiser_width` and `mips.coverage_rank` on colour textures: how each one scores against box on the decoded DDS, on 252 colour textures and 500 cutouts. Measured 2026-11-27 with the release build of commit f971f99c (engine 3.2.0, BC7 on the AVX-512 path). Two later sections have their own date and build: [Kaiser speed](#kaiser-speed) (2026-11-28) and [Kaiser on BC6H and RGBA16F](#kaiser-on-bc6h-and-rgba16f) (2026-11-29). The background reading on mip filters is in [Mipmap filters, normal maps and alpha coverage](mipmaps-and-alpha.md); the rulings are DECISIONS [Note LX](../../.claude/DECISIONS.md).
+For modders and contributors weighing `mips.filter`, `mips.anti_ringing`, `mips.edge`, `mips.kaiser_width` and `mips.coverage_rank` on colour textures: how each one scores against box on the decoded DDS, on 252 colour textures and 500 cutouts. Measured 2026-11-27 with the release build of commit f971f99c (engine 3.2.0, BC7 on the AVX-512 path). Three later sections have their own date and build: [Kaiser speed](#kaiser-speed) (2026-11-28), [Kaiser on BC6H and RGBA16F](#kaiser-on-bc6h-and-rgba16f) (2026-11-29) and [Kaiser on alpha-weighted colour](#kaiser-on-alpha-weighted-colour) (2026-12-09, measured on an experiment branch and shipped in 3.5.0, Note NQ). The background reading on mip filters is in [Mipmap filters, normal maps and alpha coverage](mipmaps-and-alpha.md); the rulings are DECISIONS [Note LX](../../.claude/DECISIONS.md).
 
 ## The verdict
 
@@ -18,10 +18,11 @@ To reproduce the `kaiser-ar` comparison on your own textures, add this to your p
 ```toml
 [defaults]
 mips.filter = "kaiser"
-mips.anti_ringing = true
 ```
 
-Notice: under `[defaults]` a texture that can't use Kaiser (normals, data maps, cutouts) keeps box and reports `CFG-FILTER-IGNORED`. This is data, not a recommendation: it fails the rule's shimmer guard (see [C: overshoot, halo and shimmer](#c-overshoot-halo-and-shimmer)).
+Since 3.5 Kaiser is always clamped to its source footprint, so this is `kaiser-ar`; `mips.anti_ringing` does nothing.
+
+Notice: under `[defaults]` a texture that can't use Kaiser (normals, data maps) keeps box and reports `CFG-FILTER-IGNORED`. This is data, not a recommendation: it fails the rule's shimmer guard (see [C: overshoot, halo and shimmer](#c-overshoot-halo-and-shimmer)).
 
 ## How it was measured
 
@@ -591,7 +592,7 @@ No default changed. These are data for the owner's call on the mip defaults.
 ### C3, tent for weighted colour
 
 - Measured on cutouts only: `tent` against `box` in the alpha-tested render, close to the colour split (worse under the box pixel filter, better under the Gaussian except in the anisotropic view).
-- Blend colour (C3 beyond cutouts) was not measured.
+- Blend colour and `cutout_blend` hair are measured in [Kaiser on alpha-weighted colour](#kaiser-on-alpha-weighted-colour), where `tent` against `box` shows the same pixel-filter split.
 
 ### C2, tent coverage ranking
 
@@ -616,7 +617,7 @@ For anyone who uses `mips.filter = kaiser` on a big set and wants to know what g
 - **Kaiser taps at an integer stretch (Task 3, 826ebcc1).** Each tap is the kernel's mean over its source texel, which costs 32 kernel calls (Note LX8). When the source size is a whole multiple of the output size (every level of a power-of-two texture), every row of the tap table is row 0's weights shifted by whole texels, bit for bit. The table now computes row 0 once and every row reads it. A fractional stretch (a resize to a size that is not a divisor) keeps the per-row computation. Bytes unchanged.
 - **Box step: skipped.** The decision table runs a task only when its part is a big enough share of the Kaiser chain (taps 10 %, box step 10 %, passes 25 %). After Task 3 the box step was 6.2 % at 1024² and 8.9 % at 8192², under 10 %.
 - **Row and column passes (Task 5, 723e772f): tried and reverted (4acbe510).** It kept every byte. In one same-block A/B on the VM the passes took 1.044 s with Task 3 and 1.355 s with Task 5 on one thread (0.203 against 0.297 s over all threads), and the whole Kaiser chain 1.466 against 1.782 s (0.649 against 0.732 s). A byte-identical speed change that measures slower does not stay.
-- **Footprint bounds: not touched.** Only the anti-ringing path runs it; plain Kaiser never does. See the profile below.
+- **Footprint bounds: not touched.** Only the anti-ringing path runs it (on every Kaiser job since 3.5). See the profile below.
 - **Stage B, f32 accumulation: not run.** T1 passed with the byte-identical changes alone, so the precision change the plan kept in reserve was not needed. Tent and Mitchell are unchanged.
 
 ### How it was judged
@@ -657,7 +658,7 @@ T1 is the mip step alone. A whole Kaiser convert spends 0.62 of its summed mips 
 
 ### Where the Kaiser time goes
 
-The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never calls it, so its share is the cost of computing the bounds alone, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
+The in-process profile of the Kaiser chain on one thread, as shares of `chain_kaiser` (VM, clean blocks). The footprint bounds row is a separate measurement: plain Kaiser (anti-ringing off) never called it (every Kaiser job does since 3.5), so its share is the cost of computing the bounds alone, given relative to the plain chain's time. The parts overlap, so the shares add to more than 1. The base and after-Task-3 rows are separate blocks, so their `chain_kaiser` times are indicative; T1 is the judged ratio.
 
 | Part | Base 1024² (24 textures) | After Task 3, 1024² | Base 8192² (2 tiled) | After Task 3, 8192² |
 |---|---|---|---|---|
@@ -667,7 +668,7 @@ The in-process profile of the Kaiser chain on one thread, as shares of `chain_ka
 | Footprint bounds (anti-ringing path only) | 0.211 | 0.470 | 0.424 | 0.486 |
 | `chain_kaiser` time | 3.282 s | 1.465 s | 11.021 s | 9.297 s |
 
-On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing; timing the bounds computation alone gives 47 to 49 % of the plain chain's time after Task 3 (production also clamps every output texel to the bounds, which this does not time). No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
+On a whole base convert of the 252 textures the summed `mips` spans were 3.65 s for box and 86.52 s for Kaiser (wall 5.05 s and 18.73 s). Footprint bounds, the work of finding which source texels each output texel covers, runs only with anti-ringing (on every Kaiser job since 3.5); timing the bounds computation alone gives 47 to 49 % of the plain chain's time after Task 3 (production also clamps every output texel to the bounds, which this does not time). No task targeted it. The plain chain's remaining time is the passes (71 % and 85 %).
 
 ## Kaiser on BC6H and RGBA16F
 
@@ -678,7 +679,7 @@ For anyone who sets `mips.filter = kaiser` and has colour textures going to BC6H
 - **Who:** colour and HDR sub-types without alpha weighting, in BC6H or RGBA16F. The cubemap is left out: its mips are built in direction space, so Kaiser would never run.
 - **Per image:** Kaiser when every RGB value the conversion reads is within 0 to 1; otherwise tent, with the Info note `CFG-FILTER-RANGE` that names the peak. A NaN or infinite value counts as out of range.
 - **Clamp (owner decision 2026-11-29, "Ship, clamp at 1"):** an HDR Kaiser result is clamped to 0 to 1 at every level, as sRGB Kaiser is. HDR box and tent keep values above 1.
-- **Anti-ringing and width:** `mips.anti_ringing` and `mips.kaiser_width` apply as on sRGB colour.
+- **Anti-ringing and width:** Kaiser's footprint clamp (always on since 3.5) and `mips.kaiser_width` apply as on sRGB colour.
 
 ### What was measured
 
@@ -735,6 +736,145 @@ K5, decoded BC6H RGB channel values clamped per mip level (a texel with two such
 | Kaiser, clamped at 1 | 155070 | 36154 | 11641 | 3633 | 461 | 101 | 16 | 1 |
 
 The clamp took Kaiser's clamped channel-value counts at level 1 from 49,433 to 36,154, close to box's 36,181.
+
+## Kaiser on alpha-weighted colour
+
+For anyone who wants Kaiser on `cutout`, `blend` or `cutout_blend` colour, which took box or tent until 3.5 (Note FM28): whether Kaiser can be made safe there, and whether it beats box and tent. Measured 2026-12-09 on an experiment branch (commit 2af7e080, engine 3.4.1, BC7 on the AVX2 path, on the PC, not timed), and shipped in 3.5.0 (Note NQ; [what shipped](#what-shipped)). The rule below was fixed before the run and says reject; the owner chose to offer Kaiser anyway.
+
+### What was tried
+
+- **K-split.** RGB comes from an alpha-weighted Kaiser (width 3) of mip 0 at each level: each tap is multiplied by the source alpha and RGB is divided by the weighted sum. Alpha stays today's box chain and coverage fit. The encoder's alpha input matched box's at every level of all 482 textures.
+- **Guard.** Next to transparent texels Kaiser's negative lobes can leave the weight sum tiny or negative. A texel keeps the weighted Kaiser colour only where that sum is at least max(1/255, half the weighted tent's sum). Otherwise it takes the weighted tent colour, or the plain tent colour where the tent's sum is 0 too. In the cutout classes the guard sent no texel that passes the alpha test to the tent. In blend it sent 0.06 % (level 1) to 1.2 % (level 4) of the texels at 8 alpha codes or more (3.9 % at level 7). Its other hits, 15 % to 66 % of all level-1 texels by class, fall below those limits; whether they are fully transparent was not measured. Render test B scores their net effect.
+- **`ksplit`** adds the footprint clamp (`mips.anti_ringing`, Note LX4). **`ksplit-raw`** clamps only to [0, 1].
+- `box` (the default) and weighted `tent` are today's two options and are the references.
+
+### Corpus and metrics
+
+| class | source | n | size |
+|---|---|---|---|
+| `cutout` | hair atlases (PNG), hair library (DDS, decoded to PNG) | 57 (28, 29) | 1024x4096, 2048x2048 |
+| `cutout_blend` | hair atlases, hair library | 367 (96, 271) | mostly 2048x2048 and 1024x4096 |
+| `blend` | T10K | 58 | 1024x1024 |
+
+- **Picks.** Seeded and spread over each source's top folders: at most 150 from the atlases, 300 from the library and 150 from T10K. Only power-of-two sizes of at most 4 Mi texels were kept, and only `diffuse`, `pbr_albedo`, `ui_sky` or `skin_albedo` jobs ready under their pinned policy.
+- **Classes**, from the 8-bit alpha:
+  - `cutout`: near-binary (at least 90 % of texels at 5 or below or 250 or above) with 2 % to 98 % passing at 127.
+  - `cutout_blend` (hair only): soft alpha with the same pass share and at least 2 % transparent.
+  - `blend` (T10K only): soft alpha with at least 5 % transparent, 20 % in between, and a mean step of at most 6 codes between neighbours.
+- **Shortfalls.** T10K ran out at 58 blends, and the atlases gave 124 of 150. All atlas picks came from the `HairCards_*` folders: they are thickness and density variants of 12 generated sets and make up 28 of the 57 cutouts, and the intervals treat them as independent. On the hair library alone the counts below keep their shape. Against box, `ksplit` wins 10 of 24 cells on 29 cutouts and 23 of 24 on 271 `cutout_blend`, with 0 cells below. Against tent it has 3 and 8 cells below.
+- **Thresholds.** No mesh was read, so every threshold is the default 127 with `>`, about 0.5. The texture's own threshold and 0.5 are therefore the same test.
+- **B, the render test.** Phase 1's four views and two pixel filters. The composite runs on every sample over three linear backgrounds: grey 0.18, black and white, 24 cells in all. `cutout` uses the alpha test. `blend` uses a straight-alpha blend. `cutout_blend` uses the test, then the blend.
+- **A'.** Each level (8x8 and up) against the same composite of a Lanczos-8 alpha-weighted colour. Like A, it favours windowed-sinc filters by construction.
+- **C and alpha:**
+  - halo of the visible texels;
+  - spike share: visible texels with a channel more than 0.05 (linear) outside their mip-0 footprint, both decoded and on the encoder input;
+  - alpha-test flips against box's decoded output;
+  - coverage error.
+- **The rule.** Fixed before the run, SHA-256 `bd5c3d8232ca508c2176c61700131394cc3477cb9ccb064d64955a4a8aaf2df9`. A candidate PASSes when all of these hold:
+  - it wins against box in all 24 B cells (median above 0.005 and the interval above 0);
+  - no B cell against tent lies wholly below 0;
+  - A' at levels 1 and 2 is not wholly below 0 against box or tent;
+  - at levels 1 to 4, its median halo is at most tent's + 1e-6, its mean decoded spike share at most box's + 1e-4, and its mean flips against box at most 0.001.
+
+  The class verdict is "adopt" when `ksplit-raw` passes, "adopt with guard" when only `ksplit` passes, and "reject" when neither does.
+
+### Verdicts
+
+| class | `ksplit` | `ksplit-raw` | verdict |
+|---|---|---|---|
+| `cutout` | FAIL: B against box in 9 of 24 cells; 3 cells below tent; halo at level 4 | FAIL: B against box in 15 cells; 4 below tent; spike and halo at levels 1 to 4 | reject |
+| `cutout_blend` | FAIL: B against box in 2 cells (view 3, black); 8 cells below tent; flips at levels 3 and 4 | FAIL: 3 cells against box; 10 below tent; spike, halo and flips | reject |
+| `blend` | FAIL: 9 cells below tent; decoded spike at levels 1 to 3; halo at level 4 | FAIL: 1 cell against box; 9 below tent; spike and halo | reject |
+
+### What the numbers say
+
+B cells by interval:
+- "above 0": the interval lies wholly above 0;
+- "below": the interval lies wholly below 0;
+- "win": above 0 with a median over 0.005.
+
+| class | `ksplit` against `box` | `ksplit` against `tent` | `tent` against `box` |
+|---|---|---|---|
+| `cutout` | 15 win, 0 below | 8 above 0, 3 below (Gaussian, white) | 5 above 0, 4 below |
+| `cutout_blend` | 22 win, 0 below | 13 above 0, 8 below (Gaussian, views 0, 1, 3) | 13 above 0, 10 below |
+| `blend` | 24 win, 0 below | 13 above 0, 9 below (Gaussian, views 0, 1, 3) | 12 above 0, 4 below |
+
+- **K-split never scores below box.** `ksplit` has no B cell below box in any class. It wins every cell on `blend`. On `cutout_blend` it wins 22 of 24, the exceptions being the two black-background cells of view 3. Median gains on `blend` are 0.04 to 1.7 SSIMULACRA2 and on `cutout_blend` 0.02 to 1.9.
+- **K-split against tent depends on the pixel filter.** `ksplit` lies above tent in 8 (`cutout`) to 13 of 24 cells, every one of them with the box pixel filter or in the anisotropic view 2. It lies below tent only with the Gaussian, in views 0, 1 and 3. Tent against box shows the same split, mirrored. This is the colour result of phase 1 again: the pixel filter decides between tent and a sharp filter. That makes the "not worse than tent" part of the rule the binding one.
+- **On `cutout`, the gain is small and uneven.** 15 of 24 cells win against box. The black-background frames score below 0 for 18 to 42 of the 57 textures, where the silhouette dominates the score.
+- **Alpha is safe by construction.** The encoder input's alpha is box's, bit for bit. After BC7, `ksplit` flips fewer alpha-test results against box than tent does. Means of flips against box at levels 1 to 4:
+
+  | class | `ksplit` | `tent` |
+  |---|---|---|
+  | `cutout_blend` | 0.00058, 0.00092, 0.0012, 0.0016 | 0.00086, 0.0011, 0.0013, 0.0017 |
+  | `cutout` | 0.00017, 0.00031, 0.00041, 0.00057 | 0.00034, 0.00053, 0.0006, 0.00085 |
+
+  The flips guard (0.001) fails on `cutout_blend` for `ksplit` at levels 3 and 4 and for tent at levels 2 to 4. The coverage error is within 0.0001 of box's. Against mip 0's area-averaged mask (phase 1's IoU reference), all four configurations flip the same share to within 0.0001 (level 1: 0.0099 on `cutout`, 0.0225 on `cutout_blend`).
+- **The clamp removes the overshoot; the guard alone does not.**
+  - `ksplit` has no texel outside its footprint on the encoder input.
+  - `ksplit-raw` has 5 % to 12 % of visible texels at level 1 outside it by more than 1/255. Its spike share on the encoder input is 0.0004 to 0.0018 at level 1.
+  - `ksplit`'s decoded spike share sits a little above box's (blend level 1: 0.0017 against 0.0013). It is 0 before encoding, so the gap is BC7's.
+  - Tent fails the same spike guard on every class (blend level 1: 0.0054).
+- **Halo.** `ksplit`'s median halo at level 1 is about 1.6 times box's and a quarter to a half of tent's (`cutout_blend`: 0.00073, against 0.00044 for box and 0.0032 for tent). Its level-4 fails are at a few 1e-6.
+- **A'**, the Lanczos-8 check, puts both K-splits above box and tent at levels 1 to 4 in every class (every interval above 0), and `ksplit-raw` above `ksplit` at levels 1 to 3, as it must by construction.
+
+So Kaiser on alpha-weighted colour can be made safe: alpha untouched, the guard on transparent texels, and the footprint clamp for overshoot. Under the rule it does not replace box or tent, because it loses to tent wherever the Gaussian pixel filter is the judge. Without the clamp it fails every class on spikes. A production change would offer only the clamped form. The owner took that route: 3.5 offers Kaiser there as the user's choice.
+
+Not measured:
+- the resize path (every pick was a power of two);
+- Mitchell;
+- Kaiser widths other than 3;
+- edge modes other than wrap;
+- mesh thresholds other than 127;
+- non-hair cutouts such as foliage;
+- the AVX-512 BC7 path;
+- in-game rendering;
+- speed.
+
+### Shimmer
+
+Added at the owner's request: phase 1's shimmer guard, the one that keeps Kaiser opt-in on opaque colour, was not part of the rule above. Same 482 textures, commit 81ac5984. The rule was fixed and hashed before the run (SHA-256 `3c64a331dd43d27708e7754833c10ab02b8bf64e1fbc98390889bc9dcadd647d`); a six-texture probe of the harness ran after the hash, and the rule did not change.
+
+- **Metric.** Phase 1's shimmer excess, unchanged, on each class's composite: the mean frame-to-frame change over the four sub-pixel offsets, minus the same for the supersampled mip-0 reference (box pixel filter). Four views and three backgrounds make 12 cells per class.
+- **Guard.** Phase 1's, applied in all 12 cells: a candidate fails a cell where its median sits more than 1e-6 above box's. The same test against tent is reported. With shimmer added as one more guard, the class verdict follows the rule above.
+
+Median shimmer excess on the grey background, in units of 1e-3 (`box` / `tent` / `ksplit`):
+
+| class | view 0 | view 1 | view 2 | view 3 |
+|---|---|---|---|---|
+| `cutout` (n 57) | -0.321 / -0.553 / -0.344 | -1.826 / -2.131 / -1.708 | -3.614 / -3.821 / -3.662 | -1.299 / -1.572 / -1.249 |
+| `cutout_blend` (n 367) | -1.584 / -2.854 / -1.800 | -3.749 / -4.827 / -3.871 | -4.046 / -4.337 / -4.074 | -1.750 / -2.162 / -1.815 |
+| `blend` (n 58) | -0.613 / -1.131 / -0.657 | -1.036 / -1.325 / -0.977 | -1.511 / -1.713 / -1.463 | -1.251 / -1.524 / -1.200 |
+
+| class | `ksplit` against box | `ksplit-raw` against box | against tent | class verdict with shimmer |
+|---|---|---|---|---|
+| `cutout` | FAIL: view 1 grey (+0.00012), view 3 grey (+0.00005) | FAIL: views 0 and 1, grey | both FAIL in all 12 cells | reject |
+| `cutout_blend` | PASS: at or below box in all 12 cells | PASS | both FAIL in all 12 cells | reject |
+| `blend` | FAIL: 8 cells in views 1 to 3, by 0.00003 to 0.00011 | FAIL: 8 cells in views 1 to 3 | both FAIL in all 12 cells | reject |
+
+- **No flicker beyond the reference.** Every median is negative in every cell, so every chain changes less between frames than the reference. The number of textures with a positive excess is within 2 of box's for `ksplit` in every cell, and `ksplit`'s mean positive part is never more than 0.000011 above box's (largest: 0.00068 on `cutout`, view 0, white, where box has 0.00074). The fails are `ksplit` keeping more of the reference's change than box does: phase 1's caveat that this guard penalises kept detail applies.
+- **Paired with box.** On `cutout_blend`, `ksplit` changes less than box: in all 12 cells the interval of the paired difference lies wholly below 0. On `blend` it changes less in view 0 and more in views 2 and 3 (intervals above 0), with view 1 straddling 0. On `cutout` the guard's fails come from the median of each configuration taken separately, on 57 textures: paired, no interval lies above 0, and 5 lie below.
+- **The `cutout_blend` pass is thin.** It does not hold within either source alone. The hair library (271) fails one cell (view 2, white, +0.0000095). The atlases (96) fail five cells in views 2 and 3, by up to +0.00015.
+- **Size.** The `blend` margins are of the same order as phase 1's `kaiser-ar` on opaque colour (+0.00007, +0.00006 and +0.00021 in views 1 to 3), the fail that keeps Kaiser an opt-in there.
+- **Tent shimmers least** in every cell of every class. `ksplit` lies 0.00002 to 0.0012 above it.
+
+The class verdicts stay "reject", since both candidates had already failed. Reading "against box" as only the rule's box-referenced parts (wins in B, decoded spike, flips, shimmer):
+- On `cutout_blend`, `ksplit` wins 22 of 24 B cells with none below, passes shimmer, and fails flips at levels 3 and 4 (0.0012 and 0.0016, where tent has 0.0013 and 0.0017).
+- On `blend`, it wins all 24 B cells and fails shimmer in views 1 to 3. Its decoded spike share is above box's at levels 1 to 3, a gap that comes from BC7, since the spike share before encoding is 0.
+
+### What shipped
+
+Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `blend` and `cutout_blend` sRGB colour. Mitchell stays box-only there, and HDR with alpha weighting stays box only.
+- **Weighted Kaiser with the guard as measured:** the 1/255 floor and half the weighted tent's sum, the weighted tent as the fallback and the plain tent below that. The alpha is box's, bit for bit.
+- **The clamp is on every Kaiser level and resize** (owner, 2026-12-10), HDR Kaiser included, and it is no longer a setting: `mips.anti_ringing` is read and ignored. So the shipped form is `ksplit`, never `ksplit-raw`. The cost is the one measured on opaque colour above, and it falls in view 0.
+- **`mips.kaiser_width` is free but measured at 3 only.** The resize path is unmeasured. So are widths other than 3, edges other than wrap, thresholds other than 127, non-hair cutouts, AVX-512 and in-game rendering.
+- **cs-max** has an unscoped Kaiser, so it now reaches these textures.
+- **Speed**, as ratios of whole-convert wall time (VM, BC7, 12 PNGs of 2048², five runs each, medians), so they include the BC7 encode:
+  - opaque Kaiser, 3.5 against 3.4.1: 1.02; against 3.4.1 with anti-ringing on: 1.01;
+  - cutout: Kaiser against tent 1.10, against box 1.09;
+  - blend: Kaiser against tent 1.07, against box 1.09.
+  
+  The cutout and blend inputs carry different alpha than the opaque ones, so their ratios to opaque Kaiser (0.87 and 0.86) are not a filter cost. Differences under about 2 % are noise.
 
 ## Next step
 

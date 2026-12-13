@@ -1,7 +1,14 @@
 # Changelog
 
-## 3.4.1
+## Unreleased
 
+- Kaiser mips and resizes are now always kept within the range of the source texels they cover, on every texture, which cuts the halos Kaiser leaves at hard edges; Mitchell's never are. `mips.anti_ringing` no longer does anything: projects that set it still load, and Messages notes it once (`CFG-KEY-IGNORED`). Delete the key. Kaiser output changes; a project with `mips.anti_ringing = true` is written again by a plain `if-changed` run, and other Kaiser outputs (`cs-max` included) count as an older encode and are otherwise kept. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property mips`; for a Kaiser texture that is resized and written without mips, use its texture type in place of `mips`, for example `--property ui_sky`.
+- Kaiser mips now work on alpha-tested and blended colour (`cutout`, `blend`, `cutout_blend`): Tessalith weights Kaiser by alpha and builds the alpha exactly as box does. `cs-max` now uses Kaiser on these textures instead of box, and those outputs are written again by a plain `if-changed` run. On hard cutouts the gain over box is small, and tent shimmers least in motion ([numbers](docs/research/mip-quality.md#kaiser-on-alpha-weighted-colour)).
+- A preset or `sdc.toml` can pick a mip filter per alpha type with `mips.alpha_filter`, for example tent on cutouts and Kaiser elsewhere.
+- The **Filter** menu offers Kaiser on see-through textures, with a note on its trade-off.
+- The colour hidden under fully transparent texels is now filled smoothly instead of in square blocks, so cutout and blended textures, complex grass included, compress a little cleaner at their edges. Their settings are unchanged, so a plain `if-changed` run counts their files as an older encode and keeps them. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property alpha`.
+
+## 3.4.1
 ### Main
 
 - A bug-fix release: crash edits Tessalith could not read are kept for you, and a fixed read-only project no longer restores an older backup.

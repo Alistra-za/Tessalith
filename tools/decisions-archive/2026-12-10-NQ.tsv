@@ -1,0 +1,6 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+FM28	FM		back	NQ		partial	2026-12-10		goes: the Rule's "`kaiser` stay barred" and the GUI hover text (NQ1); stays: the weighted tent, its encode-version and test bullets
+LX4	LX		back	NQ		partial	2026-12-10		goes: the opt-in (`mips.anti_ringing = true` as the trigger, "off by default and serialised only when on", Mitchell's clamp) and job_bytes charging "with it on" only (NQ3, NQ9); stays: the footprint, the partial texels, the clamp order, the charge's terms
+IB2	IB		back	NQ		partial	2026-12-10		goes: "`dilate_under_zero_alpha` keeps it because its bytes are pinned by the goldens" (NQ11); stays: `push_pull_fill`, its pull and `sdc dilate`
+LZ1	LZ		back	NQ		partial	2026-12-10		goes: "Footprint bounds runs only with anti-ringing" (NQ3); stays: the measurement and the taps
+LZ2	LZ		back	NQ		partial	2026-12-10		goes: "`mips.anti_ringing` and `mips.kaiser_width` apply as on sRGB colour" (NQ3); stays: the HDR Kaiser rule and its verdicts
