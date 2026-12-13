@@ -138,7 +138,7 @@ pub struct EncoderVersions {
     /// BC3/BC4/BC5 re-encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgbcx_patch: Option<String>,
-    /// The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm2|pdm|std>` (Note NL4), compared on BC7
+    /// The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7
     /// only. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7e_fixes: Option<String>,

@@ -1290,11 +1290,7 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
     let records = Manifest::at(&out).read().unwrap();
     for job in &jobs {
         let terrain = job.game_path.starts_with("textures/terrain/");
-        let route = if terrain {
-            "bc7e-r1-std"
-        } else {
-            "bc7e-r1-nm2"
-        };
+        let route = if terrain { "bc7e-r1-std" } else { "bc7e-r1-nm" };
         assert_eq!(
             crate::encode::a1_applies(job),
             !terrain,

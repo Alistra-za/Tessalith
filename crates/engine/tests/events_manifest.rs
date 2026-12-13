@@ -402,7 +402,7 @@ fn the_written_manifest_carries_the_encoder_names() {
     assert_eq!(written, frozen_encoders());
 }
 
-/// Note NL4: an admitted A1 route writes `bc7e-r1-nm2`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`; a
+/// Note NL4: an admitted A1 route writes `bc7e-r1-nm`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`; a
 /// BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
 #[test]
 fn the_written_bc7e_fixes_name_follows_the_route() {
@@ -416,7 +416,7 @@ fn the_written_bc7e_fixes_name_follows_the_route() {
     };
     assert_eq!(
         fixes("rock_n.png", rgb64(), &["subtype=pbr_normal"], Format::Bc7),
-        "bc7e-r1-nm2"
+        "bc7e-r1-nm"
     );
     assert_eq!(
         fixes(
@@ -476,7 +476,7 @@ fn encoder_versions_come_from_the_encoders_crate() {
     // Note NL4: bare names, compared by name. A 3.3 record's `<name>@sha256:<digest>` still matches by name.
     assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
     assert_eq!(v.bc7e_fixes, Some("bc7e-r1"));
-    assert_eq!(v.bc7e_fixes_routes, ["nm2", "pdm", "std"]);
+    assert_eq!(v.bc7e_fixes_routes, ["nm", "pdm", "std"]);
     // Note NN5: each Max BC6H route's full name; the writer, not `current`, puts them on a record.
     assert_eq!(
         (v.bc6h_max_ir, v.bc6h_max_hdr),
@@ -484,7 +484,7 @@ fn encoder_versions_come_from_the_encoders_crate() {
     );
     assert_eq!(serde_json::to_value(&e).unwrap(), frozen_encoders());
     for (route, name) in [
-        (engine::encode::Bc7Route::Nm, "bc7e-r1-nm2"),
+        (engine::encode::Bc7Route::Nm, "bc7e-r1-nm"),
         (engine::encode::Bc7Route::Pdm, "bc7e-r1-pdm"),
         (engine::encode::Bc7Route::Std, "bc7e-r1-std"),
     ] {

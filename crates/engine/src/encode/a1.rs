@@ -42,7 +42,7 @@ impl Bc7Route {
 
     pub const fn suffix(self) -> &'static str {
         match self {
-            Bc7Route::Nm => "nm2",
+            Bc7Route::Nm => "nm",
             Bc7Route::Pdm => "pdm",
             Bc7Route::Std => "std",
         }

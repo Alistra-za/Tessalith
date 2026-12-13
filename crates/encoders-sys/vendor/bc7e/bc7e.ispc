@@ -36,10 +36,6 @@
 //   finds such a solution, above G, B and R; a rotated mode 4/5 trial charges source alpha at A's tier in whichever
 //   colour slot holds it.
 // - WP: with unequal linear weights the mode 6 and 7 one-colour packers choose their p-bits by the weighted error.
-// - Q3o: evaluate_solution picks an opaque mode-6 block's indices in the RGB-weighted metric when the R, G and B
-//   linear weights are not all equal (all sixteen indices); equal RGB weights run the unchanged code.
-// - WP01: with unequal R, G and B linear weights the mode 0 and mode 1 one-colour packers choose their p-bits by the
-//   RGB-weighted error.
 // - KS: mode 4 tries the exact code pair for a scalar that is one value across the block.
 // - M5: mode 5 gets a one-colour candidate, and the one-colour test ignores alpha where alpha is not scored.
 // - SF: modes 4 and 5 search the scalar slot first and skip colour work that cannot win (no byte change).
@@ -1143,16 +1139,10 @@ static uint64_t pack_mode1_to_one_color(const uniform color_cell_compressor_para
 	if (pParams->m_exact_mask != 0)
 		xc_flags = pResults->m_exact_const;
 
-	// sdc patch 0005 (WP01): with unequal R, G and B linear weights the p-bit is chosen by the weighted error (equal RGB
-	// weights and perceptual: the table sum, unchanged; alpha is not scored)
-	const bool wp01_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]));
 	for (uniform uint32_t p = 0; p < 2; p++)
 	{
 #pragma ignore warning(perf)
 		uint32_t err = g_bc7_mode_1_optimal_endpoints[r][p].m_error + g_bc7_mode_1_optimal_endpoints[g][p].m_error + g_bc7_mode_1_optimal_endpoints[b][p].m_error;
-		cif (wp01_weighted) // sdc patch 0005 (WP01); cif, as in pack_mode6_to_one_color
-#pragma ignore warning(perf)
-			err = pParams->m_weights[0] * g_bc7_mode_1_optimal_endpoints[r][p].m_error + pParams->m_weights[1] * g_bc7_mode_1_optimal_endpoints[g][p].m_error + pParams->m_weights[2] * g_bc7_mode_1_optimal_endpoints[b][p].m_error;
 		// sdc patch 0005 (XC): the p with the smallest penalty for the subset's flagged constants its entries miss (A3),
 		// then the smallest error; `<` on each, so the first such p wins a tie (mask 0: every penalty is 0)
 #pragma ignore warning(perf)
@@ -1325,16 +1315,10 @@ static uint64_t pack_mode0_to_one_color(const uniform color_cell_compressor_para
 	if (pParams->m_exact_mask != 0)
 		xc_flags = pResults->m_exact_const;
 
-	// sdc patch 0005 (WP01): with unequal R, G and B linear weights the p-bits are chosen by the weighted error (equal
-	// RGB weights and perceptual: the table sum, unchanged; alpha is not scored)
-	const bool wp01_weighted = !pParams->m_perceptual && !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]));
 	for (uniform uint32_t p = 0; p < 4; p++)
 	{
 #pragma ignore warning(perf)
 		uint32_t err = g_bc7_mode_0_optimal_endpoints[r][p >> 1][p & 1].m_error + g_bc7_mode_0_optimal_endpoints[g][p >> 1][p & 1].m_error + g_bc7_mode_0_optimal_endpoints[b][p >> 1][p & 1].m_error;
-		cif (wp01_weighted) // sdc patch 0005 (WP01); cif, as in pack_mode6_to_one_color
-#pragma ignore warning(perf)
-			err = pParams->m_weights[0] * g_bc7_mode_0_optimal_endpoints[r][p >> 1][p & 1].m_error + pParams->m_weights[1] * g_bc7_mode_0_optimal_endpoints[g][p >> 1][p & 1].m_error + pParams->m_weights[2] * g_bc7_mode_0_optimal_endpoints[b][p >> 1][p & 1].m_error;
 		// sdc patch 0005 (XC): the p with the smallest penalty for the subset's flagged constants its entries miss (A3),
 		// then the smallest error; `<` on each, so the first such p wins a tie (mask 0: every penalty is 0)
 #pragma ignore warning(perf)
@@ -1629,10 +1613,7 @@ static uint64_t evaluate_solution(const varying color_quad_i *uniform pLow, cons
 	{
 		if (!pParams->m_has_alpha)
 		{
-			// sdc patch 0005 (Q3o): with R, G and B linear weights that are not all equal, the weighted branch below picks the
-			// index in the weighted metric; the alpha weight is not scored here. Equal RGB weights run the original branch.
-			const bool q3o_weighted = !((pParams->m_weights[0] == pParams->m_weights[1]) && (pParams->m_weights[0] == pParams->m_weights[2]));
-			cif ((N == 16) && !q3o_weighted) // sdc patch 0005 (Q3o); cif, as the alpha branch
+			if (N == 16)
 			{
 				float lr = actualMinColor.m_c[0];
 				float lg = actualMinColor.m_c[1];
@@ -1686,35 +1667,6 @@ static uint64_t evaluate_solution(const varying color_quad_i *uniform pLow, cons
 					float min_err = min(err0, err1);
 					total_errf += min_err;
 					pResults->m_pSelectors_temp[i] = (int)select(min_err == err0, best_sel0, best_sel);
-				}
-			}
-			else if (N == 16) // sdc patch 0005 (Q3o) (full window)
-			{
-				cfor (uniform uint32_t i = 0; i < num_pixels; i++)
-				{
-					const varying color_quad_i *uniform pC = &pPixels[i];
-					float r = pC->m_c[0];
-					float g = pC->m_c[1];
-					float b = pC->m_c[2];
-
-					// sdc patch 0005 (Q3o): every palette entry scored with the RGB-weighted error in index order; strict < keeps
-					// the first lowest.
-					float min_err = 0;
-					int min_sel = 0;
-					for (uniform uint32_t j = 0; j < N; j++)
-					{
-						float dr0 = weightedColors[j].m_c[0] - r;
-						float dg0 = weightedColors[j].m_c[1] - g;
-						float db0 = weightedColors[j].m_c[2] - b;
-						float err = wr * dr0 * dr0 + wg * dg0 * dg0 + wb * db0 * db0;
-						if ((j == 0) || (err < min_err))
-						{
-							min_err = err;
-							min_sel = j;
-						}
-					}
-					total_errf += min_err;
-					pResults->m_pSelectors_temp[i] = min_sel;
 				}
 			}
 			else if (N == 8)

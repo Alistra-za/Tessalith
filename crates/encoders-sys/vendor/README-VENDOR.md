@@ -49,13 +49,13 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
 every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
-(`nm2`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
+(`nm`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
 names of the BC6H refine routes the output's mips took, `+`-joined in-range first, each route named on its own
 (`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the outputs that took it.
 
 ```text
 bc7e_patch = 0001-exact-opaque-alpha
-bc7e_fixes = bc7e-r1-<nm2|pdm|std>
+bc7e_fixes = bc7e-r1-<nm|pdm|std>
 bc6h_max   = fork-bc6h-r1-ir | fork-bc6h-r1-hdr | fork-bc6h-r1-ir+fork-bc6h-r1-hdr
 ```
 
@@ -203,17 +203,6 @@ with ISPC 1.32.0 the same way; `encoders.obj` and the header did not change.
 | encoders_avx512skx.obj | 1,529,307 | e880b3c19250b53fcfeb119ca04496b758e686dcf62dcc69783702fdceb8c3e9 |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
 
-The opaque weights (sdc patch 0005, Q3o and WP01, Note NR1) rebuilt the three target objects with ISPC 1.32.0 the same
-way; `encoders.obj` and the header did not change.
-
-| File under `ispc-objs/combined/` | Bytes (opaque weights) | SHA-256 (opaque weights) |
-| --- | ---: | --- |
-| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
-| encoders_sse2.obj | 2,435,865 | 036780d0d363f9691dda77c9cd2a17933ccbd3674118a4c006cfd22c8647dd6b |
-| encoders_avx2.obj | 1,940,266 | 1d36ccffb365134c29fbff2f9b8661a14ebf4b3e5542fd57cc9bf6198290b22d |
-| encoders_avx512skx.obj | 1,537,547 | 606d7609942f465db0ac564e9fb78c5fffbf81d0513e8b0a9cdc40526a081e6b |
-| encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
-
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -338,18 +327,11 @@ mode 7 one-colour packers choose their p-bit pair by the weighted sum of the tab
 by the unweighted sum and weighed only the chosen pair (with alpha at 64 times the colour, mode 7's packer picked for a
 solid subset at (0, 0, 0, 1) the pair that decodes (0, 0, 0, 0), weighted error 64 per texel, where the pair that
 decodes (1, 1, 1, 1) costs 3; the test's witness 37, solid (0, 1, 0, 1), decoded (0, 0, 0, 0) at weighted error 65
-against a best pair's 2); equal weights and perceptual run the unchanged sum; proof test `tests/bc7.rs`
-`one_colour_p_bits_follow_the_weights` (mode 7: no block was found where mode 6's change shows); changes bytes only for
-linear weights that are not all equal (a user's `encoder.bc7_weights = "alphaN"`), where a mode 6 or 7 candidate packs a
-solid subset or a subset's mean colour as one colour. Q3o and WP01 (Note NR1, owner 2026-12-12): with R, G and B linear
-weights that are not all equal (perceptual off; the alpha weight is not read), `evaluate_solution` scores every palette
-entry of an opaque mode-6 block with the RGB-weighted error in index order and keeps the first lowest, where it
-projected each texel in the unweighted metric and scored the two indices around the projection, and the mode 0 and
-mode 1 one-colour packers choose their p-bit pair by the RGB-weighted sum of the table entries' errors, where they chose
-it by the unweighted sum; equal RGB weights (every shipped tuning, and an `alphaN` tuning whose alpha weight alone
-differs) run the unchanged code, so only NL's `nm2`-route weighted blocks change bytes; proof tests `tests/bc7.rs`
-`mode6_opaque_selectors_follow_unequal_rgb_weights` and `one_colour_mode01_pbits_follow_unequal_rgb_weights`, and the
-guard `alphan_opaque_blocks_keep_their_bytes`. KS: a mode-4
+against a best pair's 2); equal weights and perceptual run the unchanged sum, and the mode 0 and mode 1 one-colour
+packers keep the unweighted choice, which ranks as the weighted one only while the R, G and B weights are equal (every
+shipped tuning); proof test `tests/bc7.rs` `one_colour_p_bits_follow_the_weights` (mode 7: no block was found where mode
+6's change shows); changes bytes only for linear weights that are not all equal (a user's `encoder.bc7_weights =
+"alphaN"`), where a mode 6 or 7 candidate packs a solid subset or a subset's mean colour as one colour. KS: a mode-4
 scalar that is one value v across the block started the scalar search at la = ha = min((v + 2) >> 2, 63), which the
 refit cannot move (every selector 0), so where no uber grid runs (ultrafast, veryfast and fast) a constant alpha of 252
 decoded 255; mode 4 now also scores the closest 6-bit code pair and selector for v from two 256-entry tables (2-bit and

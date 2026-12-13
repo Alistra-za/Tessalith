@@ -2018,7 +2018,7 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
     }
 }
 
-/// Note NL5: a cs `_n` with its alpha removed at Default is an admitted route (`bc7e-r1-nm2`). Its vanilla twin is
+/// Note NL5: a cs `_n` with its alpha removed at Default is an admitted route (`bc7e-r1-nm`). Its vanilla twin is
 /// never weighted, so it is not copied: the Vanilla phase encodes it, as a vanilla export alone writes it
 /// (`bc7e-r1-std`). The same `_n` with data alpha (`n_spec`, stock on both targets) is still copied.
 #[test]
@@ -2034,7 +2034,7 @@ fn a_weighted_twin_is_not_copied() {
     also(req.clone(), &sp).0.unwrap();
     let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
     let twin = record(&pbr, CUP_N);
-    assert_eq!(twin.raw["encoders"]["bc7e_fixes"], "bc7e-r1-nm2");
+    assert_eq!(twin.raw["encoders"]["bc7e_fixes"], "bc7e-r1-nm");
     assert_eq!(twin.raw["profile"]["alpha"]["policy"], "remove");
     let copy = record(&van, CUP_N);
     assert!(copy.raw["copied_from"].is_null(), "the twin took weights");

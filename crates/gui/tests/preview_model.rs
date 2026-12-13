@@ -948,7 +948,7 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     assert_eq!(got, want);
 }
 
-/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns a Default `pbr_normal`'s direction weights off (`nm2` to `std`)
+/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns a Default `pbr_normal`'s direction weights off (`nm` to `std`)
 /// and leaves its profile alone. The open preview's encode goes stale and Live encodes it again. A set edit sends no
 /// partial plan, so the full plan is the one that lands the pick.
 #[test]

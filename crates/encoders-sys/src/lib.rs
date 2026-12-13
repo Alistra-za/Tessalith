@@ -42,7 +42,7 @@ pub struct Versions {
     /// The forked bc7e kernel's revision (`bc7e-r1`): the stem of the BC7-only `bc7e_fixes` tag, which ends with one of
     /// [`Versions::bc7e_fixes_routes`] (Note NL).
     pub bc7e_fixes: Option<&'static str>,
-    /// The route suffixes a `bc7e_fixes` tag ends with: `nm2` (per-block direction weights), `pdm` (a packed data map)
+    /// The route suffixes a `bc7e_fixes` tag ends with: `nm` (per-block direction weights), `pdm` (a packed data map)
     /// and `std` (Note NL).
     pub bc7e_fixes_routes: [&'static str; 3],
     /// Today's full name of the Max BC6H in-range route (MaxValue), `fork-bc6h-rN-ir`, or `None` when it is not named.
@@ -65,7 +65,7 @@ pub fn versions() -> Versions {
         ispc: "1.32.0",
         bc7e_patch: Some("0001-exact-opaque-alpha"),
         bc7e_fixes: Some("bc7e-r1"),
-        bc7e_fixes_routes: ["nm2", "pdm", "std"],
+        bc7e_fixes_routes: ["nm", "pdm", "std"],
         bc6h_max_ir: Some("fork-bc6h-r1-ir"),
         bc6h_max_hdr: Some("fork-bc6h-r1-hdr"),
     }
