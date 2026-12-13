@@ -9176,9 +9176,9 @@ mod tests {
                 ),
                 // The diffuse job's route is `std`.
                 (
-                    format!("{f:?} bc7e-r1-nm on a std route"),
+                    format!("{f:?} bc7e-r1-nm2 on a std route"),
                     f,
-                    with(&bare, &[("bc7e_fixes", s("bc7e-r1-nm"))]),
+                    with(&bare, &[("bc7e_fixes", s("bc7e-r1-nm2"))]),
                     if bc7 {
                         [Stale, Stale]
                     } else {
@@ -9681,14 +9681,14 @@ mod tests {
         lower_target: true,
     };
 
-    /// Note NL4: a weighted output (`bc7e-r1-nm`, written at Default, an admitted effort of `pbr_normal`) and today's
+    /// Note NL4: a weighted output (`bc7e-r1-nm2`, written at Default, an admitted effort of `pbr_normal`) and today's
     /// same job at Ultrafast, the effort every row is stock at (no other table-stock effort ranks below Default). At
-    /// the recorded effort the route is still `nm`, so a pure effort drop keeps the output as a lower target, with
+    /// the recorded effort the route is still `nm2`, so a pure effort drop keeps the output as a lower target, with
     /// `--ev` off and on.
     #[test]
     fn an_effort_drop_keeps_the_weighted_output_as_lower_target() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(recorded_route(&rec), Some("nm2"));
         assert_eq!(route_at(&job, Effort::Default), Bc7Route::Nm);
         let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false, false);
         assert_eq!(today.profile.encoder.effort, Effort::Ultrafast);
@@ -9709,7 +9709,7 @@ mod tests {
 
     /// Review r3 Critical (A1-C17): a record written at Default under a PbrLandscape pick (`bc7e-r1-std`), and today's
     /// ordinary pick at Default and at Ultrafast. Today's own route at Ultrafast is `std` too, but the ordinary pick at
-    /// the recorded effort gives `nm`, so the output is stale in both, with `--ev` off and on.
+    /// the recorded effort gives `nm2`, so the output is stale in both, with `--ev` off and on.
     #[test]
     fn a_landscape_to_ordinary_pick_with_an_effort_drop_is_stale() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, true);
@@ -9748,13 +9748,13 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's PbrLandscape pick at Ultrafast. The effort drop alone would keep
+    /// Note NL4: the Default `nm2` record and today's PbrLandscape pick at Ultrafast. The effort drop alone would keep
     /// the output as a lower target, but the pick's route at the recorded effort is `std`, so it is stale, with `--ev`
     /// off and on.
     #[test]
     fn an_ordinary_to_landscape_pick_with_an_effort_drop_is_stale() {
         let (dir, _, rec) = a1_converted(&A1_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(recorded_route(&rec), Some("nm2"));
         let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, true, false);
         assert_eq!(pick(&today), Some(crate::shader::Shader::PbrLandscape));
         assert_ne!(profile_sha256(&today.profile).unwrap(), rec.profile_sha256);
@@ -9790,13 +9790,13 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's job at Default under a PbrLandscape pick, then with the file's game
+    /// Note NL4: the Default `nm2` record and today's job at Default under a PbrLandscape pick, then with the file's game
     /// path below `textures/terrain/`: the route at the recorded effort is `std`, so the output is stale, with `--ev`
     /// off and on. The job as it was reads current.
     #[test]
     fn a_shader_or_path_flip_makes_a_weighted_output_stale() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(recorded_route(&rec), Some("nm2"));
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
             assert_eq!(

@@ -394,7 +394,7 @@
   "textures/h/pbr_n.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "a4ec81eec663182f17938362b022951562e46056d615f99363fea4e640bb53ad",
+    "payload_sha256@avx2": "11f4c503890cfb079eeef675d04ec3136bf361f6e6af0464f1926db90c7209c0",
     "subtype": "pbr_normal",
     "width": 64
   },

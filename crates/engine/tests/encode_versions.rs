@@ -991,7 +991,7 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
             &json!("normal"),
             &json!("remove"),
             &json!("default"),
-            &json!("bc7e-r1-nm"),
+            &json!("bc7e-r1-nm2"),
         ),
         "{a1:#}"
     );

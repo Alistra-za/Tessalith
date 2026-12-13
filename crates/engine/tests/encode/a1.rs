@@ -279,7 +279,7 @@ fn payloads(dds: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// `c` wrote the weighted payload on every level, with the `nm` route name; the stock payload differs on a level.
+/// `c` wrote the weighted payload on every level, with the `nm2` route name; the stock payload differs on a level.
 fn assert_weighted(what: &str, c: &Converted) {
     let written = payloads(&c.dds);
     assert!(written.len() > 3, "{what}: a multi-level chain");
@@ -293,7 +293,7 @@ fn assert_weighted(what: &str, c: &Converted) {
         expected(&c.job, false),
         "{what}: the fixture must tell weighted from stock"
     );
-    assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r1-nm", "{what}");
+    assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r1-nm2", "{what}");
 }
 
 /// `c` wrote the stock payload on every level, with the `want` route name.
@@ -344,7 +344,7 @@ fn a1_oracle_tuples_match_hand_values_and_an_f64_reference() {
     assert!(compared > 1000 && near < compared / 50);
 }
 
-/// Every admitted cell writes the weighted payload and records `bc7e-r1-nm`.
+/// Every admitted cell writes the weighted payload and records `bc7e-r1-nm2`.
 #[test]
 fn a1_admitted_cells_write_the_weighted_payload() {
     for (label, effort) in ADMITTED {

@@ -504,7 +504,7 @@
           ]
         },
         "bc7e_fixes": {
-          "description": "The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7\nonly. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.",
+          "description": "The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm2|pdm|std>` (Note NL4), compared on BC7\nonly. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.",
           "type": [
             "string",
             "null"
