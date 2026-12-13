@@ -5,6 +5,7 @@
 // bounds and the reference mask), once per level.
 use crate::config::*;
 use crate::coverage::passes;
+use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::mip_quality::{linear_to_srgb_f64, overlaps};
 use rayon::prelude::*;
@@ -29,7 +30,7 @@ pub(crate) fn lanczos8(x: f64) -> f64 {
 
 // Normalised taps for `m` destination texels from `n` source texels, built like `filter::axis_taps` (stretch n/m,
 // reach ceil(8 s) + 1, duplicates merged, rows summing to 1) but in the harness's own f64 code.
-fn lanczos8_taps(n: u32, m: u32, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
+fn lanczos8_taps(n: u32, m: u32, edge: AxisEdge) -> Vec<Vec<(u32, f64)>> {
     if n == m {
         return (0..n).map(|i| vec![(i, 1.0)]).collect();
     }
@@ -46,9 +47,8 @@ fn lanczos8_taps(n: u32, m: u32, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
                     continue;
                 }
                 let k = match edge {
-                    MipEdge::Wrap => j.rem_euclid(i64::from(n)),
-                    MipEdge::Clamp => j.clamp(0, last),
-                    MipEdge::Auto => unreachable!("the references are wrap and clamp"),
+                    AxisEdge::Wrap => j.rem_euclid(i64::from(n)),
+                    AxisEdge::Clamp => j.clamp(0, last),
                 };
                 row.push((k as u32, w));
             }
@@ -74,7 +74,7 @@ fn lanczos8_taps(n: u32, m: u32, edge: MipEdge) -> Vec<Vec<(u32, f64)>> {
 }
 
 // The band-limited reference: separable Lanczos-8 of mip 0 (linear light) to `to`, in f64, no clamping.
-pub(crate) fn lanczos8_level(base: &Rgba32F, to: (u32, u32), edge: MipEdge) -> Vec<[f64; 3]> {
+pub(crate) fn lanczos8_level(base: &Rgba32F, to: (u32, u32), edge: AxisEdge) -> Vec<[f64; 3]> {
     let (w, h) = (to.0 as usize, to.1 as usize);
     let sw = base.width as usize;
     let tx = lanczos8_taps(base.width, to.0, edge);
@@ -194,8 +194,8 @@ pub(crate) fn overshoot_share(
     to: (u32, u32),
     f: MipFilter,
     kaiser_width: u8,
-    ex: MipEdge,
-    ey: MipEdge,
+    ex: AxisEdge,
+    ey: AxisEdge,
 ) -> f64 {
     if f == MipFilter::Box {
         return 0.0;
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn a_constant_stays_constant_under_both_edges() {
         let base = image(12, 7, |_, _| 0.25);
-        for edge in [MipEdge::Wrap, MipEdge::Clamp] {
+        for edge in [AxisEdge::Wrap, AxisEdge::Clamp] {
             let level = lanczos8_level(&base, (3, 2), edge);
             assert_eq!(level.len(), 6);
             for p in level {
@@ -425,8 +425,8 @@ mod tests {
     #[test]
     fn wrap_and_clamp_references_differ_at_a_seam() {
         let base = image(16, 4, |x, _| if x < 8 { 0.0 } else { 1.0 });
-        let wrap = lanczos8_level(&base, (4, 1), MipEdge::Wrap);
-        let clamp = lanczos8_level(&base, (4, 1), MipEdge::Clamp);
+        let wrap = lanczos8_level(&base, (4, 1), AxisEdge::Wrap);
+        let clamp = lanczos8_level(&base, (4, 1), AxisEdge::Clamp);
         assert_eq!((wrap.len(), clamp.len()), (4, 4));
         assert!((wrap[0][0] - clamp[0][0]).abs() > 1e-3);
         // Texel 0 reaches past the left edge: wrap pulls in the bright far side, clamp repeats the dark edge.
@@ -437,8 +437,8 @@ mod tests {
     #[test]
     fn the_vertical_pass_uses_the_same_edges() {
         let base = image(4, 16, |_, y| if y < 8 { 0.0 } else { 1.0 });
-        let wrap = lanczos8_level(&base, (1, 4), MipEdge::Wrap);
-        let clamp = lanczos8_level(&base, (1, 4), MipEdge::Clamp);
+        let wrap = lanczos8_level(&base, (1, 4), AxisEdge::Wrap);
+        let clamp = lanczos8_level(&base, (1, 4), AxisEdge::Clamp);
         assert!((wrap[0][0] - 0.046809763).abs() < 1e-6, "{}", wrap[0][0]);
         assert!((clamp[0][0] + 0.012261031).abs() < 1e-6, "{}", clamp[0][0]);
     }
@@ -530,7 +530,7 @@ mod tests {
     fn overshoot_is_zero_for_box_and_tent_and_positive_for_kaiser_on_a_step() {
         let base = image(32, 8, |x, _| if x < 16 { 0.0 } else { 1.0 });
         let to = (16, 4);
-        let (wrap, w3) = (MipEdge::Wrap, DEFAULT_KAISER_WIDTH);
+        let (wrap, w3) = (AxisEdge::Wrap, DEFAULT_KAISER_WIDTH);
         let kaiser = overshoot_share(&base, to, MipFilter::Kaiser, w3, wrap, wrap);
         assert!(kaiser > 0.0, "{kaiser}");
         assert_eq!(
@@ -542,7 +542,7 @@ mod tests {
             0.0
         );
         // The share is the count of out-of-range texels over all texels.
-        let level = resample_rgb(&base, to, MipFilter::Kaiser, MipEdge::Wrap);
+        let level = resample_rgb(&base, to, MipFilter::Kaiser, AxisEdge::Wrap);
         let out = level
             .px
             .iter()
@@ -567,8 +567,8 @@ mod tests {
             (16, 4),
             MipFilter::Kaiser,
             DEFAULT_KAISER_WIDTH,
-            MipEdge::Wrap,
-            MipEdge::Wrap,
+            AxisEdge::Wrap,
+            AxisEdge::Wrap,
         );
         assert_eq!(share, OVERSHOOT_STEP_TEXELS as f64 / 64.0);
     }
@@ -582,8 +582,8 @@ mod tests {
         let share =
             |ex, ey| overshoot_share(&base, to, MipFilter::Kaiser, DEFAULT_KAISER_WIDTH, ex, ey);
         // 2 of the 16 rows overshoot with clamp down, 4 with wrap down; 4 columns each.
-        assert_eq!(share(MipEdge::Wrap, MipEdge::Clamp), 2.0 * 4.0 / 64.0);
-        assert_eq!(share(MipEdge::Wrap, MipEdge::Wrap), 4.0 * 4.0 / 64.0);
+        assert_eq!(share(AxisEdge::Wrap, AxisEdge::Clamp), 2.0 * 4.0 / 64.0);
+        assert_eq!(share(AxisEdge::Wrap, AxisEdge::Wrap), 4.0 * 4.0 / 64.0);
     }
 
     fn flat_bounds(lo_hi: &[(f64, f64)]) -> Bounds {

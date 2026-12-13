@@ -1037,8 +1037,8 @@ pub(crate) mod tests {
                 crate::filter::resample_alpha(
                     &chain[0],
                     (l.width, l.height),
-                    MipEdge::Wrap,
-                    MipEdge::Wrap,
+                    crate::filter::AxisEdge::Wrap,
+                    crate::filter::AxisEdge::Wrap,
                 )
             }))
             .collect()

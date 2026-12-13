@@ -7,6 +7,7 @@
 use crate::config::*;
 use crate::dds::DdsFile;
 use crate::decode::{decode_level, Decoded};
+use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::manifest::{dispatched_isa, output_key, Manifest};
 use crate::mip_metrics::{
@@ -262,8 +263,8 @@ fn build_refs(prep: &Prepared, p: &Profile, ref_dir: &Path) -> ScoreResult<Refs>
     for (i, &(w, h)) in prep.dims[..level_count(prep)].iter().enumerate().skip(1) {
         match class {
             Class::Colour => {
-                let wrap = srgb_codes(&lanczos8_level(base, (w, h), MipEdge::Wrap));
-                let clamp = srgb_codes(&lanczos8_level(base, (w, h), MipEdge::Clamp));
+                let wrap = srgb_codes(&lanczos8_level(base, (w, h), AxisEdge::Wrap));
+                let clamp = srgb_codes(&lanczos8_level(base, (w, h), AxisEdge::Clamp));
                 let png = ref_dir.join(format!("a_wrap_L{i}.png"));
                 write_ref_png(&png, &wrap, w, h)?;
                 refs.a_wrap.push(wrap);
@@ -478,7 +479,7 @@ pub(crate) fn edges_row(mip0: &Rgba32F, p: &Profile) -> Value {
         if p.subtype == Subtype::LandscapeDiffuse {
             MipEdge::Wrap
         } else {
-            auto_axis(n, || r.unwrap_or(0.0))
+            auto_axis(n, || r.unwrap_or(0.0)).into()
         }
     };
     let mut row = json!({"x": pick(mip0.width, rx), "y": pick(mip0.height, ry)});

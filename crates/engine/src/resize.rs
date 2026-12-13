@@ -256,6 +256,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
 mod tests {
     use super::*;
     use crate::config::*;
+    use crate::filter::AxisEdge;
     use crate::image::Rgba32F;
     use crate::mips::tests::footprint_clamped;
     use crate::mips::{area_resample, build_chain};
@@ -490,7 +491,7 @@ mod tests {
             let raw = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, edge);
             footprint_clamped(&img, raw)
         };
-        let (clamp, wrap) = (kaiser(MipEdge::Clamp), kaiser(MipEdge::Wrap));
+        let (clamp, wrap) = (kaiser(AxisEdge::Clamp), kaiser(AxisEdge::Wrap));
         for (a, b) in w.img.px.iter().zip(&clamp.px) {
             for c in 0..3 {
                 assert_eq!(a[c], b[c].clamp(0.0, 1.0));
@@ -521,7 +522,7 @@ mod tests {
         let three = resized(&p);
         p.mips.kaiser_width = 6;
         let six = resized(&p);
-        let wrap = MipEdge::Wrap;
+        let wrap = AxisEdge::Wrap;
         let want = footprint_clamped(
             &img,
             crate::filter::resample_rgb_xy(&img, (8, 8), MipFilter::Kaiser, 6, wrap, wrap),
@@ -570,10 +571,13 @@ mod tests {
                 .map(|px| [0, 1, 2].map(|c| px[c].to_bits()))
                 .collect()
         };
-        assert_eq!(rgb(&w.img), rgb(&explicit(MipEdge::Clamp, MipEdge::Wrap)));
+        assert_eq!(rgb(&w.img), rgb(&explicit(AxisEdge::Clamp, AxisEdge::Wrap)));
         // Either axis on the other edge gives other bytes.
-        assert_ne!(rgb(&w.img), rgb(&explicit(MipEdge::Clamp, MipEdge::Clamp)));
-        assert_ne!(rgb(&w.img), rgb(&explicit(MipEdge::Wrap, MipEdge::Wrap)));
+        assert_ne!(
+            rgb(&w.img),
+            rgb(&explicit(AxisEdge::Clamp, AxisEdge::Clamp))
+        );
+        assert_ne!(rgb(&w.img), rgb(&explicit(AxisEdge::Wrap, AxisEdge::Wrap)));
     }
 
     /// Note LX5: the edges are resolved from the image after enlargement. 31x20 to 32x16 grows X first, which smooths
@@ -597,8 +601,8 @@ mod tests {
         assert_eq!(mips::seam_ratio(&img, false), 3.0);
         assert_eq!(mips::seam_ratio(&grown, false), 1.505859375);
         let (ex, ey) = mips::resolve_edges(&grown, &p);
-        assert_eq!(ey, MipEdge::Wrap);
-        assert_eq!(mips::resolve_edges(&img, &p).1, MipEdge::Clamp);
+        assert_eq!(ey, AxisEdge::Wrap);
+        assert_eq!(mips::resolve_edges(&img, &p).1, AxisEdge::Clamp);
         let mut w = work(img, Domain::LinearLight, false);
         resize_work(&mut w, &p);
         assert_eq!((w.img.width, w.img.height), (32, 16));
@@ -618,7 +622,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(rgb(&w.img), rgb(&explicit(ex, ey)));
-        assert_ne!(rgb(&w.img), rgb(&explicit(ex, MipEdge::Clamp)));
+        assert_ne!(rgb(&w.img), rgb(&explicit(ex, AxisEdge::Clamp)));
     }
 
     /// Task 4 review: an axis already a power of two is not filtered (one identity tap), so every output row is the
@@ -636,8 +640,12 @@ mod tests {
         for y in 0..512 {
             let mut row = Rgba32F::new(300, 1, [0.0; 4]);
             row.px.copy_from_slice(&img.px[y * 300..(y + 1) * 300]);
-            let want =
-                crate::filter::resample_rgb(&row, (256, 1), MipFilter::Mitchell, p.mips.edge);
+            let want = crate::filter::resample_rgb(
+                &row,
+                (256, 1),
+                MipFilter::Mitchell,
+                mips::resolve_edges(&row, &p).0,
+            );
             for (a, b) in w.img.px[y * 256..(y + 1) * 256].iter().zip(&want.px) {
                 for c in 0..3 {
                     assert_eq!(a[c], b[c].clamp(0.0, 1.0), "row {y}");
@@ -662,7 +670,7 @@ mod tests {
         for (edge, fe) in EDGE_PAIRS {
             for f in [MipFilter::Tent, MipFilter::Mitchell] {
                 let mut p = bx.clone();
-                (p.mips.filter, p.mips.edge) = (f, edge);
+                (p.mips.filter, p.mips.edge) = (f, edge.into());
                 let mut w = work(img.clone(), Domain::LinearLight, false);
                 resize_work(&mut w, &p);
                 let want = frozen_resample_rgb(&img, (16, 8), f, fe);
@@ -808,7 +816,12 @@ mod tests {
         assert_eq!((w.img.width, w.img.height), (32, 16));
         let grown = enlarge(&img, (32, 20), false);
         let b = crate::mip_metrics::footprint_bounds(&grown, (32, 16));
-        let plain = crate::filter::resample_rgb(&grown, (32, 16), MipFilter::Kaiser, p.mips.edge);
+        let plain = crate::filter::resample_rgb(
+            &grown,
+            (32, 16),
+            MipFilter::Kaiser,
+            mips::resolve_edges(&grown, &p).0,
+        );
         let mut clamped = 0;
         for (i, (got, raw)) in w.img.px.iter().zip(&plain.px).enumerate() {
             for c in 0..3 {
@@ -865,7 +878,12 @@ mod tests {
         assert_eq!(mips::effective_filter(&w, &p), MipFilter::Kaiser);
         resize_work(&mut w, &p);
         assert_eq!((w.img.width, w.img.height), (4, 4));
-        let raw = crate::filter::resample_rgb(&img, (4, 4), MipFilter::Kaiser, p.mips.edge);
+        let raw = crate::filter::resample_rgb(
+            &img,
+            (4, 4),
+            MipFilter::Kaiser,
+            mips::resolve_edges(&img, &p).0,
+        );
         assert!(
             raw.px.iter().any(|q| q[..3].iter().any(|&v| v > 1.0)),
             "the fixture must ring above 1: {:?}",

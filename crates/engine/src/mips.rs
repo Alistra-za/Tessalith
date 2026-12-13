@@ -1,5 +1,5 @@
 //! Float mip chain (spec §5.5). Box (the default) is recursive and unchanged; tent, Mitchell and Kaiser (S-mips-3)
-//! build each level's RGB directly from mip 0 with [`crate::filter::resample_rgb`], the kernel widened by the
+//! build each level's RGB directly from mip 0 with `crate::filter::resample_rgb`, the kernel widened by the
 //! level's scale. How the two compose:
 //! - **Box:** recursive means, including the authored lengths of standalone kept normals.
 //! - **Non-box:** the box loop still runs, so the accumulation, alpha and the roughness and coat bakes are exactly
@@ -10,7 +10,7 @@
 //! - **Coverage:** the coverage fit stores a remap of the (box) alpha; with `mips.coverage_rank = tent` it also ranks
 //!   candidates by a tent resample of mip 0's alpha, never stored (Note LX6).
 //! - **Alpha-weighted RGB** takes box, tent or Kaiser (Note NQ1). Tent weights each tap by the source alpha
-//!   ([`crate::filter::resample_rgb_weighted`]); Kaiser is the guarded weighted resample
+//!   (`crate::filter::resample_rgb_weighted`); Kaiser is the guarded weighted resample
 //!   ([`crate::filter::resample_rgb_weighted_kaiser_xy`]); Mitchell would ring at cutout edges.
 //! - **Box-only contents:** normal renormalisation, the `_cnr` self-bake, `LengthPyramid` and roughness r² are box
 //!   only (S-mips-2); `effective_filter` returns box for them, and for Mitchell on alpha-weighted RGB, even if a
@@ -27,6 +27,7 @@
 //! and the opt-in `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
 use crate::bake::{baked_roughness, variance_add, NormalVariance};
 use crate::config::*;
+use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::ops::{Domain, Work};
 
@@ -225,7 +226,7 @@ pub(crate) fn resample_direct(
     filt: MipFilter,
     kaiser_width: u8,
     weighted: bool,
-    (ex, ey): (MipEdge, MipEdge),
+    (ex, ey): (AxisEdge, AxisEdge),
 ) -> Rgba32F {
     if weighted && filt == MipFilter::Kaiser {
         crate::filter::resample_rgb_weighted_kaiser_xy(src, to, kaiser_width, ex, ey)
@@ -283,12 +284,14 @@ pub(crate) fn seam_ratio(img: &Rgba32F, along_x: bool) -> f64 {
 /// both axes without reading the image. `auto` resolves per axis (Note LX5): `landscape_diffuse` always wraps; an
 /// axis under 4 texels wraps; otherwise the axis wraps when its [`seam_ratio`] is at most [`SEAM_WRAP_RATIO`], else
 /// clamps. Cost: under `auto`, [`seam_ratio`] on each axis (4 columns and 4 rows), once per output or resize.
-pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (MipEdge, MipEdge) {
-    if p.mips.edge != MipEdge::Auto {
-        return (p.mips.edge, p.mips.edge);
+pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) {
+    match p.mips.edge {
+        MipEdge::Wrap => return (AxisEdge::Wrap, AxisEdge::Wrap),
+        MipEdge::Clamp => return (AxisEdge::Clamp, AxisEdge::Clamp),
+        MipEdge::Auto => {}
     }
     if p.subtype == Subtype::LandscapeDiffuse {
-        return (MipEdge::Wrap, MipEdge::Wrap);
+        return (AxisEdge::Wrap, AxisEdge::Wrap);
     }
     (
         auto_axis(img.width, || seam_ratio(img, true)),
@@ -298,11 +301,11 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (MipEdge, MipEdge) {
 
 /// One axis of `n` texels under `auto` (not `landscape_diffuse`): wrap under 4 texels, else by `ratio`, which is only
 /// measured when the axis is long enough.
-pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> MipEdge {
+pub(crate) fn auto_axis(n: u32, ratio: impl FnOnce() -> f64) -> AxisEdge {
     if n < 4 || ratio() <= SEAM_WRAP_RATIO {
-        MipEdge::Wrap
+        AxisEdge::Wrap
     } else {
-        MipEdge::Clamp
+        AxisEdge::Clamp
     }
 }
 
@@ -1669,7 +1672,7 @@ pub(crate) mod tests {
                     &img,
                     (level.width, level.height),
                     f,
-                    MipEdge::Wrap,
+                    AxisEdge::Wrap,
                 );
                 if f == MipFilter::Kaiser {
                     d = footprint_clamped(&img, d);
@@ -1685,7 +1688,7 @@ pub(crate) mod tests {
             }
             // Not recursive: resampling level 1 again gives a different level 2.
             let rec =
-                crate::filter::resample_rgb(&c[1], (c[2].width, c[2].height), f, MipEdge::Wrap);
+                crate::filter::resample_rgb(&c[1], (c[2].width, c[2].height), f, AxisEdge::Wrap);
             let diff = c[2]
                 .px
                 .iter()
@@ -1922,7 +1925,7 @@ pub(crate) mod tests {
         let img = rnd_image(16, 16, 5);
         let w = work(img.clone(), Domain::LinearLight, true);
         let c = build_chain(&w, &cutout_tent());
-        let plain = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Tent, MipEdge::Wrap);
+        let plain = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Tent, AxisEdge::Wrap);
         assert!(c[1]
             .px
             .iter()
@@ -1939,7 +1942,7 @@ pub(crate) mod tests {
         p.alpha.policy = AlphaPolicy::Remove;
         p.mips.filter = MipFilter::Kaiser;
         let c = build_chain(&work(img.clone(), Domain::LinearLight, false), &p);
-        let raw = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, MipEdge::Wrap);
+        let raw = crate::filter::resample_rgb(&img, (8, 8), MipFilter::Kaiser, AxisEdge::Wrap);
         assert!(raw.px.iter().any(|q| q[0] < 0.0), "the fixture must ring");
         assert!(c
             .iter()
@@ -2130,7 +2133,7 @@ pub(crate) mod tests {
         for (edge, fe) in EDGE_PAIRS {
             for f in [MipFilter::Tent, MipFilter::Mitchell] {
                 let mut p = bx.clone();
-                (p.mips.filter, p.mips.edge) = (f, edge);
+                (p.mips.filter, p.mips.edge) = (f, edge.into());
                 let c = build_chain(&w, &p);
                 assert_eq!(c.len(), boxed.len());
                 for (k, level) in c.iter().enumerate().skip(1) {
@@ -2189,7 +2192,7 @@ pub(crate) mod tests {
         p.mips.kaiser_width = 6;
         let six = build_chain(&w, &p);
         assert!(six.len() > 2 && six.len() == three.len());
-        let wrap = MipEdge::Wrap;
+        let wrap = AxisEdge::Wrap;
         for (k, (level, old)) in six.iter().zip(&three).enumerate().skip(1) {
             let size = (level.width, level.height);
             let want = footprint_clamped(
@@ -2646,7 +2649,7 @@ pub(crate) mod tests {
         assert!((0.9..=1.1).contains(&r), "{r}");
         assert_eq!(
             resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
-            (MipEdge::Wrap, MipEdge::Wrap)
+            (AxisEdge::Wrap, AxisEdge::Wrap)
         );
     }
 
@@ -2658,7 +2661,7 @@ pub(crate) mod tests {
         assert_eq!(seam_ratio(&img, false), 0.0);
         assert_eq!(
             resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
-            (MipEdge::Clamp, MipEdge::Wrap)
+            (AxisEdge::Clamp, AxisEdge::Wrap)
         );
     }
 
@@ -2671,7 +2674,7 @@ pub(crate) mod tests {
         assert_eq!(seam_ratio(&img, true), 2.0);
         assert_eq!(
             resolve_edges(&img, &auto_edge(Subtype::Diffuse)),
-            (MipEdge::Wrap, MipEdge::Wrap)
+            (AxisEdge::Wrap, AxisEdge::Wrap)
         );
     }
 
@@ -2679,7 +2682,7 @@ pub(crate) mod tests {
     fn landscape_diffuse_always_wraps() {
         assert_eq!(
             resolve_edges(&atlas(), &auto_edge(Subtype::LandscapeDiffuse)),
-            (MipEdge::Wrap, MipEdge::Wrap)
+            (AxisEdge::Wrap, AxisEdge::Wrap)
         );
     }
 
@@ -2693,18 +2696,18 @@ pub(crate) mod tests {
             let img = image_of(w, 64, |_, y| [y as f32 / 64.0; 3]);
             assert_eq!(
                 resolve_edges(&img, &p),
-                (MipEdge::Wrap, MipEdge::Clamp),
+                (AxisEdge::Wrap, AxisEdge::Clamp),
                 "{w}x64"
             );
         }
         // A constant image: d_seam = d_in = 0 reads as ratio 0, not NaN.
         let flat = Rgba32F::new(8, 8, [0.25, 0.5, 0.75, 1.0]);
         assert_eq!(seam_ratio(&flat, true), 0.0);
-        assert_eq!(resolve_edges(&flat, &p), (MipEdge::Wrap, MipEdge::Wrap));
+        assert_eq!(resolve_edges(&flat, &p), (AxisEdge::Wrap, AxisEdge::Wrap));
         // Columns 0 to 3 at 0, 4 to 7 at 1: flat inside each edge, a jump across the seam.
         let step = image_of(8, 8, |x, _| [if x < 4 { 0.0 } else { 1.0 }; 3]);
         assert_eq!(seam_ratio(&step, true), f64::INFINITY);
-        assert_eq!(resolve_edges(&step, &p).0, MipEdge::Clamp);
+        assert_eq!(resolve_edges(&step, &p).0, AxisEdge::Clamp);
     }
 
     /// Pin (passes at RED): an explicit edge is used as set, against what the seam would pick.
@@ -2713,10 +2716,34 @@ pub(crate) mod tests {
         let tiling = image_of(64, 64, |x, y| {
             [wave(0.4, 3.0, x, 64), wave(0.3, 2.0, y, 64), 0.5]
         });
-        for (img, edge) in [(atlas(), MipEdge::Wrap), (tiling, MipEdge::Clamp)] {
+        for (img, edge, want) in [
+            (atlas(), MipEdge::Wrap, AxisEdge::Wrap),
+            (tiling, MipEdge::Clamp, AxisEdge::Clamp),
+        ] {
             let mut p = profile(Subtype::Diffuse);
             p.mips.edge = edge;
-            assert_eq!(resolve_edges(&img, &p), (edge, edge));
+            assert_eq!(resolve_edges(&img, &p), (want, want));
+        }
+    }
+
+    /// Guard (Note NR6a): every `mips.edge` resolves to a wrap or clamp per axis. The type has no `auto`, so this
+    /// passes before and after the change; it pins the explicit values and the ratio's picks.
+    #[test]
+    fn resolve_edges_never_returns_auto() {
+        let tiling = image_of(64, 64, |x, y| {
+            [wave(0.4, 3.0, x, 64), wave(0.4, 3.0, y, 64), 0.5]
+        });
+        let (w, c) = (AxisEdge::Wrap, AxisEdge::Clamp);
+        for (img, ratio_pick) in [(tiling, (w, w)), (atlas(), (c, w))] {
+            for (edge, want) in [
+                (MipEdge::Wrap, (w, w)),
+                (MipEdge::Clamp, (c, c)),
+                (MipEdge::Auto, ratio_pick),
+            ] {
+                let mut p = profile(Subtype::Diffuse);
+                p.mips.edge = edge;
+                assert_eq!(resolve_edges(&img, &p), want, "{edge:?}");
+            }
         }
     }
 
@@ -2736,12 +2763,12 @@ pub(crate) mod tests {
         assert_eq!(effective_filter(&w, &p), MipFilter::Kaiser);
         let c = build_chain(&w, &p);
         let base = &c[0];
-        assert_eq!(resolve_edges(base, &p), (MipEdge::Clamp, MipEdge::Wrap));
+        assert_eq!(resolve_edges(base, &p), (AxisEdge::Clamp, AxisEdge::Wrap));
         let mut bx = p.clone();
         bx.mips.filter = MipFilter::Box;
         let boxed = build_chain(&w, &bx);
         assert!(c.len() > 2 && c.len() == boxed.len());
-        let clamped = |(ex, ey): (MipEdge, MipEdge), size: (u32, u32)| {
+        let clamped = |(ex, ey): (AxisEdge, AxisEdge), size: (u32, u32)| {
             let raw = crate::filter::resample_rgb_xy(
                 base,
                 size,
@@ -2757,7 +2784,10 @@ pub(crate) mod tests {
             img
         };
         for (k, level) in c.iter().enumerate().skip(1) {
-            let want = clamped((MipEdge::Clamp, MipEdge::Wrap), (level.width, level.height));
+            let want = clamped(
+                (AxisEdge::Clamp, AxisEdge::Wrap),
+                (level.width, level.height),
+            );
             for ((got, d), b) in level.px.iter().zip(&want.px).zip(&boxed[k].px) {
                 let same = (0..3).all(|ch| got[ch].to_bits() == d[ch].to_bits());
                 assert!(same, "level {k}: {got:?} vs {d:?}");
@@ -2779,11 +2809,11 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_ne!(
-            rows(&clamped((MipEdge::Clamp, MipEdge::Clamp), (lw, lh))),
+            rows(&clamped((AxisEdge::Clamp, AxisEdge::Clamp), (lw, lh))),
             rows(&c[1])
         );
         assert_ne!(
-            cols(&clamped((MipEdge::Wrap, MipEdge::Wrap), (lw, lh))),
+            cols(&clamped((AxisEdge::Wrap, AxisEdge::Wrap), (lw, lh))),
             cols(&c[1])
         );
     }
