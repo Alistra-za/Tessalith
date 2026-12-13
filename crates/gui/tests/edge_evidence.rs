@@ -315,33 +315,57 @@ fn the_scan_read_asks_the_store_once_for_every_auto_output() {
 /// project holds. The same project opened plainly sends both (the control).
 #[test]
 fn a_crash_restore_on_top_sends_no_edge_or_mesh_alpha_hint() {
-    let stub = |m: &mut AppModel| {
-        m.edge_evidence = [(
-            WALL.to_string(),
-            engine::edge_evidence::EdgeEvidence {
-                u_wrap: Some(false),
-                v_wrap: Some(false),
-            },
-        )]
-        .into();
-        m.mesh_alpha = [(
-            "textures/a/wall".to_string(),
-            vec![engine::shader::MeshAlpha {
-                blend: false,
-                test: true,
-                threshold: 100,
-            }],
-        )]
-        .into();
-    };
     let sent = |m: &AppModel| {
         let r = m.request().unwrap();
         (r.edge_evidence.len(), r.mesh_alpha.len())
     };
     let mut plain = open(&["a/wall.png"], AUTO);
-    stub(&mut plain.m);
+    stub_evidence(&mut plain.m);
     assert_eq!(sent(&plain.m), (1, 1), "control");
 
+    let (_f, mut m) = crash_restored();
+    stub_evidence(&mut m);
+    assert_eq!(sent(&m), (0, 0));
+}
+
+/// Branch review 2 #1: with the restore on top and mesh alpha held, the plan the request asks for must be the plan the
+/// settled check compares against, so the replans end and Export is not refused as "the sets changed".
+#[test]
+fn a_crash_restore_on_top_with_mesh_alpha_still_lets_an_export_start() {
+    let (_f, mut m) = crash_restored();
+    stub_evidence(&mut m);
+    m.replan();
+    assert!(m.wait_idle(WAIT));
+    m.export_clicked();
+    assert!(
+        !matches!(&m.dialog, Some(sdc_gui::model::Dialog::Error(e)) if e.contains("sets changed")),
+        "{:?}",
+        m.dialog
+    );
+}
+
+fn stub_evidence(m: &mut AppModel) {
+    m.edge_evidence = [(
+        WALL.to_string(),
+        engine::edge_evidence::EdgeEvidence {
+            u_wrap: Some(false),
+            v_wrap: Some(false),
+        },
+    )]
+    .into();
+    m.mesh_alpha = [(
+        "textures/a/wall".to_string(),
+        vec![engine::shader::MeshAlpha {
+            blend: false,
+            test: true,
+            threshold: 100,
+        }],
+    )]
+    .into();
+}
+
+/// A model of `a/wall.png` opened with the crash restore as its top undo step.
+fn crash_restored() -> (Fx, AppModel) {
     let f = open(&["a/wall.png"], AUTO);
     let file = f.root.join("sdc.toml");
     std::fs::write(&file, format!("target = \"vanilla\"\n{AUTO}")).unwrap();
@@ -361,8 +385,7 @@ fn a_crash_restore_on_top_sends_no_edge_or_mesh_alpha_hint() {
     m.open_folder(f.root.clone());
     assert!(m.wait_idle(WAIT));
     assert_eq!(m.undo_label(), Some("Restore crash edits"), "premise");
-    stub(&mut m);
-    assert_eq!(sent(&m), (0, 0));
+    (f, m)
 }
 
 #[test]

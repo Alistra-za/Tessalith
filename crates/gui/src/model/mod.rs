@@ -563,7 +563,7 @@ impl EngineInputs {
             set_shaders: sets::set_shaders(m),
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
-            mesh_alpha: m.mesh_alpha.clone(),
+            mesh_alpha: m.sent_mesh_alpha(),
             edge_evidence: m.sent_edge_evidence(),
             gras_diffuses: m.gras_diffuses.clone(),
             gras_all_diffuses: m.gras_all_diffuses.clone(),
@@ -1997,9 +1997,7 @@ impl AppModel {
         req.set_shaders = sets::set_shaders(self);
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
-        if !self.recording_held() {
-            req.mesh_alpha = self.mesh_alpha.clone();
-        }
+        req.mesh_alpha = self.sent_mesh_alpha();
         req.edge_evidence = self.sent_edge_evidence();
         req.gras_diffuses.clone_from(&self.gras_diffuses);
         req.gras_all_diffuses.clone_from(&self.gras_all_diffuses);
@@ -2120,6 +2118,18 @@ impl AppModel {
                 key(&j.game_path).into_iter().chain(vanilla)
             })
             .collect()
+    }
+
+    /// The mesh alpha the request carries: none while the recorder is held (`recording_held`, Note FB5). `EngineInputs`
+    /// takes the same value, so the settled check compares what was sent.
+    fn sent_mesh_alpha(
+        &self,
+    ) -> std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>> {
+        if self.recording_held() {
+            Default::default()
+        } else {
+            self.mesh_alpha.clone()
+        }
     }
 
     /// Note NR9: the read evidence the request carries: only for keys the recorder could write, so the plan, like
