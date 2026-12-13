@@ -122,8 +122,8 @@ static PBR_GRASS: ShaderSpec = ShaderSpec {
     ],
     optional: &[role("subsurface _s", &[Subtype::PbrSubsurface])],
 };
-/// Note BM: CS's PBR landscape texture set (albedo, `_n`, `_rmaos`, displacement). Packing and formats are `pbr`'s:
-/// no member defaults and no re-typing, so its outputs are byte-identical to the same set picked as `pbr`.
+/// Note BM: CS's PBR landscape texture set (albedo, `_n`, `_rmaos`, displacement). No member defaults; its `_n` is
+/// `pbr_normal` (Note NR3a), otherwise its packing and formats are `pbr`'s.
 static PBR_LANDSCAPE: ShaderSpec = ShaderSpec {
     required: &[
         role(
@@ -1033,6 +1033,10 @@ pub fn member_subtype(shader: Shader, suggested: Subtype) -> Option<(Subtype, &'
         }
         (Shader::PbrGrass, Subtype::LandscapeNormal) => {
             Some((Subtype::PbrNormal, "PBR grass normal"))
+        }
+        // Note NR3a (owner 2026-12-12): CS's PBR landscape reads its `_n` as a PBR normal.
+        (Shader::PbrLandscape, Subtype::Normal | Subtype::LandscapeNormal) => {
+            Some((Subtype::PbrNormal, "PBR landscape normal"))
         }
         (
             Shader::ComplexGrass,
@@ -2176,6 +2180,21 @@ mod tests {
         assert!(Shader::available(Target::Vanilla).contains(&Shader::ComplexGrass));
         assert_eq!(Shader::ComplexGrass.id(), "complex_grass");
         assert_eq!(Shader::ComplexGrass.label(), "Complex grass");
+    }
+
+    /// Note NR3a: a PBR Landscape's `_n` is `pbr_normal`, whatever the top suggestion was.
+    #[test]
+    fn pbr_landscape_types_its_normal_as_pbr_normal() {
+        for st in [Subtype::Normal, Subtype::LandscapeNormal] {
+            assert!(matches!(
+                member_subtype(Shader::PbrLandscape, st),
+                Some((Subtype::PbrNormal, _))
+            ));
+        }
+        assert_eq!(
+            member_subtype(Shader::PbrLandscape, Subtype::PbrNormal),
+            None
+        );
     }
 
     /// Note BM: a CS PBR set on a landscape path or with a texture-set block picks `pbr_landscape`, ahead of the mesh

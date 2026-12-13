@@ -728,7 +728,7 @@ fn review_has_no_half_size_or_stale_group() {
         "Recipe settings…",
         "Review",
         "Set type: Landscape diffuse ✓",
-        "Set type: Landscape normal ✓",
+        "Set type: PBR normal ✓",
         "Set type…",
         "Skip these sets",
         "This texture is too small for its format — use a bigger image",

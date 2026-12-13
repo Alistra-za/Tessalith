@@ -3465,7 +3465,8 @@ impl Engine {
             if late_paths.contains(f.path.as_path()) {
                 continue;
             }
-            // Note GI (R5), GW1: a PBR Landscape detail map or `_noise` is typed again (detail normal, noise).
+            // Notes GI (R5), GW1, NR3a: a PBR Landscape detail map, `_noise` or `_n` is typed again. It keys on the top
+            // suggestion because `resolve_file_with` does.
             let landscape_retype = split_for((set, f))
                 .suffix
                 .as_deref()
@@ -3473,7 +3474,11 @@ impl Engine {
                 || old
                     .suggestions
                     .first()
-                    .is_some_and(|s| s.subtype == Subtype::ProjectedNoise);
+                    .is_some_and(|s| s.subtype == Subtype::ProjectedNoise)
+                || old.suggestions.first().is_some_and(|s| {
+                    crate::shader::member_subtype(crate::shader::Shader::PbrLandscape, s.subtype)
+                        .is_some()
+                });
             // Fuzz-2, Fuzz-3: a fuzz map is read again with the pick (`fuzz_reading`). A typed or hand-set one needs no
             // test of its own here: `resolve_file_with` asks `fuzz_reading` for neither.
             let fuzz_map = ctx.target == Target::Cs && crate::group::is_fuzz_map_image(f);

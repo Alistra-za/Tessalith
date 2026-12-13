@@ -1178,17 +1178,14 @@ fn an_own_plain_normal_in_a_pbr_set_keeps_its_alpha_and_bakes() {
     assert!(bake_flag(&ev, "textures/pbr/iron"));
 }
 
-/// N-7: a `landscape_normal` in an automatic PBR Landscape set bakes its `_rmaos`.
+/// N-7, Note NR3a: the `_n` of an automatic PBR Landscape set is a `pbr_normal`, and the set's `_rmaos` bakes from it.
 #[test]
-fn a_landscape_normal_in_a_pbr_landscape_set_bakes() {
+fn a_normal_in_a_pbr_landscape_set_bakes() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/landscape/rock_n.png", 64, 64);
     rough(d.path(), "textures/landscape/rock_rmaos.png", 64, 64);
     let (p, ev) = plan(req(d.path(), &[]));
-    assert_eq!(
-        job(&p, "rock_n.png").profile.subtype,
-        Subtype::LandscapeNormal
-    );
+    assert_eq!(job(&p, "rock_n.png").profile.subtype, Subtype::PbrNormal);
     assert!(job(&p, "rock_rmaos.png").bake.is_some());
     assert!(bake_flag(&ev, "landscape/rock"));
 }

@@ -636,11 +636,67 @@ fn under_accept_high_an_auto_shader_decides_its_member_subtype() {
     );
 }
 
-/// Note BM: a CS PBR set on a landscape path, or one the GUI says has a texture-set block, auto-picks
-/// `pbr_landscape`; its jobs are exactly those of the same set picked as `pbr` (byte-identical output); vanilla keeps
-/// its `pbr` fallback.
+/// Note NR3a: under a PBR Landscape pick a set's `_n` is `pbr_normal`: decided by an owner's pick, and the top
+/// suggestion at High confidence under an automatic pick that decides nothing.
 #[test]
-fn pbr_landscape_is_auto_picked_and_resolves_exactly_like_pbr() {
+fn a_pbr_landscape_normal_is_typed_pbr_normal() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["rock.png", "rock_n.png", "rock_rmaos.png"] {
+        let px = if f == "rock_n.png" {
+            [128, 128, 255]
+        } else {
+            [128, 90, 70]
+        };
+        put_rgb(d.path(), &format!("textures/landscape/{f}"), px);
+    }
+    let (p, _) = plan(
+        d.path(),
+        Target::Cs,
+        &[],
+        &[("textures/landscape/rock", Shader::PbrLandscape)],
+    );
+    assert_eq!(
+        p.shaders.values().next().unwrap().provenance,
+        ShaderOrigin::Set
+    );
+    let n = job(&p, "rock_n.dds");
+    assert_eq!(
+        (n.profile.subtype.id(), prov(n, "subtype").as_str()),
+        ("pbr_normal", "shader:pbr_landscape")
+    );
+    assert!(
+        !matches!(n.status, engine::policy::JobStatus::Unresolved { .. }),
+        "{:?}",
+        n.status
+    );
+
+    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::None;
+    let rep = Reporter::new(Arc::new(VecSink::default()), "shaders");
+    let p = Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap();
+    assert_eq!(
+        p.shaders.values().next().unwrap().shader,
+        Shader::PbrLandscape
+    );
+    let top = &job(&p, "rock_n.dds").suggestions[0];
+    assert_eq!(
+        (top.subtype, top.confidence),
+        (
+            engine::config::Subtype::PbrNormal,
+            engine::suggest::Confidence::High
+        )
+    );
+}
+
+/// Note BM, NR3a: a CS PBR set on a landscape path, or one the GUI says has a texture-set block, auto-picks
+/// `pbr_landscape`; its jobs are those of the same set picked as `pbr` except the `_n`, which is `pbr_normal` under
+/// `pbr_landscape` (on a landscape path `pbr` keeps `landscape_normal`); vanilla keeps its `pbr` fallback.
+#[test]
+fn pbr_landscape_is_auto_picked_and_resolves_like_pbr_but_its_n() {
     let jobs = |p: &Plan| {
         p.jobs
             .iter()
@@ -682,7 +738,34 @@ fn pbr_landscape_is_auto_picked_and_resolves_exactly_like_pbr() {
         );
         let pbr = run(&[(id, Shader::Pbr)]);
         assert_eq!(pick(&pbr).0, Shader::Pbr);
-        assert_eq!(jobs(&auto), jobs(&pbr), "{base}: same jobs as pbr");
+        let (ja, jp) = (jobs(&auto), jobs(&pbr));
+        assert_eq!(ja.len(), jp.len());
+        let n_of = |p: &Plan| job(p, "rock_n.dds").profile.subtype.id();
+        assert_eq!(n_of(&auto), "pbr_normal", "{base}");
+        for (i, (a, b)) in ja.iter().zip(&jp).enumerate() {
+            if auto.jobs[i]
+                .output
+                .to_string_lossy()
+                .ends_with("rock_n.dds")
+            {
+                // The `cs_txst` row's `_n` is `pbr_normal` under both picks already (suggest.rs).
+                assert_eq!(
+                    a == b,
+                    txst,
+                    "{base}: the _n differs from pbr only on a landscape path"
+                );
+            } else {
+                assert_eq!(a, b, "{base}: same job as pbr");
+            }
+        }
+        assert_eq!(
+            n_of(&pbr),
+            if txst {
+                "pbr_normal"
+            } else {
+                "landscape_normal"
+            }
+        );
     }
     let d = tempfile::tempdir().unwrap();
     put_rgb(d.path(), "textures/landscape/rock.png", [110, 90, 70]);

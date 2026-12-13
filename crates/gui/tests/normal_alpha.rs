@@ -196,22 +196,23 @@ fn the_recorder_checks_the_tables_a_six_face_subtype_would_write() {
 }
 
 #[test]
-fn an_unwritable_listing_records_the_landscape_suggestion() {
+fn an_unwritable_listing_records_the_pbr_landscape_normal() {
     let d = tempfile::tempdir().unwrap();
     rock(d.path());
     let root = d.path().join("textures");
     std::fs::write(root.join("sdc-project.toml"), "project = 'bad'\n").unwrap();
     let mut m = opened_without_export(d.path());
     assert!(!m.sets_doc.as_ref().unwrap().read_only());
-    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
+    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(listed(&m, ROCK_N), None);
     m.save().unwrap();
     assert_eq!(
         sdc_gui::project::ProjectDoc::open(&root).file_value(ROCK_N, "subtype"),
-        Some(json!("landscape_normal"))
+        Some(json!("pbr_normal"))
     );
     m.set_shader("landscape/rock", Some(Shader::Default));
     settle(&mut m);
+    // Note NR3a (Q9): the recorded `pbr_normal` drops alpha under any shader.
     assert_eq!(
         m.item(ROCK_N)
             .unwrap()
@@ -221,7 +222,7 @@ fn an_unwritable_listing_records_the_landscape_suggestion() {
             .profile
             .alpha
             .policy,
-        AlphaPolicy::Data
+        AlphaPolicy::Remove
     );
 }
 
@@ -1555,10 +1556,10 @@ fn a_landscape_n_with_the_users_alpha_keeps_its_type() {
     )
     .unwrap();
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
+    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
     m.replan();
     settle(&mut m);
-    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
+    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
 }
 
 /// A pin: with `sdc-project.toml` read-only the type could not be listed, so the recorder writes the engine's own
@@ -1573,7 +1574,7 @@ fn a_read_only_sets_document_gets_no_pbr_normal() {
         m.sets_doc.as_ref().unwrap().read_only(),
         "precondition: unreadable sdc-project.toml"
     );
-    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
+    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
     check_close(&mut m, (false, false), (false, false));
 }
 
