@@ -1,7 +1,7 @@
 //! A1 direction weights (Note NL): which BC7 jobs encode with per-block direction weights, the bc7e fixes route name
 //! each job records, and the per-block weight tuple.
 use super::BLOCK_TEXELS;
-use crate::config::{AlphaPolicy, Effort, Format, Profile, Subtype, Target};
+use crate::config::{AlphaPolicy, Effort, Format, Profile, Subtype};
 use crate::policy::ResolvedJob;
 use crate::shader::Shader;
 
@@ -71,21 +71,21 @@ fn terrain(game_path: &str) -> bool {
 }
 
 /// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
-/// conditions (Community Shaders, BC7, linear, not under `textures/terrain/`, no landscape shader pick), else `Pdm`
-/// for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included).
+/// conditions (BC7, linear, not under `textures/terrain/`, not under the Landscape shader pick; either target, and a
+/// PBR Landscape `pbr_normal` is admitted, Note NR3b), else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or
+/// `complex_material`, else `Std` (every non-BC7 output included).
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     let p = &job.profile;
     if p.format != Format::Bc7 {
         return Bc7Route::Std;
     }
     let admitted = row(p).is_some_and(|r| A1_ADMITTED.contains(&(r, effort)))
-        && p.target == Target::Cs
         && !p.encoder.perceptual
         && !terrain(&job.game_path)
         && !job
             .shader
             .as_ref()
-            .is_some_and(|s| matches!(s.shader, Shader::Landscape | Shader::PbrLandscape));
+            .is_some_and(|s| s.shader == Shader::Landscape);
     if admitted {
         Bc7Route::Nm
     } else if matches!(

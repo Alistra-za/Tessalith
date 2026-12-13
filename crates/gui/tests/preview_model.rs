@@ -948,7 +948,7 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     assert_eq!(got, want);
 }
 
-/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns a Default `pbr_normal`'s direction weights off (`nm` to `std`)
+/// Note NL4 (A1 review r2 F1): a Landscape pick turns a Default `pbr_normal`'s direction weights off (`nm` to `std`)
 /// and leaves its profile alone. The open preview's encode goes stale and Live encodes it again. A set edit sends no
 /// partial plan, so the full plan is the one that lands the pick.
 #[test]
@@ -971,7 +971,7 @@ fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_open_preview() {
     settle(&mut m);
     assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
     m.set_live(true);
-    m.set_shader("landscape/rock01", Some(Shader::PbrLandscape));
+    m.set_shader("landscape/rock01", Some(Shader::Landscape));
     assert!(!m.partial_pending, "a set edit sends no partial");
     settle(&mut m);
     let now = job(&m);

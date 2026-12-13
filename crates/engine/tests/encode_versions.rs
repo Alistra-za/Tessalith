@@ -703,6 +703,21 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         })),
         &["subtype=normal"],
     );
+    // Note NR3a, NR3b: a PBR Landscape set whose `_n` carries a varying alpha. It is typed `pbr_normal` by the pick,
+    // loses the alpha (Q9) and takes the weighted route.
+    put(dir, "textures/landscape/rock.png", rgb(64));
+    put(
+        dir,
+        "textures/landscape/rock_n.png",
+        DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+            let (dx, dy) = ((f64::from(x) - 31.5) / 40.0, (f64::from(y) - 31.5) / 40.0);
+            let (nx, ny) = (0.6 * dx, 0.6 * dy);
+            let nz = (1.0 - nx * nx - ny * ny).sqrt();
+            let [r, g, b] = [nx, ny, nz].map(|c| (127.5 + 127.5 * c).round() as u8);
+            Rgba([r, g, b, (40 + (x * 3 + y * 2) % 180) as u8])
+        })),
+    );
+    put(dir, "textures/landscape/rock_rmaos.png", rgb(64));
     // Note FM30: a pack of two sizes. The 32x32 AO is enlarged to the roughness map's 64x64 (the `_rmaos` is BC7).
     let ramp = |w: u32| {
         DynamicImage::ImageRgb8(ImageBuffer::from_fn(w, w, |x, y| {
@@ -1001,6 +1016,22 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
             Some("landscape" | "pbr_landscape")
         ),
         "{a1:#}"
+    );
+    let pl = &records["textures/landscape/rock_n.dds"].raw;
+    assert_eq!(
+        (
+            &pl["profile"]["subtype"],
+            &pl["profile"]["alpha"]["policy"],
+            &pl["encoders"]["bc7e_fixes"],
+            pl["shader"]["shader"].as_str(),
+        ),
+        (
+            &json!("pbr_normal"),
+            &json!("remove"),
+            &json!("bc7e-r1-nm"),
+            Some("pbr_landscape"),
+        ),
+        "{pl:#}"
     );
     let dims = |name: &str| {
         let p = &identity[&format!("cov/textures/c/{name}.dds")];

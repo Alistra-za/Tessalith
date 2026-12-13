@@ -9612,7 +9612,7 @@ mod tests {
         }
     }
 
-    /// A CS project with one 64 x 64 tangent normal `textures/a/x_n.png`, converted with `sets` (and a PbrLandscape pick
+    /// A CS project with one 64 x 64 tangent normal `textures/a/x_n.png`, converted with `sets` (and a Landscape pick
     /// on its set when `landscape`): the folder, the converted job and its record.
     fn a1_converted(
         sets: &[&str],
@@ -9649,7 +9649,7 @@ mod tests {
             .collect();
         if landscape {
             req.set_shaders
-                .insert("textures/a/x".into(), crate::shader::Shader::PbrLandscape);
+                .insert("textures/a/x".into(), crate::shader::Shader::Landscape);
         }
         let engine = Engine::new().unwrap();
         let rep = Reporter::new(Arc::new(VecSink::default()), "a1 route");
@@ -9706,18 +9706,18 @@ mod tests {
         }
     }
 
-    /// Review r3 Critical (A1-C17): a record written at Default under a PbrLandscape pick (`bc7e-r1-std`), and today's
+    /// Review r3 Critical (A1-C17): a record written at Default under a Landscape pick (`bc7e-r1-std`), and today's
     /// ordinary pick at Default and at Ultrafast. Today's own route at Ultrafast is `std` too, but the ordinary pick at
     /// the recorded effort gives `nm`, so the output is stale in both, with `--ev` off and on.
     #[test]
     fn a_landscape_to_ordinary_pick_with_an_effort_drop_is_stale() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, true);
-        assert_eq!(pick(&job), Some(crate::shader::Shader::PbrLandscape));
+        assert_eq!(pick(&job), Some(crate::shader::Shader::Landscape));
         assert_eq!(recorded_route(&rec), Some("std"));
         let enc = EncoderVersions::current(Bc7Route::Std);
         // The pick leaves the profile alone: only the route tells the two jobs apart.
         let (ordinary, _) = a1_replan(dir.path(), &A1_DEFAULT, false, false);
-        assert_ne!(pick(&ordinary), Some(crate::shader::Shader::PbrLandscape));
+        assert_ne!(pick(&ordinary), Some(crate::shader::Shader::Landscape));
         assert_eq!(
             profile_sha256(&ordinary.profile).unwrap(),
             rec.profile_sha256
@@ -9747,7 +9747,7 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's PbrLandscape pick at Ultrafast. The effort drop alone would keep
+    /// Note NL4: the Default `nm` record and today's Landscape pick at Ultrafast. The effort drop alone would keep
     /// the output as a lower target, but the pick's route at the recorded effort is `std`, so it is stale, with `--ev`
     /// off and on.
     #[test]
@@ -9755,7 +9755,7 @@ mod tests {
         let (dir, _, rec) = a1_converted(&A1_DEFAULT, false);
         assert_eq!(recorded_route(&rec), Some("nm"));
         let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, true, false);
-        assert_eq!(pick(&today), Some(crate::shader::Shader::PbrLandscape));
+        assert_eq!(pick(&today), Some(crate::shader::Shader::Landscape));
         assert_ne!(profile_sha256(&today.profile).unwrap(), rec.profile_sha256);
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Std);
         let enc = EncoderVersions::current(Bc7Route::Std);
@@ -9789,7 +9789,7 @@ mod tests {
         }
     }
 
-    /// Note NL4: the Default `nm` record and today's job at Default under a PbrLandscape pick, then with the file's game
+    /// Note NL4: the Default `nm` record and today's job at Default under a Landscape pick, then with the file's game
     /// path below `textures/terrain/`: the route at the recorded effort is `std`, so the output is stale, with `--ev`
     /// off and on. The job as it was reads current.
     #[test]
@@ -9805,7 +9805,7 @@ mod tests {
             );
         }
         let (landscape, _) = a1_replan(dir.path(), &A1_DEFAULT, true, false);
-        assert_eq!(pick(&landscape), Some(crate::shader::Shader::PbrLandscape));
+        assert_eq!(pick(&landscape), Some(crate::shader::Shader::Landscape));
         let mut terrain = job.clone();
         terrain.game_path = "textures/terrain/a/x_n.png".into();
         for (what, today) in [("landscape pick", &landscape), ("terrain path", &terrain)] {

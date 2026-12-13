@@ -751,7 +751,7 @@ fn the_member_signature_follows_the_fill_and_cube_face_inputs() {
     assert_ne!(a, signature(&face), "cube face 1 stamp");
 }
 
-/// Note NL4 (A1 review r2 F1): a PbrLandscape pick turns the set's Default `pbr_normal` direction weights off and leaves
+/// Note NL4 (A1 review r2 F1): a Landscape pick turns the set's Default `pbr_normal` direction weights off and leaves
 /// its profile alone. The member's weighted bytes go stale and are encoded again. A set edit sends no partial plan, so
 /// the full plan is the one that lands the pick.
 #[test]
@@ -779,7 +779,7 @@ fn a_shader_pick_that_flips_the_a1_route_re_encodes_the_member() {
     enc.sync(&m, vec![normal(&m)], Instant::now(), true);
     settle(&mut enc, &m);
     let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
-    m.set_shader(SET, Some(Shader::PbrLandscape));
+    m.set_shader(SET, Some(Shader::Landscape));
     assert!(!m.partial_pending, "a set edit sends no partial");
     assert!(m.wait_idle(Duration::from_secs(60)));
     let now = job(&m);

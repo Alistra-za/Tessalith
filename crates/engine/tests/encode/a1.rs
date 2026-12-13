@@ -366,7 +366,7 @@ fn a1_admitted_cells_write_the_weighted_payload() {
 }
 
 /// The table-stock cells (Ultrafast on every row), `n_spec` (a `normal` with data alpha) at every admitted effort,
-/// a landscape pick and vanilla write the stock payload and record `bc7e-r1-std`.
+/// write the stock payload and record `bc7e-r1-std`.
 #[test]
 fn a1_stock_cells_write_the_stock_payload() {
     for (label, _) in ROWS {
@@ -388,6 +388,29 @@ fn a1_stock_cells_write_the_stock_payload() {
         assert_eq!(c.job.profile.alpha.policy, AlphaPolicy::Data);
         assert_stock(&format!("n_spec at {effort:?}"), &c, "bc7e-r1-std");
     }
+}
+
+/// Note NR3b: a Vanilla `normal` with its alpha removed is an admitted cell, as under Community Shaders.
+#[test]
+fn a_vanilla_opaque_normal_takes_the_weights() {
+    let c = convert_at(
+        "textures/a/x_n.png",
+        "",
+        &fixture("normal+remove"),
+        &["subtype=normal", "alpha.policy=remove"],
+        None,
+        Target::Vanilla,
+        2,
+    );
+    assert_eq!(c.job.profile.format, Format::Bc7);
+    assert_eq!(c.job.profile.target, Target::Vanilla);
+    assert_eq!(route(&c.job), Bc7Route::Nm);
+    assert_weighted("vanilla normal+remove", &c);
+}
+
+/// Note NR3b: a PBR Landscape pick no longer excludes `pbr_normal` (CS-only, Q6: no measurement).
+#[test]
+fn a_pbr_landscape_normal_takes_the_weights() {
     let c = convert_at(
         "textures/a/x_n.png",
         "",
@@ -401,18 +424,31 @@ fn a1_stock_cells_write_the_stock_payload() {
         c.job.shader.as_ref().map(|s| s.shader),
         Some(Shader::PbrLandscape)
     );
-    assert_stock("pbr_normal under a PbrLandscape pick", &c, "bc7e-r1-std");
+    assert_eq!(c.job.profile.subtype, Subtype::PbrNormal);
+    assert_eq!(route(&c.job), Bc7Route::Nm);
+    assert_weighted("pbr_normal under a PbrLandscape pick", &c);
+}
+
+/// Guard (Note NR3b): the stock Landscape pick keeps its `normal` stock. Mutation: drop the shader exclusion.
+#[test]
+fn a_landscape_pick_keeps_stock() {
     let c = convert_at(
         "textures/a/x_n.png",
         "",
         &fixture("normal+remove"),
         &["subtype=normal", "alpha.policy=remove"],
-        None,
-        Target::Vanilla,
+        Some(("textures/a/x", Shader::Landscape)),
+        Target::Cs,
         2,
     );
-    assert_eq!(c.job.profile.format, Format::Bc7);
-    assert_stock("vanilla normal+remove", &c, "bc7e-r1-std");
+    assert_eq!(
+        c.job.shader.as_ref().map(|s| s.shader),
+        Some(Shader::Landscape)
+    );
+    assert_eq!(c.job.profile.subtype, Subtype::Normal);
+    assert_eq!(c.job.profile.alpha.policy, AlphaPolicy::Remove);
+    assert_eq!(route(&c.job), Bc7Route::Std);
+    assert_stock("normal+remove under a Landscape pick", &c, "bc7e-r1-std");
 }
 
 /// R2-2: a game path under `textures/terrain/` is stock whatever the input root and spelling; `terrainx` is not
@@ -461,7 +497,7 @@ fn a1_terrain_paths_write_the_stock_payload() {
         .job
         .shader
         .as_ref()
-        .is_some_and(|s| matches!(s.shader, Shader::Landscape | Shader::PbrLandscape));
+        .is_some_and(|s| s.shader == Shader::Landscape);
     eprintln!(
         "textures/landscape/ pick: {:?}",
         c.job.shader.as_ref().map(|s| s.shader)

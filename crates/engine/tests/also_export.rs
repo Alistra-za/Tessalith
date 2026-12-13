@@ -2018,11 +2018,11 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
     }
 }
 
-/// Note NL5: a cs `_n` with its alpha removed at Default is an admitted route (`bc7e-r1-nm`). Its vanilla twin is
-/// never weighted, so it is not copied: the Vanilla phase encodes it, as a vanilla export alone writes it
-/// (`bc7e-r1-std`). The same `_n` with data alpha (`n_spec`, stock on both targets) is still copied.
+/// Note NL5, NR3b: a cs `_n` with its alpha removed at Default takes the weights (`bc7e-r1-nm`), and so does its
+/// vanilla twin, so the twin is copied again. A vanilla export alone writes the same bytes. The same `_n` with data
+/// alpha (`n_spec`, stock on both targets) is copied too.
 #[test]
-fn a_weighted_twin_is_not_copied() {
+fn a_cs_normal_twin_is_copied_to_vanilla_again() {
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let mut req = request(&m, &loc);
@@ -2037,12 +2037,12 @@ fn a_weighted_twin_is_not_copied() {
     assert_eq!(twin.raw["encoders"]["bc7e_fixes"], "bc7e-r1-nm");
     assert_eq!(twin.raw["profile"]["alpha"]["policy"], "remove");
     let copy = record(&van, CUP_N);
-    assert!(copy.raw["copied_from"].is_null(), "the twin took weights");
-    assert_eq!(copy.raw["encoders"]["bc7e_fixes"], "bc7e-r1-std");
+    assert!(!copy.raw["copied_from"].is_null(), "the twin is copied");
+    assert_eq!(copy.raw["encoders"]["bc7e_fixes"], "bc7e-r1-nm");
     // A second run finds the twin current, and still encodes nothing from it.
     let s = also(req.clone(), &sp).0.unwrap();
     assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
-    assert!(record(&van, CUP_N).raw["copied_from"].is_null());
+    assert!(!record(&van, CUP_N).raw["copied_from"].is_null());
     // A vanilla export alone writes the same bytes.
     let alone = tempfile::tempdir().unwrap();
     let mut vreq = req.clone();
@@ -2055,7 +2055,7 @@ fn a_weighted_twin_is_not_copied() {
     engine.run(plan, &rep, &cancel).unwrap();
     assert!(
         std::fs::read(van.join(CUP_N)).unwrap() == std::fs::read(alone.path().join(CUP_N)).unwrap(),
-        "the Vanilla phase's encode equals a vanilla export"
+        "the copy equals a vanilla export"
     );
 
     // Control: data alpha is `n_spec`, stock on both targets, so the twin is copied with its bytes.

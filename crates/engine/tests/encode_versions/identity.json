@@ -216,6 +216,27 @@
     "subtype": "diffuse",
     "width": 32
   },
+  "cov/textures/landscape/rock.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "56231d71fc38945f2668275e9614927f35b82f967982330eaeec90ea73288792",
+    "subtype": "landscape_diffuse",
+    "width": 64
+  },
+  "cov/textures/landscape/rock_n.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "2e5266d658abaa6ffd15ed5b59542af0d468f882df324081707bd991e7e0a88a",
+    "subtype": "pbr_normal",
+    "width": 64
+  },
+  "cov/textures/landscape/rock_rmaos.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "3b46aa1eec62d9af15b1bbe39343d7ac30c9da68a2754ad6c760f11c3219314e",
+    "subtype": "rmaos",
+    "width": 64
+  },
   "max/textures/bc6h/max_peak.dds": {
     "format": "Bc6hUf16",
     "height": 16,
