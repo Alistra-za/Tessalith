@@ -1341,19 +1341,27 @@ fn filter_ignored_notice(
         .with_data(json!({ "filter": dropped, "used": MipFilter::Box, "reason": why }))
 }
 
+/// A provenance id as the layer a user knows it by (CFG-KEY-IGNORED, CFG-INHERIT-DROPPED).
+pub(crate) fn layer_label(id: &str) -> String {
+    match id {
+        "project_config" => "sdc.toml".to_string(),
+        "project_file" => "the texture's own [files] entry".to_string(),
+        "user_config" => "your config.toml".to_string(),
+        "user" => "the command line".to_string(),
+        other => other.replace(':', " "),
+    }
+}
+
 /// The CFG-INHERIT-DROPPED notice (Note NR8): a derived job left out an entry of its source file (Note IP2).
-fn inherit_dropped_notice(
-    st: Subtype,
-    (field, value, from): (String, Value, Provenance),
-) -> Warning {
+fn inherit_dropped_notice((field, value, from): (String, Value, Provenance)) -> Warning {
     let shown = value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_string);
     Warning::new(
         Code::CfgInheritDropped,
         format!(
-            "`{field} = {shown}` from {from} is the source file's, and this {} cannot take it; the preset's {field} is used",
-            st.id()
+            "`{field} = {shown}` from {} is not carried to this output",
+            layer_label(&from.to_string())
         ),
     )
     .with_data(json!({ "field": field, "value": value, "from": from.to_string() }))
@@ -3158,11 +3166,7 @@ pub fn resolve_decided_inheriting(
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d, filter_key)));
-    warnings.extend(
-        dropped_inherited
-            .into_iter()
-            .map(|d| inherit_dropped_notice(profile.subtype, d)),
-    );
+    warnings.extend(dropped_inherited.into_iter().map(inherit_dropped_notice));
     if profile.stores_bc3_colour_as_bc1() {
         warnings.push(Warning::new(
             Code::FmtBc3AsBc1,

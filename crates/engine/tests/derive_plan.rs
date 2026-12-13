@@ -1982,7 +1982,7 @@ fn inherit_notes(j: &ResolvedJob) -> Vec<&engine::codes::Warning> {
 }
 
 /// Note NR8: a per-file format the derived job's own type forbids is dropped, and the job says so once, naming the
-/// field, the value and where it was set. The RED is the note count.
+/// field, the value and where it was set.
 #[test]
 fn a_dropped_source_format_is_reported_once() {
     let d = tempfile::tempdir().unwrap();
@@ -2007,10 +2007,9 @@ fn a_dropped_source_format_is_reported_once() {
     assert_eq!(data["field"], "format");
     assert_eq!(data["value"], "bc5");
     assert_eq!(data["from"], "project_file");
-    assert!(
-        notes[0].message.contains("format = bc5"),
-        "{}",
-        notes[0].message
+    assert_eq!(
+        notes[0].message,
+        "`format = bc5` from the texture's own [files] entry is not carried to this output"
     );
 }
 
