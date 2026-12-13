@@ -1997,7 +1997,9 @@ impl AppModel {
         req.set_shaders = sets::set_shaders(self);
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
-        req.mesh_alpha = self.mesh_alpha.clone();
+        if !self.recording_held() {
+            req.mesh_alpha = self.mesh_alpha.clone();
+        }
         req.edge_evidence = self.sent_edge_evidence();
         req.gras_diffuses.clone_from(&self.gras_diffuses);
         req.gras_all_diffuses.clone_from(&self.gras_all_diffuses);

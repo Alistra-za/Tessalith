@@ -310,6 +310,61 @@ fn the_scan_read_asks_the_store_once_for_every_auto_output() {
     assert_eq!(f.edge("a/slab.png"), None);
 }
 
+/// Branch review #4: while the crash restore is the top step (its toast can still undo it) the recorder writes nothing
+/// (Note FB5), so the plan request carries no edge hint and no mesh alpha either, and an export then plans what the
+/// project holds. The same project opened plainly sends both (the control).
+#[test]
+fn a_crash_restore_on_top_sends_no_edge_or_mesh_alpha_hint() {
+    let stub = |m: &mut AppModel| {
+        m.edge_evidence = [(
+            WALL.to_string(),
+            engine::edge_evidence::EdgeEvidence {
+                u_wrap: Some(false),
+                v_wrap: Some(false),
+            },
+        )]
+        .into();
+        m.mesh_alpha = [(
+            "textures/a/wall".to_string(),
+            vec![engine::shader::MeshAlpha {
+                blend: false,
+                test: true,
+                threshold: 100,
+            }],
+        )]
+        .into();
+    };
+    let sent = |m: &AppModel| {
+        let r = m.request().unwrap();
+        (r.edge_evidence.len(), r.mesh_alpha.len())
+    };
+    let mut plain = open(&["a/wall.png"], AUTO);
+    stub(&mut plain.m);
+    assert_eq!(sent(&plain.m), (1, 1), "control");
+
+    let f = open(&["a/wall.png"], AUTO);
+    let file = f.root.join("sdc.toml");
+    std::fs::write(&file, format!("target = \"vanilla\"\n{AUTO}")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400))
+        .unwrap();
+    // Written as the panic hook writes it (indexed, Note LY).
+    sdc_gui::crash_log::write_recovery_one(&file, &format!("target = \"cs\"\n{AUTO}")).unwrap();
+    let mut m = AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        support::session(),
+    );
+    m.open_folder(f.root.clone());
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(m.undo_label(), Some("Restore crash edits"), "premise");
+    stub(&mut m);
+    assert_eq!(sent(&m), (0, 0));
+}
+
 #[test]
 fn a_project_with_no_auto_edge_reads_no_clamp_evidence() {
     let mut f = open(&["a/wall.png"], "");

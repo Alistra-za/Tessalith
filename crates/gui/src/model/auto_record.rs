@@ -360,6 +360,9 @@ impl AppModel {
     /// `record_auto_decisions` could write (`edge_write_allowed`). Evidence for any other key is neither read nor sent, so
     /// the GUI plans the seam ratio there, as `sdc convert` does from the same project.
     pub(super) fn recordable_edge_keys(&self) -> std::collections::BTreeSet<String> {
+        if self.recording_held() {
+            return Default::default();
+        }
         let Some(doc) = self
             .project
             .as_ref()
@@ -389,10 +392,16 @@ impl AppModel {
             .collect()
     }
 
+    /// Note FB5: the recorder writes nothing over a running export, nor over the crash restore its toast can still undo.
+    /// The scan verdicts it would record (the edge hint, the mesh alpha) are not sent then either, so the plan, and an
+    /// export started now, uses what the project holds, as `sdc convert` does.
+    pub(super) fn recording_held(&self) -> bool {
+        self.export.running.is_some() || self.crash_restore_on_top()
+    }
+
     /// Record planner decisions into the baseline. Only a recording caused by a re-encode joins its step.
     pub(super) fn record_auto_decisions(&mut self) -> bool {
-        // Never over a running export, nor over the crash restore its toast can still undo (Note FB5).
-        if self.export.running.is_some() || self.crash_restore_on_top() {
+        if self.recording_held() {
             return false;
         }
         let Some(doc) = self.project.as_ref().filter(|p| !p.read_only()) else {
