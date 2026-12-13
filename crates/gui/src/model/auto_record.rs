@@ -491,7 +491,21 @@ impl AppModel {
             let Some(j) = i.job.as_ref().filter(|_| own) else {
                 continue;
             };
-            let st = fields::auto_subtype_reason(j).map(|_| json!(j.profile.subtype));
+            // Branch review #1: a Set pick's re-type is recorded too (the CLI never reads the pick), when it is the
+            // value `untouched_subtype` reads as untouched, so leaving the pick still takes it back.
+            let st = fields::auto_subtype_reason(j)
+                .is_some()
+                .then_some(j.profile.subtype)
+                .or_else(|| {
+                    let pick = j
+                        .shader
+                        .as_ref()
+                        .filter(|p| p.provenance == ShaderOrigin::Set)?;
+                    matches!(j.provenance.get("subtype"), Some(Provenance::Shader(_)))
+                        .then_some(j.profile.subtype)
+                        .filter(|st| self.auto_pick(&i.key, Some(pick.shader)) == Some(*st))
+                })
+                .map(|st| json!(st));
             let mesh = |f: &str| j.provenance.get(f) == Some(&Provenance::MeshAlpha);
             let mesh_policy = mesh("alpha.policy");
             let alpha = mesh_policy.then(|| json!(j.profile.alpha.policy));

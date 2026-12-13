@@ -1663,6 +1663,65 @@ fn a_regular_pick_takes_a_landscape_n_back_to_landscape_normal() {
     assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
 }
 
+/// What `sdc convert` plans for `key` from the project's `sdc.toml` alone (it never reads `sdc-project.toml`).
+fn cli_job(m: &AppModel, root: &Path, key: &str) -> engine::policy::ResolvedJob {
+    use engine::api::*;
+    use engine::events::{new_batch_id, NullSink, Reporter};
+    let text = m.project.as_ref().unwrap().text();
+    let mut req = BatchRequest::new(
+        vec![root.to_path_buf()],
+        root.join("../cli"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    req.project_config_inline =
+        Some(engine::presets::ConfigFile::parse(&text, "sdc.toml").unwrap());
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), new_batch_id());
+    let plan = Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap();
+    plan.jobs
+        .into_iter()
+        .find(|j| j.input.ends_with(key))
+        .unwrap_or_else(|| panic!("no job {key}"))
+}
+
+/// Branch review #1: a `_n` added to a set after an explicit PBR Landscape pick takes the pick's `pbr_normal`
+/// (`Provenance::Shader`), and the recorder writes it into `sdc.toml`, so `sdc convert` plans the same type, alpha and
+/// route. Leaving the pick takes the untouched type back (`untouched_for_shader`).
+#[test]
+fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let t = root.join("landscape");
+    std::fs::create_dir_all(&t).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 60u8]))
+        .save(t.join("rock.png"))
+        .unwrap();
+    let mut m = opened_as_the_app(root.clone(), d.path().join("export"));
+    m.set_shader("landscape/rock", Some(Shader::PbrLandscape));
+    settle(&mut m);
+    bumpy_n(&t.join("rock_n.png"));
+    m.replan();
+    settle(&mut m);
+    let gui = m.item(ROCK_N).and_then(|i| i.job.clone()).unwrap();
+    assert_eq!(gui.profile.subtype, Subtype::PbrNormal, "premise");
+    assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
+    let cli = cli_job(&m, &root, "rock_n.png");
+    let seen = |j: &engine::policy::ResolvedJob| {
+        (
+            j.profile.subtype,
+            j.profile.alpha.policy,
+            engine::encode::route(j),
+        )
+    };
+    assert_eq!(seen(&cli), seen(&gui));
+    m.set_shader("landscape/rock", None);
+    settle(&mut m);
+    assert_ne!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
+}
+
 /// N-17, N-19: a pick never retypes a normal the user typed (plain or landscape), nor one whose alpha the user wrote.
 #[test]
 fn a_pick_leaves_the_users_normal_alone() {
