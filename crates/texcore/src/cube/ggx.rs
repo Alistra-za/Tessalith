@@ -109,9 +109,10 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
     let levels = crate::dds::full_chain_len(base.size, base.size);
     let src = sample::mip_chain(base.clone(), levels);
     let wt = 4.0 * std::f64::consts::PI / (6 * base.size as u64 * base.size as u64) as f64;
-    // A tap closer than a thousandth of the smallest texel (a third of the mean angle) to the texel's centre reads
-    // that texel exactly: the f32 direction lookup is off-centre by up to about 1e-4 texel, which an exposed
-    // neighbour turns into a visible error at a blur far narrower than a texel.
+    // A tap closer than half a thousandth of the smallest texel (a third of the mean angle) to the texel's centre
+    // reads that texel exactly, and blends into the true tap by a thousandth: the f32 direction lookup is off-centre
+    // by up to about 1e-4 texel, which an exposed neighbour turns into a visible error at a blur far narrower than a
+    // texel.
     let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / base.size as f64 / 3.0;
     sample::build(base.size, |f, x, y| {
         let centre = base.faces[f].at(x, y);
@@ -156,6 +157,7 @@ fn lobe(
     let alpha = r * r;
     let a2 = alpha * alpha;
     let last = src.len() - 1;
+    let centre = centre.map(f64::from);
     let (mut sum, mut weight) = ([0.0f64; 4], 0.0f64);
     for i in 0..SAMPLES {
         let (u1, u2) = (
@@ -176,19 +178,31 @@ fn lobe(
         let d = sin2 + a2 * cos2;
         let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
         let raw = 0.5 * (ws / wt).log2() + lod_bias;
-        let tap: [f64; 4] = if raw <= 0.0 && k.atan2(cos_li) < snap {
-            centre.map(f64::from)
+        // Weight of the true tap against the texel centre: 0 within half the snap radius, rising linearly to 1 at
+        // it, so the result is continuous in the blur (a hard snap jumped a full 8-bit step beside an exposed texel).
+        let w = if raw <= 0.0 {
+            (2.0 * k.atan2(cos_li) / snap - 1.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let tap: [f64; 4] = if w == 0.0 {
+            centre
         } else {
             let mip = raw.clamp(0.0, last as f64);
             let lo = mip.floor() as usize;
             let li32 = li.map(|v| v as f32);
             let a = sample::fetch(&src[lo], li32);
             let fr = mip - lo as f64;
-            if fr == 0.0 {
+            let fetched: [f64; 4] = if fr == 0.0 {
                 a.map(f64::from)
             } else {
                 let b = sample::fetch(&src[(lo + 1).min(last)], li32);
                 std::array::from_fn(|c| f64::from(a[c]) + (f64::from(b[c]) - f64::from(a[c])) * fr)
+            };
+            if w == 1.0 {
+                fetched
+            } else {
+                std::array::from_fn(|c| centre[c] + (fetched[c] - centre[c]) * w)
             }
         };
         for c in 0..4 {

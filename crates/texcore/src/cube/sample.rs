@@ -443,6 +443,40 @@ mod tests {
         assert_eq!(face.at(1, 2)[0], 1024.0);
     }
 
+    /// Review I1: a tap that snapped to the texel centre inside a fixed radius made the black neighbour of an exposed
+    /// texel jump from code 0 to 255 between blur 0.00007681 and 0.00007682. Swept across the whole transition from
+    /// the exact centre to the true tap, the neighbour's 8-bit code moves by at most 1 a step.
+    #[test]
+    fn a_tiny_blur_brightens_the_neighbour_of_an_exposed_texel_continuously() {
+        let c = cube_from(4, |f, x, y| {
+            if (f, x, y) == (0, 1, 2) {
+                [65536.0, 0.0, 0.0, 1.0]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            }
+        });
+        let code = |amount: f64| {
+            (blur(&c, amount).faces[0].at(1, 1)[0].clamp(0.0, 1.0) * 255.0).round() as i32
+        };
+        let (lo, hi, steps) = (2e-5, 1.2e-4, 4000);
+        let mut prev = code(lo);
+        let first = prev;
+        for i in 1..=steps {
+            let amount = lo + (hi - lo) * i as f64 / steps as f64;
+            let now = code(amount);
+            assert!(
+                (now - prev).abs() <= 1,
+                "blur {amount}: code {prev} -> {now}"
+            );
+            prev = now;
+        }
+        assert_eq!(
+            (first, prev),
+            (0, 255),
+            "the sweep spans the whole transition"
+        );
+    }
+
     #[test]
     fn blur_keeps_alpha_like_the_gaussian_did() {
         let a = 64.0 / 255.0;
