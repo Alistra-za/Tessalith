@@ -63,7 +63,7 @@ At the same endpoints the guarded knees were 0.64 / 0.95 / 1.10 for BC7 colour-a
 
 The first sweep flagged all six data-alpha groups (two colour classes at three levels). Their alpha-loss p90 was 3.57 to 9.07 dB above the class RGB loss, clearing the 1 dB flag threshold. At Balanced, BC7 data alpha lost 2.12 dB on average with a p90 of 6.52 dB, beside 0.61 dB RGB loss across that class. BC3 lost 5.99 dB on average with a p90 of 7.61 dB, beside 0.15 dB RGB loss.
 
-Tessalith locks alpha when `alpha.policy = data` in `Bc7ColourAlpha`, `Bc3ColourAlpha` and `Bc7Data`. BC7 candidates keep every texel's decoded alpha equal to the original encoded block. BC3 keeps the encoded alpha half. The colour-alpha confirmation measured zero data-alpha loss at every level, across 22 BC7 and 14 BC3 files. The BC7 data confirmation matched decoded alpha against Off at every mip on all 20 data-alpha files. The pre-guard Balanced control differed on 15 of those files.
+Tessalith locks alpha when `alpha.policy = data` in `Bc7ColourAlpha`, `Bc3ColourAlpha`, `Bc7Data` and `Bc7Normal`. BC7 candidates keep every texel's decoded alpha equal to the original encoded block. BC3 keeps the encoded alpha half. The colour-alpha confirmation measured zero data-alpha loss at every level, across 22 BC7 and 14 BC3 files. The BC7 data confirmation matched decoded alpha against Off at every mip on all 20 data-alpha files. The pre-guard Balanced control differed on 15 of those files.
 
 Cutout and cutout-blend guard the count of texels on the wrong side of the alpha threshold, even with coverage off. Pure blend can trade alpha. The Balanced blend proxies measured 0.597 dB RGBA loss in BC7 and 0.277 dB in BC3 (20 files each). Their alpha-only p90 is unmeasured. The BC7 channel guard also kept every previously exact guarded G endpoint in the original production check. On the original `_rmaos` sweep, Strong moved 44,486 more mid-value G texels to 0 or 255 than Off (0.49 % of 9,048,951). The owner accepted this clipping. That endpoint readout was taken at the original data lambdas.
 
@@ -127,7 +127,7 @@ At the guarded data lambdas, `_rmaos` (30 files) lost 0.174 / 0.459 / 1.601 dB R
 | `skin_rfaos` | 30 `rmaos` proxies | 0.458 [0.301, 0.628] dB RGBA | 2.52 % |
 | `generic_data` | 30 proxies | 0.467 [0.307, 0.640] dB RGBA | 2.57 % |
 
-The other inherited combinations are unmeasured. For example, the data curve gives BC7 `detail_normal`, `skin_wet`, `skin_detail`, `flow` and `generic_two_channel` a level without a dedicated sample. `skin_albedo` follows the colour classes. BC5 normals were tested as a proxy. They saved a median 4.14 % [1.45, 7.85] within the 10 % pooled angle budget, below the 10 % median saving required to qualify. BC5 therefore has no shipped RDO level.
+The other inherited combinations are unmeasured. For example, the `Bc7Normal` curve gives BC7 `detail_normal`, `skin_wet` and `skin_detail` a level without a dedicated sample, and the `Bc7Data` curve gives `flow` and `generic_two_channel` one. `skin_albedo` follows the colour classes. BC5 normals were tested as a proxy. They saved a median 4.14 % [1.45, 7.85] within the 10 % pooled angle budget, below the 10 % median saving required to qualify. BC5 therefore has no shipped RDO level.
 
 RDO skips BC1 one-bit alpha, BC3 with `remove` alpha, complex material, complex grass, cubemaps, and grayscale or HDR sub-types. Perceptual BC7 and BC3 profiles are excluded because the sweep used linear error; perceptual opaque BC1 is its own class, measured below. `skin_rfaos` and `generic_data` get no BC1 class: only an `rmaos` was measured. BC7 also requires absent or linear BC7 weighting. Perceptual scoring beyond the BC1 filter check is outside the level fit.
 
@@ -152,7 +152,7 @@ NL outputs (`nm`, the direction-weighted BC7 route) were measured against their 
 | Balanced | 1.050 | 1.0981 | 1.0804 |
 | Strong | 1.100 | 1.1997 | 1.1626 |
 
-Every cell is over its budget, and the best point inside +10 % (Balanced) saves a median 4.12 % uniform or 3.57 % weighted, under the 10 % rule. The two `coat_normal` files alone stayed inside (Strong ratio 1.052 uniform, 1.033 weighted), too few to decide. So an NL job whose RDO runs takes the `std` route and `Bc7Data`'s own budget holds.
+Every cell is over its budget, and the best point inside +10 % (Balanced) saves a median 4.12 % uniform or 3.57 % weighted, under the 10 % rule. The two `coat_normal` files alone stayed inside (Strong ratio 1.052 uniform, 1.033 weighted), too few to decide. So an NL job whose RDO runs takes the `std` route and `Bc7Normal`'s own angle budget holds.
 
 - `VERDICT: NR2 Bc1Perceptual PASS 20.2 3.00 dB`
 - `VERDICT: NR2 Bc1Data PASS 16.5 3.00 dB`
