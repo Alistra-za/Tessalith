@@ -1147,7 +1147,7 @@ impl AppModel {
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
     /// absent, holds these bytes or hashes to the export's approval for this exact path (`approved`, which alone
     /// decides, FS-C35) or else to Tessalith's record (`may_replace`). `link`: the entry is a link, which `publish`
-    /// never replaces (FS-C45); equal bytes behind it are adopted, as there.
+    /// never replaces and the preview never lists as written (FS-C99, Note NS1).
     fn pgp_writes(
         &self,
         p: &pbr_export::PendingJson,
