@@ -100,8 +100,8 @@ pub(crate) fn prepare(
     let cell = faces[0].width;
     let mut cube = Cube { size: cell, faces };
     // The sampler's resample (an enlarged face, a yaw that is no quarter turn) sums f32 taps before `colour` clamps
-    // to the half-float range (Note NU6); 2^124 leaves 16 taps of headroom and still clips there after the strongest
-    // exposure (-10).
+    // to the half-float range (Note NU6); four taps of 2^124 sum to 2^126, below the f32 limit, and 2^124 still clips
+    // there after the strongest exposure (-10).
     filter::clamp_rgb(&mut cube, 2f32.powi(124));
     if n < cell {
         for f in &mut cube.faces {
