@@ -6,3 +6,4 @@ NQ8	NQ		back	NU		partial	2026-12-13		goes: Cubemap stays at 2.0.0 (NU6 moves it 
 NR4	NR		back	NU		partial	2026-12-13		goes: every sub-type but the cubemap is on ENGINE_VERSION and a cubemap keeps a shortcut (NU6)
 NS¶- **Arms.**	NS		back	NU		partial	2026-12-13		goes: Cubemap stays on 2.0.0 (NU6: every arm is on ENGINE_VERSION)
 NS¶- **Cubemap.**	NS		back	NU		partial	2026-12-13		goes: the cubemap arm and its shortcut stay (NU6)
+LR18	LR		back	NU		partial	2026-12-13		goes: a parallax-on _m with no source alpha keeps the profile's A and has no fix (NU2: it takes the alpha-0 route)

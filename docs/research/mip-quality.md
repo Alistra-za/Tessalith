@@ -905,7 +905,7 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 
 `cubemap.blur` is a GGX lobe at roughness `sqrt(0.22 x amount)`. The constant was fitted to the old Gaussian cone's measured impulse width, not to the analytic width of the lobe.
 
-**Method.** One bright texel at the centre of a face on a black cube. The width is the angle between the two half-maximum crossings of the response around its peak, averaged over the two face axes, with the source-mip filtering the lobe reads included. The old cone was replayed in a scratch test on the same cubes.
+**Method.** One bright texel at the centre of a face on a black cube. The width is a half-width: half the angle between the two half-maximum crossings of the response around its peak, averaged over the two face axes, with the source-mip filtering the lobe reads included. The old cone was replayed in a scratch test on the same cubes.
 
 **Why a measurement.** The lobe takes 16 importance samples a texel, and the ones in its tail read coarser source mips, which widens the response. With the analytic mapping (`0.36 x amount`) the measured width was 1.9 times the Gaussian's at every face size, so one constant fits all four styles.
 
@@ -916,7 +916,7 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 | `eye` | 0.35 | 256 | 9.5 deg | 8.6 | 10.4 (+9 %) | 0.278 |
 | `hd` | 0.1 | 512 | 2.7 deg | 2.4 | 3.0 (+11 %) | 0.148 |
 
-k = 0.19 came from fitting a one-sided half-width, which read narrow when both crossings were measured. The test `the_blur_is_as_wide_as_the_old_gaussian_as_measured` pins `vanilla_metal` and `room` within 12 %. The lobe's far samples read mips 1 and 2, so a white column on black reads about 0.6 at the largest blurs, not 1.
+k = 0.19 came from fitting a one-sided half-width, which read narrow when both crossings were measured. The test `the_blur_is_as_wide_as_the_old_gaussian_as_measured` pins `vanilla_metal` and `room` within 12 %. The lobe's far samples (4 of 16) read mips 1 and 2, so alternating one-texel white and black columns on a 2048 face read about 0.6, not 1, for white even at a blur of 0.0008.
 ## Next step
 
 The owner rules on C1, C3 and a C2 default with these numbers. To try a setting yourself, put it under `[defaults]` in your project's `sdc.toml` (the example in [The verdict](#the-verdict)), convert, and compare the result in game; every mip key is listed in [Project config fields](../wiki/Project-Config-Fields.md#mipmaps).
