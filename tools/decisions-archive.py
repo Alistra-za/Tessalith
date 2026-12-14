@@ -255,8 +255,9 @@ def deleted_lines(old, new):
     """Lines `git diff -U0` shows as removed from old to new."""
     with tempfile.TemporaryDirectory() as td:
         a, b = pathlib.Path(td, "a"), pathlib.Path(td, "b")
-        a.write_text(old, encoding="utf-8", newline="\n")
-        b.write_text(new, encoding="utf-8", newline="\n")
+        # A file with no final newline (DECISIONS.md ends that way) would show its last line as changed once a note follows it.
+        a.write_text(old.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+        b.write_text(new.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
         out = subprocess.run(["git", "diff", "--no-index", "--unified=0", "--no-color", str(a), str(b)],
                              capture_output=True).stdout.decode("utf-8")
     return [l[1:] for l in out.split("\n") if l.startswith("-") and not l.startswith("---")]

@@ -1146,6 +1146,12 @@ ARCHIVED (wording before the edit; superseded in part by Note NK, 2026-12-04)
 ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
 - Compact presets: opaque colour becomes BC1; an explicit non-`remove` alpha policy on an opaque colour map under compact is `FMT-BC1-ALPHA`; `landscape_diffuse` refuses a direct BC1 request (`FMT-LANDSCAPE-BC1`) and stores BC1 for BC3 with `remove` (NH2); `pbr_subsurface` and `pbr_fuzz` are BC1 only without alpha; `pbr_emissive` and `hdr_sky` stay full size and `hdr_sky` is excluded from resize. [T2, T3]
 
+ARCHIVED (superseded by Note NU, 2026-12-13)
+- OPEN: the complex-material gloss mip is the mean of gloss, not of α ("average α if banding shows"). [CL40]
+
+ARCHIVED (superseded by Note NU, 2026-12-13)
+- OPEN: static cubes use a Gaussian cone, not GGX. [DS]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -2794,6 +2800,17 @@ ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
 
   Task 3 added two identity keys, `cov/textures/c/cutout_bc3_kaiser.dds` and `cov/textures/c/blend_bc3_kaiser.dds`, and moved none; NQ11 lists the moves that followed.
 
+ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
+- **NQ8 Versions.** The workspace is 3.5.0 (owner Q1, "3.5"; Note DM8, a backward-compatible feature). Twelve arms of `manifest::encode_version` move to `ENGINE_VERSION`: the 11 colour types `PbrEmissive, Diffuse, PbrAlbedo, UiSky, SkinAlbedo, LandscapeDiffuse, Glow, SubsurfaceTint, BacklightTint, PbrSubsurface, PbrFuzz` and `HdrSky`. Why: `filter_allowed` lets Kaiser reach exactly `Category::Color` on an sRGB domain and `Color | Hdr` on an HDR one; each colour type changes bytes under the forced clamp (opaque cs-max output included) and under no-longer-clamped Mitchell, and its verdict under weighted Kaiser; `HdrSky` changes bytes under the forced clamp on in-range Kaiser (LZ2). Mitchell adds no arm (HDR refuses it). `Cubemap` stays at 2.0.0 (owner Q2, "exempt"): its mips are built in direction space and read neither the filter nor the clamp, so its bytes cannot change; only a hand-set `cutout` or `blend` cubemap with a scoped Kaiser goes from CFG-INVALID to Ready. Every non-colour type stays here (Note NR11 later moves `Normal`, `PbrNormal`, `CoatNormal` and `Rmaos`). `ComplexGrass` moves too, for the fill (NQ11), so 13 arms are on 3.5.0. The arms moved one commit before the byte change, which manifest.rs's doc asks to do in one commit; this is safe because nothing is written between the two and `encode_versions` stayed strict meanwhile, and reverting the byte change reverts the arm split with it. Currency, by output:
+  - Kaiser with mips, key absent or `false` (cs-max included): bytes change, profile hash does not, so a plain `if-changed` keeps it as an older encode; `--ev --property mips` re-encodes it.
+  - A Kaiser down resize written without mips (one level, such as `ui_sky`): the same, but `--property mips` skips it (`Property::Mips` needs more than one level), so use its type, such as `--property ui_sky`.
+  - Kaiser with `mips.anti_ringing = true`: same pixels, but clearing the key changes the profile hash, so a plain `if-changed` writes it again.
+  - Mitchell with the key on: bytes and hash change, written again. Mitchell with the key off: same pixels, kept.
+  - Weighted colour whose box fell back to Kaiser: the filter changes the hash, written again.
+  - The NQ11 fill: bytes change, hash does not; `--ev --property alpha`.
+
+  Task 3 added two identity keys, `cov/textures/c/cutout_bc3_kaiser.dds` and `cov/textures/c/blend_bc3_kaiser.dds`, and moved none; NQ11 lists the moves that followed.
+
 ## Note NR — Encoder fixes for 3.5: weights, RDO, landscape, edges (owner and main team, 2026-12-12 and 2026-12-13)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
@@ -2804,3 +2821,14 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
 - **NR4 Channel weighted is for packed maps of three or more channels (Q4, owner: "functionally packed maps only; normals should never use it and 1 channel maps are locked to bc4, a two channel packed map, if one were to exist shouldn't use it either").** `Profile::bc1_channel_applies` lists `rmaos`, `skin_rfaos`, `complex_material` and `generic_data`; `complex_grass` is BC7 only, so the rule never reaches it. The encode reader, `ENC-BC1-WEIGHTS-IGNORED` (first reason "the texture is not a packed map of three or more channels") and the GUI lock (`BC1_CHANNEL_PACKED_LOCK`) read that one list. A hand-set `channel` on any other type encodes plain BC1 or BC3, and the profile hash does not change. Q11 (owner, "yes" to the controller's pick, option (b)): a `shortcut:` in `manifest.rs` beside HR6's, no arm moves for this. A colour map's arm is on `ENGINE_VERSION`, so a colour map that loses a hand-set `channel` reads as an older encode; an unmoved non-colour arm reads Current, and only a profile change or `--on-existing overwrite` rewrites it. Known limit: a packed map whose rule keeps a 1-bit alpha takes a Channel pick through bulk Copy settings and lands inert with the warning (backlog).
+
+ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
+- **NR4 Channel weighted is for packed maps of three or more channels (Q4, owner: "functionally packed maps only; normals should never use it and 1 channel maps are locked to bc4, a two channel packed map, if one were to exist shouldn't use it either").** `Profile::bc1_channel_applies` lists `rmaos`, `skin_rfaos`, `complex_material` and `generic_data`; `complex_grass` is BC7 only, so the rule never reaches it. The encode reader, `ENC-BC1-WEIGHTS-IGNORED` (first reason "the texture is not a packed map of three or more channels") and the GUI lock (`BC1_CHANNEL_PACKED_LOCK`) read that one list. A hand-set `channel` on any other type encodes plain BC1 or BC3, and the profile hash does not change. Q11 (owner, "yes" to the controller's pick, option (b)): no arm moves for this. Every sub-type but the cubemap is on `ENGINE_VERSION` since NS17, so such a type that loses a hand-set `channel` reads as an older encode; a BC1 or BC3 cubemap keeps its `shortcut:` in `manifest.rs` and reads Current, and only a profile change or `--on-existing overwrite` rewrites it. Known limit: a packed map whose rule keeps a 1-bit alpha takes a Channel pick through bulk Copy settings and lands inert with the warning (backlog).
+
+## Note NS — 3.5 resize and RDO fixes (main team, 2026-12-13)
+
+ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
+  - **Arms.** Every sub-type but `Cubemap` is on `ENGINE_VERSION`: 16 arms moved (`generic_data`, `envmask`, `flow`, `height`, `msn_specular`, `generic_two_channel`, `skin_sk`, `projected_noise`, `gray` from 2.0.0; `msn`, `skin_wet`, `detail_normal`, `skin_detail`, `landscape_normal`, `skin_rfaos`, `complex_material` from 3.2.0) and 4 had moved already (`normal`, `pbr_normal`, `coat_normal`, `rmaos`, NR11). The mirror test `encode_version` holds all but the cubemap on the current version. A mesh edge hint under `auto` needs no arm, because it changes the profile hash (NR9).
+
+ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
+  - **Cubemap.** The cube chain never reaches `enlarge` (its faces come from `face_size`), so its arm stays 2.0.0. One `shortcut:` in `manifest.rs` replaces HR6's, NQ11's and NR4's arm shortcuts: a hand-set weighted alpha policy or `bc1_weights = "channel"` on a cubemap keeps its old bytes under `if-changed`; move the arm if it is ever reported. No `shortcut:` was added for NR6 (Q8).

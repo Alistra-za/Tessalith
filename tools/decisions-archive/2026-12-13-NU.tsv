@@ -1,0 +1,8 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+Digest¶- OPEN: the complex-material gloss mip	Digest	146	back	NU		archive-item	2026-12-13		whole: NU1 settles it (the gloss bake averages alpha)
+Digest¶- OPEN: static cubes use a Gaussian cone	Digest	249	back	NU		archive-item	2026-12-13		whole: NU6 makes cubemap.blur a GGX lobe
+FM¶- **Skipped user presets (FR-b)	FM		back	NU		partial	2026-12-13		goes: skipped_reason strips the lead-in in the GUI (NU3: the engine stores the bare reason)
+NQ8	NQ		back	NU		partial	2026-12-13		goes: Cubemap stays at 2.0.0 (NU6 moves it to 3.5.0)
+NR4	NR		back	NU		partial	2026-12-13		goes: every sub-type but the cubemap is on ENGINE_VERSION and a cubemap keeps a shortcut (NU6)
+NS¶- **Arms.**	NS		back	NU		partial	2026-12-13		goes: Cubemap stays on 2.0.0 (NU6: every arm is on ENGINE_VERSION)
+NS¶- **Cubemap.**	NS		back	NU		partial	2026-12-13		goes: the cubemap arm and its shortcut stay (NU6)
