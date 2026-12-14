@@ -1222,3 +1222,40 @@ fn the_copy_menu_offers_what_the_checklist_lists() {
     m.open_copy_settings();
     assert!(m.dialog.is_none(), "no checklist opens");
 }
+
+/// Note NW8: a reload drops the follow-up a weighting pick queued for the plan in flight. The old code let it land
+/// on the reloaded document: an undo step and an unsaved edit nobody made on it.
+#[test]
+fn reload_drops_a_queued_weighting() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), None);
+    as_format(&mut m, ROCK, Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
+    idle(&mut m);
+    m.save().unwrap();
+    m.hold_plan_results = true;
+    // An own `perceptual = true` hides what Channel must also clear, so the pick queues its follow-up; the disk
+    // keeps Perceptual, so the follow-up would still have work to do after the reload.
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    m.reload_documents();
+    let read = m.project.as_ref().unwrap().text();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    let mut held = vec![];
+    while !held
+        .iter()
+        .any(|x| matches!(x, sdc_gui::worker::WorkerMsg::Planned { .. }))
+    {
+        m.poll();
+        held.extend(m.take_held());
+        assert!(std::time::Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in held {
+        m.handle_held(x);
+    }
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(m.history.undo.len(), 0, "the follow-up made a step");
+    assert!(!m.is_dirty());
+    assert_eq!(m.project.as_ref().unwrap().text(), read);
+}

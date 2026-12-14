@@ -3327,9 +3327,9 @@ impl AppModel {
     ///   or opens Review;
     /// - the source walk: a changed source plans again with a whole-project click armed (with what it was made
     ///   against at the click, ruling 3c-39), or opens the scoped Review.
-    ///   A click that already waited through its own replan never writes on a second change and the gate requests no
-    ///   further plan for it: it opens Review. A plan `check_sources` itself starts because `sdc.toml` changed on disk
-    ///   is the reload's own plan, not the gate's;
+    ///   A click that already waited through its own replan never writes on a second change and arms no further
+    ///   plan for it: it opens Review. A hand edit of `sdc.toml` always plans (`read_sources` never does), armed with
+    ///   the click unless the click already waited, and then Review opens over that plan (Note NW8);
     /// - ONE fresh eligibility read (and, for a waiting click, the label's count), then the write or Review.
     fn write_gate(&mut self, waited: bool) {
         let armed = self.armed.take();
@@ -3359,10 +3359,19 @@ impl AppModel {
             _ => self.armed_now(false),
         };
         let replanned = made_for.replanned;
-        let changed = self.check_sources() > 0 && self.session.is_some();
+        let (n, hand_edited) = self.read_sources();
+        let changed = (n > 0 || hand_edited) && self.session.is_some();
         self.walked();
         if changed {
-            if replanned || self.export_scope().is_some() {
+            // A hand edit always plans (Note NW8): Review and the write must come from the plan made after the reload.
+            // A click that already waited through its own replan never arms a second one (ruling 3c-29): Review
+            // opens and takes the plan.
+            if replanned {
+                if hand_edited {
+                    self.replan();
+                }
+                self.open_review();
+            } else if !hand_edited && self.export_scope().is_some() {
                 self.open_review();
             } else {
                 self.armed = Some(ArmedWrite {
@@ -3476,7 +3485,8 @@ impl AppModel {
             self.queued_intent = intent;
             return;
         }
-        if self.check_sources() > 0 && self.session.is_some() {
+        let (n, hand_edited) = self.read_sources();
+        if (n > 0 || hand_edited) && self.session.is_some() {
             self.export_after_plan = true;
             self.queued_intent = intent;
             self.replan();
@@ -3886,6 +3896,16 @@ impl AppModel {
     /// taken when it was listed). A packed output is checked against each of its sources, and a raw source feeding
     /// one is flagged with it. Returns the number of items flagged.
     pub fn check_sources(&mut self) -> usize {
+        let (n, hand_edited) = self.read_sources();
+        if hand_edited {
+            self.replan();
+        }
+        n + usize::from(hand_edited)
+    }
+
+    /// `check_sources` without the replan: the number of changed items and whether a hand edit of `sdc.toml` was
+    /// reloaded. The export path calls it so the one replan it makes is its own (Note NW8).
+    fn read_sources(&mut self) -> (usize, bool) {
         // A hand edit of a clean `sdc.toml` is simply taken (nothing to lose): the next plan reads it. With unsaved
         // edits the save dialog still asks (audit 2026-10-14 finding 3). Automatic types alone are recorded again
         // (Note FI4).
@@ -3904,7 +3924,6 @@ impl AppModel {
             self.reset_fuzz_switch();
             self.ignored_by_plan = false;
             self.refresh_banner();
-            self.replan();
         }
         let mut changed_paths: std::collections::HashSet<PathBuf> = Default::default();
         for item in &self.items {
@@ -3939,7 +3958,7 @@ impl AppModel {
                 });
             n += usize::from(item.changed_on_disk);
         }
-        n + usize::from(hand_edited)
+        (n, hand_edited)
     }
 
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.
@@ -6963,6 +6982,8 @@ impl AppModel {
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
+        self.follow.clear();
+        self.reencode_follow = None;
         if let Some(p) = self.project.as_mut() {
             p.reload();
         }

@@ -1973,7 +1973,8 @@ impl AppModel {
             self.queue_continue(how);
             return;
         }
-        if self.check_sources() > 0 && self.session.is_some() {
+        let (n, hand_edited) = self.read_sources();
+        if (n > 0 || hand_edited) && self.session.is_some() {
             self.queue_continue(how);
             self.replan();
             return;

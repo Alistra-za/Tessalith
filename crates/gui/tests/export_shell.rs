@@ -2763,7 +2763,7 @@ fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second
     );
     let mut msgs = held_plan(&mut m);
     edit_sdc_toml_by_hand(&toml, "# by hand 2\n");
-    // Deliver until the click's plan lands (the reload's own first plan is superseded by the gate's).
+    // Deliver until the click's plan lands (the first hand edit's one plan, armed with the click, is that plan).
     loop {
         for x in msgs {
             m.handle_held(x);
@@ -2786,6 +2786,55 @@ fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second
         "nothing was written after the reload's plan either"
     );
     assert!(m.review.is_some());
+}
+
+/// Note NW8: a hand edit and a changed source seen by one Export click make one plan, not two.
+#[test]
+fn an_export_after_a_hand_edit_and_a_source_change_plans_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    edit_sdc_toml_by_hand(&toml, "# start\n");
+    assert_eq!(m.check_sources(), 1, "guard: the focus path still replans");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    edit_sdc_toml_by_hand(&toml, "# by hand\n");
+    support::colour(&d.path().join("textures/g/a.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.header_export_clicked();
+    assert_eq!(m.generation(), g + 1, "one plan for the click");
+    m.hold_plan_results = false;
+}
+
+/// Note NW8 (scoped Export and the already-replanned click): the hand edit's plan is the one Review and the write
+/// take; Review does not open over the plan from before the reload.
+#[test]
+fn a_scoped_export_after_a_hand_edit_reviews_the_new_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    scoped_review_with_the_opt_out(&mut m, "g/u");
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let perceptual = |m: &AppModel| {
+        m.items
+            .iter()
+            .filter_map(|i| i.job.as_ref())
+            .any(|j| j.profile.encoder.perceptual)
+    };
+    assert!(!perceptual(&m), "guard: the old plan");
+    edit_sdc_toml_by_hand(&toml, "\n[defaults.encoder]\nperceptual = true\n");
+    let g = m.generation();
+    // The scoped click reaches `write_gate` (the header's Export reaches `export_go_with`).
+    let k = key_of(&m, "g/u");
+    m.export_sets([k].into(), "Export set g/u".into());
+    assert!(
+        m.full_plan_pending() && m.export_queued(),
+        "the click waits for the plan made after the reload"
+    );
+    assert_eq!(m.generation(), g + 1);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_some() && !m.export_queued() && perceptual(&m));
+    assert!(m.export_scope().is_some(), "still scoped");
 }
 
 /// A scoped Review for set `id` (the opt-out is on afterwards, so opening it did not write).
