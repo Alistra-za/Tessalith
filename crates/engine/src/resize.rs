@@ -110,8 +110,6 @@ pub(crate) fn plan_references(
             continue;
         };
         let n = j.profile.resize_relative_to.slot().unwrap_or(0);
-        // Idempotent: the plan runs this again after the writer dedupe removes a job.
-        j.warnings.retain(|w| w.code != Code::ResizeNoReference);
         if (w, h) == (0, 0) {
             let what = match maps {
                 0 => "no map".to_string(),

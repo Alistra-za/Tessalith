@@ -3201,3 +3201,99 @@ fn a_job_the_writer_dedupe_removes_is_no_reference() {
         .unwrap();
     assert_eq!(n.profile.resize_reference, Some((1024, 1024)));
 }
+
+/// A kept `side` px BC1 DDS at `path` that is not one 2D map: a cube (`cube`), or a DX10 file cut at byte 128.
+fn odd_dds(path: &Path, side: u32, cube: bool) {
+    use engine::dds::{dds_bytes, dds_bytes_cube, DdsDesc, ResolvedHeader};
+    let desc = DdsDesc {
+        width: side,
+        height: side,
+        format: engine::config::Format::Bc1,
+        srgb: false,
+        header: if cube {
+            ResolvedHeader::Legacy
+        } else {
+            ResolvedHeader::Dx10
+        },
+    };
+    let face = [0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0].repeat((side as usize / 4).pow(2));
+    let bytes = if cube {
+        dds_bytes_cube(&desc, &vec![face; 6]).unwrap()
+    } else {
+        let all = dds_bytes(&desc, &[face]).unwrap();
+        all[..128].to_vec()
+    };
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Note NS19: a kept DDS counts only when the DDS reader parses it as one 2D map, as decode does: a `_d` cube
+/// (its 512 px faces would read as a 6-face strip) and a DX10 file cut at byte 128 give no reference.
+#[test]
+fn a_kept_dds_that_decode_would_not_read_as_one_map_gives_no_reference() {
+    for cube in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("textures/a/foo_d.dds");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        odd_dds(&p, 512, cube);
+        let (plan, ev) = compact_set(d.path(), "a", "", 0);
+        assert_eq!(normal_reference(&plan), Some((0, 0)), "cube {cube}");
+        assert_eq!(
+            warnings(&ev, Code::ResizeNoReference).len(),
+            1,
+            "cube {cube}: {ev:#?}"
+        );
+    }
+}
+
+/// Note NS19: the bake reads the profiles of the jobs that survive the writer dedupe. `z.png`, removed there, is
+/// not the slot-1 reference, so the gloss bake captures the exported normal's profile (reference 1024, from `z.dds`).
+#[test]
+fn a_gloss_bake_follows_the_reference_after_the_writer_dedupe() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures");
+    std::fs::create_dir_all(t.join("a")).unwrap();
+    std::fs::create_dir_all(t.join("b")).unwrap();
+    std::fs::write(
+        t.join("sdc.toml"),
+        "[defaults]\nresize_floor = 256\nmips = { normal = \"renormalize_bake\" }\n",
+    )
+    .unwrap();
+    ImageBuffer::from_fn(64, 64, |x, _| Luma([x as u8]))
+        .save(t.join("a/a_fuzz.png"))
+        .unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([x as u8, y as u8, 90]))
+        .save(t.join("b/z.png"))
+        .unwrap();
+    bc1_dds_of(&t.join("b/z.dds"), 1024);
+    ImageBuffer::from_fn(512, 512, |x, _| Rgb([128 + (x % 8) as u8, 128, 250]))
+        .save(t.join("b/z_n.png"))
+        .unwrap();
+    ImageBuffer::from_fn(256, 256, |x, y| Rgba([x as u8, y as u8, 0, 200]))
+        .save(t.join("b/z_m.png"))
+        .unwrap();
+    let mut r = BatchRequest::new(vec![t.clone()], d.path().join("out"), Target::Cs);
+    r.recursive = true;
+    r.accept = AcceptSuggestions::High;
+    r.preset = Some("cs-compact".into());
+    r.overrides = vec![
+        parse_set("file:**/a_fuzz.png.subtype=pbr_fuzz").unwrap(),
+        parse_set("file:**/z_m.png.subtype=complex_material").unwrap(),
+    ];
+    r.output_paths.insert(
+        engine::sets::OutputKey::File("b/z.png".into()),
+        "textures/a/a_f.dds".into(),
+    );
+    let plan = Engine::new()
+        .unwrap()
+        .plan(
+            r,
+            &Reporter::new(Arc::new(NullSink), "x"),
+            &CancelToken::default(),
+        )
+        .unwrap();
+    let job = |n: &str| plan.jobs.iter().find(|j| j.input.ends_with(n)).unwrap();
+    let (n, m) = (job("z_n.png"), job("z_m.png"));
+    assert_eq!(n.profile.resize_reference, Some((1024, 1024)));
+    let bake = m.bake.as_ref().expect("the opt-in gloss bake");
+    assert_eq!(bake.normal_profile.resize_reference, Some((1024, 1024)));
+}

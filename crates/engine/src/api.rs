@@ -4066,42 +4066,102 @@ impl Engine {
                 .map(|&(w, h, _)| (w, h))
                 .or_else(|| input_dims(p))
         };
-        // Note NS19: a kept colour `.dds` is read (one header) only for a set the reference reaches: a slot-1 relative
-        // resize, no slot-1 job. Run again after the writer dedupe below when it removes a job.
-        let set_references = |jobs: &mut [ResolvedJob]| {
-            let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
-            for j in jobs.iter() {
-                let p = &j.profile;
-                if p.subtype.txst_slot() == Some(1) {
-                    has_slot1.insert(j.set_key.clone());
-                } else if !p.resize.is_none()
-                    && p.resize_relative_to.slot() == Some(1)
-                    && p.subtype != crate::config::Subtype::Cubemap
-                {
-                    wants.insert(j.set_key.clone());
-                }
-            }
-            let kept: Vec<(String, Option<(u32, u32)>)> = kept_colour
-                .iter()
-                .filter(|(k, _)| wants.contains(k) && !has_slot1.contains(k))
-                // `dds_header_facts` takes 20 bytes; the DDS reader needs the whole 128-byte header.
-                .map(|(k, p)| {
-                    let whole = std::fs::metadata(p).is_ok_and(|m| m.len() >= 128);
-                    (k.clone(), whole.then(|| input_dims(p)).flatten())
-                })
-                .collect();
-            crate::resize::plan_references(jobs, &kept, |j| {
-                let own = known(&j.input);
-                match &j.cube {
-                    Some(c) => own.map(|d| {
-                        let s = crate::cube::layout::source_cell(c.layout, d);
-                        (s, s)
-                    }),
-                    None => job_dims_by(j, own, &known),
-                }
+        // Audits 08d-1 / 08e-3 (Note BV2): the last word on output paths, whatever made two jobs meet (default
+        // packed names, moved raw maps, re-encoded DDS). Both would write the path (the last rename wins) and append
+        // two manifest records; the first in plan order keeps it and every later one is IN-DUPLICATE.
+        // Not run on a partial: it sees only its scope's jobs. `Session::replan_sets` falls back instead when the scope
+        // holds a set of the last full plan's collisions or the partial writes an output another job writes
+        // (`Skeleton::writer_clash`). It runs before the size references and the bakes, which read the surviving jobs (Note NS19).
+        // CS no longer reads a grey `skin_wet`: it gets no job, the rest of the batch is written (also on a partial).
+        jobs.retain(|j: &ResolvedJob| {
+            let Some(w) = j.warnings.iter().find(|w| w.code == Code::SkinWetGrey) else {
+                return true;
+            };
+            skipped.push(SkippedFile {
+                path: j.input.clone(),
+                output: j.output.clone(),
+                set: Some(j.set_key.clone()),
+                code: Some(Code::SkinWetGrey),
+                reason: w.message.clone(),
             });
-        };
-        set_references(&mut jobs);
+            false
+        });
+        let mut writers: BTreeMap<String, PathBuf> = BTreeMap::new();
+        // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
+        let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
+        // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
+        let no_set_sets: BTreeSet<String> = sets
+            .iter()
+            .filter(|s| {
+                !s.members.is_empty() && s.members.iter().all(|&i| no_set.contains(&files[i].path))
+            })
+            .map(|s| s.key.clone())
+            .collect();
+        jobs.retain(|j: &ResolvedJob| {
+            if scope.is_some()
+                || !matches!(j.status, JobStatus::Ready)
+                || no_set_sets.contains(&j.set_key)
+            {
+                return true;
+            }
+            let Some(first) = writers.get(&output_key(&req.output_root, &j.output)) else {
+                writers.insert(output_key(&req.output_root, &j.output), j.input.clone());
+                return true;
+            };
+            skipped.push(SkippedFile {
+                path: j.input.clone(),
+                output: j.output.clone(),
+                set: Some(j.set_key.clone()),
+                code: Some(Code::InDuplicate),
+                reason: format!(
+                    "{BV2_REASON}({} is also written from {}); change an output path or move a file",
+                    slash(&j.output),
+                    slash(first)
+                ),
+            });
+            false
+        });
+        // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
+        // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
+        // counts when `read_dds` parses it as decode does and it is no cube or array.
+        let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
+        for j in &jobs {
+            let p = &j.profile;
+            if p.subtype.txst_slot() == Some(1) {
+                has_slot1.insert(j.set_key.clone());
+            } else if !p.resize.is_none()
+                && p.resize_relative_to.slot() == Some(1)
+                && p.subtype != crate::config::Subtype::Cubemap
+            {
+                wants.insert(j.set_key.clone());
+            }
+        }
+        let mut kept_refs: Vec<(String, Option<(u32, u32)>)> = vec![];
+        for (k, p) in &kept_colour {
+            if !wants.contains(k) || has_slot1.contains(k) {
+                continue;
+            }
+            let alone = kept_colour.iter().filter(|(o, _)| o == k).count() == 1;
+            let dims = alone
+                .then(|| {
+                    let f = crate::dds::read_dds(&std::fs::read(p).ok()?).ok()?;
+                    let single = !f.is_cubemap && f.dx10.is_none_or(|d| d.array_size <= 1);
+                    let dim = |v: u32| v.min(crate::load::MAX_DIM);
+                    single.then(|| (dim(f.width), dim(f.height)))
+                })
+                .flatten();
+            kept_refs.push((k.clone(), dims));
+        }
+        crate::resize::plan_references(&mut jobs, &kept_refs, |j| {
+            let own = known(&j.input);
+            match &j.cube {
+                Some(c) => own.map(|d| {
+                    let s = crate::cube::layout::source_cell(c.layout, d);
+                    (s, s)
+                }),
+                None => job_dims_by(j, own, &known),
+            }
+        });
         let ctx = ResolveCtx {
             shaders: &picks,
             ..base_ctx
@@ -4290,66 +4350,6 @@ impl Engine {
                     ),
                 );
             }
-        }
-        // Audits 08d-1 / 08e-3 (Note BV2): the last word on output paths, whatever made two jobs meet (default
-        // packed names, moved raw maps, re-encoded DDS). Both would write the path (the last rename wins) and append
-        // two manifest records; the first in plan order keeps it and every later one is IN-DUPLICATE.
-        // Not run on a partial: it sees only its scope's jobs. `Session::replan_sets` falls back instead when the scope
-        // holds a set of the last full plan's collisions or the partial writes an output another job writes
-        // (`Skeleton::writer_clash`).
-        // CS no longer reads a grey `skin_wet`: it gets no job, the rest of the batch is written (also on a partial).
-        jobs.retain(|j: &ResolvedJob| {
-            let Some(w) = j.warnings.iter().find(|w| w.code == Code::SkinWetGrey) else {
-                return true;
-            };
-            skipped.push(SkippedFile {
-                path: j.input.clone(),
-                output: j.output.clone(),
-                set: Some(j.set_key.clone()),
-                code: Some(Code::SkinWetGrey),
-                reason: w.message.clone(),
-            });
-            false
-        });
-        let mut writers: BTreeMap<String, PathBuf> = BTreeMap::new();
-        // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
-        let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
-        // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
-        let no_set_sets: BTreeSet<String> = sets
-            .iter()
-            .filter(|s| {
-                !s.members.is_empty() && s.members.iter().all(|&i| no_set.contains(&files[i].path))
-            })
-            .map(|s| s.key.clone())
-            .collect();
-        let before_dedupe = jobs.len();
-        jobs.retain(|j: &ResolvedJob| {
-            if scope.is_some()
-                || !matches!(j.status, JobStatus::Ready)
-                || no_set_sets.contains(&j.set_key)
-            {
-                return true;
-            }
-            let Some(first) = writers.get(&output_key(&req.output_root, &j.output)) else {
-                writers.insert(output_key(&req.output_root, &j.output), j.input.clone());
-                return true;
-            };
-            skipped.push(SkippedFile {
-                path: j.input.clone(),
-                output: j.output.clone(),
-                set: Some(j.set_key.clone()),
-                code: Some(Code::InDuplicate),
-                reason: format!(
-                    "{BV2_REASON}({} is also written from {}); change an output path or move a file",
-                    slash(&j.output),
-                    slash(first)
-                ),
-            });
-            false
-        });
-        // Note NS19: a removed job must not stay a size reference.
-        if jobs.len() != before_dedupe {
-            set_references(&mut jobs);
         }
         let index = crate::shader::JobIndex::new(&jobs);
         let mut pbr_sets = BTreeSet::new();
