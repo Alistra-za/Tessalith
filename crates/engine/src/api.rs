@@ -1057,6 +1057,7 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
 /// plus, for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
 /// plus, for Kaiser on alpha-weighted colour, the guarded resample's two extra images (Note NQ7),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
+/// plus, for a complex `_m` with a gloss bake, the α chain's seed, 16 B a target texel (Note NU1),
 /// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
 fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
     let p = &job.profile;
@@ -1149,7 +1150,14 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             0
         };
         let rdo = crate::rdo::search_scratch_bytes(p, to, search_workers);
+        // Note NU1: the complex `_m` gloss bake keeps a second float copy of mip 0 (its α chain's seed) beside the chain.
+        let gloss = if job.bake.is_some() && p.subtype == Subtype::ComplexMaterial {
+            u64::from(to.0) * u64::from(to.1) * 16
+        } else {
+            0
+        };
         texels * (filter + resize)
+            + gloss
             + taps
             + grass
             + derived
@@ -6024,6 +6032,30 @@ mod tests {
         assert_eq!(grass, generic + 32 * 64 * 16 * 134 / 100);
         let ratio = grass as f64 / input_bytes(32, 64) as f64;
         assert!((1.3..=1.5).contains(&ratio), "{ratio}");
+    }
+
+    /// Note NU1: a complex `_m`'s gloss bake keeps a second float copy of mip 0 beside the chain (16 B a texel); the
+    /// roughness bakes of `rmaos` hold none.
+    #[test]
+    fn a_gloss_baked_m_is_charged_its_alpha_chain() {
+        let d = tempfile::tempdir().unwrap();
+        let with_bake = |j: &mut ResolvedJob| {
+            let before = job_bytes(j);
+            j.bake = Some(crate::bake::BakeJob {
+                normal: d.path().join("missing_n.png"),
+                normal_profile: j.profile.clone(),
+                shift: 0,
+                stamp: None,
+                fit: Some((8, 8)),
+            });
+            let estimated = j.bake.as_ref().unwrap().estimated_bytes();
+            assert!(estimated > 0);
+            job_bytes(j) - before - estimated
+        };
+        let mut m = png_job(d.path(), "m.png", (1024, 1024), Subtype::ComplexMaterial);
+        assert_eq!(with_bake(&mut m), 16 * 1024 * 1024);
+        let mut r = png_job(d.path(), "r.png", (1024, 1024), Subtype::Rmaos);
+        assert_eq!(with_bake(&mut r), 0);
     }
 
     #[test]

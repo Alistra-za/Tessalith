@@ -594,6 +594,8 @@ pub(crate) fn build_chain_for_output(
     // `acc` is the unnormalised accumulation level; the first step reads the base directly unless roughness needs
     // squaring, so the base is not cloned a second time.
     let mut acc: Option<Rgba32F> = None;
+    // The gloss bake's own chain of α = (1 − g)² (Note NU1); stays `None` without the bake.
+    let mut gacc: Option<Rgba32F> = None;
     for level in 1..n as usize {
         let next = match &acc {
             Some(prev) => downsample(prev, weighted),
@@ -634,7 +636,20 @@ pub(crate) fn build_chain_for_output(
             bake_roughness(&mut fin, level, b, |i| next.px[i][0]);
         }
         if let Some(b) = gloss {
-            bake_gloss(&mut fin, level, b);
+            let mean = match gacc.take() {
+                Some(prev) => downsample(&prev, weighted),
+                None => {
+                    // A float source can hold G outside [0, 1], so the seed clamps it per mip-0 texel.
+                    let mut seed = work.img.clone();
+                    for px in &mut seed.px {
+                        let r = 1.0 - px[1].clamp(0.0, 1.0);
+                        px[1] = r * r;
+                    }
+                    downsample(&seed, weighted)
+                }
+            };
+            bake_gloss(&mut fin, level, b, |i| mean.px[i][1]);
+            gacc = Some(mean);
         }
         if let Some(t) = coat {
             bake_coat(&mut fin, &next, t);
@@ -663,16 +678,14 @@ fn bake_roughness(
 }
 
 /// The opt-in complex `_m` gloss bake (DECISIONS Note CL40): where the `_n` footprint adds variance, G is stored as
-/// `1 − baked_roughness((1 − g)², add)`; the rest keep the plain chain's value bit for bit.
-fn bake_gloss(level: &mut Rgba32F, index: usize, b: &NormalVariance) {
+/// `1 − baked_roughness(alpha(i), add)`; the rest keep the plain chain's value bit for bit. `alpha(i)` is the
+/// footprint mean of α = (1 − g)², g clamped per mip-0 texel (Note NU1).
+fn bake_gloss(level: &mut Rgba32F, index: usize, b: &NormalVariance, alpha: impl Fn(usize) -> f32) {
     let w = level.width;
     for (i, px) in level.px.iter_mut().enumerate() {
         let add = b.add_at(index, i as u32 % w, i as u32 / w);
         if add > 0.0 {
-            // shortcut: g is the level's mean gloss, not the mean of α = (1 − g)²; average α if banding shows.
-            // A float source can hold G outside [0, 1], and a mip that averages it can too (review M3).
-            let r = 1.0 - px[1].clamp(0.0, 1.0);
-            px[1] = 1.0 - baked_roughness(r * r, add);
+            px[1] = 1.0 - baked_roughness(alpha(i), add);
         }
     }
 }
@@ -2040,17 +2053,16 @@ pub(crate) mod tests {
         assert_eq!(baked, build_chain_with(&rw, &pk, Some(&nv)));
     }
 
-    /// Note CL40 (review I1, M3): with a `_n` twice the `_m`'s size (shift 1), every level's G from mip 1 on (mip 0 stays as authored, Note HD1) is
-    /// `1 − ((1 − g)⁴ + add)^¼` where add > 0, g the plain chain's G clamped to [0, 1]; the add restated in f64 from
-    /// the written `_n`'s footprint (the `_m` level + 1). R, B and A are untouched.
-    #[test]
-    fn complex_material_gloss_matches_the_formula_with_a_larger_normal() {
-        use crate::bake::LengthPyramid;
+    /// The fixture of the two gloss tests: an `_n` twice the `_m`'s size (shift 1), its written (normalised) texels,
+    /// and an `_m` whose G varies inside every footprint, with a 2x2 block of float gloss 1.5 (M3: clamps to g 1).
+    fn gloss_fixture(flat_normal: bool) -> (Rgba32F, Rgba32F) {
         const W: u32 = 8;
-        let t = 0.25f64;
-        let mut normals = Rgba32F::new(2 * W, 2 * W, [0.0, 0.0, 0.0, 1.0]);
+        let mut normals = Rgba32F::new(2 * W, 2 * W, [0.5, 0.5, 1.0, 1.0]);
         for y in 0..2 * W {
             for x in 0..2 * W {
+                if flat_normal {
+                    continue;
+                }
                 let nx = 0.6 * (x as f32 * 1.3 + y as f32 * 0.7).sin();
                 let ny = 0.6 * (x as f32 * 0.9 - y as f32 * 1.1).cos();
                 let nz = (1.0 - nx * nx - ny * ny).sqrt();
@@ -2062,17 +2074,47 @@ pub(crate) mod tests {
         for px in &mut written.px {
             normalize_vector(px, nw.domain);
         }
-        let p = profile(Subtype::ComplexMaterial);
         let mut img = Rgba32F::new(W, W, [0.25, 0.0, 0.5, 0.0]);
         for y in 0..W {
             for x in 0..W {
                 img.at_mut(x, y)[1] = 0.3 + 0.6 * ((x * 5 + y * 3) % W) as f32 / W as f32;
             }
         }
-        // M3: a 2x2 block of float gloss 1.5 averages to 1.5 at mip 1, where the bake clamps it to gloss 1 (mip 0 is not baked).
         for (x, y) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
             img.at_mut(x, y)[1] = 1.5;
         }
+        (written, img)
+    }
+
+    /// Without variance anywhere the baked chain is the plain chain, bit for bit (the alpha chain is never read).
+    #[test]
+    fn complex_material_gloss_without_variance_is_the_plain_chain() {
+        use crate::bake::LengthPyramid;
+        let (written, img) = gloss_fixture(true);
+        let p = profile(Subtype::ComplexMaterial);
+        let wk = work(img, Domain::Stored, false);
+        let nv = NormalVariance::new(LengthPyramid::build(&written), (8, 8), 0.25).unwrap();
+        let plain = build_chain(&wk, &p);
+        let baked = build_chain_with(&wk, &p, Some(&nv));
+        assert_eq!(plain.len(), baked.len());
+        for (u, v) in plain.iter().zip(&baked) {
+            for (a, b) in u.px.iter().zip(&v.px) {
+                assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits));
+            }
+        }
+    }
+
+    /// Note NU1: with a `_n` twice the `_m`'s size (shift 1), every level's G from mip 1 on (mip 0 stays as authored,
+    /// Note HD1) is `1 − (ᾱ² + add)^¼` where add > 0, ᾱ the f64 mean of (1 − clamp(g, 0, 1))² over the level's mip-0
+    /// footprint; the add restated in f64 from the written `_n`'s footprint (the `_m` level + 1). R, B and A are untouched.
+    #[test]
+    fn complex_material_gloss_bakes_the_mean_alpha_with_a_larger_normal() {
+        use crate::bake::LengthPyramid;
+        const W: u32 = 8;
+        let t = 0.25f64;
+        let (written, img) = gloss_fixture(false);
+        let p = profile(Subtype::ComplexMaterial);
+        let src = img.clone();
         let wk = work(img, Domain::Stored, false);
         let nv = NormalVariance::new(LengthPyramid::build(&written), (W, W), t).unwrap();
         assert_eq!(nv.shift(), 1);
@@ -2108,12 +2150,19 @@ pub(crate) mod tests {
                     let (a, b) = (u.at(x, y), v.at(x, y));
                     assert_eq!((a[0], a[2], a[3]), (b[0], b[2], b[3]));
                     let add = add_ref(level as u32, x, y);
-                    let g = f64::from(a[1]);
                     let want = if add > 0.0 {
-                        let r = 1.0 - g.clamp(0.0, 1.0);
-                        1.0 - (r.powi(4) + add).min(1.0).powf(0.25)
+                        let f = 1u32 << level;
+                        let mut mean = 0.0f64;
+                        for j in 0..f {
+                            for i in 0..f {
+                                let g = f64::from(src.at(x * f + i, y * f + j)[1]);
+                                mean += (1.0 - g.clamp(0.0, 1.0)).powi(2);
+                            }
+                        }
+                        mean /= f64::from(f * f);
+                        1.0 - (mean * mean + add).min(1.0).powf(0.25)
                     } else {
-                        g
+                        f64::from(a[1])
                     };
                     assert!(
                         (f64::from(b[1]) - want).abs() < 1e-5,
