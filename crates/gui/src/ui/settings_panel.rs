@@ -2782,13 +2782,24 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     }
                 });
             } else if job.profile.channels.green_convention == Some(GreenConvention::Opengl) {
+                // Note NS8: DirectX is written, so it also beats an OpenGL that a preset or a rule gives.
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Green: OpenGL (flipped)");
-                    if matches!(
-                        job.provenance.get("channels.green_convention"),
-                        Some(Provenance::ProjectFile | Provenance::User)
-                    ) && waiting_button(ui, &edit_off, GREEN_TO_DIRECTX).clicked()
-                    {
+                    if waiting_button(ui, &edit_off, GREEN_TO_DIRECTX).clicked() {
+                        actions.push(Action::Decide(Answer::Green(GreenConvention::Directx)));
+                    }
+                });
+            }
+            // Apart from the chain above: CHK-GREEN-GUESS can still fire on a DirectX the user wrote.
+            if job.profile.channels.green_convention == Some(GreenConvention::Directx)
+                && matches!(
+                    job.provenance.get("channels.green_convention"),
+                    Some(Provenance::ProjectFile | Provenance::User)
+                )
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Green: DirectX (set here)");
+                    if waiting_button(ui, &edit_off, "Clear").clicked() {
                         actions.push(Action::Clear("channels.green_convention"));
                     }
                 });

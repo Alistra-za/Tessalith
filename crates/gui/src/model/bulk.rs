@@ -108,6 +108,15 @@ pub const SKIP_MSN: &str = "model-space normal (_msn): no green to flip";
 pub const SKIP_NO_PLAN: &str = "not planned yet";
 pub const SKIP_UNDECIDED: &str = "type not decided yet";
 pub const GREEN_NONE: &str = "No selected texture takes green.";
+/// Copy settings' green row: no field of `all_fields` or `panel_fields` (TPC-R2), written by `decide` (Note NS8).
+const GREEN_FIELD: &str = "channels.green_convention";
+
+/// The rows Copy settings can offer: `all_fields`, then green.
+fn copy_rows() -> Vec<(&'static str, &'static str)> {
+    let mut v = all_fields();
+    v.push((GREEN_FIELD, "Green"));
+    v
+}
 
 /// A3-1, A3-4: what the bulk panel's Green row reaches. Built in `bulk_view()`'s cache, never per frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,36 +137,47 @@ pub struct GreenReach {
     pub hover: String,
 }
 
+/// What texture `k` resolves green to when it takes a green write, or the reason it does not (`green_reach` and Copy
+/// settings share it).
+fn green_verdict<'a>(
+    m: &AppModel,
+    locked: &'a std::collections::BTreeMap<String, String>,
+    k: &str,
+) -> Result<engine::config::GreenConvention, &'a str> {
+    match (locked.get(k), m.item(k)) {
+        (Some(why), _) => Err(why.as_str()),
+        (None, None) => Err(SKIP_NO_PLAN),
+        (None, Some(i)) if i.waiting => Err(SKIP_UNDECIDED),
+        (None, Some(i)) => match i.job.as_ref() {
+            None => Err(SKIP_NO_PLAN),
+            Some(j) if j.profile.subtype == Subtype::Msn => Err(SKIP_MSN),
+            Some(j) if !engine::policy::takes_green(j.profile.subtype) => Err(SKIP_NOT_NORMAL),
+            Some(j) => Ok(j
+                .profile
+                .channels
+                .green_convention
+                .unwrap_or(engine::config::GreenConvention::Directx)),
+        },
+    }
+}
+
 /// A3-1, A3-4: `keys` split by reach: a planned job whose sub-type takes green and that is not waiting for its
 /// type (a written DirectX stays in reach). TPC-F-3: a texture filling a locked slot is skipped first, with the lock's
 /// reason, as `skip_of` skips it for every other bulk row.
 pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
-    use engine::config::GreenConvention;
     let mut r = GreenReach::default();
-    let mut values: Vec<GreenConvention> = vec![];
+    let mut values: Vec<engine::config::GreenConvention> = vec![];
     let locked = locked_items(m);
     for k in keys {
-        let reason = match (locked.get(k), m.item(k)) {
-            (Some(why), _) => why.as_str(),
-            (None, None) => SKIP_NO_PLAN,
-            (None, Some(i)) if i.waiting => SKIP_UNDECIDED,
-            (None, Some(i)) => match i.job.as_ref() {
-                None => SKIP_NO_PLAN,
-                Some(j) if j.profile.subtype == Subtype::Msn => SKIP_MSN,
-                Some(j) if !engine::policy::takes_green(j.profile.subtype) => SKIP_NOT_NORMAL,
-                Some(j) => {
-                    r.takes.push(k.clone());
-                    let g = j
-                        .profile
-                        .channels
-                        .green_convention
-                        .unwrap_or(GreenConvention::Directx);
-                    if !values.contains(&g) {
-                        values.push(g);
-                    }
-                    continue;
+        let reason = match green_verdict(m, &locked, k) {
+            Ok(g) => {
+                r.takes.push(k.clone());
+                if !values.contains(&g) {
+                    values.push(g);
                 }
-            },
+                continue;
+            }
+            Err(reason) => reason,
         };
         match r.skipped.iter_mut().find(|e| e.0 == reason) {
             Some(e) => e.1 += 1,
@@ -532,6 +552,9 @@ pub fn field_label(field: &str) -> &str {
     // Note JI4: the BC3 Effort row is no field of its own.
     if field == BC3_SEARCH {
         return "Effort";
+    }
+    if field == GREEN_FIELD {
+        return "Green";
     }
     all_fields()
         .into_iter()
@@ -1299,7 +1322,7 @@ impl AppModel {
         }
     }
 
-    /// F3a D4: the copy checklist for the active texture: every field of `all_fields` its `[files]` entry sets,
+    /// F3a D4: the copy checklist for the active texture: every field of `copy_rows` its `[files]` entry sets,
     /// ticked. Nothing opens without another selected texture or a field to copy.
     pub fn open_copy_settings(&mut self) {
         let Selection::Item(from) = self.selection.clone() else {
@@ -1314,7 +1337,7 @@ impl AppModel {
             return;
         };
         let source = self.item(&from).and_then(|i| i.job.as_ref());
-        let fields: Vec<(String, bool)> = all_fields()
+        let fields: Vec<(String, bool)> = copy_rows()
             .into_iter()
             .filter(|(f, _)| copy_value(p, source, &from, f).is_some())
             .map(|(f, _)| (f.to_string(), true))
@@ -1340,9 +1363,14 @@ impl AppModel {
         // A source with a tag but no format of its own copies the tag alone (F3a ledger R15, DECISIONS AF5).
         let pair = fields.iter().any(|f| f == "format") && p.file_value(from, "format").is_some();
         let from_job = self.item(from).and_then(|i| i.job.as_ref());
+        let green = fields.iter().any(|f| f == GREEN_FIELD).then(|| {
+            let v = copy_value(p, from_job, from, GREEN_FIELD)?;
+            serde_json::from_value::<engine::config::GreenConvention>(v).ok()
+        });
+        let green = green.flatten();
         let mut writes: Vec<CopyWrite> = fields
             .iter()
-            .filter(|f| !(pair && *f == "color.tag"))
+            .filter(|f| !(pair && *f == "color.tag") && *f != GREEN_FIELD)
             .filter_map(|f| {
                 let mut v = copy_value(p, from_job, from, f)?;
                 if f == "format" {
@@ -1492,6 +1520,25 @@ impl AppModel {
                 ));
             }
         }
+        // Note NS8: green is no field, so TPC-R2's rule holds: it is written by `decide` inside the copy's one step,
+        // and refused while a plan runs. A destination is judged on its current type, as the bulk Green row does.
+        let green_plan: Option<(engine::config::GreenConvention, Vec<(String, Change)>)> = green
+            .map(|g| {
+                let off = self.fix_off();
+                let locked = locked_items(self);
+                let plan = to
+                    .iter()
+                    .map(|k| {
+                        let c = match (&off, green_verdict(self, &locked, k)) {
+                            (Some(why), _) => Change::Skip(why.clone()),
+                            (_, Err(why)) => Change::Skip(why.to_string()),
+                            (_, Ok(_)) => Change::Write,
+                        };
+                        (k.clone(), c)
+                    })
+                    .collect();
+                (g, plan)
+            });
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             for (f, v, plan) in &writes {
@@ -1504,18 +1551,22 @@ impl AppModel {
                     }
                 }
             }
+            if let Some((g, plan)) = &green_plan {
+                for (k, _) in plan.iter().filter(|(_, c)| *c == Change::Write) {
+                    m.decide(k, super::Answer::Green(*g));
+                }
+            }
         });
         let refused = std::mem::take(&mut self.batch_refused);
         for (f, _, plan) in &mut writes {
             refuse_refused(plan, &refused, f);
         }
-        self.bulk.report = Some(
-            writes
-                .iter()
-                .map(|(f, _, plan)| report(field_label(f), plan))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        let mut lines: Vec<String> = writes
+            .iter()
+            .map(|(f, _, plan)| report(field_label(f), plan))
+            .collect();
+        lines.extend(green_plan.map(|(_, plan)| report("Green", &plan)));
+        self.bulk.report = Some(lines.join("\n"));
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.
@@ -1939,7 +1990,7 @@ impl AppModel {
         let has_fields = active.is_some_and(|k| {
             let job = self.item(k).and_then(|i| i.job.as_ref());
             self.project.as_ref().is_some_and(|p| {
-                all_fields()
+                copy_rows()
                     .iter()
                     .any(|(f, _)| copy_value(p, job, k, f).is_some())
             })
