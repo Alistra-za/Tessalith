@@ -527,3 +527,21 @@ fn a_legacy_pack_record_is_validated_not_skipped() {
     assert_eq!(s.checked, 1, "{s:?}");
     assert!(skips(&ev)[PACKED].ends_with(CHECKED_IN_PLACE));
 }
+
+/// Note NW5: the pick is the role, channel and source bytes, not the file's name, so renaming a byte-identical
+/// source keeps the pack current.
+#[test]
+fn renaming_a_packed_source_keeps_its_output_current() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "iron_roughness.png", rgb64());
+    assert_eq!(
+        convert(d.path(), "out", false, OnExisting::IfChanged)
+            .0
+            .converted,
+        1
+    );
+    let from = d.path().join("in/textures/a");
+    std::fs::rename(from.join("iron_roughness.png"), from.join("iron_rough.png")).unwrap();
+    let (s, _) = convert(d.path(), "out", false, OnExisting::IfChanged);
+    assert_eq!((s.up_to_date, s.converted), (1, 0), "{s:?}");
+}

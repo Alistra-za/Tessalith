@@ -4947,7 +4947,6 @@ impl Engine {
                         if let Some(entry) = record.filter(|entry| {
                             entry.raw["validation"]["skipped"] == true
                                 && entry.raw["copied_from"].is_null()
-                                && pack_identity_matches(entry, job)
                         }) {
                             todo.push(Work::Check(job, job_key.clone(), entry));
                             continue;
@@ -5170,10 +5169,10 @@ fn kept_warnings(
 }
 
 /// Whether a packed job's recorded `pack.*` provenance entries equal the ones it resolves now: the same keys, and
-/// each label serialised to JSON equals the recorded value. Pass two can select the same profile after pass one's
-/// source-channel choice changed, so the profile hash alone does not identify the pack. A job without `pack`, and a
-/// record that holds no `pack.*` key (written before the labels existed), have nothing to compare and return true
-/// (Note NW5). `currency_with` and the validate arm of `run` both ask.
+/// each label's pick (inversion and channel, not the source's file name: the source hash covers its bytes) equals
+/// the recorded one. Pass two can select the same profile after pass one's source-channel choice changed, so the
+/// profile hash alone does not identify the pack. A job without `pack`, and a record that holds no `pack.*` key
+/// (written before the labels existed), have nothing to compare and return true (Note NW5).
 pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) -> bool {
     if job.pack.is_none() {
         return true;
@@ -5189,10 +5188,25 @@ pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) ->
     count == 0
         || expected.clone().count() == count
             && expected.all(|(key, label)| {
-                serde_json::to_value(label)
-                    .ok()
-                    .is_some_and(|value| recorded.get(key) == Some(&value))
+                recorded
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|rec| same_pick(rec, &label.to_string()))
             })
+}
+
+/// Two `source:[1-]<file>:<channel>` labels name the same pick when their inversion and channel agree; any other
+/// label (a fill or default) must be equal.
+fn same_pick(a: &str, b: &str) -> bool {
+    fn pick(l: &str) -> Option<(bool, Option<&str>)> {
+        l.strip_prefix("source:")
+            .map(|r| (r.starts_with("1-"), r.rsplit(':').next()))
+    }
+    match (pick(a), pick(b)) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => a == b,
+        _ => false,
+    }
 }
 
 /// The listed form of a kept output: why, and the hash seen there when it could be read.
