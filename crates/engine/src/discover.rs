@@ -321,7 +321,8 @@ fn unreadable_child(parent: &Path) -> String {
 /// M6 Track F3b: apply the project's `[inputs]` aliases. A file whose project-relative path matches a key (as a
 /// `[files]` key does) takes the alias as its `rel`, `game_path` and output, and keeps its real `rel` in
 /// `real_rel`; its `path` (what is decoded) is unchanged. Call it right after discovery, before
-/// `canonicalise_outputs`. A refused alias leaves the file as it is (IN-ALIAS-INVALID); a key that matches no file
+/// `canonicalise_outputs`. A refused alias leaves the file as it is (IN-ALIAS-INVALID), and so does a second key on a file that already took
+/// one (the first key in key order wins); a key that matches no file
 /// is IN-ALIAS-STALE.
 pub fn apply_read_as(
     files: &mut [InputFile],
@@ -356,7 +357,9 @@ pub fn apply_read_as(
         }
         for i in hits {
             let own = rels[i].as_deref().unwrap_or_default().to_lowercase();
-            let applied =
+            let applied = if files[i].real_rel.is_some() {
+                Err("another [inputs] key already renames this file".to_string())
+            } else {
                 read_as_target(&files[i], root, output_root, &read_as.path).and_then(|t| {
                     let lower = t.project_rel.to_lowercase();
                     if lower != own && taken.contains(&lower) {
@@ -364,7 +367,8 @@ pub fn apply_read_as(
                     } else {
                         Ok((t, lower))
                     }
-                });
+                })
+            };
             match applied {
                 Ok((t, lower)) => {
                     taken.insert(lower);

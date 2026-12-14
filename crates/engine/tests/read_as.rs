@@ -128,6 +128,29 @@ fn files_settings_stay_keyed_by_the_real_file() {
 }
 
 #[test]
+fn two_keys_on_one_file_apply_the_first_and_refuse_the_second() {
+    // BTreeMap order puts `armor/wall` before `armor/wall.png`.
+    let d = fixture(&format!(
+        "{}{}[files.\"armor/wall.png\"]\nalpha.threshold = 100\n",
+        "[inputs.\"armor/wall\"]\nas = \"armor/a.png\"\n",
+        "[inputs.\"armor/wall.png\"]\nas = \"armor/b.png\"\n"
+    ));
+    let (p, events) = plan_events(req(&d));
+    assert_eq!(
+        job(&p, "out/armor/a.dds").profile.alpha.threshold,
+        100,
+        "[files] still sees the real file"
+    );
+    assert!(!p
+        .jobs
+        .iter()
+        .any(|j| slash(&j.output).ends_with("armor/b.dds")));
+    let w = warnings(&events, Code::InAliasInvalid);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("armor/wall.png"), "{}", w[0]);
+}
+
+#[test]
 fn a_rule_glob_sees_the_alias() {
     let d = fixture(&format!(
         "{WALL_N}[[rules]]\nmatch = {{ glob = \"**/*_n.png\" }}\noverrides = {{ alpha = {{ threshold = 77 }} }}\n"
