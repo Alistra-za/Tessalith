@@ -67,8 +67,11 @@ pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
 /// `resize` mode and when it is not the map's own slot (relative to itself is the self rule); with no single map in
 /// the slot the reference is `[0, 0]`, the map is resized from its own size and gets RESIZE-NO-REFERENCE. A relative
 /// job's DIM-RESIZED is recomputed; a `self` job's warnings are left as `check_profile` made them.
+/// `kept` is each set's skipped `.dds` colour member (set key, header size; Note NS19): it is the slot-1 map of a set
+/// with no slot-1 job.
 pub(crate) fn plan_references(
     jobs: &mut [crate::policy::ResolvedJob],
+    kept: &[(String, Option<(u32, u32)>)],
     source: impl Fn(&crate::policy::ResolvedJob) -> Option<(u32, u32)>,
 ) {
     use crate::codes::{Code, Warning};
@@ -88,9 +91,16 @@ pub(crate) fn plan_references(
                 .iter()
                 .filter(|o| o.set_key == j.set_key && o.profile.subtype.txst_slot() == Some(n))
                 .collect();
-            Some(match maps[..] {
-                [one] => source(one).map_or((0, 0, 1), |(w, h)| (w, h, 1)),
-                _ => (0, 0, maps.len()),
+            // Note NS19: a kept `.dds` colour member stands for slot 1 only when no job is in it, so a PNG beside a
+            // kept DDS keeps its own reference.
+            let kept: Vec<_> = kept
+                .iter()
+                .filter(|(k, _)| n == 1 && maps.is_empty() && *k == j.set_key)
+                .collect();
+            Some(match (&maps[..], &kept[..]) {
+                ([one], _) => source(one).map_or((0, 0, 1), |(w, h)| (w, h, 1)),
+                ([], [(_, d)]) => d.map_or((0, 0, 1), |(w, h)| (w, h, 1)),
+                _ => (0, 0, maps.len() + kept.len()),
             })
         })
         .collect();
@@ -360,7 +370,7 @@ mod tests {
             job(Subtype::Normal, ResizeRelativeTo::Slot6),
         ];
         let before = jobs[0].warnings.clone();
-        plan_references(&mut jobs, |_| Some((2048, 2048)));
+        plan_references(&mut jobs, &[], |_| Some((2048, 2048)));
         assert_eq!(jobs[0].warnings, before);
         assert_eq!(jobs[0].profile.resize_reference, None);
         // The relative job in the same pass is recomputed: its DIM-RESIZED now names the source size.

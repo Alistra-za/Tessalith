@@ -2995,3 +2995,110 @@ fn rdo_with_no_level_is_noted_once_per_full_plan() {
         assert!(notes(&sink.take()).is_empty(), "{toml}");
     }
 }
+
+// ---- Note NS19: a kept `.dds` colour member is the slot-1 size reference. ----
+
+/// A BC1 DDS of `side` px at `path`.
+fn bc1_dds_of(path: &Path, side: u32) {
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+    let desc = DdsDesc {
+        width: side,
+        height: side,
+        format: engine::config::Format::Bc1,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    let data = vec![[0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0].repeat((side as usize / 4).pow(2))];
+    std::fs::write(path, dds_bytes(&desc, &data).unwrap()).unwrap();
+}
+
+/// Plans `textures/a` of `d` under `cs-compact` and runs it; the plan, its events and the written sizes by name.
+fn compact_set(d: &Path, colour: &str, colour_side: u32) -> (Plan, Vec<EngineEvent>) {
+    let t = d.join("textures/a");
+    std::fs::create_dir_all(&t).unwrap();
+    if colour.ends_with(".dds") {
+        bc1_dds_of(&t.join(colour), colour_side);
+    } else {
+        ImageBuffer::from_fn(colour_side, colour_side, |x, y| Rgb([x as u8, y as u8, 90]))
+            .save(t.join(colour))
+            .unwrap();
+    }
+    ImageBuffer::from_fn(512, 512, |x, y| {
+        Rgb([128 + (x % 8) as u8, 128, 250 - (y % 4) as u8])
+    })
+    .save(t.join("foo_n.png"))
+    .unwrap();
+    let mut r = BatchRequest::new(vec![d.join("textures")], d.join("out"), Target::Cs);
+    r.recursive = true;
+    r.accept = AcceptSuggestions::High;
+    r.preset = Some("cs-compact".into());
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), new_batch_id());
+    let e = Engine::new().unwrap();
+    let plan = e.plan(r, &rep, &CancelToken::default()).unwrap();
+    let ev = sink.take();
+    (plan, ev)
+}
+
+fn normal_side(d: &Path) -> u32 {
+    let f =
+        engine::dds::read_dds(&std::fs::read(d.join("out/textures/a/foo_n.dds")).unwrap()).unwrap();
+    assert_eq!(f.width, f.height);
+    f.width
+}
+
+#[test]
+fn a_kept_dds_diffuse_is_the_compact_reference() {
+    let png = tempfile::tempdir().unwrap();
+    let (plan, _) = compact_set(png.path(), "foo.png", 1024);
+    let rep = Reporter::new(Arc::new(NullSink), "x");
+    Engine::new()
+        .unwrap()
+        .run(plan, &rep, &CancelToken::default())
+        .unwrap();
+    let want = normal_side(png.path());
+
+    let d = tempfile::tempdir().unwrap();
+    let (plan, ev) = compact_set(d.path(), "foo.dds", 1024);
+    assert!(
+        plan.skipped
+            .iter()
+            .any(|s| s.code == Some(Code::InDdsSkipped)),
+        "{:?}",
+        plan.skipped
+    );
+    assert!(warnings(&ev, Code::ResizeNoReference).is_empty(), "{ev:#?}");
+    let j = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("foo_n.png"))
+        .unwrap();
+    assert_eq!(j.profile.resize_reference, Some((1024, 1024)));
+    Engine::new()
+        .unwrap()
+        .run(plan, &rep, &CancelToken::default())
+        .unwrap();
+    assert_eq!(normal_side(d.path()), want, "parity with a 1024 slot-1 PNG");
+    assert_ne!(
+        want, 256,
+        "the fixture tells the reference from the normal's own size"
+    );
+
+    // A slot-1 job beside the kept DDS is the reference, and nothing is raised.
+    let both = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(both.path().join("textures/a")).unwrap();
+    bc1_dds_of(&both.path().join("textures/a/foo.dds"), 1024);
+    let (plan, ev) = compact_set(both.path(), "foo_d.png", 256);
+    assert!(warnings(&ev, Code::ResizeNoReference).is_empty(), "{ev:#?}");
+    let j = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("foo_n.png"))
+        .unwrap();
+    assert_eq!(
+        j.profile.resize_reference,
+        Some((256, 256)),
+        "{:?}",
+        plan.skipped
+    );
+}

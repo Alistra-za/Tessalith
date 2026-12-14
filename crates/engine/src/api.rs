@@ -3070,6 +3070,18 @@ impl Engine {
         );
         let mut self_overwrite: Vec<FailedFile> = vec![];
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
+        // Shared by pass 1, the 6c re-resolve and the skip below; each call site builds `FileFacts` from its own split.
+        let split_for = |(set, f): (&TextureSet, &InputFile)| -> SuffixSplit {
+            let stem = f
+                .rel
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            member_split(&stem, set, registry.alias_table())
+        };
+        // Note NS19: each skipped `.dds` colour member (no suffix, slot 1) by set key, for `plan_references`.
+        let mut kept_colour: Vec<(String, PathBuf)> = vec![];
         for set in &sets {
             for &i in &set.members {
                 if dup_idx.contains(&i) {
@@ -3077,6 +3089,9 @@ impl Engine {
                 }
                 if files[i].kind == InputKind::Dds {
                     if !reencodes(&ctx, &files[i]) {
+                        if split_for((set, &files[i])).suffix.is_none() {
+                            kept_colour.push((set.key.clone(), files[i].path.clone()));
+                        }
                         skipped.push(SkippedFile {
                             path: files[i].path.clone(),
                             output: files[i].output.clone(),
@@ -3105,16 +3120,6 @@ impl Engine {
         // Load and Analyse in parallel under the same memory admission as `run` (spec §5.9, Codex-B I1): the calling
         // thread admits each file's estimated bytes before spawning it, and the bytes are released as soon as its
         // analysis is done (or it unwinds). Only the `Analysis` is kept.
-        // Shared by pass 1 and the 6c re-resolve; each call site builds `FileFacts` from its own split (it borrows it).
-        let split_for = |(set, f): (&TextureSet, &InputFile)| -> SuffixSplit {
-            let stem = f
-                .rel
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            member_split(&stem, set, registry.alias_table())
-        };
         let gras = &req.gras_diffuses;
         // A sub-type a `[files]` entry or `--set` gave the file picks its hints; else the name's suffix does.
         let hints_of = |ctx: &ResolveCtx, f: &InputFile, split: &SuffixSplit| {
@@ -4044,7 +4049,19 @@ impl Engine {
                 .map(|&(w, h, _)| (w, h))
                 .or_else(|| input_dims(p))
         };
-        crate::resize::plan_references(&mut jobs, |j| {
+        // One header read per kept colour `.dds`, and only in a set where a job resizes relative to another map.
+        let kept_refs: Vec<(String, Option<(u32, u32)>)> = kept_colour
+            .into_iter()
+            .filter(|(k, _)| {
+                jobs.iter().any(|j| {
+                    j.set_key == *k
+                        && !j.profile.resize.is_none()
+                        && j.profile.resize_relative_to.slot().is_some()
+                })
+            })
+            .map(|(k, p)| (k, input_dims(&p)))
+            .collect();
+        crate::resize::plan_references(&mut jobs, &kept_refs, |j| {
             let own = known(&j.input);
             match &j.cube {
                 Some(c) => own.map(|d| {
