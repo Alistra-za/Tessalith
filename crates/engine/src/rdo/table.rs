@@ -5,19 +5,19 @@
 // phase2/t1e/knees.csv SHA-256: ce27923c8e047802b8ce79b2de39ab578d55c49e1d7b12187f3f2613d082d935
 // phase2/prefilter-bc1/levels.csv SHA-256: 8741b0f9e148ea38b5ac57960153db35bd2a727eccd856e50a6ac121f875a6c9
 // phase2/confirm/step3.csv SHA-256: 52675cf0ceb9f623b314b1159e5456c354fb5ef9b80bb6fb56aef3b0a3d0683f
-// tools/rdo-table-nr2.csv SHA-256: 905a314997b4d66f124cab1cf9c0af9aaf702f3a5f9153945b4c959dd83b34fa
+// tools/rdo-table-nr2.csv SHA-256: 8fcc6052968b6d2e48a4ac040590baeaa891a43264201c4bc22e1fd58de37a93
 // Colour knees: 0.01 dB grid, D = 3 dB (or measured span), P >= 0.10.
 // Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval; none for Bc1Perceptual and Bc1Data.
-// Data levels use pooled normal angle budgets of +2.5%, +5%, +10%. Bc5Data failed qualification.
+// Normal levels (Bc7Normal and the retired shared Bc7Data row) use pooled angle budgets of +2.5%, +5%, +10%; Bc7Normal Strong is +33% (Note NS). Bc5Data failed qualification.
 // Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.
 // Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.
 // Bc1Perceptual and Bc1Data (Note NR2) take Task 10's unfiltered levels, with colour PSNR as their loss.
-// Bc7Data and Bc7Normal (Note NS) keep the shipped Light and Balanced; Strong is the 2026-12-13 trial: PSNR (RGBA) for data, pooled angle-dB for normals.
+// Bc7Data (RGBA PSNR dB, Strong 2.5 dB) and Bc7Normal (pooled angle-dB, Strong +33%) keep the shipped Light and Balanced lambdas; their display values and Strong come from the 2026-12-13 trial (Note NS).
 
 use super::{Level, RdoClass, Row};
 
 pub(crate) const TABLE_SHA256: &str =
-    "8eb9492660b236423c6e8e219922e334588987fac68db3fcaaceb7ba21a015ee";
+    "33c3539b29e403de3ab864f65662c53ed48b3673de79c0099a638c43e0e159de";
 
 #[rustfmt::skip]
 pub(crate) const TABLE: [Row; 8] = [
@@ -31,9 +31,9 @@ pub(crate) const TABLE: [Row; 8] = [
         Some(Level { lambda: f32::from_bits(0x3e973737), loss_db: 0.9494f32, saving_pct: 11.98f32 }), // 0.295343131
         Some(Level { lambda: f32::from_bits(0x3f47bcd9), loss_db: 2.2169f32, saving_pct: 17.7f32 }), // 0.780225337
     ] },
-    Row { class: RdoClass::Bc7Data, n: 48, knee_db: 0.7f32, knee_ci: (0.53f32, 0.88f32), prominence: 0.3065f32, levels: [
+    Row { class: RdoClass::Bc7Data, n: 30, knee_db: 0.63f32, knee_ci: (f32::NAN, f32::NAN), prominence: 0.178f32, levels: [
         Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.174f32, saving_pct: 1.52f32 }), // 0.0715049952
-        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.46f32, saving_pct: 2.57f32 }), // 0.130534217
+        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.458f32, saving_pct: 2.57f32 }), // 0.130534217
         Some(Level { lambda: f32::from_bits(0x3ecccccd), loss_db: 2.507f32, saving_pct: 6.87f32 }), // 0.400000006
     ] },
     Row { class: RdoClass::Bc1Colour, n: 42, knee_db: 0.55f32, knee_ci: (0.48f32, 0.7f32), prominence: 0.2708f32, levels: [
@@ -57,8 +57,8 @@ pub(crate) const TABLE: [Row; 8] = [
         Some(Level { lambda: f32::from_bits(0x400c9562), loss_db: 1.52f32, saving_pct: 10.6f32 }), // 2.1966176
     ] },
     Row { class: RdoClass::Bc7Normal, n: 48, knee_db: 0.7f32, knee_ci: (0.53f32, 0.88f32), prominence: 0.3065f32, levels: [
-        Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.2119f32, saving_pct: 6.43f32 }), // 0.0715049952
-        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.4137f32, saving_pct: 9.4f32 }), // 0.130534217
+        Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.367f32, saving_pct: 5.94f32 }), // 0.0715049952
+        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.569f32, saving_pct: 8.83f32 }), // 0.130534217
         Some(Level { lambda: f32::from_bits(0x3f316b0c), loss_db: 2.466f32, saving_pct: 18.88f32 }), // 0.693039656
     ] },
 ];

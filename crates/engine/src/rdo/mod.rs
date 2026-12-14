@@ -212,7 +212,7 @@ pub fn table_lambda_bits() -> Vec<(RdoClass, RdoLevel, Option<u32>)> {
         .collect()
 }
 
-/// Note LP: the predicted loss (dB, pooled angle-dB on normals for data) and typical BSA saving
+/// Note LP: the predicted loss (dB: colour PSNR, RGBA PSNR for `Bc7Data`, pooled angle-dB for `Bc7Normal`) and typical BSA saving
 /// (%) from the measured table. Off and levels missing from the class give no prediction.
 pub fn predicted(class: RdoClass, level: RdoLevel) -> Option<(f32, f32)> {
     let entry = level_in(&TABLE, class, level_index(level)?)?;

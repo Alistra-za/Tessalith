@@ -22,8 +22,10 @@ BASE = "b5d02196ed553e4f619f730b8172811f405dbdb4"
 BC1_STRONG_BITS = 0x404787ED
 
 
-def read_csv(path):
+def read_csv(path, repo_file=False):
     data = path.read_bytes()
+    if repo_file:  # hash the LF form so the digest does not depend on the checkout's line endings
+        data = data.replace(b"\r\n", b"\n")
     return list(csv.DictReader(data.decode("utf-8-sig").splitlines())), hashlib.sha256(data).hexdigest()
 
 
@@ -53,7 +55,7 @@ def generate(knees, alpha, data, strong, production, nr2):
     data_rows, data_hash = read_csv(data)
     strong_rows, strong_hash = read_csv(strong)
     production_rows, production_hash = read_csv(production)
-    nr2_rows, nr2_hash = read_csv(nr2)
+    nr2_rows, nr2_hash = read_csv(nr2, repo_file=True)
     # Hash all six fixed-width hex digests in input order.
     hashes = (knees_hash, alpha_hash, data_hash, strong_hash, production_hash, nr2_hash)
     table_hash = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
@@ -81,11 +83,11 @@ def generate(knees, alpha, data, strong, production, nr2):
         f"// tools/rdo-table-nr2.csv SHA-256: {nr2_hash}",
         "// Colour knees: 0.01 dB grid, D = 3 dB (or measured span), P >= 0.10.",
         "// Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval; none for Bc1Perceptual and Bc1Data.",
-        "// Data levels use pooled normal angle budgets of +2.5%, +5%, +10%. Bc5Data failed qualification.",
+        "// Normal levels (Bc7Normal and the retired shared Bc7Data row) use pooled angle budgets of +2.5%, +5%, +10%; Bc7Normal Strong is +33% (Note NS). Bc5Data failed qualification.",
         "// Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.",
         "// Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.",
         "// Bc1Perceptual and Bc1Data (Note NR2) take Task 10's unfiltered levels, with colour PSNR as their loss.",
-        "// Bc7Data and Bc7Normal (Note NS) keep the shipped Light and Balanced; Strong is the 2026-12-13 trial: PSNR (RGBA) for data, pooled angle-dB for normals.",
+        "// Bc7Data (RGBA PSNR dB, Strong 2.5 dB) and Bc7Normal (pooled angle-dB, Strong +33%) keep the shipped Light and Balanced lambdas; their display values and Strong come from the 2026-12-13 trial (Note NS).",
         "",
         "use super::{Level, RdoClass, Row};",
         "",
