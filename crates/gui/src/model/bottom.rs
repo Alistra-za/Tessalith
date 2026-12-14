@@ -1682,7 +1682,8 @@ pub const KEEP_ALPHA_HOVER: &str =
     "Write alpha.policy = \"data\" for this normal in sdc.toml, so the regular set's specular stays.";
 
 /// Note FC10 (T8): `(id, other)` of a CFG-PRESET-SKIPPED reason that is an alias clash.
-/// shortcut: parses the engine's message (`presets::check_aliases`); read a `data` field once the engine adds one.
+/// shortcut: parses the engine's alias-clash text in `data.reason`; give the warning typed `data` fields (the
+/// clashing preset id and the other) when a second reader needs them (Note NU3).
 fn alias_clash(reason: &str) -> Option<(&str, &str)> {
     let (id, rest) = reason
         .split_once("preset '")?
@@ -1702,7 +1703,7 @@ pub(crate) fn first_line(s: &str) -> &str {
 
 /// The folder that holds an IN-UNREADABLE entry: the engine writes `skipped: <path>: <error>` (engine `api.rs`,
 /// `discover.rs`), with no `data` field.
-/// shortcut: parses the engine's human message; switch to `w.data` once the engine puts the path there.
+/// shortcut: parses the IN-UNREADABLE message; switch to `w.data` once the engine puts the path there (Note NU3).
 fn unreadable_folder(message: &str) -> Option<PathBuf> {
     let rest = message.strip_prefix("skipped: ")?;
     // A drive's `C:\` has no space after its colon; the error's separator does.

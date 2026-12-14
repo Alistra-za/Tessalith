@@ -40,8 +40,8 @@ against the expected set alone (a reference is checked this way). expected-<labe
 --mipq: aggregates quality reports (spec 9.3). Scored records are read as
   {"output","subtype","format","levels","per_level":[{"level","texels","mse":{<name>: <8-bit-code MSE>},
     "edge":{"band_texels","band_mse","interior_texels","interior_mse"}?}]}
-and skipped ones as {"output","subtype","format","levels","why"}.  # shortcut: the scored-record fields are
-this script's contract for Task 7's writer (the plan fixes only the skip fields); upgrade when Task 7 lands.
+and skipped ones as {"output","subtype","format","levels","why"}. The writer is `engine::mip_quality`
+(`score_level`, `edge_metrics`); its extra keys are ignored.
 
 EP-R3: nothing here deletes, empties, moves or overwrites a file or folder. --out is created without
 exist_ok and every file is opened with mode "x". The DDS files of an attempt are never read (the controller

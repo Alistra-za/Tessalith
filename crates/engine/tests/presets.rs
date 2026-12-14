@@ -911,10 +911,9 @@ fn an_alias_clash_reason_keeps_its_shape() {
     let w = PresetRegistry::builtin().unwrap().add_dir(d.path());
     assert_eq!(w.len(), 1, "{w:?}");
     let reason = w[0].data["reason"].as_str().unwrap();
-    assert!(reason.contains("': suffix alias '"), "{reason}");
-    assert!(
-        reason.contains("is already declared by preset '"),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "CFG-INVALID: preset 'mine-export': suffix alias 'zz9' is already declared by preset 'mine'"
     );
 }
 
