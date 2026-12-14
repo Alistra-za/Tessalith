@@ -637,7 +637,7 @@ pub(crate) fn build_chain_for_output(
         }
         if let Some(b) = gloss {
             let mean = match gacc.take() {
-                Some(prev) => downsample(&prev, weighted),
+                Some(prev) => downsample(&prev, false),
                 None => {
                     // A float source can hold G outside [0, 1], so the seed clamps it per mip-0 texel.
                     let mut seed = work.img.clone();
@@ -645,7 +645,8 @@ pub(crate) fn build_chain_for_output(
                         let r = 1.0 - px[1].clamp(0.0, 1.0);
                         px[1] = r * r;
                     }
-                    downsample(&seed, weighted)
+                    // Unweighted: alpha weights the colour chain by parallax height, not the gloss mean.
+                    downsample(&seed, false)
                 }
             };
             bake_gloss(&mut fin, level, b, |i| mean.px[i][1]);
@@ -2054,7 +2055,8 @@ pub(crate) mod tests {
     }
 
     /// The fixture of the two gloss tests: an `_n` twice the `_m`'s size (shift 1), its written (normalised) texels,
-    /// and an `_m` whose G varies inside every footprint, with a 2x2 block of float gloss 1.5 (M3: clamps to g 1).
+    /// and an `_m` whose G varies inside most footprints, with a 2x2 block of float gloss 1.5 (constant across one mip-1
+    /// footprint; it checks the M3 clamp to g 1).
     fn gloss_fixture(flat_normal: bool) -> (Rgba32F, Rgba32F) {
         const W: u32 = 8;
         let mut normals = Rgba32F::new(2 * W, 2 * W, [0.5, 0.5, 1.0, 1.0]);
@@ -2084,6 +2086,45 @@ pub(crate) mod tests {
             img.at_mut(x, y)[1] = 1.5;
         }
         (written, img)
+    }
+
+    /// Note NU1: a blend `_m` weights its plain chain by alpha (parallax height), but the gloss bake's alpha mean is the
+    /// arithmetic footprint mean: g [0, 1, 1, 1] gives mean α 0.25, not the alpha-weighted 0.10.
+    #[test]
+    fn complex_material_gloss_bake_ignores_the_alpha_weighting() {
+        use crate::bake::LengthPyramid;
+        let mut normals = Rgba32F::new(4, 4, [0.0; 4]);
+        for y in 0..4 {
+            for x in 0..4 {
+                let nx = if (x + y) % 2 == 0 { 0.8f32 } else { -0.8 };
+                *normals.at_mut(x, y) = [nx * 0.5 + 0.5, 0.5, 0.6 * 0.5 + 0.5, 1.0];
+            }
+        }
+        let nw = preprocess(normals, &profile(Subtype::Normal));
+        let mut written = nw.img;
+        for px in &mut written.px {
+            normalize_vector(px, nw.domain);
+        }
+        let mut p = profile(Subtype::ComplexMaterial);
+        p.alpha.policy = AlphaPolicy::Blend;
+        let mut img = Rgba32F::new(2, 2, [0.25, 1.0, 0.5, 0.75]);
+        *img.at_mut(0, 0) = [0.25, 0.0, 0.5, 0.25];
+        let wk = work(img, Domain::Stored, true);
+        assert!(weighted_rgb(&wk, &p));
+        let nv = NormalVariance::new(LengthPyramid::build(&written), (2, 2), 0.25).unwrap();
+        assert_eq!(nv.shift(), 1);
+        assert!(
+            (nv.add_at(1, 0, 0) - 0.0625).abs() < 1e-9,
+            "{}",
+            nv.add_at(1, 0, 0)
+        );
+        let baked = build_chain_with(&wk, &p, Some(&nv));
+        let want = 1.0 - (0.25f64 * 0.25 + 0.0625).powf(0.25);
+        assert!(
+            (f64::from(baked[1].px[0][1]) - want).abs() < 1e-5,
+            "{} vs {want}",
+            baked[1].px[0][1]
+        );
     }
 
     /// Without variance anywhere the baked chain is the plain chain, bit for bit (the alpha chain is never read).

@@ -6056,6 +6056,11 @@ mod tests {
         assert_eq!(with_bake(&mut m), 16 * 1024 * 1024);
         let mut r = png_job(d.path(), "r.png", (1024, 1024), Subtype::Rmaos);
         assert_eq!(with_bake(&mut r), 0);
+        // The charge is on the target size, not the source's.
+        let mut s = png_job(d.path(), "s.png", (1024, 1024), Subtype::ComplexMaterial);
+        s.profile.resize = crate::config::ResizeMode::Half;
+        s.profile.resize_floor = 1;
+        assert_eq!(with_bake(&mut s), 16 * 512 * 512);
     }
 
     #[test]
