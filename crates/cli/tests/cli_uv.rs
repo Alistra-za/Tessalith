@@ -384,6 +384,26 @@ fn a_folder_at_the_output_is_exit_3_without_advice() {
     );
 }
 
+/// Note NW6: a NIF naming `textures\..\..\evil\x.dds` writes nothing outside `--out`.
+#[test]
+fn a_texture_path_that_climbs_out_is_refused() {
+    let f = Fx::new();
+    put(
+        &f.meshes(),
+        "wall.nif",
+        &nif(
+            "textures\\..\\..\\evil\\x.dds",
+            0,
+            &[texels(128, 256, 128, 256)],
+        ),
+    );
+    let (code, _, err) = f.uv("textures", &["--s", "512", "--recursive"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("skipped"), "{err}");
+    assert!(!f.d.path().join("evil").exists());
+    assert!(!f.out().join("x_uvmask.png").exists());
+}
+
 #[test]
 fn size_flags_are_checked() {
     let f = Fx::new();

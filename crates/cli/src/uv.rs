@@ -647,6 +647,22 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
     result
 }
 
+/// Where a texture's mask goes: the folders of `segs` below `base`, under `out_root`. The texture path comes from a
+/// NIF, so a part like `..` or `c:` is refused here rather than written outside `--out` (Note NW6).
+fn mask_path(out_root: &Path, segs: &[&str], base: usize, stem: &str) -> Result<PathBuf, String> {
+    let name = format!("{stem}_uvmask.png");
+    let folder = segs[base..segs.len() - 1].join("/");
+    if folder.is_empty() {
+        // `safe_rel` refuses an empty folder part, so a texture at the base is checked by its name alone.
+        return vfs::archive::safe_rel("x", &name)
+            .map(|_| out_root.join(&name))
+            .map_err(|e| e.to_string());
+    }
+    vfs::archive::safe_rel(&folder, &name)
+        .map(|rel| out_root.join(rel))
+        .map_err(|e| e.to_string())
+}
+
 /// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
 fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
     let (w, l) = match (a.s, a.w, a.l) {
@@ -680,9 +696,14 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
     for (tex, base) in matched {
         let segs: Vec<&str> = tex.split('/').collect();
         let stem = segs[segs.len() - 1].trim_end_matches(".dds");
-        let mut dest = out_root.clone();
-        dest.extend(&segs[base..segs.len() - 1]);
-        dest.push(format!("{stem}_uvmask.png"));
+        let dest = match mask_path(&out_root, &segs, base, stem) {
+            Ok(d) => d,
+            Err(why) => {
+                err!("{tex}: {why}, skipped");
+                code = code.max(1);
+                continue;
+            }
+        };
         let src = Path::new(&tex);
         if claims.skip(src, &dest, kept) {
             code = code.max(1);
@@ -776,6 +797,29 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
 mod tests {
     use super::*;
     use engine::publish::NotWrittenReason;
+
+    /// Catches the plain join: a texture path from a NIF (`..`, a drive, a trailing dot, a device name) must not
+    /// leave `--out`.
+    #[test]
+    fn a_texture_path_cannot_leave_out() {
+        let out = Path::new("out");
+        for segs in [
+            &["textures", "..", "..", "Mods", "x.dds"][..],
+            &["textures", "c:", "x.dds"],
+            &["textures", "a.", "x.dds"],
+            &["textures", "nul", "x.dds"],
+        ] {
+            assert!(mask_path(out, segs, 1, "x").is_err(), "{segs:?}");
+        }
+        assert_eq!(
+            mask_path(out, &["textures", "armor", "x.dds"], 1, "x").unwrap(),
+            out.join("armor").join("x_uvmask.png")
+        );
+        assert_eq!(
+            mask_path(out, &["textures", "x.dds"], 1, "x").unwrap(),
+            out.join("x_uvmask.png")
+        );
+    }
 
     fn mask_of(w: u32, l: u32, uvs: &[[f32; 2]], tris: &[[u16; 3]]) -> Vec<bool> {
         let mut m = vec![false; (w * l) as usize];
