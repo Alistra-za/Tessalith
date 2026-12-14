@@ -517,6 +517,13 @@ fn bulk_mark_skips_error_rows_and_marked_rows() {
     let mut ws = three().to_vec();
     ws.push(Warning::new(Code::ValHeader, "bad header"));
     let mut m = with_item_warnings(d.path(), &ws);
+    // A failed item is a Blocks row: pins that it is never marked (it has no key).
+    let other = m.items.iter().position(|i| i.warnings.is_empty()).unwrap();
+    m.items[other].status = sdc_gui::model::items::ItemStatus::Failed("boom".into());
+    m.invalidate_views();
+    assert!(problems(&m)
+        .iter()
+        .any(|p| p.level == Level::Blocks && p.mark.is_none() && p.text.contains("boom")));
     let first = problems(&m)
         .iter()
         .find(|p| p.code == Some(Code::SugContradiction))
@@ -526,7 +533,7 @@ fn bulk_mark_skips_error_rows_and_marked_rows() {
     m.mark_intended(key.clone(), true, "first");
     let text = m.sets_doc.as_ref().unwrap().text();
     // A key already marked is not written again: no edit, no undo step.
-    m.mark_intended_many(&[(key.clone(), String::new())]);
+    m.mark_intended_many(std::slice::from_ref(&key));
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), text);
     assert_eq!(m.undo_label(), Some("Mark as intended: first"), "no step");
     let mut h = harness(m);
@@ -540,6 +547,46 @@ fn bulk_mark_skips_error_rows_and_marked_rows() {
     assert!(problems(h.state())
         .iter()
         .any(|p| p.code == Some(Code::ValHeader) && !p.intended && p.mark.is_none()));
+    assert!(problems(h.state())
+        .iter()
+        .any(|p| p.level == Level::Blocks && !p.intended && p.mark.is_none()));
+}
+
+/// A read-only document over a mix of markable and Error-level rows: the button counts only the markable ones, is
+/// off, shows the reason, and writes nothing. (A mark cannot already exist there: an unreadable file has none.)
+#[test]
+fn bulk_mark_is_off_over_a_mix_on_a_read_only_document() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = three().to_vec();
+    ws.push(Warning::new(Code::ValHeader, "bad header"));
+    let mut m = with_item_warnings(d.path(), &ws);
+    assert!(m.save().is_ok());
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    std::fs::write(&file, "[project\n").unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut m = with_item_warnings_again(m, &ws);
+    let other = m.items.iter().position(|i| i.warnings.is_empty()).unwrap();
+    m.items[other].status = sdc_gui::model::items::ItemStatus::Failed("boom".into());
+    m.invalidate_views();
+    let why = m.mark_off_reason().expect("read-only");
+    let before = std::fs::read(&file).unwrap();
+    let mut h = harness(m);
+    h.run();
+    let b = h.get_by_label("Mark 3 shown as intended");
+    assert!(b.accesskit_node().is_disabled());
+    b.hover();
+    h.run();
+    assert!(
+        h.query_all_by_label(&why).count() > 0,
+        "the reason on hover"
+    );
+    h.get_by_label("Mark 3 shown as intended").click();
+    h.run();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(intended_rows(h.state()), 0);
+    assert!(!h.state().can_undo());
 }
 
 #[test]

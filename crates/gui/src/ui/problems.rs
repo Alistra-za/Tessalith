@@ -140,7 +140,7 @@ struct Listed {
     /// Review E2: the set's notes, not hidden, while a set filter is on (the Notes pill and the first line).
     set_notes: Option<usize>,
     /// Note NS6: what **Mark {n} shown as intended** marks, built with the list so a frame only reads its length.
-    bulk: Arc<Vec<(IntendedKey, String)>>,
+    bulk: Arc<Vec<IntendedKey>>,
 }
 
 /// `filtered` at most once per change: keyed on the (cached) problems build, the filter and the hidden kinds. Also
@@ -389,8 +389,8 @@ enum Act {
     HideKind(Code, bool),
     /// Review E2: mark a row as intended or take the mark off: its key, on or off, and its name for the undo step.
     Mark(IntendedKey, bool, String),
-    /// Note NS6: mark every shown markable row.
-    MarkMany(Arc<Vec<(IntendedKey, String)>>),
+    /// Note NS6: the keys of the shown rows still to mark (`bulk_markable`).
+    MarkMany(Arc<Vec<IntendedKey>>),
     /// Review E10: Change shader…'s pick, for the set (by id).
     Shader(String, Shader),
 }

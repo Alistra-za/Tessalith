@@ -5426,7 +5426,7 @@ impl AppModel {
 
     /// Note NS6: mark every row of `rows` that is not marked yet, as one undo step. A key already marked is not written
     /// again.
-    pub fn mark_intended_many(&mut self, rows: &[(crate::sets_doc::IntendedKey, String)]) {
+    pub fn mark_intended_many(&mut self, rows: &[crate::sets_doc::IntendedKey]) {
         if self.mark_off_reason().is_some() {
             return;
         }
@@ -5435,8 +5435,8 @@ impl AppModel {
         };
         let todo: Vec<_> = rows
             .iter()
-            .map(|(k, _)| k.clone())
             .filter(|k| !doc.is_intended(k))
+            .cloned()
             .collect();
         if todo.is_empty() {
             return;

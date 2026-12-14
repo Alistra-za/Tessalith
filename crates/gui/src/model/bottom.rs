@@ -176,12 +176,12 @@ pub fn markable(level: Level, code: Option<Code>) -> bool {
         && code.is_none_or(|c| matches!(c.severity(), Severity::Warning | Severity::Info))
 }
 
-/// Note NS6: the shown rows **Mark {n} shown as intended** marks: `markable` ones with a key and no mark yet, each
-/// with its sentence as the name. Error rows have no key, so they are never in it.
-pub fn bulk_markable(rows: &[Problem]) -> Vec<(IntendedKey, String)> {
+/// Note NS6: the keys **Mark {n} shown as intended** writes: those of the shown rows that are `markable` and not
+/// marked. A row with no key (an Error code, a block) is never in it.
+pub fn bulk_markable(rows: &[Problem]) -> Vec<IntendedKey> {
     rows.iter()
         .filter(|p| !p.intended && markable(p.level, p.code))
-        .filter_map(|p| Some((p.mark.clone()?, p.shown().into_owned())))
+        .filter_map(|p| p.mark.clone())
         .collect()
 }
 

@@ -59,7 +59,7 @@ pub(crate) struct TomlFile {
     pub(crate) rev: u64,
 }
 
-/// Counts `TomlFile::touch` calls on this thread, for the tests that pin one touch per edit (Note NS6).
+// Counts `TomlFile::touch` calls on this thread, for the tests that pin one touch per edit (Note NS6).
 #[cfg(test)]
 thread_local! {
     pub(crate) static TOUCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
