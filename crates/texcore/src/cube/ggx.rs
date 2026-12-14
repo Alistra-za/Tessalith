@@ -95,8 +95,7 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
 /// One level at `roughness` at the base's size, texel centres, any face size: [`specular_chain`]'s prefilter with
 /// `sample::mip_chain` as its source, which also takes a size that is no power of two. Alpha goes through the same
 /// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. The source mips sum
-/// f32 taps, so values must stay far below `f32::MAX` (the engine clamps cube RGB to the half-float range first, Note
-/// NU6). Note NU4.
+/// f32 taps, so values must stay far below `f32::MAX` (the engine clamps cube RGB to ±2^123 first, Note NU6). Note NU4.
 pub fn prefilter_cube(base: &Cube, roughness: f32) -> Cube {
     prefilter_cube_with(base, roughness, 1.0)
 }

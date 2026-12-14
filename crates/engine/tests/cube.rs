@@ -1278,7 +1278,7 @@ fn export8(dir: &Path, sets: &[&str], out: &str) -> Vec<Vec<Vec<[u8; 4]>>> {
 }
 
 /// Review C1: exposure took a finite 1e38 cube to infinity, the GGX taps interpolated `inf - inf` and the NaN
-/// exported black. RGB is held to the half-float range after exposure (Note NU6), so the cube clips to white.
+/// exported black. RGB is held to a finite-safety bound after exposure (Note NU6), so the export clips it to white.
 #[test]
 fn an_exposed_cube_at_the_f32_limit_exports_white_not_black() {
     let d = tempfile::tempdir().unwrap();
@@ -1350,6 +1350,28 @@ fn opposite_extremes_stay_finite_through_resize_and_a_non_quarter_yaw() {
         };
         assert_eq!(export(2f32.powi(127)), export(2f32.powi(100)), "{sets:?}");
     }
+}
+
+/// A source brighter than the half-float limit (a sun at 1e6) keeps its whole energy into the blur, as the Gaussian
+/// did: the colour filters' finite-safety clamp leaves it alone, so the blur equals the blur of the unclamped cube
+/// bit for bit (a clamp at 65504 spread 15 times less light). Only the export clips.
+#[test]
+fn a_source_above_the_half_float_limit_keeps_its_energy_into_the_blur() {
+    let n = 16;
+    let faces = std::array::from_fn(|f| {
+        let mut img = Rgba32F::new(n, n, [0.0, 0.0, 0.0, 1.0]);
+        if f == 0 {
+            *img.at_mut(8, 8) = [1e6, 1e6, 1e6, 1.0];
+        }
+        img
+    });
+    let src = Cube { size: n, faces };
+    let want = engine::cube::sample::blur(&src, 0.35);
+    let mut got = src.clone();
+    filter::colour(&mut got, &CubemapSpec::default());
+    let got = engine::cube::sample::blur(&got, 0.35);
+    assert!(want.faces[0].at(9, 8)[0] > 1.0, "the neighbour is lit");
+    assert_bits(&got, &want, "blur 0.35 of a 1e6 texel");
 }
 
 /// Varying alpha through yaw, mirror, exposure and blur: with linear content, R equal to alpha and G to 1 - alpha,

@@ -4,7 +4,11 @@ use super::Cube;
 use crate::config::CubemapSpec;
 use crate::image::Rgba32F;
 use crate::ops::{game_gamma_to_linear, linear_to_game_gamma};
-use crate::quantize::HALF_MAX;
+
+/// 2^123, the finite-safety bound on cube RGB: the widest f32 sum on the cube path, a mip's 16 fetches at weights up
+/// to 1, stays at or below 2^127, under `f32::MAX`. Far above any real light, so the blur and mips keep a bright
+/// source's whole energy; only the export clips at the half-float limit (Note NU6).
+pub(crate) const FINITE_BOUND: f32 = f32::from_bits(0x7D00_0000);
 
 /// The cube turned `degrees` about world up, positive clockwise seen from above (Skyrim's heading sense: 90 moves
 /// east to south). 0 and any multiple of 360 return the input unchanged. A multiple of 90 copies texels (a bit-exact
@@ -119,18 +123,18 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// RGB held to `[-bound, bound]`; alpha and NaN untouched.
-pub(crate) fn clamp_rgb(c: &mut Cube, bound: f32) {
+/// RGB held to ±[`FINITE_BOUND`]; alpha and NaN untouched.
+pub(crate) fn clamp_rgb(c: &mut Cube) {
     for p in c.faces.iter_mut().flat_map(|f| &mut f.px) {
         for v in &mut p[..3] {
-            *v = v.clamp(-bound, bound);
+            *v = v.clamp(-FINITE_BOUND, FINITE_BOUND);
         }
     }
 }
 
-/// Apply the pinned filter order. RGB is held to the half-float range right after exposure, whatever the spec (Note
-/// NU6): no cube format stores more, and the blur and mip sums must stay finite. Every other step is skipped at its
-/// default, so a default spec leaves RGB within that range bit-identical.
+/// Apply the pinned filter order. RGB is held to ±[`FINITE_BOUND`] right after exposure, whatever the spec (Note
+/// NU6), so the blur and mip sums stay finite. Every other step is skipped at its default, so a default spec leaves
+/// RGB within that bound bit-identical.
 pub fn colour(c: &mut Cube, s: &CubemapSpec) {
     let gain = 2f32.powf(s.exposure as f32);
     let exposure = s.exposure != 0.0;
@@ -141,7 +145,7 @@ pub fn colour(c: &mut Cube, s: &CubemapSpec) {
         || s.saturation != 1.0
         || s.tint.is_some();
     if !exposure && clamp.is_none() && !display {
-        clamp_rgb(c, HALF_MAX);
+        clamp_rgb(c);
         return;
     }
     let (b, k, inv_m, sat) = (
@@ -157,7 +161,7 @@ pub fn colour(c: &mut Cube, s: &CubemapSpec) {
             if exposure {
                 rgb = rgb.map(|v| v * gain);
             }
-            rgb = rgb.map(|v| v.clamp(-HALF_MAX, HALF_MAX));
+            rgb = rgb.map(|v| v.clamp(-FINITE_BOUND, FINITE_BOUND));
             if let Some(h2) = clamp {
                 let l = luma(rgb);
                 if l > 0.0 {
