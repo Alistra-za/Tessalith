@@ -3202,45 +3202,58 @@ fn a_job_the_writer_dedupe_removes_is_no_reference() {
     assert_eq!(n.profile.resize_reference, Some((1024, 1024)));
 }
 
-/// A kept `side` px BC1 DDS at `path` that is not one 2D map: a cube (`cube`), or a DX10 file cut at byte 128.
-fn odd_dds(path: &Path, side: u32, cube: bool) {
+/// A kept `side` px BC1 DDS at `path` that is not one 2D map: a `cube`, a DX10 file cut at byte 128 (`short`), a DX10
+/// `array` of two slices (both present) or a DX10 `volume` (dimension 3D).
+fn odd_dds(path: &Path, side: u32, kind: &str) {
     use engine::dds::{dds_bytes, dds_bytes_cube, DdsDesc, ResolvedHeader};
     let desc = DdsDesc {
         width: side,
         height: side,
         format: engine::config::Format::Bc1,
         srgb: false,
-        header: if cube {
+        header: if kind == "cube" {
             ResolvedHeader::Legacy
         } else {
             ResolvedHeader::Dx10
         },
     };
     let face = [0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0].repeat((side as usize / 4).pow(2));
-    let bytes = if cube {
-        dds_bytes_cube(&desc, &vec![face; 6]).unwrap()
-    } else {
-        let all = dds_bytes(&desc, &[face]).unwrap();
-        all[..128].to_vec()
+    let put = |b: &mut [u8], at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let bytes = match kind {
+        "cube" => dds_bytes_cube(&desc, &vec![face; 6]).unwrap(),
+        "short" => dds_bytes(&desc, &[face]).unwrap()[..128].to_vec(),
+        "array" => {
+            let mut b = dds_bytes(&desc, std::slice::from_ref(&face)).unwrap();
+            put(&mut b, 140, 2);
+            b.extend_from_slice(&face);
+            b
+        }
+        "volume" => {
+            let mut b = dds_bytes(&desc, &[face]).unwrap();
+            put(&mut b, 132, 4);
+            b
+        }
+        other => panic!("{other}"),
     };
     std::fs::write(path, bytes).unwrap();
 }
 
 /// Note NS19: a kept DDS counts only when the DDS reader parses it as one 2D map, as decode does: a `_d` cube
-/// (its 512 px faces would read as a 6-face strip) and a DX10 file cut at byte 128 give no reference.
+/// (its 512 px faces would read as a 6-face strip), a DX10 file cut at byte 128, a DX10 array and a volume give no
+/// reference.
 #[test]
 fn a_kept_dds_that_decode_would_not_read_as_one_map_gives_no_reference() {
-    for cube in [true, false] {
+    for kind in ["cube", "short", "array", "volume"] {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("textures/a/foo_d.dds");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        odd_dds(&p, 512, cube);
+        odd_dds(&p, 512, kind);
         let (plan, ev) = compact_set(d.path(), "a", "", 0);
-        assert_eq!(normal_reference(&plan), Some((0, 0)), "cube {cube}");
+        assert_eq!(normal_reference(&plan), Some((0, 0)), "{kind}");
         assert_eq!(
             warnings(&ev, Code::ResizeNoReference).len(),
             1,
-            "cube {cube}: {ev:#?}"
+            "{kind}: {ev:#?}"
         );
     }
 }

@@ -4138,16 +4138,21 @@ impl Engine {
             }
         }
         // Audit 08b-2: an in-place run's own earlier output is no candidate, or each run would size from the last.
-        let candidates: Vec<&(String, PathBuf)> = kept_colour
+        let mut candidates: Vec<&(String, PathBuf)> = kept_colour
             .iter()
-            .filter(|(k, p)| {
-                wants.contains(k)
-                    && !has_slot1.contains(k)
-                    && !jobs
-                        .iter()
-                        .any(|j| j.set_key == *k && crate::dds::same_file(p, &j.output))
-            })
+            .filter(|(k, _)| wants.contains(k) && !has_slot1.contains(k))
             .collect();
+        if !candidates.is_empty() {
+            let mut outputs: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
+            for j in jobs.iter().filter(|j| wants.contains(&j.set_key)) {
+                outputs.entry(&j.set_key).or_default().push(&j.output);
+            }
+            candidates.retain(|(k, p)| {
+                !outputs
+                    .get(k.as_str())
+                    .is_some_and(|o| o.iter().any(|out| crate::dds::same_file(p, out)))
+            });
+        }
         let mut per_set: BTreeMap<&str, usize> = BTreeMap::new();
         for (k, _) in &candidates {
             *per_set.entry(k.as_str()).or_default() += 1;
