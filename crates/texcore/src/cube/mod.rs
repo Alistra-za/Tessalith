@@ -1,4 +1,5 @@
 //! Cube-map maths shared by the 3D preview, the cubemap pipeline and other tools (Notes DS1, HX5).
+pub mod ggx;
 pub mod latlong;
 pub mod rgbe;
 pub mod sample;
