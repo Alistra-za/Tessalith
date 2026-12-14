@@ -1824,8 +1824,11 @@ fn the_first_screen_leaves_out_what_another_widget_says() {
         all.push(coded(c, false));
         all.push(coded(c, true));
     }
-    let (rows, notes) = panel_problem_rows(&all, KEY, false);
+    let (rows, decide, notes) = panel_problem_rows(&all, KEY, false);
     assert_eq!(rows, vec![kept.clone()]);
+    // The Decide row is the Undecided card: it is no row, and the card's marks and Go to buttons read it (Note NS7).
+    assert_eq!(decide.len(), 1);
+    assert_eq!(decide[0].level, Level::Decide);
     // A note is any row of this texture that is not a panel problem (the Info row, and the coded rows whose code
     // is a note by `row_class`): counted, never listed.
     let this = |p: &&Problem| p.at == At::Texture(KEY.into());
@@ -1843,6 +1846,7 @@ fn the_first_screen_leaves_out_what_another_widget_says() {
     ];
     assert_eq!(panel_problem_rows(&loss, KEY, false).0.len(), 2);
     assert_eq!(panel_problem_rows(&loss, KEY, true).0.len(), 0);
+    assert_eq!(panel_problem_rows(&loss, KEY, true).1.len(), 0);
 }
 
 /// `texture_problems` keeps its slot by `Arc::ptr_eq` on the problem list, which only fires if `problems` hands out the
@@ -3873,7 +3877,7 @@ fn an_hdr_source_line_is_a_note_and_hides_no_problem_row() {
     own.code = Some(Code::FmtHdrSource);
     let mut also = problem_row("a problem that also names the HDR line");
     also.also = vec![Code::FmtHdrSource];
-    let (rows, notes) = panel_problem_rows(&[own, also.clone()], KEY, false);
+    let (rows, _, notes) = panel_problem_rows(&[own, also.clone()], KEY, false);
     assert_eq!(rows, vec![also], "listed as any problem row");
     assert_eq!(notes, 1, "the Info row is counted as a note");
 }

@@ -61,6 +61,8 @@ pub enum Action {
     OpenProblems(Option<SetTarget>),
     /// A row took the waiting Go to's focus: it is done.
     RevealTaken,
+    /// The Undecided card's Go to (Note NS7): open the field's group and focus it, as a Problems row's Go to does.
+    GoTo(&'static str),
 }
 
 /// Where the texture panel is drawn: the centre column, the 3D settings window, or the preview's 280 px strip.
@@ -1918,10 +1920,38 @@ struct ProblemSlot {
     /// The whole list the rows were taken from; holding it keeps its address from being reused for a new list.
     source: Arc<Vec<Problem>>,
     rows: Vec<Problem>,
-    /// `panel_groups::problem_levels(rows)`, built with them: a header reads it every frame.
+    /// `panel_groups::problem_levels` over the rows and the Decide rows, built with them: a header reads it every frame.
     groups: BTreeMap<PanelGroup, Level>,
+    /// The Undecided card's Go to buttons (Note NS7), built with the rows.
+    go_to: Vec<GoTo>,
     /// The "+{n} more" and notes lines, built with the rows.
     lines: ProblemLines,
+}
+
+/// One **Go to {field label}** of the Undecided card: the field a blocking code it names points at (`fix_field`).
+struct GoTo {
+    field: &'static str,
+    text: String,
+}
+
+/// The card's buttons: one per field the Decide rows' `also` codes point at. A row's own `code` is left out: its Problems
+/// row carries the Go to (Note NC5). LOSS-ALPHA-DATA is left out while the alpha question is open, as the question
+/// answers it (Note FM35).
+fn card_go_tos(decide: &[Problem], alpha_asked: bool) -> Vec<GoTo> {
+    let mut out: Vec<GoTo> = vec![];
+    for c in decide.iter().flat_map(|p| p.also.iter()) {
+        let Some(field) = panel_groups::fix_field(c.as_str()) else {
+            continue;
+        };
+        if (alpha_asked && *c == Code::LossAlphaData) || out.iter().any(|g| g.field == field) {
+            continue;
+        }
+        out.push(GoTo {
+            field,
+            text: format!("Go to {}", crate::model::bulk::field_label(field)),
+        });
+    }
+    out
 }
 
 /// The codes whose first-screen widget is not the problem row: the card's low-confidence line and the green line.
@@ -1934,7 +1964,8 @@ const SAID_ELSEWHERE: [Code; 3] = [
 ];
 
 /// This texture's problem rows (`panel_groups::is_panel_problem`, less what another widget says), the groups those
-/// rows point at with their worst level (`problem_levels`, for the header dots and the forced-open fill) and the lines
+/// rows and its Decide rows point at with their worst level (`problem_levels`, for the header dots and the forced-open
+/// fill), the Undecided card's Go to buttons (`card_go_tos`) and the lines
 /// under the rows (`problem_lines`), in the surface's slot. The slot is used while its key is the drawn one, the
 /// selection still is (or is not) that key, and its source list is `bottom::problems(model)` itself (`Arc::ptr_eq`:
 /// `problems` hands out the cached `Arc` until its key moves), so a frame neither rescans the list nor formats a line.
@@ -1958,8 +1989,9 @@ fn texture_problems(
     let alpha_asked = model
         .item(key)
         .is_some_and(|i| crate::model::items::alpha_asked(i).is_some());
-    let (rows, notes) = panel_problem_rows(&all, key, alpha_asked);
-    let groups = panel_groups::problem_levels(&rows);
+    let (rows, decide, notes) = panel_problem_rows(&all, key, alpha_asked);
+    let groups = panel_groups::problem_levels(rows.iter().chain(&decide));
+    let go_to = card_go_tos(&decide, alpha_asked);
     let target = (rows.len() > PROBLEM_ROWS)
         .then(|| problems_target(model, key))
         .flatten();
@@ -1970,18 +2002,25 @@ fn texture_problems(
         lines: problem_lines(rows.len(), notes, target),
         rows,
         groups,
+        go_to,
     });
     ctx.data_mut(|d| d.insert_temp(id, slot.clone()));
     slot
 }
 
-/// The first screen's rows of texture `key` out of the whole problem list, and its note count. Left out, besides notes
-/// (`is_panel_problem`): rows another widget of the first screen already says (TPC-T4-2, as `other_warnings` left them
-/// out), namely the Decide row (the Undecided card is it) and the `SAID_ELSEWHERE` codes; and, while the alpha question
+/// The first screen's rows of texture `key` out of the whole problem list, its Decide rows, and its note count. Left out
+/// of the rows, besides notes (`is_panel_problem`): rows another widget of the first screen already says (TPC-T4-2, as
+/// `other_warnings` left them out), namely the Decide row (the Undecided card is it, so it comes back as the second
+/// value, for its group marks and Go to buttons: Note NS7) and the `SAID_ELSEWHERE` codes; and, while the alpha question
 /// is open (`alpha_asked`), a LOSS-ALPHA-DATA row, which the question answers (Note FM35).
-pub fn panel_problem_rows(all: &[Problem], key: &str, alpha_asked: bool) -> (Vec<Problem>, usize) {
+pub fn panel_problem_rows(
+    all: &[Problem],
+    key: &str,
+    alpha_asked: bool,
+) -> (Vec<Problem>, Vec<Problem>, usize) {
     let has = |p: &Problem, c: Code| p.code == Some(c) || p.also.contains(&c);
     let mut rows = vec![];
+    let mut decide = vec![];
     let mut notes = 0;
     for p in all
         .iter()
@@ -1989,14 +2028,15 @@ pub fn panel_problem_rows(all: &[Problem], key: &str, alpha_asked: bool) -> (Vec
     {
         if !panel_groups::is_panel_problem(p) {
             notes += 1;
-        } else if p.level != Level::Decide
-            && !SAID_ELSEWHERE.iter().any(|c| has(p, *c))
+        } else if p.level == Level::Decide {
+            decide.push(p.clone());
+        } else if !SAID_ELSEWHERE.iter().any(|c| has(p, *c))
             && !(alpha_asked && has(p, Code::LossAlphaData))
         {
             rows.push(p.clone());
         }
     }
-    (rows, notes)
+    (rows, decide, notes)
 }
 
 /// The set `+{n} more` opens Problems on: the selected item's set view (a key-less set by its id), or another drawn
@@ -2037,11 +2077,12 @@ fn decision_box(
     ui: &mut egui::Ui,
     cx: &Ctx,
     decisions: &[Decision],
-    warnings: &[Warning],
     alpha: Option<AlphaPolicy>,
     likely: &[(Subtype, String)],
+    go_to: &[GoTo],
     actions: &mut Vec<Action>,
 ) {
+    let warnings = cx.warnings;
     // Note HI13: where the groups' grids start (a group's body is not indented, as the first screen's rows are not),
     // so the box's rows line up with theirs.
     let left = (!cx.compact).then(|| ui.max_rect().left());
@@ -2121,6 +2162,12 @@ fn decision_box(
                     }
                 }
                 ui.add_space(4.0);
+            }
+            // Note NS7: the block's fix is a field the panel has; the button says which, and the group's dot says where.
+            for g in go_to {
+                if ui.button(&g.text).clicked() {
+                    actions.push(Action::GoTo(g.field));
+                }
             }
         });
     if let Some(why) = &cx.edit_off {
@@ -2750,7 +2797,15 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 } else {
                     vec![]
                 };
-                decision_box(ui, &cx, &decisions, &warnings, alpha, &likely, &mut actions);
+                decision_box(
+                    ui,
+                    &cx,
+                    &decisions,
+                    alpha,
+                    &likely,
+                    &problems.go_to,
+                    &mut actions,
+                );
             }
             let asks_type = decisions
                 .iter()
@@ -2848,6 +2903,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             Action::OpenProblems(Some(target)) => model.open_set_problems(target),
             Action::OpenProblems(None) => model.open_problems(None),
             Action::RevealTaken => model.nav.reveal_field = None,
+            Action::GoTo(field) => model.go_to_field(key, field, ui.ctx().cumulative_pass_nr()),
         }
     }
 }
