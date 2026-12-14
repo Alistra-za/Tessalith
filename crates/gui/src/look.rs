@@ -21,7 +21,8 @@ pub fn pin_036_style(style: &mut egui::Style) {
     style.visuals.widgets = if style.visuals.dark_mode {
         widgets_036_dark()
     } else {
-        // Set, not multiplied: a view that fades a section on top of it fades once (Note NS3, from IN20).
+        // The alpha is the style's value for every disabled widget; `Ui::disable` multiplies the opacity on each
+        // call, so a section disabled inside a disabled one still fades twice (Note NS3, from IN20).
         style.visuals.disabled_alpha = LIGHT_DISABLED_ALPHA;
         widgets_036_light()
     };
@@ -732,6 +733,33 @@ mod tests {
             ));
             i = end;
         }
+    }
+
+    /// The json name field's form (`add_enabled` with a closure around `text_box`) takes the id and rect the plain
+    /// `add_enabled(.., TextEdit)` took: no child `Ui` shifts the auto-id or the layout.
+    #[test]
+    fn a_text_box_in_add_enabled_keeps_the_plain_widgets_id_and_rect() {
+        let (mut plain, mut boxed) = (String::new(), String::new());
+        let (mut a, mut b) = (None, None);
+        let ctx = egui::Context::default();
+        run(&ctx, screen(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Name");
+                let edit = egui::TextEdit::singleline(&mut plain).margin(TEXT_EDIT_MARGIN);
+                let r = ui.add_enabled(false, edit);
+                a = Some((r.id, r.rect));
+            });
+        });
+        run(&ctx, screen(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Name");
+                let edit = egui::TextEdit::singleline(&mut boxed).margin(TEXT_EDIT_MARGIN);
+                let r = ui.add_enabled(false, |ui: &mut egui::Ui| text_box(ui, edit));
+                b = Some((r.id, r.rect));
+            });
+        });
+        assert!(a.is_some());
+        assert_eq!(a, b);
     }
 
     #[test]

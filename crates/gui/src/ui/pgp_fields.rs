@@ -577,7 +577,8 @@ fn matching_body(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                         .data(|d| d.get_temp::<String>(id))
                         .unwrap_or_else(|| m.path.clone());
                     let size = egui::vec2(field_w, ui.spacing().interact_size.y);
-                    // `add_sized`'s layout, around `text_box`.
+                    // The grid cell must keep the placement `add_sized` gave the box (centred and justified in
+                    // a `field_w` cell); `text_box` has no sized form.
                     let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
                     let r = ui
                         .allocate_ui_with_layout(size, layout, |ui| {

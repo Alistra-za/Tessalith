@@ -126,17 +126,13 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(NAME_LABEL);
-        let r = ui
-            .add_enabled_ui(editable, |ui| {
-                crate::look::text_box(
-                    ui,
-                    egui::TextEdit::singleline(&mut t)
-                        .margin(crate::look::TEXT_EDIT_MARGIN)
-                        .hint_text(json_name(model))
-                        .desired_width(NAME_FIELD_WIDTH),
-                )
-            })
-            .inner;
+        let edit = egui::TextEdit::singleline(&mut t)
+            .margin(crate::look::TEXT_EDIT_MARGIN)
+            .hint_text(json_name(model))
+            .desired_width(NAME_FIELD_WIDTH);
+        let r = ui.add_enabled(editable, |ui: &mut egui::Ui| {
+            crate::look::text_box(ui, edit)
+        });
         let r = super::name_input(r, "JSON file name")
             .on_hover_text(if model.export_folder_chosen().is_some() {
                 format!("The PGPatcher JSON is written to {path}")

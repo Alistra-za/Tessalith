@@ -734,7 +734,7 @@ fn settings_save_refuses_a_link() {
 mod light_theme {
     use super::support::*;
     use eframe::egui::{self, accesskit::Role};
-    use egui_kittest::kittest::{by, Queryable};
+    use egui_kittest::kittest::{by, NodeT as _, Queryable};
     use egui_kittest::Harness;
     use sdc_gui::model::pbr_export::json_entries;
     use sdc_gui::model::AppModel;
@@ -918,6 +918,12 @@ mod light_theme {
     #[test]
     fn light_theme_disabled_text_has_more_contrast_in_textures() {
         let (_d, h) = texture_panel(egui::Theme::Light, true);
+        assert!(
+            h.get_by_role_and_label(Role::Button, LOCKED)
+                .accesskit_node()
+                .is_disabled(),
+            "premise: the button is off"
+        );
         let (glyph, fill) = glyph_over_fill(&h, Role::Button, LOCKED, LOCKED);
         let c = contrast(glyph, fill);
         assert!(c >= 3.0, "{LOCKED}: {glyph:?} over {fill:?} reads at {c}");
