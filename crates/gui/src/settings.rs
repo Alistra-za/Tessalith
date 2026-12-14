@@ -501,8 +501,10 @@ fn left_note(left: &Path) -> String {
     )
 }
 
-/// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. `None` when a side does not
-/// serialise or the result does not deserialise. `promote`, the archive a save is for, leads `[archives].recent`.
+/// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. The exception is the set lists
+/// (`group_collapsed`, each `problems_hidden` entry): the file's entries plus what `mine` added to `base` minus what it
+/// removed. `None` when a side does not serialise or the result does not deserialise. `promote`, the archive a save is
+/// for, leads `[archives].recent`.
 fn merge(
     base: &GuiSettings,
     mine: &GuiSettings,
@@ -553,7 +555,6 @@ fn merge(
                     let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                     out.insert(k.clone(), toml::Value::Table(table(a, b, d, &nested)));
                 }
-                // A table this window never had: its keys are all this window's additions, the file's stay (Note NW7).
                 (Some(toml::Value::Table(a)), None, Some(toml::Value::Table(d))) => {
                     let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                     out.insert(
@@ -561,14 +562,48 @@ fn merge(
                         toml::Value::Table(table(a, &toml::Table::new(), d, &nested)),
                     );
                 }
-                // A set both windows added to: without a base nothing was removed, so the lists join (Note NW7).
-                (Some(toml::Value::Array(a)), None, Some(toml::Value::Array(d)))
+                // The Problems hide table: per project, so a window that un-hid the last kind still merges (Note NW7).
+                (a, b, d) if path.is_empty() && k == "problems_hidden" => {
+                    fn tab<'a>(
+                        v: Option<&'a toml::Value>,
+                        none: &'a toml::Table,
+                    ) -> &'a toml::Table {
+                        v.and_then(toml::Value::as_table).unwrap_or(none)
+                    }
+                    let none = toml::Table::new();
+                    let hidden = table(
+                        tab(a, &none),
+                        tab(b, &none),
+                        tab(d, &none),
+                        &["problems_hidden"],
+                    );
+                    out.insert(k.clone(), toml::Value::Table(hidden));
+                }
+                // A set: the file's entries, plus what this window added, minus what it removed (Note NW7).
+                (a, b, d)
                     if (path.is_empty() && k == "group_collapsed")
-                        || path.first() == Some(&"problems_hidden") =>
+                        || path == ["problems_hidden"] =>
                 {
-                    let mut list = d.clone();
-                    list.extend(a.iter().filter(|x| !d.contains(x)).cloned());
-                    out.insert(k.clone(), toml::Value::Array(list));
+                    let items = |v: Option<&toml::Value>| {
+                        v.and_then(toml::Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let (a, b, d) = (items(a), items(b), items(d));
+                    let mut list: Vec<toml::Value> = d
+                        .into_iter()
+                        .filter(|x| a.contains(x) || !b.contains(x))
+                        .collect();
+                    for x in a.iter().filter(|x| !b.contains(x)) {
+                        if !list.contains(x) {
+                            list.push(x.clone());
+                        }
+                    }
+                    if list.is_empty() {
+                        out.remove(k);
+                    } else {
+                        out.insert(k.clone(), toml::Value::Array(list));
+                    }
                 }
                 (Some(a), _, _) => {
                     out.insert(k.clone(), a.clone());
@@ -949,16 +984,19 @@ mod tests {
         }
     }
 
-    fn hidden(key: &str, kind: &str) -> GuiSettings {
+    fn set(items: &[&str]) -> std::collections::BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hidden(key: &str, kinds: &[&str]) -> GuiSettings {
         let mut s = GuiSettings::default();
-        s.problems_hidden
-            .insert(key.into(), std::iter::once(kind.to_string()).collect());
+        s.problems_hidden.insert(key.into(), set(kinds));
         s
     }
 
-    fn collapsed(group: &str) -> GuiSettings {
+    fn collapsed(groups: &[&str]) -> GuiSettings {
         GuiSettings {
-            group_collapsed: std::iter::once(group.to_string()).collect(),
+            group_collapsed: set(groups),
             ..GuiSettings::default()
         }
     }
@@ -971,22 +1009,55 @@ mod tests {
         let m = merge(&base, &slots(&[("Q", 2)]), &slots(&[("P", 1)]), None).unwrap();
         assert_eq!(m.match_slots, slots(&[("P", 1), ("Q", 2)]).match_slots);
 
-        let m = merge(&base, &hidden("a", "x"), &hidden("b", "y"), None).unwrap();
-        let mut both = hidden("a", "x");
-        both.problems_hidden = both
-            .problems_hidden
-            .into_iter()
-            .chain(hidden("b", "y").problems_hidden)
-            .collect();
-        assert_eq!(m.problems_hidden, both.problems_hidden);
+        let m = merge(&base, &hidden("a", &["x"]), &hidden("b", &["y"]), None).unwrap();
+        assert_eq!(m.problems_hidden["a"], set(&["x"]));
+        assert_eq!(m.problems_hidden["b"], set(&["y"]));
 
-        let m = merge(&base, &collapsed("a"), &collapsed("b"), None).unwrap();
-        assert_eq!(m.group_collapsed.len(), 2);
-        assert!(m.group_collapsed.contains("a") && m.group_collapsed.contains("b"));
+        let m = merge(
+            &base,
+            &collapsed(&["a", "z"]),
+            &collapsed(&["b", "z"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(m.group_collapsed, set(&["a", "b", "z"]));
 
-        // The same project key on both sides: the lists join.
-        let m = merge(&base, &hidden("a", "x"), &hidden("a", "y"), None).unwrap();
-        assert_eq!(m.problems_hidden["a"].len(), 2);
+        let m = merge(
+            &base,
+            &hidden("a", &["x", "z"]),
+            &hidden("a", &["y", "z"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(m.problems_hidden["a"], set(&["x", "y", "z"]));
+    }
+
+    /// Note NW7 (C1): a saved un-collapse stays when a window that still held the group saves, and the other
+    /// window's entries survive, in both save orders. Catches a merge that restores the removed entry from the stale
+    /// window, or drops the other window's entry along with it.
+    #[test]
+    fn a_removed_set_entry_stays_removed_and_unrelated_entries_stay() {
+        let base = collapsed(&["A"]);
+        let (removed, added) = (collapsed(&[]), collapsed(&["A", "B"]));
+        // The window that removed A saves second: the file already holds B from the other.
+        let m = merge(&base, &removed, &collapsed(&["A", "B"]), None).unwrap();
+        assert_eq!(m.group_collapsed, set(&["B"]));
+        // The window that added B saves second: the file already lost A.
+        let m = merge(&base, &added, &collapsed(&[]), None).unwrap();
+        assert_eq!(m.group_collapsed, set(&["B"]));
+
+        let base = hidden("p", &["A"]);
+        let (removed, added) = (hidden("p", &[]), hidden("p", &["A", "B"]));
+        let m = merge(&base, &removed, &hidden("p", &["A", "B"]), None).unwrap();
+        assert_eq!(m.problems_hidden.get("p"), Some(&set(&["B"])));
+        let m = merge(&base, &added, &hidden("p", &[]), None).unwrap();
+        assert_eq!(m.problems_hidden["p"], set(&["B"]));
+        // The last kind un-hidden in this window (the table gone) with the file holding another project's.
+        let mut theirs = hidden("p", &["A"]);
+        theirs.problems_hidden.insert("q".into(), set(&["y"]));
+        let m = merge(&base, &GuiSettings::default(), &theirs, None).unwrap();
+        assert!(!m.problems_hidden.contains_key("p") || m.problems_hidden["p"].is_empty());
+        assert_eq!(m.problems_hidden["q"], set(&["y"]));
     }
 
     /// Note NW7: both windows add the same key to a table neither started with: this window's value wins, every
