@@ -5443,9 +5443,7 @@ impl AppModel {
         }
         let label = format!("Mark {} rows as intended", todo.len());
         self.edit_docs(&label, None, false, move |_, s| {
-            for k in &todo {
-                s.set_intended(k, true);
-            }
+            s.set_intended_many(&todo);
         });
     }
 

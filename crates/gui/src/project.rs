@@ -59,6 +59,12 @@ pub(crate) struct TomlFile {
     pub(crate) rev: u64,
 }
 
+/// Counts `TomlFile::touch` calls on this thread, for the tests that pin one touch per edit (Note NS6).
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TOUCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl TomlFile {
     pub(crate) fn open(path: PathBuf) -> TomlFile {
         let mut f = TomlFile {
@@ -99,6 +105,8 @@ impl TomlFile {
 
     /// An unsaved edit, made just before.
     pub(crate) fn touch(&mut self) {
+        #[cfg(test)]
+        TOUCHES.with(|n| n.set(n.get() + 1));
         self.dirty = true;
         self.update_user_dirty(&self.text());
         self.rev = crate::sets_doc::next_rev();

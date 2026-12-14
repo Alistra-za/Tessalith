@@ -558,6 +558,28 @@ fn fold_subject(subject: &str) -> String {
 
 /// Removes the entries `gone` matches. Only when the first one goes is the new first one tidied (`tidy_first`): a
 /// first entry that stays keeps its decor as written (final fix wave A5).
+fn push_intended(arr: &mut Array, key: &IntendedKey) {
+    let mut t = toml_edit::InlineTable::new();
+    t.insert("code", key.code.as_str().into());
+    t.insert("subject", key.subject.as_str().into());
+    t.insert("sentence", key.sentence.as_str().into());
+    // In a one-entry-per-line array the new entry takes its own line, indented as the last one; else it follows
+    // `, ` as `Array::push` would put it.
+    let line = arr
+        .iter()
+        .last()
+        .and_then(|v| v.decor().prefix()?.as_str())
+        .filter(|p| p.contains('\n'))
+        .map(str::to_string);
+    let mut v = Value::InlineTable(t);
+    if let Some(p) = line {
+        v.decor_mut().set_prefix(p);
+    } else if !arr.is_empty() {
+        v.decor_mut().set_prefix(" ");
+    }
+    arr.push_formatted(v);
+}
+
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
     let first_gone = arr.get(0).is_some_and(&gone);
     arr.retain(|v| !gone(v));
@@ -1662,27 +1684,26 @@ impl SetsDoc {
         self.edit_intended(|arr| {
             let had = arr.iter().any(has);
             if on && !had {
-                let mut t = toml_edit::InlineTable::new();
-                t.insert("code", key.code.as_str().into());
-                t.insert("subject", key.subject.as_str().into());
-                t.insert("sentence", key.sentence.as_str().into());
-                // In a one-entry-per-line array the new entry takes its own line, indented as the last one; else
-                // it follows `, ` as `Array::push` would put it.
-                let line = arr
-                    .iter()
-                    .last()
-                    .and_then(|v| v.decor().prefix()?.as_str())
-                    .filter(|p| p.contains('\n'))
-                    .map(str::to_string);
-                let mut v = Value::InlineTable(t);
-                if let Some(p) = line {
-                    v.decor_mut().set_prefix(p);
-                } else if !arr.is_empty() {
-                    v.decor_mut().set_prefix(" ");
-                }
-                arr.push_formatted(v);
+                push_intended(arr, key);
             } else if !on && had {
                 remove_entries(arr, has);
+            }
+        });
+    }
+
+    /// Mark every key of `keys` not marked yet: one array edit and one touch, entries and formatting as
+    /// `set_intended` writes them (Note NS6).
+    pub fn set_intended_many(&mut self, keys: &[IntendedKey]) {
+        self.edit_intended(|arr| {
+            let mut seen: BTreeSet<IntendedKey> = arr
+                .iter()
+                .filter_map(intended_of)
+                .map(|k| folded(&k))
+                .collect();
+            for key in keys {
+                if seen.insert(folded(key)) {
+                    push_intended(arr, key);
+                }
             }
         });
     }
@@ -2889,6 +2910,34 @@ fn is_id(t: &Table, lower: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn mark_key(n: usize) -> IntendedKey {
+        IntendedKey {
+            code: "CHAN-NOT-GRAY".into(),
+            subject: format!("texture:t/t{n:03}"),
+            sentence: format!("row {n}"),
+        }
+    }
+
+    /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
+    #[test]
+    fn a_bulk_mark_is_one_edit_with_the_single_marks_text() {
+        let d = tempfile::tempdir().unwrap();
+        let keys: Vec<_> = (0..200).map(mark_key).collect();
+        let mut one = SetsDoc::open(d.path());
+        one.set_intended(&keys[7], true);
+        let mut by_one = SetsDoc::open(d.path());
+        by_one.set_intended(&keys[7], true);
+        for k in &keys {
+            by_one.set_intended(k, true);
+        }
+        let before = crate::project::TOUCHES.with(|n| n.get());
+        one.set_intended_many(&keys);
+        let touches = crate::project::TOUCHES.with(|n| n.get()) - before;
+        assert_eq!(touches, 1, "one touch for 200 keys");
+        assert_eq!(one.intended().len(), 200, "the marked key is not doubled");
+        assert_eq!(one.f.text(), by_one.f.text(), "same entries and formatting");
+    }
 
     /// Review M7 (#58, Note BS11): a hash record written by hand as a standard `[project.cs_pbr_sha256]` table is
     /// compared like the inline form: an equal rewrite is no edit, and clearing it removes the table.
