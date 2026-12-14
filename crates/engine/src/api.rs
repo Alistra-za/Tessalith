@@ -4144,7 +4144,13 @@ impl Engine {
             .collect();
         if !candidates.is_empty() {
             let mut outputs: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
-            for j in jobs.iter().filter(|j| wants.contains(&j.set_key)) {
+            // Note HE7: a raw packing input writes nothing at its own output, so that path is no earlier output.
+            let writes = |j: &&ResolvedJob| !matches!(j.status, JobStatus::PackingInput { .. });
+            for j in jobs
+                .iter()
+                .filter(|j| wants.contains(&j.set_key))
+                .filter(writes)
+            {
                 outputs.entry(&j.set_key).or_default().push(&j.output);
             }
             candidates.retain(|(k, p)| {

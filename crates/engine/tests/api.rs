@@ -3311,6 +3311,36 @@ fn a_gloss_bake_follows_the_reference_after_the_writer_dedupe() {
     assert_eq!(bake.normal_profile.resize_reference, Some((1024, 1024)));
 }
 
+/// Note HE7, branch review round 2: a raw packing input writes nothing at its own output, so a kept `foo.dds` that
+/// the `helper.role=ao` placeholder job names as its output is still the slot-1 reference (1024, not a halved 512).
+#[test]
+fn a_packing_input_placeholder_does_not_hide_the_kept_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/a");
+    std::fs::create_dir_all(&t).unwrap();
+    bc1_dds_of(&t.join("foo.dds"), 2048);
+    ImageBuffer::from_fn(1024, 1024, |x, y| Rgb([x as u8, y as u8, 90]))
+        .save(t.join("foo.png"))
+        .unwrap();
+    ImageBuffer::from_fn(1024, 1024, |x, y| {
+        Rgb([128 + (x % 8) as u8, 128, 250 - (y % 4) as u8])
+    })
+    .save(t.join("foo_n.png"))
+    .unwrap();
+    let mut r = BatchRequest::new(
+        vec![d.path().join("textures")],
+        d.path().to_path_buf(),
+        Target::Vanilla,
+    );
+    r.recursive = true;
+    r.accept = AcceptSuggestions::High;
+    r.preset = Some("vanilla-compact".into());
+    r.overrides = vec![parse_set("file:**/foo.png.helper.role=ao").unwrap()];
+    let (_, ev) = run(r);
+    let f = engine::dds::read_dds(&std::fs::read(t.join("foo_n.dds")).unwrap()).unwrap();
+    assert_eq!((f.width, f.height), (1024, 1024), "{ev:#?}");
+}
+
 /// Note NS19, branch review C1: an in-place export's own earlier output is never the slot-1 reference. `foo.png` is
 /// typed `normal` by a PNG-only override, so its `foo.dds` output would read as a suffixless diffuse; counted, it
 /// would halve the normal again on each run.
