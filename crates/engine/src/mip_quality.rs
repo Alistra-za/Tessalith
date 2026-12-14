@@ -433,7 +433,11 @@ fn encoded(prep: &Prepared, i: usize, p: &Profile, a1: bool) -> ScoreResult<Vec<
         w,
         h,
         p,
-        &crate::encode::EncodeCtx { cancel: None, a1 },
+        &crate::encode::EncodeCtx {
+            cancel: None,
+            a1,
+            alpha_zero: prep.alpha_zero,
+        },
     )
     .map_err(|e| ("encode failed", format!("level {i}: {e}")))
 }
@@ -1605,6 +1609,76 @@ fn rgba16f_checks_the_smallest_level_on_both_isas_before_skipping_metrics() {
     }
 }
 
+/// Note NU2: the rebuild encodes with the job's alpha-0 route, so a parallax-on `_m` without source alpha is scored,
+/// not skipped as "rebuild mismatch".
+#[test]
+fn a_parallax_on_m_without_source_alpha_is_scored_not_a_rebuild_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in");
+    let out = dir.path().join("out");
+    let png = input.join("textures/a/iron_m.png");
+    fs::create_dir_all(png.parent().unwrap()).unwrap();
+    // Tests' `xc_fixture` clusters (tests/encode.rs): R and B per-block clusters on the p-bit a flat G does not want, G
+    // 255 on the top half and 0 on the bottom, so bc7e's mode 6 can decode alpha 1 where the exact-0 fix rewrites it.
+    let mut px = vec![[0u8; 3]; 64 * 64];
+    for (half, (seed, g)) in [(0x5C0C_2026u32, 255u8), (0x5C0C_2027, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut s = seed;
+        let mut next = move || {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 24) as i32
+        };
+        let centre = |d: i32| {
+            if g == 0 {
+                255 - 2 * (d % 16)
+            } else {
+                2 * (d % 16)
+            }
+        };
+        for k in 0..256 {
+            let (bx, by) = (k % 16 * 4, k / 16 * 4);
+            let c: [[i32; 2]; 2] = std::array::from_fn(|_| [centre(next()), centre(next())]);
+            for t in 0..16 {
+                let (x, y) = (t % 4, t / 4);
+                let v: [i32; 2] = match k % 4 {
+                    1 if x < 2 => c[0],
+                    0 | 1 => c[x / 2].map(|m| m + next() % 5 - 2),
+                    2 => c[0].map(|m| m + i32::from(next() % 3 == 0)),
+                    _ => c[0],
+                };
+                let (px_x, px_y) = (bx + x, by + y);
+                if (px_y < 32) == (half == 0) {
+                    px[px_y * 64 + px_x] = [v[0].clamp(0, 255) as u8, g, v[1].clamp(0, 255) as u8];
+                }
+            }
+        }
+    }
+    image::RgbImage::from_fn(64, 64, |x, y| image::Rgb(px[(y * 64 + x) as usize]))
+        .save(&png)
+        .unwrap();
+    let plan = plan(
+        &input,
+        &out,
+        "file:**/iron_m.png.subtype=complex_material;file:**/iron_m.png.alpha.parallax=true;file:**/iron_m.png.alpha.exact_opaque=false",
+    );
+    let job = named(&plan.jobs, "iron_m.dds").clone();
+    assert_eq!(job.profile.alpha.parallax, Some(true));
+    Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    let key = output_key(&out, &job.output);
+    let records = Manifest::at(&out).read().unwrap();
+    let record = output_record(&records, &out, &job.output)
+        .unwrap()
+        .raw
+        .clone();
+    let score = score_record(&job, &key, &record, prepare_job);
+    assert!(score.row.get("why").is_none(), "{}", score.row);
+    assert!(score.row["per_level"].is_array(), "{}", score.row);
+}
 fn without_dilation<T>(run: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {

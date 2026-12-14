@@ -35,6 +35,9 @@ pub struct EncodeCtx {
     /// BC7 bands take per-block direction weights (Note NL): [`a1_applies`] of the job, decided once per file before
     /// the mip loop. Off by default, so a profile-only caller encodes the stock route.
     pub a1: bool,
+    /// The job writes alpha 0 on a complex `_m` (`ops::complex_alpha_zero` of the profile and the source); `false` keeps
+    /// the profile-only route (Note NU2).
+    pub alpha_zero: bool,
 }
 
 impl EncodeCtx {
@@ -243,23 +246,27 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
 /// A complex `_m` written with alpha 0 (`complex_material`, parallax off, alpha kept: `ops::complex_alpha_zero`) takes A
 /// whatever `alpha.exact_opaque` says (BC7-O29 (e2), Note LR, LR18): the file has no opaque block, so A only ranks
 /// alpha in its alpha blocks, and bc7e keeps alpha 0 itself. The exact-0 fix after the encode then rewrites only a
-/// block whose alpha still decodes above 0 ([`bc7_opaque_fix`]). The route reads the profile only, so it holds for a
-/// parallax-off profile; a parallax-on `_m` whose source has no alpha channel (alpha 0 written, a policy warning) keeps
-/// the profile's A and has no fix, as before.
+/// block whose alpha still decodes above 0 ([`bc7_opaque_fix`]). A parallax-on `_m` whose source has no alpha
+/// takes the same route through `EncodeCtx::alpha_zero` (Note NU2).
 ///
 /// With `a1` (Note NL) each block takes its own direction weights ([`a1::tuple`]) through the weighted entry, with the
 /// band's tune minus its weights: an `alphaN` setting's N goes into the tuple's alpha weight instead.
-fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level, a1: bool) {
+fn encode_bc7_band(
+    b: &[[u8; 4]],
+    o: &mut [u8],
+    p: &Profile,
+    level: Bc7Level,
+    a1: bool,
+    alpha_zero: bool,
+) {
     let e = &p.encoder;
-    // The channel guard's A (Note LR, LR17), or the alpha-0 `_m` route.
-    // shortcut: reads the profile, not the source, so a parallax-on `_m` whose source has no alpha channel
-    // (alpha 0 written, AlphaParallaxNoAlpha) keeps the profile's A and gets no fix; thread `has_alpha` through
-    // `EncodeCtx` to cover it (BC7-C36). The pipeline always resolves `alpha.parallax` for an `_m` (policy sets it
-    // from the analysis unless explicit), so `zero_fix`'s `!= Some(true)` and this `== Some(false)` agree there.
+    // The channel guard's A (Note LR, LR17), or the alpha-0 `_m` route. The pipeline always resolves `alpha.parallax`
+    // for an `_m` (policy sets it from the analysis unless explicit), so `zero_fix`'s `!= Some(true)` and this
+    // `== Some(false)` agree there.
     let params = Bc7Params {
         level,
         perceptual: e.perceptual,
-        exact_opaque: p.alpha.exact_opaque || crate::ops::complex_alpha_zero(p, true),
+        exact_opaque: p.alpha.exact_opaque || alpha_zero || crate::ops::complex_alpha_zero(p, true),
     };
     // Resolved once per band, before the 64-block calls.
     let tune = bc7_tune(e);
@@ -288,13 +295,13 @@ fn encode_bc7_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, level: Bc7Level, a1
             }
         }
     }
-    bc7_opaque_fix(o, b, zero_fix(p));
+    bc7_opaque_fix(o, b, zero_fix(p) || alpha_zero);
 }
 
-fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool) {
+fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool, alpha_zero: bool) {
     let e = &p.encoder;
     match p.format {
-        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort), a1),
+        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort), a1, alpha_zero),
         f => {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
@@ -393,7 +400,7 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool) {
 }
 
 /// The exact-0 alpha fix is for the complex `_m` written with alpha 0 only; parallax on keeps the source alpha as
-/// data, byte for byte as before (DECISIONS AH1).
+/// data, byte for byte as before (DECISIONS AH1), unless the job has no source alpha (`EncodeCtx::alpha_zero`, Note NU2).
 fn zero_fix(p: &Profile) -> bool {
     p.subtype == Subtype::ComplexMaterial && p.alpha.parallax != Some(true)
 }
@@ -475,7 +482,7 @@ pub fn encode_level(
     p: &Profile,
     ctx: &EncodeCtx,
 ) -> Result<Vec<u8>, Cancelled> {
-    encode_level_with(input, w, h, p, ctx.a1, &|| ctx.cancelled())
+    encode_level_with(input, w, h, p, ctx.a1, ctx.alpha_zero, &|| ctx.cancelled())
 }
 
 /// `encode_level` with the cancellation probe as a closure (called before each band and at the end).
@@ -485,6 +492,7 @@ fn encode_level_with(
     h: u32,
     p: &Profile,
     a1: bool,
+    alpha_zero: bool,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u8>, Cancelled> {
     assert_eq!(
@@ -538,7 +546,7 @@ fn encode_level_with(
                 .zip(blocks.par_chunks(bw * BLOCK_TEXELS))
                 .filter(|_| go());
             let encode = |(o, b): (&mut [u8], &[[u8; 4]])| {
-                encode_band(b, o, p, a1);
+                encode_band(b, o, p, a1, alpha_zero);
             };
             match profile::capture() {
                 None => rows.for_each(encode),
@@ -1174,6 +1182,7 @@ fn guard_grass_corner(out: &mut [u8], blocks: &[[u8; 4]], w: u32, h: u32, p: &Pr
         p,
         Bc7Level::Slowest,
         false,
+        false,
     );
 }
 
@@ -1260,7 +1269,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let first_only = || calls.fetch_add(1, Ordering::Relaxed) == 0;
             assert_eq!(
-                encode_level_with(&input, 16, 16, &p, false, &first_only),
+                encode_level_with(&input, 16, 16, &p, false, false, &first_only),
                 Err(Cancelled),
                 "{fmt:?}"
             );
@@ -1271,7 +1280,7 @@ mod tests {
         let mut p = bc7_exact_profile();
         p.format = Format::Bc6hUf16;
         assert_eq!(
-            encode_level_with(&hdr, 8, 8, &p, false, &first_only),
+            encode_level_with(&hdr, 8, 8, &p, false, false, &first_only),
             Err(Cancelled)
         );
     }
@@ -1290,7 +1299,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let cancel = || calls.fetch_add(1, Ordering::Relaxed) == stop_at;
             assert_eq!(
-                encode_level_with(&input, 8, 8, &p, false, &cancel),
+                encode_level_with(&input, 8, 8, &p, false, false, &cancel),
                 Err(Cancelled),
                 "probe {stop_at}"
             );
@@ -1361,7 +1370,7 @@ mod tests {
             .collect();
         let blocks = gather_blocks(&px, 4, 8);
         let mut out = vec![0u8; 32];
-        encode_band(&blocks, &mut out, &p, false);
+        encode_band(&blocks, &mut out, &p, false, false);
         let top = out[..16].to_vec();
         assert!(
             grass_corner_ok(&out[16..], 12),
@@ -1369,7 +1378,7 @@ mod tests {
         );
         // A red block in the corner's place decodes to (1, -1, -1): far from unit length.
         let red = gather_blocks(&[[255, 0, 0, 12]; 16], 4, 4);
-        encode_band(&red, &mut out[16..], &p, false);
+        encode_band(&red, &mut out[16..], &p, false, false);
         assert!(!grass_corner_ok(&out[16..], 12));
         guard_grass_corner(&mut out, &blocks, 4, 8, &p);
         assert!(grass_corner_ok(&out[16..], 12));
@@ -1390,8 +1399,8 @@ mod tests {
             .find_map(|block| {
                 let mut l5 = [0; 16];
                 let mut l6 = [0; 16];
-                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow, false);
-                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest, false);
+                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow, false, false);
+                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest, false, false);
                 (!grass_corner_ok(&l5, 12) && l5 != l6).then_some((block, l5, l6))
             })
             .expect("the noisy block must fail the guard and distinguish L5 from L6");
@@ -1440,7 +1449,7 @@ mod tests {
 
     fn encode_blocks(b: &[[u8; 4]], p: &Profile) -> Vec<u8> {
         let mut out = vec![0u8; b.len() / BLOCK_TEXELS * p.format.block_bytes().unwrap()];
-        encode_band(b, &mut out, p, false);
+        encode_band(b, &mut out, p, false, false);
         out
     }
 

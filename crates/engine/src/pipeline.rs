@@ -281,6 +281,8 @@ pub(crate) struct Prepared {
     pub detail_ratio: Option<f64>,
     /// 6 for an encode or measure of a cube job (`dims` and `inputs` face-major), else 1.
     pub faces: usize,
+    /// The job writes alpha 0 on a complex `_m` (`ops::complex_alpha_zero` of the profile and the source; Note NU2).
+    pub alpha_zero: bool,
 }
 
 /// Source stamps (final review I7): the plan's decisions (alpha policy, sub-type facts, ...) hold only for the
@@ -421,7 +423,8 @@ fn prepare_then<T>(
         crate::helper::apply_fill(&mut img, &mut info, f, p).map_err(fail(Stage::Load))?;
     }
     let transfer = SourceTransfer::for_profile(&info, p);
-    if crate::ops::complex_alpha_zero(p, info.has_alpha) {
+    let alpha_zero = crate::ops::complex_alpha_zero(p, info.has_alpha);
+    if alpha_zero {
         // Constant, so every mip stays 0.
         for px in &mut img.px {
             px[3] = 0.0;
@@ -535,6 +538,7 @@ fn prepare_then<T>(
             source_peak,
             detail_ratio,
             faces: 1,
+            alpha_zero,
         },
         extra,
     ))
@@ -571,6 +575,7 @@ pub(crate) fn encode_levels(
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
         a1,
+        alpha_zero: prep.alpha_zero,
     };
     let flag = ectx
         .cancel
@@ -1406,6 +1411,77 @@ mod tests {
 
     /// The encode-input hook refuses a folder inside a protected root, one that does not exist yet and a `..` path
     /// included, and accepts its own temp folder. Catches a check that canonicalises only what exists.
+    /// `prepare` of a 32x32 complex `_m` with `sets` applied, its source with alpha `a` (`None`: no alpha channel).
+    fn prepared_m(dir: &Path, alpha: bool, sets: &[&str]) -> Prepared {
+        use crate::api::Engine;
+        use crate::config::Target;
+        use crate::events::VecSink;
+        let input = dir.join("textures/a/iron_m.png");
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        if alpha {
+            ::image::RgbaImage::from_fn(32, 32, |x, y| {
+                ::image::Rgba([x as u8 * 7, y as u8 * 5, 90, 10 + (x + y) as u8 * 3])
+            })
+            .save(&input)
+            .unwrap();
+        } else {
+            ::image::RgbImage::new(32, 32).save(&input).unwrap();
+        }
+        let mut req = BatchRequest::new(vec![input], dir.join("out"), Target::Cs);
+        for s in ["file:**/iron_m.png.subtype=complex_material"]
+            .into_iter()
+            .chain(sets.iter().copied())
+        {
+            req.overrides.push(crate::overrides::parse_set(s).unwrap());
+        }
+        let rep = Reporter::new(std::sync::Arc::new(VecSink::default()), "alpha-zero");
+        let plan = Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default())
+            .unwrap();
+        let job = &plan.jobs[0];
+        prepare(
+            job,
+            &CancelToken::default(),
+            &FileTracker::default(),
+            Keep::Encode,
+        )
+        .unwrap()
+    }
+
+    /// Note NU2 (guard): a source with alpha keeps it as height under parallax on; no alpha-0 route.
+    #[test]
+    fn a_parallax_on_m_with_source_alpha_takes_no_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let prep = prepared_m(
+            dir.path(),
+            true,
+            &["file:**/iron_m.png.alpha.parallax=true"],
+        );
+        assert!(!prep.alpha_zero);
+        let dir = tempfile::tempdir().unwrap();
+        let prep = prepared_m(
+            dir.path(),
+            false,
+            &["file:**/iron_m.png.alpha.parallax=true"],
+        );
+        assert!(
+            prep.alpha_zero,
+            "the control: no source alpha takes the route"
+        );
+    }
+
+    /// Note NU2 (guard): `alpha.policy = remove` writes alpha 255, so a no-alpha `_m` takes no route.
+    #[test]
+    fn a_removed_alpha_m_takes_no_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let prep = prepared_m(
+            dir.path(),
+            false,
+            &["file:**/iron_m.png.alpha.policy=remove"],
+        );
+        assert!(!prep.alpha_zero);
+    }
     #[test]
     fn the_encode_input_hook_refuses_a_protected_folder() {
         let tmp = tempfile::tempdir().unwrap();

@@ -665,6 +665,7 @@ fn a1_levels_cancel_and_follow_the_context() {
     let ctx = |a1, stop| EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(stop))),
         a1,
+        alpha_zero: false,
     };
     assert!(encode_level(&input, 64, 64, &p, &ctx(true, true)).is_err());
     let weighted = encode_level(&input, 64, 64, &p, &ctx(true, false)).unwrap();

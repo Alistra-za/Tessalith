@@ -157,6 +157,7 @@ pub(crate) fn prepare(
         source_peak: None,
         detail_ratio: None,
         faces: 6,
+        alpha_zero: false,
     };
     match keep {
         Keep::Encode => {

@@ -767,6 +767,7 @@ fn cancellation_stops_the_level() {
     let ctx = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(true))),
         a1: false,
+        alpha_zero: false,
     };
     let ldr = EncoderInput::Ldr(gradient(16, 16));
     assert!(encode_level(&ldr, 16, 16, &profile(Subtype::Diffuse), &ctx).is_err());
@@ -778,6 +779,7 @@ fn cancellation_stops_the_level() {
     let idle = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(false))),
         a1: false,
+        alpha_zero: false,
     };
     assert!(encode_level(&ldr, 16, 16, &profile(Subtype::Diffuse), &idle).is_ok());
 }
@@ -2273,6 +2275,44 @@ fn alpha_zero_m_with_a_off_keeps_alpha_and_g() {
     }
 }
 
+/// Note NU2: a parallax-on `_m` whose source has no alpha is written with alpha 0 (the pipeline zeroes it), so the job's
+/// `EncodeCtx::alpha_zero` gives it the alpha-0 route: A and the exact-0 fix. Without the flag the profile-only route
+/// (A off, no fix) leaves blocks whose alpha decodes above 0 (33 in the Task 6r report).
+#[test]
+fn a_parallax_on_m_without_source_alpha_keeps_alpha_zero() {
+    let ctx = EncodeCtx {
+        alpha_zero: true,
+        ..Default::default()
+    };
+    let (mut bad, mut zero) = (vec![], 0);
+    for effort in [
+        Effort::Ultrafast,
+        Effort::Fast,
+        Effort::Default,
+        Effort::Max,
+    ] {
+        let mut p = zero_m_profile(effort, false);
+        p.alpha.parallax = Some(true);
+        let work = preprocess(alpha_zero_m(false), &p);
+        for (l, level) in build_chain(&work, &p).iter().enumerate() {
+            let EncoderInput::Ldr(px) = to_encoder_input(level, &work, &p) else {
+                panic!("LDR input expected");
+            };
+            let (w, h) = (level.width, level.height);
+            let out = encode_level(&EncoderInput::Ldr(px.clone()), w, h, &p, &ctx).unwrap();
+            let (b, z, _) = zero_m_failures(&px, w, h, &out, &format!("{effort:?} mip {l}"));
+            bad.extend(b);
+            zero += z;
+        }
+    }
+    assert!(zero > 0, "the source holds no all-0 block to check");
+    assert!(
+        bad.is_empty(),
+        "{} failures, first: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(6)]
+    );
+}
 /// `rrefine`'s production Max refine (Note NN6) of `out`, the ISPC bases of `halves` (`width` wide, the source): each
 /// block's natural on its base, the mip's skip threshold over them in raster order, then per block the re-pick unless
 /// it skips, and the route's Max search.

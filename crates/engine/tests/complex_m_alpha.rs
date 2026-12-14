@@ -197,11 +197,19 @@ fn parallax_on_without_source_alpha_is_reported_and_writes_0() {
     );
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert!(warnings(&o).contains(&Code::AlphaParallaxNoAlpha));
-    // Parallax on skips the exact-0 BC7 fix (it keeps data alpha untouched), so bc7e's mode-6 p-bit may give 1: still
-    // at or below CS's 4/255 parallax-off bound.
-    for (l, lv) in alphas(d.path()).iter().enumerate() {
-        assert!(lv.iter().all(|&v| v <= 4), "mip {l}: {lv:?}");
-    }
+    assert_all_zero(d.path());
+    // Note NU2: the route does not lean on the channel guard's A.
+    let o = convert(
+        d.path(),
+        Target::Cs,
+        &[
+            SUB,
+            "file:**/iron_m.png.alpha.parallax=true",
+            "file:**/iron_m.png.alpha.exact_opaque=false",
+        ],
+    );
+    assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
+    assert_all_zero(d.path());
 }
 
 #[test]

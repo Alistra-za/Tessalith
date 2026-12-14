@@ -206,7 +206,11 @@ fn baseline(px: &[[u8; 4]], w: u32, h: u32, p: &Profile, a1: bool) -> Vec<u8> {
         w,
         h,
         p,
-        &EncodeCtx { cancel: None, a1 },
+        &EncodeCtx {
+            cancel: None,
+            a1,
+            alpha_zero: false,
+        },
     )
     .unwrap()
 }
