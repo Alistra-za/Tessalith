@@ -1708,11 +1708,18 @@ impl SetsDoc {
         });
     }
 
-    /// Whether `set_intended` can write: false while read-only, or when `[project] intended` is there but is not an
-    /// array (a hand-written value the app leaves as written).
+    /// Whether `[project]` is absent or a table. A scalar `project = "x"` parses, but nothing can be written under it.
+    pub fn project_is_table(&self) -> bool {
+        self.f.doc.get("project").is_none_or(|p| p.is_table_like())
+    }
+
+    /// Whether `set_intended` can write: false while read-only, when `project` is not a table, or when
+    /// `[project] intended` is there but is not an array (a hand-written value the app leaves as written).
     pub fn intended_editable(&self) -> bool {
         let stored = self.f.doc.get("project").and_then(|p| p.get("intended"));
-        !self.read_only() && stored.is_none_or(|i| i.as_array().is_some())
+        !self.read_only()
+            && self.project_is_table()
+            && stored.is_none_or(|i| i.as_array().is_some())
     }
 
     /// `[project] intended` as stored. `None` when absent or not an array.
@@ -2919,6 +2926,20 @@ mod tests {
         }
     }
 
+    /// Note NS6: a `project` that is not a table takes no mark.
+    #[test]
+    fn a_scalar_project_is_not_editable() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE_NAME), "project = \"bad\"\n").unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.read_only(), "valid TOML");
+        assert!(!s.intended_editable());
+        let before = s.f.text();
+        s.set_intended_many(&[mark_key(1)]);
+        assert_eq!(s.f.text(), before);
+    }
+
+    /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
     /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
     #[test]
     fn a_bulk_mark_is_one_edit_with_the_single_marks_text() {

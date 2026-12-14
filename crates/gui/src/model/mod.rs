@@ -5454,8 +5454,12 @@ impl AppModel {
         };
         self.sets_read_only_reason().or_else(|| {
             (!doc.intended_editable()).then(|| {
-                "sdc-project.toml's intended entry isn't a list: fix or delete it in the file first"
-                    .into()
+                if doc.project_is_table() {
+                    "sdc-project.toml's intended entry isn't a list: fix or delete it in the file first"
+                } else {
+                    "sdc-project.toml's project entry isn't a table: fix or delete it in the file first"
+                }
+                .into()
             })
         })
     }

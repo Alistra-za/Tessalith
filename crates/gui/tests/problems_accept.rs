@@ -593,3 +593,38 @@ fn with_item_warnings_again(mut m: AppModel, ws: &[engine::codes::Warning]) -> A
     m.open_problems(None);
     m
 }
+
+/// A `project` that is valid TOML but not a table: both Mark buttons are off with the reason, and nothing is written.
+#[test]
+fn marks_are_off_when_project_is_not_a_table() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let ws = [Warning::new(Code::ChanNotGray, "not grey")];
+    let mut m = with_item_warnings(d.path(), &ws);
+    assert!(m.save().is_ok());
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    std::fs::write(&file, "project = \"bad\"\n").unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let m2 = with_item_warnings_again(m, &ws);
+    assert_eq!(m2.sets_read_only_reason(), None, "the file reads");
+    let why = m2.mark_off_reason().expect("project is a string");
+    assert!(why.contains("project"), "{why}");
+    let before = std::fs::read(&file).unwrap();
+    let mut h = harness(m2);
+    h.run();
+    assert!(h
+        .get_by_label("Mark 1 shown as intended")
+        .accesskit_node()
+        .is_disabled());
+    assert!(h
+        .query_all_by_label_contains("Mark as intended: ")
+        .next()
+        .unwrap()
+        .accesskit_node()
+        .is_disabled());
+    h.get_by_label("Mark 1 shown as intended").click();
+    h.run();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(!h.state().can_undo());
+}
