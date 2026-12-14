@@ -587,7 +587,9 @@ fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// Whether `meta` (of `path` itself, links not followed) is a junction or directory symlink. On Windows the
 /// directory attribute of the link's own metadata says so without resolving the target.
 fn is_linked_dir(meta: &std::fs::Metadata, path: &Path) -> bool {
-    if !crate::publish::is_reparse_point(meta) {
+    // `is_symlink` is true only for name-surrogate reparse points (symlinks and junctions): a cloud placeholder or a
+    // dedup folder carries another tag and is walked as the plain folder it is.
+    if !meta.file_type().is_symlink() {
         return false;
     }
     #[cfg(windows)]
