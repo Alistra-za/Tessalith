@@ -449,9 +449,9 @@ fn an_explorer_drop_on_a_visible_card_clears_the_strip_and_stops_polling() {
         ..Default::default()
     });
     h.run_steps(2);
-    assert_eq!(
-        h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
-        Some(ROCK)
+    assert!(
+        h.state().1.drops.strip.is_none(),
+        "Note NS5: an Explorer drag shows no strip"
     );
     assert_eq!(counts(), (2, 2));
 

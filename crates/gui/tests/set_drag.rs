@@ -18,47 +18,79 @@ use support::*;
 
 const ROCK: &str = "landscape/rock01";
 
-/// Note JW2 (A4-2): files dragged from Explorer over a card show its empty slots; the strip goes when they leave.
-/// Wiring only: here the OS position is egui's pointer (`drop_pos` falls back without a viewport rect), so this passes
-/// whether `over` reads `at` or egui's hover. `sets_column::tests::files_from_explorer_place_the_strip_by_the_os_cursor`
-/// pins that.
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// "no file yet" is in the strip's captions only.
+fn strip_painted(h: &H) -> bool {
+    shapes(h)
+        .iter()
+        .any(|s| matches!(s, egui::Shape::Text(t) if t.galley.text().contains("no file yet")))
+}
+
+/// Note NS5 (reverses JW2's strip): a drop from Explorer opens the folder and never fills a slot, so the strip does
+/// not lie. A strip left from an in-app drag released off every card must not return either.
 #[test]
-fn files_dragged_from_explorer_over_a_card_show_its_empty_slots() {
+fn an_explorer_drag_over_a_card_shows_no_strip() {
+    use sdc_gui::model::Dialog;
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(pbr_opened_plain(d.path()));
     h.run();
     h.run();
     let card = card_of(&h, ROCK);
-    h.hover_at(card.center());
-    h.input_mut()
-        .hovered_files
-        .push(egui::HoveredFile::default());
-    h.run_steps(2);
-    assert_eq!(
-        h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
-        Some(ROCK)
-    );
-    let painted = h.state().1.drops.strip.as_ref().unwrap().1;
-    h.hover_at(painted.center());
-    h.run_steps(2);
+    let from = outside_sets(&h, "leaf.png").rect().center();
+    drag_over(&mut h, from, card.center(), egui::Modifiers::NONE);
     assert_eq!(
         h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
         Some(ROCK),
-        "the strip keeps its owner"
+        "premise: the in-app drag opens the strip"
     );
-    h.input_mut().hovered_files.clear();
+    h.event(egui::Event::PointerMoved(from));
     h.run_steps(2);
-    assert_eq!(h.state().1.drops.strip, None);
+    h.event(pointer_button(from, false, egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert_eq!(
+        h.state().1.drops.strip,
+        None,
+        "premise: released off every card"
+    );
+    let members = set_views(&h.state().0)
+        .into_iter()
+        .map(|v| (v.id, v.members))
+        .collect::<Vec<_>>();
     h.hover_at(card.center());
     h.input_mut()
         .hovered_files
         .push(egui::HoveredFile::default());
-    h.state_mut().1.drops.pending = Some(Pending::Refused("busy".into()));
+    for frame in 2..=4 {
+        h.step();
+        assert!(!strip_painted(&h), "frame {frame}: a strip painted");
+        assert_eq!(h.state().1.drops.strip, None, "frame {frame}: st.strip");
+    }
+    let path = h.state().0.root.clone().unwrap().join(LEAF);
+    let folder = path.parent().unwrap().to_owned();
+    h.input_mut().hovered_files.clear();
+    h.input_mut()
+        .dropped_files
+        .push(std::sync::Arc::new(Dropped(path)));
     h.step();
-    assert!(
-        h.state().1.drops.strip.is_none(),
-        "a pending modal blocks the strip on its opening frame"
-    );
+    assert!(matches!(&h.state().0.dialog, Some(Dialog::OpenUnsaved(p)) if p == &folder));
+    h.run_steps(2);
+    assert!(h.state().1.drops.pending.is_none(), "no set act fired");
+    let after = set_views(&h.state().0)
+        .into_iter()
+        .map(|v| (v.id, v.members))
+        .collect::<Vec<_>>();
+    assert_eq!(after, members);
 }
 
 #[test]

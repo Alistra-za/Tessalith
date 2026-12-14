@@ -3386,7 +3386,8 @@ fn pill(
                 egui::StrokeKind::Inside,
             );
         }
-        let strip = (over && !v.empty.is_empty()).then(|| {
+        // Note NS5: an Explorer drop opens the folder and fills no slot, so no strip is offered for it.
+        let strip = (over && !look.os_drag && !v.empty.is_empty()).then(|| {
             let clip = ui.clip_rect();
             let layer = egui::LayerId::new(
                 egui::Order::Foreground,
