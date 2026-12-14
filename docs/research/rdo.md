@@ -111,7 +111,8 @@ Tessalith resolves the format, sub-type and alpha policy first. A class shares o
 | Bc1Perceptual | 0.67 dB, no interval | `0x3f2767cf` / `0x3ffe3308` / `0x40858656` | BC1 colour with `remove` alpha under `encoder.perceptual` |
 | Bc1Data | 0.26 dB, no interval | `0x3f00e7cc` / `0x3f8046d0` / `0x400c9562` | BC1 `rmaos` with `remove` alpha, plain or `channel` |
 | Bc3ColourAlpha | 0.31 [0.21, 0.38] | `0x3e7ae4d5` / `0x3fb6cf75` / `0x400d9cb2` | BC3 colour with cutout, cutout-blend, blend or data alpha |
-| Bc7Data | 0.70 [0.53, 0.88] angle-dB | `0x3d927136` / `0x3e05aac3` / `0x3e957dbb` | BC7 `normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`, `rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data` |
+| Bc7Data | 0.63 dB RGBA, no interval | `0x3d927136` / `0x3e05aac3` / `0x3ecccccd` | BC7 `rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data` |
+| Bc7Normal | 0.70 [0.53, 0.88] angle-dB | `0x3d927136` / `0x3e05aac3` / `0x3f316b0c` | the eight BC7 normal sub-types, `normal` to `skin_detail` |
 
 The colour types are `diffuse`, `landscape_diffuse`, `pbr_albedo`, `skin_albedo`, `glow`, `pbr_subsurface`, `pbr_fuzz`, `pbr_emissive`, `subsurface_tint`, `backlight_tint` and `ui_sky`. The curves use opaque colour, cutouts and data alpha. The original data-alpha samples were `landscape_diffuse` (BC7), `pbr_subsurface` and `pbr_fuzz`. The BC7 normals curve uses 10 `normal`, 8 `landscape_normal` and 30 `pbr_normal` files.
 
@@ -143,7 +144,7 @@ Per subset: `cs-standard` alone 22.27 %, `vanilla-compact` alone 14.20 % (worst-
 
 Two flags. BC1 data has no stated budget, so colour PSNR stands in (angle means nothing for an `rmaos`). On `channel` BC1 the mean loss misleads: the RDO error is plain MSE, so it undoes part of the channel weighting. The mean drop is negative at low lambda (-0.12 dB at lambda 0.25) while red and blue lose 0.27 dB, and at lambda 4 the mean is 2.75 dB with red at 3.94 and blue at 3.08 while green stays flat.
 
-NL outputs (`nm`, the direction-weighted BC7 route) were measured against their angle budget: the pooled renormalised-angle ratio against the RDO-off `nm` baseline (n = 40: 30 `pbr_normal`, 10 `normal` with alpha removed), at the three shipped Bc7Data lambdas.
+NL outputs (`nm`, the direction-weighted BC7 route) were measured against their angle budget: the pooled renormalised-angle ratio against the RDO-off `nm` baseline (n = 40: 30 `pbr_normal`, 10 `normal` with alpha removed), at the three BC7 data lambdas shipped then (`Bc7Normal` has the same Light and Balanced bits today).
 
 | Level | Limit | Uniform RDO error | Weighted RDO error |
 |---|---|---|---|
@@ -156,6 +157,25 @@ Every cell is over its budget, and the best point inside +10 % (Balanced) saves 
 - `VERDICT: NR2 Bc1Perceptual PASS 20.2 3.00 dB`
 - `VERDICT: NR2 Bc1Data PASS 16.5 3.00 dB`
 - `VERDICT: NR2 nm neither`
+## Strong for BC7 data and normal maps (Note NS22)
+
+The first BC7 levels treated every BC7 data sub-type as one class, scored in pooled normal angle. Strong cost an `rmaos` 1.6 dB RGBA PSNR and a normal map 12 % more mean angle, less than the 2.5 to 3 dB the other classes spend, so the owner asked on 2026-12-13 for a stronger Strong. 3.5 splits the class: `Bc7Data` (`rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data`) is scored in PSNR and `Bc7Normal` (every BC7 normal sub-type) in mean angle. Light and Balanced keep their shipped lambdas for both.
+
+The NIF team ran the trial on 2026-12-13 with a build of `feat/encoder-fixes` (`eb39b7fea`) and a local-only lambda override, on the sweep's corpus: 30 `rmaos` scored as RGB and RGBA PSNR, 48 normal proxies scored as pooled mean angle against the RDO-off encode. Sizes use the Pack sizer (HC9, 64 KB linked blocks). S is the geometric mean saving over textures and A is the archive saving defined above. Each target is one confirmation run with no bootstrap interval.
+
+| Class | Target | Lambda (bits) | Loss | S | A |
+| --- | --- | --- | --- | ---: | ---: |
+| `Bc7Data` | before: shipped Strong | 0.292 (`0x3e957dbb`) | 1.601 dB RGBA, 1.756 dB RGB | 5.12 % | 4.53 % |
+| `Bc7Data` | **2.5 dB RGBA (shipped Strong)** | 0.4 (`0x3ecccccd`) | 2.507 dB RGBA, 2.701 dB RGB | 6.87 % | 6.14 % |
+| `Bc7Data` | 3.0 dB RGB | 0.434 (`0x3ede374a`) | 2.795 dB RGBA, 2.999 dB RGB | 7.42 % | 6.64 % |
+| `Bc7Normal` | before: shipped Strong | 0.292 (`0x3e957dbb`) | +11.96 % mean angle (0.981 angle-dB) | 12.12 % | 8.55 % |
+| `Bc7Normal` | +25 % mean angle | 0.556 (`0x3f0e5f5e`) | 1.933 angle-dB | 16.74 % | 12.41 % |
+| `Bc7Normal` | **+33 % mean angle (shipped Strong)** | 0.693 (`0x3f316b0c`) | 2.466 angle-dB (mean angle 0.920 to 1.223 degrees) | 18.88 % | 14.25 % |
+| `Bc7Normal` | +41 % mean angle | 0.820 (`0x3f51eeef`) | 2.966 angle-dB | 20.69 % | 15.85 % |
+
+Why these picks. A data map's RGBA loss is smaller than its RGB loss because the `rmaos` alpha carries data and barely moves, so the pick is the point where the RGBA loss reads 2.5 dB (`0x3ecccccd` is a measured grid point, 2.507 dB). Light and Balanced stay as shipped. Normals have no knee in the range: the curve keeps rising (the ratio is 2.20 at lambda 2), so the pick is a budget, +33 % in the middle of the three tested. Lambda is sensitive on `rmaos` past Strong (a 2 % change moves loss by about 0.07 dB), so treat 2.5 dB as 2.5 plus or minus 0.1.
+
+The raw runs (every grid point, the scripts and `analysis.md`) are in the NIF team's bench folder `bench/rdo-trial-2026-12-13`, outside this repository. Production changes: `RDO_ENCODE_ID` is `t5`, and `rdo.json` pins a Strong output for each class.
 ## How much longer does conversion take?
 
 These are release `sdc` ratios over **Off** on the Linux test VM under Wine, six cores. Both runs include loading, mips, encoding and writing. The figures are ratios of minimum wall times over three rounds, eight textures per class. They are presented as measured (RDO-C-R32).
