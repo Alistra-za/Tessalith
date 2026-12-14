@@ -26,7 +26,8 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// hand (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
 /// 5: `SourceInfo::stored_half` (Note NC3), so a cached half-float DDS entry is read again.
 /// 6: `ExrStoredStats::min` (Note NC16), the stored minima LOSS-CLAMP-HDR reads for a straight-alpha EXR.
-pub const ANALYSIS_VERSION: u32 = 6;
+/// 7: +inf alpha no longer counts as opaque (Note NW3), so a cached `Constant255` for such a source is read again.
+pub const ANALYSIS_VERSION: u32 = 7;
 
 const EXT: &str = "ent";
 
@@ -295,6 +296,18 @@ mod tests {
         assert_eq!((a2, i2, t2.as_deref()), (a.clone(), info, Some(&thumb)));
         let other = AnalysisStore::new(dir.path().into()).with_version(ANALYSIS_VERSION + 1);
         assert!(other.get_file(p, STAMP, h).is_none());
+    }
+
+    #[test]
+    fn an_entry_from_before_the_inf_alpha_fix_is_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        AnalysisStore::new(dir.path().into())
+            .with_version(6)
+            .put_file(p, STAMP, h, &a, info, None);
+        let now = AnalysisStore::new(dir.path().into());
+        assert!(now.get_file(p, STAMP, h).is_none());
     }
 
     /// 64 x 64 texels of two ramps: bytes that repeat, as a real thumbnail's do.

@@ -668,7 +668,8 @@ mod tests {
             .unwrap();
             assert_eq!(spec.swizzle.as_deref(), Some(s));
         }
-        assert!(parse_set("file:**/x.png.channels.swizzle=1010").is_ok());
+        let f = parse_set("file:**/x.png.channels.swizzle=1010").unwrap();
+        assert_eq!(f.value, Value::String("1010".into()));
     }
 
     const ROOT: &str = "C:/proj/textures";

@@ -274,8 +274,11 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
     // and is non-finite, so it sits in both counters: take it out of one, and require a finite 255 texel.
     let all_255 = hist.eq255 > inf255 && (hist.eq255 - inf255 + nonfinite[3]) as usize == count;
     let near_opaque = info.has_alpha && !is_low_alpha(ch[3].min);
+    // An alpha with no finite sample and a +inf one has no 255 texel to call constant; the zero low texels would
+    // otherwise read as speckle (Note NW3).
+    let only_inf_alpha = finite[3] == 0 && inf255 > 0;
     let speckled = info.has_alpha
-        && !(all_255 || near_opaque)
+        && !(all_255 || near_opaque || only_inf_alpha)
         && low_alpha_is_speck_noise(img.width as usize, img.height as usize, low_alpha, |i| {
             is_low_alpha(img.px[i][3])
         });
@@ -458,6 +461,11 @@ mod tests {
     fn plus_inf_with_an_opaque_texel_stays_constant255() {
         assert_eq!(alpha_of([f32::INFINITY, 1.0]), AlphaContent::Constant255);
         assert_eq!(alpha_of([f32::NAN, 1.0]), AlphaContent::Constant255);
+        assert_ne!(
+            alpha_of([f32::INFINITY, f32::INFINITY]),
+            AlphaContent::Constant255,
+            "no finite 255 texel"
+        );
     }
 
     #[test]

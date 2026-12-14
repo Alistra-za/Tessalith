@@ -322,8 +322,7 @@ fn unreadable_child(parent: &Path) -> String {
 /// `[files]` key does) takes the alias as its `rel`, `game_path` and output, and keeps its real `rel` in
 /// `real_rel`; its `path` (what is decoded) is unchanged. Call it right after discovery, before
 /// `canonicalise_outputs`. A refused alias leaves the file as it is (IN-ALIAS-INVALID), and so does a second key on a file that already took
-/// one (the first key in key order wins); a key that matches no file
-/// is IN-ALIAS-STALE.
+/// one (the first valid alias in key order wins); a key that matches no file is IN-ALIAS-STALE.
 pub fn apply_read_as(
     files: &mut [InputFile],
     root: &Path,
