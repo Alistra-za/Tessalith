@@ -484,7 +484,13 @@ pub fn problem_levels<'a>(
     for p in rows {
         for c in p.code.iter().chain(p.also.iter()) {
             if let Some(g) = fix_field(c.as_str()).and_then(panel_group) {
-                let worst = out.get(&g).map_or(p.level, |l| (*l).min(p.level));
+                // A Decide row is a blocker the user answers: its group's mark is the red blocker dot (LQ3).
+                let level = if p.level == Level::Decide {
+                    Level::Blocks
+                } else {
+                    p.level
+                };
+                let worst = out.get(&g).map_or(level, |l| (*l).min(level));
                 out.insert(g, worst);
             }
         }

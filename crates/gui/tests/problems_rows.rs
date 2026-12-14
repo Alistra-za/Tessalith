@@ -1188,18 +1188,64 @@ fn a_blocking_alpha_exact_off_m_marks_compression_and_goes_to_the_a_tick() {
         "fixture: it names ALPHA-EXACT-OFF-M: {row:?}"
     );
     let mut h = panel_harness(m, ROCK);
-    let marked = h.query_all_by_label_contains("Compression, ").any(|n| {
-        n.accesskit_node()
-            .label()
-            .is_some_and(|l| l.contains("has a problem"))
-    });
+    // The group starts closed (no forced fill), so the click has a group to open.
+    // The first draw opened the marked group (LQ5); the user's click closes it, so the Go to has a group to open.
+    h.get_by_label_contains("Compression, expanded").click();
+    h.run_steps(3);
+    let closed = h
+        .query_by_label_contains("Compression, collapsed")
+        .is_some();
+    // The dot is the red blocker dot, not the amber one (LQ3): its AccessKit label is the status.
+    let red = h.query_all_by_label("blocks export").count();
     let button = h.query_by_label("Go to Channel guard A").is_some();
-    assert_eq!((marked, button), (true, true), "(dot, button)");
+    assert_eq!(
+        (closed, red, button),
+        (true, 1, true),
+        "(closed, red dots, button)"
+    );
     h.get_by_label("Go to Channel guard A").click();
     h.run_steps(3);
     assert!(h
         .get_by_role_and_label(egui::accesskit::Role::CheckBox, "Channel guard A")
         .is_focused());
+}
+
+/// Note NS7 and LQ2: a plan wait locks the answers, not Go to.
+#[test]
+fn go_to_stays_clickable_while_the_answers_wait_for_the_plan() {
+    const ROCK: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    decide_all(&mut m);
+    for (f, v) in [
+        ("subtype", serde_json::json!("complex_material")),
+        ("alpha.policy", serde_json::json!("remove")),
+        ("alpha.exact_opaque", serde_json::json!(false)),
+    ] {
+        m.set_field(ROCK, f, v);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    m.hold_plan_results = true;
+    m.set_field(ROCK, "encoder.channel_guard.r", serde_json::json!(true));
+    assert!(m.plan_wait(), "fixture: the plan is pending");
+    let h = panel_harness(m, ROCK);
+    let go = h.get_by_role_and_label(egui::accesskit::Role::Button, "Go to Channel guard A");
+    assert!(!go.accesskit_node().is_disabled());
+}
+
+/// Note FM35: the alpha question answers LOSS-ALPHA-DATA, so its Decide row's `also` gives no "Go to Format".
+#[test]
+fn the_alpha_question_card_offers_no_go_to_format() {
+    let d = tempfile::tempdir().unwrap();
+    let m = leaf_asks_its_alpha(d.path());
+    let row = problems(&m)
+        .iter()
+        .find(|p| p.at == At::Texture(LEAF.into()) && p.level == Level::Decide)
+        .cloned()
+        .expect("leaf's Decide row");
+    assert!(row.also.contains(&Code::LossAlphaData), "fixture: {row:?}");
+    let h = panel_harness(m, LEAF);
+    assert!(h.query_by_label("Go to Format").is_none());
 }
 
 /// Guard (Note NC5): FMT-BC6H-SOURCE's Decide row is its own `code`, and its Problems row still goes to Format.

@@ -2072,7 +2072,8 @@ pub(super) fn waiting_button(
     }
 }
 
-/// The amber "Undecided" box: one control per decision, each writing an explicit answer.
+/// The amber "Undecided" box: one control per decision, each writing an explicit answer, then a Go to per field a
+/// blocking code names (Note NS7; centre panel only).
 fn decision_box(
     ui: &mut egui::Ui,
     cx: &Ctx,
@@ -2093,78 +2094,82 @@ fn decision_box(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.colored_label(AMBER, egui::RichText::new("Undecided").strong());
-            // Note FK2: the answers wait for the plan; the reason is the box's hover, so nothing moves.
-            if cx.edit_off.is_some() {
-                ui.disable();
-            }
-            for d in decisions {
-                match d {
-                    Decision::Subtype { suggested } => {
-                        subtype_decision(ui, cx, left, *suggested, likely, actions)
-                    }
-                    // Note HI7, HI13: the dropdown on the resolved type and Confirm, in the Alpha row's columns (the
-                    // strip keeps FM35's line); the engine's reason is the label's hover.
-                    Decision::AlphaMeaning => {
-                        if let Some(shown) = alpha {
-                            let id = egui::Id::unique(("alpha-decision", cx.key));
-                            let mut picked = None;
-                            let label = match left {
-                                Some(left) => decision_row(ui, left, "Alpha", |ui, _| {
-                                    picked = alpha_question(ui, id, shown, "", "");
-                                }),
-                                None => {
-                                    let line = ui.label(alpha_confirm_text(shown));
-                                    ui.horizontal(|ui| {
-                                        picked = alpha_question(ui, id, shown, "", "");
-                                    });
-                                    line
-                                }
-                            };
-                            if let Some(m) = message_of(warnings, Code::SugLowConfidence) {
-                                label.on_hover_text(m);
-                            }
-                            if let Some(p) = picked {
-                                actions.push(Action::Decide(Answer::Alpha(p)));
-                            }
-                        }
-                    }
-                    // Note GU2: no layout answer is left; the sub-type picker above is the way out.
-                    Decision::NotACubeSource => {
-                        ui.label(not_a_cube(Some(cx.job)));
-                    }
-                    Decision::Acknowledge(code) => {
-                        // Note FB8: the sentence, with the code on its hover.
-                        ui.label(egui::RichText::new(code_line(*code)).strong())
-                            .on_hover_text(code.as_str());
-                        if let Some(m) = message_of(warnings, *code) {
-                            ui.label(m);
-                        }
-                        if ui
-                            .button(crate::model::code_text::ack_label_for_texture(*code))
-                            .on_hover_text(code_line(*code))
-                            .clicked()
-                        {
-                            actions.push(Action::Decide(Answer::Acknowledge(*code)));
-                        }
-                    }
-                    // Note JF3: a block Acknowledge cannot clear: the sentence, the engine's message and, for a type
-                    // the mode does not have, the type picker. Any other such code names its fix in the sentence.
-                    Decision::Change(code) => {
-                        ui.label(egui::RichText::new(change_line(*code)).strong())
-                            .on_hover_text(code.as_str());
-                        if let Some(m) = message_of(warnings, *code) {
-                            ui.label(m);
-                        }
-                        if *code == Code::CfgUnavailable {
-                            // No likely-type buttons: this type is decided but blocked, not undecided (3d-T11-2).
-                            subtype_decision(ui, cx, left, None, &[], actions);
-                        }
-                    }
+            // Note FK2: the answers wait for the plan; the reason is the box's hover, so nothing moves. Go to is
+            // navigation, which a plan wait or a read-only file never blocks (LQ2), so it is drawn outside this scope.
+            ui.scope(|ui| {
+                if cx.edit_off.is_some() {
+                    ui.disable();
                 }
-                ui.add_space(4.0);
-            }
+                for d in decisions {
+                    match d {
+                        Decision::Subtype { suggested } => {
+                            subtype_decision(ui, cx, left, *suggested, likely, actions)
+                        }
+                        // Note HI7, HI13: the dropdown on the resolved type and Confirm, in the Alpha row's columns (the
+                        // strip keeps FM35's line); the engine's reason is the label's hover.
+                        Decision::AlphaMeaning => {
+                            if let Some(shown) = alpha {
+                                let id = egui::Id::unique(("alpha-decision", cx.key));
+                                let mut picked = None;
+                                let label = match left {
+                                    Some(left) => decision_row(ui, left, "Alpha", |ui, _| {
+                                        picked = alpha_question(ui, id, shown, "", "");
+                                    }),
+                                    None => {
+                                        let line = ui.label(alpha_confirm_text(shown));
+                                        ui.horizontal(|ui| {
+                                            picked = alpha_question(ui, id, shown, "", "");
+                                        });
+                                        line
+                                    }
+                                };
+                                if let Some(m) = message_of(warnings, Code::SugLowConfidence) {
+                                    label.on_hover_text(m);
+                                }
+                                if let Some(p) = picked {
+                                    actions.push(Action::Decide(Answer::Alpha(p)));
+                                }
+                            }
+                        }
+                        // Note GU2: no layout answer is left; the sub-type picker above is the way out.
+                        Decision::NotACubeSource => {
+                            ui.label(not_a_cube(Some(cx.job)));
+                        }
+                        Decision::Acknowledge(code) => {
+                            // Note FB8: the sentence, with the code on its hover.
+                            ui.label(egui::RichText::new(code_line(*code)).strong())
+                                .on_hover_text(code.as_str());
+                            if let Some(m) = message_of(warnings, *code) {
+                                ui.label(m);
+                            }
+                            if ui
+                                .button(crate::model::code_text::ack_label_for_texture(*code))
+                                .on_hover_text(code_line(*code))
+                                .clicked()
+                            {
+                                actions.push(Action::Decide(Answer::Acknowledge(*code)));
+                            }
+                        }
+                        // Note JF3: a block Acknowledge cannot clear: the sentence, the engine's message and, for a type
+                        // the mode does not have, the type picker. Any other such code names its fix in the sentence.
+                        Decision::Change(code) => {
+                            ui.label(egui::RichText::new(change_line(*code)).strong())
+                                .on_hover_text(code.as_str());
+                            if let Some(m) = message_of(warnings, *code) {
+                                ui.label(m);
+                            }
+                            if *code == Code::CfgUnavailable {
+                                // No likely-type buttons: this type is decided but blocked, not undecided (3d-T11-2).
+                                subtype_decision(ui, cx, left, None, &[], actions);
+                            }
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
+            });
             // Note NS7: the block's fix is a field the panel has; the button says which, and the group's dot says where.
-            for g in go_to {
+            // Only the centre panel takes the focus request, so the strip and the window offer no button.
+            for g in go_to.iter().filter(|_| cx.surface == Surface::Centre) {
                 if ui.button(&g.text).clicked() {
                     actions.push(Action::GoTo(g.field));
                 }
