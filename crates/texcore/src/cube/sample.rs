@@ -1,4 +1,4 @@
-//! Direction-space cube sampling: bilinear fetch across face edges, mip chains and cone blur.
+//! Direction-space cube sampling: bilinear fetch across face edges, mip chains and the GGX blur.
 use super::{dir_at, dir_to_face, Cube};
 use crate::image::Rgba32F;
 use rayon::prelude::*;
@@ -132,84 +132,18 @@ pub fn mip_chain(base: Cube, levels: usize) -> Vec<Cube> {
     chain
 }
 
-/// Cone blur: half-angle `amount` x 45 degrees (`amount` clamped to 0..=1), Gaussian weight with sigma = half the
-/// cone, sampled from the coarsest mip whose texel angle is at most a quarter of the cone. `amount` 0 (or NaN)
-/// returns the input.
-// shortcut: Gaussian cone blur, not GGX prefiltering; upgrade to a GGX split-sum chain if a CS PBR consumer of static cubes appears.
+/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.36 x amount)`, `amount` clamped to 0..=1 (Note NU6).
+pub fn blur_roughness(amount: f64) -> f32 {
+    (0.36 * amount.clamp(0.0, 1.0)).sqrt() as f32
+}
+
+/// A GGX lobe at roughness `sqrt(0.36 x amount)`, whose half-width at half maximum matches the Gaussian cone it
+/// replaced (Note NU6). `amount` 0, negative or NaN returns the input.
 pub fn blur(c: &Cube, amount: f64) -> Cube {
     if amount.is_nan() || amount <= 0.0 {
         return c.clone();
     }
-    let theta = (amount.min(1.0) * std::f64::consts::FRAC_PI_4) as f32;
-    // A face spans 90 degrees, so a level of size m has texels about (pi/2)/m wide. 1e-4 slack: at amount 1 the
-    // size-8 level sits exactly on the bound.
-    let fits = |m: u32| std::f32::consts::FRAC_PI_2 / m as f32 <= theta / 4.0 * 1.0001;
-    let level = (0..crate::dds::full_chain_len(c.size, c.size))
-        .take_while(|&k| fits((c.size >> k).max(1)))
-        .last()
-        .unwrap_or(0);
-    let coarse;
-    let src = if level == 0 {
-        c
-    } else {
-        coarse = mip_chain(c.clone(), level + 1).pop().unwrap();
-        &coarse
-    };
-    // Fixed (2R+1)^2 grid in the tangent plane, step theta/R: bounded cost, about two samples per source texel.
-    // Each entry: (cos a, sin a * ox / a, sin a * oy / a, weight).
-    const R: i32 = 8;
-    let sigma = theta / 2.0;
-    let mut table = Vec::new();
-    for j in -R..=R {
-        for i in -R..=R {
-            let (ox, oy) = (i as f32 * theta / R as f32, j as f32 * theta / R as f32);
-            let ang = (ox * ox + oy * oy).sqrt();
-            if ang > theta {
-                continue;
-            }
-            // sin(a)/a turns the flat angle grid into equal solid angle per sample.
-            let (sn, cs) = ang.sin_cos();
-            let jac = if ang == 0.0 { 1.0 } else { sn / ang };
-            let w = (-0.5 * (ang / sigma).powi(2)).exp() * jac;
-            table.push((cs, ox * jac, oy * jac, w));
-        }
-    }
-    let wsum: f32 = table.iter().map(|e| e.3).sum();
-    build(c.size, |f, x, y| {
-        let d = super::cube_dir(f, x, y, c.size);
-        // Orthonormal tangent basis around d.
-        let a = if d[0].abs() < 0.9 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        let t1 = normalize(cross(d, a));
-        let t2 = cross(d, t1);
-        let mut sum = [0.0f32; 4];
-        for &(cs, a, b, w) in &table {
-            let p = fetch(
-                src,
-                std::array::from_fn(|k| cs * d[k] + a * t1[k] + b * t2[k]),
-            );
-            for ch in 0..4 {
-                sum[ch] += w * p[ch];
-            }
-        }
-        sum.map(|v| v / wsum)
-    })
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn normalize(v: [f32; 3]) -> [f32; 3] {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    v.map(|c| c / n)
+    super::ggx::prefilter_cube(c, blur_roughness(amount))
 }
 
 #[cfg(test)]
@@ -392,15 +326,88 @@ mod tests {
     }
 
     #[test]
-    fn blur_zero_is_identity_and_blur_one_flattens() {
+    fn blur_zero_and_nan_are_identity_and_blur_one_flattens() {
         let c = arrow_cube(32);
         assert_eq!(blur(&c, 0.0), c);
+        assert_eq!(blur(&c, f64::NAN), c);
         let b = blur(&c, 1.0);
         for f in 0..6 {
             let (before, after) = (face_std(&c.faces[f]), face_std(&b.faces[f]));
-            // 1/3, not the brief's 1/4: on -Z the +Y and -Z white bands meet at one edge and form a band twice as
-            // wide, which a 22.5-degree sigma flattens to 0.26; the other faces reach 0.15-0.19 (Note DS3).
-            assert!(after < before / 3.0, "face {f}: {before} -> {after}");
+            eprintln!("face {f}: std ratio {}", after / before);
+            assert!(after < before / 2.0, "face {f}: {before} -> {after}");
         }
+    }
+
+    #[test]
+    fn a_constant_cube_stays_constant_under_blur() {
+        let k = [0.25, 0.5, 0.75, 1.0];
+        let c = cube_from(8, |_, _, _| k);
+        let b = blur(&c, 0.5);
+        for face in &b.faces {
+            for p in &face.px {
+                for ch in 0..4 {
+                    assert!((p[ch] - k[ch]).abs() < 1e-5, "{p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_near_zero_blur_is_finite_and_leaves_the_cube_alone() {
+        let c = cube_from(16, |f, x, y| {
+            let v = ((f as u32 * 31 + x * 7 + y * 13) % 17) as f32 / 4.0;
+            [v, 4.0 - v, v * 0.5, 0.25]
+        });
+        for amount in [1e-7, 1e-23, f64::MIN_POSITIVE] {
+            assert_eq!(blur(&c, amount), c, "amount {amount}");
+        }
+    }
+
+    #[test]
+    fn blur_keeps_alpha_like_the_gaussian_did() {
+        let a = 64.0 / 255.0;
+        let c = cube_from(16, |_, _, _| [0.3, 0.6, 0.9, a]);
+        let b = blur(&c, 0.6);
+        for p in b.faces.iter().flat_map(|f| &f.px) {
+            assert!((p[3] - a).abs() < 1e-5, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn blur_roughness_matches_the_hand_values() {
+        for (amount, want) in [(0.25, 0.3), (1.0, 0.6), (4.0, 0.6), (0.1, 0.036f64.sqrt())] {
+            let got = blur_roughness(amount);
+            assert!(
+                (got as f64 - want).abs() < 1e-6,
+                "{amount}: {got} vs {want}"
+            );
+        }
+    }
+
+    /// Half-width at half maximum, in degrees, of the reflected GGX lobe: the half vector's density
+    /// `a2 / ((a2 - 1) cos^2 + 1)^2` halves where `cos^2 = (1 - sqrt(2) a2) / (1 - a2)`, and the reflection doubles it.
+    fn ggx_hwhm_degrees(roughness: f64) -> f64 {
+        let a2 = roughness.powi(4);
+        let c2 = (1.0 - 2f64.sqrt() * a2) / (1.0 - a2);
+        2.0 * c2.sqrt().acos().to_degrees()
+    }
+
+    #[test]
+    fn the_blur_lobe_is_as_wide_as_the_old_gaussian() {
+        for amount in [0.25, 1.0] {
+            let ggx = ggx_hwhm_degrees(blur_roughness(amount) as f64);
+            let gauss = 0.5887 * amount * 45.0;
+            assert!(
+                (ggx - gauss).abs() < 0.1 * gauss,
+                "amount {amount}: GGX {ggx} deg, Gaussian {gauss} deg"
+            );
+        }
+    }
+
+    #[test]
+    fn blur_is_the_ggx_prefilter_at_the_mapped_roughness() {
+        let c = arrow_cube(32);
+        let want = super::super::ggx::prefilter_cube(&c, blur_roughness(0.35));
+        assert_eq!(blur(&c, 0.35), want);
     }
 }

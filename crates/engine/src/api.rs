@@ -1169,6 +1169,7 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             + rdo
     });
     // DECISIONS DS8: a cube holds every source plus three float cubes of its face size (base, blur copy, mip chain).
+    // Note NU6: the GGX blur also holds its source chain (a third of a cube) beside the base and its output.
     let cube = job.cube.as_ref().map_or(0, |c| {
         let others: u64 = c
             .sources
@@ -1179,7 +1180,15 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         let face = own.map_or(0, |src| {
             u64::from(crate::cube::layout::face_size(p, c.layout, src))
         });
-        others + 6 * (face * face * 16 * 3 + bc6h_reference_bytes(p, face as u32, face as u32))
+        let blur_chain = if p.cubemap.blur.is_some_and(|b| b > 0.0) {
+            face * face * 16 / 3
+        } else {
+            0
+        };
+        others
+            + 6 * (face * face * 16 * 3
+                + blur_chain
+                + bc6h_reference_bytes(p, face as u32, face as u32))
     });
     own.map_or(0, |d| bytes_at(&job.input, d))
         .max(dims.map_or(0, |(w, h)| input_bytes(w, h)))
@@ -5859,6 +5868,29 @@ mod tests {
         ));
         assert_eq!(face, 64);
         assert_eq!(job_bytes(&j), base + 6 * face * face * 16 * 3);
+    }
+
+    /// Note NU6: the GGX blur's source chain adds a third of a base cube to the three the cube already holds.
+    #[test]
+    fn a_blurred_cube_is_charged_its_source_chain() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "sky_b.png", (384, 64), Subtype::Cubemap);
+        j.cube = Some(crate::cube::CubeJob {
+            layout: CubeLayout::Hstrip,
+            sources: vec![crate::cube::CubeSource {
+                path: j.input.clone(),
+                stamp: None,
+                face: None,
+            }],
+        });
+        let plain = job_bytes(&j);
+        j.profile.cubemap.blur = Some(0.35);
+        let face = u64::from(crate::cube::layout::face_size(
+            &j.profile,
+            CubeLayout::Hstrip,
+            (384, 64),
+        ));
+        assert_eq!(job_bytes(&j), plain + 6 * (face * face * 16 / 3));
     }
 
     /// A cube job builds no tap tables (its faces use area resizing and a direction-space chain), so its estimate does

@@ -137,7 +137,7 @@ Every `cubemap.*` key (ranges and defaults on [Project config](Project-Config-Fi
 
 ### Blur
 
-`cubemap.blur` is a cone blur across the faces, so no seams show. There is none unless a style sets one.
+`cubemap.blur` is a GGX blur across the faces, the lobe Community Shaders' dynamic cubemaps use, so no seams show. There is none unless a style sets one.
 
 ### Colour
 

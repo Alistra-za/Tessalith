@@ -4,7 +4,7 @@ use super::{cube_dir, dir_at, sample, Cube};
 use crate::image::Rgba32F;
 use std::f32::consts::{PI, TAU};
 
-/// Direction of texel `(x, y)` of a face of `n` texels: the function a chain is driven by.
+/// Unit direction of texel `(x, y)` of a face of `n` texels: the function a chain is driven by.
 pub type DirFn<'a> = &'a (dyn Fn(usize, u32, u32, u32) -> [f32; 3] + Sync);
 
 /// CS's getSamplingVector takes the texel's corner (`ThreadID / size`, no + 0.5), Note GM2. render3d's chain uses it;
@@ -13,7 +13,8 @@ pub fn corner_dir(face: usize, x: u32, y: u32, n: u32) -> [f32; 3] {
     dir_at(face, x as f32 / n as f32, y as f32 / n as f32)
 }
 
-/// 2x2 box mips of one `size`² face down to 1x1, mip 0 included (render3d's `hdri::mip_chain`). Note NU4.
+/// 2x2 box mips of one `size`² face down to 1x1, mip 0 included (render3d's `hdri::mip_chain`). Panics unless
+/// `size` is a power of two and `face` holds `size`² texels. Note NU4.
 pub fn box_face_chain(face: &[[f32; 4]], size: u32) -> Vec<Vec<[f32; 4]>> {
     let mut n = size as usize;
     assert!(
@@ -43,7 +44,7 @@ pub fn box_face_chain(face: &[[f32; 4]], size: u32) -> Vec<Vec<[f32; 4]>> {
 }
 
 /// [`box_face_chain`] of each face, as cubes (the source of [`specular_chain`]). Panics unless `base.size` is a power
-/// of two. Named apart from `sample::mip_chain`, the solid-angle chain. Note NU4.
+/// of two (a face buffer of another length panics too). Named apart from `sample::mip_chain`, the solid-angle chain. Note NU4.
 pub fn box_chain(base: &Cube) -> Vec<Cube> {
     let faces: Vec<_> = base
         .faces
@@ -85,26 +86,32 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
         let r = l as f32 / last as f32;
         out.push(sample::build(base.size >> l, |f, x, y| {
             let n = base.size >> l;
-            prefilter(&src, dir(f, x, y, n), r, wt)
+            prefilter(&src, dir(f, x, y, n), r, wt, false)
         }));
     }
     out
 }
 
-/// One level at `roughness` (> 0) at the base's size, texel centres, any face size: [`specular_chain`]'s prefilter
-/// with `sample::mip_chain` as its source, which also takes a size that is no power of two. Note NU4.
+/// One level at `roughness` at the base's size, texel centres, any face size: [`specular_chain`]'s prefilter with
+/// `sample::mip_chain` as its source, which also takes a size that is no power of two. Alpha goes through the same
+/// lobe as colour (an `rgba8` cube may carry data in it). A lobe narrower than a quarter texel (half-width about
+/// `1.287 x roughness^2` rad) returns the base: bilinear taps that close to a texel centre read that texel, and
+/// `roughness^4` would underflow to a 0/0 PDF. Note NU4.
 pub fn prefilter_cube(base: &Cube, roughness: f32) -> Cube {
-    debug_assert!(roughness > 0.0, "roughness {roughness}");
+    let texel = PI / 2.0 / base.size as f32;
+    if 1.287 * roughness * roughness <= texel / 4.0 {
+        return base.clone();
+    }
     let levels = crate::dds::full_chain_len(base.size, base.size);
     let src = sample::mip_chain(base.clone(), levels);
     let wt = 4.0 * PI / (6 * base.size * base.size) as f32;
     sample::build(base.size, |f, x, y| {
-        prefilter(&src, cube_dir(f, x, y, base.size), roughness, wt)
+        prefilter(&src, cube_dir(f, x, y, base.size), roughness, wt, true)
     })
 }
 
-/// One texel: SpecularIrradianceCS.hlsl `main` with N = V = `n`.
-fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
+/// One texel: SpecularIrradianceCS.hlsl `main` with N = V = `n`. `keep_alpha` averages alpha like colour; off, it is 1.
+fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32, keep_alpha: bool) -> [f32; 4] {
     const SAMPLES: u32 = 16;
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = |a: [f32; 3], b: [f32; 3]| {
@@ -115,7 +122,6 @@ fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
         ]
     };
     let unit = |v: [f32; 3]| v.map(|c| c / dot(v, v).sqrt());
-    // computeBasisVectors
     let t = cross(n, [0.0, 1.0, 0.0]);
     let t = unit(if dot(t, t) < 1e-5 {
         cross(n, [1.0, 0.0, 0.0])
@@ -125,9 +131,8 @@ fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
     let s = unit(cross(n, t));
     let a2 = (r * r).powi(2);
     let last = src.len() - 1;
-    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+    let (mut sum, mut weight) = ([0.0f32; 4], 0.0f32);
     for i in 0..SAMPLES {
-        // sampleHammersley + sampleGGX
         let (u1, u2) = (
             i as f32 / SAMPLES as f32,
             i.reverse_bits() as f32 * 2.328_306_4e-10,
@@ -151,12 +156,13 @@ fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
         let hi = (lo + 1).min(last);
         let (a, b) = (sample::fetch(&src[lo], li), sample::fetch(&src[hi], li));
         let f = mip - lo as f32;
-        for k in 0..3 {
+        for k in 0..4 {
             sum[k] += (a[k] + (b[k] - a[k]) * f) * cos_li;
         }
         weight += cos_li;
     }
-    [sum[0] / weight, sum[1] / weight, sum[2] / weight, 1.0]
+    let alpha = if keep_alpha { sum[3] / weight } else { 1.0 };
+    [sum[0] / weight, sum[1] / weight, sum[2] / weight, alpha]
 }
 
 #[cfg(test)]
@@ -230,6 +236,19 @@ mod tests {
             })
             .collect();
         assert!(frac[1] < frac[3], "{frac:?}");
+        // The brightest texel of level 1 is the one over the lit texel, on its own face, and it is spread below the
+        // plain box mean (0.25): a box-only chain or a permuted face puts it elsewhere or at 0.25.
+        let l1 = &chain[1];
+        let (mut best, mut at) = (0.0f32, (0, 0, 0));
+        for (f, face) in l1.faces.iter().enumerate() {
+            for (i, p) in face.px.iter().enumerate() {
+                if p[0] > best {
+                    (best, at) = (p[0], (f, i as u32 % 8, i as u32 / 8));
+                }
+            }
+        }
+        assert_eq!(at, (0, 2, 3), "peak at {at:?} = {best}");
+        assert!(best < 0.25, "{best}");
     }
 
     #[test]
@@ -300,37 +319,40 @@ mod tests {
         let b = &chain[1];
         assert_eq!(b.size, 4);
         assert_eq!(a.size, 8);
-        // Different sizes: compare the cube's mean colour, which a swapped roughness would move.
-        let mean = |c: &Cube| {
-            let n = (6 * c.size * c.size) as f32;
-            c.faces
-                .iter()
-                .flat_map(|f| &f.px)
-                .map(|p| p[0])
-                .sum::<f32>()
-                / n
-        };
-        assert!(
-            (mean(&a) - mean(b)).abs() < 0.05,
-            "{} {}",
-            mean(&a),
-            mean(b)
-        );
+        // Different sizes: each chain texel against the mean of the 2x2 prefiltered texels over it, on every face. A
+        // swapped roughness or a permuted face moves them by far more than the source-chain difference.
+        for f in 0..6 {
+            for y in 0..4usize {
+                for x in 0..4usize {
+                    let at = |dx: usize, dy: usize| a.faces[f].px[(2 * y + dy) * 8 + 2 * x + dx][0];
+                    let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0;
+                    let want = b.faces[f].px[y * 4 + x][0];
+                    assert!(
+                        (mean - want).abs() < 0.1,
+                        "face {f} ({x}, {y}): {mean} {want}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_tiny_roughness_returns_the_input_texel_for_texel() {
-        // Noise, so a half-texel shift of the sampling direction (corner instead of centre) shows at once.
+    fn a_lobe_narrower_than_a_texel_returns_the_input_even_at_the_underflow_limit() {
         let c = seeded(16, |f, x, y| {
             std::array::from_fn(|k| hash(f, x, y, k as u32))
         });
-        let out = prefilter_cube(&c, 0.01);
-        for (f, (a, b)) in out.faces.iter().zip(&c.faces).enumerate() {
-            for (i, (p, q)) in a.px.iter().zip(&b.px).enumerate() {
-                for k in 0..3 {
-                    assert!((p[k] - q[k]).abs() < 0.1, "face {f} texel {i}: {p:?} {q:?}");
-                }
-            }
+        // roughness^4 underflows to 0 at 1e-12 (a 0/0 PDF without the guard).
+        for r in [0.01, 1e-4, 1e-12, 0.0] {
+            assert_eq!(prefilter_cube(&c, r), c, "roughness {r}");
+        }
+    }
+
+    #[test]
+    fn prefilter_cube_keeps_a_constant_alpha() {
+        let k = [0.25, 0.5, 0.75, 64.0 / 255.0];
+        let out = prefilter_cube(&seeded(8, |_, _, _| k), 0.3);
+        for p in out.faces.iter().flat_map(|f| &f.px) {
+            assert!((p[3] - k[3]).abs() < 1e-6, "{p:?}");
         }
     }
 }
