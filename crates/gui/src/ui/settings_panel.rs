@@ -815,6 +815,9 @@ pub(super) fn weighting_combo(
     (picked, r)
 }
 
+/// Note NS9: the hover text of one entry of the mixed Effort row, by rung.
+pub(super) type RungHover<'a> = Option<&'a dyn Fn(&str) -> String>;
+
 /// Shown on an entry no selected texture can take.
 const NO_REACH_HOVER: &str = "None of the selected textures can take this";
 
@@ -828,7 +831,7 @@ pub(super) fn reach_combo(
     current: &Value,
     reach: &[(String, Value, usize)],
     total: usize,
-    (mixed, busy): (bool, bool),
+    (mixed, busy, rung_hover): (bool, bool, RungHover),
 ) -> (Option<Value>, egui::Response) {
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
@@ -858,6 +861,21 @@ pub(super) fn reach_combo(
                 } else {
                     None
                 };
+                // Note NS9: the mixed Effort row's hover is built from the plan when it is shown.
+                if let (Some(f), true) = (rung_hover, on || *k == 0) {
+                    let rung = v.as_str().unwrap_or_default();
+                    let r = r
+                        .on_hover_ui(|ui| {
+                            ui.label(f(rung));
+                        })
+                        .on_disabled_hover_ui(|ui| {
+                            ui.label(f(rung));
+                        });
+                    if on && r.clicked() && v != current {
+                        picked = Some(v.clone());
+                    }
+                    continue;
+                }
                 // An entry that reaches nothing stays off after the plan too, so waiting is no reason for it.
                 let r = match (on, hover) {
                     (false, _) if *k == 0 => r.on_disabled_hover_text(NO_REACH_HOVER),

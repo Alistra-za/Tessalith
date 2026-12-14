@@ -857,7 +857,7 @@ fn a_bulk_bc1_search_skips_other_formats() {
         Some("Effort: written to 2 of 3; locked on 1 of 3: BC1 and BC3 only")
     );
     // The bulk panel reaches this field through its Effort row (Note JI4); BC1 and BC3 read different fields, so that row
-    // reads "Formats differ" here (`effort_search::bulk_effort_follows_the_shared_field`).
+    // writes through `apply_bulk_effort` here (`effort_search::bulk_effort_max_skips_bc1_and_uncompressed_with_reasons`).
 }
 
 /// Review C8: a write that reaches some textures and not others leaves the row mixed, at once (the plan is still

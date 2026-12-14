@@ -1,12 +1,12 @@
 //! M6 Track F3a (design `2026-10-13-sdc-m6-f3a-design.md`): the multi-selection, the bulk edit plan and its
 //! commands. No egui types.
 use super::fields::{
-    all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    format_option_lock, hidden_reason, is_weighting, landscape_bc1_lock, no_effect_reason,
-    requested_pair, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS,
-    FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
-    WEIGHTING,
+    all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
+    filter_option_lock, format_option_lock, hidden_reason, is_weighting, landscape_bc1_lock,
+    no_effect_reason, requested_pair, views_of, weighting_option_lock, weighting_options,
+    weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
+    EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD,
+    NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -773,6 +773,53 @@ pub fn plan_bulk_edit(
         .collect()
 }
 
+/// Note NS9: the rungs the Effort row offers over mixed formats, shared by every format that has them. `ultrafast`
+/// (BC7 and BC6H only) is not one.
+pub const EFFORT_RUNGS: [&str; 3] = ["fast", "default", "max"];
+
+/// The rung's label ("Fast", "Default", "Max").
+pub fn effort_rung_label(rung: &str) -> &'static str {
+    super::labels::effort_choice("encoder.effort", rung).map_or("", |c| c.1)
+}
+
+/// Note NS9: what a bulk Effort pick of `rung` does to each of `keys`: each texture takes its own format's field
+/// (`effort_write`), and one without the rung, without a search or in a locked slot is skipped with its reason.
+pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(String, Change)> {
+    let locked = locked_items(m);
+    keys.iter()
+        .map(|k| {
+            let why = match (locked.get(k), m.item(k).and_then(|i| i.job.as_ref())) {
+                (Some(lock), _) => Some(lock.clone()),
+                (None, None) => Some(NO_SETTINGS.to_string()),
+                (None, Some(j)) => effort_write(&j.profile, rung).err(),
+            };
+            (k.clone(), why.map_or(Change::Write, Change::Skip))
+        })
+        .collect()
+}
+
+/// Note NS9: the hover of one rung of the mixed Effort row: "applies to {k} of {n}", then a "locked on" line per skip
+/// reason (Note LM11). Built when the entry is hovered.
+pub fn effort_rung_hover(m: &AppModel, keys: &[String], rung: &str) -> String {
+    let mut skipped: Vec<(String, usize)> = vec![];
+    let mut applies = 0;
+    for (_, c) in plan_bulk_effort(m, keys, rung) {
+        match c {
+            Change::Write => applies += 1,
+            Change::Skip(r) => match skipped.iter_mut().find(|e| e.0 == r) {
+                Some(e) => e.1 += 1,
+                None => skipped.push((r, 1)),
+            },
+        }
+    }
+    let mut s = format!("applies to {applies} of {}", keys.len());
+    if !skipped.is_empty() {
+        s.push('\n');
+        s.push_str(&skipped_lines(&skipped, keys.len()));
+    }
+    s
+}
+
 /// One row of the bulk panel (F3a D2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkField {
@@ -788,7 +835,8 @@ pub struct BulkField {
     pub skipped: Vec<(String, usize)>,
     pub total: usize,
     /// Note JI4 (spec 4.6): the Effort row over textures whose formats read different search fields (BC1 and BC3
-    /// count as different): nothing is offered, and the row says to edit one format at a time.
+    /// count as different). Note NS9: it offers `EFFORT_RUNGS` in `option_reach`, and a pick goes through
+    /// `AppModel::apply_bulk_effort`, not through `field`.
     pub formats_differ: bool,
     /// E14: the fields whose locks depend on the value (mip filter, the weightings, Format, DDS tag) list every option
     /// they offer here: its label, its exact write value and the textures that write reaches (`Change::Write` of
@@ -799,10 +847,10 @@ pub struct BulkField {
 impl BulkField {
     /// The note column: "— mixed", then "applies to K of N", or, on a value-dependent row, the options grouped by
     /// equal reach ("Box: 4 of 4 · Tent, Mitchell: 1 of 4", two groups at most, then "others vary"); nothing when the
-    /// formats differ (the control cell says why).
+    /// formats differ (one plain count, as each rung's hover gives its own).
     pub fn note(&self) -> String {
         if self.formats_differ {
-            return String::new();
+            return format!("applies to {} of {}", self.applies, self.total);
         }
         let mut parts = vec![];
         if self.value.is_none() && self.applies > 0 {
@@ -896,7 +944,31 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         match read.as_slice() {
             [f] => rows[n].field = f,
             [] => {}
-            _ => rows[n].formats_differ = true,
+            _ => {
+                // Note NS9: mixed formats offer the shared rungs; each option's reach is what `apply_bulk_effort` writes.
+                let row = &mut rows[n];
+                row.formats_differ = true;
+                row.option_reach = EFFORT_RUNGS
+                    .iter()
+                    .map(|&r| {
+                        let k = plan_bulk_effort(m, keys, r)
+                            .iter()
+                            .filter(|(_, c)| *c == Change::Write)
+                            .count();
+                        (effort_rung_label(r).to_string(), Value::from(r), k)
+                    })
+                    .collect();
+                // "default" is the one rung every format with a search takes, so it gives the value-independent counts.
+                for (_, c) in plan_bulk_effort(m, keys, "default") {
+                    match c {
+                        Change::Write => row.applies += 1,
+                        Change::Skip(r) => match row.skipped.iter_mut().find(|e| e.0 == r) {
+                            Some(e) => e.1 += 1,
+                            None => row.skipped.push((r, 1)),
+                        },
+                    }
+                }
+            }
         }
     }
     // Note FB3: while a plan runs, the jobs are the ones from before the last edit; a field the document sets itself
@@ -1319,6 +1391,30 @@ impl AppModel {
         // Writes that changed nothing (same values) report nothing; all-skipped plans still say why.
         if changed || written == 0 || plan.iter().any(|(_, c)| matches!(c, Change::Skip(_))) {
             self.bulk.report = Some(report(label, &plan));
+        }
+    }
+
+    /// Note NS9: write the Effort rung `rung` on every texture of `keys` whose format has it, each in its own field,
+    /// as one step "Change Effort on {n} textures"; the report is `report("Effort", ..)`.
+    pub fn apply_bulk_effort(&mut self, keys: &[String], rung: &str) {
+        if !self.toml_writable() {
+            return;
+        }
+        let plan = plan_bulk_effort(self, keys, rung);
+        let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
+        let changed = self.batch_edit(&format!("Change Effort on {}", textures(written)), |m| {
+            for (k, _) in plan.iter().filter(|(_, c)| *c == Change::Write) {
+                let w = m
+                    .item(k)
+                    .and_then(|i| i.job.as_ref())
+                    .and_then(|j| effort_write(&j.profile, rung).ok());
+                if let Some((field, v)) = w {
+                    m.set_field(k, field, v);
+                }
+            }
+        });
+        if changed || written == 0 || plan.iter().any(|(_, c)| matches!(c, Change::Skip(_))) {
+            self.bulk.report = Some(report("Effort", &plan));
         }
     }
 

@@ -433,6 +433,26 @@ pub(crate) fn effort_id(field: &str, p: &Profile) -> &'static str {
     }
 }
 
+/// Note NS9: what the bulk Effort row's `rung` ("fast", "default" or "max") writes on `p`: its `effort_field` and the
+/// value that field takes (on BC3 the `BC3_CHOICES` id of the rung). `Err` is the reason the texture is skipped.
+pub fn effort_write(p: &Profile, rung: &str) -> Result<(&'static str, Value), String> {
+    let field = effort_field(p).ok_or_else(|| NO_SEARCH.to_string())?;
+    let Some((id, _)) = super::labels::effort_choice(field, rung) else {
+        let name = super::labels::effort_choice("encoder.effort", rung).map_or(rung, |c| c.1);
+        return Err(format!("{} has no {name}", format_name(p.format)));
+    };
+    let id = if field == BC3_SEARCH {
+        BC3_CHOICES
+            .iter()
+            .find(|c| c.0 == id)
+            .and_then(|&(_, bc1, radius)| bc3_choice(bc1, radius))
+            .ok_or_else(|| format!("BC3 has no {rung}"))?
+    } else {
+        id
+    };
+    Ok((field, Value::from(id)))
+}
+
 /// Note JI4: the texture panel's Effort row, labelled "Effort" on every format, over the field `effort_field` names.
 /// On BC3 its value is the `BC3_CHOICES` choice the pair matches, else `"custom"`; its provenance is the radius's when
 /// the radius is not `default`, else the BC1 search's when that is not, else the radius's (spec 4.5), and either
