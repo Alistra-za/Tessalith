@@ -210,7 +210,7 @@ pub fn reports(
                 fills_hand_set: sel.fills.is_some(),
                 options,
                 // A helper that fills nothing says its first reason in `not_used`, so the list would repeat it.
-                skipped_targets: if not_used.is_some() {
+                skipped_targets: if not_used.is_some() || fills.skipped_targets.is_empty() {
                     vec![]
                 } else {
                     fills

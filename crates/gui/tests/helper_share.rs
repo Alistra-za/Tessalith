@@ -438,6 +438,34 @@ fn a_helper_no_set_uses_reads_not_used() {
     assert!(text.starts_with("not used"), "{text}");
 }
 
+/// Note NW4 (review I3): the sharing set's miss of a hand-set target never shows under the home set's fill.
+#[test]
+fn a_sharing_sets_skipped_target_is_not_shown_under_the_home_sets_fill() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = "a/rock_opacity.png";
+    let mut m = fixture(
+        d.path(),
+        &["a/rock.png", "a/rock_n.png", helper, "b/stone.png"],
+        "[files.\"a/rock_opacity.png\"]\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n",
+    );
+    m.edit_docs("t", None, true, |_, s| s.add_share(B, helper));
+    idle(&mut m);
+    let h = m.item(helper).unwrap().helper.clone().expect("a helper");
+    assert_eq!(h.shared_with.len(), 1, "shared with b");
+    // Both land in its own set; the sharing set has a colour texture but no `_n`.
+    let alpha = |a| engine::helper::FillTarget::Alpha(a);
+    assert!(
+        h.fills.contains(&alpha(engine::helper::AlphaTarget::N)),
+        "{h:#?}"
+    );
+    assert!(
+        h.fills
+            .contains(&alpha(engine::helper::AlphaTarget::Diffuse)),
+        "{h:#?}"
+    );
+    assert!(h.skipped_targets.is_empty(), "{h:#?}");
+}
+
 #[test]
 fn a_share_survives_reopen() {
     let d = tempfile::tempdir().unwrap();

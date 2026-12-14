@@ -56,6 +56,36 @@ fn fill_targets_map_to_the_chip_they_fill() {
     }
 }
 
+/// Note NW4 (review I2): without `crate_cnr.png` the roughness helper only packs, and its report keeps the reason of
+/// the `cnr.a` target that got no job.
+#[test]
+fn a_packing_only_helper_lists_its_skipped_alpha_target() {
+    crate::app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::fixtures::lookup("helpers").unwrap()(d.path());
+    let root = m.root.clone().unwrap();
+    std::fs::remove_file(root.join("props/crate_cnr.png")).unwrap();
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.set_shader("props/crate", Some(engine::shader::Shader::Pbr));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let h = m
+        .item("props/crate_roughness.png")
+        .unwrap()
+        .helper
+        .clone()
+        .unwrap();
+    assert_eq!(
+        h.fills,
+        [F::Packed {
+            suffix: "rmaos",
+            channel: 0
+        }]
+    );
+    assert_eq!(h.skipped_targets.len(), 1, "{h:#?}");
+    assert_eq!(h.skipped_targets[0].0, F::Alpha(A::Cnr));
+}
+
 #[test]
 fn the_helpers_fixture_has_a_two_chip_helper_a_filled_chip_helper_and_an_unused_one() {
     crate::app_data();
