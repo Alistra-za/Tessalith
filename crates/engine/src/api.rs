@@ -3868,9 +3868,10 @@ impl Engine {
                             if let Some(&dxgi) = load_meta.get(&c.target) {
                                 a.dds_dxgi = dxgi;
                             }
+                            let thumb = cache.make_thumb(&img, &info);
                             drop(img);
                             if let Some(k) = key {
-                                cache.put_fill(k, hints, a.clone(), info);
+                                cache.put_fill(k, hints, a.clone(), info, thumb);
                             }
                             (a, info)
                         }

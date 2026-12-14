@@ -562,7 +562,15 @@ fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
         for e in std::fs::read_dir(&d)? {
             let p = e?.path();
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if p.is_dir() {
+            let meta = std::fs::symlink_metadata(&p)?;
+            // Note NW4: a linked folder (junction or directory symlink) is neither walked nor listed: it can loop or
+            // lead outside the output folder. A file link is listed.
+            if crate::publish::is_reparse_point(&meta)
+                && std::fs::metadata(&p).is_ok_and(|m| m.is_dir())
+            {
+                continue;
+            }
+            if meta.is_dir() {
                 // Note HQ1: the manifest sits in the output root, which can be below the folder.
                 if !name.eq_ignore_ascii_case("_sdc") {
                     todo.push(p);
@@ -1214,4 +1222,58 @@ fn run_phases(
         Err(e) => failed(&mut s, Phase::Cm, e, &[]),
     }
     Ok(s)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::folder_files;
+    use std::path::Path;
+
+    fn make_junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+
+    fn walked(folder: &Path) -> Vec<String> {
+        let mut v: Vec<String> = folder_files(folder)
+            .unwrap()
+            .iter()
+            .map(|p| {
+                p.strip_prefix(folder)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Note NW4 (bug 22): a junction or directory symlink is neither walked nor listed. One loop junction only: the
+    /// old walk follows it a bounded depth and returns, so the failure is an assertion on the file set.
+    #[test]
+    fn folder_files_does_not_follow_a_junction() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, outside) = (d.path().join("top"), d.path().join("outside"));
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(top.join("a.dds"), b"a").unwrap();
+        std::fs::write(top.join("sub").join("b.dds"), b"b").unwrap();
+        std::fs::write(outside.join("c.dds"), b"c").unwrap();
+        make_junction(&top.join("loop"), &top);
+        make_junction(&top.join("out"), &outside);
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+
+        let link = top.join("symlinked");
+        if let Err(e) = std::os::windows::fs::symlink_dir(&outside, &link) {
+            eprintln!("skipped: no directory symlink here ({e})");
+            return;
+        }
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+    }
 }

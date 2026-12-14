@@ -38,7 +38,7 @@ pub struct FillPlan {
     pub used: BTreeSet<PathBuf>,
     /// Helper → why it fills no alpha (the first reason over its targets).
     pub not_used: BTreeMap<PathBuf, String>,
-    /// Helper → hand-set targets its role cannot fill.
+    /// Helper → hand-set alpha targets that got no job while the helper filled another, with the reason.
     pub skipped_targets: BTreeMap<PathBuf, Vec<(FillTarget, String)>>,
 }
 
@@ -176,7 +176,10 @@ pub fn plan_fills(
             for t in h.targets {
                 let id = FillTarget::Alpha(t).id();
                 if let Some(w) = winner.get(&id) {
-                    why.push(format!("{id} is filled by {}", name(w)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{id} is filled by {}", name(w)),
+                    ));
                     continue;
                 }
                 // Two matching jobs in one set: the first by input.
@@ -195,7 +198,10 @@ pub fn plan_fills(
                     } else {
                         ""
                     };
-                    why.push(format!("no {} planned{under}", what(t)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("no {} planned{under}", what(t)),
+                    ));
                     continue;
                 };
                 let target = jobs[ji].input.clone();
@@ -206,7 +212,10 @@ pub fn plan_fills(
                     } else {
                         &h.f.path
                     };
-                    why.push(format!("{} was not analysed", name(missing)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} was not analysed", name(missing)),
+                    ));
                     // An assigned fill still holds its target: no suggested helper takes it instead.
                     if assigned {
                         winner.insert(id, h.f.path.clone());
@@ -230,7 +239,10 @@ pub fn plan_fills(
                     let ((hw, hh), (tw, th)) = (hf.size, tf.size);
                     if !assigned {
                         // Ruling 7: a suggestion never makes an existing project fail.
-                        why.push(format!("{hw}x{hh}, target {tw}x{th}: sizes differ"));
+                        why.push((
+                            FillTarget::Alpha(t),
+                            format!("{hw}x{hh}, target {tw}x{th}: sizes differ"),
+                        ));
                         continue;
                     }
                     let found = [(h.f.path.clone(), hw, hh), (target.clone(), tw, th)];
@@ -255,7 +267,10 @@ pub fn plan_fills(
                     }
                 }
                 if !assigned && !tf.empty {
-                    why.push(format!("{} already has alpha", name(&target)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} already has alpha", name(&target)),
+                    ));
                     continue;
                 }
                 out.candidates.push(FillCandidate {
@@ -271,7 +286,16 @@ pub fn plan_fills(
             if landed {
                 out.used.insert(h.f.path.clone());
                 out.not_used.remove(&h.f.path);
-            } else if let Some(r) = why.into_iter().next() {
+                // Note NW4: a hand-set target that got no job is shown, though the helper filled another.
+                if h.sel.fills.is_some() && !why.is_empty() {
+                    let skipped = out.skipped_targets.entry(h.f.path.clone()).or_default();
+                    for w in why {
+                        if !skipped.contains(&w) {
+                            skipped.push(w);
+                        }
+                    }
+                }
+            } else if let Some((_, r)) = why.into_iter().next() {
                 if !out.used.contains(&h.f.path) {
                     out.not_used.insert(h.f.path.clone(), r);
                 }

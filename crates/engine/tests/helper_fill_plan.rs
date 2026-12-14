@@ -4,6 +4,7 @@ use engine::config::*;
 use engine::discover::{InputFile, InputKind};
 use engine::group::TextureSet;
 use engine::helper::plan::{plan_fills, AlphaFacts, FillPlan};
+use engine::helper::{AlphaTarget, FillTarget};
 use engine::overrides::parse_set;
 use engine::policy::*;
 use engine::presets::PresetRegistry;
@@ -426,6 +427,44 @@ fn assigned_without_facts_reserves_its_target() {
         reason(&p, "x_opacity.png"),
         "diffuse.a is filled by x_zmask.png"
     );
+}
+
+/// Note NW4 (bug 8): a hand-set target with no job is listed when the helper fills another one; a helper that
+/// lands nowhere is in `not_used` only, and a suggested helper has no hand-set targets to list.
+#[test]
+fn a_hand_set_target_with_no_job_is_listed_as_skipped_when_the_helper_lands_elsewhere() {
+    let members = [
+        ("x_n.png", Kind::Plain(Subtype::Normal)),
+        ("x_opacity.png", Kind::Raw(RawMap::Opacity)),
+    ];
+    let helper = |fills: &str| {
+        [
+            "file:**/x_opacity.png.helper.role=opacity".to_string(),
+            format!("file:**/x_opacity.png.helper.fills=[{fills}]"),
+        ]
+    };
+    let mut f = fx(Target::Cs, &members);
+    let sets = helper("\"n.a\",\"f.a\"");
+    let p = run(Target::Cs, &sets.each_ref().map(String::as_str), &mut f);
+    assert_eq!(landed(&p), own("x_opacity.png", "x_n.png", true));
+    assert_eq!(
+        p.skipped_targets[&path("x_opacity.png")],
+        vec![(
+            FillTarget::Alpha(AlphaTarget::F),
+            "no _f planned".to_string()
+        )]
+    );
+
+    let mut f = fx(Target::Cs, &members);
+    let sets = helper("\"f.a\"");
+    let p = run(Target::Cs, &sets.each_ref().map(String::as_str), &mut f);
+    assert!(p.candidates.is_empty(), "{:?}", landed(&p));
+    assert_eq!(reason(&p, "x_opacity.png"), "no _f planned");
+    assert!(p.skipped_targets.is_empty(), "{p:?}");
+
+    let mut f = opacity_pair();
+    let p = run(Target::Cs, &[], &mut f);
+    assert!(p.skipped_targets.is_empty(), "{p:?}");
 }
 
 /// Review fix 1: the fill's stamp is the helper job's `source`, never read from disk (the paths here do not exist).
