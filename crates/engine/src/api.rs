@@ -4123,7 +4123,8 @@ impl Engine {
         });
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
         // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
-        // counts when `read_dds` parses it as decode does and it is no cube or array.
+        // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
+        // does and it is no cube or array.
         let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
         for j in &jobs {
             let p = &j.profile;
@@ -4147,12 +4148,24 @@ impl Engine {
                         .any(|j| j.set_key == *k && crate::dds::same_file(p, &j.output))
             })
             .collect();
+        let mut per_set: BTreeMap<&str, usize> = BTreeMap::new();
+        for (k, _) in &candidates {
+            *per_set.entry(k.as_str()).or_default() += 1;
+        }
         let mut kept_refs: Vec<(String, Option<(u32, u32)>)> = vec![];
         for (k, p) in &candidates {
-            let alone = candidates.iter().filter(|(o, _)| o == k).count() == 1;
+            let alone = per_set[k.as_str()] == 1;
             let dims = alone
                 .then(|| {
-                    let f = crate::dds::read_dds(&std::fs::read(p).ok()?).ok()?;
+                    use std::io::Read;
+                    // Review I1: the header and the file length decide; the payload is never read here.
+                    let file = std::fs::File::open(p).ok()?;
+                    let len = file.metadata().ok()?.len();
+                    let mut head = Vec::with_capacity(crate::dds::DDS_HEADER_MAX);
+                    file.take(crate::dds::DDS_HEADER_MAX as u64)
+                        .read_to_end(&mut head)
+                        .ok()?;
+                    let f = crate::dds::read_dds_header(&head, len).ok()?;
                     let single = !f.is_cubemap && f.dx10.is_none_or(|d| d.array_size <= 1);
                     let dim = |v: u32| v.min(crate::load::MAX_DIM);
                     single.then(|| (dim(f.width), dim(f.height)))

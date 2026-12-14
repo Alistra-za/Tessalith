@@ -1426,6 +1426,68 @@ fn dx10_texture3d_without_volume_flags_is_unsupported() {
     );
 }
 
+/// Branch review I1: `read_dds_header` on a file's first `DDS_HEADER_MAX` bytes and its length gives `read_dds`'s
+/// verdict and fields (without `data`) on every prefix and header byte flip, a cube, a DX10 array and a volume.
+#[test]
+fn the_header_read_agrees_with_the_full_read() {
+    let agree = |b: &[u8]| {
+        let full = read_dds(b).map(|mut f| {
+            f.data.clear();
+            f
+        });
+        let head = read_dds_header(&b[..b.len().min(DDS_HEADER_MAX)], b.len() as u64);
+        assert_eq!(
+            format!("{head:?}"),
+            format!("{full:?}"),
+            "{} bytes",
+            b.len()
+        );
+    };
+    let dx10 = |format| DdsDesc {
+        width: 8,
+        height: 8,
+        format,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    let good = dds_bytes(
+        &dx10(Format::Bc7),
+        &[noise(1, 64), noise(2, 16), noise(3, 16), noise(4, 16)],
+    )
+    .unwrap();
+    for n in 0..=good.len() {
+        agree(&good[..n]);
+    }
+    for i in 0..148 {
+        for v in [0u8, 1, 0x7f, 0x80, 0xff] {
+            let mut b = good.clone();
+            b[i] = v;
+            agree(&b);
+        }
+    }
+    let mut array = good.clone();
+    put(&mut array, 140, 2);
+    agree(&array);
+    array.extend_from_slice(&good[148..]);
+    agree(&array);
+    let mut volume = good.clone();
+    put(&mut volume, 132, 4);
+    agree(&volume);
+    let mut legacy = dx10(Format::Bc1);
+    (legacy.header, legacy.width, legacy.height) = (ResolvedHeader::Legacy, 4, 4);
+    let face = vec![0u8; 8];
+    let cube = dds_bytes_cube(&legacy, &vec![face.clone(); 6]).unwrap();
+    for n in [cube.len(), cube.len() - 1, 128, 100] {
+        agree(&cube[..n]);
+    }
+    let small = dds_bytes(&legacy, &[face]).unwrap();
+    assert!(
+        small.len() < DDS_HEADER_MAX,
+        "a file shorter than the DX10 header"
+    );
+    agree(&small);
+}
+
 /// Note FM17 (ruling T7-a): a BC1 DDS read as an input decodes model-less (`bcdec_rs`), not as NVIDIA. A 4-colour block
 /// the two decoders disagree on (found by search, so the test does not hard-code either one's rounding) loads as the
 /// exact decode; a 3-colour block with index 3 loads transparent.

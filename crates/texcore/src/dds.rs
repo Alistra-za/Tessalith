@@ -952,6 +952,23 @@ pub fn from_dxgi(d: u32) -> Option<DdsPixelFormat> {
 /// the length check, so a volume missing depth slices is unsupported too. Cubemaps count six faces and DX10
 /// arrays `array_size` slices when checking the length.
 pub fn read_dds(bytes: &[u8]) -> Result<DdsFile, DdsError> {
+    let (mut f, off) = parse_layout(bytes, bytes.len() as u64)?;
+    f.data = bytes[off..].to_vec();
+    Ok(f)
+}
+
+/// Bytes [`read_dds_header`] needs: the header and the DX10 extension.
+pub const DDS_HEADER_MAX: usize = DX10_END;
+
+/// [`read_dds`]'s checks on a file's first `min(file_len, DDS_HEADER_MAX)` bytes and its total length, without the
+/// payload: the same verdict and the same fields, with `data` empty.
+pub fn read_dds_header(head: &[u8], file_len: u64) -> Result<DdsFile, DdsError> {
+    parse_layout(head, file_len).map(|(f, _)| f)
+}
+
+/// The header and layout parse behind [`read_dds`]: `bytes` holds at least the header (all of it, or the first
+/// `DDS_HEADER_MAX` bytes), `len` is the file's length. Returns the file with `data` empty and the payload offset.
+fn parse_layout(bytes: &[u8], len: u64) -> Result<(DdsFile, usize), DdsError> {
     if bytes.len() < 4 || &bytes[..4] != b"DDS " {
         return Err(DdsError::NotDds);
     }
@@ -1065,10 +1082,10 @@ pub fn read_dds(bytes: &[u8]) -> Result<DdsFile, DdsError> {
     }
     let slices = if is_cubemap { 6 } else { 1 } * dx10.map_or(1, |d| d.array_size.max(1) as usize);
     let total = pos.checked_mul(slices).ok_or(DdsError::Truncated)?;
-    if bytes.len() - off < total {
+    if len.saturating_sub(off as u64) < total as u64 {
         return Err(DdsError::Truncated);
     }
-    Ok(DdsFile {
+    let file = DdsFile {
         width,
         height,
         mip_count: mips,
@@ -1088,8 +1105,9 @@ pub fn read_dds(bytes: &[u8]) -> Result<DdsFile, DdsError> {
         reserved_nonzero,
         is_cubemap,
         levels,
-        data: bytes[off..].to_vec(),
-    })
+        data: Vec::new(),
+    };
+    Ok((file, off))
 }
 
 /// Spec §5.7 rules for a written 2D file. Returns one message per violation; empty means the header is as the

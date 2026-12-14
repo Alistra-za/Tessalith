@@ -228,3 +228,62 @@ fn a_skeleton_patch_stays_within_its_allocation_budget() {
         "a skeleton patch made {calls} allocation calls, budget {PATCH_CALLS}"
     );
 }
+
+/// Bytes a warm `cs-compact` plan allocates for a 512 px `foo_n.png` beside a kept BC1 `foo.dds` of `side` px.
+fn warm_compact_plan_bytes(side: u32) -> u64 {
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/a");
+    std::fs::create_dir_all(&t).unwrap();
+    let desc = DdsDesc {
+        width: side,
+        height: side,
+        format: Format::Bc1,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    let data = vec![[0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0].repeat((side as usize / 4).pow(2))];
+    std::fs::write(t.join("foo.dds"), dds_bytes(&desc, &data).unwrap()).unwrap();
+    drop(data);
+    image::ImageBuffer::from_fn(512, 512, |x, _| image::Rgb([128 + (x % 8) as u8, 128, 250]))
+        .save(t.join("foo_n.png"))
+        .unwrap();
+    let mut req = BatchRequest::new(
+        vec![d.path().join("textures")],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.preset = Some("cs-compact".into());
+    req.jobs = 1;
+    let session = Session::new().unwrap();
+    let (cancel, rep) = (CancelToken::default(), reporter());
+    session.plan_and_keep(req.clone(), &rep, &cancel).unwrap();
+    let (plan, _, bytes) = counted(|| {
+        session
+            .engine()
+            .plan_cached(req, &rep, &cancel, session.cache())
+            .unwrap()
+    });
+    let n = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("foo_n.png"))
+        .unwrap();
+    assert_eq!(n.profile.resize_reference, Some((side, side)));
+    bytes
+}
+
+/// Branch review I1: the planner reads a kept `.dds` reference's header, not its payload, so a 4096 px reference
+/// (8 MiB of BC1) costs a warm plan no more than a 2048 px one (2 MiB).
+#[test]
+fn a_kept_dds_reference_is_read_by_its_header() {
+    let _x = exclusive();
+    let (small, big) = (warm_compact_plan_bytes(2048), warm_compact_plan_bytes(4096));
+    eprintln!("warm compact plan: {small} bytes with a 2048 px reference, {big} with 4096 px");
+    assert!(
+        big.saturating_sub(small) < 1 << 20,
+        "a 4096 px reference made {big} bytes against {small} for 2048 px"
+    );
+}
