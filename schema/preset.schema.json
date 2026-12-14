@@ -277,7 +277,7 @@
       "description": "The `cubemap` profile section (cubemap design 2026-10-26, \"Settings\"). Read only by `Subtype::Cubemap`; every key\nis skipped at its default, so 2D profile hashes hold (DECISIONS DS4).",
       "properties": {
         "blur": {
-          "description": "Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.36 x amount)`; unset = none.",
+          "description": "Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.19 x amount)`; unset = none.",
           "format": "double",
           "type": [
             "number",
@@ -955,7 +955,7 @@
       "description": "The `cubemap` profile section (cubemap design 2026-10-26, \"Settings\"). Read only by `Subtype::Cubemap`; every key\nis skipped at its default, so 2D profile hashes hold (DECISIONS DS4).",
       "properties": {
         "blur": {
-          "description": "Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.36 x amount)`; unset = none.",
+          "description": "Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.19 x amount)`; unset = none.",
           "format": "double",
           "type": [
             "number",

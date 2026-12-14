@@ -86,7 +86,7 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
         let r = l as f32 / last as f32;
         out.push(sample::build(base.size >> l, |f, x, y| {
             let n = base.size >> l;
-            prefilter(&src, dir(f, x, y, n), r, wt, false)
+            prefilter(&src, dir(f, x, y, n), r, wt)
         }));
     }
     out
@@ -94,24 +94,91 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
 
 /// One level at `roughness` at the base's size, texel centres, any face size: [`specular_chain`]'s prefilter with
 /// `sample::mip_chain` as its source, which also takes a size that is no power of two. Alpha goes through the same
-/// lobe as colour (an `rgba8` cube may carry data in it). A lobe narrower than a quarter texel (half-width about
-/// `1.287 x roughness^2` rad) returns the base: bilinear taps that close to a texel centre read that texel, and
-/// `roughness^4` would underflow to a 0/0 PDF. Note NU4.
+/// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. Note NU4.
 pub fn prefilter_cube(base: &Cube, roughness: f32) -> Cube {
-    let texel = PI / 2.0 / base.size as f32;
-    if 1.287 * roughness * roughness <= texel / 4.0 {
+    prefilter_cube_with(base, roughness, 1.0)
+}
+
+/// [`prefilter_cube`] with the source-mip bias (CS adds 1 to the mip its PDF picks).
+pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) -> Cube {
+    if roughness.is_nan() || roughness <= 0.0 {
         return base.clone();
     }
     let levels = crate::dds::full_chain_len(base.size, base.size);
     let src = sample::mip_chain(base.clone(), levels);
-    let wt = 4.0 * PI / (6 * base.size * base.size) as f32;
+    let wt = 4.0 * std::f64::consts::PI / (6 * base.size as u64 * base.size as u64) as f64;
     sample::build(base.size, |f, x, y| {
-        prefilter(&src, cube_dir(f, x, y, base.size), roughness, wt, true)
+        lobe(
+            &src,
+            cube_dir(f, x, y, base.size),
+            roughness as f64,
+            wt,
+            lod_bias,
+        )
     })
 }
 
-/// One texel: SpecularIrradianceCS.hlsl `main` with N = V = `n`. `keep_alpha` averages alpha like colour; off, it is 1.
-fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32, keep_alpha: bool) -> [f32; 4] {
+/// One texel of the one-roughness prefilter, in f64 and in forms that hold as the roughness goes to 0: with
+/// `u` the Hammersley coordinate, `sin^2 = a2 u / (1 - u + a2 u)` and `cos^2 = (1 - u) / (1 - u + a2 u)` avoid
+/// `a2 - 1` (which rounds to -1 below `a2` of about 6e-8 in f32), the reflected direction is built from the
+/// angle-doubling terms rather than `2 (n.h) h - n`, and the PDF's LOD uses `(d / alpha)^2` so `alpha^4` never
+/// underflows. The mip clamps to 0 smoothly as the roughness falls, so the limit is the source texel itself.
+fn lobe(src: &[Cube], n: [f32; 3], r: f64, wt: f64, lod_bias: f64) -> [f32; 4] {
+    const SAMPLES: u32 = 16;
+    let n = n.map(f64::from);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let unit = |v: [f64; 3]| v.map(|c| c / dot(v, v).sqrt());
+    let t = cross(n, [0.0, 1.0, 0.0]);
+    let t = unit(if dot(t, t) < 1e-5 {
+        cross(n, [1.0, 0.0, 0.0])
+    } else {
+        t
+    });
+    let s = unit(cross(n, t));
+    let alpha = r * r;
+    let a2 = alpha * alpha;
+    let last = src.len() - 1;
+    let (mut sum, mut weight) = ([0.0f64; 4], 0.0f64);
+    for i in 0..SAMPLES {
+        let (u1, u2) = (
+            f64::from(i) / f64::from(SAMPLES),
+            f64::from(i.reverse_bits()) * 2.328_306_436_538_696_3e-10,
+        );
+        let den = 1.0 - u2 + a2 * u2;
+        let (sin2, cos2) = (a2 * u2 / den, (1.0 - u2) / den);
+        let (sin_t, cos_t) = (sin2.sqrt(), cos2.sqrt());
+        let (sp, cp) = (std::f64::consts::TAU * u1).sin_cos();
+        let cos_li = 1.0 - 2.0 * sin2;
+        if cos_li <= 0.0 {
+            continue;
+        }
+        let k = 2.0 * cos_t * sin_t;
+        let li: [f64; 3] = std::array::from_fn(|j| cos_li * n[j] + k * (s[j] * cp + t[j] * sp));
+        // pdf = a2 / (pi d^2) / 4 with d = sin^2 + a2 cos^2; ws = 1 / (SAMPLES pdf) = 4 pi (d / alpha)^2 / SAMPLES.
+        let d = sin2 + a2 * cos2;
+        let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
+        let mip = (0.5 * (ws / wt).log2() + lod_bias).clamp(0.0, last as f64);
+        let lo = mip.floor() as usize;
+        let hi = (lo + 1).min(last);
+        let li32 = li.map(|v| v as f32);
+        let (a, b) = (sample::fetch(&src[lo], li32), sample::fetch(&src[hi], li32));
+        let fr = (mip - lo as f64) as f32;
+        for c in 0..4 {
+            sum[c] += f64::from(a[c] + (b[c] - a[c]) * fr) * cos_li;
+        }
+        weight += cos_li;
+    }
+    sum.map(|v| (v / weight) as f32)
+}
+/// One texel: SpecularIrradianceCS.hlsl `main` with N = V = `n`.
+fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
     const SAMPLES: u32 = 16;
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = |a: [f32; 3], b: [f32; 3]| {
@@ -131,7 +198,7 @@ fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32, keep_alpha: bool) -> [f
     let s = unit(cross(n, t));
     let a2 = (r * r).powi(2);
     let last = src.len() - 1;
-    let (mut sum, mut weight) = ([0.0f32; 4], 0.0f32);
+    let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
     for i in 0..SAMPLES {
         let (u1, u2) = (
             i as f32 / SAMPLES as f32,
@@ -156,13 +223,12 @@ fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32, keep_alpha: bool) -> [f
         let hi = (lo + 1).min(last);
         let (a, b) = (sample::fetch(&src[lo], li), sample::fetch(&src[hi], li));
         let f = mip - lo as f32;
-        for k in 0..4 {
+        for k in 0..3 {
             sum[k] += (a[k] + (b[k] - a[k]) * f) * cos_li;
         }
         weight += cos_li;
     }
-    let alpha = if keep_alpha { sum[3] / weight } else { 1.0 };
-    [sum[0] / weight, sum[1] / weight, sum[2] / weight, alpha]
+    [sum[0] / weight, sum[1] / weight, sum[2] / weight, 1.0]
 }
 
 #[cfg(test)]
@@ -324,29 +390,42 @@ mod tests {
         for f in 0..6 {
             for y in 0..4usize {
                 for x in 0..4usize {
-                    let at = |dx: usize, dy: usize| a.faces[f].px[(2 * y + dy) * 8 + 2 * x + dx][0];
-                    let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0;
-                    let want = b.faces[f].px[y * 4 + x][0];
-                    assert!(
-                        (mean - want).abs() < 0.1,
-                        "face {f} ({x}, {y}): {mean} {want}"
-                    );
+                    for ch in 0..3 {
+                        let at =
+                            |dx: usize, dy: usize| a.faces[f].px[(2 * y + dy) * 8 + 2 * x + dx][ch];
+                        let mean = (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4.0;
+                        let want = b.faces[f].px[y * 4 + x][ch];
+                        assert!(
+                            (mean - want).abs() < 0.1,
+                            "face {f} ({x}, {y}) channel {ch}: {mean} {want}"
+                        );
+                    }
                 }
             }
         }
     }
 
     #[test]
-    fn a_lobe_narrower_than_a_texel_returns_the_input_even_at_the_underflow_limit() {
+    fn a_tiny_roughness_approaches_the_input_and_zero_is_exact() {
         let c = seeded(16, |f, x, y| {
             std::array::from_fn(|k| hash(f, x, y, k as u32))
         });
-        // roughness^4 underflows to 0 at 1e-12 (a 0/0 PDF without the guard).
-        for r in [0.01, 1e-4, 1e-12, 0.0] {
-            assert_eq!(prefilter_cube(&c, r), c, "roughness {r}");
+        assert_eq!(prefilter_cube(&c, 0.0), c);
+        // roughness^4 underflows f32 at 1e-12; the result is still finite and at the source.
+        for (r, tol) in [(0.01, 2e-2), (1e-4, 1e-3), (1e-12, 1e-3)] {
+            let out = prefilter_cube(&c, r);
+            for (p, q) in out
+                .faces
+                .iter()
+                .flat_map(|f| &f.px)
+                .zip(c.faces.iter().flat_map(|f| &f.px))
+            {
+                for k in 0..4 {
+                    assert!((p[k] - q[k]).abs() < tol, "roughness {r}: {p:?} {q:?}");
+                }
+            }
         }
     }
-
     #[test]
     fn prefilter_cube_keeps_a_constant_alpha() {
         let k = [0.25, 0.5, 0.75, 64.0 / 255.0];

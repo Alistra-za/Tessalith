@@ -1,5 +1,5 @@
 //! A cube job's stages up to quantise (cubemap support v1, DECISIONS DS10, DS11): load, decode to linear light,
-//! cut the six faces, size them, colour filters, cone blur, then one mip chain built in direction space across faces.
+//! cut the six faces, size them, colour filters, GGX blur, then one mip chain built in direction space across faces.
 use super::{filter, layout, sample, Cube, CubeJob};
 use crate::api::CancelToken;
 use crate::config::{ColorContent, CubeLayout, Profile, ResizeMode};

@@ -142,13 +142,15 @@ pub fn mip_chain(base: Cube, levels: usize) -> Vec<Cube> {
     chain
 }
 
-/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.36 x amount)`, `amount` clamped to 0..=1 (Note NU6).
+/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.19 x amount)`, `amount` clamped to 0..=1. The constant
+/// is fitted to the measured impulse half-width, source-mip filtering included, which the lobe's own half-width
+/// (`sqrt(0.36 x amount)`) misses by 1.9x at every default style and face size (Note NU6).
 pub fn blur_roughness(amount: f64) -> f32 {
-    (0.36 * amount.clamp(0.0, 1.0)).sqrt() as f32
+    (0.19 * amount.clamp(0.0, 1.0)).sqrt() as f32
 }
 
-/// A GGX lobe at roughness `sqrt(0.36 x amount)`, whose half-width at half maximum matches the Gaussian cone it
-/// replaced (Note NU6). `amount` 0, negative or NaN returns the input.
+/// A GGX lobe at roughness [`blur_roughness`], whose measured impulse half-width matches the Gaussian cone it
+/// replaced at each style's default face size (Note NU6). `amount` 0, negative or NaN returns the input.
 pub fn blur(c: &Cube, amount: f64) -> Cube {
     if amount.is_nan() || amount <= 0.0 {
         return c.clone();
@@ -362,15 +364,71 @@ mod tests {
         }
     }
 
+    /// Not a hard zero: the limit is the source, reached continuously (no cutoff). An alternating-column cube
+    /// shows a corrupt LOD at once.
     #[test]
-    fn a_near_zero_blur_is_finite_and_leaves_the_cube_alone() {
+    fn a_near_zero_blur_is_finite_and_stays_at_the_source() {
         let c = cube_from(16, |f, x, y| {
             let v = ((f as u32 * 31 + x * 7 + y * 13) % 17) as f32 / 4.0;
             [v, 4.0 - v, v * 0.5, 0.25]
         });
         for amount in [1e-7, 1e-23, f64::MIN_POSITIVE] {
-            assert_eq!(blur(&c, amount), c, "amount {amount}");
+            let b = blur(&c, amount);
+            for (p, q) in b
+                .faces
+                .iter()
+                .flat_map(|f| &f.px)
+                .zip(c.faces.iter().flat_map(|f| &f.px))
+            {
+                for k in 0..4 {
+                    assert!(
+                        (p[k] - q[k]).abs() < 1e-3,
+                        "amount {amount}: {p:?} vs {q:?}"
+                    );
+                }
+            }
         }
+    }
+
+    /// Review case: a lobe far narrower than a texel, at a size where `a2 - 1` rounded to -1 in f32, the sample
+    /// directions collapsed and neighbouring texels read mip 0 and mip 2 (red 0.51 against 1.00). Texels of one
+    /// colour next to each other must read alike.
+    #[test]
+    fn a_blur_far_below_a_texel_reads_neighbouring_columns_alike() {
+        let n = 2048;
+        let c = cube_from(n, |_, x, _| {
+            if x % 2 == 0 {
+                [1.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            }
+        });
+        let b = blur(&c, 0.0008);
+        let face = &b.faces[0];
+        let mut worst = 0.0f32;
+        for y in (0..n).step_by(97) {
+            for x in 0..n - 2 {
+                worst = worst.max((face.at(x, y)[0] - face.at(x + 2, y)[0]).abs());
+            }
+        }
+        assert!(
+            worst < 0.02,
+            "neighbouring same-colour texels differ by {worst}"
+        );
+    }
+    /// The jump a narrow-lobe cutoff made at face borders: one white corner texel, blur either side of 0.4, where a\r\n    /// quarter-texel cutoff on a 16 px face fell.
+    #[test]
+    fn a_small_blur_changes_the_result_continuously() {
+        let c = cube_from(4, |f, x, y| {
+            if (f, x, y) == (0, 0, 0) {
+                [1.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            }
+        });
+        let (a, b) = (blur(&c, 0.40), blur(&c, 0.41));
+        let (pa, pb) = (a.faces[0].at(0, 0)[0], b.faces[0].at(0, 0)[0]);
+        assert!((pa - pb).abs() < 0.05, "{pa} vs {pb}");
     }
 
     #[test]
@@ -385,7 +443,12 @@ mod tests {
 
     #[test]
     fn blur_roughness_matches_the_hand_values() {
-        for (amount, want) in [(0.25, 0.3), (1.0, 0.6), (4.0, 0.6), (0.1, 0.036f64.sqrt())] {
+        for (amount, want) in [
+            (0.25, 0.0475f64.sqrt()),
+            (1.0, 0.19f64.sqrt()),
+            (4.0, 0.19f64.sqrt()),
+            (0.1, 0.019f64.sqrt()),
+        ] {
             let got = blur_roughness(amount);
             assert!(
                 (got as f64 - want).abs() < 1e-6,
@@ -394,26 +457,64 @@ mod tests {
         }
     }
 
-    /// Half-width at half maximum, in degrees, of the reflected GGX lobe: the half vector's density
-    /// `a2 / ((a2 - 1) cos^2 + 1)^2` halves where `cos^2 = (1 - sqrt(2) a2) / (1 - a2)`, and the reflection doubles it.
-    fn ggx_hwhm_degrees(roughness: f64) -> f64 {
-        let a2 = roughness.powi(4);
-        let c2 = (1.0 - 2f64.sqrt() * a2) / (1.0 - a2);
-        2.0 * c2.sqrt().acos().to_degrees()
+    /// Mean over both axes of the angle, in degrees, from a centre-texel impulse's peak to where its response falls
+    /// to half the peak.
+    fn impulse_hwhm_degrees(b: &Cube) -> f32 {
+        let n = b.size;
+        let c = n / 2;
+        let d0 = super::super::cube_dir(0, c, c, n);
+        let mut total = 0.0;
+        for axis in 0..2 {
+            let at = |i: u32| if axis == 0 { (c + i, c) } else { (c, c + i) };
+            let r: Vec<f32> = (0..n / 2)
+                .map(|i| {
+                    let (x, y) = at(i);
+                    b.faces[0].at(x, y)[0]
+                })
+                .collect();
+            let peak = r.iter().copied().fold(0.0, f32::max);
+            let ipk = r.iter().position(|&v| v == peak).unwrap();
+            let angle = |i: usize| {
+                let (x, y) = at(i as u32);
+                let d = super::super::cube_dir(0, x, y, n);
+                (d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2])
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            };
+            let mut width = angle(r.len() - 1);
+            for i in ipk..r.len() - 1 {
+                if r[i + 1] < 0.5 * peak {
+                    let f = (r[i] - 0.5 * peak) / (r[i] - r[i + 1]);
+                    width = angle(i) + f * (angle(i + 1) - angle(i));
+                    break;
+                }
+            }
+            total += width;
+        }
+        total / 2.0
     }
 
+    /// The calibration of Note NU6: the half-width of a centre texel's response, as exported, against the old
+    /// Gaussian cone's measured 17.4 degrees (Vanilla Metal, amount 0.6, 32 px) and 10.2 (Room, 0.35, 128 px). The
+    /// lobe's analytic width (a roughness of `sqrt(0.36 x amount)`) measured 1.9x these, from source-mip filtering.
     #[test]
-    fn the_blur_lobe_is_as_wide_as_the_old_gaussian() {
-        for amount in [0.25, 1.0] {
-            let ggx = ggx_hwhm_degrees(blur_roughness(amount) as f64);
-            let gauss = 0.5887 * amount * 45.0;
+    fn the_blur_is_as_wide_as_the_old_gaussian_as_measured() {
+        for (amount, size, old) in [(0.6, 32u32, 17.4f32), (0.35, 128, 10.2)] {
+            let c = cube_from(size, |f, x, y| {
+                if (f, x, y) == (0, size / 2, size / 2) {
+                    [1.0; 4]
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                }
+            });
+            let w = impulse_hwhm_degrees(&blur(&c, amount));
             assert!(
-                (ggx - gauss).abs() < 0.1 * gauss,
-                "amount {amount}: GGX {ggx} deg, Gaussian {gauss} deg"
+                (w - old).abs() < 0.1 * old,
+                "{size} px: {w} deg against {old}"
             );
         }
     }
-
     #[test]
     fn blur_is_the_ggx_prefilter_at_the_mapped_roughness() {
         let c = arrow_cube(32);

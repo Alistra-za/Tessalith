@@ -888,7 +888,7 @@ pub struct CubemapSpec {
     /// A vertical cross stores -Z upside down; rotate it back.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub vcross_negz_rotate: bool,
-    /// Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.36 x amount)`; unset = none.
+    /// Blur amount, 0..=1: the roughness of a GGX lobe, `sqrt(0.19 x amount)`; unset = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f64>,
     #[serde(default, skip_serializing_if = "is_zero")]
