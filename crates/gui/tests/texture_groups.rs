@@ -3449,7 +3449,8 @@ fn a_stale_green_click_writes_only_to_what_is_still_selected() {
     );
 }
 
-/// Pin of existing behaviour (Z5): Green is no field, so Copy settings never carries it.
+/// Pin of existing behaviour (Z5): Green is no field of the panel or the plain Copy list; Copy settings carries it as
+/// its own row (Note NS8).
 #[test]
 fn green_stays_out_of_the_copied_fields() {
     assert!(!sdc_gui::model::bulk::panel_fields()
@@ -4152,6 +4153,42 @@ fn copy_settings_carries_an_own_green_convention() {
     }
 }
 
+/// Note NS8: green is judged on the type the copy writes, so Type and Green ticked together reach a normal map that
+/// is still classified Diffuse, in the same one Undo step.
+#[test]
+fn copy_settings_green_follows_the_type_it_copies() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value("g/plain.png", "subtype"),
+        Some(json!("diffuse")),
+        "premise: the destination is classified Diffuse"
+    );
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(
+        "g/a_n.png",
+        &["g/plain.png".to_string()],
+        &[
+            "subtype".to_string(),
+            "channels.green_convention".to_string(),
+        ],
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let file = |m: &AppModel, f: &str| m.project.as_ref().unwrap().file_value("g/plain.png", f);
+    assert_eq!(file(&m, "subtype"), Some(json!("normal")));
+    assert_eq!(file(&m, "channels.green_convention"), Some(json!("opengl")));
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(file(&m, "subtype"), Some(json!("diffuse")));
+    assert_eq!(file(&m, "channels.green_convention"), None);
+}
+
 /// Note NS8, TPC-R2: while a plan is pending Copy settings writes no green, and the report says why.
 #[test]
 fn copy_settings_writes_no_green_while_a_plan_runs() {
@@ -4177,12 +4214,33 @@ fn copy_settings_writes_no_green_while_a_plan_runs() {
 #[test]
 fn an_explicit_directx_shows_and_clears() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = normals_and_others(d.path());
+    // A bumpy map stored OpenGL: CHK-GREEN-GUESS fires beside the user's DirectX, and Clear must stay.
+    let r = d.path().join("textures/g");
+    std::fs::create_dir_all(&r).unwrap();
+    image::RgbImage::from_fn(64, 64, |x, y| {
+        let (u, v) = (x as f32 / 64.0, y as f32 / 64.0);
+        let h = |u: f32, v: f32| 0.05 * (u * 12.0).sin() * (v * 7.0).cos();
+        let e = 1e-3;
+        let (dx, dy) = (
+            (h(u + e, v) - h(u - e, v)) / (2.0 * e),
+            (h(u, v + e) - h(u, v - e)) / (2.0 * e),
+        );
+        let (nx, ny) = (-dx * 0.1, dy * 0.1);
+        let nz = (1.0f32 - nx * nx - ny * ny).sqrt();
+        let enc = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+        image::Rgb([enc(nx), enc(ny), enc(nz)])
+    })
+    .save(r.join("a_n.png"))
+    .unwrap();
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.decide("g/a_n.png", Answer::Subtype(Subtype::Normal));
+    assert!(m.wait_idle(Duration::from_secs(60)));
     m.select_item("g/a_n.png");
     m.decide("g/a_n.png", Answer::Green(GreenConvention::Directx));
     assert!(m.wait_idle(Duration::from_secs(60)));
     let mut h = harness(m, 1280.0, 800.0);
     h.run();
+    h.get_by_label("Treat as OpenGL (flip green)");
     h.get_by_label("Green: DirectX (set here)");
     press_green(&mut h, "Clear");
     assert_eq!(green_of(h.state(), "g/a_n.png"), None);

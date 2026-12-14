@@ -143,10 +143,21 @@ fn green_verdict<'a>(
     m: &AppModel,
     locked: &'a std::collections::BTreeMap<String, String>,
     k: &str,
+    will_be: Option<Subtype>,
 ) -> Result<engine::config::GreenConvention, &'a str> {
     match (locked.get(k), m.item(k)) {
         (Some(why), _) => Err(why.as_str()),
         (None, None) => Err(SKIP_NO_PLAN),
+        // Copy settings writes the type in the same step: green reads the type that lands (Note NS8).
+        (None, Some(i)) if will_be.is_some() => match will_be {
+            Some(Subtype::Msn) => Err(SKIP_MSN),
+            Some(st) if !engine::policy::takes_green(st) => Err(SKIP_NOT_NORMAL),
+            _ => Ok(i
+                .job
+                .as_ref()
+                .and_then(|j| j.profile.channels.green_convention)
+                .unwrap_or(engine::config::GreenConvention::Directx)),
+        },
         (None, Some(i)) if i.waiting => Err(SKIP_UNDECIDED),
         (None, Some(i)) => match i.job.as_ref() {
             None => Err(SKIP_NO_PLAN),
@@ -169,7 +180,7 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
     let mut values: Vec<engine::config::GreenConvention> = vec![];
     let locked = locked_items(m);
     for k in keys {
-        let reason = match green_verdict(m, &locked, k) {
+        let reason = match green_verdict(m, &locked, k, None) {
             Ok(g) => {
                 r.takes.push(k.clone());
                 if !values.contains(&g) {
@@ -1617,15 +1628,21 @@ impl AppModel {
             }
         }
         // Note NS8: green is no field, so TPC-R2's rule holds: it is written by `decide` inside the copy's one step,
-        // and refused while a plan runs. A destination is judged on its current type, as the bulk Green row does.
+        // and refused while a plan runs. A destination is judged on the type the copy writes, else its current one.
         let green_plan: Option<(engine::config::GreenConvention, Vec<(String, Change)>)> = green
             .map(|g| {
                 let off = self.fix_off();
                 let locked = locked_items(self);
                 let plan = to
                     .iter()
-                    .map(|k| {
-                        let c = match (&off, green_verdict(self, &locked, k)) {
+                    .enumerate()
+                    .map(|(n, k)| {
+                        let will_be = writes.iter().find_map(|(f, v, plan)| {
+                            (f == "subtype" && plan[n].1 == Change::Write)
+                                .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
+                                .flatten()
+                        });
+                        let c = match (&off, green_verdict(self, &locked, k, will_be)) {
                             (Some(why), _) => Change::Skip(why.clone()),
                             (_, Err(why)) => Change::Skip(why.to_string()),
                             (_, Ok(_)) => Change::Write,
