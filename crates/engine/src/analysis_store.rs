@@ -47,6 +47,10 @@ struct Head {
     non_gray: Vec<PathBuf>,
     /// Width and height of the thumbnail after the header line (its BC7 blocks, as `pack_thumb` leaves them).
     thumb: Option<(u32, u32)>,
+    /// Checksum of the thumbnail's size and block bytes (`thumb_crc`): raw blocks have no zlib checksum, and a size
+    /// that keeps the block count would otherwise read as a wrong picture.
+    #[serde(default)]
+    thumb_crc: u32,
 }
 
 /// A thumbnail's block bytes as an entry holds them (Note HV1): zlib-deflated when that is smaller, else as they are.
@@ -66,10 +70,19 @@ fn block_len(width: u32, height: u32) -> usize {
     width.div_ceil(4) as usize * height.div_ceil(4) as usize * 16
 }
 
+/// CRC-32 over a thumbnail's size and its block bytes.
+fn thumb_crc(width: u32, height: u32, blocks: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(&width.to_le_bytes());
+    crc.update(&height.to_le_bytes());
+    crc.update(blocks);
+    crc.sum()
+}
+
 /// A thumbnail's BC7 blocks (Note NW16), ultrafast: display only, and one encode per source file on its first plan.
 /// `None` when `rgba` is not `width * height` texels. A zero side gives no blocks (`gather_blocks` asserts on it).
 fn thumb_blocks(t: &Thumbnail) -> Option<Vec<u8>> {
-    use encoders_sys::{bc7_fixup::force_opaque_rotated, Bc7Level, Bc7Params};
+    use encoders_sys::{Bc7Level, Bc7Params};
     let (texels, rest) = t.rgba.as_chunks::<4>();
     if !rest.is_empty() || texels.len() != t.width as usize * t.height as usize {
         return None;
@@ -85,17 +98,8 @@ fn thumb_blocks(t: &Thumbnail) -> Option<Vec<u8>> {
         exact_opaque: true,
     };
     encoders_sys::bc7e_compress_blocks(&src, &mut out, params);
-    // A rotated mode 4 or 5 block keeps alpha in a colour pair, which `exact_opaque` does not cover.
-    for (blk, px) in out
-        .as_chunks_mut::<16>()
-        .0
-        .iter_mut()
-        .zip(src.as_chunks::<16>().0)
-    {
-        if px.iter().all(|t| t[3] == 255) {
-            force_opaque_rotated(blk);
-        }
-    }
+    // Opaque alpha stays 255 without a fixup: ultrafast sends opaque non-solid blocks through mode 6 with both p-bits 1
+    // and solid ones through unrotated mode 5 (bc7e.ispc, ~5176 and ~5321).
     Some(out)
 }
 
@@ -178,6 +182,9 @@ impl AnalysisStore {
             // reserved.
             Some((width, height)) if width.max(height) <= THUMB_MAX => {
                 let blocks = unpack_thumb(stored, block_len(width, height))?;
+                if thumb_crc(width, height, &blocks) != head.thumb_crc {
+                    return None;
+                }
                 Some(Arc::new(Thumbnail {
                     width,
                     height,
@@ -197,7 +204,17 @@ impl AnalysisStore {
         Some((head, thumb))
     }
     /// Store an entry; errors are ignored.
-    fn put(&self, head: Head, thumb: Option<&Thumbnail>) {
+    fn put(&self, mut head: Head, thumb: Option<&Thumbnail>) {
+        let blocks = match thumb {
+            Some(t) => match thumb_blocks(t) {
+                Some(b) => Some(b),
+                None => return,
+            },
+            None => None,
+        };
+        if let (Some(t), Some(b)) = (thumb, &blocks) {
+            head.thumb_crc = thumb_crc(t.width, t.height, b);
+        }
         let Ok(mut bytes) = serde_json::to_vec(&head) else {
             return;
         };
@@ -207,11 +224,8 @@ impl AnalysisStore {
             _ => return,
         }
         bytes.push(b'\n');
-        if let Some(t) = thumb {
-            let Some(blocks) = thumb_blocks(t) else {
-                return;
-            };
-            bytes.extend_from_slice(&pack_thumb(&blocks));
+        if let Some(blocks) = &blocks {
+            bytes.extend_from_slice(&pack_thumb(blocks));
         }
         let _ = write_atomic(&self.path_of(&head.id), &bytes);
     }
@@ -240,6 +254,7 @@ impl AnalysisStore {
             info,
             non_gray: Vec::new(),
             thumb: thumb.map(|t| (t.width, t.height)),
+            thumb_crc: 0,
         };
         self.put(head, thumb);
     }
@@ -260,6 +275,7 @@ impl AnalysisStore {
             info: e.info,
             non_gray: e.non_gray.clone(),
             thumb: e.thumb.as_ref().map(|t| (t.width, t.height)),
+            thumb_crc: 0,
         };
         self.put(head, e.thumb.as_deref());
     }
@@ -587,6 +603,39 @@ mod tests {
         );
     }
 
+    /// A same-length change to raw block bytes (no zlib checksum there) and a stored width that keeps the block count
+    /// are both misses: the header's checksum covers the size and the blocks.
+    #[test]
+    fn a_changed_payload_or_size_with_the_same_block_count_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let thumb = Thumbnail {
+            width: 1,
+            height: 2,
+            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        let s = AnalysisStore::new(dir.path().into());
+        s.put_file(p, STAMP, h, &a, info, Some(&thumb));
+        let (path, good, at) = only_entry(dir.path());
+        assert_eq!(good.len() - at, 16, "one raw block");
+        assert!(s.get_file(p, STAMP, h).is_some());
+
+        let mut flipped = good.clone();
+        flipped[at + 3] ^= 0x55;
+        std::fs::write(&path, flipped).unwrap();
+        assert!(s.get_file(p, STAMP, h).is_none(), "raw byte changed");
+
+        let head = std::str::from_utf8(&good[..at]).unwrap();
+        assert!(head.contains(r#""thumb":[1,2]"#), "{head}");
+        let mut wider = head
+            .replace(r#""thumb":[1,2]"#, r#""thumb":[3,2]"#)
+            .into_bytes();
+        wider.extend_from_slice(&good[at..]);
+        std::fs::write(&path, wider).unwrap();
+        assert!(s.get_file(p, STAMP, h).is_none(), "width 1 -> 3");
+    }
+
     /// A block payload that is cut, changed, or longer or shorter than its header's size needs is a miss, never a
     /// wrong picture. A raw (not deflated) payload of the wrong length is one too.
     #[test]
@@ -851,6 +900,7 @@ mod tests {
             info,
             non_gray: Vec::new(),
             thumb: Some((u32::MAX, u32::MAX)),
+            thumb_crc: 0,
         };
         s.put(head, None);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
