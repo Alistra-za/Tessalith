@@ -636,8 +636,8 @@ fn render_start() {
 }
 
 /// Exit codes: 0 every matched texture written; 1 some wrote nothing (no triangles, the file exists without
-/// `--overwrite`, it changed while the mask was rendered, or an earlier texture's mask is the same file under another
-/// case or separator); 2 a usage error, including a pattern that matches no
+/// `--overwrite`, it changed while the mask was rendered, an earlier texture's mask is the same file under another
+/// case or separator, or the texture's path is unsafe or runs through a link under `--out`); 2 a usage error, including a pattern that matches no
 /// texture; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: UvArgs) -> Result<i32, EngineError> {
     let mut kept = vec![];
@@ -648,19 +648,20 @@ pub fn run(a: UvArgs) -> Result<i32, EngineError> {
 }
 
 /// Where a texture's mask goes: the folders of `segs` below `base`, under `out_root`. The texture path comes from a
-/// NIF, so a part like `..` or `c:` is refused here rather than written outside `--out` (Note NW6).
+/// NIF, so the whole path (the pattern's folders too) is checked, and a part like `..` or `c:` is refused rather than
+/// written outside `--out`. A folder already under `out_root` that is a link (symlink or junction) is refused too: the
+/// publish step checks only the destination entry, so it would follow the link out (Note NW6).
 fn mask_path(out_root: &Path, segs: &[&str], base: usize, stem: &str) -> Result<PathBuf, String> {
     let name = format!("{stem}_uvmask.png");
-    let folder = segs[base..segs.len() - 1].join("/");
-    if folder.is_empty() {
-        // `safe_rel` refuses an empty folder part, so a texture at the base is checked by its name alone.
-        return vfs::archive::safe_rel("x", &name)
-            .map(|_| out_root.join(&name))
-            .map_err(|e| e.to_string());
+    vfs::archive::safe_rel(&segs[..segs.len() - 1].join("/"), &name).map_err(|e| e.to_string())?;
+    let mut dir = out_root.to_path_buf();
+    for part in &segs[base..segs.len() - 1] {
+        dir.push(part);
+        if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{} is a link", dir.display()));
+        }
     }
-    vfs::archive::safe_rel(&folder, &name)
-        .map(|rel| out_root.join(rel))
-        .map_err(|e| e.to_string())
+    Ok(dir.join(name))
 }
 
 /// The run itself; `kept` fills as it goes, so a failure part way leaves the refusals so far in it.
@@ -819,6 +820,36 @@ mod tests {
             mask_path(out, &["textures", "x.dds"], 1, "x").unwrap(),
             out.join("x_uvmask.png")
         );
+    }
+
+    /// Catches a check over only the mirrored folders: a `..` in the pattern's literal folders is refused too.
+    #[test]
+    fn a_dotdot_in_the_pattern_folders_is_refused() {
+        let out = Path::new("out");
+        assert!(mask_path(out, &["textures", "..", "x.dds"], 2, "x").is_err());
+    }
+
+    /// Catches a join that follows a link under `--out`: the folder is a junction to somewhere else.
+    #[test]
+    fn a_link_under_out_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let (out, elsewhere) = (d.path().join("out"), d.path().join("elsewhere"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(out.join("armor"))
+            .arg(&elsewhere)
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        let segs = ["textures", "armor", "x.dds"];
+        let why = mask_path(&out, &segs, 1, "x").unwrap_err();
+        assert!(why.contains("link"), "{why}");
+        std::fs::create_dir_all(out.join("plain")).unwrap();
+        assert!(mask_path(&out, &["textures", "plain", "x.dds"], 1, "x").is_ok());
     }
 
     fn mask_of(w: u32, l: u32, uvs: &[[f32; 2]], tris: &[[u16; 3]]) -> Vec<bool> {
