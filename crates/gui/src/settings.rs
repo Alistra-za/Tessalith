@@ -55,6 +55,9 @@ pub struct GuiSettings {
     pub texture_groups: std::collections::BTreeMap<String, bool>,
 }
 
+/// How many project folders `recent` holds.
+const RECENT_FOLDERS: usize = 10;
+
 /// The analysis disk cache's limit when `analysis_cache_mb` is unset (Note HV2), in MB.
 pub const ANALYSIS_CACHE_MB: u32 = 500;
 
@@ -371,7 +374,7 @@ impl GuiSettings {
     pub fn push_recent(&mut self, p: PathBuf) {
         self.recent.retain(|r| r != &p);
         self.recent.insert(0, p);
-        self.recent.truncate(10);
+        self.recent.truncate(RECENT_FOLDERS);
     }
 }
 
@@ -539,6 +542,7 @@ fn merge(
                             list.push(x.clone());
                         }
                     }
+                    list.truncate(RECENT_FOLDERS);
                     out.insert(k.clone(), toml::Value::Array(list));
                 }
                 (
@@ -548,6 +552,23 @@ fn merge(
                 ) => {
                     let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                     out.insert(k.clone(), toml::Value::Table(table(a, b, d, &nested)));
+                }
+                // A table this window never had: its keys are all this window's additions, the file's stay (Note NW7).
+                (Some(toml::Value::Table(a)), None, Some(toml::Value::Table(d))) => {
+                    let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
+                    out.insert(
+                        k.clone(),
+                        toml::Value::Table(table(a, &toml::Table::new(), d, &nested)),
+                    );
+                }
+                // A set both windows added to: without a base nothing was removed, so the lists join (Note NW7).
+                (Some(toml::Value::Array(a)), None, Some(toml::Value::Array(d)))
+                    if (path.is_empty() && k == "group_collapsed")
+                        || path.first() == Some(&"problems_hidden") =>
+                {
+                    let mut list = d.clone();
+                    list.extend(a.iter().filter(|x| !d.contains(x)).cloned());
+                    out.insert(k.clone(), toml::Value::Array(list));
                 }
                 (Some(a), _, _) => {
                     out.insert(k.clone(), a.clone());
@@ -919,5 +940,98 @@ mod tests {
         assert_eq!(s.recent.len(), 10);
         assert_eq!(s.recent[0], PathBuf::from("f11"));
         assert_eq!(s.archives.recent, [PathBuf::from("x")]);
+    }
+
+    fn slots(pairs: &[(&str, u8)]) -> GuiSettings {
+        GuiSettings {
+            match_slots: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            ..GuiSettings::default()
+        }
+    }
+
+    fn hidden(key: &str, kind: &str) -> GuiSettings {
+        let mut s = GuiSettings::default();
+        s.problems_hidden
+            .insert(key.into(), std::iter::once(kind.to_string()).collect());
+        s
+    }
+
+    fn collapsed(group: &str) -> GuiSettings {
+        GuiSettings {
+            group_collapsed: std::iter::once(group.to_string()).collect(),
+            ..GuiSettings::default()
+        }
+    }
+
+    /// Note NW7: a table this window never had (absent in `base`) still holds the other window's entries on disk.
+    /// Catches a merge that takes this window's whole table, which drops P, "b" and the group "b".
+    #[test]
+    fn a_table_new_to_this_window_keeps_the_files_entries() {
+        let base = GuiSettings::default();
+        let m = merge(&base, &slots(&[("Q", 2)]), &slots(&[("P", 1)]), None).unwrap();
+        assert_eq!(m.match_slots, slots(&[("P", 1), ("Q", 2)]).match_slots);
+
+        let m = merge(&base, &hidden("a", "x"), &hidden("b", "y"), None).unwrap();
+        let mut both = hidden("a", "x");
+        both.problems_hidden = both
+            .problems_hidden
+            .into_iter()
+            .chain(hidden("b", "y").problems_hidden)
+            .collect();
+        assert_eq!(m.problems_hidden, both.problems_hidden);
+
+        let m = merge(&base, &collapsed("a"), &collapsed("b"), None).unwrap();
+        assert_eq!(m.group_collapsed.len(), 2);
+        assert!(m.group_collapsed.contains("a") && m.group_collapsed.contains("b"));
+
+        // The same project key on both sides: the lists join.
+        let m = merge(&base, &hidden("a", "x"), &hidden("a", "y"), None).unwrap();
+        assert_eq!(m.problems_hidden["a"].len(), 2);
+    }
+
+    /// Note NW7: both windows add the same key to a table neither started with: this window's value wins, every
+    /// other key of both stays. Catches a merge that lets the file's value win for the shared key.
+    #[test]
+    fn the_same_key_in_a_new_table_takes_this_windows_value() {
+        let mine = slots(&[("P", 2), ("Q", 3)]);
+        let disk = slots(&[("P", 1), ("R", 4)]);
+        let m = merge(&GuiSettings::default(), &mine, &disk, None).unwrap();
+        assert_eq!(
+            m.match_slots,
+            slots(&[("P", 2), ("Q", 3), ("R", 4)]).match_slots
+        );
+    }
+
+    /// Note NW7: a table all three hold still merges per key (guard; a rewrite that always takes `mine` fails it).
+    #[test]
+    fn a_table_in_all_three_still_merges_per_key() {
+        let m = merge(
+            &slots(&[("P", 1)]),
+            &slots(&[("P", 1), ("Q", 2)]),
+            &slots(&[("P", 1), ("R", 3)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            m.match_slots,
+            slots(&[("P", 1), ("Q", 2), ("R", 3)]).match_slots
+        );
+    }
+
+    /// Note NW7: the other window's newest folder is the one the cap cuts. Catches a merge that leaves 11.
+    #[test]
+    fn recent_folders_stay_within_ten_after_a_merge() {
+        let ten: Vec<PathBuf> = (1..=10).map(|i| PathBuf::from(format!("f{i}"))).collect();
+        let base = GuiSettings {
+            recent: ten,
+            ..GuiSettings::default()
+        };
+        let (mut mine, mut disk) = (base.clone(), base.clone());
+        mine.push_recent(PathBuf::from("X"));
+        disk.push_recent(PathBuf::from("Y"));
+        let s = merge(&base, &mine, &disk, None).unwrap();
+        assert_eq!(s.recent.len(), RECENT_FOLDERS);
+        assert_eq!(s.recent[0], PathBuf::from("X"));
+        assert!(!s.recent.contains(&PathBuf::from("Y")));
     }
 }
