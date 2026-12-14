@@ -1197,6 +1197,120 @@ fn copy_settings_carries_a_legacy_perceptual_off() {
     assert_eq!(encode_params(m, ODD), (false, false));
 }
 
+/// Note NS10: the data map the Copy fixtures use. Channel weighted needs an `_rmaos` (Note NR4), which must take BC1.
+fn assert_rmaos_takes_bc1() {
+    let allowed = sdc_gui::model::format_rule::allowed(Subtype::Rmaos, Target::Cs);
+    assert!(
+        allowed.contains(&(Format::Bc1, ColorTag::Unorm)),
+        "premise: an rmaos takes BC1: {allowed:?}"
+    );
+}
+
+/// Note NS10: the weighting line of the Copy report.
+fn copy_line(m: &AppModel) -> String {
+    m.bulk
+        .report
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .find(|l| l.starts_with(NAME))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Copying Texture type, Format and the weighting onto another type writes the weighting once the plan has landed the
+/// type, and the Copy stays one undo step.
+#[test]
+fn copy_with_a_new_type_writes_the_weighting_after_the_plan() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    let was = profile(&m, ODD);
+    assert_ne!(was.subtype, Subtype::Rmaos, "premise: another type");
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &[
+            "subtype".to_string(),
+            "format".to_string(),
+            BC1_WEIGHTING.to_string(),
+        ],
+    );
+    assert_eq!(
+        copy_line(&m),
+        format!("{NAME}: written to 1 of 1 once the plan finished")
+    );
+    idle(&mut m);
+    let p = profile(&m, ODD);
+    assert_eq!((p.subtype, p.format), (Subtype::Rmaos, Format::Bc1));
+    assert_eq!(own(&m, ODD), (None, Some(json!("channel"))));
+    assert_eq!(encode_params(&m, ODD), (false, true));
+    assert_eq!(ignored(&m, ODD), Vec::<String>::new());
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
+    m.undo();
+    idle(&mut m);
+    let p = profile(&m, ODD);
+    assert_eq!((p.subtype, p.format), (was.subtype, was.format));
+    assert_eq!(own(&m, ODD), (None, None));
+}
+
+/// A Copy before the source's own plan has landed writes what that plan lands, not what the stale profile showed.
+#[test]
+fn copy_while_the_source_plan_runs_writes_the_sources_landed_value() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    as_packed(&mut m, ODD, Format::Bc1);
+    assert_eq!(
+        row_value(&m, ROCK),
+        json!("linear"),
+        "premise: landed Linear"
+    );
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.busy(), "premise: the source's plan is out");
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.to_string()]);
+    assert_eq!(
+        copy_line(&m),
+        format!("{NAME}: written to 1 of 1 once the plan finished")
+    );
+    idle(&mut m);
+    assert_eq!(own(&m, ODD), (None, Some(json!("channel"))));
+    assert_eq!(encode_params(&m, ODD), (false, true));
+}
+
+/// An Undo before the plan settles takes the queued write with the step.
+#[test]
+fn undo_before_the_plan_settles_drops_the_queued_write() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    let was = profile(&m, ODD).subtype;
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &[
+            "subtype".to_string(),
+            "format".to_string(),
+            BC1_WEIGHTING.to_string(),
+        ],
+    );
+    assert!(m.busy(), "premise: the plan is out");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(profile(&m, ODD).subtype, was);
+    assert_eq!(own(&m, ODD), (None, None));
+    assert_eq!(m.bulk.report, None, "the queued row never ran");
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(ODD, "subtype"),
+        Some(json!(was))
+    );
+}
+
 /// Review minor: the Copy menu and its checklist offer the same rows. A weighting row needs the source's resolved
 /// format, so a texture with no job whose only own value is `perceptual = true` offers nothing to copy.
 #[test]

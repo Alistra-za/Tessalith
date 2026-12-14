@@ -54,6 +54,15 @@ pub enum Follow {
         step: String,
         pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
     },
+    /// Note NS10: the BC1/BC3 weighting and 1-bit alpha rows of a Copy settings from `source` whose verdict waits for
+    /// a settled plan (the copied Texture type, or a plan still behind its documents). Each `(destination, field)`
+    /// takes the value the source's landed profile shows, once both plans have landed, if the destination's landed
+    /// plan allows it. `step` is the Copy's merge key.
+    CopyDeferred {
+        step: String,
+        source: String,
+        writes: Vec<(String, &'static str)>,
+    },
 }
 
 impl Follow {
@@ -62,6 +71,7 @@ impl Follow {
         match self {
             Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
             Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
+            Follow::CopyDeferred { writes, .. } => writes.iter().any(|(k, _)| same(k)),
         }
     }
 }

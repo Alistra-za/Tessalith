@@ -1545,13 +1545,13 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
     }
 }
 
-/// Note NF4 (final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
+/// Note NS10 (NF4, final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
 /// Channel weighted. Its partial has landed, but the follow-up that writes `perceptual = false` waits for the full
-/// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is skipped with the running plan's
-/// reason, not written as Perceptual. So is a Copy after the follow-up is written while its own plan runs. Once that
-/// plan has landed, a Copy writes Channel weighted.
+/// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is queued, and writes nothing at the
+/// click, so it is never written as Perceptual. So is a Copy after the follow-up is written while its own plan runs.
+/// Once that plan has landed, a Copy writes Channel weighted.
 #[test]
-fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
+fn a_copy_from_a_texture_whose_follow_up_waits_is_queued() {
     use engine::config::{Bc1Weights, ColorTag, Format};
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
@@ -1588,7 +1588,7 @@ fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
         m.apply_copy_settings(LEAF, &[ROCK.to_string()], &[BC1_WEIGHTING.to_string()])
     };
     copy(&mut m);
-    assert_eq!(weighting_line(&m), plan_running_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     assert_eq!(own_of(&m, ROCK, "encoder.perceptual"), None, "no write");
     // The full plan settles leaf and writes the follow-up; the follow-up's own plan is still out.
     deliver(&mut m, full);
@@ -1600,7 +1600,7 @@ fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
     copy(&mut m);
     assert_eq!(
         weighting_line(&m),
-        plan_running_line(),
+        queued_line(),
         "while the follow-up's plan runs"
     );
     assert_eq!(
@@ -1845,10 +1845,6 @@ fn own_of(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(k, f)
 }
 
-/// Note NF4: Copy settings' reason for no BC1/BC3 weighting write beside a Texture type write.
-const TYPE_COPIED: &str =
-    "Texture type is copied too; copy the weighting again once the new type is applied";
-
 /// The BC1/BC3 weighting line of the Copy report.
 fn weighting_line(m: &AppModel) -> String {
     let r = m.bulk.report.as_deref().unwrap_or_default();
@@ -1966,18 +1962,19 @@ fn copy_type_and_channel(m: &mut AppModel) {
     );
 }
 
-/// The Copy report's weighting line when the copied Texture type skipped the one destination's weighting.
-fn type_copied_line() -> String {
-    format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {TYPE_COPIED}")
+/// Note NS10: the Copy report's weighting line when the one destination's row waits for the settled plan (the copied
+/// Texture type, or a plan behind its documents).
+fn queued_line() -> String {
+    "BC1/BC3 weighting: written to 1 of 1 once the plan finished".to_string()
 }
 
-/// Note NF4 (fix round 4, CODING_STANDARDS B3b): Copying Texture type (diffuse, from a BC3 source) and Channel
-/// weighted onto a BC1 texture of another type writes the type and skips the weighting at the click, with the reason
-/// in the report, whether the new type's preset would accept Channel weighted (no preset change) or turn on 1-bit
-/// alpha (`bc1_alpha = true` for diffuses). The partial and the full plan both show the destination as a diffuse with
-/// neither weighting key of its own and no ignored-setting Note.
+/// Note NS10 (NF4, CODING_STANDARDS B3b): Copying Texture type (diffuse, from a BC3 source) and Channel weighted onto
+/// a BC1 texture of another type writes the type at the click and queues the weighting. The partial shows the
+/// destination as a diffuse with neither weighting key. The full plan then writes Channel weighted when the new type's
+/// preset takes it (no preset change), and skips it when the preset turns on 1-bit alpha (`bc1_alpha = true` for
+/// diffuses), with the lock in the report; no ignored-setting Note either way.
 #[test]
-fn a_copied_type_skips_the_weighting_at_the_click() {
+fn a_copied_type_writes_the_weighting_once_the_plan_lands() {
     use engine::config::{Format, Target};
     for (diffuse_encoder, one_bit) in [("", false), ("bc1_alpha = true", true)] {
         let d = tempfile::tempdir().unwrap();
@@ -1988,7 +1985,7 @@ fn a_copied_type_skips_the_weighting_at_the_click() {
             "premise: the diffuse preset's 1-bit alpha ({diffuse_encoder:?})"
         );
         copy_type_and_channel(&mut m);
-        assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+        assert_eq!(weighting_line(&m), queued_line(), "at the click");
         let state = |m: &AppModel| {
             let p = job_of(m, LEAF).profile;
             (
@@ -2007,15 +2004,27 @@ fn a_copied_type_skips_the_weighting_at_the_click() {
         deliver(&mut m, partials);
         assert_eq!(state(&m), want, "the partial ({diffuse_encoder:?})");
         finish(&mut m, full);
-        assert_eq!(state(&m), want, "the full plan ({diffuse_encoder:?})");
+        let settled = (
+            Subtype::Rmaos,
+            one_bit,
+            None,
+            (Format::Bc1, (!one_bit).then(|| json!("channel")), false),
+        );
+        assert_eq!(state(&m), settled, "the full plan ({diffuse_encoder:?})");
+        let report = m.bulk.report.clone().unwrap_or_default();
+        assert_eq!(
+            report.contains("1-bit alpha BC1 keeps the plain or perceptual weights"),
+            one_bit,
+            "{report}"
+        );
     }
 }
 
-/// Note NF4 (fix round 4, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map, so its
-/// type change makes the fast re-plan ask for a full plan (Fuzz-19). The skip at the click does not depend on that:
-/// the full plan alone shows leaf a 1-bit-alpha diffuse with no own pick and no ignored-setting Note.
+/// Note NS10 (NF4, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map, so its type change
+/// makes the fast re-plan ask for a full plan (Fuzz-19). The queue does not depend on that: the full plan alone shows
+/// leaf a 1-bit-alpha diffuse, where the queued Channel pick is skipped, with no own pick and no ignored-setting Note.
 #[test]
-fn a_copied_type_skips_the_weighting_when_only_the_full_plan_lands() {
+fn a_copied_type_waits_for_the_full_plan_when_only_it_lands() {
     use engine::config::{Format, Target};
     let d = tempfile::tempdir().unwrap();
     let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, "bc1_alpha = true", |root| {
@@ -2024,7 +2033,7 @@ fn a_copied_type_skips_the_weighting_when_only_the_full_plan_lands() {
             .unwrap();
     });
     copy_type_and_channel(&mut m);
-    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     let (partials, full) = collect(&mut m, 1, 1);
     assert!(
         matches!(&partials[0], WorkerMsg::Partial { result: Err(e), .. } if e.contains("full")),
@@ -2040,16 +2049,16 @@ fn a_copied_type_skips_the_weighting_when_only_the_full_plan_lands() {
         (Format::Bc1, None, false),
         "the full plan"
     );
-    assert_eq!(weighting_line(&m), type_copied_line(), "the full plan");
+    assert_eq!(weighting_line(&m), queued_line(), "the full plan");
 }
 
-/// Note NF4 (fix round 4, the Perceptual case): the user preset turns on Perceptual for diffuses, and rock01's
-/// Channel weighted pick carries its own `perceptual = false`. Copying Texture type, Format (BC3) and Channel weighted
-/// onto leaf writes the type and the format and skips the weighting, so leaf gets neither weighting key (no
-/// `perceptual = false` either) on the fast re-plan or the full plan. The copy is one step: one Undo restores leaf's
-/// type and its own BC1.
+/// Note NS10 (NF4, the Perceptual case): the user preset turns on Perceptual for diffuses, and rock01's Channel
+/// weighted pick carries its own `perceptual = false`. Copying Texture type, Format (BC3) and Channel weighted onto
+/// leaf writes the type and the format at the click, so leaf has neither weighting key (no `perceptual = false`
+/// either) on the fast re-plan; the full plan then writes the pick with its `perceptual = false`. The copy is one
+/// step: one Undo restores leaf's type, its own BC1 and the weighting.
 #[test]
-fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
+fn one_undo_takes_back_a_copy_whose_weighting_was_queued() {
     use engine::config::{Format, Target};
     use sdc_gui::model::fields::BC1_WEIGHTING;
     let d = tempfile::tempdir().unwrap();
@@ -2072,7 +2081,7 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
             BC1_WEIGHTING.to_string(),
         ],
     );
-    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     let state = |m: &AppModel| {
         (
             job_of(m, LEAF).profile.subtype,
@@ -2089,7 +2098,15 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     deliver(&mut m, partials);
     assert_eq!(state(&m), want, "the partial");
     finish(&mut m, full);
-    assert_eq!(state(&m), want, "the full plan");
+    assert_eq!(
+        state(&m),
+        (
+            Subtype::Rmaos,
+            Some(json!(false)),
+            (Format::Bc3, Some(json!("channel")), false)
+        ),
+        "the full plan"
+    );
     assert_eq!(m.history.undo.len(), steps + 1, "one step");
     m.undo();
     assert!(m.wait_idle(Duration::from_secs(60)));
@@ -2100,11 +2117,11 @@ fn one_undo_takes_back_a_copy_whose_weighting_was_skipped() {
     );
 }
 
-/// Note NF4 (fix round 4, re-review r3 finding 2): leaf's own 1-bit alpha locks Channel weighted before the copy, but
-/// that lock reads the old type's profile, so Copy of Texture type and Channel weighted reports the type's reason, not
-/// the 1-bit lock's; the full plan shows no own pick.
+/// Note NS10 (NF4, re-review r3 finding 2): leaf's own 1-bit alpha locks Channel weighted before the copy, but that
+/// lock reads the old type's profile, so Copy of Texture type and Channel weighted queues the weighting instead of
+/// reporting the 1-bit lock at the click; the settled plan decides it, and shows no own pick.
 #[test]
-fn a_copied_type_replaces_an_earlier_lock_reason() {
+fn a_copied_type_queues_instead_of_an_earlier_lock_reason() {
     use engine::config::{Format, Target};
     let d = tempfile::tempdir().unwrap();
     let (mut m, _) = copy_type_fixture(d.path(), Target::Cs, "", |_| {});
@@ -2113,7 +2130,7 @@ fn a_copied_type_replaces_an_earlier_lock_reason() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(job_of(&m, LEAF).profile.bc1_one_bit_alpha(), "premise");
     copy_type_and_channel(&mut m);
-    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Rmaos);
     assert_eq!(
@@ -2155,11 +2172,12 @@ fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
     (m, other)
 }
 
-/// Note NF4 (round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
+/// Note NS10 (NF4, round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
 /// landed profile still says diffuse) when rock01's diffuse and Channel weighted are copied onto it. The copy changes
-/// stone's document type back, so the weighting is skipped; once the plans land stone is a diffuse with no own pick.
+/// stone's document type back, so the weighting is queued; once the plans land stone is a diffuse with Channel
+/// weighted written.
 #[test]
-fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
+fn a_copy_over_a_pending_type_edit_queues_by_the_document() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = copy_type_fixture_with_stone(d.path());
     m.hold_plan_results = true;
@@ -2175,27 +2193,18 @@ fn a_copy_over_a_pending_type_edit_skips_by_the_document() {
         &[STONE.to_string()],
         &["subtype".to_string(), BC1_WEIGHTING_FIELD.to_string()],
     );
-    assert_eq!(weighting_line(&m), type_copied_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     finish(&mut m, partials.into_iter().chain(full).collect());
+    assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(job_of(&m, STONE).profile.subtype, Subtype::Rmaos);
-    assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
+    assert!(encodes_channel(&m, STONE), "written once the plans landed");
 }
 
-/// Note NF4: Copy settings' reason for no BC1/BC3 weighting write while the source's or the destination's plan is
-/// behind its documents.
-const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
-
-/// The Copy report's weighting line when a running plan skipped the one destination's weighting.
-fn plan_running_line() -> String {
-    format!("BC1/BC3 weighting: written to 0 of 1; locked on 1 of 1: {PLAN_RUNNING}")
-}
-
-/// Note NF4 (round 5, the reverse; final review 1): leaf (the other type) owns Channel weighted, and stone's change to
-/// that type is still planning when leaf's type and weighting are copied onto it. Stone's document already has the
-/// type, but its landed plan is a type behind, so the weighting is skipped with the running plan's reason; once the
-/// plans land stone has the type and no pick, and a second Copy writes the weighting.
+/// Note NS10 (NF4, round 5, the reverse; final review 1): leaf (the other type) owns Channel weighted, and stone's
+/// change to that type is still planning when leaf's type and weighting are copied onto it. Stone's document already
+/// has the type, but its landed plan is a type behind, so the weighting is queued, and written once the plans land.
 #[test]
-fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
+fn a_copy_of_a_pending_type_edit_writes_the_weighting_when_it_lands() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = copy_type_fixture_with_stone(d.path());
     m.set_field(LEAF, BC1_WEIGHTING_FIELD, json!("channel"));
@@ -2216,26 +2225,19 @@ fn a_copy_of_a_pending_type_edit_skips_the_weighting_until_it_lands() {
         )
     };
     copy(&mut m);
-    assert_eq!(weighting_line(&m), plan_running_line(), "at the click");
+    assert_eq!(weighting_line(&m), queued_line(), "at the click");
     finish(&mut m, partials.into_iter().chain(full).collect());
-    assert_eq!(job_of(&m, STONE).profile.subtype, other);
-    assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no pick");
-    copy(&mut m);
-    assert_eq!(
-        weighting_line(&m),
-        "BC1/BC3 weighting: written to 1 of 1",
-        "once the plans landed"
-    );
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(encodes_channel(&m, STONE));
+    assert_eq!(job_of(&m, STONE).profile.subtype, other);
+    assert!(encodes_channel(&m, STONE), "written once the plans landed");
 }
 
-/// Note NF4 (final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha, is
-/// still planning when rock01's diffuse and Channel weighted are copied onto it. The type is no change for leaf's
+/// Note NS10 (NF4, final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha,
+/// is still planning when rock01's diffuse and Channel weighted are copied onto it. The type is no change for leaf's
 /// document, so only the plan's state decides: with both results out, or with the fast re-plan asking for a full plan
-/// (Community Shaders, a fuzz map in leaf's set), leaf's landed plan is the old type's, and the weighting is skipped
-/// with the running plan's reason; once the partial has landed, leaf's plan is current and the 1-bit lock skips it.
-/// Every way, the settled plan shows leaf a 1-bit diffuse with no own pick and no ignored-setting Note.
+/// (Community Shaders, a fuzz map in leaf's set), leaf's landed plan is the old type's, so the weighting is queued;
+/// once the plans land the 1-bit lock skips it. Every way, the settled plan shows leaf a 1-bit diffuse with no own
+/// pick and no ignored-setting Note.
 #[test]
 fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
     use engine::config::{Format, Target};
@@ -2265,11 +2267,7 @@ fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
         };
         assert_eq!(job_of(&m, LEAF).profile.subtype, other, "premise: {window}");
         copy_type_and_channel(&mut m);
-        assert_eq!(
-            weighting_line(&m),
-            plan_running_line(),
-            "at the click: {window}"
-        );
+        assert_eq!(weighting_line(&m), queued_line(), "at the click: {window}");
         finish(&mut m, rest);
         let leaf = job_of(&m, LEAF);
         assert_eq!(leaf.profile.subtype, Subtype::Rmaos, "{window}");
@@ -2282,10 +2280,10 @@ fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
     }
 }
 
-/// Note NF4 (final review 1, the source): leaf's Channel weighted pick is still planning when its weighting is copied
-/// onto stone. With both results out leaf's landed plan still reads Linear, so the copy is skipped with the running
-/// plan's reason (stone's own plan is current); once the partial has landed the copy writes Channel weighted. Either
-/// way stone ends up encoding Channel weighted, the skipped one after a second Copy.
+/// Note NS10 (NF4, final review 1, the source): leaf's Channel weighted pick is still planning when its weighting is
+/// copied onto stone. With both results out leaf's landed plan still reads Linear, so the copy is queued (stone's own
+/// plan is current) and writes what the plan lands; once the partial has landed the copy writes Channel weighted at
+/// once. Either way stone ends up encoding Channel weighted, with no second Copy.
 #[test]
 fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
     for partial_first in [false, true] {
@@ -2312,10 +2310,9 @@ fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
             finish(&mut m, full);
         } else {
             copy(&mut m);
-            assert_eq!(weighting_line(&m), plan_running_line(), "both out");
+            assert_eq!(weighting_line(&m), queued_line(), "both out");
             assert_eq!(own_of(&m, STONE, BC1_WEIGHTING_FIELD), None, "no write");
             finish(&mut m, partials.into_iter().chain(full).collect());
-            copy(&mut m);
             assert!(m.wait_idle(Duration::from_secs(60)));
         }
         assert!(encodes_channel(&m, STONE), "partial first: {partial_first}");
@@ -2408,10 +2405,10 @@ fn encodes_channel(m: &AppModel, k: &str) -> bool {
         && !p.encoder.perceptual
 }
 
-/// Note NF4 (follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone (already a
-/// diffuse): only leaf's type changes, so only leaf skips the weighting; stone's is written as without a type.
+/// Note NS10 (NF4, follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone
+/// (already a diffuse): only leaf's type changes, so only leaf's weighting is queued; stone's is written at the click.
 #[test]
-fn a_copy_skips_the_weighting_only_where_the_type_changes() {
+fn a_copy_queues_the_weighting_only_where_the_type_changes() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, _) = copy_type_fixture_with_stone(d.path());
     m.apply_copy_settings(
@@ -2421,12 +2418,21 @@ fn a_copy_skips_the_weighting_only_where_the_type_changes() {
     );
     assert_eq!(
         weighting_line(&m),
-        format!("BC1/BC3 weighting: written to 1 of 2; locked on 1 of 2: {TYPE_COPIED}"),
+        "BC1/BC3 weighting: written to 1 of 2; written to 1 of 2 once the plan finished",
         "at the click"
     );
+    assert_eq!(
+        own_of(&m, STONE, BC1_WEIGHTING_FIELD),
+        Some(json!("channel")),
+        "stone written at the click"
+    );
+    assert_eq!(own_of(&m, LEAF, BC1_WEIGHTING_FIELD), None, "leaf waits");
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(job_of(&m, LEAF).profile.subtype, Subtype::Rmaos);
-    assert_eq!(own_of(&m, LEAF, BC1_WEIGHTING_FIELD), None, "leaf skipped");
+    assert!(
+        encodes_channel(&m, LEAF),
+        "leaf written once the plan landed"
+    );
     assert!(encodes_channel(&m, STONE), "stone written");
 }
 

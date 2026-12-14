@@ -17,11 +17,9 @@ use super::sets::{
     SlotCommand, SlotKind, NOTHING, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
-use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
+use engine::config::{ColorTag, Format, MipFilter, Subtype, Target};
 use engine::policy::ResolvedJob;
-use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
-use serde::Deserialize as _;
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -527,11 +525,8 @@ impl AppModel {
 pub const NO_SETTINGS: &str = "has no settings of its own (packed, skipped or failed)";
 const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
-/// Notes NF4, NH7: why a copied Texture type defers settings that depend on the new type's format.
-const TYPE_COPIED: &str = "Texture type is copied too";
-/// Note NF4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
-/// documents (`AppModel::plan_behind`).
-const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
+/// Note NS10: the plan entry of a Copy row written once the plan has landed (`Follow::CopyDeferred`), never shown.
+const QUEUED: &str = "queued for the settled plan";
 
 /// What a bulk edit does to one field.
 #[derive(Debug, Clone, PartialEq)]
@@ -1224,42 +1219,51 @@ fn verdict_beside(
         .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
         .map(|(_, w)| (w.0.as_str(), &w.1))
         .collect();
-    let pj = projected(job, &landed, f);
+    let pj = projected(job, &landed);
     let view = field_view(target, &pj, f);
     let op = BulkOp::Set(v.clone());
     skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
 }
 
+/// Note NS10: the value the deferred Copy row `field` writes on `dest`, read when both plans have landed: the source's
+/// landed profile gives the value (`copy_value`), the destination's landed plan judges it (`verdict_beside`). `Err` is
+/// the reason it is skipped.
+pub(super) fn deferred_value(
+    m: &AppModel,
+    from: &str,
+    dest: &str,
+    field: &'static str,
+) -> Result<Value, String> {
+    let p = m.project.as_ref().ok_or(NO_SETTINGS)?;
+    let source = m.item(from).and_then(|i| i.job.as_ref());
+    let v = copy_value(p, source, from, field).ok_or("the source no longer has this setting")?;
+    let job = m
+        .item(dest)
+        .and_then(|i| i.job.as_ref())
+        .filter(|_| !locked_items(m).contains_key(dest))
+        .ok_or(NO_SETTINGS)?;
+    let one = [(
+        field.to_string(),
+        v,
+        vec![(dest.to_string(), Change::Write)],
+    )];
+    match verdict_beside(m.target, &one, 0, 0, job, facts_of(m, dest)) {
+        Some(why) => Err(why),
+        None => Ok(one[0].1.clone()),
+    }
+}
+
 /// Note HS8: `job` as the copy's `landed` writes leave it, for judging the field `judged`. Each value is set at its
 /// field's path in the serialised profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is
 /// left out.
-// shortcut: rules are not matched again. A copied sub-type projects only `subtype`, not the preset values it brings, so
-// Copy defers BC1/BC3 weighting and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7). For the Channel verdict only, a rule's
-// 1-bit alpha is taken as off when the copied alpha policy crosses `remove` (Note NP5), so a Channel pick lands inert
-// with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha, or a `remove` the
-// rules never saw).
-// Upgrade if another lock needs the new type's values, or if inert Channel picks are reported.
-fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> ResolvedJob {
+// A copied sub-type projects only `subtype`, not the preset values it brings, so Copy queues BC1/BC3 weighting and
+// 1-bit alpha for the settled plan instead (`Follow::CopyDeferred`, Notes NF4, NS10).
+fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
     pj.profile.format = requested_pair(&job.profile).0;
     pj.profile.format_requested = None;
-    // A rule sees alpha through HR1, where only `remove` changes its match. Fields other than Channel keep the rule's
-    // value, so the clear never skips a cutout field the settled plan allows (Note NP5).
-    let removed = |p: AlphaPolicy| p == AlphaPolicy::Remove;
-    let rule_may_drop = judged == BC1_WEIGHTING
-        && matches!(
-            job.provenance.get("encoder.bc1_alpha"),
-            Some(Provenance::Rule(_))
-        )
-        && landed.iter().any(|&(f, v)| {
-            f == "alpha.policy"
-                && AlphaPolicy::deserialize(v)
-                    .is_ok_and(|a| removed(a) != removed(job.profile.alpha.policy))
-        });
-    if rule_may_drop {
-        pj.profile.encoder.bc1_alpha = false;
-    } else if let Some(alpha) = job.bc1_alpha_before_storage {
+    if let Some(alpha) = job.bc1_alpha_before_storage {
         pj.profile.encoder.bc1_alpha = alpha;
     }
     for &(field, v) in landed {
@@ -1293,20 +1297,37 @@ fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> Reso
     pj
 }
 
-/// "Format: written to 9 of 12; locked on 3 of 12: BC1 only".
+/// "Format: written to 9 of 12; locked on 3 of 12: BC1 only". A row queued for the settled plan (`QUEUED`) counts as
+/// written once the plan finished, which the line says apart from the rows written now (Note NS10).
 fn report(label: &str, plan: &[(String, Change)]) -> String {
     let n = plan.len();
-    let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
+    let mut later = 0;
     let mut skipped: Vec<(&str, usize)> = vec![];
     for (_, c) in plan {
         if let Change::Skip(r) = c {
+            if r == QUEUED {
+                later += 1;
+                continue;
+            }
             match skipped.iter_mut().find(|e| e.0 == r.as_str()) {
                 Some(e) => e.1 += 1,
                 None => skipped.push((r.as_str(), 1)),
             }
         }
     }
-    let mut s = format!("{label}: written to {written} of {n}");
+    let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
+    let mut s = String::new();
+    if written > 0 || later == 0 {
+        s = format!("{label}: written to {written} of {n}");
+    }
+    if later > 0 {
+        let lead = if s.is_empty() {
+            format!("{label}: ")
+        } else {
+            format!("{s}; ")
+        };
+        s = format!("{lead}written to {later} of {n} once the plan finished");
+    }
     for (r, k) in skipped {
         let _ = write!(s, "; locked on {k} of {n}: {r}");
     }
@@ -1598,7 +1619,7 @@ impl AppModel {
                         .filter(|w| w.2[n].1 == Change::Write)
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
-                    let pj = projected(job, &landed, f);
+                    let pj = projected(job, &landed);
                     let view = field_view(self.target, &pj, f);
                     let op = BulkOp::Set(v.clone());
                     match skip_of(
@@ -1641,19 +1662,24 @@ impl AppModel {
                 }
             }
         }
-        // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
-        // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
-        // destination's is, that one does not; the user copies the weighting again once the plan lands.
+        // Notes NF4, NS10: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never
+        // decided from a plan behind its documents: while the source's plan is, or a destination's, that row is queued
+        // and written from the landed plans (`Follow::CopyDeferred`).
         let source_behind = self.plan_behind(from);
+        let queueable =
+            |k: &str| self.item(k).is_some_and(|i| i.job.is_some()) && !locked.contains_key(k);
+        let mut deferred: Vec<(String, &'static str)> = vec![];
         for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
             for (k, c) in w.2.iter_mut() {
-                if source_behind || self.plan_behind(k) {
-                    *c = Change::Skip(PLAN_RUNNING.to_string());
+                if (source_behind || self.plan_behind(k)) && queueable(k) {
+                    *c = Change::Skip(QUEUED.to_string());
+                    deferred.push((k.clone(), BC1_WEIGHTING));
                 }
             }
         }
-        // Notes NF4, NH7: a new Texture type brings preset and rule values that make the old format and alpha
-        // unreliable for deciding these writes. An inherited `subtype` can have rule values an own pin changes.
+        // Notes NF4, NH7, NS10: a new Texture type brings preset and rule values that make the old format and alpha
+        // unreliable for deciding these writes, so they are queued too. An inherited `subtype` can have rule values an
+        // own pin changes.
         let typed: Vec<bool> = to
             .iter()
             .enumerate()
@@ -1670,15 +1696,18 @@ impl AppModel {
             })
             .collect();
         for (field, _, plan) in &mut writes {
-            let setting = match field.as_str() {
-                BC1_WEIGHTING => "weighting",
-                "encoder.bc1_alpha" => "1-bit alpha setting",
+            let field: &'static str = match field.as_str() {
+                BC1_WEIGHTING => BC1_WEIGHTING,
+                "encoder.bc1_alpha" => "encoder.bc1_alpha",
                 _ => continue,
             };
-            for ((_, c), _) in plan.iter_mut().zip(&typed).filter(|(_, t)| **t) {
-                *c = Change::Skip(format!(
-                    "{TYPE_COPIED}; copy the {setting} again once the new type is applied"
-                ));
+            for ((k, c), _) in plan.iter_mut().zip(&typed).filter(|(_, t)| **t) {
+                if queueable(k) {
+                    *c = Change::Skip(QUEUED.to_string());
+                    if !deferred.iter().any(|(d, f)| d == k && *f == field) {
+                        deferred.push((k.clone(), field));
+                    }
+                }
             }
         }
         // Note NS8: green is no field, so TPC-R2's rule holds: it is written by `decide` inside the copy's one step,
@@ -1722,6 +1751,16 @@ impl AppModel {
                 for (k, _) in plan.iter().filter(|(_, c)| *c == Change::Write) {
                     m.decide(k, super::Answer::Green(*g));
                 }
+            }
+            if !deferred.is_empty() {
+                let own = m.follow_id("copy");
+                let step = m.follow_key(own);
+                let queued = super::history::Follow::CopyDeferred {
+                    step: step.clone(),
+                    source: from.to_string(),
+                    writes: deferred,
+                };
+                m.follow.push((queued, step));
             }
         });
         let refused = std::mem::take(&mut self.batch_refused);

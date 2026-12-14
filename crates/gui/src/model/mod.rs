@@ -3793,9 +3793,12 @@ impl AppModel {
             self.record_step(label, merge.clone(), before, dirty, previous_type_alpha)
         else {
             // Final re-review R3 (controller ruling): a batch that changes nothing starts no plan, so the follow-ups
-            // it queued (under its one key) must not wait for one.
+            // it queued (under its one key) must not wait for one. Note NS10: a Copy's queued rows wait for the plan
+            // that is behind a document, so they stay.
             if let Some(merge) = merge {
-                self.follow.retain(|(_, k)| *k != merge);
+                self.follow.retain(|(f, k)| {
+                    *k != merge || matches!(f, history::Follow::CopyDeferred { .. })
+                });
             }
             return false;
         };
@@ -5540,7 +5543,9 @@ impl AppModel {
             let pins = self.take_pins();
             self.held_pins.extend(pins);
         }
-        let queued = std::mem::take(&mut self.follow);
+        let (copies, queued): (Vec<_>, Vec<_>) = std::mem::take(&mut self.follow)
+            .into_iter()
+            .partition(|(f, _)| matches!(f, history::Follow::CopyDeferred { .. }));
         let mut keys: Vec<&str> = vec![];
         for (_, k) in &queued {
             if !keys.contains(&k.as_str()) {
@@ -5551,6 +5556,24 @@ impl AppModel {
         for key in keys {
             let group = queued.iter().filter(|(_, k)| k == key).map(|(f, _)| f);
             wrote |= self.follow_step(key, group);
+        }
+        // Note NS10: like a pin, a Copy's queued rows are written only with the Redo stack empty. They read the landed
+        // plans, so they wait (the next settled plan) while another follow-up wrote, or a plan is still behind a
+        // source or destination.
+        if self.history.redo.is_empty() {
+            for (f, key) in copies {
+                let history::Follow::CopyDeferred { source, writes, .. } = &f else {
+                    continue;
+                };
+                let ready = !wrote
+                    && !self.plan_behind(source)
+                    && !writes.iter().any(|(k, _)| self.plan_behind(k));
+                if ready {
+                    wrote |= self.follow_step(&key, std::iter::once(&f));
+                } else {
+                    self.follow.push((f, key));
+                }
+            }
         }
         // Note FO4: one plan for all the writes, not one per texture. Not `replan_after_edit`: the follow-ups finish
         // the edit's plan chain rather than start one, so the encoding cleanup's note of that chain stays.
@@ -5581,6 +5604,7 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<PinLine> = vec![];
+        let mut skips: Vec<String> = vec![];
         self.batch = true;
         for f in follow {
             match f {
@@ -5606,6 +5630,22 @@ impl AppModel {
                         });
                     }
                 }
+                history::Follow::CopyDeferred { source, writes, .. } => {
+                    for (dest, field) in writes {
+                        let name = |m: &Self| m.item(dest).map_or(dest.clone(), |i| i.name.clone());
+                        match bulk::deferred_value(self, source, dest, field) {
+                            Err(why) => skips.push(format!(
+                                "{}: not written to {}: {why}",
+                                bulk::field_label(field),
+                                name(self)
+                            )),
+                            Ok(v) => {
+                                label.get_or_insert_with(|| "Copy settings".to_string());
+                                self.write_deferred(dest, field, &v, key);
+                            }
+                        }
+                    }
+                }
                 history::Follow::PresetPin { pairs, .. } => {
                     for (k, f, t) in pairs {
                         let Some(line) = self
@@ -5628,6 +5668,15 @@ impl AppModel {
             }
         }
         self.batch = false;
+        if !skips.is_empty() {
+            let report = self.bulk.report.get_or_insert_with(String::new);
+            for line in skips {
+                if !report.is_empty() {
+                    report.push('\n');
+                }
+                report.push_str(&line);
+            }
+        }
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
@@ -5661,6 +5710,33 @@ impl AppModel {
             self.invalidate_views();
         }
         wrote
+    }
+
+    /// Note NS10: one queued Copy row, `v` (judged by `bulk::deferred_value`), written to `dest`. A weighting row
+    /// writes its two fields as a pick does; `merge` is the Copy's key.
+    fn write_deferred(
+        &mut self,
+        dest: &str,
+        field: &'static str,
+        v: &serde_json::Value,
+        merge: &str,
+    ) {
+        if fields::is_weighting(field) {
+            let Some(profile) = self
+                .item(dest)
+                .and_then(|i| i.job.as_ref())
+                .map(|j| j.profile.clone())
+            else {
+                return;
+            };
+            let pick = v.as_str().unwrap_or("");
+            self.write_weighting(dest, (field, pick), &profile, merge.to_string(), false);
+        } else {
+            let (k, f, v) = (dest.to_string(), field, v.clone());
+            self.edit_docs("Copy settings", None, false, move |p, _| {
+                p.set_file_value(&k, f, &v)
+            });
+        }
     }
 
     /// Note NC5 (P1): the note line for texture `key` when its settled job needs the pin to `pinned`: the preset chose
