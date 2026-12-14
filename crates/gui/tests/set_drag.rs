@@ -363,8 +363,7 @@ fn hover_with<P: Clone + Send + Sync + 'static>(h: &mut H, payload: P, at: egui:
 
 const LEAF: &str = "landscape/leaf.png";
 
-/// Note JW1, 3d-T5-1: the "{label}: no file yet" captions under the strip's letter grid `g` (what `drops.strip` holds:
-/// only the grid owns a release), each painted whole as one galley inside the outer rect (the grid, a 2 px gap and the
+/// Note JW1, NS4: the "{label}: no file yet" captions under the strip's letter grid `g`, each painted whole as one galley inside the outer rect (the grid, a 2 px gap and the
 /// captions) and its paint clip, in grid order, below the boxes, with exactly 2 px between rows. Returns the outer rect
 /// and the caption rects in grid order.
 fn caption_rows(h: &H, g: egui::Rect, labels: &[&str]) -> (egui::Rect, Vec<egui::Rect>) {
@@ -428,9 +427,8 @@ fn caption_rows(h: &H, g: egui::Rect, labels: &[&str]) -> (egui::Rect, Vec<egui:
     (outer, rows.iter().map(|r| r.0).collect())
 }
 
-/// Note JW1, 3d-T5-1: in a narrow Sets column the letter boxes wrap to the rows `chips_per_row` gives before the
-/// captions are measured, the captions still fit the outer rect and the clip, and a release over a caption that lies
-/// over another card is not the strip's.
+/// Note JW1, NS4: in a narrow Sets column the letter boxes wrap to the rows `chips_per_row` gives before the
+/// captions are measured, the captions still fit the outer rect and the clip, and the strip owns the captions.
 #[test]
 fn the_strip_captions_hold_in_a_narrow_column() {
     use sdc_gui::ui::columns::DOCK_INSET;
@@ -471,14 +469,18 @@ fn the_strip_captions_hold_in_a_narrow_column() {
         .collect();
     assert_eq!(drawn.len(), rows, "{per_row} boxes a row: {drawn:?}");
     let grid_h = 8.0 + rows as f32 * 32.0 + (rows - 1) as f32 * 8.0;
-    assert_eq!(r.height(), grid_h, "the owned rect is the letter grid");
     let labels = [
         "PBR emissive",
         "Height (parallax)",
         "PBR coat normal",
         "PBR subsurface or coat colour",
     ];
-    let (_, captions) = caption_rows(&h, r, &labels);
+    let (outer, captions) = caption_rows(
+        &h,
+        egui::Rect::from_min_size(r.min, egui::vec2(r.width(), grid_h)),
+        &labels,
+    );
+    assert_eq!(r, outer, "the owned rect is the grid and the captions");
     let at = captions.last().unwrap().center();
     let others = drawn_cards(&h);
     assert!(
@@ -487,10 +489,10 @@ fn the_strip_captions_hold_in_a_narrow_column() {
     );
     h.event(egui::Event::PointerMoved(at));
     h.run_steps(2);
-    assert_ne!(
+    assert_eq!(
         h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
         Some(ROCK),
-        "a pointer over a caption does not keep the strip"
+        "a pointer over a caption keeps the strip"
     );
     egui::DragAndDrop::clear_payload(&h.ctx);
     h.run();
@@ -574,15 +576,19 @@ fn empty_slots_hide_at_rest_and_float_under_a_dragged_image() {
         (r.min.x - card.min.x).abs() <= 1.0 && (r.min.y - (card.max.y + 2.0)).abs() <= 1.0,
         "{r:?} under {card:?}"
     );
-    // the strip is the 40 px letter grid (the owned rect); the captions hang below it
-    assert_eq!(r.height(), 40.0);
+    // the owned rect is the 40 px letter grid with the captions hanging below it
     let labels = [
         "PBR emissive",
         "Height (parallax)",
         "PBR coat normal",
         "PBR subsurface or coat colour",
     ];
-    caption_rows(&h, r, &labels);
+    let (outer, _) = caption_rows(
+        &h,
+        egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 40.0)),
+        &labels,
+    );
+    assert_eq!(r, outer);
     let dim = sdc_gui::ui::sets_column::dim_letter_colour(&h.ctx.global_style().visuals);
     let texts = painted_text_in(&h, r);
     for (i, l) in ["G", "P", "CNR", "S"].into_iter().enumerate() {
@@ -776,12 +782,15 @@ fn a_flipped_strip_takes_the_drop_before_the_card_under_it() {
         "{strip:?} above {card:?}"
     );
     // 3d-T5-3: the letter grid is the side next to the card, a 2 px bridge away; the captions sit above it
-    assert_eq!(strip.height(), 40.0, "the owned rect is the letter grid");
+    assert!(
+        strip.height() > 40.0,
+        "the owned rect holds the captions too"
+    );
     assert!(
         (card.top() - strip.bottom() - 2.0).abs() <= 0.5,
         "the grid touches the card side: {strip:?} over {card:?}"
     );
-    let captions = flipped_captions(&h, strip);
+    let captions = flipped_captions(&h, flipped_grid(strip));
     assert_eq!(
         captions.len(),
         4,
@@ -805,6 +814,11 @@ fn a_flipped_strip_takes_the_drop_before_the_card_under_it() {
         "the earlier card left the drop for rock01: {:?}",
         h.state().1.drops.pending
     );
+}
+
+/// The letter grid (40 high) at the bottom of a flipped strip's owned rect `strip`.
+fn flipped_grid(strip: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(strip.min.x, strip.max.y - 40.0), strip.max)
 }
 
 /// The painted "...: no file yet" captions of a flipped strip whose letter grid is `grid`: each whole inside its paint
@@ -838,10 +852,10 @@ fn flipped_captions(h: &H, grid: egui::Rect) -> Vec<egui::Rect> {
     out
 }
 
-/// 3d-T5-3: a release over the captions of a flipped strip lands on the card under the pointer, not on the strip's
-/// card (only its grid and the 2 px bridge own a release).
+/// Note NS4: a release over the captions of a flipped strip lands on the strip's card, though the captions hang over
+/// the card above.
 #[test]
-fn a_release_over_a_flipped_strips_captions_goes_to_the_card_under_them() {
+fn a_release_over_a_flipped_strips_captions_goes_to_the_strips_card() {
     use sdc_gui::ui::sets_column::DragItem;
     let d = tempfile::tempdir().unwrap();
     let m = three_cards(d.path());
@@ -855,24 +869,18 @@ fn a_release_over_a_flipped_strips_captions_goes_to_the_card_under_them() {
     h.set_size(egui::vec2(1600.0, height));
     h.run();
     let card = card_of(&h, ROCK);
-    let member = view(&h.state().0, ROCK).members[0].clone();
-    let source = h.state().0.item(&member).unwrap();
-    let from = if source.helper.is_some() {
-        helper_source(&h, &source.name)
-    } else {
-        outside_sets(&h, &source.name).rect().center()
-    };
+    let from = outside_sets(&h, "leaf.png").rect().center();
     drag_over(&mut h, from, card.center(), egui::Modifiers::NONE);
-    assert!(egui::DragAndDrop::payload::<DragItem>(&h.ctx).is_some_and(|p| p.0 == member));
-    let (owner, grid, _) = h.state().1.drops.strip.clone().expect("strip on rock01");
+    assert!(egui::DragAndDrop::payload::<DragItem>(&h.ctx).is_some_and(|p| p.0 == LEAF));
+    let (owner, strip, _) = h.state().1.drops.strip.clone().expect("strip on rock01");
     assert_eq!(owner, ROCK);
     assert!(
-        grid.bottom() <= card.top(),
+        strip.bottom() <= card.top(),
         "premise: the strip flipped above its card"
     );
-    let captions = flipped_captions(&h, grid);
+    let captions = flipped_captions(&h, flipped_grid(strip));
     let at = captions[0].center();
-    let (target, _) = drawn_cards(&h)
+    let (over, _) = drawn_cards(&h)
         .into_iter()
         .find(|(id, r)| id != ROCK && r.contains(at))
         .expect("premise: the first caption lies over another card");
@@ -881,25 +889,17 @@ fn a_release_over_a_flipped_strips_captions_goes_to_the_card_under_them() {
         h.event(egui::Event::PointerMoved(p));
         h.run_steps(2);
     }
-    assert_ne!(
+    assert_eq!(
         h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
         Some(ROCK),
-        "a pointer over a caption does not keep the strip"
+        "a pointer over a caption keeps the strip"
     );
     h.event(pointer_button(at, false, egui::Modifiers::NONE));
     h.run_steps(3);
-    let landed = match &h.state().1.drops.pending {
-        Some(Pending::Replace { set, .. }) | Some(Pending::Choice { set, .. }) => Some(set.clone()),
-        Some(other) => panic!("{other:?}"),
-        None => set_views(&h.state().0)
-            .into_iter()
-            .find(|v| v.id == target && v.members.contains(&member))
-            .map(|v| v.id),
-    };
-    assert_eq!(
-        landed.as_deref(),
-        Some(target.as_str()),
-        "dropped on {target}, not on rock01's strip"
+    assert!(
+        matches!(&h.state().1.drops.pending, Some(Pending::Choice { set, .. } | Pending::Replace { set, .. }) if set == ROCK),
+        "dropped on rock01, not on {over}: {:?}",
+        h.state().1.drops.pending
     );
 }
 
@@ -919,7 +919,7 @@ fn a_borrow_released_on_the_strip_keeps_its_lender() {
     h.run();
     let from = on_card_of(&h, leaf, "N")[0].rect().center();
     let card = card_of(&h, ROCK);
-    drag_over(&mut h, from, card.center(), egui::Modifiers::NONE);
+    drag_over(&mut h, from, clear_of_strips(card), egui::Modifiers::NONE);
     let (owner, strip, _) = h
         .state()
         .1
@@ -939,66 +939,85 @@ fn a_borrow_released_on_the_strip_keeps_its_lender() {
     );
 }
 
-/// 3d-T5-1: odd's captions hang over the top of rock01's card, but only odd's letter grid owns a release, so a drop
-/// at rock01's centre lands on rock01 (the old release rule took it for odd).
-#[test]
-fn a_centre_drop_on_the_next_card_lands_there_while_the_card_above_shows_its_captions() {
+/// Drags a texture over odd until its strip, captions included, hangs over the top of rock01's card. Returns the
+/// odd's card and rock01's card.
+fn odd_strip_over_rock(h: &mut H) -> (egui::Rect, egui::Rect) {
     use sdc_gui::ui::sets_column::DragItem;
-    let d = tempfile::tempdir().unwrap();
-    let mut h = harness(three_cards(d.path()));
     h.run();
     h.run();
-    let (above, above_card) = drawn_cards(&h)
+    let (above, above_card) = drawn_cards(h)
         .into_iter()
         .find(|(id, _)| id == "landscape/odd")
         .unwrap();
-    let rock = card_of(&h, ROCK);
-    let member = view(&h.state().0, &above).members[0].clone();
-    let source = h.state().0.item(&member).unwrap();
-    let from = if source.helper.is_some() {
-        helper_source(&h, &source.name)
-    } else {
-        outside_sets(&h, &source.name).rect().center()
-    };
-    drag_over(&mut h, from, above_card.center(), egui::Modifiers::NONE);
-    assert!(egui::DragAndDrop::payload::<DragItem>(&h.ctx).is_some_and(|p| p.0 == member));
+    let from = outside_sets(h, "leaf.png").rect().center();
+    drag_over(h, from, above_card.center(), egui::Modifiers::NONE);
+    assert!(egui::DragAndDrop::payload::<DragItem>(&h.ctx).is_some_and(|p| p.0 == LEAF));
     assert_eq!(
         h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
         Some(above.as_str())
     );
-    // the letter grid (40 high) at the strip's top, whichever rect the strip reports
-    let strip = h.state().1.drops.strip.as_ref().unwrap().1;
-    let grid = egui::Rect::from_min_size(strip.min, egui::vec2(strip.width(), 40.0));
-    let captions = captions_union(&h);
-    let outer = egui::Rect::from_min_max(grid.min, egui::pos2(grid.max.x, captions.max.y + 4.0));
-    assert!(
-        outer.contains(rock.center()) && !grid.contains(rock.center()),
-        "premise: the card above paints its captions over rock01's centre, below its grid: {outer:?} over {rock:?}"
-    );
+    (above_card, card_of(h, ROCK))
+}
+
+/// Moves the pointer to `to` in three steps, then releases there. Returns the set the dragged texture landed on.
+fn release_on(h: &mut H, from: egui::Pos2, to: egui::Pos2) -> Option<String> {
     for step in 1..=3 {
-        let p = above_card.center() + (rock.center() - above_card.center()) * (step as f32 / 3.0);
+        let p = from + (to - from) * (step as f32 / 3.0);
         h.event(egui::Event::PointerMoved(p));
         h.run_steps(2);
     }
-    assert_eq!(
-        h.state().1.drops.strip.as_ref().map(|s| s.0.as_str()),
-        Some(ROCK),
-        "the pointer over a caption belongs to the card under it"
-    );
-    h.event(pointer_button(rock.center(), false, egui::Modifiers::NONE));
+    h.event(pointer_button(to, false, egui::Modifiers::NONE));
     h.run_steps(3);
-    let landed = match &h.state().1.drops.pending {
+    match &h.state().1.drops.pending {
         Some(Pending::Replace { set, .. }) | Some(Pending::Choice { set, .. }) => Some(set.clone()),
         Some(other) => panic!("{other:?}"),
         None => set_views(&h.state().0)
             .into_iter()
-            .find(|v| v.members.contains(&member) && v.id == ROCK)
+            .find(|v| v.members.iter().any(|m| m == LEAF))
             .map(|v| v.id),
+    }
+}
+
+/// Note NS4 (owner Q5): the whole painted strip, captions included, owns a release, so a drop on a caption over
+/// rock01's card goes to odd, the card the strip belongs to.
+#[test]
+fn a_release_on_a_caption_goes_to_the_strips_card() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(three_cards(d.path()));
+    let (above_card, rock) = odd_strip_over_rock(&mut h);
+    let captions = captions_union(&h);
+    assert!(
+        captions.is_positive() && rock.contains(captions.center()),
+        "premise: a caption is painted inside rock01's rect: {captions:?} over {rock:?}"
+    );
+    let landed = release_on(&mut h, above_card.center(), captions.center());
+    assert_eq!(
+        landed.as_deref(),
+        Some("landscape/odd"),
+        "dropped on odd's caption"
+    );
+}
+
+/// Note NS4: the bridge clip is unchanged, so rock01's pixels the strip does not paint over still belong to rock01.
+#[test]
+fn a_release_on_card_b_outside_the_strip_goes_to_b() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(three_cards(d.path()));
+    let (above_card, rock) = odd_strip_over_rock(&mut h);
+    let (strip, bridge) = {
+        let s = h.state().1.drops.strip.as_ref().unwrap();
+        (s.1, s.2)
     };
+    let outside = rock.max - egui::vec2(6.0, 6.0);
+    assert!(
+        rock.contains(outside) && !strip.contains(outside) && !bridge.contains(outside),
+        "premise: a pixel of rock01 beyond odd's strip: {strip:?} {bridge:?} {rock:?}"
+    );
+    let landed = release_on(&mut h, above_card.center(), outside);
     assert_eq!(
         landed.as_deref(),
         Some(ROCK),
-        "dropped on rock01, not on the strip above"
+        "dropped on rock01, outside the strip"
     );
 }
 
@@ -1015,7 +1034,7 @@ fn captions_union(h: &H) -> egui::Rect {
     union
 }
 
-/// 3d-T5-1: a release on a letter cell still shares into the strip's card.
+/// A release on a letter cell still shares into the strip's card.
 #[test]
 fn a_release_on_a_letter_cell_still_shares_into_the_strip_owner() {
     let d = tempfile::tempdir().unwrap();
@@ -1278,8 +1297,14 @@ fn normal_fill(m: &AppModel, id: &str) -> Option<SlotFill> {
 
 fn drag_normal(h: &mut H, leaf: &str, dest: &str, modifiers: egui::Modifiers) {
     let from = on_card_of(h, leaf, "N")[0].rect().center();
-    let to = card_of(h, dest).center();
+    let to = clear_of_strips(card_of(h, dest));
     drag_to(h, from, to, modifiers);
+}
+
+/// A point at a card's right edge, where no neighbour's empty-slot strip (NS4: its captions own what they cover)
+/// hangs over it.
+fn clear_of_strips(card: egui::Rect) -> egui::Pos2 {
+    egui::pos2(card.max.x - 16.0, card.center().y)
 }
 
 fn click_replace(h: &mut H, copy: &str) {
@@ -2004,7 +2029,7 @@ fn a_shared_chip_dropped_on_its_source_says_so() {
     h.run();
     h.run();
     let from = on_card_of(&h, &leaf, "N")[0].rect().center();
-    let to = card_of(&h, ROCK).center();
+    let to = clear_of_strips(card_of(&h, ROCK));
     drag_to(&mut h, from, to, egui::Modifiers::NONE);
     assert_eq!(h.state().1.drops.pending, None);
     assert_eq!(

@@ -3398,9 +3398,9 @@ fn pill(
             let rect = strip_rect(zone.rect, lay.size, clip);
             let flipped = strip_flipped(rect, zone.rect);
             paint_strip(&p, ui.style(), rect, &lay, flipped);
-            // Note 3d-T5-1: the captions are painted over whatever lies below, but only the letter grid owns a
-            // release, so a drop where the user sees another card goes to that card.
-            let painted = strip_grid_rect(rect, &lay, flipped).intersect(clip);
+            // Note NS4: what the user sees decides, so the captions own a release like the letter grid does, even
+            // where they hang over another card.
+            let painted = rect.intersect(clip);
             let mut hit = painted;
             if rect.top() >= zone.rect.bottom() {
                 hit.min.y = zone.rect.bottom();

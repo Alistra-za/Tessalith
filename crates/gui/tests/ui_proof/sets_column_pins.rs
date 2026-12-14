@@ -1798,7 +1798,7 @@ fn labels_sit_bottom_left_on_every_tile() {
         let shapes = crate::support::shapes(&h);
         let start = shapes
             .iter()
-            // the strip holds only the letter grid (3d-T5-1); the background is that grid and the captions under it
+            // the strip holds the letter grid and the captions under it (NS4); the background is that whole rect
             .rposition(|s| {
                 matches!(s, egui::Shape::Rect(r) if r.rect.min == strip.min
                     && r.rect.width() == strip.width()
