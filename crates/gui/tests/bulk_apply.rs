@@ -856,8 +856,8 @@ fn a_bulk_bc1_search_skips_other_formats() {
         m.bulk.report.as_deref(),
         Some("Effort: written to 2 of 3; locked on 1 of 3: BC1 and BC3 only")
     );
-    // The bulk panel reaches this field through its Effort row (Note JI4); BC1 and BC3 read different fields, so that row
-    // writes through `apply_bulk_effort` here (`effort_search::bulk_effort_max_skips_bc1_and_uncompressed_with_reasons`).
+    // This is the raw search field's own path; the panel's Effort row over BC1 and BC3 writes through
+    // `apply_bulk_effort` (`effort_search::a_mixed_bulk_effort_max_writes_the_bc3_max_pair`).
 }
 
 /// Review C8: a write that reaches some textures and not others leaves the row mixed, at once (the plan is still

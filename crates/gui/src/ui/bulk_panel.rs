@@ -7,7 +7,7 @@ use super::settings_panel::{
     set_group_open, subtype_label, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
-use crate::model::bulk::{effort_rung_hover, is_value_dependent, BulkField, BulkOp, GreenReach};
+use crate::model::bulk::{is_value_dependent, BulkField, BulkOp, GreenReach, EFFORT_RUNGS};
 use crate::model::fields::{effort_field, field_help, FieldView, EFFORT_FIELDS};
 use crate::model::labels::{type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL};
 use crate::model::panel_groups::{self, PanelGroup};
@@ -243,7 +243,14 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                     })
                     .flatten();
                 let job = reader.unwrap_or(&job);
-                let hover = |rung: &str| effort_rung_hover(model, keys, rung);
+                let hover = |rung: &str| {
+                    EFFORT_RUNGS
+                        .iter()
+                        .position(|r| *r == rung)
+                        .and_then(|i| view.effort_hover.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 match row(ui, &id, job, target, busy, r, &hover) {
                     Some(RowEdit::Set(v)) if r.formats_differ => {
                         acts.push(Act::Effort(v.as_str().unwrap_or_default().to_string()));

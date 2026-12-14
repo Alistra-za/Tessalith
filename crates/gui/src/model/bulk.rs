@@ -101,6 +101,9 @@ pub struct BulkView {
     pub groups: Vec<(PanelGroup, GroupSummary)>,
     /// What the Green row reaches (A3), built here with the rest of the cached view.
     pub green: GreenReach,
+    /// Note NS9: each EFFORT_RUNGS entry's hover of the mixed Effort row, built with the view so a frame that draws a
+    /// tooltip rebuilds no plan; empty while no row reads mixed formats.
+    pub effort_hover: Vec<String>,
 }
 
 pub const SKIP_NOT_NORMAL: &str = "not a normal map";
@@ -810,7 +813,7 @@ pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(Strin
 }
 
 /// Note NS9: the hover of one rung of the mixed Effort row: "applies to {k} of {n}", then a "locked on" line per skip
-/// reason (Note LM11). Built when the entry is hovered.
+/// reason (Note LM11). `bulk_view` builds it once for the cached view.
 pub fn effort_rung_hover(m: &AppModel, keys: &[String], rung: &str) -> String {
     let mut skipped: Vec<(String, usize)> = vec![];
     let mut applies = 0;
@@ -835,7 +838,9 @@ pub fn effort_rung_hover(m: &AppModel, keys: &[String], rung: &str) -> String {
 /// Max; RGBA8: skipped, no search setting". A skip reason loses its "{format} has " or "this format has " lead, and a
 /// skip count shows only above one.
 fn effort_report(m: &AppModel, plan: &[(String, Change)]) -> String {
-    let mut formats: Vec<(&str, usize, Vec<(&str, usize)>)> = vec![];
+    // (format name, written, (skip reason, count) in first-seen order)
+    type Tally<'a> = (&'a str, usize, Vec<(&'a str, usize)>);
+    let mut formats: Vec<Tally> = vec![];
     for (k, c) in plan {
         let name = m
             .item(k)
@@ -906,8 +911,8 @@ pub struct BulkField {
 
 impl BulkField {
     /// The note column: "— mixed", then "applies to K of N", or, on a value-dependent row, the options grouped by
-    /// equal reach ("Box: 4 of 4 · Tent, Mitchell: 1 of 4", two groups at most, then "others vary"); nothing when the
-    /// formats differ (one plain count, as each rung's hover gives its own).
+    /// equal reach ("Box: 4 of 4 · Tent, Mitchell: 1 of 4", two groups at most, then "others vary"); over mixed formats
+    /// (`formats_differ`) only "applies to K of N", as each rung's hover gives its own reach.
     pub fn note(&self) -> String {
         if self.formats_differ {
             return format!("applies to {} of {}", self.applies, self.total);
@@ -2073,8 +2078,17 @@ impl AppModel {
                 .collect()
         });
         let green = green_reach(self, &keys);
+        let effort_hover = if rows.iter().any(|r| r.formats_differ) {
+            EFFORT_RUNGS
+                .iter()
+                .map(|r| effort_rung_hover(self, &keys, r))
+                .collect()
+        } else {
+            vec![]
+        };
         let view = std::sync::Arc::new(BulkView {
             green,
+            effort_hover,
             keys,
             rows,
             chips,

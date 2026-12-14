@@ -823,3 +823,63 @@ fn a_mixed_effort_rung_hover_names_its_reach_and_skips() {
         "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting"
     );
 }
+
+/// The hovers of the mixed row are built with the cached view (a frame that draws a tooltip rebuilds no plan), and an
+/// entry of the open menu shows its hover.
+#[test]
+fn the_mixed_effort_hovers_are_cached_and_shown_in_the_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = mixed(d.path(), &[Format::Bc7, Format::Bc1, Format::Rgba8]);
+    let view = m.bulk_view();
+    assert_eq!(
+        view.effort_hover,
+        [
+            "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting",
+            "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting",
+            "applies to 1 of 3\nlocked on 1 of 3: BC1 has no Max\nlocked on 1 of 3: this format has no search setting",
+        ]
+    );
+    assert_eq!(view.keys, keys);
+    let mut h = harness(m);
+    let entries = open_effort(&mut h);
+    let max = entries.iter().find(|e| e.0 == "Max (1 of 3)").unwrap().1;
+    h.query_all(by().label("Max (1 of 3)"))
+        .find(|n| n.rect() == max)
+        .unwrap()
+        .hover();
+    h.run();
+    h.get_by_label_contains("BC1 has no Max");
+}
+
+/// Max on a mixed BC3 selection writes the Max pair (the default colour search, the max radius), not the Default one.
+#[test]
+fn a_mixed_bulk_effort_max_writes_the_bc3_max_pair() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, keys) = mixed(d.path(), &[Format::Bc3, Format::Bc4, Format::Bc7]);
+    let mut h = harness(m);
+    pick_rung(&mut h, "Max");
+    let m = h.state();
+    assert_eq!(file(m, &keys[0], BC1), Some(json!("default")));
+    assert_eq!(file(m, &keys[0], RADIUS), Some(json!("max")));
+    assert_eq!(file(m, &keys[1], RADIUS), Some(json!("max")));
+    assert_eq!(file(m, &keys[2], "encoder.effort"), Some(json!("max")));
+}
+
+/// BC6H reads the same `encoder.effort` as BC7 (no source here is high-range, so its profile is built from a job).
+#[test]
+fn bulk_effort_writes_bc6h_effort_and_refuses_what_it_lacks() {
+    use sdc_gui::model::fields::effort_write;
+    let d = tempfile::tempdir().unwrap();
+    let mut p = bc3_job(d.path()).profile;
+    p.format = Format::Bc6hUf16;
+    for rung in ["fast", "default", "max"] {
+        assert_eq!(
+            effort_write(&p, rung),
+            Ok(("encoder.effort", json!(rung))),
+            "{rung}"
+        );
+    }
+    p.format = Format::Bc1;
+    assert_eq!(effort_write(&p, "max"), Err("BC1 has no Max".to_string()));
+    assert_eq!(effort_write(&p, "fast"), Ok((BC1, json!("fast"))));
+}
