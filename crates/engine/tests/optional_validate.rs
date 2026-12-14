@@ -454,13 +454,11 @@ fn a_packed_output_whose_pass_one_pick_changed_is_not_checked_in_place() {
     assert_eq!(first.converted, 1);
     let path = d.path().join("out").join(key);
     let bytes = std::fs::read(&path).unwrap();
-    let (s, ev, after) = packed("out", rule, true, GraySource::R);
+    let (s, _, after) = packed("out", rule, true, GraySource::R);
     assert_eq!(after["profile_sha256"], before["profile_sha256"]);
-    assert_eq!(s.up_to_date, 1);
-    assert_eq!(s.checked, 0);
-    assert!(!skips(&ev)[key].ends_with(CHECKED_IN_PLACE));
-    assert_eq!(after["validation"]["skipped"], true);
-    assert!(std::fs::read(&path).unwrap() == bytes);
+    // Note NW5: the pick is part of the pack's identity, so the output is re-encoded, not kept.
+    assert_eq!((s.converted, s.up_to_date), (1, 0), "{s:?}");
+    assert!(std::fs::read(&path).unwrap() != bytes);
     packed("control", rule, false, GraySource::R);
     let (s, ev, rec) = packed("control", rule, true, GraySource::R);
     assert_eq!(s.checked, 1);
@@ -478,4 +476,54 @@ fn a_record_not_validated_is_current_on_the_next_run() {
     let (second, _) = convert(d.path(), "out", false, OnExisting::IfChanged);
     assert_eq!(second.converted, 0, "{second:?}");
     assert_eq!(second.up_to_date, first.converted, "{second:?}");
+}
+
+const PACKED: &str = "textures/a/iron_rmaos.dds";
+
+/// A packed output converted with validation off, then its manifest line rewritten without any `pack.*` key: a
+/// record from before the labels existed.
+fn legacy_pack_record(d: &Path) {
+    put(d, "iron_roughness.png", rgb64());
+    assert_eq!(
+        convert(d, "out", false, OnExisting::IfChanged).0.converted,
+        1
+    );
+    let manifest = Manifest::at(&d.join("out"));
+    let lines = std::fs::read_to_string(manifest.path()).unwrap();
+    let mut stripped = 0;
+    let rewritten: Vec<String> = lines
+        .lines()
+        .map(|line| {
+            let mut rec: Value = serde_json::from_str(line).unwrap();
+            if rec["output"] == PACKED {
+                let prov = rec["provenance"].as_object_mut().unwrap();
+                let before = prov.len();
+                prov.retain(|k, _| !k.starts_with("pack."));
+                assert!(prov.len() < before, "the record held no pack.* key");
+                stripped += 1;
+            }
+            rec.to_string()
+        })
+        .collect();
+    assert_eq!(stripped, 1);
+    std::fs::write(manifest.path(), rewritten.join("\n") + "\n").unwrap();
+}
+
+/// Note NW5: a record from before pack labels existed cannot be compared, so it stays current.
+#[test]
+fn a_record_with_no_pack_provenance_is_still_current() {
+    let d = tempfile::tempdir().unwrap();
+    legacy_pack_record(d.path());
+    let (s, _) = convert(d.path(), "out", false, OnExisting::IfChanged);
+    assert_eq!((s.up_to_date, s.converted), (1, 0), "{s:?}");
+}
+
+/// Note NW5: the validate arm judges a legacy pack record like any current one.
+#[test]
+fn a_legacy_pack_record_is_validated_not_skipped() {
+    let d = tempfile::tempdir().unwrap();
+    legacy_pack_record(d.path());
+    let (s, ev) = run(request(d.path(), "out", true, OnExisting::IfChanged));
+    assert_eq!(s.checked, 1, "{s:?}");
+    assert!(skips(&ev)[PACKED].ends_with(CHECKED_IN_PLACE));
 }

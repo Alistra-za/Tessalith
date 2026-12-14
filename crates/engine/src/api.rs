@@ -1890,7 +1890,7 @@ fn currency_with(
             }))
         })
     };
-    if !(passed && same_sources() && pack_roles_match(e, job) && {
+    if !(passed && same_sources() && pack_roles_match(e, job) && pack_identity_matches(e, job) && {
         let _span = profile::span(Timing::CurrencyHash);
         sha256_file(&job.input)
     }
@@ -3776,7 +3776,7 @@ impl Engine {
                         output,
                         stage,
                         error,
-                        set: None,
+                        set: Some(c.set_key.clone()),
                     });
                 }
             }
@@ -4517,7 +4517,10 @@ impl Engine {
             })
             .collect();
         for f in &mut failed {
-            f.set = set_of.get(f.path.as_path()).map(|k| k.to_string());
+            f.set = f
+                .set
+                .take()
+                .or_else(|| set_of.get(f.path.as_path()).map(|k| k.to_string()));
         }
         // Note HF9: a file cancelled while planning is listed only when its set is in the run (`run` filters the
         // rest; a cancelled path keeps no set, so it is done here, where the sets are known).
@@ -5168,26 +5171,28 @@ fn kept_warnings(
 
 /// Whether a packed job's recorded `pack.*` provenance entries equal the ones it resolves now: the same keys, and
 /// each label serialised to JSON equals the recorded value. Pass two can select the same profile after pass one's
-/// source-channel choice changed, so the profile hash alone does not identify the pack. A job without `pack` has
-/// nothing to compare and returns true.
+/// source-channel choice changed, so the profile hash alone does not identify the pack. A job without `pack`, and a
+/// record that holds no `pack.*` key (written before the labels existed), have nothing to compare and return true
+/// (Note NW5). `currency_with` and the validate arm of `run` both ask.
 pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) -> bool {
     if job.pack.is_none() {
         return true;
     }
     let Some(recorded) = entry.raw["provenance"].as_object() else {
-        return false;
+        return true;
     };
     let mut expected = job
         .provenance
         .iter()
         .filter(|(k, _)| k.starts_with("pack."));
     let count = recorded.keys().filter(|k| k.starts_with("pack.")).count();
-    expected.clone().count() == count
-        && expected.all(|(key, label)| {
-            serde_json::to_value(label)
-                .ok()
-                .is_some_and(|value| recorded.get(key) == Some(&value))
-        })
+    count == 0
+        || expected.clone().count() == count
+            && expected.all(|(key, label)| {
+                serde_json::to_value(label)
+                    .ok()
+                    .is_some_and(|value| recorded.get(key) == Some(&value))
+            })
 }
 
 /// The listed form of a kept output: why, and the hash seen there when it could be read.
