@@ -6,7 +6,7 @@ use engine::manifest::Manifest;
 use engine::overrides::parse_set;
 use engine::policy::AcceptSuggestions;
 use engine::session::Session;
-use image::{ImageBuffer, Rgb, Rgba};
+use image::{ImageBuffer, Luma, Rgb, Rgba};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -3012,11 +3012,18 @@ fn bc1_dds_of(path: &Path, side: u32) {
     std::fs::write(path, dds_bytes(&desc, &data).unwrap()).unwrap();
 }
 
-/// Plans `textures/a` of `d` under `cs-compact` and runs it; the plan, its events and the written sizes by name.
-fn compact_set(d: &Path, colour: &str, colour_side: u32) -> (Plan, Vec<EngineEvent>) {
-    let t = d.join("textures/a");
+/// Plans `textures/<folder>` of `d` under `cs-compact` with a 256 floor (so a 512 normal halves once, not twice),
+/// beside a 512 `foo_n.png` and the `colour` file (`.dds`: a BC1 file of that size); the plan and its events.
+fn compact_set(d: &Path, folder: &str, colour: &str, colour_side: u32) -> (Plan, Vec<EngineEvent>) {
+    let t = d.join("textures").join(folder);
     std::fs::create_dir_all(&t).unwrap();
-    if colour.ends_with(".dds") {
+    std::fs::write(
+        d.join("textures/sdc.toml"),
+        "[defaults]\nresize_floor = 256\n",
+    )
+    .unwrap();
+    if colour.is_empty() {
+    } else if colour.ends_with(".dds") {
         bc1_dds_of(&t.join(colour), colour_side);
     } else {
         ImageBuffer::from_fn(colour_side, colour_side, |x, y| Rgb([x as u8, y as u8, 90]))
@@ -3050,7 +3057,7 @@ fn normal_side(d: &Path) -> u32 {
 #[test]
 fn a_kept_dds_diffuse_is_the_compact_reference() {
     let png = tempfile::tempdir().unwrap();
-    let (plan, _) = compact_set(png.path(), "foo.png", 1024);
+    let (plan, _) = compact_set(png.path(), "a", "foo.png", 1024);
     let rep = Reporter::new(Arc::new(NullSink), "x");
     Engine::new()
         .unwrap()
@@ -3059,7 +3066,7 @@ fn a_kept_dds_diffuse_is_the_compact_reference() {
     let want = normal_side(png.path());
 
     let d = tempfile::tempdir().unwrap();
-    let (plan, ev) = compact_set(d.path(), "foo.dds", 1024);
+    let (plan, ev) = compact_set(d.path(), "a", "foo.dds", 1024);
     assert!(
         plan.skipped
             .iter()
@@ -3088,7 +3095,7 @@ fn a_kept_dds_diffuse_is_the_compact_reference() {
     let both = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(both.path().join("textures/a")).unwrap();
     bc1_dds_of(&both.path().join("textures/a/foo.dds"), 1024);
-    let (plan, ev) = compact_set(both.path(), "foo_d.png", 256);
+    let (plan, ev) = compact_set(both.path(), "a", "foo_d.png", 256);
     assert!(warnings(&ev, Code::ResizeNoReference).is_empty(), "{ev:#?}");
     let j = plan
         .jobs
@@ -3101,4 +3108,96 @@ fn a_kept_dds_diffuse_is_the_compact_reference() {
         "{:?}",
         plan.skipped
     );
+}
+
+/// The reference the compact normal of `plan` was given.
+fn normal_reference(plan: &Plan) -> Option<(u32, u32)> {
+    plan.jobs
+        .iter()
+        .find(|j| j.input.ends_with("foo_n.png"))
+        .unwrap()
+        .profile
+        .resize_reference
+}
+
+/// Note NS19: the kept file counts when the planner would type it into slot 1, whatever its spelling, and never when
+/// it would not (a cube under `textures/cubemaps` is slot 5).
+#[test]
+fn a_kept_dds_counts_by_the_slot_the_planner_gives_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (plan, ev) = compact_set(d.path(), "a", "foo_d.dds", 1024);
+    assert_eq!(normal_reference(&plan), Some((1024, 1024)), "{ev:#?}");
+
+    let d = tempfile::tempdir().unwrap();
+    let (plan, ev) = compact_set(d.path(), "cubemaps", "foo.dds", 2048);
+    assert_eq!(normal_reference(&plan), Some((0, 0)));
+    assert_eq!(warnings(&ev, Code::ResizeNoReference).len(), 1, "{ev:#?}");
+}
+
+/// Note NS19: a kept DDS cut inside its header gives no size, whatever its first 20 bytes say.
+#[test]
+fn a_truncated_kept_dds_gives_no_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("textures/a/foo.dds");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    bc1_dds_of(&p, 1024);
+    let bytes = std::fs::read(&p).unwrap();
+    std::fs::write(&p, &bytes[..20]).unwrap();
+    let (plan, ev) = compact_set(d.path(), "a", "", 0);
+    assert_eq!(normal_reference(&plan), Some((0, 0)));
+    assert_eq!(warnings(&ev, Code::ResizeNoReference).len(), 1, "{ev:#?}");
+}
+
+/// Note NS19: the writer dedupe removes `z.png` (its output moved onto the one `a_fuzz.png` writes), so the kept
+/// `z.dds` is the slot-1 map of set `z` again.
+#[test]
+fn a_job_the_writer_dedupe_removes_is_no_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures");
+    std::fs::create_dir_all(t.join("a")).unwrap();
+    std::fs::create_dir_all(t.join("b")).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, _| Luma([x as u8]))
+        .save(t.join("a/a_fuzz.png"))
+        .unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| Rgb([x as u8, y as u8, 90]))
+        .save(t.join("b/z.png"))
+        .unwrap();
+    bc1_dds_of(&t.join("b/z.dds"), 1024);
+    ImageBuffer::from_fn(512, 512, |x, _| Rgb([128 + (x % 8) as u8, 128, 250]))
+        .save(t.join("b/z_n.png"))
+        .unwrap();
+    let mut r = BatchRequest::new(vec![t.clone()], d.path().join("out"), Target::Cs);
+    r.recursive = true;
+    r.accept = AcceptSuggestions::High;
+    r.preset = Some("cs-compact".into());
+    r.overrides = vec![parse_set("file:**/a_fuzz.png.subtype=pbr_fuzz").unwrap()];
+    r.output_paths.insert(
+        engine::sets::OutputKey::File("b/z.png".into()),
+        "textures/a/a_f.dds".into(),
+    );
+    let plan = Engine::new()
+        .unwrap()
+        .plan(
+            r,
+            &Reporter::new(Arc::new(NullSink), "x"),
+            &CancelToken::default(),
+        )
+        .unwrap();
+    assert!(
+        plan.skipped
+            .iter()
+            .any(|s| s.code == Some(Code::InDuplicate) && s.path.ends_with("z.png")),
+        "{:?} {:?}",
+        plan.skipped,
+        plan.jobs
+            .iter()
+            .map(|j| (&j.input, &j.output))
+            .collect::<Vec<_>>()
+    );
+    let n = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("z_n.png"))
+        .unwrap();
+    assert_eq!(n.profile.resize_reference, Some((1024, 1024)));
 }

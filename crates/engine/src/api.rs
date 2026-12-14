@@ -3070,7 +3070,7 @@ impl Engine {
         );
         let mut self_overwrite: Vec<FailedFile> = vec![];
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
-        // Shared by pass 1, the 6c re-resolve and the skip below; each call site builds `FileFacts` from its own split.
+        // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
         let split_for = |(set, f): (&TextureSet, &InputFile)| -> SuffixSplit {
             let stem = f
                 .rel
@@ -3080,7 +3080,7 @@ impl Engine {
                 .into_owned();
             member_split(&stem, set, registry.alias_table())
         };
-        // Note NS19: each skipped `.dds` colour member (no suffix, slot 1) by set key, for `plan_references`.
+        // Note NS19: each skipped `.dds` the planner would type into slot 1, by set key, for `plan_references`.
         let mut kept_colour: Vec<(String, PathBuf)> = vec![];
         for set in &sets {
             for &i in &set.members {
@@ -3089,7 +3089,24 @@ impl Engine {
                 }
                 if files[i].kind == InputKind::Dds {
                     if !reencodes(&ctx, &files[i]) {
-                        if split_for((set, &files[i])).suffix.is_none() {
+                        // The classification a planned file gets (a kept DDS never waits, Note GY4).
+                        let slot1 = crate::policy::subtype_override(&ctx, &files[i])
+                            .or_else(|| {
+                                crate::suggest::suggest(&SuggestContext {
+                                    target,
+                                    suffix: split_for((set, &files[i])).suffix.as_deref(),
+                                    game_path: &files[i].game_path,
+                                    set_suffixes: &set.suffixes,
+                                    alpha: AlphaContent::None,
+                                    is_float: false,
+                                    advanced_skin: false,
+                                    may_wait: false,
+                                })
+                                .first()
+                                .map(|s| s.subtype)
+                            })
+                            .and_then(|st| st.txst_slot());
+                        if slot1 == Some(1) {
                             kept_colour.push((set.key.clone(), files[i].path.clone()));
                         }
                         skipped.push(SkippedFile {
@@ -4049,28 +4066,42 @@ impl Engine {
                 .map(|&(w, h, _)| (w, h))
                 .or_else(|| input_dims(p))
         };
-        // One header read per kept colour `.dds`, and only in a set where a job resizes relative to another map.
-        let kept_refs: Vec<(String, Option<(u32, u32)>)> = kept_colour
-            .into_iter()
-            .filter(|(k, _)| {
-                jobs.iter().any(|j| {
-                    j.set_key == *k
-                        && !j.profile.resize.is_none()
-                        && j.profile.resize_relative_to.slot().is_some()
-                })
-            })
-            .map(|(k, p)| (k, input_dims(&p)))
-            .collect();
-        crate::resize::plan_references(&mut jobs, &kept_refs, |j| {
-            let own = known(&j.input);
-            match &j.cube {
-                Some(c) => own.map(|d| {
-                    let s = crate::cube::layout::source_cell(c.layout, d);
-                    (s, s)
-                }),
-                None => job_dims_by(j, own, &known),
+        // Note NS19: a kept colour `.dds` is read (one header) only for a set the reference reaches: a slot-1 relative
+        // resize, no slot-1 job. Run again after the writer dedupe below when it removes a job.
+        let set_references = |jobs: &mut [ResolvedJob]| {
+            let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
+            for j in jobs.iter() {
+                let p = &j.profile;
+                if p.subtype.txst_slot() == Some(1) {
+                    has_slot1.insert(j.set_key.clone());
+                } else if !p.resize.is_none()
+                    && p.resize_relative_to.slot() == Some(1)
+                    && p.subtype != crate::config::Subtype::Cubemap
+                {
+                    wants.insert(j.set_key.clone());
+                }
             }
-        });
+            let kept: Vec<(String, Option<(u32, u32)>)> = kept_colour
+                .iter()
+                .filter(|(k, _)| wants.contains(k) && !has_slot1.contains(k))
+                // `dds_header_facts` takes 20 bytes; the DDS reader needs the whole 128-byte header.
+                .map(|(k, p)| {
+                    let whole = std::fs::metadata(p).is_ok_and(|m| m.len() >= 128);
+                    (k.clone(), whole.then(|| input_dims(p)).flatten())
+                })
+                .collect();
+            crate::resize::plan_references(jobs, &kept, |j| {
+                let own = known(&j.input);
+                match &j.cube {
+                    Some(c) => own.map(|d| {
+                        let s = crate::cube::layout::source_cell(c.layout, d);
+                        (s, s)
+                    }),
+                    None => job_dims_by(j, own, &known),
+                }
+            });
+        };
+        set_references(&mut jobs);
         let ctx = ResolveCtx {
             shaders: &picks,
             ..base_ctx
@@ -4291,6 +4322,7 @@ impl Engine {
             })
             .map(|s| s.key.clone())
             .collect();
+        let before_dedupe = jobs.len();
         jobs.retain(|j: &ResolvedJob| {
             if scope.is_some()
                 || !matches!(j.status, JobStatus::Ready)
@@ -4315,6 +4347,10 @@ impl Engine {
             });
             false
         });
+        // Note NS19: a removed job must not stay a size reference.
+        if jobs.len() != before_dedupe {
+            set_references(&mut jobs);
+        }
         let index = crate::shader::JobIndex::new(&jobs);
         let mut pbr_sets = BTreeSet::new();
         for set in &sets {
