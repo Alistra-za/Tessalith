@@ -114,29 +114,77 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
     // by up to about 1e-4 texel, which an exposed neighbour turns into a visible error at a blur far narrower than a
     // texel.
     let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / base.size as f64 / 3.0;
+    let taps = lobe_taps(roughness as f64, wt, lod_bias, snap);
     sample::build(base.size, |f, x, y| {
-        let centre = base.faces[f].at(x, y);
         lobe(
             &src,
             cube_dir(f, x, y, base.size),
-            (roughness as f64, wt, lod_bias),
-            (centre, snap),
+            &taps,
+            base.faces[f].at(x, y),
         )
     })
 }
 
-/// One texel of the one-roughness prefilter, in f64 and in forms that hold as the roughness goes to 0: with
-/// `u` the Hammersley coordinate, `sin^2 = a2 u / (1 - u + a2 u)` and `cos^2 = (1 - u) / (1 - u + a2 u)` avoid
-/// `a2 - 1` (which rounds to -1 below `a2` of about 6e-8 in f32), the reflected direction is built from the
-/// angle-doubling terms rather than `2 (n.h) h - n`, and the PDF's LOD uses `(d / alpha)^2` so `alpha^4` never
-/// underflows. The mip clamps to 0 smoothly as the roughness falls, so the limit is the source texel itself.
-fn lobe(
-    src: &[Cube],
-    n: [f32; 3],
-    (r, wt, lod_bias): (f64, f64, f64),
-    (centre, snap): ([f32; 4], f64),
-) -> [f32; 4] {
+/// One importance sample of the lobe, the same at every texel: its angle terms about the texel's direction, its
+/// source mip and its weight against the texel centre.
+struct Tap {
+    sp: f64,
+    cp: f64,
+    cos_li: f64,
+    k: f64,
+    raw: f64,
+    w: f64,
+}
+
+/// The lobe's samples, in f64 and in forms that hold as the roughness goes to 0: with `u` the Hammersley
+/// coordinate, `sin^2 = a2 u / (1 - u + a2 u)` and `cos^2 = (1 - u) / (1 - u + a2 u)` avoid `a2 - 1` (which rounds
+/// to -1 below `a2` of about 6e-8 in f32), the reflected direction is built from the angle-doubling terms rather
+/// than `2 (n.h) h - n`, and the PDF's LOD uses `(d / alpha)^2` so `alpha^4` never underflows. The mip clamps to 0
+/// smoothly as the roughness falls, so the limit is the source texel itself.
+fn lobe_taps(r: f64, wt: f64, lod_bias: f64, snap: f64) -> Vec<Tap> {
     const SAMPLES: u32 = 16;
+    let alpha = r * r;
+    let a2 = alpha * alpha;
+    let mut taps = Vec::with_capacity(SAMPLES as usize);
+    for i in 0..SAMPLES {
+        let (u1, u2) = (
+            f64::from(i) / f64::from(SAMPLES),
+            f64::from(i.reverse_bits()) * 2.328_306_436_538_696_3e-10,
+        );
+        let den = 1.0 - u2 + a2 * u2;
+        let (sin2, cos2) = (a2 * u2 / den, (1.0 - u2) / den);
+        let (sin_t, cos_t) = (sin2.sqrt(), cos2.sqrt());
+        let (sp, cp) = (std::f64::consts::TAU * u1).sin_cos();
+        let cos_li = 1.0 - 2.0 * sin2;
+        if cos_li <= 0.0 {
+            continue;
+        }
+        let k = 2.0 * cos_t * sin_t;
+        // pdf = a2 / (pi d^2) / 4 with d = sin^2 + a2 cos^2; ws = 1 / (SAMPLES pdf) = 4 pi (d / alpha)^2 / SAMPLES.
+        let d = sin2 + a2 * cos2;
+        let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
+        let raw = 0.5 * (ws / wt).log2() + lod_bias;
+        // Weight of the true tap against the texel centre: 0 within half the snap radius, rising linearly to 1 at
+        // it, so the result is continuous in the blur (a hard snap jumped a full 8-bit step beside an exposed texel).
+        let w = if raw <= 0.0 {
+            (2.0 * k.atan2(cos_li) / snap - 1.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        taps.push(Tap {
+            sp,
+            cp,
+            cos_li,
+            k,
+            raw,
+            w,
+        });
+    }
+    taps
+}
+
+/// One texel of the one-roughness prefilter: the [`lobe_taps`] about direction `n`.
+fn lobe(src: &[Cube], n: [f32; 3], taps: &[Tap], centre: [f32; 4]) -> [f32; 4] {
     let n = n.map(f64::from);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let cross = |a: [f64; 3], b: [f64; 3]| {
@@ -154,40 +202,22 @@ fn lobe(
         t
     });
     let s = unit(cross(n, t));
-    let alpha = r * r;
-    let a2 = alpha * alpha;
     let last = src.len() - 1;
     let centre = centre.map(f64::from);
     let (mut sum, mut weight) = ([0.0f64; 4], 0.0f64);
-    for i in 0..SAMPLES {
-        let (u1, u2) = (
-            f64::from(i) / f64::from(SAMPLES),
-            f64::from(i.reverse_bits()) * 2.328_306_436_538_696_3e-10,
-        );
-        let den = 1.0 - u2 + a2 * u2;
-        let (sin2, cos2) = (a2 * u2 / den, (1.0 - u2) / den);
-        let (sin_t, cos_t) = (sin2.sqrt(), cos2.sqrt());
-        let (sp, cp) = (std::f64::consts::TAU * u1).sin_cos();
-        let cos_li = 1.0 - 2.0 * sin2;
-        if cos_li <= 0.0 {
-            continue;
-        }
-        let k = 2.0 * cos_t * sin_t;
-        let li: [f64; 3] = std::array::from_fn(|j| cos_li * n[j] + k * (s[j] * cp + t[j] * sp));
-        // pdf = a2 / (pi d^2) / 4 with d = sin^2 + a2 cos^2; ws = 1 / (SAMPLES pdf) = 4 pi (d / alpha)^2 / SAMPLES.
-        let d = sin2 + a2 * cos2;
-        let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
-        let raw = 0.5 * (ws / wt).log2() + lod_bias;
-        // Weight of the true tap against the texel centre: 0 within half the snap radius, rising linearly to 1 at
-        // it, so the result is continuous in the blur (a hard snap jumped a full 8-bit step beside an exposed texel).
-        let w = if raw <= 0.0 {
-            (2.0 * k.atan2(cos_li) / snap - 1.0).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+    for &Tap {
+        sp,
+        cp,
+        cos_li,
+        k,
+        raw,
+        w,
+    } in taps
+    {
         let tap: [f64; 4] = if w == 0.0 {
             centre
         } else {
+            let li: [f64; 3] = std::array::from_fn(|j| cos_li * n[j] + k * (s[j] * cp + t[j] * sp));
             let mip = raw.clamp(0.0, last as f64);
             let lo = mip.floor() as usize;
             let li32 = li.map(|v| v as f32);

@@ -2,6 +2,7 @@
 use super::world::{to_cube, to_world};
 use super::Cube;
 use crate::config::CubemapSpec;
+use crate::image::Rgba32F;
 use crate::ops::{game_gamma_to_linear, linear_to_game_gamma};
 use crate::quantize::HALF_MAX;
 
@@ -95,21 +96,23 @@ fn permute(c: &Cube, table: [(usize, Flip); 6]) -> Cube {
     let n = c.size;
     debug_assert!(c.faces.iter().all(|f| f.width == n && f.height == n));
     let m = n - 1;
-    let mut out = c.clone();
-    for (face, &(src, flip)) in out.faces.iter_mut().zip(&table) {
-        for y in 0..n {
-            for x in 0..n {
+    let faces = table.map(|(src, flip)| Rgba32F {
+        width: n,
+        height: n,
+        px: (0..n)
+            .flat_map(|y| (0..n).map(move |x| (x, y)))
+            .map(|(x, y)| {
                 let (sx, sy) = match flip {
                     Flip::X => (m - x, y),
                     Flip::Xy => (y, m - x),
                     Flip::Both => (m - x, m - y),
                     Flip::Yx => (m - y, x),
                 };
-                face.px[(y * n + x) as usize] = c.faces[src].at(sx, sy);
-            }
-        }
-    }
-    out
+                c.faces[src].at(sx, sy)
+            })
+            .collect(),
+    });
+    Cube { size: n, faces }
 }
 
 fn luma(c: [f32; 3]) -> f32 {
