@@ -459,3 +459,137 @@ fn choose_preset_opens_the_preset_list_and_a_pick_closes_it() {
     let doc: toml::Table = text.parse().unwrap();
     assert_eq!(doc, KEPT.parse::<toml::Table>().unwrap(), "{text}");
 }
+
+/// Only `ws` on rock01's first member (every other item and set warning cleared), Problems open on the default list.
+fn with_item_warnings(dir: &std::path::Path, ws: &[engine::codes::Warning]) -> AppModel {
+    let mut m = pbr_opened(dir);
+    for i in m.items.iter_mut() {
+        i.warnings = vec![];
+    }
+    for s in m.sets.iter_mut() {
+        s.warnings.clear();
+    }
+    let view = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/rock01")
+        .unwrap();
+    m.items
+        .iter_mut()
+        .find(|i| i.key == view.members[0])
+        .unwrap()
+        .warnings = ws.to_vec();
+    m.invalidate_views();
+    m.open_problems(None);
+    m
+}
+
+fn three() -> [engine::codes::Warning; 3] {
+    use engine::codes::{Code, Warning};
+    [
+        Warning::new(Code::SugContradiction, "name vs content"),
+        Warning::new(Code::ValMipError, "mip 3"),
+        Warning::new(Code::ChanNotGray, "not grey"),
+    ]
+}
+
+fn intended_rows(m: &AppModel) -> usize {
+    problems(m).iter().filter(|p| p.intended).count()
+}
+
+#[test]
+fn bulk_mark_marks_every_shown_markable_row_in_one_step() {
+    let d = tempfile::tempdir().unwrap();
+    let m = with_item_warnings(d.path(), &three());
+    let mut h = harness(m);
+    h.run();
+    assert_eq!(intended_rows(h.state()), 0);
+    h.get_by_label("Mark 3 shown as intended").click();
+    h.run();
+    assert_eq!(intended_rows(h.state()), 3);
+    h.state_mut().undo();
+    assert_eq!(intended_rows(h.state()), 0, "one Ctrl+Z unmarks all three");
+}
+
+#[test]
+fn bulk_mark_skips_error_rows_and_marked_rows() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let mut ws = three().to_vec();
+    ws.push(Warning::new(Code::ValHeader, "bad header"));
+    let mut m = with_item_warnings(d.path(), &ws);
+    let first = problems(&m)
+        .iter()
+        .find(|p| p.code == Some(Code::SugContradiction))
+        .cloned()
+        .unwrap();
+    let key = first.mark.clone().unwrap();
+    m.mark_intended(key.clone(), true, "first");
+    let text = m.sets_doc.as_ref().unwrap().text();
+    // A key already marked is not written again: no edit, no undo step.
+    m.mark_intended_many(&[(key.clone(), String::new())]);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), text);
+    assert_eq!(m.undo_label(), Some("Mark as intended: first"), "no step");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Mark 2 shown as intended").click();
+    h.run();
+    let doc = h.state().sets_doc.as_ref().unwrap();
+    let marks = doc.intended();
+    assert_eq!(marks.len(), 3, "the pre-marked row once, two new ones");
+    assert_eq!(marks[0], key, "the earlier entry stays first");
+    assert!(problems(h.state())
+        .iter()
+        .any(|p| p.code == Some(Code::ValHeader) && !p.intended && p.mark.is_none()));
+}
+
+#[test]
+fn bulk_mark_is_off_on_a_read_only_sets_document() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let ws = [Warning::new(Code::ChanNotGray, "not grey")];
+    let mut m = with_item_warnings(d.path(), &ws);
+    assert!(m.save().is_ok());
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    std::fs::write(&file, "[project\n").unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let m2 = with_item_warnings_again(m, &ws);
+    let why = m2.mark_off_reason().expect("read-only");
+    let before = std::fs::read(&file).unwrap();
+    let mut h = harness(m2);
+    h.run();
+    let b = h.get_by_label("Mark 1 shown as intended");
+    assert!(b.accesskit_node().is_disabled());
+    b.hover();
+    h.run();
+    assert!(
+        h.query_all_by_label(&why).count() > 0,
+        "the reason on hover"
+    );
+    h.get_by_label("Mark 1 shown as intended").click();
+    h.run();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert!(!h.state().can_undo());
+}
+
+/// A reload plans again and replaces injected warnings: inject them again.
+fn with_item_warnings_again(mut m: AppModel, ws: &[engine::codes::Warning]) -> AppModel {
+    let view = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/rock01")
+        .unwrap();
+    for i in m.items.iter_mut() {
+        i.warnings = vec![];
+    }
+    for s in m.sets.iter_mut() {
+        s.warnings.clear();
+    }
+    m.items
+        .iter_mut()
+        .find(|i| i.key == view.members[0])
+        .unwrap()
+        .warnings = ws.to_vec();
+    m.invalidate_views();
+    m.open_problems(None);
+    m
+}

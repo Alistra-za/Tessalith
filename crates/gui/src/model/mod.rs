@@ -5424,6 +5424,31 @@ impl AppModel {
         self.edit_docs(&label, None, false, |_, s| s.set_intended(&key, on));
     }
 
+    /// Note NS6: mark every row of `rows` that is not marked yet, as one undo step. A key already marked is not written
+    /// again.
+    pub fn mark_intended_many(&mut self, rows: &[(crate::sets_doc::IntendedKey, String)]) {
+        if self.mark_off_reason().is_some() {
+            return;
+        }
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return;
+        };
+        let todo: Vec<_> = rows
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| !doc.is_intended(k))
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let label = format!("Mark {} rows as intended", todo.len());
+        self.edit_docs(&label, None, false, move |_, s| {
+            for k in &todo {
+                s.set_intended(k, true);
+            }
+        });
+    }
+
     /// Review E2: why **Mark as intended** and **Undo mark** are off, when they are.
     pub fn mark_off_reason(&self) -> Option<String> {
         let Some(doc) = self.sets_doc.as_ref() else {

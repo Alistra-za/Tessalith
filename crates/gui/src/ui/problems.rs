@@ -4,9 +4,9 @@
 use super::review::{apply, fix_buttons, RowPick};
 use super::status::{dot, Status};
 use crate::model::bottom::{
-    cached_tab_counts, can_hide, count_in_set, counts_as_check, filtered_by, flagged, is_hidden,
-    kinds, problems, At, Fix, Level, NameKind, Problem, ProblemsFilter, TabCounts,
-    KEEP_ALPHA_HOVER,
+    bulk_markable, cached_tab_counts, can_hide, count_in_set, counts_as_check, filtered_by,
+    flagged, is_hidden, kinds, problems, At, Fix, Level, NameKind, Problem, ProblemsFilter,
+    TabCounts, KEEP_ALPHA_HOVER,
 };
 use crate::model::code_text;
 use crate::model::items::{alpha_asked, Decision};
@@ -139,6 +139,8 @@ struct Listed {
     nif_group: std::ops::Range<usize>,
     /// Review E2: the set's notes, not hidden, while a set filter is on (the Notes pill and the first line).
     set_notes: Option<usize>,
+    /// Note NS6: what **Mark {n} shown as intended** marks, built with the list so a frame only reads its length.
+    bulk: Arc<Vec<(IntendedKey, String)>>,
 }
 
 /// `filtered` at most once per change: keyed on the (cached) problems build, the filter and the hidden kinds. Also
@@ -207,6 +209,7 @@ fn rows(ui: &egui::Ui, model: &AppModel, f: Option<ProblemsFilter>) -> Listed {
         0..0
     };
     let l = Listed {
+        bulk: Arc::new(bulk_markable(&rows)),
         set_notes,
         problem_rows,
         nif_group,
@@ -386,6 +389,8 @@ enum Act {
     HideKind(Code, bool),
     /// Review E2: mark a row as intended or take the mark off: its key, on or off, and its name for the undo step.
     Mark(IntendedKey, bool, String),
+    /// Note NS6: mark every shown markable row.
+    MarkMany(Arc<Vec<(IntendedKey, String)>>),
     /// Review E10: Change shader…'s pick, for the set (by id).
     Shader(String, Shader),
 }
@@ -1079,6 +1084,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         problem_rows,
         nif_group,
         set_notes,
+        bulk,
         ..
     } = rows(ui, model, model.bottom.filter.clone());
     // Review E2: the set's notes under a set filter, else the tab's own cached count; neither scans a row on a
@@ -1093,7 +1099,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         |k: &String| crate::model::bottom::cached_scope_label(model, k, model.bottom.name_kind);
     let (pill_on, pill_to) = checks_pill(&model.bottom.filter);
     let (notes_on, notes_to) = notes_pill(&model.bottom.filter);
-    if model.bottom.filter.is_some() || checks > 0 || notes > 0 || suggestions > 0 || hideable {
+    if model.bottom.filter.is_some()
+        || checks > 0
+        || notes > 0
+        || suggestions > 0
+        || hideable
+        || !bulk.is_empty()
+    {
         ui.horizontal(|ui| {
             // Note FB9 (owner amendment A): the project's suggestions, one undo step; written by Save.
             if suggestions > 0 {
@@ -1158,6 +1170,19 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 if let Some(a) = kinds_menu(ui, model, hidden) {
                     act = Some(a);
                 }
+            }
+            // Note NS6: a pointer click only, so Enter on the focused button marks nothing.
+            if !bulk.is_empty()
+                && click_only_button(
+                    ui,
+                    egui::Button::new(format!("Mark {} shown as intended", bulk.len())),
+                    None,
+                    "Marks the problem rows shown now. Each one stops counting against Ready; Undo mark on a row \
+                     brings it back.",
+                    mark_off.as_deref(),
+                )
+            {
+                act = Some(Act::MarkMany(bulk.clone()));
             }
         });
     }
@@ -1326,6 +1351,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         Some(Act::AcceptAll) => model.accept_all_suggestions(),
         Some(Act::HideKind(code, hide)) => model.set_kind_hidden(code, hide),
         Some(Act::Mark(key, on, row)) => model.mark_intended(key, on, &row),
+        Some(Act::MarkMany(rows)) => model.mark_intended_many(&rows),
         Some(Act::Shader(id, s)) => model.set_shader(&id, Some(s)),
         None => {}
     }

@@ -176,6 +176,15 @@ pub fn markable(level: Level, code: Option<Code>) -> bool {
         && code.is_none_or(|c| matches!(c.severity(), Severity::Warning | Severity::Info))
 }
 
+/// Note NS6: the shown rows **Mark {n} shown as intended** marks: `markable` ones with a key and no mark yet, each
+/// with its sentence as the name. Error rows have no key, so they are never in it.
+pub fn bulk_markable(rows: &[Problem]) -> Vec<(IntendedKey, String)> {
+    rows.iter()
+        .filter(|p| !p.intended && markable(p.level, p.code))
+        .filter_map(|p| Some((p.mark.clone()?, p.shown().into_owned())))
+        .collect()
+}
+
 /// Review E2: whether warning `w` at `at` takes "ready" away: it counts toward the badge, is no artist check (they
 /// count in the tab only, Note CL), is a Problem for its job (`class_at`, Note JP6), and has no mark on the sentence
 /// its row shows, so a tile and its row agree.
