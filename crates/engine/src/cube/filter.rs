@@ -3,6 +3,7 @@ use super::world::{to_cube, to_world};
 use super::Cube;
 use crate::config::CubemapSpec;
 use crate::ops::{game_gamma_to_linear, linear_to_game_gamma};
+use crate::quantize::HALF_MAX;
 
 /// The cube turned `degrees` about world up, positive clockwise seen from above (Skyrim's heading sense: 90 moves
 /// east to south). 0 and any multiple of 360 return the input unchanged. A multiple of 90 copies texels (a bit-exact
@@ -115,7 +116,18 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Apply the pinned filter order; every step is skipped at its default, so a default spec is bit-identical.
+/// RGB held to `[-bound, bound]`; alpha and NaN untouched.
+pub(crate) fn clamp_rgb(c: &mut Cube, bound: f32) {
+    for p in c.faces.iter_mut().flat_map(|f| &mut f.px) {
+        for v in &mut p[..3] {
+            *v = v.clamp(-bound, bound);
+        }
+    }
+}
+
+/// Apply the pinned filter order. RGB is held to the half-float range right after exposure, whatever the spec (Note
+/// NU6): no cube format stores more, and the blur and mip sums must stay finite. Every other step is skipped at its
+/// default, so a default spec leaves RGB within that range bit-identical.
 pub fn colour(c: &mut Cube, s: &CubemapSpec) {
     let gain = 2f32.powf(s.exposure as f32);
     let exposure = s.exposure != 0.0;
@@ -126,6 +138,7 @@ pub fn colour(c: &mut Cube, s: &CubemapSpec) {
         || s.saturation != 1.0
         || s.tint.is_some();
     if !exposure && clamp.is_none() && !display {
+        clamp_rgb(c, HALF_MAX);
         return;
     }
     let (b, k, inv_m, sat) = (
@@ -141,6 +154,7 @@ pub fn colour(c: &mut Cube, s: &CubemapSpec) {
             if exposure {
                 rgb = rgb.map(|v| v * gain);
             }
+            rgb = rgb.map(|v| v.clamp(-HALF_MAX, HALF_MAX));
             if let Some(h2) = clamp {
                 let l = luma(rgb);
                 if l > 0.0 {

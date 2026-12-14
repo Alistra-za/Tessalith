@@ -94,7 +94,9 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
 
 /// One level at `roughness` at the base's size, texel centres, any face size: [`specular_chain`]'s prefilter with
 /// `sample::mip_chain` as its source, which also takes a size that is no power of two. Alpha goes through the same
-/// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. Note NU4.
+/// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. The source mips sum
+/// f32 taps, so values must stay far below `f32::MAX` (the engine clamps cube RGB to the half-float range first, Note
+/// NU6). Note NU4.
 pub fn prefilter_cube(base: &Cube, roughness: f32) -> Cube {
     prefilter_cube_with(base, roughness, 1.0)
 }
@@ -105,29 +107,7 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
         return base.clone();
     }
     let levels = crate::dds::full_chain_len(base.size, base.size);
-    // The source chain sums f32 taps, which overflow for values near f32::MAX; a power-of-two scale is exact, and
-    // the lobe scales the taps back in f64. Ordinary content takes the unscaled chain, bit for bit.
-    let peak = base
-        .faces
-        .iter()
-        .flat_map(|f| &f.px)
-        .flatten()
-        .filter(|v| v.is_finite())
-        .fold(0.0f32, |m, v| m.max(v.abs()));
-    let (shrink, unshrink) = if peak > 1e30 {
-        (1.0 / 65536.0, 65536.0)
-    } else {
-        (1.0, 1.0)
-    };
-    let src = if shrink == 1.0 {
-        sample::mip_chain(base.clone(), levels)
-    } else {
-        let mut small = base.clone();
-        for p in small.faces.iter_mut().flat_map(|f| &mut f.px) {
-            *p = p.map(|v| v * shrink);
-        }
-        sample::mip_chain(small, levels)
-    };
+    let src = sample::mip_chain(base.clone(), levels);
     let wt = 4.0 * std::f64::consts::PI / (6 * base.size as u64 * base.size as u64) as f64;
     // A tap closer than a thousandth of the smallest texel (a third of the mean angle) to the texel's centre reads
     // that texel exactly: the f32 direction lookup is off-centre by up to about 1e-4 texel, which an exposed
@@ -139,7 +119,7 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
             &src,
             cube_dir(f, x, y, base.size),
             (roughness as f64, wt, lod_bias),
-            (centre, unshrink, snap),
+            (centre, snap),
         )
     })
 }
@@ -153,7 +133,7 @@ fn lobe(
     src: &[Cube],
     n: [f32; 3],
     (r, wt, lod_bias): (f64, f64, f64),
-    (centre, unshrink, snap): ([f32; 4], f64, f64),
+    (centre, snap): ([f32; 4], f64),
 ) -> [f32; 4] {
     const SAMPLES: u32 = 16;
     let n = n.map(f64::from);
@@ -205,12 +185,10 @@ fn lobe(
             let a = sample::fetch(&src[lo], li32);
             let fr = mip - lo as f64;
             if fr == 0.0 {
-                a.map(|v| f64::from(v) * unshrink)
+                a.map(f64::from)
             } else {
                 let b = sample::fetch(&src[(lo + 1).min(last)], li32);
-                std::array::from_fn(|c| {
-                    (f64::from(a[c]) + (f64::from(b[c]) - f64::from(a[c])) * fr) * unshrink
-                })
+                std::array::from_fn(|c| f64::from(a[c]) + (f64::from(b[c]) - f64::from(a[c])) * fr)
             }
         };
         for c in 0..4 {

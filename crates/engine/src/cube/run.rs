@@ -99,6 +99,10 @@ pub(crate) fn prepare(
     meta.img = Rgba32F::new(0, 0, [0.0; 4]);
     let cell = faces[0].width;
     let mut cube = Cube { size: cell, faces };
+    // The sampler's resample (an enlarged face, a yaw that is no quarter turn) sums f32 taps before `colour` clamps
+    // to the half-float range (Note NU6); 2^124 leaves 16 taps of headroom and still clips there after the strongest
+    // exposure (-10).
+    filter::clamp_rgb(&mut cube, 2f32.powi(124));
     if n < cell {
         for f in &mut cube.faces {
             *f = crate::mips::area_resample(f, (n, n), false);

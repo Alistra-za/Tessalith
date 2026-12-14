@@ -443,20 +443,6 @@ mod tests {
         assert_eq!(face.at(1, 2)[0], 1024.0);
     }
 
-    /// A finite float source near f32::MAX: the source mips summed past the limit into infinity, and `inf * 0` gave
-    /// NaN, which an 8-bit export wrote as black.
-    #[test]
-    fn a_blur_of_values_near_the_f32_limit_stays_finite() {
-        let c = cube_from(4, |_, _, _| [1e38, 1e38, 1e38, 1.0]);
-        for amount in [1e-12, 0.5] {
-            let b = blur(&c, amount);
-            for p in b.faces.iter().flat_map(|f| &f.px) {
-                for k in 0..3 {
-                    assert!((p[k] - 1e38).abs() < 1e33, "amount {amount}: {p:?}");
-                }
-            }
-        }
-    }
     #[test]
     fn blur_keeps_alpha_like_the_gaussian_did() {
         let a = 64.0 / 255.0;

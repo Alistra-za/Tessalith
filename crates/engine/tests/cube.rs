@@ -1246,6 +1246,112 @@ fn cube_float_source_is_only_reencoded() {
     }
 }
 
+/// Six 4-px grey float EXR faces `in/textures/cubemaps/sky_<face>.exr`, texel (x, y) of face k at `v(k, x, y)`.
+fn exr_faces(dir: &Path, v: impl Fn(usize, u32, u32) -> f32) {
+    let d = dir.join("in/textures/cubemaps");
+    std::fs::create_dir_all(&d).unwrap();
+    for (k, f) in FACES.iter().enumerate() {
+        image::DynamicImage::ImageRgb32F(image::Rgb32FImage::from_fn(4, 4, |x, y| {
+            image::Rgb([v(k, x, y); 3])
+        }))
+        .save(d.join(format!("sky_{f}.exr")))
+        .unwrap();
+    }
+}
+
+/// The 8-bit texels of an exported cube, `[face][mip]`.
+fn export8(dir: &Path, sets: &[&str], out: &str) -> Vec<Vec<Vec<[u8; 4]>>> {
+    use engine::dds::read_dds;
+    use engine::decode::{decode_level, Decoded};
+    let (s, ev) = run(plan_of(req(dir, sets, true)).0);
+    assert_eq!(s.converted, 1, "{ev:#?}");
+    let f = read_dds(&std::fs::read(dir.join("out").join(out)).unwrap()).unwrap();
+    let per = f.mip_count as usize;
+    let mut faces = vec![vec![]; 6];
+    for (k, (w, h, r)) in f.surfaces().into_iter().enumerate() {
+        let Decoded::Ldr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
+            unreachable!()
+        };
+        faces[k / per].push(px);
+    }
+    faces
+}
+
+/// Review C1: exposure took a finite 1e38 cube to infinity, the GGX taps interpolated `inf - inf` and the NaN
+/// exported black. RGB is held to the half-float range after exposure (Note NU6), so the cube clips to white.
+#[test]
+fn an_exposed_cube_at_the_f32_limit_exports_white_not_black() {
+    let d = tempfile::tempdir().unwrap();
+    exr_faces(d.path(), |_, _, _| 1e38);
+    let got = export8(
+        d.path(),
+        &["format=rgba8", "cubemap.exposure=2", "cubemap.blur=1.0"],
+        "textures/cubemaps/sky.dds",
+    );
+    for (f, face) in got.iter().enumerate() {
+        for (m, mip) in face.iter().enumerate() {
+            assert!(
+                mip.iter().all(|p| p[..3] == [255; 3]),
+                "face {f} mip {m}: {mip:?}"
+            );
+        }
+    }
+}
+
+/// `+Y` negative, every other face positive.
+const PLUS_Y_NEGATIVE: fn(usize, u32, u32) -> f32 = |k, _, _| if k == 2 { -1.0 } else { 1.0 };
+
+/// Review C2: after the blur the mip chain summed opposite infinities, and +X's 1x1 mip (0.8827 at ±1) exported
+/// black. It clips to white where the cube at ±1 exports above 0, black elsewhere.
+#[test]
+fn opposite_extremes_keep_their_mips_finite_after_a_tiny_blur() {
+    let sets = ["format=rgba8", "cubemap.blur=1e-12"];
+    let export = |scale: f32| {
+        let d = tempfile::tempdir().unwrap();
+        exr_faces(d.path(), |k, x, y| PLUS_Y_NEGATIVE(k, x, y) * scale);
+        export8(d.path(), &sets, "textures/cubemaps/sky.dds")
+    };
+    let (got, unit) = (export(1e38), export(1.0));
+    assert_eq!(got[0].last().unwrap()[0][..3], [255; 3]);
+    for (f, (gf, uf)) in got.iter().zip(&unit).enumerate() {
+        for (m, (gm, um)) in gf.iter().zip(uf).enumerate() {
+            for (i, (g, u)) in gm.iter().zip(um).enumerate() {
+                let want = u.map(|c| if c > 0 { 255 } else { 0 });
+                assert_eq!(g[..3], want[..3], "face {f} mip {m} texel {i}: at ±1 {u:?}");
+            }
+        }
+    }
+}
+
+/// The resample of a yaw that is no quarter turn, and of an enlarged face, sums four f32 taps before exposure; an
+/// enlarged face of two-texel stripes at ±2^127 reached the yaw's taps as adjacent opposite infinities. Each export
+/// must equal the same cube's at ±2^100: both clip, and a power-of-two scale changes no rounding, so only an
+/// overflow can tell them apart.
+#[test]
+fn opposite_extremes_stay_finite_through_resize_and_a_non_quarter_yaw() {
+    let stripes: fn(usize, u32, u32) -> f32 = |k, x, _| {
+        if (x / 2 + k as u32).is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    for (sets, sign) in [
+        (&["format=rgba8", "cubemap.yaw=45"][..], PLUS_Y_NEGATIVE),
+        (
+            &["format=rgba8", "cubemap.face_size=8", "cubemap.yaw=45"][..],
+            stripes,
+        ),
+    ] {
+        let export = |scale: f32| {
+            let d = tempfile::tempdir().unwrap();
+            exr_faces(d.path(), |k, x, y| sign(k, x, y) * scale);
+            export8(d.path(), sets, "textures/cubemaps/sky.dds")
+        };
+        assert_eq!(export(2f32.powi(127)), export(2f32.powi(100)), "{sets:?}");
+    }
+}
+
 // ---- Task 10: cube checks (DECISIONS DS12) ----
 
 /// A RGBA8 cube of `size` with `mips` levels per face (all texels `px`), as written by Task 2's writer.

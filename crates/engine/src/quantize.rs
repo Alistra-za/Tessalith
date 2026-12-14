@@ -126,7 +126,7 @@ pub fn stored_rgb(q: &[f32; 4], domain: Domain) -> [f32; 3] {
 }
 
 /// Largest finite half-float value.
-const HALF_MAX: f32 = 65504.0;
+pub(crate) const HALF_MAX: f32 = 65504.0;
 
 /// Nearest 8-bit code of `v` clamped to `[0, 1]`; NaN maps to 0.
 ///
