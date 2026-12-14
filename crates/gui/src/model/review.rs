@@ -866,7 +866,8 @@ impl AppModel {
             self.writes_fs_query();
             let link = matches!(engine::publish::link_at(&p.path), Ok(true));
             if run_dep {
-                run_records = true;
+                // Publish refuses a link before it hashes, so a link forecasts no record write (FS-C99).
+                run_records |= !link;
                 let last = self.pgp_record(&p.path);
                 // A file edited outside Tessalith changes only under the export's approval of its bytes, which alone
                 // decides, as in `finish_json` (FS-C35; otherwise only the same bytes are written over it, which can

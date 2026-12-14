@@ -110,8 +110,7 @@ pub(super) fn preview_writes(
 /// `guarded_write` (FS-C17). Ruling 3c-48: a case-only rename (`fix_case` gives the published file the new spelling,
 /// `history::renamed_twin`) changes the file's name on disk, so it is a change, and the old spelling counts under this
 /// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
-/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s
-/// removal before the check). The third value: the publish step settles the file now (writes or adopts it), so the
+/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed. The third value: the publish step settles the file now (writes or adopts it), so the
 /// finisher names its record (FS-C61, FS-C63).
 pub(super) fn guarded_plan(
     path: &Path,
@@ -127,9 +126,9 @@ pub(super) fn guarded_plan(
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
     let renamed = renamed_twin(path).is_some();
     let Some(text) = text else {
-        // FS-C47: `publish` never replaces a link, whatever its target holds.
+        // FS-C47, FS-C99: `publish` refuses a link before it hashes, so a link is neither listed nor recorded.
         let changes = !link && (renamed || super::review::may_change(path, claim));
-        return (changes.then_some(true), true, false);
+        return (changes.then_some(true), !link, false);
     };
     // Spec C14: a kept file is left as it is, old spelling included. A link is kept too (FS-C99).
     if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
@@ -595,7 +594,7 @@ mod tests {
             let before = out.clone();
             assert_eq!(
                 guarded_plan(&path, text, &mut out, approved, true),
-                (None, by_run, false),
+                (None, false, false),
                 "link {text:?} {approved:?}"
             );
             assert_eq!(out, before, "a link gets no record");
@@ -610,7 +609,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             guarded_plan(&dangling, None, &mut out, None, true),
-            (None, true, false)
+            (None, false, false)
         );
         assert!(!preview_writes(&dangling, b"new", true, |_| true));
         assert!(
