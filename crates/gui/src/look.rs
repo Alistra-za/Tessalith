@@ -65,12 +65,23 @@ pub fn menu_button_036<R>(
     menu_button_036_with_config(ui, text, egui::menu::MenuConfig::find(ui), add_contents)
 }
 
-pub(crate) fn menu_button_036_with_config<R>(
+pub fn menu_button_036_with_config<R>(
     ui: &mut egui::Ui,
     text: &str,
     config: egui::menu::MenuConfig,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    let closes_on_activation = matches!(
+        config.close_behavior,
+        egui::PopupCloseBehavior::CloseOnClick
+    );
+    let add_contents = move |ui: &mut egui::Ui| {
+        let r = add_contents(ui);
+        if closes_on_activation {
+            close_on_key_activation(ui);
+        }
+        r
+    };
     let (response, inner) = if egui::menu::is_in_menu(ui) {
         let button = egui::Button::new(text).right_text(SUBMENU_ARROW_036);
         let (r, inner) = egui::menu::SubMenuButton::from_button(button)
@@ -83,6 +94,30 @@ pub(crate) fn menu_button_036_with_config<R>(
             .ui(ui, add_contents)
     };
     egui::InnerResponse::new(inner.map(|i| i.inner), response)
+}
+
+/// Note NS2: egui closes a menu only on a pointer click (`containers/popup.rs:659-676`), so Enter or Space on a
+/// focused item left it open. This closes the menu stack when the key activated a click-only widget of this menu
+/// (a button or tick; not a text box or drag value, whose Enter is theirs) other than a submenu entry, which opens its
+/// submenu instead.
+fn close_on_key_activation(ui: &egui::Ui) {
+    if !ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
+        return;
+    }
+    let Some(id) = ui.memory(|m| m.focused()) else {
+        return;
+    };
+    let in_this_menu = ui.ctx().viewport(|v| {
+        v.this_pass.widgets.get(id).is_some_and(|w| {
+            w.layer_id == ui.layer_id() && w.sense.senses_click() && !w.sense.senses_drag()
+        })
+    });
+    let opens_submenu = egui::menu::MenuState::from_ui(ui, |s, _| {
+        s.open_item == Some(egui::menu::SubMenu::id_from_widget_id(id))
+    });
+    if in_this_menu && !opens_submenu {
+        ui.close();
+    }
 }
 
 /// `ScrollStyle::thin()` without 0.37's rubber band, for the areas that scope a thin bar.
