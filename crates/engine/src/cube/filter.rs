@@ -5,40 +5,110 @@ use crate::config::CubemapSpec;
 use crate::ops::{game_gamma_to_linear, linear_to_game_gamma};
 
 /// The cube turned `degrees` about world up, positive clockwise seen from above (Skyrim's heading sense: 90 moves
-/// east to south). 0 returns the input unchanged. A multiple of 90 is an exact texel permutation (one centre tap, an
-/// exact basis, Note NU7); any other angle takes the 2x2 supersampled resample.
+/// east to south). 0 and any multiple of 360 return the input unchanged. A multiple of 90 copies texels (a bit-exact
+/// face and coordinate permutation, Note NU7); any other angle takes the 2x2 supersampled resample, which blends.
+/// Every face must be `c.size` square.
 pub fn yaw(c: &Cube, degrees: f64) -> Cube {
     if degrees == 0.0 {
         return c.clone();
     }
-    let quarters = degrees.rem_euclid(90.0) == 0.0;
-    let turn = |s: f32, co: f32| {
-        // out(d) = in(R d), R the counter-clockwise-from-above turn by `degrees` about world Z (up), in world space.
-        move |d| {
-            let w = to_world(d);
-            to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
-        }
-    };
-    if !quarters {
-        let (s, co) = (degrees.to_radians() as f32).sin_cos();
-        return super::sample::resample(c, c.size, turn(s, co));
+    if degrees.rem_euclid(90.0) == 0.0 {
+        return match (degrees / 90.0).rem_euclid(4.0) as usize {
+            0 => c.clone(),
+            1 => permute(
+                c,
+                [
+                    (2, Flip::Xy),
+                    (3, Flip::Xy),
+                    (1, Flip::Xy),
+                    (0, Flip::Xy),
+                    (4, Flip::Xy),
+                    (5, Flip::Yx),
+                ],
+            ),
+            2 => permute(
+                c,
+                [
+                    (1, Flip::Both),
+                    (0, Flip::Both),
+                    (3, Flip::Both),
+                    (2, Flip::Both),
+                    (4, Flip::Both),
+                    (5, Flip::Both),
+                ],
+            ),
+            _ => permute(
+                c,
+                [
+                    (3, Flip::Yx),
+                    (2, Flip::Yx),
+                    (0, Flip::Yx),
+                    (1, Flip::Yx),
+                    (4, Flip::Yx),
+                    (5, Flip::Xy),
+                ],
+            ),
+        };
     }
-    let (s, co) = match (degrees / 90.0).rem_euclid(4.0) as usize {
-        0 => return c.clone(),
-        1 => (1.0, 0.0),
-        2 => (0.0, -1.0),
-        _ => (-1.0, 0.0),
-    };
-    super::sample::resample_at_centres(c, c.size, turn(s, co))
+    // out(d) = in(R d), R the counter-clockwise-from-above turn by `degrees` about world Z (up), in world space.
+    let (s, co) = (degrees.to_radians() as f32).sin_cos();
+    super::sample::resample(c, c.size, |d| {
+        let w = to_world(d);
+        to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
+    })
 }
 
-/// The cube with world east and west swapped: `out(d) = in(to_cube(diag(-1, 1, 1) * to_world(d)))`. An exact texel
-/// permutation (Note NU7).
+/// The cube with world east and west swapped: `out(d) = in(to_cube(diag(-1, 1, 1) * to_world(d)))`. A bit-exact
+/// texel copy (Note NU7). Every face must be `c.size` square.
 pub fn mirror(c: &Cube) -> Cube {
-    super::sample::resample_at_centres(c, c.size, |d| {
-        let w = to_world(d);
-        to_cube([-w[0], w[1], w[2]])
-    })
+    permute(
+        c,
+        [
+            (1, Flip::X),
+            (0, Flip::X),
+            (2, Flip::X),
+            (3, Flip::X),
+            (4, Flip::X),
+            (5, Flip::X),
+        ],
+    )
+}
+
+/// How an output texel (x, y) addresses its source face, with `x'` = `n - 1 - x` and `y'` = `n - 1 - y`.
+#[derive(Clone, Copy)]
+enum Flip {
+    /// (x', y)
+    X,
+    /// (y, x')
+    Xy,
+    /// (x', y')
+    Both,
+    /// (y', x)
+    Yx,
+}
+
+/// Each output face `f` copies source face `table[f].0` through `table[f].1`. The tables hold for the world basis of
+/// `world::WORLD_TO_CUBE` (the identity, Note DS13): they name the faces a mirror or a quarter turn about up moves
+/// texel centres onto, so no texel is blended.
+fn permute(c: &Cube, table: [(usize, Flip); 6]) -> Cube {
+    let n = c.size;
+    debug_assert!(c.faces.iter().all(|f| f.width == n && f.height == n));
+    let m = n - 1;
+    let mut out = c.clone();
+    for (face, &(src, flip)) in out.faces.iter_mut().zip(&table) {
+        for y in 0..n {
+            for x in 0..n {
+                let (sx, sy) = match flip {
+                    Flip::X => (m - x, y),
+                    Flip::Xy => (y, m - x),
+                    Flip::Both => (m - x, m - y),
+                    Flip::Yx => (m - y, x),
+                };
+                face.px[(y * n + x) as usize] = c.faces[src].at(sx, sy);
+            }
+        }
+    }
+    out
 }
 
 fn luma(c: [f32; 3]) -> f32 {

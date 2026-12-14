@@ -315,38 +315,33 @@ fn distinct(n: u32) -> Cube {
     Cube { size: n, faces }
 }
 
-/// Edge texels read a neighbour across a face edge, up to ~400 away at size 8, with a weight error near 1e-6, so a
-/// permutation holds to 1e-3 where a smeared texel is off by 0.02 or more.
-const TOL: f32 = 1e-3;
-
-/// Every channel of every texel, sorted.
-fn sorted_channels(c: &Cube) -> Vec<f32> {
-    let mut v: Vec<f32> = c
-        .faces
-        .iter()
-        .flat_map(|f| f.px.iter().flatten().copied())
-        .collect();
-    v.sort_by(f32::total_cmp);
-    v
+/// The source texel of every destination texel by direction maths: the destination texel centre's world direction,
+/// moved by `rot` (exact sign changes and swaps), lands at the centre of one source texel, half a texel from any edge.
+fn oracle(c: &Cube, rot: fn([f32; 3]) -> [f32; 3]) -> Cube {
+    let n = c.size;
+    let faces = std::array::from_fn(|f| {
+        let mut img = Rgba32F::new(n, n, [0.0; 4]);
+        for y in 0..n {
+            for x in 0..n {
+                let w = rot(engine::cube::world::to_world(cube_dir(f, x, y, n)));
+                let (g, s, t) = dir_to_face(to_cube(w));
+                let at = |v: f32| ((v * n as f32).floor() as u32).min(n - 1);
+                *img.at_mut(x, y) = c.faces[g].at(at(s), at(t));
+            }
+        }
+        img
+    });
+    Cube { size: n, faces }
 }
 
-fn assert_permutation(got: &Cube, want: &Cube, what: &str) {
-    let (g, w) = (sorted_channels(got), sorted_channels(want));
-    assert_eq!(g.len(), w.len(), "{what}");
-    for (i, (a, b)) in g.iter().zip(&w).enumerate() {
-        assert!(
-            (a - b).abs() < TOL,
-            "{what}: sorted channel {i}: {a} vs {b}"
-        );
-    }
-}
-
-fn assert_close(a: &Cube, b: &Cube, what: &str) {
-    for (f, (fa, fb)) in a.faces.iter().zip(&b.faces).enumerate() {
-        for (i, (pa, pb)) in fa.px.iter().zip(&fb.px).enumerate() {
+fn assert_bits(got: &Cube, want: &Cube, what: &str) {
+    for (f, (fg, fw)) in got.faces.iter().zip(&want.faces).enumerate() {
+        for (i, (pg, pw)) in fg.px.iter().zip(&fw.px).enumerate() {
             assert!(
-                (0..4).all(|k| (pa[k] - pb[k]).abs() < TOL),
-                "{what}: face {f} texel {i}: {pa:?} vs {pb:?}"
+                (0..4).all(|k| pg[k].to_bits() == pw[k].to_bits()),
+                "{what}: face {f} texel ({}, {}): {pg:?}, want {pw:?}",
+                i as u32 % got.size,
+                i as u32 / got.size
             );
         }
     }
@@ -377,30 +372,66 @@ fn mirror_keeps_a_lone_white_texel_a_single_texel() {
     );
 }
 
+/// The world direction an output texel reads for d: mirror, then yaw 90, 180 and 270 (out(d) = in(R d)).
+const MIRROR: fn([f32; 3]) -> [f32; 3] = |[x, y, z]| [-x, y, z];
+const R90: fn([f32; 3]) -> [f32; 3] = |[x, y, z]| [-y, x, z];
+const R180: fn([f32; 3]) -> [f32; 3] = |[x, y, z]| [-x, -y, z];
+const R270: fn([f32; 3]) -> [f32; 3] = |[x, y, z]| [y, -x, z];
+
 #[test]
-fn quarter_yaws_are_exact_permutations() {
-    let c = distinct(8);
-    for degrees in [90.0, 180.0, 270.0, -90.0, 360.0, 450.0] {
-        assert_permutation(&filter::yaw(&c, degrees), &c, &format!("yaw {degrees}"));
+fn mirror_and_quarter_yaws_copy_every_texel_bit_for_bit() {
+    // Even, odd and the 1 and 2 texel faces: every edge and corner texel is checked.
+    for n in [1, 2, 5, 8, 16] {
+        let c = distinct(n);
+        assert_bits(
+            &filter::mirror(&c),
+            &oracle(&c, MIRROR),
+            &format!("mirror {n}"),
+        );
+        for (degrees, rot) in [
+            (90.0, R90),
+            (450.0, R90),
+            (-270.0, R90),
+            (180.0, R180),
+            (-180.0, R180),
+            (270.0, R270),
+            (-90.0, R270),
+        ] {
+            assert_bits(
+                &filter::yaw(&c, degrees),
+                &oracle(&c, rot),
+                &format!("yaw {degrees} at {n}"),
+            );
+        }
     }
-    // Not bit equal: `fetch`'s weights carry f32 rounding (about 1e-6) from the direction maths.
-    assert_close(
-        &filter::yaw(&filter::yaw(&c, 90.0), 270.0),
-        &c,
-        "90 then 270",
-    );
-    assert_eq!(filter::yaw(&c, 360.0), c);
 }
 
 #[test]
-fn mirror_and_quarter_yaw_hold_at_an_odd_face_size() {
-    let c = distinct(5);
-    let m = filter::mirror(&c);
-    assert_permutation(&m, &c, "mirror");
-    assert_close(&filter::mirror(&m), &c, "mirror twice");
-    for degrees in [90.0, 270.0] {
-        assert_permutation(&filter::yaw(&c, degrees), &c, &format!("yaw {degrees}"));
+fn the_exact_operations_invert_bit_for_bit() {
+    for n in [5, 8] {
+        let c = distinct(n);
+        assert_eq!(filter::mirror(&filter::mirror(&c)), c);
+        assert_eq!(filter::yaw(&filter::yaw(&c, 90.0), 270.0), c);
+        assert_eq!(filter::yaw(&filter::yaw(&c, 180.0), 180.0), c);
+        let quarter = |c: &Cube| filter::yaw(c, 90.0);
+        assert_eq!(quarter(&quarter(&quarter(&quarter(&c)))), c);
+        assert_eq!(filter::yaw(&c, 360.0), c);
+        assert_ne!(filter::yaw(&c, 180.0), c);
+        assert_ne!(filter::mirror(&c), c);
     }
+}
+
+#[test]
+fn an_angle_just_off_a_quarter_turn_takes_the_sampler() {
+    let c = distinct(8);
+    let (s, co) = (90.001f64.to_radians() as f32).sin_cos();
+    let want = engine::cube::sample::resample(&c, 8, |d| {
+        let w = engine::cube::world::to_world(d);
+        to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
+    });
+    let got = filter::yaw(&c, 90.001);
+    assert_eq!(got, want);
+    assert_ne!(got, filter::yaw(&c, 90.0));
 }
 
 #[test]
