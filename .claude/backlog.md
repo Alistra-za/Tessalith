@@ -9,6 +9,7 @@ How it is kept:
 
 | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|
+| 2026-12-14 | 3.5 shortcut quality (2026-12-12) | r2 I1 | The GGX blur's near-centre ramp is continuous, but the tap's f32 face coordinate still steps: on a 4096 face, the black neighbour of a 1e6 texel goes from code 0 at blur 5.18e-8 to 255 at 5.19e-8 (sample Y 3072.0 to 3072.000244). | Important, edge case | crates/texcore/src/cube/ggx.rs:219 | open |
 | 2026-12-02 | BSA Archives (2026-12-01) | A3-c1, pA-I6 | On Windows, a failed junction setup can skip the remaining link-safety checks. CI also hides the skip messages, so a green run does not show that both file-symlink checks ran. | Minor, normal use | crates/vfs/tests/archive_extract.rs:792 | open |
 | 2026-12-02 | BSA Archives (2026-12-01) | pA-r1 new Minor 1 | The Windows short-name test assumes the alias is LONGFO~1. It can skip when Windows assigned a different alias or the lookup failed. | Minor, edge case | crates/vfs/tests/archive_extract.rs:585 | open |
 | 2026-12-02 | BSA Archives (2026-12-01) | tA4 Minor 1, tA4 new Minor 1 | The list tests do not check that a closed pipe exits 0 for a readable archive. The cancellation test uses a corrupt archive that already sets exit 1. | Minor, edge case | crates/cli/src/bsa.rs:486 | open |

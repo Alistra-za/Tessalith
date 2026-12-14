@@ -123,10 +123,10 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// RGB held to ±[`FINITE_BOUND`]; alpha and NaN untouched.
-pub(crate) fn clamp_rgb(c: &mut Cube) {
+/// All four channels held to ±[`FINITE_BOUND`] (kept alpha is blurred and mipped too); NaN untouched.
+pub(crate) fn clamp_finite(c: &mut Cube) {
     for p in c.faces.iter_mut().flat_map(|f| &mut f.px) {
-        for v in &mut p[..3] {
+        for v in p.iter_mut() {
             *v = v.clamp(-FINITE_BOUND, FINITE_BOUND);
         }
     }
@@ -145,7 +145,7 @@ pub fn colour(c: &mut Cube, s: &CubemapSpec) {
         || s.saturation != 1.0
         || s.tint.is_some();
     if !exposure && clamp.is_none() && !display {
-        clamp_rgb(c);
+        clamp_finite(c);
         return;
     }
     let (b, k, inv_m, sat) = (

@@ -916,7 +916,7 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 | `eye` | 0.35 | 256 | 9.5 deg | 8.6 | 10.4 (+9 %) | 0.278 |
 | `hd` | 0.1 | 512 | 2.7 deg | 2.4 | 3.0 (+11 %) | 0.148 |
 
-k = 0.19 came from fitting a one-sided half-width, which read narrow when both crossings were measured. The test `the_blur_is_as_wide_as_the_old_gaussian_as_measured` pins `vanilla_metal` and `room` within 12 %. The lobe's far samples (4 of 16) read mips 1 and 2, so alternating one-texel white and black columns on a 2048 face read about 0.6, not 1, for white even at a blur of 0.0008.
+k = 0.19 came from fitting a one-sided half-width, which read narrow when both crossings were measured. The test `the_blur_is_as_wide_as_the_old_gaussian_as_measured` pins `vanilla_metal` and `room` within 12 %. The lobe's far samples read coarser source mips (7 of 16 at a LOD above 0, the farthest at about 2.8), so alternating one-texel white and black columns on a 2048 face read about 0.6, not 1, for white even at a blur of 0.0008.
 ## Next step
 
 The owner rules on C1, C3 and a C2 default with these numbers. To try a setting yourself, put it under `[defaults]` in your project's `sdc.toml` (the example in [The verdict](#the-verdict)), convert, and compare the result in game; every mip key is listed in [Project config fields](../wiki/Project-Config-Fields.md#mipmaps).

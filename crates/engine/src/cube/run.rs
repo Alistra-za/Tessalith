@@ -101,7 +101,7 @@ pub(crate) fn prepare(
     let mut cube = Cube { size: cell, faces };
     // The sampler's resample (an enlarged face, a yaw that is no quarter turn) sums f32 taps before `colour` clamps
     // again after exposure (Note NU6).
-    filter::clamp_rgb(&mut cube);
+    filter::clamp_finite(&mut cube);
     if n < cell {
         for f in &mut cube.faces {
             *f = crate::mips::area_resample(f, (n, n), false);

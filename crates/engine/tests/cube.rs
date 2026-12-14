@@ -1298,6 +1298,32 @@ fn an_exposed_cube_at_the_f32_limit_exports_white_not_black() {
     }
 }
 
+/// Review C3: kept alpha copied from a 1e38 red overflowed in the blur's source mips, and the NaN exported alpha 0.
+/// The finite-safety bound holds all four channels.
+#[test]
+fn kept_alpha_at_the_f32_limit_exports_opaque_after_a_blur() {
+    let d = tempfile::tempdir().unwrap();
+    exr_faces(d.path(), |_, _, _| 1e38);
+    let got = export8(
+        d.path(),
+        &[
+            "format=rgba8",
+            "alpha.policy=data",
+            "channels.swizzle=rgbr",
+            "cubemap.blur=1",
+        ],
+        "textures/cubemaps/sky.dds",
+    );
+    for (f, face) in got.iter().enumerate() {
+        for (m, mip) in face.iter().enumerate() {
+            assert!(
+                mip.iter().all(|p| *p == [255; 4]),
+                "face {f} mip {m}: {mip:?}"
+            );
+        }
+    }
+}
+
 /// `+Y` negative, every other face positive.
 const PLUS_Y_NEGATIVE: fn(usize, u32, u32) -> f32 = |k, _, _| if k == 2 { -1.0 } else { 1.0 };
 
