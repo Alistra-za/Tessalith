@@ -198,11 +198,33 @@ impl BakeJob {
     /// the level shift (DECISIONS R12). Recorded in the manifest so `if-changed` re-encodes when any changes; the
     /// `_n`'s path and its own output settings (format, effort) are not part of it.
     /// The `_n`'s `resize` is part of it, with its `resize_floor` when that is not the default (so existing
-    /// identities hold, Note FM29). The tuple keeps a null where the removed RNM settings were (Note GW3), so no
-    /// existing bake's identity moved.
+    /// identities hold, Note FM29). The `_n`'s other resize inputs (`mips.filter`, `mips.kaiser_width`, `mips.edge`,
+    /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17). The
+    /// tuple keeps a null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
     pub fn identity_sha256(&self) -> String {
         let np = &self.normal_profile;
-        let resize = if np.resize_floor == crate::config::DEFAULT_RESIZE_FLOOR {
+        let mut shaping = serde_json::Map::new();
+        if np.mips.filter != crate::config::MipFilter::Box {
+            shaping.insert("filter".into(), serde_json::json!(np.mips.filter));
+        }
+        if np.mips.kaiser_width != crate::config::DEFAULT_KAISER_WIDTH {
+            shaping.insert(
+                "kaiser_width".into(),
+                serde_json::json!(np.mips.kaiser_width),
+            );
+        }
+        if !np.mips.edge.is_wrap() {
+            shaping.insert("edge".into(), serde_json::json!(np.mips.edge));
+        }
+        if let Some(e) = &np.edge_evidence {
+            shaping.insert("edge_evidence".into(), serde_json::json!(e));
+        }
+        if let Some(r) = np.resize_reference {
+            shaping.insert("resize_reference".into(), serde_json::json!(r));
+        }
+        let resize = if !shaping.is_empty() {
+            serde_json::json!([np.resize, np.resize_floor, shaping])
+        } else if np.resize_floor == crate::config::DEFAULT_RESIZE_FLOOR {
             serde_json::json!(np.resize)
         } else {
             serde_json::json!([np.resize, np.resize_floor])
@@ -792,5 +814,37 @@ mod tests {
         let mut resized = b.clone();
         resized.normal_profile.resize = crate::config::ResizeMode::Half;
         assert_ne!(resized.identity_sha256(), b.identity_sha256());
+    }
+
+    /// Branch review C2 (Note NS17): each of the `_n`'s other resize inputs moves the identity on its own.
+    #[test]
+    fn identity_follows_the_normals_resize_shaping() {
+        let b = BakeJob {
+            normal: "a/iron_n.png".into(),
+            normal_profile: profile(Subtype::PbrNormal),
+            shift: 0,
+            stamp: None,
+            fit: None,
+        };
+        let edits: [fn(&mut Profile); 5] = [
+            |p| p.mips.filter = crate::config::MipFilter::Kaiser,
+            |p| p.mips.kaiser_width = 5,
+            |p| p.mips.edge = crate::config::MipEdge::Clamp,
+            |p| {
+                p.edge_evidence = Some(crate::edge_evidence::EdgeEvidence {
+                    u_wrap: Some(false),
+                    v_wrap: None,
+                })
+            },
+            |p| p.resize_reference = Some((1024, 1024)),
+        ];
+        let mut seen = vec![b.identity_sha256()];
+        for edit in edits {
+            let mut e = b.clone();
+            edit(&mut e.normal_profile);
+            let id = e.identity_sha256();
+            assert!(!seen.contains(&id), "{:?}", e.normal_profile.mips);
+            seen.push(id);
+        }
     }
 }

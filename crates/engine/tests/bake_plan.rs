@@ -1672,3 +1672,35 @@ fn a_borrower_that_retypes_the_n_leaves_the_lenders_resolve_alone() {
     control.sort();
     assert_eq!(shared, control);
 }
+
+/// Branch review C2: the bake identity follows the `_n`'s enlarge edge. A 448x512 `_n` is enlarged to 512 with its
+/// `mips.edge`; changing only that edge changes the baked `_rmaos`, so the second `if-changed` export re-encodes it
+/// and equals a clean export.
+#[test]
+fn changing_only_the_normals_edge_rebakes_its_companion() {
+    let d = tempfile::tempdir().unwrap();
+    normal(d.path(), "textures/pbr/iron_n.png", 448, 512);
+    rough(d.path(), "textures/pbr/iron_rmaos.png", 512, 512);
+    let export = |out: &str, edge: &str| {
+        let mut r = req(d.path(), &[&format!("file:**/iron_n.png.mips.edge={edge}")]);
+        r.output_root = d.path().join(out);
+        r.on_existing = OnExisting::IfChanged;
+        let (p, _) = plan(r);
+        assert!(job(&p, "iron_rmaos.png").bake.is_some());
+        let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+        let s = Engine::new()
+            .unwrap()
+            .run(p, &rep, &CancelToken::default())
+            .unwrap();
+        assert_eq!(s.failed, 0);
+        std::fs::read(d.path().join(out).join("textures/pbr/iron_rmaos.dds")).unwrap()
+    };
+    let clamped = export("out", "clamp");
+    let again = export("out", "wrap");
+    let clean = export("clean", "wrap");
+    assert_ne!(clamped, clean, "the fixture's edge reaches the bake");
+    assert!(
+        again == clean,
+        "the second if-changed export equals a clean one"
+    );
+}
