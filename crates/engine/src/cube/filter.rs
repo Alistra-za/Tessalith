@@ -5,22 +5,37 @@ use crate::config::CubemapSpec;
 use crate::ops::{game_gamma_to_linear, linear_to_game_gamma};
 
 /// The cube turned `degrees` about world up, positive clockwise seen from above (Skyrim's heading sense: 90 moves
-/// east to south). 0 returns the input unchanged.
+/// east to south). 0 returns the input unchanged. A multiple of 90 is an exact texel permutation (one centre tap, an
+/// exact basis, Note NU7); any other angle takes the 2x2 supersampled resample.
 pub fn yaw(c: &Cube, degrees: f64) -> Cube {
     if degrees == 0.0 {
         return c.clone();
     }
-    // out(d) = in(R d), R the counter-clockwise-from-above turn by `degrees` about world Z (up), in world space.
-    let (s, co) = (degrees.to_radians() as f32).sin_cos();
-    super::sample::resample(c, c.size, |d| {
-        let w = to_world(d);
-        to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
-    })
+    let quarters = degrees.rem_euclid(90.0) == 0.0;
+    let turn = |s: f32, co: f32| {
+        // out(d) = in(R d), R the counter-clockwise-from-above turn by `degrees` about world Z (up), in world space.
+        move |d| {
+            let w = to_world(d);
+            to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
+        }
+    };
+    if !quarters {
+        let (s, co) = (degrees.to_radians() as f32).sin_cos();
+        return super::sample::resample(c, c.size, turn(s, co));
+    }
+    let (s, co) = match (degrees / 90.0).rem_euclid(4.0) as usize {
+        0 => return c.clone(),
+        1 => (1.0, 0.0),
+        2 => (0.0, -1.0),
+        _ => (-1.0, 0.0),
+    };
+    super::sample::resample_at_centres(c, c.size, turn(s, co))
 }
 
-/// The cube with world east and west swapped: `out(d) = in(to_cube(diag(-1, 1, 1) * to_world(d)))`.
+/// The cube with world east and west swapped: `out(d) = in(to_cube(diag(-1, 1, 1) * to_world(d)))`. An exact texel
+/// permutation (Note NU7).
 pub fn mirror(c: &Cube) -> Cube {
-    super::sample::resample(c, c.size, |d| {
+    super::sample::resample_at_centres(c, c.size, |d| {
         let w = to_world(d);
         to_cube([-w[0], w[1], w[2]])
     })

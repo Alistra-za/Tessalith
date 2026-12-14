@@ -300,6 +300,120 @@ fn mirror_swaps_east_and_west() {
     assert_markers(&filter::mirror(&markers(32)), WEST, NORTH);
 }
 
+/// Texel (f, x, y) is `[v, v / 2, v / 4, 1]` with `v = 1 + f n^2 + y n + x`: every texel unique.
+fn distinct(n: u32) -> Cube {
+    let faces = std::array::from_fn(|f| {
+        let mut img = Rgba32F::new(n, n, [0.0; 4]);
+        for y in 0..n {
+            for x in 0..n {
+                let v = (1 + f as u32 * n * n + y * n + x) as f32;
+                *img.at_mut(x, y) = [v, 0.5 * v, 0.25 * v, 1.0];
+            }
+        }
+        img
+    });
+    Cube { size: n, faces }
+}
+
+/// Edge texels read a neighbour across a face edge, up to ~400 away at size 8, with a weight error near 1e-6, so a
+/// permutation holds to 1e-3 where a smeared texel is off by 0.02 or more.
+const TOL: f32 = 1e-3;
+
+/// Every channel of every texel, sorted.
+fn sorted_channels(c: &Cube) -> Vec<f32> {
+    let mut v: Vec<f32> = c
+        .faces
+        .iter()
+        .flat_map(|f| f.px.iter().flatten().copied())
+        .collect();
+    v.sort_by(f32::total_cmp);
+    v
+}
+
+fn assert_permutation(got: &Cube, want: &Cube, what: &str) {
+    let (g, w) = (sorted_channels(got), sorted_channels(want));
+    assert_eq!(g.len(), w.len(), "{what}");
+    for (i, (a, b)) in g.iter().zip(&w).enumerate() {
+        assert!(
+            (a - b).abs() < TOL,
+            "{what}: sorted channel {i}: {a} vs {b}"
+        );
+    }
+}
+
+fn assert_close(a: &Cube, b: &Cube, what: &str) {
+    for (f, (fa, fb)) in a.faces.iter().zip(&b.faces).enumerate() {
+        for (i, (pa, pb)) in fa.px.iter().zip(&fb.px).enumerate() {
+            assert!(
+                (0..4).all(|k| (pa[k] - pb[k]).abs() < TOL),
+                "{what}: face {f} texel {i}: {pa:?} vs {pb:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mirror_keeps_a_lone_white_texel_a_single_texel() {
+    let mut c = Cube {
+        size: 8,
+        faces: std::array::from_fn(|_| Rgba32F::new(8, 8, [0.0, 0.0, 0.0, 1.0])),
+    };
+    *c.faces[2].at_mut(3, 5) = [1.0; 4];
+    let m = filter::mirror(&c);
+    let reds: Vec<f32> = m
+        .faces
+        .iter()
+        .flat_map(|f| f.px.iter().map(|p| p[0]))
+        .collect();
+    let max = reds.iter().copied().fold(0.0, f32::max);
+    assert_eq!(
+        reds.iter().filter(|&&r| r > 0.999).count(),
+        1,
+        "maximum red {max}"
+    );
+    assert!(
+        reds.iter().filter(|&&r| r <= 0.999).all(|&r| r < 1e-5),
+        "maximum red {max}: the rest must be black"
+    );
+}
+
+#[test]
+fn quarter_yaws_are_exact_permutations() {
+    let c = distinct(8);
+    for degrees in [90.0, 180.0, 270.0, -90.0, 360.0, 450.0] {
+        assert_permutation(&filter::yaw(&c, degrees), &c, &format!("yaw {degrees}"));
+    }
+    // Not bit equal: `fetch`'s weights carry f32 rounding (about 1e-6) from the direction maths.
+    assert_close(
+        &filter::yaw(&filter::yaw(&c, 90.0), 270.0),
+        &c,
+        "90 then 270",
+    );
+    assert_eq!(filter::yaw(&c, 360.0), c);
+}
+
+#[test]
+fn mirror_and_quarter_yaw_hold_at_an_odd_face_size() {
+    let c = distinct(5);
+    let m = filter::mirror(&c);
+    assert_permutation(&m, &c, "mirror");
+    assert_close(&filter::mirror(&m), &c, "mirror twice");
+    for degrees in [90.0, 270.0] {
+        assert_permutation(&filter::yaw(&c, degrees), &c, &format!("yaw {degrees}"));
+    }
+}
+
+#[test]
+fn a_yaw_that_is_not_a_quarter_turn_keeps_the_supersampled_resample() {
+    let c = distinct(8);
+    let (s, co) = 45f32.to_radians().sin_cos();
+    let want = engine::cube::sample::resample(&c, 8, |d| {
+        let w = engine::cube::world::to_world(d);
+        to_cube([w[0] * co - w[1] * s, w[0] * s + w[1] * co, w[2]])
+    });
+    assert_eq!(filter::yaw(&c, 45.0), want);
+}
+
 #[test]
 fn a_strip_with_a_power_of_two_cell_is_not_resized() {
     let d = tempfile::tempdir().unwrap();

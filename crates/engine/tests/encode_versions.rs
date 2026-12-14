@@ -495,7 +495,7 @@ fn normal_fixture(dir: &Path) {
 
 /// Byte-identity coverage the per-sub-type fixtures lack (identity.json only; encode_inputs.json does not pin it):
 /// opaque BC1, a BC1 1-bit alpha cutout, BC3 and BC7 colour with a cutout alpha (box mips) and with a blend alpha, a
-/// BC3 cutout at alpha.threshold 200, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), a Gray R8, plus BC4 and BC5. Returns the
+/// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), a Gray R8, plus BC4 and BC5. Returns the
 /// `[files]` overrides.
 fn coverage_fixture(dir: &Path) -> Vec<String> {
     let mut sets = vec![];
@@ -736,6 +736,24 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         add(&format!("{name}_roughness"), g, &[]);
         add(&format!("{name}_ao"), ramp(64), &[]);
     }
+    // Notes NU6, NU7: a 6:1 strip of 16-px faces, each face its own gradient, mirrored, turned a quarter and blurred.
+    add(
+        "cube_mirror_yaw_blur",
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(96, 16, |x, y| {
+            Rgb([
+                (x * 2 + y) as u8,
+                (y * 15) as u8,
+                (x / 16 * 40 + x % 16 * 3) as u8,
+            ])
+        })),
+        &[
+            "subtype=cubemap",
+            "format=bc1",
+            "cubemap.mirror=true",
+            "cubemap.yaw=90",
+            "cubemap.blur=0.35",
+        ],
+    );
     sets.push("file:**/c/gpick_rmaos.png.channels.grayscale_source=g".into());
     sets
 }
@@ -1131,6 +1149,7 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "twosize_rmaos",
         "gpick_rmaos",
         "rpick_rmaos",
+        "cube_mirror_yaw_blur",
     ] {
         assert!(covered(name), "identity pins miss the {name} fixture");
     }

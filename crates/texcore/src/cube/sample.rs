@@ -111,6 +111,16 @@ pub fn resample(c: &Cube, size: u32, map: impl Fn([f32; 3]) -> [f32; 3] + Sync) 
     })
 }
 
+/// A `size` cube whose texel is one `fetch(c, map(dir))` at its centre, with no supersampling. A mirror or a quarter
+/// turn about world up maps texel centres onto texel centres, so with an exact `map` basis each output texel is one
+/// source texel (the bilinear weights are 0 or 1 up to rounding); the 2x2 supersample of [`resample`] reads +/-0.25
+/// texel off centre and smears every texel (Note NU7).
+pub fn resample_at_centres(c: &Cube, size: u32, map: impl Fn([f32; 3]) -> [f32; 3] + Sync) -> Cube {
+    build(size, |f, x, y| {
+        footprint_mean(c, (f, x, y), size, 1, &map, |_, _| 1.0)
+    })
+}
+
 /// `base` and its halvings, at most `levels` long and never past 1x1. Each texel is the solid-angle-weighted mean of
 /// a 4x4 grid of fetches over its footprint on the level above, so edge texels read across faces.
 pub fn mip_chain(base: Cube, levels: usize) -> Vec<Cube> {
