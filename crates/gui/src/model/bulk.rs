@@ -2,11 +2,11 @@
 //! commands. No egui types.
 use super::fields::{
     all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
-    filter_option_lock, format_option_lock, hidden_reason, is_weighting, landscape_bc1_lock,
-    no_effect_reason, requested_pair, views_of, weighting_option_lock, weighting_options,
-    weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD,
-    EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD,
-    NOT_VALID, NO_SEARCH, WEIGHTING,
+    filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
+    landscape_bc1_lock, no_effect_reason, requested_pair, views_of, weighting_option_lock,
+    weighting_options, weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -831,6 +831,55 @@ pub fn effort_rung_hover(m: &AppModel, keys: &[String], rung: &str) -> String {
     s
 }
 
+/// Note NS9: the Effort report names each format (first seen first): "Effort: BC7: written to 1; BC1: skipped, no
+/// Max; RGBA8: skipped, no search setting". A skip reason loses its "{format} has " or "this format has " lead, and a
+/// skip count shows only above one.
+fn effort_report(m: &AppModel, plan: &[(String, Change)]) -> String {
+    let mut formats: Vec<(&str, usize, Vec<(&str, usize)>)> = vec![];
+    for (k, c) in plan {
+        let name = m
+            .item(k)
+            .and_then(|i| i.job.as_ref())
+            .map_or("No settings", |j| format_name(j.profile.format));
+        let n = match formats.iter().position(|f| f.0 == name) {
+            Some(n) => n,
+            None => {
+                formats.push((name, 0, vec![]));
+                formats.len() - 1
+            }
+        };
+        match c {
+            Change::Write => formats[n].1 += 1,
+            Change::Skip(r) => {
+                let own = format!("{name} has ");
+                let why = r
+                    .strip_prefix(own.as_str())
+                    .or_else(|| r.strip_prefix("this format has "))
+                    .unwrap_or(r);
+                match formats[n].2.iter_mut().find(|e| e.0 == why) {
+                    Some(e) => e.1 += 1,
+                    None => formats[n].2.push((why, 1)),
+                }
+            }
+        }
+    }
+    let mut parts = vec![];
+    for (name, written, skips) in formats {
+        let mut s = vec![];
+        if written > 0 {
+            s.push(format!("written to {written}"));
+        }
+        for (why, k) in skips {
+            s.push(if k > 1 {
+                format!("skipped {k}, {why}")
+            } else {
+                format!("skipped, {why}")
+            });
+        }
+        parts.push(format!("{name}: {}", s.join(", ")));
+    }
+    format!("Effort: {}", parts.join("; "))
+}
 /// One row of the bulk panel (F3a D2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkField {
@@ -1425,7 +1474,7 @@ impl AppModel {
             }
         });
         if changed || written == 0 || plan.iter().any(|(_, c)| matches!(c, Change::Skip(_))) {
-            self.bulk.report = Some(report("Effort", &plan));
+            self.bulk.report = Some(effort_report(self, &plan));
         }
     }
 

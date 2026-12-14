@@ -783,10 +783,7 @@ fn bulk_effort_max_skips_bc1_and_uncompressed_with_reasons() {
     assert_eq!(file(m, &keys[2], "encoder.effort"), None);
     assert_eq!(
         m.bulk.report.as_deref(),
-        Some(
-            "Effort: written to 1 of 3; locked on 1 of 3: BC1 has no Max; \
-             locked on 1 of 3: this format has no search setting"
-        )
+        Some("Effort: BC7: written to 1; BC1: skipped, no Max; RGBA8: skipped, no search setting")
     );
     assert_eq!(m.undo_label(), Some("Change Effort on 1 texture"));
 }
