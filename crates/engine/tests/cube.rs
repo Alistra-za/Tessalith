@@ -1352,6 +1352,51 @@ fn opposite_extremes_stay_finite_through_resize_and_a_non_quarter_yaw() {
     }
 }
 
+/// Varying alpha through yaw, mirror, exposure and blur: with linear content, R equal to alpha and G to 1 - alpha,
+/// exposure -1 halves R and G, so each exported texel keeps `2 R = A` and `2 G = 255 - A` when alpha is addressed
+/// and weighted like colour.
+#[test]
+fn alpha_follows_colour_through_yaw_mirror_exposure_and_blur() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/cubemaps");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (k, f) in FACES.iter().enumerate() {
+        image::RgbaImage::from_fn(8, 8, |x, y| {
+            let a = ((k as u32 * 37 + x * 29 + y * 11) % 256) as u8;
+            image::Rgba([a, 255 - a, 0, a])
+        })
+        .save(dir.join(format!("sky_{f}.png")))
+        .unwrap();
+    }
+    let got = export8(
+        d.path(),
+        &[
+            "format=rgba8",
+            "color.content=linear",
+            "alpha.policy=data",
+            "cubemap.yaw=90",
+            "cubemap.mirror=true",
+            "cubemap.exposure=-1",
+            "cubemap.blur=0.35",
+        ],
+        "textures/cubemaps/sky.dds",
+    );
+    let mut spread = std::collections::BTreeSet::new();
+    for (f, face) in got.iter().enumerate() {
+        for (m, mip) in face.iter().enumerate() {
+            for (i, p) in mip.iter().enumerate() {
+                let (r, g, a) = (p[0] as i32, p[1] as i32, p[3] as i32);
+                assert!(
+                    (2 * r - a).abs() <= 2 && (2 * g - (255 - a)).abs() <= 2,
+                    "face {f} mip {m} texel {i}: {p:?}"
+                );
+                spread.insert(a);
+            }
+        }
+    }
+    assert!(spread.len() > 20, "alpha must vary: {spread:?}");
+}
+
 // ---- Task 10: cube checks (DECISIONS DS12) ----
 
 /// A RGBA8 cube of `size` with `mips` levels per face (all texels `px`), as written by Task 2's writer.
