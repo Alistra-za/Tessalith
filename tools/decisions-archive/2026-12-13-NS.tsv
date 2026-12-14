@@ -1,0 +1,8 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+FM¶- **Enlarging.**	FM		back	NS		partial	2026-12-13		goes: clamped edges (NS17: the resolved mip edge, wrap by default)
+FM¶- **No reference.**	FM		back	NS		partial	2026-12-13		goes: a skipped DDS cannot be read as the reference (NS19: a kept .dds diffuse is the slot-1 reference)
+FM¶- **Presets.** `cs-compact` and `vanilla-compact` keep	FM		back	NS		partial	2026-12-13		goes: a set whose diffuse is a skipped DDS has no reference (NS19)
+LP5	LP		back	NS		partial	2026-12-13		goes: one pooled normal-angle budget for all BC7 data sub-types (NS22: Bc7Data and Bc7Normal)
+NR¶- `VERDICT: NR2 nm neither`	NR		back	NS		partial	2026-12-13		goes: the shipped Bc7Data lambdas as the class of normals (NS22 split the class)
+NR¶- Rule (Q10	NR		back	NS		partial	2026-12-13		goes: its own Bc7Data budget (NS22: the normal class has its own)
+NR4	NR		back	NS		partial	2026-12-13		goes: no arm moves and an unmoved non-colour arm reads Current (NS17: every non-cube arm moved)

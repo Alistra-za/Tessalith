@@ -2740,6 +2740,30 @@ ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
   after the guard (RDO-C-R27). Cancellation maps to `FileError::Cancelled` and LZ4 failures map to Compress.
   Test hooks provide a replacement table and capture each pre-guard candidate and decision.
 
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
+- **LP5 Engine RDO.** BC7 separates opaque colour, colour with alpha and data, BC1 covers opaque colour (`Bc1Colour`), perceptual opaque colour (`Bc1Perceptual`) and an opaque `rmaos` (`Bc1Data`; NR2), and BC3
+  covers colour with alpha, with one pooled normal-angle budget shared by all BC7 data sub-types and exclusions
+  for unmeasured format and alpha-policy pairs, formats outside BC1/3/7 (BC5 missed the saving rule, and BC6H and
+  RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
+  guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual BC7 and BC3 encodes, and
+  non-linear BC7 weights. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
+  the five input CSV hashes and their combined SHA-256, and the knee rule
+  (0.01 dB grid, 3 dB cap, 0.10 prominence). `predicted` uses Task 1e's guarded BC7 data measurements and
+  Task 10's measured record saving S (23.26%) for BC1 Strong, with its Task 1d loss prediction (1.915 dB)
+  (RDO-C-R30). See LP9 for measurement evidence. `set_below_project` follows planning's
+  preset selection and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
+  BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`).
+  Cutout and cutout-blend policies guard the cut even with coverage off. With `alpha.policy = data`,
+  `Bc7ColourAlpha` and `Bc7Data` keep decoded alpha and `Bc3ColourAlpha` keeps the alpha half
+  (RDO-C-R27, RDO-C-R30). Remove-alpha BC7 data encodes use the regular channel guards. A changed mip keeps
+  the candidate only if `compress_entry` gives it a strictly smaller frame on that mip alone (owner Q-R2, whole-entry gap
+  measured separately), with `Bc1Colour`'s Strong filtering once per
+  mip for encode and scoring and using that filtered encode as the baseline or as the output of a tiny mip that
+  skips the search. `preview_without_rdo` bypasses the filter and pass and flags the skip when a
+  lambda applies. Cancellation is checked before each BC1 Strong filter row, between the two prices and
+  after the guard (RDO-C-R27). Cancellation maps to `FileError::Cancelled` and LZ4 failures map to Compress.
+  Test hooks provide a replacement table and capture each pre-guard candidate and decision.
+
 ## Note NL — Direction-aware BC7 weights for normal maps (owner + controller, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
@@ -2769,3 +2793,14 @@ ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
   - The NQ11 fill: bytes change, hash does not; `--ev --property alpha`.
 
   Task 3 added two identity keys, `cov/textures/c/cutout_bc3_kaiser.dds` and `cov/textures/c/blend_bc3_kaiser.dds`, and moved none; NQ11 lists the moves that followed.
+
+## Note NR — Encoder fixes for 3.5: weights, RDO, landscape, edges (owner and main team, 2026-12-12 and 2026-12-13)
+
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
+  - `VERDICT: NR2 nm neither`: at the three shipped Bc7Data lambdas the pooled angle ratio against the RDO-off `nm` baseline is 1.051 / 1.098 / 1.200 uniform and 1.039 / 1.080 / 1.163 with block weights in the RDO error, over the budgets 1.025 / 1.050 / 1.100 at every level.
+
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
+  - Rule (Q10, owner "yes" to the controller's pick, option (ii)): an NL-admitted job whose RDO runs (the class has a level) takes the `std` route and records `bc7e-r1-std`; its own `Bc7Data` budget holds. A job with no RDO level keeps `nm`: a `coat_normal` with `bc7_weights = alpha16` gets no RDO, so its weights stay. `bcrdo` is unchanged.
+
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
+- **NR4 Channel weighted is for packed maps of three or more channels (Q4, owner: "functionally packed maps only; normals should never use it and 1 channel maps are locked to bc4, a two channel packed map, if one were to exist shouldn't use it either").** `Profile::bc1_channel_applies` lists `rmaos`, `skin_rfaos`, `complex_material` and `generic_data`; `complex_grass` is BC7 only, so the rule never reaches it. The encode reader, `ENC-BC1-WEIGHTS-IGNORED` (first reason "the texture is not a packed map of three or more channels") and the GUI lock (`BC1_CHANNEL_PACKED_LOCK`) read that one list. A hand-set `channel` on any other type encodes plain BC1 or BC3, and the profile hash does not change. Q11 (owner, "yes" to the controller's pick, option (b)): a `shortcut:` in `manifest.rs` beside HR6's, no arm moves for this. A colour map's arm is on `ENGINE_VERSION`, so a colour map that loses a hand-set `channel` reads as an older encode; an unmoved non-colour arm reads Current, and only a profile change or `--on-existing overwrite` rewrites it. Known limit: a packed map whose rule keeps a 1-bit alpha takes a Channel pick through bulk Copy settings and lands inert with the warning (backlog).
