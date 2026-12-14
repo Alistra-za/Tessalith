@@ -119,9 +119,11 @@ impl EventSink for HumanSink {
             EventKind::FileSkipped { code, reason, .. } => {
                 Some(format!("skip  {path}: {}", skip_line(*code, reason)))
             }
-            EventKind::FileFailed { stage, error } => {
-                Some(format!("FAIL  {path} at {stage:?}: {error}"))
-            }
+            // A failed recipe's `path` is its first source, which another set may own: the output names what failed.
+            EventKind::FileFailed { stage, error } => Some(match ev.job.as_deref() {
+                Some(output) => format!("FAIL  {path} -> {output} at {stage:?}: {error}"),
+                None => format!("FAIL  {path} at {stage:?}: {error}"),
+            }),
             // Ignored filters, an ignored key, textures RDO leaves alone and BC3-to-BC1 storage affect what the user gets
             // (Notes LZ2, NH, NQ9, NR2); the run-level notes have no path label.
             EventKind::Warning(w)

@@ -4704,7 +4704,7 @@ impl Engine {
         for f in &plan.failed {
             rep.emit_job(
                 Some(&key(&f.output)),
-                None,
+                f.set.as_deref(),
                 Some(&f.path),
                 EventKind::FileFailed {
                     stage: f.stage,

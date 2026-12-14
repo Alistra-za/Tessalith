@@ -524,10 +524,22 @@ fn a_failed_recipe_with_a_shared_first_source_is_attributed_to_its_own_set() {
         ],
     );
     assert_eq!(p.failed.len(), 1, "{:#?}", p.failed);
-    assert_eq!(
-        p.failed[0].set.as_deref(),
-        Some(key(&p, "textures/c/pbr/boomslab").as_str())
-    );
+    let want = key(&p, "textures/c/pbr/boomslab");
+    assert_eq!(p.failed[0].set.as_deref(), Some(want.as_str()));
+    // The run's event carries it too. One test: the hook variable is process-wide.
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    Engine::new()
+        .unwrap()
+        .run(p, &rep, &CancelToken::default())
+        .unwrap();
+    let sets: Vec<Option<String>> = sink
+        .take()
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::FileFailed { .. }))
+        .map(|e| e.set)
+        .collect();
+    assert_eq!(sets, [Some(want)]);
 }
 #[test]
 fn a_no_set_file_still_writes_nothing_of_its_own() {

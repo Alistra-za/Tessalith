@@ -1118,3 +1118,43 @@ fn shots() {
             .expect("save png");
     }
 }
+
+/// Note NW5: a failed recipe whose first source is another set's helper shows under its own set, and the helper's own
+/// item does not take its place in the de-duplication.
+#[test]
+fn a_failed_recipe_with_a_shared_first_source_shows_under_its_own_set() {
+    let d = tempfile::tempdir().unwrap();
+    let m = ab(d.path());
+    let root = m.root.clone().unwrap();
+    let out = d.path().join("plan_out");
+    let mut req =
+        engine::api::BatchRequest::new(vec![root.clone()], out.clone(), engine::config::Target::Cs);
+    req.recursive = true;
+    let target = engine::sets::set_key(&out, B);
+    let helper = root.join(AO);
+    let session = engine::session::Session::new().unwrap();
+    let rep =
+        engine::events::Reporter::new(std::sync::Arc::new(engine::events::VecSink::default()), "t");
+    let mut plan = session
+        .plan_and_keep(req, &rep, &engine::api::CancelToken::default())
+        .unwrap();
+    plan.failed.push(engine::api::FailedFile {
+        path: helper.clone(),
+        output: out.join("b/stone_rmaos.dds"),
+        stage: engine::events::Stage::Load,
+        error: "boom".into(),
+        set: Some(target.clone()),
+    });
+    let view = sdc_gui::model::items::PlanView::build(&plan, &[], &session, &root);
+    assert!(
+        view.items.iter().any(|i| {
+            matches!(i.status, ItemStatus::Failed(_))
+                && i.set_key.as_deref() == Some(target.as_str())
+        }),
+        "{:#?}",
+        view.items
+            .iter()
+            .map(|i| (&i.key, &i.set_key, &i.status))
+            .collect::<Vec<_>>()
+    );
+}

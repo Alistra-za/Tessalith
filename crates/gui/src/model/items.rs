@@ -524,7 +524,7 @@ impl PlanView {
                 job_key: output_key(out_root, &f.output),
                 input: f.path.clone(),
                 name: file_name(&f.path),
-                set_key: None,
+                set_key: f.set.clone(),
                 kind: ItemKind::Image,
                 job: None,
                 status: ItemStatus::Failed(f.error.clone()),
@@ -540,9 +540,13 @@ impl PlanView {
                 a1: false,
             });
         }
-        // De-duplicate by key (a raw source can feed two recipes): keep the first.
+        // De-duplicate by key (a raw source can feed two recipes): keep the first. A failure item is also keyed by its
+        // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5).
         let mut seen = std::collections::BTreeSet::new();
-        items.retain(|i| seen.insert(i.key.clone()));
+        items.retain(|i| {
+            let set = matches!(i.status, ItemStatus::Failed(_)).then(|| i.set_key.clone());
+            seen.insert((i.key.clone(), set))
+        });
         items.sort_by_key(|i| i.key.to_lowercase());
 
         // Note HS2: not packed items: two sets' packed outputs can share a first source; each joins by `set_key` below.
