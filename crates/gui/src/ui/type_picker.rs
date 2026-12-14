@@ -67,7 +67,8 @@ pub fn show(
         .show(|ui| {
             let mut q: String = ui.data(|d| d.get_temp(query_id)).unwrap_or_default();
             let hint = "Search types";
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut q)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .id(query_id.with("edit"))

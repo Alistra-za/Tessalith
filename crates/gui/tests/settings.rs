@@ -728,3 +728,249 @@ fn settings_save_refuses_a_link() {
     assert_eq!(std::fs::read(sentinel).unwrap(), bytes);
     assert!(!p.with_extension("toml.bad").exists());
 }
+
+/// Note NS3: the light theme's disabled text and text-box edges in the Textures view, which Archives had since Note
+/// IN20. Copies of `archives_view.rs`'s tests on the texture panel: a locked row and the input name box.
+mod light_theme {
+    use super::support::*;
+    use eframe::egui::{self, accesskit::Role};
+    use egui_kittest::kittest::{by, Queryable};
+    use egui_kittest::Harness;
+    use sdc_gui::model::pbr_export::json_entries;
+    use sdc_gui::model::AppModel;
+    use sdc_gui::ui::State;
+
+    type H = Harness<'static, (AppModel, State)>;
+
+    const SET: &str = "landscape/rock01";
+    /// A button the set editor turns off while the project file is read-only.
+    const LOCKED: &str = "Slot commands…";
+
+    fn texture_panel(theme: egui::Theme, read_only: bool) -> (tempfile::TempDir, H) {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        let key = json_entries(&m)
+            .into_iter()
+            .find(|(v, _)| v.id == SET)
+            .unwrap()
+            .0
+            .key;
+        m.select_set(&key);
+        if read_only {
+            std::fs::write(
+                m.root.clone().unwrap().join("sdc-project.toml"),
+                "[[sets]\nid = ",
+            )
+            .unwrap();
+            m.reload_documents();
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+            assert!(m.sets_read_only_reason().is_some(), "premise");
+        }
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1600.0, 900.0))
+            .build_ui_state(
+                |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
+                (m, State::default()),
+            );
+        h.ctx.set_theme(theme);
+        h.run_steps(4);
+        (d, h)
+    }
+
+    fn flat<'a>(
+        shape: &'a egui::Shape,
+        clip: &'a egui::epaint::ClippedShape,
+        out: &mut Vec<(&'a egui::epaint::ClippedShape, &'a egui::Shape)>,
+    ) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, clip, out)),
+            s => out.push((clip, s)),
+        }
+    }
+
+    fn over(src: egui::Color32, dst: egui::Color32) -> egui::Color32 {
+        let k = 255 - u16::from(src.a());
+        let mix = |s: u8, d: u8| (u16::from(s) + (u16::from(d) * k + 127) / 255).min(255) as u8;
+        egui::Color32::from_rgb(
+            mix(src.r(), dst.r()),
+            mix(src.g(), dst.g()),
+            mix(src.b(), dst.b()),
+        )
+    }
+
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let lum = |c: egui::Color32| {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    fn strongest(h: &H, clip: &egui::epaint::ClippedShape, shape: egui::Shape) -> egui::Color32 {
+        h.ctx
+            .tessellate(
+                vec![egui::epaint::ClippedShape {
+                    clip_rect: clip.clip_rect,
+                    transform_after_tessellation: clip.transform_after_tessellation,
+                    shape,
+                }],
+                h.ctx.pixels_per_point(),
+            )
+            .iter()
+            .filter_map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m
+                    .vertices
+                    .iter()
+                    .map(|v| v.color)
+                    .filter(|c| c.a() > 0)
+                    .max_by_key(|c| c.a()),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
+            .max_by_key(|c| c.a())
+            .expect("the shape tessellated to nothing")
+    }
+
+    fn near(a: egui::Rect, b: egui::Rect, by: f32) -> bool {
+        a.expand(by).contains_rect(b) && b.expand(by).contains_rect(a)
+    }
+
+    /// The glyph of the node `role`/`label` over the fill of the frame painted around it.
+    fn glyph_over_fill(
+        h: &H,
+        role: Role,
+        label: &str,
+        text: &str,
+    ) -> (egui::Color32, egui::Color32) {
+        let field = h.get_by_role_and_label(role, label).rect();
+        let mut all = Vec::new();
+        for c in &h.output().shapes {
+            flat(&c.shape, c, &mut all);
+        }
+        let panel = h.ctx.global_style().visuals.panel_fill;
+        let fill = all
+            .iter()
+            .rev()
+            .find_map(|(_, s)| match s {
+                egui::Shape::Rect(r) if r.fill.a() > 0 && near(r.rect, field, 4.0) => Some(r.fill),
+                _ => None,
+            })
+            .map_or(panel, |f| over(f, panel));
+        let (clip, t) = all
+            .iter()
+            .rev()
+            .find_map(|(clip, s)| match s {
+                egui::Shape::Text(t) if t.galley.job.text == text => Some((*clip, t)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{text:?} was not painted"));
+        (
+            over(strongest(h, clip, egui::Shape::Text(t.clone())), fill),
+            fill,
+        )
+    }
+
+    /// The strongest edge a rect around the input name box paints, over that box's fill.
+    fn edge_contrast(h: &H) -> Option<f32> {
+        let field = h
+            .get(
+                by().role(Role::TextInput)
+                    .label(sdc_gui::ui::input_name::HINT),
+            )
+            .rect();
+        let mut all = Vec::new();
+        for c in &h.output().shapes {
+            flat(&c.shape, c, &mut all);
+        }
+        let panel = h.ctx.global_style().visuals.panel_fill;
+        let fill = all
+            .iter()
+            .rev()
+            .find_map(|(_, s)| match s {
+                egui::Shape::Rect(r) if r.fill.a() > 0 && near(r.rect, field, 5.0) => Some(r.fill),
+                _ => None,
+            })
+            .map_or(panel, |f| over(f, panel));
+        all.iter().rev().find_map(|(clip, s)| match s {
+            egui::Shape::Rect(r)
+                if r.stroke.width > 0.0 && r.stroke.color.a() > 0 && near(r.rect, field, 5.0) =>
+            {
+                let mut stroke_only = r.clone();
+                stroke_only.fill = egui::Color32::TRANSPARENT;
+                let edge = strongest(h, clip, egui::Shape::Rect(stroke_only));
+                Some(contrast(over(edge, fill), fill))
+            }
+            _ => None,
+        })
+    }
+
+    /// Before the change a locked button's text painted at about 2.7 (egui's 0.5 alpha) in this view.
+    #[test]
+    fn light_theme_disabled_text_has_more_contrast_in_textures() {
+        let (_d, h) = texture_panel(egui::Theme::Light, true);
+        let (glyph, fill) = glyph_over_fill(&h, Role::Button, LOCKED, LOCKED);
+        let c = contrast(glyph, fill);
+        assert!(c >= 3.0, "{LOCKED}: {glyph:?} over {fill:?} reads at {c}");
+    }
+
+    /// Before the change the input name box was framed with the light theme's stroke of width 0.
+    #[test]
+    fn light_theme_text_boxes_have_a_visible_border_in_textures() {
+        let (_d, h) = texture_panel(egui::Theme::Light, false);
+        let c = edge_contrast(&h);
+        assert!(
+            c.is_some_and(|c| c >= 1.5),
+            "the input name box edge: {c:?}"
+        );
+    }
+
+    /// The dark theme paints what egui's style gives: the disabled text is egui's own, and the box has the edge the
+    /// style's frame stroke has (none).
+    #[test]
+    fn dark_theme_is_unchanged_in_textures() {
+        let (_d, h) = texture_panel(egui::Theme::Dark, true);
+        let (glyph, fill) = glyph_over_fill(&h, Role::Button, LOCKED, LOCKED);
+        assert_eq!(
+            h.ctx.style_of(egui::Theme::Dark).visuals.disabled_alpha,
+            egui::Theme::Dark.default_style().visuals.disabled_alpha
+        );
+        assert_eq!((glyph, fill), DARK_LOCKED, "{glyph:?} over {fill:?}");
+        assert_eq!(edge_contrast(&h), None);
+    }
+
+    /// Pinning light and then dark leaves egui's own alpha on the dark style (the light value is not sticky).
+    #[test]
+    fn switching_light_to_dark_restores_egui_disabled_alpha() {
+        let mut style = egui::Theme::Light.default_style();
+        sdc_gui::look::pin_036_style(&mut style);
+        assert_eq!(style.visuals.disabled_alpha, 0.85);
+        let mut dark = egui::Theme::Dark.default_style();
+        sdc_gui::look::pin_036_style(&mut dark);
+        assert_eq!(
+            dark.visuals.disabled_alpha,
+            egui::Theme::Dark.default_style().visuals.disabled_alpha
+        );
+        let mut again = style;
+        again.visuals = egui::Visuals::dark();
+        sdc_gui::look::pin_036_style(&mut again);
+        assert_eq!(
+            again.visuals.disabled_alpha,
+            egui::Visuals::dark().disabled_alpha
+        );
+    }
+
+    const DARK_LOCKED: (egui::Color32, egui::Color32) = (
+        egui::Color32::from_rgb(0x6F, 0x6F, 0x6F),
+        egui::Color32::from_rgb(0x2B, 0x2B, 0x2B),
+    );
+}

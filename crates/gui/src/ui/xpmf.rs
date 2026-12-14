@@ -349,7 +349,8 @@ fn text_value(
     } else {
         180.0
     };
-    let r = ui.add(
+    let r = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut text)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)
@@ -428,7 +429,8 @@ fn patterns_value(
     }
     let id = egui::Id::unique(("xpmf-pattern", f.key, v.id.as_str()));
     let mut text: String = ui.data(|d| d.get_temp(id).unwrap_or_default());
-    let r = ui.add(
+    let r = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut text)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text("EditorID or *wildcard*")

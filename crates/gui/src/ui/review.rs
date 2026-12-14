@@ -518,7 +518,8 @@ fn name_field(
     let id = egui::Id::unique(("also-name", which, root));
     let saved = saved.unwrap_or_default().to_string();
     let mut t: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| saved.clone());
-    let r = ui.add(
+    let r = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut t)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)

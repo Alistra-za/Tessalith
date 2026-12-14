@@ -576,10 +576,18 @@ fn matching_body(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                     let mut text = ui
                         .data(|d| d.get_temp::<String>(id))
                         .unwrap_or_else(|| m.path.clone());
-                    let r = ui.add_sized(
-                        [field_w, ui.spacing().interact_size.y],
-                        egui::TextEdit::singleline(&mut text).margin(crate::look::TEXT_EDIT_MARGIN),
-                    );
+                    let size = egui::vec2(field_w, ui.spacing().interact_size.y);
+                    // `add_sized`'s layout, around `text_box`.
+                    let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
+                    let r = ui
+                        .allocate_ui_with_layout(size, layout, |ui| {
+                            crate::look::text_box(
+                                ui,
+                                egui::TextEdit::singleline(&mut text)
+                                    .margin(crate::look::TEXT_EDIT_MARGIN),
+                            )
+                        })
+                        .inner;
                     let r = super::name_input(r, &format!("{} match path", m.slot));
                     take_focus(ui, &r, c.set, &format!("match{}", m.n));
                     if r.changed() {
@@ -836,7 +844,8 @@ pub(crate) fn control(
             } else {
                 ""
             };
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut text)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text(hint)
@@ -1132,7 +1141,8 @@ fn alpha_flag_controls(ui: &mut egui::Ui, c: &Ctx, f: AlphaFlags, edits: &mut Ve
             .data(|d| d.get_temp::<(String, u64)>(id))
             .filter(|(_, at)| at + 1 >= frame)
             .map_or_else(|| f.raw().to_string(), |(t, _)| t);
-        let r = ui.add(
+        let r = crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(56.0),

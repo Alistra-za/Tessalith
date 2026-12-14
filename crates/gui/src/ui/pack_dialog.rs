@@ -188,7 +188,8 @@ pub(super) fn path_row(
 pub(super) fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.horizontal(|ui| {
         let l = field_label(ui, label);
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(value)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text(hint)

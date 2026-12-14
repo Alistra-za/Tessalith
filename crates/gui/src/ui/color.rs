@@ -45,7 +45,8 @@ pub fn color_field(ui: &mut egui::Ui, id: egui::Id, name: &str, rgb: [u8; 3]) ->
         .filter(|(_, f)| f + 1 >= frame)
         .map_or_else(|| format_hex(rgb), |(t, _)| t);
     let r = super::name_input(
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(64.0),

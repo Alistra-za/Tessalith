@@ -269,7 +269,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
             let mut id = pm.id();
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut id)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .desired_width(180.0),
@@ -406,7 +407,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         .id_salt("presets-toml")
         .show(ui, |ui| {
             let mut text = pm.toml_text();
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::multiline(&mut text)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .code_editor()
@@ -1090,7 +1092,8 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
         .unwrap_or_else(|| own[0].to_string());
     ui.horizontal(|ui| {
         let l = ui.label("New alias _");
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(120.0),

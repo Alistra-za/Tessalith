@@ -1636,7 +1636,8 @@ fn legend_button(ui: &mut egui::Ui) {
 
 /// R17: the search box, the pills with their counts and the shader popup, under the heading.
 fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
-    let search = ui.add(
+    let search = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut model.sets_filter.search)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text("Search sets")
@@ -4445,7 +4446,10 @@ fn rename_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "set-rename", false, 420.0, &title, &buttons, |ui| {
             let field = super::name_input(
-                ui.add(egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN)),
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+                ),
                 "New set name",
             );
             if !field.has_focus() && !field.lost_focus() {
@@ -4486,8 +4490,10 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     // Only Esc cancels: a click outside could lose the typed name (AG11).
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "group-name", false, 420.0, &title, &buttons, |ui| {
-            let field =
-                ui.add(egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN));
+            let field = crate::look::text_box(
+                ui,
+                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+            );
             // A TextEdit takes no label from its text, so the box gets its name here.
             field.widget_info(|| egui::WidgetInfo {
                 label: Some("Group name".into()),
@@ -4548,7 +4554,8 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = ui.add(
+            let field = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("Number or name")
@@ -4879,7 +4886,8 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = ui.add(
+            let field = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("EDID, plugin, FormID or path")

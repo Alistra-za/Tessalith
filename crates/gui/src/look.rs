@@ -21,8 +21,47 @@ pub fn pin_036_style(style: &mut egui::Style) {
     style.visuals.widgets = if style.visuals.dark_mode {
         widgets_036_dark()
     } else {
+        // Set, not multiplied: a view that fades a section on top of it fades once (Note NS3, from IN20).
+        style.visuals.disabled_alpha = LIGHT_DISABLED_ALPHA;
         widgets_036_light()
     };
+}
+
+/// `disabled_alpha` in the light theme: egui's 0.5 leaves a disabled field's text at a contrast of 2.6 (Note NS3).
+pub(crate) const LIGHT_DISABLED_ALPHA: f32 = 0.85;
+
+/// A text edit whose box has an edge in the light theme, where the theme's `inactive.bg_stroke` is none and a button
+/// reads the same stroke (Note NS3, from IN20). Every `TextEdit` in `ui` goes through it
+/// (`look::tests::every_text_edit_carries_the_036_margin`).
+pub(crate) fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let r = ui.add(edit);
+    text_box_edge(ui, &r);
+    r
+}
+
+/// The edge `text_box` paints over a box. The edge is painted over the box rather than set in the style, so nothing
+/// is cloned per field; egui's own hover and focus strokes stay while the field is on (only a focusable response is
+/// a text edit that paints them; the input name box's frame is not). It is at least one physical pixel wide: below
+/// that epaint fades the line a second time and the edge drops under 1.5:1 at 80 % zoom.
+pub(crate) fn text_box_edge(ui: &egui::Ui, r: &egui::Response) {
+    if ui.visuals().dark_mode {
+        return;
+    }
+    // egui paints its focus stroke on the frame the focus is lost; lost_focus stays true one frame longer.
+    let own_stroke = r.sense.is_focusable()
+        && ui.is_enabled()
+        && (r.hovered() || r.has_focus() || ui.ctx().memory(|m| m.had_focus_last_frame(r.id)));
+    if own_stroke {
+        return;
+    }
+    let edge = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let width = 1.0_f32.max(1.0 / ui.ctx().pixels_per_point());
+    ui.painter().rect_stroke(
+        r.rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        egui::Stroke::new(width, edge),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// Shows a `ComboBox` as 0.36.2 did: inside a `ui.horizontal` row of its own (`R\egui-0.36.2\src\containers\
@@ -319,10 +358,12 @@ mod tests {
                     .rect
                     .size();
                 s.check = ui.checkbox(&mut on, "Check").rect.size();
-                s.edit = ui
-                    .add(egui::TextEdit::singleline(&mut text).margin(TEXT_EDIT_MARGIN))
-                    .rect
-                    .size();
+                s.edit = text_box(
+                    ui,
+                    egui::TextEdit::singleline(&mut text).margin(TEXT_EDIT_MARGIN),
+                )
+                .rect
+                .size();
                 let r = ui.add(egui::DragValue::new(&mut value));
                 *drag_id = Some(r.id);
                 if r.has_focus() {
@@ -465,13 +506,13 @@ mod tests {
             }
             let (mut edit, mut check) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
             let out = run(&ctx, screen(), |ui| {
-                edit = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut text)
-                            .id(edit_id)
-                            .margin(TEXT_EDIT_MARGIN),
-                    )
-                    .rect;
+                edit = text_box(
+                    ui,
+                    egui::TextEdit::singleline(&mut text)
+                        .id(edit_id)
+                        .margin(TEXT_EDIT_MARGIN),
+                )
+                .rect;
                 check = ui.checkbox(&mut on, "Check").rect;
             });
             last = Some((out.shapes, edit, check));
@@ -702,6 +743,15 @@ mod tests {
         let kinds = ["singleline", "multiline"];
         let builders = kinds.map(|k| format!("TextEdit::{k}("));
         let shorthands = kinds.map(|k| format!(".text_edit_{k}("));
+        // Note NS3: every site is also added through `look::text_box`, which paints the light theme's edge, or is the
+        // counted exemption that calls `text_box_edge`. The NIF-owned `ui/meshes.rs` and `ui/meshes/` are skipped
+        // here (their margin is still checked above); the files skipped are counted, so a new one is not missed.
+        // shortcut: text scan; a box added through a helper other than these two is not seen, upgrade when one
+        // appears.
+        let boxed = regex::Regex::new(r"text_box\(\s*ui,\s*(?:egui::)?$").unwrap();
+        let bound = regex::Regex::new(r"let (\w+) =\s*(?:egui::)?$").unwrap();
+        let (mut unboxed, mut boxed_n, mut skipped) =
+            (vec![], 0, std::collections::BTreeSet::new());
         let (mut bare, mut exempt, mut through) = (vec![], vec![], 0);
         for f in &src_rs_files() {
             let text = std::fs::read_to_string(f).unwrap();
@@ -712,6 +762,22 @@ mod tests {
             }
             for needle in &builders {
                 for (at, _) in text.match_indices(needle.as_str()) {
+                    let path = f.to_string_lossy().replace('\\', "/");
+                    let is_meshes = path.contains("/ui/meshes.rs") || path.contains("/ui/meshes/");
+                    let through_text_box = boxed.is_match(&text[..at])
+                        || bound.captures(&text[..at]).is_some_and(|c| {
+                            let end = (at + 600).min(text.len());
+                            text[at..end].contains(&format!("text_box(ui, {})", &c[1]))
+                        });
+                    let edge_exempt =
+                        f.ends_with("ui/input_name.rs") && text.contains("text_box_edge(ui,");
+                    if is_meshes {
+                        skipped.insert(path);
+                    } else if through_text_box {
+                        boxed_n += 1;
+                    } else if !edge_exempt {
+                        unboxed.push(line(at));
+                    }
                     let calls = chain_calls(&text, at + needle.len() - 1);
                     let margin = calls.iter().find(|(name, _)| name == "margin");
                     // A custom `.frame(..)` brings its own inner margin and egui ignores `.margin(..)` then
@@ -744,6 +810,19 @@ mod tests {
         assert!(
             bare.is_empty(),
             "TextEdits without look::TEXT_EDIT_MARGIN: {bare:#?}"
+        );
+        assert!(
+            unboxed.is_empty(),
+            "TextEdits not added through look::text_box: {unboxed:#?}"
+        );
+        assert!(
+            boxed_n >= 30,
+            "the scan found {boxed_n} TextEdits through text_box"
+        );
+        assert_eq!(
+            skipped.len(),
+            4,
+            "NIF-owned files with a TextEdit, skipped by the text_box rule: {skipped:#?}"
         );
     }
 

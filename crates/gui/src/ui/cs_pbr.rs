@@ -486,7 +486,10 @@ fn edids(
     let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
     ui.horizontal(|ui| {
         super::name_input(
-            ui.add(egui::TextEdit::singleline(&mut text).margin(crate::look::TEXT_EDIT_MARGIN)),
+            crate::look::text_box(
+                ui,
+                egui::TextEdit::singleline(&mut text).margin(crate::look::TEXT_EDIT_MARGIN),
+            ),
             "EDID to add",
         );
         if ui.button("Add EDID").clicked() && !text.trim().is_empty() {

@@ -602,7 +602,8 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     }
     filter_row(ui, model);
     super::name_input(
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut model.search)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text("Search")

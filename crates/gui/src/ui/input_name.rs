@@ -506,6 +506,7 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
                     .desired_width(box_w)
                     .show(ui)
             });
+        crate::look::text_box_edge(ui, &inner.response);
         let out = inner.inner;
         let r = &out.response.response;
         let box_rect = inner.response.rect;

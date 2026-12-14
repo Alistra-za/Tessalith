@@ -126,13 +126,17 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(NAME_LABEL);
-        let r = ui.add_enabled(
-            editable,
-            egui::TextEdit::singleline(&mut t)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
-                .hint_text(json_name(model))
-                .desired_width(NAME_FIELD_WIDTH),
-        );
+        let r = ui
+            .add_enabled_ui(editable, |ui| {
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(&mut t)
+                        .margin(crate::look::TEXT_EDIT_MARGIN)
+                        .hint_text(json_name(model))
+                        .desired_width(NAME_FIELD_WIDTH),
+                )
+            })
+            .inner;
         let r = super::name_input(r, "JSON file name")
             .on_hover_text(if model.export_folder_chosen().is_some() {
                 format!("The PGPatcher JSON is written to {path}")
@@ -381,7 +385,8 @@ fn text_box(
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_string());
     let r = super::name_input(
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut t)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(width),
@@ -1189,7 +1194,8 @@ fn toolbar(
             .on_hover_text("The next entry with an error, wrapping at the end (F8)")
             .clicked();
         super::name_input(
-            ui.add(
+            crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut nav.query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("Search sets and paths")
