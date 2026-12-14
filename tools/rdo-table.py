@@ -1,6 +1,6 @@
 # Usage: py -3.13 -I tools/rdo-table.py <knees.csv> <table.rs> --guarded-alpha <t1c/knees.csv> --guarded-data <t1e/knees.csv> --bc1-strong <prefilter-bc1/levels.csv> --production <confirm/step3.csv> --nr2 tools/rdo-table-nr2.csv
 # Tasks 1, 1c and 1e supply the confirmed knees. Task 1d supplies BC1 Strong's lambda and loss,
-# and Task 10 supplies its measured record saving S. The NR2 rows (Bc1Perceptual, Bc1Data) are Task 10 of the 3.5 plan.
+# and Task 10 supplies its measured record saving S. The NR2 rows (Bc1Perceptual, Bc1Data) are Task 10 of the 3.5 plan; its Bc7Data and Bc7Normal rows (Note NS, owner 2026-12-13) override the Task 1e row.
 import argparse
 import csv
 import hashlib
@@ -15,6 +15,7 @@ CLASSES = (
     "Bc3ColourAlpha",
     "Bc1Perceptual",
     "Bc1Data",
+    "Bc7Normal",
 )
 LEVELS = ("light", "balanced", "strong")
 BASE = "b5d02196ed553e4f619f730b8172811f405dbdb4"
@@ -84,6 +85,7 @@ def generate(knees, alpha, data, strong, production, nr2):
         "// Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.",
         "// Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.",
         "// Bc1Perceptual and Bc1Data (Note NR2) take Task 10's unfiltered levels, with colour PSNR as their loss.",
+        "// Bc7Data and Bc7Normal (Note NS) keep the shipped Light and Balanced; Strong is the 2026-12-13 trial: PSNR (RGBA) for data, pooled angle-dB for normals.",
         "",
         "use super::{Level, RdoClass, Row};",
         "",

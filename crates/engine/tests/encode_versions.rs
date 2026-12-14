@@ -1432,7 +1432,7 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
         .iter()
         .map(|job| {
             let name = job.input.file_stem().unwrap().to_str().unwrap().to_owned();
-            let level = if name == "bc1_colour_strong" {
+            let level = if name.ends_with("_strong") {
                 RdoLevel::Strong
             } else {
                 RdoLevel::Balanced
@@ -1443,7 +1443,7 @@ fn rdo_outputs_are_pinned_or_the_rdo_id_moved() {
             (name, path, job.profile.format, no_level)
         })
         .collect();
-    assert_eq!(jobs.len(), 14, "{:#?}", sink.take());
+    assert_eq!(jobs.len(), 16, "{:#?}", sink.take());
     let summary = {
         let _encode = FIXTURE_ENCODE.lock().unwrap();
         engine.run(plan, &rep, &cancel).unwrap()
@@ -1594,10 +1594,28 @@ fn rdo_fixtures(dir: &Path) -> Vec<String> {
         }),
         &["subtype=normal", "format=bc7"],
     );
+    add(
+        "bc7_normal_strong",
+        ImageBuffer::from_fn(128, 128, |x, y| {
+            Rgba([
+                (104 + (x * 11 + y * 3) % 49) as u8,
+                (104 + (x * 5 + y * 7) % 49) as u8,
+                253,
+                255,
+            ])
+        }),
+        &["subtype=normal", "format=bc7", "encoder.rdo=strong"],
+    );
     let mut rmaos = alpha(smooth_alpha);
     for (x, _, pixel) in rmaos.enumerate_pixels_mut() {
         pixel[1] = if x < 64 { 0 } else { 255 };
     }
+    // Note NS: Strong is pinned for the two BC7 classes it re-levelled.
+    add(
+        "bc7_rmaos_strong",
+        rmaos.clone(),
+        &["subtype=rmaos", "format=bc7", "encoder.rdo=strong"],
+    );
     add("bc7_rmaos", rmaos, &["subtype=rmaos", "format=bc7"]);
     add(
         "bc1_colour",

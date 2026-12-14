@@ -282,17 +282,20 @@ fn rdo_hover(ui: &mut egui::Ui, level: Option<RdoLevel>) {
     for (class, name) in [
         (RdoClass::Bc7Colour, "BC7 colour"),
         (RdoClass::Bc7ColourAlpha, "BC7 colour with alpha"),
-        (RdoClass::Bc7Data, "BC7 data"),
+        (RdoClass::Bc7Data, "BC7 data (_rmaos)"),
+        (RdoClass::Bc7Normal, "BC7 normal maps"),
         (RdoClass::Bc1Colour, "BC1 colour"),
         (RdoClass::Bc1Perceptual, "BC1 colour, Perceptual"),
         (RdoClass::Bc1Data, "BC1 packed map (_rmaos)"),
         (RdoClass::Bc3ColourAlpha, "BC3 colour with alpha"),
     ] {
         match predicted(class, level) {
-            Some((loss, saving)) if class == RdoClass::Bc7Data => {
+            Some((loss, saving)) if class == RdoClass::Bc7Normal => {
                 // The normal-map loss is pooled angle-dB: 20 log10(angle / baseline angle).
                 let angle = (10_f32.powf(loss / 20.0) - 1.0) * 100.0;
-                ui.label(format!("{name} (normal maps: +{angle:.1} % mean angle): {saving:.0} % smaller in a BSA"));
+                ui.label(format!(
+                    "{name}: +{angle:.1} % mean angle, {saving:.0} % smaller in a BSA"
+                ));
             }
             Some((loss, saving)) => {
                 ui.label(format!(

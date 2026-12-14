@@ -5,21 +5,22 @@
 // phase2/t1e/knees.csv SHA-256: ce27923c8e047802b8ce79b2de39ab578d55c49e1d7b12187f3f2613d082d935
 // phase2/prefilter-bc1/levels.csv SHA-256: 8741b0f9e148ea38b5ac57960153db35bd2a727eccd856e50a6ac121f875a6c9
 // phase2/confirm/step3.csv SHA-256: 52675cf0ceb9f623b314b1159e5456c354fb5ef9b80bb6fb56aef3b0a3d0683f
-// tools/rdo-table-nr2.csv SHA-256: c9c38bd5c478e7356fbe0e88564a81613b605c43a9fb7189eb59cca5c03c9964
+// tools/rdo-table-nr2.csv SHA-256: 905a314997b4d66f124cab1cf9c0af9aaf702f3a5f9153945b4c959dd83b34fa
 // Colour knees: 0.01 dB grid, D = 3 dB (or measured span), P >= 0.10.
 // Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval; none for Bc1Perceptual and Bc1Data.
 // Data levels use pooled normal angle budgets of +2.5%, +5%, +10%. Bc5Data failed qualification.
 // Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.
 // Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.
 // Bc1Perceptual and Bc1Data (Note NR2) take Task 10's unfiltered levels, with colour PSNR as their loss.
+// Bc7Data and Bc7Normal (Note NS) keep the shipped Light and Balanced; Strong is the 2026-12-13 trial: PSNR (RGBA) for data, pooled angle-dB for normals.
 
 use super::{Level, RdoClass, Row};
 
 pub(crate) const TABLE_SHA256: &str =
-    "86bf393af6a3f3791a589623e8387c8c80ce800ff5fe1f410df8e67c7b9f31cd";
+    "8eb9492660b236423c6e8e219922e334588987fac68db3fcaaceb7ba21a015ee";
 
 #[rustfmt::skip]
-pub(crate) const TABLE: [Row; 7] = [
+pub(crate) const TABLE: [Row; 8] = [
     Row { class: RdoClass::Bc7Colour, n: 46, knee_db: 0.71f32, knee_ci: (0.48f32, 0.84f32), prominence: 0.2036f32, levels: [
         Some(Level { lambda: f32::from_bits(0x3d9660c6), loss_db: 0.1708f32, saving_pct: 3.26f32 }), // 0.0734267682
         Some(Level { lambda: f32::from_bits(0x3e356070), loss_db: 0.7099f32, saving_pct: 6.45f32 }), // 0.177125692
@@ -31,9 +32,9 @@ pub(crate) const TABLE: [Row; 7] = [
         Some(Level { lambda: f32::from_bits(0x3f47bcd9), loss_db: 2.2169f32, saving_pct: 17.7f32 }), // 0.780225337
     ] },
     Row { class: RdoClass::Bc7Data, n: 48, knee_db: 0.7f32, knee_ci: (0.53f32, 0.88f32), prominence: 0.3065f32, levels: [
-        Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.2119f32, saving_pct: 6.43f32 }), // 0.0715049952
-        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.4137f32, saving_pct: 9.4f32 }), // 0.130534217
-        Some(Level { lambda: f32::from_bits(0x3e957dbb), loss_db: 0.826f32, saving_pct: 12.8f32 }), // 0.291974872
+        Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.174f32, saving_pct: 1.52f32 }), // 0.0715049952
+        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.46f32, saving_pct: 2.57f32 }), // 0.130534217
+        Some(Level { lambda: f32::from_bits(0x3ecccccd), loss_db: 2.507f32, saving_pct: 6.87f32 }), // 0.400000006
     ] },
     Row { class: RdoClass::Bc1Colour, n: 42, knee_db: 0.55f32, knee_ci: (0.48f32, 0.7f32), prominence: 0.2708f32, levels: [
         Some(Level { lambda: f32::from_bits(0x3f2829bd), loss_db: 0.1085f32, saving_pct: 4.93f32 }), // 0.656886876
@@ -55,16 +56,22 @@ pub(crate) const TABLE: [Row; 7] = [
         Some(Level { lambda: f32::from_bits(0x3f8046d0), loss_db: 0.26f32, saving_pct: 4.56f32 }), // 1.00216103
         Some(Level { lambda: f32::from_bits(0x400c9562), loss_db: 1.52f32, saving_pct: 10.6f32 }), // 2.1966176
     ] },
+    Row { class: RdoClass::Bc7Normal, n: 48, knee_db: 0.7f32, knee_ci: (0.53f32, 0.88f32), prominence: 0.3065f32, levels: [
+        Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.2119f32, saving_pct: 6.43f32 }), // 0.0715049952
+        Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.4137f32, saving_pct: 9.4f32 }), // 0.130534217
+        Some(Level { lambda: f32::from_bits(0x3f316b0c), loss_db: 2.466f32, saving_pct: 18.88f32 }), // 0.693039656
+    ] },
 ];
 
 #[cfg(test)]
 #[rustfmt::skip]
-pub(crate) const KNEES_LAMBDA_BITS: [[Option<u32>; 3]; 7] = [
+pub(crate) const KNEES_LAMBDA_BITS: [[Option<u32>; 3]; 8] = [
     [Some(0x3d9660c6), Some(0x3e356070), Some(0x3f062570)],
     [Some(0x3da1ef92), Some(0x3e973737), Some(0x3f47bcd9)],
-    [Some(0x3d927136), Some(0x3e05aac3), Some(0x3e957dbb)],
+    [Some(0x3d927136), Some(0x3e05aac3), Some(0x3ecccccd)],
     [Some(0x3f2829bd), Some(0x3fd8c575), Some(0x404787ed)],
     [Some(0x3e7ae4d5), Some(0x3fb6cf75), Some(0x400d9cb2)],
     [Some(0x3f2767cf), Some(0x3ffe3308), Some(0x40858656)],
     [Some(0x3f00e7cc), Some(0x3f8046d0), Some(0x400c9562)],
+    [Some(0x3d927136), Some(0x3e05aac3), Some(0x3f316b0c)],
 ];

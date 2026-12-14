@@ -17,7 +17,10 @@ use table::TABLE;
 pub enum RdoClass {
     Bc7Colour,
     Bc7ColourAlpha,
+    /// BC7 maps scored by colour PSNR: `rmaos` and the other packed or generic data (Note NS).
     Bc7Data,
+    /// Every BC7 normal sub-type, scored by pooled angle (Note NS).
+    Bc7Normal,
     Bc1Colour,
     Bc3ColourAlpha,
     /// Opaque colour BC1 under `encoder.perceptual` (Note NR2).
@@ -59,7 +62,8 @@ pub fn class(p: &Profile) -> Option<RdoClass> {
         // Note NR2 measured only the opaque `rmaos`; the other packed maps share its BC1 packing but not its numbers.
         Rmaos if p.format == Bc1 => (p.alpha.policy == Remove).then_some(Bc1Data),
         Normal | LandscapeNormal | PbrNormal | DetailNormal | Msn | CoatNormal | SkinWet
-        | SkinDetail | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
+        | SkinDetail => (p.format == Bc7).then_some(Bc7Normal),
+        Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
             (p.format == Bc7).then_some(Bc7Data)
         }
         ComplexMaterial => None, // Exact-zero alpha and margin guard.
@@ -192,7 +196,7 @@ pub const TABLE_SHA256: &str = table::TABLE_SHA256;
 /// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
 /// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
 /// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
-pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t4";
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t5";
 
 /// Every shipped class and non-Off level, including absent levels.
 #[doc(hidden)]
@@ -368,7 +372,10 @@ pub(crate) fn spec(p: &Profile, class: RdoClass, lambda: f32) -> bcrdo::Spec {
         exact_alpha: p.alpha.policy == AlphaPolicy::Data
             && matches!(
                 class,
-                RdoClass::Bc7ColourAlpha | RdoClass::Bc3ColourAlpha | RdoClass::Bc7Data
+                RdoClass::Bc7ColourAlpha
+                    | RdoClass::Bc3ColourAlpha
+                    | RdoClass::Bc7Data
+                    | RdoClass::Bc7Normal
             ),
     }
 }
@@ -572,7 +579,7 @@ mod tests {
             BacklightTint,
             UiSky,
         ];
-        let data = [
+        let normal = [
             Normal,
             LandscapeNormal,
             PbrNormal,
@@ -581,12 +588,8 @@ mod tests {
             CoatNormal,
             SkinWet,
             SkinDetail,
-            Rmaos,
-            SkinRfaos,
-            Flow,
-            GenericTwoChannel,
-            GenericData,
         ];
+        let data = [Rmaos, SkinRfaos, Flow, GenericTwoChannel, GenericData];
         let excluded = [
             ComplexMaterial,
             ComplexGrass,
@@ -600,7 +603,7 @@ mod tests {
             HdrSky,
         ];
         assert_eq!(
-            colour.len() + data.len() + excluded.len(),
+            colour.len() + normal.len() + data.len() + excluded.len(),
             Subtype::ALL.len()
         );
         let mut p = profile(Diffuse);
@@ -615,6 +618,7 @@ mod tests {
                     [None, Some(Bc3ColourAlpha), None, Some(Bc7ColourAlpha)],
                 ],
             ),
+            (normal.as_slice(), [[None, None, None, Some(Bc7Normal)]; 2]),
             (data.as_slice(), [[None, None, None, Some(Bc7Data)]; 2]),
             (excluded.as_slice(), [[None; 4]; 2]),
         ] {
@@ -717,6 +721,53 @@ mod tests {
                 RdoClass::Bc1Data,
                 [0x3f00e7cc, 0x3f8046d0, 0x400c9562],
             );
+        }
+    }
+
+    /// Note NS: every BC7 data sub-type takes the PSNR row and every BC7 normal the angle row; Light and Balanced are
+    /// the shipped bits for both.
+    #[test]
+    fn bc7_data_and_normal_take_their_own_lambdas() {
+        let mut p = profile(Subtype::Diffuse);
+        p.format = Format::Bc7;
+        p.alpha.policy = AlphaPolicy::Remove;
+        p.encoder.perceptual = false;
+        p.encoder.bc7_weights = None;
+        for (subtypes, strong) in [
+            (
+                [
+                    Subtype::Normal,
+                    Subtype::LandscapeNormal,
+                    Subtype::PbrNormal,
+                    Subtype::DetailNormal,
+                    Subtype::Msn,
+                    Subtype::CoatNormal,
+                    Subtype::SkinWet,
+                    Subtype::SkinDetail,
+                ]
+                .as_slice(),
+                0x3f316b0c_u32,
+            ),
+            (
+                [
+                    Subtype::Rmaos,
+                    Subtype::SkinRfaos,
+                    Subtype::Flow,
+                    Subtype::GenericTwoChannel,
+                    Subtype::GenericData,
+                ]
+                .as_slice(),
+                0x3ecccccd,
+            ),
+        ] {
+            for &subtype in subtypes {
+                p.subtype = subtype;
+                for (level, bits) in LEVELS.into_iter().zip([0x3d927136, 0x3e05aac3, strong]) {
+                    p.encoder.rdo = level;
+                    let (_, lambda) = lambda_in(&TABLE, &p).unwrap();
+                    assert_eq!(lambda.to_bits(), bits, "{subtype:?} {level:?}");
+                }
+            }
         }
     }
 
@@ -852,7 +903,8 @@ mod tests {
                 RdoClass::Bc7ColourAlpha,
                 true,
             ),
-            (Subtype::Normal, Format::Bc7, RdoClass::Bc7Data, true),
+            (Subtype::Normal, Format::Bc7, RdoClass::Bc7Normal, true),
+            (Subtype::Rmaos, Format::Bc7, RdoClass::Bc7Data, true),
             (Subtype::Diffuse, Format::Bc1, RdoClass::Bc1Colour, false),
             (Subtype::Diffuse, Format::Bc7, RdoClass::Bc7Colour, false),
         ] {

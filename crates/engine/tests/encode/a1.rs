@@ -482,7 +482,7 @@ fn a_landscape_folder_normal_keeps_stock() {
 }
 
 /// Note NR2 (Q10 ii): uniform and weighted RDO both overran the angle budget on the weighted route, so an admitted cell
-/// with RDO on takes the stock route and RDO's own `Bc7Data` budget holds. Every admitted row, and the route is in the
+/// with RDO on takes the stock route and RDO's own `Bc7Normal` budget holds. Every admitted row, and the route is in the
 /// record, so a plain run rewrites an old weighted output.
 #[test]
 fn rdo_turns_the_route_to_std() {

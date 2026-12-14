@@ -164,7 +164,7 @@ const fn row(class: RdoClass, lambdas: [f32; 3]) -> Row {
     }
 }
 
-static TEST_TABLE: [Row; 7] = [
+static TEST_TABLE: [Row; 8] = [
     row(RdoClass::Bc7Colour, [0.25, 1.0, 3.0]),
     row(RdoClass::Bc7ColourAlpha, [0.25, 1.5, 4.0]),
     row(RdoClass::Bc7Data, [0.1, 1.3, 8.0]),
@@ -172,6 +172,7 @@ static TEST_TABLE: [Row; 7] = [
     row(RdoClass::Bc3ColourAlpha, [0.25, 1.5, 6.0]),
     row(RdoClass::Bc1Perceptual, [0.7, 2.0, 4.2]),
     row(RdoClass::Bc1Data, [0.5, 1.0, 2.2]),
+    row(RdoClass::Bc7Normal, [0.2, 1.6, 7.0]),
 ];
 
 fn install_table() {
@@ -730,18 +731,18 @@ fn excluded_types_are_untouched() {
 fn data_types_share_one_lambda() {
     install_table();
     let fixture = Fixture::new(&repeated(128, 128));
-    for subtype in [
-        "normal",
-        "msn",
-        "coat_normal",
-        "rmaos",
-        "skin_rfaos",
-        "generic_data",
+    for (subtype, class, lambda) in [
+        ("normal", RdoClass::Bc7Normal, 1.6),
+        ("msn", RdoClass::Bc7Normal, 1.6),
+        ("coat_normal", RdoClass::Bc7Normal, 1.6),
+        ("rmaos", RdoClass::Bc7Data, 1.3),
+        ("skin_rfaos", RdoClass::Bc7Data, 1.3),
+        ("generic_data", RdoClass::Bc7Data, 1.3),
     ] {
         let plan = fixture.plan(subtype, &file_config(subtype, "bc7", "balanced", ""), 1);
         assert_eq!(
             rdo::lambda(&plan.jobs[0].profile),
-            Some((RdoClass::Bc7Data, 1.3)),
+            Some((class, lambda)),
             "{subtype}"
         );
         if subtype == "normal" {
@@ -813,7 +814,7 @@ fn bc7_data_alpha_is_preserved_when_rdo_changes_the_payload() {
     let extra = "alpha.policy = \"data\"\n";
     for (subtype, class) in [
         ("diffuse", RdoClass::Bc7ColourAlpha),
-        ("normal", RdoClass::Bc7Data),
+        ("normal", RdoClass::Bc7Normal),
     ] {
         let off = fixture.export(fixture.plan(
             &format!("{subtype}-off"),
@@ -845,7 +846,7 @@ fn bc7_remove_alpha_keeps_the_unguarded_rdo_bytes() {
     let config = file_config("pbr_normal", "bc7", "strong", "alpha.policy = \"remove\"\n");
     let plan = fixture.plan("remove-alpha", &config, 1);
     let job = &plan.jobs[0];
-    assert_eq!(rdo::class(&job.profile), Some(RdoClass::Bc7Data));
+    assert_eq!(rdo::class(&job.profile), Some(RdoClass::Bc7Normal));
     assert_eq!(
         job.profile.alpha.policy,
         engine::config::AlphaPolicy::Remove
