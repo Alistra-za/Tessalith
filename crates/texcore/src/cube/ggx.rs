@@ -105,15 +105,41 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
         return base.clone();
     }
     let levels = crate::dds::full_chain_len(base.size, base.size);
-    let src = sample::mip_chain(base.clone(), levels);
+    // The source chain sums f32 taps, which overflow for values near f32::MAX; a power-of-two scale is exact, and
+    // the lobe scales the taps back in f64. Ordinary content takes the unscaled chain, bit for bit.
+    let peak = base
+        .faces
+        .iter()
+        .flat_map(|f| &f.px)
+        .flatten()
+        .filter(|v| v.is_finite())
+        .fold(0.0f32, |m, v| m.max(v.abs()));
+    let (shrink, unshrink) = if peak > 1e30 {
+        (1.0 / 65536.0, 65536.0)
+    } else {
+        (1.0, 1.0)
+    };
+    let src = if shrink == 1.0 {
+        sample::mip_chain(base.clone(), levels)
+    } else {
+        let mut small = base.clone();
+        for p in small.faces.iter_mut().flat_map(|f| &mut f.px) {
+            *p = p.map(|v| v * shrink);
+        }
+        sample::mip_chain(small, levels)
+    };
     let wt = 4.0 * std::f64::consts::PI / (6 * base.size as u64 * base.size as u64) as f64;
+    // A tap closer than a thousandth of the smallest texel (a third of the mean angle) to the texel's centre reads
+    // that texel exactly: the f32 direction lookup is off-centre by up to about 1e-4 texel, which an exposed
+    // neighbour turns into a visible error at a blur far narrower than a texel.
+    let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / base.size as f64 / 3.0;
     sample::build(base.size, |f, x, y| {
+        let centre = base.faces[f].at(x, y);
         lobe(
             &src,
             cube_dir(f, x, y, base.size),
-            roughness as f64,
-            wt,
-            lod_bias,
+            (roughness as f64, wt, lod_bias),
+            (centre, unshrink, snap),
         )
     })
 }
@@ -123,7 +149,12 @@ pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) ->
 /// `a2 - 1` (which rounds to -1 below `a2` of about 6e-8 in f32), the reflected direction is built from the
 /// angle-doubling terms rather than `2 (n.h) h - n`, and the PDF's LOD uses `(d / alpha)^2` so `alpha^4` never
 /// underflows. The mip clamps to 0 smoothly as the roughness falls, so the limit is the source texel itself.
-fn lobe(src: &[Cube], n: [f32; 3], r: f64, wt: f64, lod_bias: f64) -> [f32; 4] {
+fn lobe(
+    src: &[Cube],
+    n: [f32; 3],
+    (r, wt, lod_bias): (f64, f64, f64),
+    (centre, unshrink, snap): ([f32; 4], f64, f64),
+) -> [f32; 4] {
     const SAMPLES: u32 = 16;
     let n = n.map(f64::from);
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -164,19 +195,32 @@ fn lobe(src: &[Cube], n: [f32; 3], r: f64, wt: f64, lod_bias: f64) -> [f32; 4] {
         // pdf = a2 / (pi d^2) / 4 with d = sin^2 + a2 cos^2; ws = 1 / (SAMPLES pdf) = 4 pi (d / alpha)^2 / SAMPLES.
         let d = sin2 + a2 * cos2;
         let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
-        let mip = (0.5 * (ws / wt).log2() + lod_bias).clamp(0.0, last as f64);
-        let lo = mip.floor() as usize;
-        let hi = (lo + 1).min(last);
-        let li32 = li.map(|v| v as f32);
-        let (a, b) = (sample::fetch(&src[lo], li32), sample::fetch(&src[hi], li32));
-        let fr = (mip - lo as f64) as f32;
+        let raw = 0.5 * (ws / wt).log2() + lod_bias;
+        let tap: [f64; 4] = if raw <= 0.0 && k.atan2(cos_li) < snap {
+            centre.map(f64::from)
+        } else {
+            let mip = raw.clamp(0.0, last as f64);
+            let lo = mip.floor() as usize;
+            let li32 = li.map(|v| v as f32);
+            let a = sample::fetch(&src[lo], li32);
+            let fr = mip - lo as f64;
+            if fr == 0.0 {
+                a.map(|v| f64::from(v) * unshrink)
+            } else {
+                let b = sample::fetch(&src[(lo + 1).min(last)], li32);
+                std::array::from_fn(|c| {
+                    (f64::from(a[c]) + (f64::from(b[c]) - f64::from(a[c])) * fr) * unshrink
+                })
+            }
+        };
         for c in 0..4 {
-            sum[c] += f64::from(a[c] + (b[c] - a[c]) * fr) * cos_li;
+            sum[c] += tap[c] * cos_li;
         }
         weight += cos_li;
     }
-    sum.map(|v| (v / weight) as f32)
+    sum.map(|v| (v / weight).clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
 }
+
 /// One texel: SpecularIrradianceCS.hlsl `main` with N = V = `n`.
 fn prefilter(src: &[Cube], n: [f32; 3], r: f32, wt: f32) -> [f32; 4] {
     const SAMPLES: u32 = 16;

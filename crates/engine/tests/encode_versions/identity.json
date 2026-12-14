@@ -37,7 +37,7 @@
   "cov/textures/c/cube_mirror_yaw_blur.dds": {
     "format": "Bc1 { srgb: false }",
     "height": 16,
-    "payload_sha256": "24ae6a55f20906cba86da43f3b4492e0db2483144ab1622bf13720ea8f8f45ff",
+    "payload_sha256": "2d0da793becdb1e8d7d1e3f638ae307a3c1569b4b3e3bd5693ba000e1b0155b6",
     "subtype": "cubemap",
     "width": 16
   },

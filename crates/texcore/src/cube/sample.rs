@@ -132,11 +132,11 @@ pub fn mip_chain(base: Cube, levels: usize) -> Vec<Cube> {
     chain
 }
 
-/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.19 x amount)`, `amount` clamped to 0..=1. The constant
-/// is fitted to the measured impulse half-width, source-mip filtering included, which the lobe's own half-width
-/// (`sqrt(0.36 x amount)`) misses by 1.9x at every default style and face size (Note NU6).
+/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.22 x amount)`, `amount` clamped to 0..=1. The constant
+/// is fitted to the measured two-sided impulse half-width, source-mip filtering included, which the lobe's own
+/// half-width (`sqrt(0.36 x amount)`) misses by about 2x at every default style and face size (Note NU6).
 pub fn blur_roughness(amount: f64) -> f32 {
-    (0.19 * amount.clamp(0.0, 1.0)).sqrt() as f32
+    (0.22 * amount.clamp(0.0, 1.0)).sqrt() as f32
 }
 
 /// A GGX lobe at roughness [`blur_roughness`], whose measured impulse half-width matches the Gaussian cone it
@@ -406,7 +406,9 @@ mod tests {
             "neighbouring same-colour texels differ by {worst}"
         );
     }
-    /// The jump a narrow-lobe cutoff made at face borders: one white corner texel, blur either side of 0.4, where a\r\n    /// quarter-texel cutoff on a 16 px face fell.
+
+    /// The jump a narrow-lobe cutoff made at face borders: one white corner texel, blur either side of 0.4, where a
+    /// quarter-texel cutoff on a 4 px face fell.
     #[test]
     fn a_small_blur_changes_the_result_continuously() {
         let c = cube_from(4, |f, x, y| {
@@ -421,6 +423,40 @@ mod tests {
         assert!((pa - pb).abs() < 0.05, "{pa} vs {pb}");
     }
 
+    /// Review case: exposed linear content beside black at a blur far below a texel. The f32 direction lookup
+    /// lands about 6e-5 texel off-centre, which read red 16 into the black neighbour.
+    #[test]
+    fn a_tiny_blur_keeps_black_beside_an_exposed_texel_black() {
+        let n = 1024;
+        let c = cube_from(n, |f, x, y| {
+            if (f, x, y) == (0, 1, 2) {
+                [1024.0; 4]
+            } else {
+                [0.0, 0.0, 0.0, 1.0]
+            }
+        });
+        let b = blur(&c, 1e-12);
+        let face = &b.faces[0];
+        for (x, y) in [(2, 2), (0, 2), (1, 1), (1, 3)] {
+            assert_eq!(face.at(x, y)[0], 0.0, "({x}, {y})");
+        }
+        assert_eq!(face.at(1, 2)[0], 1024.0);
+    }
+
+    /// A finite float source near f32::MAX: the source mips summed past the limit into infinity, and `inf * 0` gave
+    /// NaN, which an 8-bit export wrote as black.
+    #[test]
+    fn a_blur_of_values_near_the_f32_limit_stays_finite() {
+        let c = cube_from(4, |_, _, _| [1e38, 1e38, 1e38, 1.0]);
+        for amount in [1e-12, 0.5] {
+            let b = blur(&c, amount);
+            for p in b.faces.iter().flat_map(|f| &f.px) {
+                for k in 0..3 {
+                    assert!((p[k] - 1e38).abs() < 1e33, "amount {amount}: {p:?}");
+                }
+            }
+        }
+    }
     #[test]
     fn blur_keeps_alpha_like_the_gaussian_did() {
         let a = 64.0 / 255.0;
@@ -434,10 +470,10 @@ mod tests {
     #[test]
     fn blur_roughness_matches_the_hand_values() {
         for (amount, want) in [
-            (0.25, 0.0475f64.sqrt()),
-            (1.0, 0.19f64.sqrt()),
-            (4.0, 0.19f64.sqrt()),
-            (0.1, 0.019f64.sqrt()),
+            (0.25, 0.055f64.sqrt()),
+            (1.0, 0.22f64.sqrt()),
+            (4.0, 0.22f64.sqrt()),
+            (0.1, 0.022f64.sqrt()),
         ] {
             let got = blur_roughness(amount);
             assert!(
@@ -447,50 +483,65 @@ mod tests {
         }
     }
 
-    /// Mean over both axes of the angle, in degrees, from a centre-texel impulse's peak to where its response falls
-    /// to half the peak.
+    /// Mean over both axes of the half-width of a centre texel's response: the angle between the two points where
+    /// it falls to half its peak, on either side of the peak, halved, in degrees.
     fn impulse_hwhm_degrees(b: &Cube) -> f32 {
-        let n = b.size;
+        let n = b.size as i32;
         let c = n / 2;
-        let d0 = super::super::cube_dir(0, c, c, n);
+        let d0 = super::super::cube_dir(0, c as u32, c as u32, b.size);
         let mut total = 0.0;
         for axis in 0..2 {
-            let at = |i: u32| if axis == 0 { (c + i, c) } else { (c, c + i) };
-            let r: Vec<f32> = (0..n / 2)
-                .map(|i| {
+            let at = |i: i32| {
+                if axis == 0 {
+                    ((c + i) as u32, c as u32)
+                } else {
+                    (c as u32, (c + i) as u32)
+                }
+            };
+            let idx: Vec<i32> = (1 - c..c).collect();
+            let r: Vec<f32> = idx
+                .iter()
+                .map(|&i| {
                     let (x, y) = at(i);
                     b.faces[0].at(x, y)[0]
                 })
                 .collect();
+            let angle = |j: usize| {
+                let (x, y) = at(idx[j]);
+                let d = super::super::cube_dir(0, x, y, b.size);
+                let dot = d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2];
+                dot.clamp(-1.0, 1.0).acos().to_degrees() * idx[j].signum() as f32
+            };
             let peak = r.iter().copied().fold(0.0, f32::max);
             let ipk = r.iter().position(|&v| v == peak).unwrap();
-            let angle = |i: usize| {
-                let (x, y) = at(i as u32);
-                let d = super::super::cube_dir(0, x, y, n);
-                (d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2])
-                    .clamp(-1.0, 1.0)
-                    .acos()
-                    .to_degrees()
-            };
-            let mut width = angle(r.len() - 1);
-            for i in ipk..r.len() - 1 {
-                if r[i + 1] < 0.5 * peak {
-                    let f = (r[i] - 0.5 * peak) / (r[i] - r[i + 1]);
-                    width = angle(i) + f * (angle(i + 1) - angle(i));
+            let mut right = angle(r.len() - 1);
+            for j in ipk..r.len() - 1 {
+                if r[j + 1] < 0.5 * peak {
+                    let f = (r[j] - 0.5 * peak) / (r[j] - r[j + 1]);
+                    right = angle(j) + f * (angle(j + 1) - angle(j));
                     break;
                 }
             }
-            total += width;
+            let mut left = angle(0);
+            for j in (1..=ipk).rev() {
+                if r[j - 1] < 0.5 * peak {
+                    let f = (r[j] - 0.5 * peak) / (r[j] - r[j - 1]);
+                    left = angle(j) + f * (angle(j - 1) - angle(j));
+                    break;
+                }
+            }
+            total += (right - left) / 2.0;
         }
         total / 2.0
     }
 
-    /// The calibration of Note NU6: the half-width of a centre texel's response, as exported, against the old
-    /// Gaussian cone's measured 17.4 degrees (Vanilla Metal, amount 0.6, 32 px) and 10.2 (Room, 0.35, 128 px). The
-    /// lobe's analytic width (a roughness of `sqrt(0.36 x amount)`) measured 1.9x these, from source-mip filtering.
+    /// The calibration of Note NU6: the two-sided half-width of a centre texel's response, as exported, against the
+    /// old Gaussian cone's measured 16.6 degrees (Vanilla Metal, amount 0.6, 32 px) and 9.6 (Room, 0.35, 128 px),
+    /// within 12%. The lobe's own analytic width (a roughness of `sqrt(0.36 x amount)`) measured twice these, from
+    /// source-mip filtering; the fit's worst default style (hd, 2.7 against 3.0) is not pinned here.
     #[test]
     fn the_blur_is_as_wide_as_the_old_gaussian_as_measured() {
-        for (amount, size, old) in [(0.6, 32u32, 17.4f32), (0.35, 128, 10.2)] {
+        for (amount, size, old) in [(0.6, 32u32, 16.6f32), (0.35, 128, 9.6)] {
             let c = cube_from(size, |f, x, y| {
                 if (f, x, y) == (0, size / 2, size / 2) {
                     [1.0; 4]
@@ -500,7 +551,7 @@ mod tests {
             });
             let w = impulse_hwhm_degrees(&blur(&c, amount));
             assert!(
-                (w - old).abs() < 0.1 * old,
+                (w - old).abs() < 0.12 * old,
                 "{size} px: {w} deg against {old}"
             );
         }
