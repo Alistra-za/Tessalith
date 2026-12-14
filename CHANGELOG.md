@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The analysis cache stores thumbnails as BC7, about 2.7 times smaller on disk; the cache rebuilds once.
 - Kaiser mips and resizes are now always kept within the range of the source texels they cover, on every texture, which cuts the halos Kaiser leaves at hard edges; Mitchell's never are. `mips.anti_ringing` no longer does anything: projects that set it still load, and Messages notes it once (`CFG-KEY-IGNORED`). Delete the key. Kaiser output changes; a project with `mips.anti_ringing = true` is written again by a plain `if-changed` run, and other Kaiser outputs (`cs-max` included) count as an older encode and are otherwise kept. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property mips`; for a Kaiser texture that is resized and written without mips, use its texture type in place of `mips`, for example `--property ui_sky`.
 - Kaiser mips now work on alpha-tested and blended colour (`cutout`, `blend`, `cutout_blend`): Tessalith weights Kaiser by alpha and builds the alpha exactly as box does. `cs-max` now uses Kaiser on these textures instead of box, and those outputs are written again by a plain `if-changed` run. On hard cutouts the gain over box is small, and tent shimmers least in motion ([numbers](docs/research/mip-quality.md#kaiser-on-alpha-weighted-colour)).
 - A preset or `sdc.toml` can pick a mip filter per alpha type with `mips.alpha_filter`, for example tent on cutouts and Kaiser elsewhere.

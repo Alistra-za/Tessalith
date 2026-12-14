@@ -110,8 +110,13 @@ fn a_second_session_decodes_nothing() {
     let (fa, fb) = (facts(&a, &pa), facts(&b, &pb));
     assert_eq!(fa, fb);
     assert!(fa.iter().all(|f| f.1.is_some() && f.2));
+    // The first session holds the exact RGBA8 it made; a disk hit gets the BC7 decode (Note NW16), display only.
     for (ja, jb) in pa.jobs.iter().zip(&pb.jobs) {
-        assert_eq!(a.thumbnail(ja), b.thumbnail(jb));
+        let (ta, tb) = (a.thumbnail(ja).unwrap(), b.thumbnail(jb).unwrap());
+        assert_eq!((ta.width, ta.height), (tb.width, tb.height));
+        assert_eq!(ta.rgba.len(), tb.rgba.len());
+        let worst = ta.rgba.iter().zip(&tb.rgba).map(|(x, y)| x.abs_diff(*y));
+        assert!(worst.max().unwrap_or(0) <= 48, "{:?}", ja.output);
     }
 }
 
