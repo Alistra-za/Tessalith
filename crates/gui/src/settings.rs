@@ -544,7 +544,6 @@ fn merge(
                             list.push(x.clone());
                         }
                     }
-                    list.truncate(RECENT_FOLDERS);
                     out.insert(k.clone(), toml::Value::Array(list));
                 }
                 (
@@ -620,6 +619,7 @@ fn merge(
         .try_into()
         .ok()?;
     merged.archives.normalize_recent();
+    merged.recent.truncate(RECENT_FOLDERS);
     if let Some(p) = promote {
         // An open's save puts the archive on the file's latest list; the windows' three-way rule is for other saves.
         merged.archives.recent = promoted_recent(&disk.archives.recent, p);
@@ -1087,6 +1087,25 @@ mod tests {
             m.match_slots,
             slots(&[("P", 1), ("Q", 2), ("R", 3)]).match_slots
         );
+    }
+
+    /// Note NW7 (I1): an over-long Recent in the file is cut on a save that never touched it. Catches the equality
+    /// guard keeping the file's list whole.
+    #[test]
+    fn an_oversized_recent_in_the_file_is_capped_on_any_save() {
+        let eleven: Vec<PathBuf> = (1..=11).map(|i| PathBuf::from(format!("f{i}"))).collect();
+        let disk = GuiSettings {
+            recent: eleven,
+            ..GuiSettings::default()
+        };
+        let mine = GuiSettings {
+            live_encode: true,
+            ..disk.clone()
+        };
+        let s = merge(&disk, &mine, &disk, None).unwrap();
+        assert!(s.live_encode);
+        assert_eq!(s.recent.len(), RECENT_FOLDERS);
+        assert_eq!(s.recent[0], PathBuf::from("f1"));
     }
 
     /// Note NW7: the other window's newest folder is the one the cap cuts. Catches a merge that leaves 11.
