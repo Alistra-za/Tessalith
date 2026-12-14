@@ -3868,7 +3868,8 @@ impl Engine {
                             if let Some(&dxgi) = load_meta.get(&c.target) {
                                 a.dds_dxgi = dxgi;
                             }
-                            let thumb = cache.make_thumb(&img, &info);
+                            // No key, no entry to keep a thumbnail in.
+                            let thumb = key.as_ref().and_then(|_| cache.make_thumb(&img, &info));
                             drop(img);
                             if let Some(k) = key {
                                 cache.put_fill(k, hints, a.clone(), info, thumb);
