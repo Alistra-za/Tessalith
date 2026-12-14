@@ -2196,8 +2196,13 @@ impl AppModel {
     /// (audit 08f-1): an open dialog drops them all with one warning. Otherwise the export the user clicked wins, then
     /// Review's, and the armed write goes through `write_gate` (`settle_queued`) once nothing is pending.
     fn deliver_queued(&mut self, read: bool) {
-        if !self.full_plan_pending() && !self.plan_failed {
-            self.expand_scope_hosts();
+        if !self.full_plan_pending() {
+            if let Some(r) = self.review.as_mut() {
+                r.replan_wait = false;
+            }
+            if !self.plan_failed {
+                self.expand_scope_hosts();
+            }
         }
         let (clicked, continued) = (
             std::mem::take(&mut self.export_after_plan),
@@ -3321,15 +3326,16 @@ impl AppModel {
 
     /// E3, rulings 3c-23, 3c-26, 3c-27 and 3c-29: the one gate to a write that skips Review, for the click that
     /// settled at once (`export_decided`) and for the click that waited (`settle_queued`, `waited`). Nothing earlier is
-    /// passed in, and the armed click is taken on entry, so every exit leaves nothing armed. The order is fixed:
+    /// passed in, and the armed click is taken on entry; only the source walk below arms it again. The order is fixed:
     /// - an open dialog drops the click, waiting or not;
     /// - a waiting click compares what it was made against (`ArmedWrite`), and finds no scope set and no Review open,
     ///   or opens Review;
     /// - the source walk: a changed source plans again with a whole-project click armed (with what it was made
-    ///   against at the click, ruling 3c-39), or opens the scoped Review.
-    ///   A click that already waited through its own replan never writes on a second change and arms no further
-    ///   plan for it: it opens Review. A hand edit of `sdc.toml` always plans (`read_sources` never does), armed with
-    ///   the click unless the click already waited, and then Review opens over that plan (Note NW8);
+    ///   against at the click, ruling 3c-39), or opens the scoped Review. A hand edit of `sdc.toml`, with a session
+    ///   open, always plans and arms the click again, under a scope too, so the write or Review follows the new plan;
+    ///   Review shows no Export until that plan lands (Note NW8). A click that already waited through its own replan
+    ///   never writes on a second change and arms no further plan for it: it opens Review, which for a hand edit is
+    ///   held for the plan that edit starts;
     /// - ONE fresh eligibility read (and, for a waiting click, the label's count), then the write or Review.
     fn write_gate(&mut self, waited: bool) {
         let armed = self.armed.take();
@@ -3371,6 +3377,9 @@ impl AppModel {
                     self.replan();
                 }
                 self.open_review();
+                if hand_edited {
+                    self.hold_review_for_plan();
+                }
             } else if !hand_edited && self.export_scope().is_some() {
                 self.open_review();
             } else {
@@ -3379,6 +3388,9 @@ impl AppModel {
                     ..made_for
                 });
                 self.replan();
+                if hand_edited {
+                    self.hold_review_for_plan();
+                }
             }
             return;
         }
@@ -3490,6 +3502,9 @@ impl AppModel {
             self.export_after_plan = true;
             self.queued_intent = intent;
             self.replan();
+            if hand_edited {
+                self.hold_review_for_plan();
+            }
             return;
         }
         self.expand_scope_hosts();
@@ -3899,6 +3914,12 @@ impl AppModel {
         let (n, hand_edited) = self.read_sources();
         if hand_edited {
             self.replan();
+            // Note NW8, ruling 3c-29: the click waiting for the plan this supersedes was made for other rows, so it
+            // goes to Review, which asks again over the new plan.
+            if self.armed.take().is_some() && self.session.is_some() {
+                self.open_review();
+                self.hold_review_for_plan();
+            }
         }
         n + usize::from(hand_edited)
     }
@@ -6982,10 +7003,17 @@ impl AppModel {
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
+        // Note NW8: a queued preset pin outlives the reload only when its switch is in the reloaded document.
+        let pins = self.take_pins();
+        let preset_before = self.project.as_ref().map(ProjectDoc::preset);
         self.follow.clear();
+        self.held_pins.clear();
         self.reencode_follow = None;
         if let Some(p) = self.project.as_mut() {
             p.reload();
+        }
+        if self.project.as_ref().map(ProjectDoc::preset) == preset_before {
+            self.follow.extend(pins);
         }
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();

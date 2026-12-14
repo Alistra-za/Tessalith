@@ -931,7 +931,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
                             }
                             // Note FP8: the Blockers column already lists these two reasons.
-                            let listed = toml_row.as_deref() == Some(why.as_str())
+                            // Note NW8: "Planning…" is already drawn beside the button.
+                            let listed = why == crate::model::review::REVIEW_PLANNING
+                                || toml_row.as_deref() == Some(why.as_str())
                                 || preset_row.as_ref().is_some_and(|(t, _)| t == why);
                             if !listed {
                                 ui.colored_label(RED, why);

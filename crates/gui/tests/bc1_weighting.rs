@@ -1223,8 +1223,8 @@ fn the_copy_menu_offers_what_the_checklist_lists() {
     assert!(m.dialog.is_none(), "no checklist opens");
 }
 
-/// Note NW8: a reload drops the follow-up a weighting pick queued for the plan in flight. The old code let it land
-/// on the reloaded document: an undo step and an unsaved edit nobody made on it.
+/// Note NW8: a reload drops the follow-up a weighting pick queued for the plan in flight; the reloaded document stays
+/// as read, with no undo step and nothing unsaved.
 #[test]
 fn reload_drops_a_queued_weighting() {
     let d = tempfile::tempdir().unwrap();

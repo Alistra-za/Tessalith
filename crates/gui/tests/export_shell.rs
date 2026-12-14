@@ -2740,9 +2740,8 @@ fn edit_sdc_toml_by_hand(toml: &std::path::Path, text: &str) {
 }
 
 /// Round 3, ruling 3c-29 (re-review B1): the replan guarantee for a hand-edited `sdc.toml`. The first hand edit arms
-/// the click and plans (the walk's reload plans, then the gate plans again for the click). A second hand edit while the
-/// click waits ends in Review: nothing is written and nothing is armed. The plan `check_sources` starts for the
-/// reload is the reload's own; the gate requests none.
+/// the click and plans once. A second hand edit while the click waits ends in Review, which waits for the plan that
+/// edit starts: nothing is written and nothing is armed.
 #[test]
 fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second_one() {
     let d = tempfile::tempdir().unwrap();
@@ -2788,6 +2787,207 @@ fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second
     assert!(m.review.is_some());
 }
 
+/// `sdc.toml` on disk and taken, so the edits after it are the only changes and the header's label is settled.
+fn taken_baseline(m: &mut AppModel, toml: &std::path::Path) {
+    edit_sdc_toml_by_hand(toml, "# start\n");
+    assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    // A dirty document keeps a later hand edit from being taken (the save dialog asks instead).
+    if m.is_dirty() {
+        m.save().unwrap();
+    }
+    assert!(!m.is_dirty(), "guard: nothing unsaved");
+}
+
+/// A hand edit that moves `g/a`'s two outputs from `textures/g` to `textures/pbr/g`.
+fn move_a_by_hand(toml: &std::path::Path) {
+    let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(toml).unwrap().parse().unwrap();
+    doc["files"]["g/a.png"]["subtype"] = toml_edit::value("pbr_albedo");
+    std::fs::write(toml, doc.to_string()).unwrap();
+}
+
+/// Deliver the held plan messages up to and including the newest plan's result; the hold stays on.
+fn deliver_current_plan(m: &mut AppModel) {
+    let (end, current) = (
+        std::time::Instant::now() + Duration::from_secs(60),
+        m.generation(),
+    );
+    let mut got = vec![];
+    while !got.iter().any(|x| {
+        matches!(x, sdc_gui::worker::WorkerMsg::Planned { generation, .. } if *generation == current)
+    }) {
+        m.poll();
+        got.extend(m.take_held());
+        assert!(std::time::Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in got {
+        m.handle_held(x);
+    }
+    // The rest of that plan's messages, until it has landed or a newer plan went out.
+    while m.generation() == current && m.full_plan_pending() {
+        m.poll();
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        assert!(std::time::Instant::now() < end, "the plan never landed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether Review lists the output `rel` (under the export folder) among the files it would write.
+fn review_lists(m: &AppModel, rel: &str) -> bool {
+    m.expire_review_json();
+    m.review_writes()
+        .outputs
+        .iter()
+        .any(|o| o.path.ends_with(rel))
+}
+
+fn exported(d: &std::path::Path, rel: &str) -> bool {
+    d.join("export").join(rel).exists()
+}
+
+/// Settle the plan in flight, then the Export the user presses on Review's new rows: it writes the moved output and
+/// not the old one (Note NW8).
+fn press_on_the_new_rows(m: &mut AppModel, d: &std::path::Path) {
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.review.is_some() && m.review_gate().is_ok(),
+        "{:?}",
+        m.review_gate()
+    );
+    assert!(review_lists(m, "textures/pbr/g/a.dds"));
+    assert!(
+        !review_lists(m, "textures/g/a.dds"),
+        "the old rows are gone"
+    );
+    assert!(
+        !exported(d, "textures/pbr/g/a.dds"),
+        "nothing written before the press"
+    );
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d, "textures/pbr/g/a.dds") && !exported(d, "textures/g/a.dds"));
+}
+
+/// Note NW8, review C1: a click that already waited through its plan meets a second hand edit that moves an output.
+/// Review opens over the old rows with Export off; a press then writes nothing; the new plan's rows replace them and
+/// only a fresh press writes.
+#[test]
+fn a_second_hand_edit_that_moves_an_output_never_exports_the_old_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.hold_plan_results = true;
+    edit_sdc_toml_by_hand(&toml, "# by hand 1\n");
+    m.header_export_clicked();
+    assert!(m.export_queued(), "guard: the click waits");
+    move_a_by_hand(&toml);
+    // The click's plan may start a recording re-plan of its own; the landing that opens Review is the one that counts.
+    while m.review.is_none() && m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    assert!(
+        m.review.is_some() && !m.export_queued(),
+        "Review, nothing armed"
+    );
+    assert!(m.full_plan_pending(), "the hand edit's plan is out");
+    assert!(
+        review_lists(&m, "textures/g/a.dds"),
+        "guard: the rows are still the old plan's"
+    );
+    assert_eq!(
+        m.review_gate(),
+        Err(sdc_gui::model::review::REVIEW_PLANNING.to_string())
+    );
+    m.export_from_review();
+    while m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/g/a.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8, review I1: the focus return loads a second hand edit while a click waits. The click goes to Review (ruling
+/// 3c-29); the plan that lands writes nothing.
+#[test]
+fn a_focus_return_that_loads_a_hand_edit_under_an_armed_click_never_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.hold_plan_results = true;
+    edit_sdc_toml_by_hand(&toml, "# by hand 1\n");
+    m.header_export_clicked();
+    assert!(m.export_queued(), "guard: the click waits");
+    move_a_by_hand(&toml);
+    assert_eq!(m.check_sources(), 1, "the focus return loads the edit");
+    assert!(m.review.is_some() && !m.export_queued());
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(!exported(d.path(), "textures/g/u.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8: the plain Export (`export_clicked`, through `export_go_with`, which starts the run itself when nothing
+/// needs Review) after a hand edit and a changed source plans once, and the run writes the new plan's outputs.
+#[test]
+fn the_plain_export_after_a_hand_edit_plans_once_and_writes_the_new_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    move_a_by_hand(&toml);
+    support::colour(&d.path().join("textures/g/u.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.export_clicked();
+    assert_eq!(m.generation(), g + 1, "one plan");
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/pbr/g/a.dds") && exported(d.path(), "textures/g/u.dds"));
+    assert!(
+        !exported(d.path(), "textures/g/a.dds"),
+        "the old path is not written"
+    );
+}
+
+/// Note NW8: Review's own Export (`continue_review`) over rows a hand edit has outdated plans once and writes nothing
+/// until the user presses on the new rows.
+#[test]
+fn reviews_export_after_a_hand_edit_plans_once_and_asks_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.open_review();
+    move_a_by_hand(&toml);
+    support::colour(&d.path().join("textures/g/u.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.export_from_review();
+    assert_eq!(m.generation(), g + 1, "one plan");
+    assert!(
+        m.export.running.is_none() && !m.export_queued(),
+        "the press waits for no plan: the new rows need their own"
+    );
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/pbr/g/a.dds") && !exported(d.path(), "textures/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
 /// Note NW8: a hand edit and a changed source seen by one Export click make one plan, not two.
 #[test]
 fn an_export_after_a_hand_edit_and_a_source_change_plans_once() {
@@ -2804,11 +3004,13 @@ fn an_export_after_a_hand_edit_and_a_source_change_plans_once() {
     let g = m.generation();
     m.header_export_clicked();
     assert_eq!(m.generation(), g + 1, "one plan for the click");
+    deliver_current_plan(&mut m);
     m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
 }
 
-/// Note NW8 (scoped Export and the already-replanned click): the hand edit's plan is the one Review and the write
-/// take; Review does not open over the plan from before the reload.
+/// Note NW8: an Export set (a scoped click, which reaches `write_gate` with a scope set) after a hand edit waits for
+/// the plan the edit starts, so Review lands on the new plan, and offers no Export while that plan is out.
 #[test]
 fn a_scoped_export_after_a_hand_edit_reviews_the_new_plan() {
     let d = tempfile::tempdir().unwrap();
@@ -2824,12 +3026,15 @@ fn a_scoped_export_after_a_hand_edit_reviews_the_new_plan() {
     assert!(!perceptual(&m), "guard: the old plan");
     edit_sdc_toml_by_hand(&toml, "\n[defaults.encoder]\nperceptual = true\n");
     let g = m.generation();
-    // The scoped click reaches `write_gate` (the header's Export reaches `export_go_with`).
     let k = key_of(&m, "g/u");
     m.export_sets([k].into(), "Export set g/u".into());
     assert!(
         m.full_plan_pending() && m.export_queued(),
         "the click waits for the plan made after the reload"
+    );
+    assert_eq!(
+        m.review_gate(),
+        Err(sdc_gui::model::review::REVIEW_PLANNING.to_string())
     );
     assert_eq!(m.generation(), g + 1);
     assert!(m.wait_idle(Duration::from_secs(120)));
