@@ -6476,9 +6476,8 @@ impl AppModel {
         });
         Some(match skipped {
             Some((f, r)) => {
-                let why = bottom::skipped_reason(f, r);
-                let text = format!("Preset {id} was skipped: {}", bottom::first_line(why));
-                (text, Some(format!("{f}: {why}")))
+                let text = format!("Preset {id} was skipped: {}", bottom::first_line(r));
+                (text, Some(format!("{f}: {r}")))
             }
             None => (format!("Preset {id} is not installed"), None),
         })

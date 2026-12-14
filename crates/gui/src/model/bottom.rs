@@ -1244,14 +1244,13 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
         let path = Path::new(file);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let why = skipped_reason(file, reason);
         let p = Problem {
             fix: path.parent().map(|p| Fix::OpenFolder(p.to_path_buf())),
-            detail: Some(format!("{file}: {why}")),
+            detail: Some(format!("{file}: {reason}")),
             ..row(
                 Level::Warning,
                 At::Project,
-                format!("Preset file {name} was skipped: {}", first_line(why)),
+                format!("Preset file {name} was skipped: {}", first_line(reason)),
                 None,
             )
         };
@@ -1694,20 +1693,6 @@ fn alias_clash(reason: &str) -> Option<(&str, &str)> {
         .1
         .strip_suffix('\'')?;
     Some((id, other))
-}
-
-/// Ruling FR-b: a CFG-PRESET-SKIPPED reason without the engine's `preset parse error: <file>: ` lead-in (the file is
-/// named once by `add_file` and again by `insert_toml`).
-/// shortcut: parses the engine's message, as `alias_clash` does; read a `data` field once the engine adds one.
-pub(crate) fn skipped_reason<'a>(file: &str, reason: &'a str) -> &'a str {
-    let mut r = reason
-        .strip_prefix("preset parse error: ")
-        .unwrap_or(reason);
-    let lead = format!("{file}: ");
-    while let Some(rest) = r.strip_prefix(lead.as_str()) {
-        r = rest;
-    }
-    r
 }
 
 /// The first line of a message; a removed-key list has one key per line (ruling FR-a).

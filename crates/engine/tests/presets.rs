@@ -872,6 +872,52 @@ fn a_dangling_preset_link_warns_naming_it() {
     );
 }
 
+/// Note NU3: `data.reason` is the bare reason; the message keeps the parse lead-in and the file.
+#[test]
+fn a_skipped_preset_reason_has_no_lead_in() {
+    let d = tempfile::tempdir().unwrap();
+    let bad = write(d.path(), "bad.toml", "[[[");
+    let w = PresetRegistry::builtin().unwrap().add_dir(d.path());
+    assert_eq!(w.len(), 1, "{w:?}");
+    let reason = w[0].data["reason"].as_str().unwrap();
+    assert!(!reason.is_empty(), "{w:?}");
+    assert!(!reason.starts_with("preset parse error"), "{reason}");
+    assert!(!reason.starts_with(&bad.display().to_string()), "{reason}");
+    assert!(w[0].message.contains("preset parse error"), "{w:?}");
+}
+
+/// Note NU3 (guard): a reason with no lead-in (an unreadable folder) is stored unchanged.
+#[test]
+fn an_unreadable_folder_keeps_its_io_error_as_the_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let not_a_dir = write(d.path(), "file.toml", MINE);
+    let io = std::fs::read_dir(&not_a_dir).err().unwrap().to_string();
+    let w = PresetRegistry::builtin().unwrap().add_dir(&not_a_dir);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].data["reason"].as_str(), Some(io.as_str()));
+}
+
+/// Note NU3 (guard): an alias clash keeps the shape the GUI's `alias_clash` reads.
+#[test]
+fn an_alias_clash_reason_keeps_its_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let text = |id: &str| {
+        format!(
+            "schema_version = 1\nid = \"{id}\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[suffix_aliases]\nzz9 = \"n\"\n"
+        )
+    };
+    write(d.path(), "a.toml", &text("mine"));
+    write(d.path(), "b.toml", &text("mine-export"));
+    let w = PresetRegistry::builtin().unwrap().add_dir(d.path());
+    assert_eq!(w.len(), 1, "{w:?}");
+    let reason = w[0].data["reason"].as_str().unwrap();
+    assert!(reason.contains("': suffix alias '"), "{reason}");
+    assert!(
+        reason.contains("is already declared by preset '"),
+        "{reason}"
+    );
+}
+
 /// Spec §5: a config's schema_version is optional (1), a newer one is refused naming the file.
 #[test]
 fn config_schema_version_is_optional_and_a_newer_one_names_the_file() {

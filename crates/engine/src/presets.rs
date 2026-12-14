@@ -365,6 +365,19 @@ impl ConfigFile {
     }
 }
 
+/// A skip reason without the `preset parse error: ` lead-in of `PresetError::Parse` and the `<file>: ` that `add_file`
+/// and `insert_toml` put in front of it (Note NU3). Text with neither (an io error, an alias clash) comes back whole.
+fn bare_reason<'a>(file: &str, reason: &'a str) -> &'a str {
+    let mut r = reason
+        .strip_prefix("preset parse error: ")
+        .unwrap_or(reason);
+    let lead = format!("{file}: ");
+    while let Some(rest) = r.strip_prefix(lead.as_str()) {
+        r = rest;
+    }
+    r
+}
+
 /// `encoder.channel_guard.a` moved to `alpha.exact_opaque` in a file's `[defaults]`, each `[subtypes]` table and each
 /// rule's overrides (`overrides::alias_channel_guard_a`; Note LR, LR8), once at load. `at` names the file in the error.
 fn alias_tables<'a>(
@@ -895,11 +908,13 @@ impl PresetRegistry {
     /// A missing folder loads nothing.
     pub fn add_dir(&mut self, dir: &Path) -> Vec<Warning> {
         let skip = |file: &Path, reason: String| {
+            let file = file.display().to_string();
+            let bare = bare_reason(&file, &reason);
             Warning::new(
                 Code::CfgPresetSkipped,
-                format!("user preset {} skipped: {reason}", file.display()),
+                format!("user preset {file} skipped: {reason}"),
             )
-            .with_data(serde_json::json!({ "file": file.display().to_string(), "reason": reason }))
+            .with_data(serde_json::json!({ "file": file, "reason": bare }))
         };
         let rd = match std::fs::read_dir(dir) {
             Ok(rd) => rd,

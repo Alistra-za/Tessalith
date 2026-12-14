@@ -1843,10 +1843,7 @@ fn every_markable_row_has_its_mark_and_no_other_row_has_one() {
     let root = m.root.clone().unwrap();
     m.read_only_flags = vec![root.join("sdc.toml")];
     m.skipped_user_presets = vec![
-        (
-            "p/x.toml".into(),
-            "preset parse error: p/x.toml: bad".into(),
-        ),
+        ("p/x.toml".into(), "bad".into()),
         (
             "p/y.toml".into(),
             "preset 'y': suffix alias 'zz' is already declared by preset 'a'".into(),

@@ -1409,9 +1409,7 @@ mod tests {
         assert_eq!(Manifest::at(&out).load().unwrap().len(), 1);
     }
 
-    /// The encode-input hook refuses a folder inside a protected root, one that does not exist yet and a `..` path
-    /// included, and accepts its own temp folder. Catches a check that canonicalises only what exists.
-    /// `prepare` of a 32x32 complex `_m` with `sets` applied, its source with alpha `a` (`None`: no alpha channel).
+    /// `prepare` of a 32x32 complex `_m` with `sets` applied; its source has an alpha channel when `alpha` is true.
     fn prepared_m(dir: &Path, alpha: bool, sets: &[&str]) -> Prepared {
         use crate::api::Engine;
         use crate::config::Target;
@@ -1482,6 +1480,9 @@ mod tests {
         );
         assert!(!prep.alpha_zero);
     }
+
+    /// The encode-input hook refuses a folder inside a protected root, one that does not exist yet and a `..` path
+    /// included, and accepts its own temp folder. Catches a check that canonicalises only what exists.
     #[test]
     fn the_encode_input_hook_refuses_a_protected_folder() {
         let tmp = tempfile::tempdir().unwrap();
