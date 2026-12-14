@@ -3297,3 +3297,69 @@ fn a_gloss_bake_follows_the_reference_after_the_writer_dedupe() {
     let bake = m.bake.as_ref().expect("the opt-in gloss bake");
     assert_eq!(bake.normal_profile.resize_reference, Some((1024, 1024)));
 }
+
+/// Note NS19, branch review C1: an in-place export's own earlier output is never the slot-1 reference. `foo.png` is
+/// typed `normal` by a PNG-only override, so its `foo.dds` output would read as a suffixless diffuse; counted, it
+/// would halve the normal again on each run.
+#[test]
+fn an_in_place_output_is_not_its_own_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/a");
+    std::fs::create_dir_all(&t).unwrap();
+    ImageBuffer::from_fn(2048, 2048, |x, y| {
+        Rgb([128 + (x % 8) as u8, 128, 250 - (y % 4) as u8])
+    })
+    .save(t.join("foo.png"))
+    .unwrap();
+    let req = || {
+        let mut r = BatchRequest::new(
+            vec![d.path().join("textures")],
+            d.path().to_path_buf(),
+            Target::Cs,
+        );
+        r.recursive = true;
+        r.accept = AcceptSuggestions::High;
+        r.preset = Some("cs-compact".into());
+        r.on_existing = OnExisting::IfChanged;
+        r.overrides = vec![parse_set("file:**/foo.png.subtype=normal").unwrap()];
+        r
+    };
+    let plan_of = || {
+        Engine::new()
+            .unwrap()
+            .plan(
+                req(),
+                &Reporter::new(Arc::new(NullSink), "x"),
+                &CancelToken::default(),
+            )
+            .unwrap()
+    };
+    let reference = |p: &Plan| {
+        p.jobs
+            .iter()
+            .find(|j| j.input.ends_with("foo.png"))
+            .unwrap()
+            .profile
+            .resize_reference
+    };
+    let side = || {
+        engine::dds::read_dds(&std::fs::read(t.join("foo.dds")).unwrap())
+            .unwrap()
+            .width
+    };
+    let first = plan_of();
+    let want = reference(&first);
+    let (s, ev) = run(req());
+    assert_eq!(s.converted, 1, "{ev:#?}");
+    let written = side();
+    assert!(written < 2048, "the fixture resizes: {written}");
+
+    let second = plan_of();
+    assert_eq!(reference(&second), want, "{:?}", second.skipped);
+    let (s, ev) = run(req());
+    assert_eq!(
+        s.converted, 0,
+        "the second if-changed run writes nothing: {ev:#?}"
+    );
+    assert_eq!(side(), written);
+}

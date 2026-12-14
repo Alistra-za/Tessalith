@@ -4136,12 +4136,20 @@ impl Engine {
                 wants.insert(j.set_key.clone());
             }
         }
+        // Audit 08b-2: an in-place run's own earlier output is no candidate, or each run would size from the last.
+        let candidates: Vec<&(String, PathBuf)> = kept_colour
+            .iter()
+            .filter(|(k, p)| {
+                wants.contains(k)
+                    && !has_slot1.contains(k)
+                    && !jobs
+                        .iter()
+                        .any(|j| j.set_key == *k && crate::dds::same_file(p, &j.output))
+            })
+            .collect();
         let mut kept_refs: Vec<(String, Option<(u32, u32)>)> = vec![];
-        for (k, p) in &kept_colour {
-            if !wants.contains(k) || has_slot1.contains(k) {
-                continue;
-            }
-            let alone = kept_colour.iter().filter(|(o, _)| o == k).count() == 1;
+        for (k, p) in &candidates {
+            let alone = candidates.iter().filter(|(o, _)| o == k).count() == 1;
             let dims = alone
                 .then(|| {
                     let f = crate::dds::read_dds(&std::fs::read(p).ok()?).ok()?;
