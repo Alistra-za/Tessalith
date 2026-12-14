@@ -161,6 +161,51 @@ fn report_marks_hand_set() {
     assert_eq!(ao.not_used.as_deref(), Some("no targets chosen"));
 }
 
+/// Note NW4 (review I2): a helper that only packs keeps the reason of its hand-set alpha target with no job.
+#[test]
+fn a_packing_only_helper_keeps_its_skipped_alpha_target() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    checker(d.path(), "x_roughness.png", 40, 200);
+    toml(
+        d.path(),
+        "[files.\"textures/a/x_roughness\"]\nhelper.fills = [\"rmaos.r\", \"cnr.a\"]\n",
+    );
+    let p = plan(d.path(), &[DIFFUSE]);
+    let h = report(&p, "x_roughness.png");
+    assert_eq!(
+        h.fills,
+        [FillTarget::Packed {
+            suffix: "rmaos",
+            channel: 0
+        }]
+    );
+    assert_eq!(h.not_used, None);
+    assert_eq!(
+        h.skipped_targets,
+        [(
+            FillTarget::Alpha(AlphaTarget::Cnr),
+            "no _cnr planned".to_string()
+        )]
+    );
+}
+
+/// Guard: a helper that fills nothing says why in `not_used`; the skipped list does not repeat it.
+#[test]
+fn a_helper_that_fills_nothing_has_no_skipped_list() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    checker(d.path(), "x_opacity.png", 0, 255);
+    toml(
+        d.path(),
+        "[files.\"textures/a/x_opacity\"]\nhelper.fills = [\"cnr.a\"]\n",
+    );
+    let p = plan(d.path(), &[DIFFUSE]);
+    let h = report(&p, "x_opacity.png");
+    assert!(h.not_used.is_some(), "{h:#?}");
+    assert!(h.skipped_targets.is_empty(), "{h:#?}");
+}
+
 #[test]
 fn sets_without_helpers_report_nothing() {
     let d = tempfile::tempdir().unwrap();

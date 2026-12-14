@@ -38,8 +38,9 @@ pub struct FillPlan {
     pub used: BTreeSet<PathBuf>,
     /// Helper → why it fills no alpha (the first reason over its targets).
     pub not_used: BTreeMap<PathBuf, String>,
-    /// Helper → hand-set alpha targets that got no job while the helper filled another, with the reason.
-    pub skipped_targets: BTreeMap<PathBuf, Vec<(FillTarget, String)>>,
+    /// (Set key, helper) → the hand-set alpha targets that got no job in that set, with the reason. Per set, since a
+    /// shared helper (Note HH1) can land in one set and miss in another.
+    pub skipped_targets: BTreeMap<(String, PathBuf), Vec<(FillTarget, String)>>,
 }
 
 /// Ruling 5: the alpha a role fills when nothing is hand-set (`cnr.a` never: base roughness is not coat roughness).
@@ -283,18 +284,15 @@ pub fn plan_fills(
                 landed = true;
             }
             // Note HH1: a shared helper is planned once per set; the set it lands in wins over one it didn't.
+            // Note NW4: a hand-set target that got no job keeps its reason, whether the helper filled another alpha
+            // target, only packs, or fills nothing (the report drops it again in that last case).
+            if h.sel.fills.is_some() && !why.is_empty() {
+                out.skipped_targets
+                    .insert((set.key.clone(), h.f.path.clone()), why.clone());
+            }
             if landed {
                 out.used.insert(h.f.path.clone());
                 out.not_used.remove(&h.f.path);
-                // Note NW4: a hand-set target that got no job is shown, though the helper filled another.
-                if h.sel.fills.is_some() && !why.is_empty() {
-                    let skipped = out.skipped_targets.entry(h.f.path.clone()).or_default();
-                    for w in why {
-                        if !skipped.contains(&w) {
-                            skipped.push(w);
-                        }
-                    }
-                }
             } else if let Some((_, r)) = why.into_iter().next() {
                 if !out.used.contains(&h.f.path) {
                     out.not_used.insert(h.f.path.clone(), r);

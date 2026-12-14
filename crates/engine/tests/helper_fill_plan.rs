@@ -95,6 +95,11 @@ fn fx(target: Target, members: &[(&str, Kind)]) -> Fx {
 }
 
 fn run(target: Target, sets: &[&str], fx: &mut Fx) -> FillPlan {
+    let one = [fx.set.clone()];
+    run_sets(target, sets, fx, &one)
+}
+
+fn run_sets(target: Target, sets: &[&str], fx: &mut Fx, texture_sets: &[TextureSet]) -> FillPlan {
     let reg = PresetRegistry::builtin().unwrap();
     let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = Default::default();
@@ -116,13 +121,7 @@ fn run(target: Target, sets: &[&str], fx: &mut Fx) -> FillPlan {
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
     };
-    plan_fills(
-        &ctx,
-        std::slice::from_ref(&fx.set),
-        &fx.files,
-        &mut fx.jobs,
-        &fx.facts,
-    )
+    plan_fills(&ctx, texture_sets, &fx.files, &mut fx.jobs, &fx.facts)
 }
 
 /// The candidates as (helper file, target file, assigned).
@@ -429,8 +428,8 @@ fn assigned_without_facts_reserves_its_target() {
     );
 }
 
-/// Note NW4 (bug 8): a hand-set target with no job is listed when the helper fills another one; a helper that
-/// lands nowhere is in `not_used` only, and a suggested helper has no hand-set targets to list.
+/// Note NW4 (bug 8): a hand-set target with no job is listed when the helper fills another one; a suggested helper
+/// has no hand-set targets to list.
 #[test]
 fn a_hand_set_target_with_no_job_is_listed_as_skipped_when_the_helper_lands_elsewhere() {
     let members = [
@@ -448,23 +447,62 @@ fn a_hand_set_target_with_no_job_is_listed_as_skipped_when_the_helper_lands_else
     let p = run(Target::Cs, &sets.each_ref().map(String::as_str), &mut f);
     assert_eq!(landed(&p), own("x_opacity.png", "x_n.png", true));
     assert_eq!(
-        p.skipped_targets[&path("x_opacity.png")],
+        p.skipped_targets[&("textures/a/x".to_string(), path("x_opacity.png"))],
         vec![(
             FillTarget::Alpha(AlphaTarget::F),
             "no _f planned".to_string()
         )]
     );
 
+    // The planner keeps it too when nothing lands; the report leaves it to `not_used`.
     let mut f = fx(Target::Cs, &members);
     let sets = helper("\"f.a\"");
     let p = run(Target::Cs, &sets.each_ref().map(String::as_str), &mut f);
     assert!(p.candidates.is_empty(), "{:?}", landed(&p));
     assert_eq!(reason(&p, "x_opacity.png"), "no _f planned");
-    assert!(p.skipped_targets.is_empty(), "{p:?}");
 
     let mut f = opacity_pair();
     let p = run(Target::Cs, &[], &mut f);
     assert!(p.skipped_targets.is_empty(), "{p:?}");
+}
+
+/// Note NW4 (review I3): a shared helper fills `n.a` and `f.a` in its own set and only `n.a` in a sharing set.
+#[test]
+fn a_sharing_sets_miss_is_keyed_by_that_set() {
+    let mut f = fx(
+        Target::Cs,
+        &[
+            ("x_n.png", Kind::Plain(Subtype::Normal)),
+            ("x_f.png", Kind::Plain(Subtype::PbrFuzz)),
+            ("x_opacity.png", Kind::Raw(RawMap::Opacity)),
+            ("y_n.png", Kind::Plain(Subtype::Normal)),
+        ],
+    );
+    let mut b = f.set.clone();
+    b.key = "textures/a/y".into();
+    b.members = vec![3];
+    b.shares = vec![2];
+    f.set.members = vec![0, 1, 2];
+    let both = [f.set.clone(), b];
+    let p = run_sets(
+        Target::Cs,
+        &[
+            "file:**/x_opacity.png.helper.role=opacity",
+            "file:**/x_opacity.png.helper.fills=[\"n.a\",\"f.a\"]",
+        ],
+        &mut f,
+        &both,
+    );
+    assert_eq!(p.candidates.len(), 3, "{:?}", landed(&p));
+    let key = |set: &str| (set.to_string(), path("x_opacity.png"));
+    assert_eq!(p.skipped_targets.get(&key("textures/a/x")), None, "{p:?}");
+    assert_eq!(
+        p.skipped_targets[&key("textures/a/y")],
+        vec![(
+            FillTarget::Alpha(AlphaTarget::F),
+            "no _f planned".to_string()
+        )]
+    );
 }
 
 /// Review fix 1: the fill's stamp is the helper job's `source`, never read from disk (the paths here do not exist).
