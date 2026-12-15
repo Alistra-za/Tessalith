@@ -1,5 +1,5 @@
 //! Note JS7 (rule C, N-10 amended, N-27, N-33 as the owner narrowed it, N-34, N-37): a normal owned by a PBR or
-//! Advanced Skin set and shared (slot 2, chains followed, own-first as JN1) into a set of any other shader keeps its
+//! Advanced Skin set and shared (slot 2, chains followed, the lender's borrow first as NS15) into a set of any other shader keeps its
 //! alpha. At the end of each user step that changed either document and plans again (once per user batch), the
 //! follow-on compares the share before and after the step, both read inside it: it writes `alpha.policy = "data"` on
 //! each owner's own Normal-slot file that became shared so, and lists it in `[project] auto_data`; it re-checks every
@@ -65,8 +65,7 @@ pub(super) fn facts(m: &AppModel) -> Facts {
         {
             f.auto.insert(id.clone(), p.shader);
         }
-        // N8-b: the set's own file, as the set resolver lends it (own-first, JN1), not the displayed slot, which shows
-        // a borrow line in place of it.
+        // N8-b: the set's own file, not the displayed slot, which shows a borrow line in place of it.
         if let Some(SlotFill::Own { item }) = own_fills(m, &v.members).get(&SlotKind::Normal) {
             if v.locks.contains(&2) {
                 f.locked.insert(item.clone());
@@ -146,34 +145,37 @@ pub(super) fn shared_into_regular(
         if gone.contains(b) && !moved {
             continue;
         }
-        // JN1, walked as the set resolver walks it (`entry_view`): a lender with its own Normal-slot file lends its
-        // own; a set with no card, or a loop, ends the chain with nothing.
-        let mut cur = first.clone();
+        // Note NS15, walked as the set resolver walks it (`lent_file` in sets.rs; keep the two in step): each set on
+        // the chain exports the file its own borrow line leads to and its own Normal-slot file when that leads to
+        // none, so the borrower reads the last set on the chain that has one. A loop, or a set with no card, ends the
+        // chain there.
+        let mut chain = vec![];
         let mut seen = BTreeSet::from([b.clone()]);
-        let owner = loop {
+        let mut next = Some(first);
+        let mut blind = false;
+        while let Some(cur) = next {
             if !seen.insert(cur.clone()) {
-                break None;
+                break;
             }
-            if touched.contains(&cur) {
-                sh.blind = true;
-                break None;
+            if touched.contains(cur) || unread(cur) {
+                blind = true;
+                break;
             }
-            if !f.known.contains(&cur) {
-                sh.blind |= f.plan_out || !targets.contains(&cur);
-                break None;
+            if !f.known.contains(cur) {
+                blind = f.plan_out || !targets.contains(cur);
+                break;
             }
-            if unread(&cur) {
-                sh.blind = true;
-                break None;
-            }
-            if let Some(n) = f.own_n.get(&cur) {
-                break Some((cur, n));
-            }
-            let Some(next) = borrows.get(&cur) else {
-                break None;
-            };
-            cur.clone_from(next);
-        };
+            chain.push(cur);
+            next = borrows.get(cur);
+        }
+        if blind {
+            sh.blind = true;
+            continue;
+        }
+        let owner = chain
+            .into_iter()
+            .rev()
+            .find_map(|c| f.own_n.get(c).map(|n| (c.clone(), n)));
         // A chain that reaches no Normal-slot file shares nothing, whatever the shaders: it is read first.
         let Some((cur, n)) = owner else {
             continue;

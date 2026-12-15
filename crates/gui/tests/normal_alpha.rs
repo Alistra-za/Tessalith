@@ -3229,11 +3229,11 @@ fn ending_a_share_leaves_the_users_data_under_another_spelling() {
     );
 }
 
-/// N8-b (finding 2, JN1 own-first): regular `armor/steel` borrows slot 2 from PBR `pbr/iron`, which owns `iron_n` and
-/// also borrows `pbr/gold`'s. Steel reads iron's own normal, as the set resolver fills it: `iron_n` gets `data` and is
-/// listed, `gold_n` is untouched.
+/// N8-b (finding 2, NS15): regular `armor/steel` borrows slot 2 from PBR `pbr/iron`, which owns `iron_n` and also
+/// borrows `pbr/gold`'s. Steel reads the normal iron's entry exports, gold's, as the set resolver fills it: `gold_n`
+/// gets `data` and is listed, `iron_n` is untouched.
 #[test]
-fn an_own_first_chain_writes_the_file_the_regular_set_reads() {
+fn a_lenders_borrow_first_chain_writes_the_file_the_regular_set_reads() {
     use sdc_gui::model::sets::{SlotFill, SlotKind};
     const GOLD_N: &str = "pbr/gold_n.png";
     let d = tempfile::tempdir().unwrap();
@@ -3262,10 +3262,10 @@ fn an_own_first_chain_writes_the_file_the_regular_set_reads() {
     assert_eq!(
         normal("armor/steel"),
         Some(SlotFill::Borrowed {
-            from: "pbr/iron".into(),
-            item: IRON_N.into()
+            from: "pbr/gold".into(),
+            item: GOLD_N.into()
         }),
-        "precondition: steel reads iron's own normal"
+        "precondition: steel reads the normal iron's entry exports"
     );
     assert_eq!(
         normal("pbr/iron"),
@@ -3275,9 +3275,9 @@ fn an_own_first_chain_writes_the_file_the_regular_set_reads() {
         }),
         "precondition: iron's own card shows its borrow"
     );
-    assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
-    assert_eq!(auto_data(&m), vec![IRON_N.to_string()]);
-    assert_eq!(held(&m, GOLD_N, "alpha.policy"), None);
+    assert_eq!(held(&m, GOLD_N, "alpha.policy"), Some(json!("data")));
+    assert_eq!(auto_data(&m), vec![GOLD_N.to_string()]);
+    assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
 }
 
 /// N8-b (finding 3): renaming the LENDER retargets the regular set's borrow to an id the running plan does not know
@@ -5403,78 +5403,128 @@ fn a_duplicate_borrower_keeps_the_first_shares_saved_data() {
     assert!(auto_data(&m).is_empty());
 }
 
-fn pinned_iron_lends_to_steel(dir: &Path, files: &str, steel: &str) -> AppModel {
+/// Note NS15: steel reads iron's entry, which names rock's normal, so the slot-2 lock that counts is rock's, the set
+/// whose file is read (JS7's lending owner). `locked` is the set that pins slot 2: `landscape/rock` or `pbr/iron`.
+fn steel_reads_rock_through_iron(dir: &Path, files: &str, steel: &str, locked: &str) -> AppModel {
     use sdc_gui::model::sets::borrowed_normal;
     open_slot_files(dir);
     rock(dir);
+    let lock = |id: &str| {
+        if id == locked {
+            "lock = ['slot2']\n"
+        } else {
+            ""
+        }
+    };
     let m = open_saved_share(dir, files, &format!(
-        "{steel}[[sets]]\nid = 'pbr/iron'\nborrow = {{ slot2 = 'landscape/rock' }}\nlock = ['slot2']\n"
+        "{steel}[[sets]]\nid = 'pbr/iron'\nborrow = {{ slot2 = 'landscape/rock' }}\n{}[[sets]]\nid = 'landscape/rock'\n{}",
+        lock("pbr/iron"),
+        lock("landscape/rock")
     ));
     let borrows = borrowed_normal(&m);
     assert_eq!(borrows["pbr/iron"], "landscape/rock");
-    assert_eq!(borrows["armor/steel"], "pbr/iron");
-    assert!(m.slot_locked("pbr/iron", 2));
+    assert_eq!(borrows["armor/steel"], "landscape/rock");
+    assert!(m.slot_locked(locked, 2));
     m
 }
+
+const ROCK_LISTED: &str = "[project]\nauto_data = [\"landscape/rock_n.png\"]\n\n[[sets]]\nid = \"armor/steel\"\nborrow = { slot2 = \"pbr/iron\" }\n";
+const ROCK_DATA: &str =
+    "[files.'landscape/rock_n.png']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n";
 
 #[test]
 fn the_lending_slot_lock_prevents_an_automatic_data_write() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = pinned_iron_lends_to_steel(
+    let mut m = steel_reads_rock_through_iron(
         d.path(),
         "[files.'landscape/rock_n.png']\nsubtype = 'pbr_normal'\n",
         &format!("{STEEL_BORROWS}shader = 'pbr'\n"),
-    );
-    assert_eq!(
-        m.item(ROCK_N)
-            .unwrap()
-            .job
-            .as_ref()
-            .unwrap()
-            .profile
-            .alpha
-            .policy,
-        AlphaPolicy::Remove
+        "landscape/rock",
     );
     m.set_shader("armor/steel", Some(Shader::Default));
     settle(&mut m);
+    assert_eq!(
+        held(&m, ROCK_N, "alpha.policy"),
+        None,
+        "rock's slot is pinned"
+    );
     assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
     assert!(auto_data(&m).is_empty());
-    m.set_shader("pbr/iron", Some(Shader::Default));
+    m.set_slot_lock("landscape/rock", 2, false).unwrap();
+    settle(&mut m);
+    m.set_shader("armor/steel", Some(Shader::Pbr));
+    settle(&mut m);
+    m.set_shader("armor/steel", Some(Shader::Default));
     settle(&mut m);
     assert_eq!(held(&m, ROCK_N, "alpha.policy"), Some(json!("data")));
-    assert_eq!(auto_data(&m), [ROCK_N], "rock's own slot is unlocked");
+    assert_eq!(auto_data(&m), [ROCK_N], "unpinned, the same step writes it");
+}
+
+#[test]
+fn a_lock_on_the_near_lender_leaves_its_file_alone_and_the_far_file_follows_the_rule() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = steel_reads_rock_through_iron(
+        d.path(),
+        "[files.'landscape/rock_n.png']\nsubtype = 'pbr_normal'\n",
+        &format!("{STEEL_BORROWS}shader = 'pbr'\n"),
+        "pbr/iron",
+    );
+    let iron = m.sets_doc.as_ref().unwrap().entries().to_vec();
+    m.set_shader("armor/steel", Some(Shader::Default));
+    settle(&mut m);
+    assert_eq!(held(&m, IRON_N, "alpha.policy"), None, "iron's own file");
+    assert_eq!(held(&m, ROCK_N, "alpha.policy"), Some(json!("data")));
+    assert_eq!(auto_data(&m), [ROCK_N]);
+    let after = m.sets_doc.as_ref().unwrap().entries().to_vec();
+    assert_eq!(
+        after.iter().find(|e| e.id == "pbr/iron"),
+        iron.iter().find(|e| e.id == "pbr/iron"),
+        "the near lender's entry and lock are untouched"
+    );
 }
 
 #[test]
 fn the_lending_slot_lock_prevents_an_automatic_data_clear() {
     use sdc_gui::model::sets::SlotCommand;
     let d = tempfile::tempdir().unwrap();
-    let mut m = pinned_iron_lends_to_steel(
-        d.path(),
-        "[files.'pbr/iron_n.png']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n",
-        LISTED_AND_BORROWED,
-    );
-    assert_eq!(auto_data(&m), [IRON_N]);
+    let mut m = steel_reads_rock_through_iron(d.path(), ROCK_DATA, ROCK_LISTED, "landscape/rock");
+    assert_eq!(auto_data(&m), [ROCK_N]);
     m.set_slot_command("armor/steel", 2, SlotCommand::Clear)
         .unwrap();
     settle(&mut m);
-    assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
-    assert_eq!(auto_data(&m), [IRON_N]);
+    assert_eq!(held(&m, ROCK_N, "alpha.policy"), Some(json!("data")));
+    assert_eq!(auto_data(&m), [ROCK_N]);
+}
+
+#[test]
+fn a_lock_on_the_near_lender_does_not_keep_the_far_files_data() {
+    use sdc_gui::model::sets::SlotCommand;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = steel_reads_rock_through_iron(d.path(), ROCK_DATA, ROCK_LISTED, "pbr/iron");
+    assert_eq!(auto_data(&m), [ROCK_N]);
+    m.set_slot_command("armor/steel", 2, SlotCommand::Clear)
+        .unwrap();
+    settle(&mut m);
+    assert_eq!(
+        held(&m, ROCK_N, "alpha.policy"),
+        None,
+        "rock's slot is free"
+    );
+    assert!(auto_data(&m).is_empty());
+    assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
 }
 
 #[test]
 fn keep_alpha_checks_the_lending_owners_own_slot_lock() {
     use egui_kittest::kittest::{NodeT, Queryable};
     let d = tempfile::tempdir().unwrap();
-    open_slot_files(d.path());
-    rock(d.path());
-    let mut m = open_saved_share(d.path(), "", &format!("{STEEL_BORROWS}[[sets]]\nid = \"pbr/iron\"\nborrow = {{ slot2 = \"landscape/rock\" }}\nlock = [\"slot2\"]\n"));
-    assert_eq!(keep_rows(&m, IRON_N), 1);
+    let mut m = steel_reads_rock_through_iron(d.path(), "", STEEL_BORROWS, "landscape/rock");
+    assert_eq!(keep_rows(&m, ROCK_N), 1);
+    assert_eq!(keep_rows(&m, IRON_N), 0, "steel does not read iron's file");
     let why = m
-        .keep_alpha(IRON_N)
-        .expect_err("iron lends its own locked Normal slot");
-    assert!(why.contains("slot 2 of pbr/iron"), "{why}");
+        .keep_alpha(ROCK_N)
+        .expect_err("rock lends its own locked Normal slot");
+    assert!(why.contains("slot 2 of landscape/rock"), "{why}");
     m.open_problems(None);
     let mut h = keep_harness(m);
     let disabled = |h: &egui_kittest::Harness<'_, AppModel>| {
@@ -5485,12 +5535,13 @@ fn keep_alpha_checks_the_lending_owners_own_slot_lock() {
             .is_disabled()
     };
     assert!(disabled(&h));
-    h.state_mut().set_slot_lock("pbr/iron", 2, false).unwrap();
+    h.state_mut()
+        .set_slot_lock("landscape/rock", 2, false)
+        .unwrap();
     settle(h.state_mut());
     h.run();
     assert!(!disabled(&h));
 }
-
 #[test]
 fn keep_alpha_repaints_without_searching_for_a_slot_lock() {
     use egui_kittest::kittest::Queryable;

@@ -309,9 +309,10 @@ pub enum Missing {
     NoFilesLeft,
     /// An `add` or `remove` path that names no file.
     File(String),
-    /// The entry's own `borrow.slot<slot>` line, from set `from`, which fills nothing (Note JN1): set `from` is gone
-    /// (`!empty`), or (`empty`) neither it nor a set it shares that slot from in turn has a file there, or the shares
-    /// loop back. `itself`: the line names the set itself, which keeps its own file.
+    /// The entry's own `borrow.slot<slot>` line, from set `from`, which fills nothing (Note NS15): set `from` is gone
+    /// (`!empty`), or (`empty`) it exports no file there: it has none of its own and the sets it shares that slot from
+    /// in turn end with none, or the shares loop back. `itself`: the line names the set itself, which keeps its own
+    /// file.
     Borrow {
         slot: u8,
         from: String,
@@ -1786,8 +1787,35 @@ fn own_in_slot(slots: BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, 
     })
 }
 
+/// Note NS15: the file set `lender` exports for slot `n`, as (kind, item, the set that owns it): what its own entry
+/// has there. The set follows its own `borrow.slot<n>` line first, and keeps its own file when that line leads to
+/// none (a loop, a gone set, or sets with no file there). So a borrower gets the file its lender's PGPatcher entry
+/// names. `seen` holds the sets already on the walk, the borrower first. `Err(empty)`: `lender` is gone (`!empty`), or
+/// exports no file. `shared_alpha::shared_into_regular` walks the same chain and must give the same answer.
+fn lent_file(
+    lender: &str,
+    n: u8,
+    own: &impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
+    lender_borrow: &impl Fn(&str, u8) -> Option<String>,
+    seen: &mut Vec<String>,
+) -> Result<(SlotKind, String, String), bool> {
+    let folded = fold_id(lender);
+    if seen.contains(&folded) {
+        return Err(true);
+    }
+    let src = own(lender).ok_or(false)?;
+    seen.push(folded);
+    if let Some(next) = lender_borrow(lender, n) {
+        if let Ok(hit) = lent_file(&next, n, own, lender_borrow, seen) {
+            return Ok(hit);
+        }
+    }
+    own_in_slot(src, n)
+        .map(|(kind, item)| (kind, item, lender.to_string()))
+        .ok_or(true)
+}
 /// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
-/// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note JN1: a chain is followed).
+/// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
     m: &AppModel,
     v: &mut SetView,
@@ -1821,35 +1849,11 @@ fn entry_view(
         .filter(|k| !v.members.contains(k))
         .collect();
     for (slot, from) in &e.borrow {
-        // Note JN1 (B2-2): follow a lender's own borrow line to the set that owns the file; own-first, so a lender with
-        // its own file and a borrow line lends its own, as one hop did.
-        let mut seen = vec![fold_id(&v.id)];
-        let mut cur = from.clone();
-        let mut hops = 0;
-        let hit = loop {
-            let folded = fold_id(&cur);
-            if seen.contains(&folded) {
-                break Err(true);
-            }
-            seen.push(folded);
-            // A gone set on the first hop is the line's own `from` (not `empty`); further on, the chain ends empty.
-            let Some(src) = own(&cur) else {
-                break Err(hops > 0);
-            };
-            if let Some(found) = own_in_slot(src, *slot) {
-                break Ok(found);
-            }
-            match lender_borrow(&cur, *slot) {
-                Some(next) => {
-                    cur = next;
-                    hops += 1;
-                }
-                None => break Err(true),
-            }
-        };
+        let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(&v.id)]);
         match hit {
-            Ok((kind, item)) => {
-                v.slots.insert(kind, SlotFill::Borrowed { from: cur, item });
+            Ok((kind, item, owner)) => {
+                v.slots
+                    .insert(kind, SlotFill::Borrowed { from: owner, item });
             }
             Err(empty) => v.missing.push(Missing::Borrow {
                 slot: *slot,
@@ -3444,7 +3448,7 @@ impl AppModel {
             let mut slots = BTreeSet::new();
             let mut own: Option<BTreeSet<u8>> = None;
             for (k, f) in &v.slots {
-                let (SlotFill::Borrowed { item, .. }, Some(n)) = (f, k.slot_number()) else {
+                let (SlotFill::Borrowed { item, from }, Some(n)) = (f, k.slot_number()) else {
                     continue;
                 };
                 if v.filled.contains_key(&n) || kept.contains(&n) || !items.contains(item) {
@@ -3455,6 +3459,11 @@ impl AppModel {
                     .get_or_insert_with(|| self.own_slot_numbers(v))
                     .contains(&n)
                 {
+                    continue;
+                }
+                // Note NS15: a set on the chain between the sharing set and the file's owner, with its own file in that
+                // slot number, lends it instead once the far file is gone.
+                if self.chain_keeps(&views, v, n, from, except) {
                     continue;
                 }
                 slots.insert(n);
@@ -3473,6 +3482,41 @@ impl AppModel {
         lost.files.sort();
         lost.keys = files.into_iter().collect();
         lost
+    }
+
+    /// Note NS15: whether a set the share of `v` for slot `n` passes through before `owner` (not `except`, whose files
+    /// are leaving) holds a file of its own in slot number `n`, which the lender chain falls back to (`lent_file`).
+    fn chain_keeps(
+        &self,
+        views: &[SetView],
+        v: &SetView,
+        n: u8,
+        owner: &str,
+        except: &str,
+    ) -> bool {
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let entries = doc.entries();
+        let line = |id: &str| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
+        let mut seen = vec![fold_id(&v.id)];
+        let mut cur = line(&v.id);
+        while let Some(id) = cur {
+            if same_id(&id, owner) || seen.contains(&fold_id(&id)) {
+                return false;
+            }
+            seen.push(fold_id(&id));
+            if !same_id(&id, except)
+                && views
+                    .iter()
+                    .find(|s| same_id(&s.id, &id))
+                    .is_some_and(|s| self.own_slot_numbers(s).contains(&n))
+            {
+                return true;
+            }
+            cur = line(&id);
+        }
+        false
     }
 
     /// Note JN4: `pack` is a packed output that `item` is a raw map of, and every other raw map of it is in no set

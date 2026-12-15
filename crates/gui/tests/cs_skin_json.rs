@@ -57,10 +57,17 @@ fn a_skin_set_warns_only_for_the_slots_its_material_reads() {
     });
     export_and_wait(&mut m);
     let j = read_json(&out(&m, "textures/x/c.csskin.json"));
-    assert_eq!(j["textures"]["controls"], json!("textures/x/a_rfaos.dds"));
-    assert!(
-        crate::slot_links::unused_rows(&m).is_empty(),
-        "c reads a's controls"
+    // Note NS15: a lends the file its own entry names, which is b's.
+    assert_eq!(j["textures"]["controls"], json!("textures/x/b_rfaos.dds"));
+    assert_eq!(
+        j["textures"]["controls"],
+        read_json(&out(&m, "textures/x/a.csskin.json"))["textures"]["controls"],
+        "the borrower and its lender name one file"
+    );
+    assert_eq!(
+        crate::slot_links::unused_rows(&m).len(),
+        1,
+        "c reads b's file through a, so a's own pack is still unread"
     );
 
     m.edit_docs("Remove the controls borrow", None, true, |_, s| {

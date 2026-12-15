@@ -4420,39 +4420,50 @@ fn a_pack_displaced_by_a_borrow_and_mapped_to_its_default_path_is_no_collision()
     );
 }
 
+/// Note NS15 (reverses the own-first of JN1): the excluded consumer borrows slot 6 from `w`, which borrows it from `q`
+/// and still has its own pack under a legacy name. `w` lends what its own entry names, `q`'s pack, so the consumer's
+/// slot is `w`'s slot, not `w`'s own pack.
 #[test]
-fn an_excluded_borrower_names_the_pack_written_under_its_lenders_legacy_name() {
+fn an_excluded_borrower_reads_the_pack_its_lenders_entry_names() {
     let layout = LAYOUTS
         .iter()
         .find(|l| l.out_name == "w_rmaos.dds")
         .unwrap();
     let d = tempfile::tempdir().unwrap();
     let mut m = layout_project(d.path(), layout);
-    // Export the consumer's albedo before giving it the borrow and leaving it out.
-    m.export_group("Consumer");
-    if m.review.is_some() {
-        m.export_from_review();
-    }
-    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.edit_docs("Legacy name and borrow", None, true, |_, s| {
         s.set_txst("textures/t/w", None);
         s.set_output_name("textures/t/w", Some("w"));
         s.set_borrow(CONSUMER, 6, Some("textures/t/w"));
     });
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    let written = r"textures\t\w_rmaos.dds";
-    assert!(!m.export_root().join("textures/t/w_rmaos.dds").exists());
-    let (entry, notes) = exported_entry(&mut m, r"c\con.dds");
-    let entry = entry.unwrap_or_else(|| panic!("consumer missing: {notes}"));
-    assert_eq!(
-        entry["slot6"],
-        json!(written),
-        "the excluded consumer's pack"
-    );
-    let named = entry["slot6"].as_str().unwrap().replace('\\', "/");
-    assert!(m.export_root().join(named).is_file(), "{notes}");
+    let all = views(&m);
+    let rmaos = |id: &str| {
+        all.iter()
+            .find(|v| v.id == id)
+            .and_then(|v| v.slots.get(&SlotKind::Rmaos).cloned())
+    };
+    assert!(matches!(
+        rmaos("textures/t/w"),
+        Some(SlotFill::Borrowed { from, .. }) if from == "textures/s/q"
+    ));
+    assert_eq!(rmaos(CONSUMER), rmaos("textures/t/w"));
+    // Without the lender's own borrow, its own pack is what both name.
+    m.edit_docs("The lender stops borrowing", None, true, |_, s| {
+        s.set_borrow("textures/t/w", 6, None);
+    });
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let all = views(&m);
+    let rmaos = |id: &str| {
+        all.iter()
+            .find(|v| v.id == id)
+            .and_then(|v| v.slots.get(&SlotKind::Rmaos).cloned())
+    };
+    assert!(matches!(
+        rmaos(CONSUMER),
+        Some(SlotFill::Borrowed { from, .. }) if from == "textures/t/w"
+    ));
 }
-
 // ---- Task 15a fix round 4 (ruling 3b-F21): a member pick stores only a settled path ----
 
 /// The reason a From another set row gives while the plan is out (ruling 3b-F21).

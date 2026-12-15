@@ -756,10 +756,10 @@ fn views_after_a_partial_equal_a_fresh_build() {
     m.invalidate_views();
     assert_eq!(*spliced, *views(&m));
 
-    // Note JN1 (t1): a loop of shares through the splice path. The leaf shares slot 3 from the odd set, which shares
-    // it from the wall, whose own line names the odd set again. The wall lends its own glow (own-first) until it is
-    // a diffuse; then the walk from the leaf meets the odd set twice and stops. The splice ends and equals a full
-    // build.
+    // Notes JN1 (t1), NS15: a loop of shares through the splice path. The leaf shares slot 3 from the odd set, which
+    // shares it from the wall, whose own line names the odd set again. The loop closes at the wall, which keeps its
+    // own glow, so the odd set and the leaf name it too, until it is a diffuse; then none of the three has a glow. The
+    // splice ends and equals a full build, and the borrower always names what its lender names.
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), wall);
     decided(&mut m, WALL, Subtype::Glow);
@@ -775,6 +775,8 @@ fn views_after_a_partial_equal_a_fresh_build() {
         view_of(&m, "landscape/leaf").slots.get(&SlotKind::Emissive),
         Some(SlotFill::Borrowed { from, item }) if from == "landscape/wall" && *item == WALL
     ));
+    let glow = |m: &AppModel, id: &str| view_of(m, id).slots.get(&SlotKind::Emissive).cloned();
+    assert_eq!(glow(&m, "landscape/leaf"), glow(&m, "landscape/odd"));
     m.decide(WALL, Answer::Subtype(Subtype::Diffuse));
     let (partials, _full) = collect(&mut m, 1, 1);
     assert!(
@@ -796,6 +798,7 @@ fn views_after_a_partial_equal_a_fresh_build() {
         leaf.slots,
         leaf.missing
     );
+    assert_eq!(glow(&m, "landscape/leaf"), glow(&m, "landscape/odd"));
     m.invalidate_views();
     assert_eq!(*spliced, *views(&m));
 }

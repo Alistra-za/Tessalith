@@ -275,7 +275,7 @@ slot4 = "textures/b/cape_p.dds""#,
         ],
     );
     warns(&m, x);
-    m.edit_docs("Read the displaced pack", None, true, |_, s| {
+    m.edit_docs("Read the lender's pack", None, true, |_, s| {
         s.set_borrow(y, 6, Some(x))
     });
     idle(&mut m);
@@ -284,14 +284,27 @@ slot4 = "textures/b/cape_p.dds""#,
         .find(|(v, _)| v.id == y)
         .unwrap()
         .1;
+    // Note NS15: x lends the pack its own entry names, which is b's; its own displaced pack is read by nobody.
+    let lender = written_json_entries(&m)
+        .into_iter()
+        .find(|(v, _)| v.id == x)
+        .unwrap()
+        .1;
     assert_eq!(
         entry.slots.get(&6).map(String::as_str),
-        Some(r"textures\x\cape_rmaos.dds"),
+        Some(r"textures\pbr\b\cape_rmaos.dds"),
         "{entry:?}"
     );
-    if !unused_rows(&m).is_empty() {
-        unexpected.push("W4 chained reader and borrower with no own file");
-    }
+    assert_eq!(
+        entry.slots.get(&6),
+        lender.slots.get(&6),
+        "the lender and its reader name one file"
+    );
+    assert_eq!(
+        unused_rows(&m).len(),
+        1,
+        "x's own displaced pack is read by nobody"
+    );
     assert!(unexpected.is_empty(), "{unexpected:?}");
     let blocks = export_blocks(&m);
     if blocks.is_empty() {
@@ -305,7 +318,7 @@ slot4 = "textures/b/cape_p.dds""#,
             .iter()
             .find(|e| e["match1"] == r"y\cape.dds")
             .unwrap();
-        assert_eq!(written["slot6"], json!(r"textures\x\cape_rmaos.dds"));
+        assert_eq!(written["slot6"], json!(r"textures\pbr\b\cape_rmaos.dds"));
     } else {
         assert!(
             blocks
@@ -2130,13 +2143,12 @@ fn a_borrow_cycle_fills_nothing_and_a_self_borrow_keeps_its_own_file() {
     );
 }
 
-/// Note JN1 (planner's call): a lender holding its own file and a borrow line for the same slot lends its own file,
-/// as a single hop did before the follow. Its own card shows the borrow.
+/// Note NS15 (reverses JN1's own-first): a lender holding its own file and a borrow line for the same slot lends the
+/// file its own entry exports, the borrowed one. Its own card shows the borrow, and so does the borrower's.
 #[test]
-fn a_lender_with_its_own_file_and_a_borrow_line_lends_its_own() {
+fn a_lender_with_its_own_file_and_a_borrow_lends_the_borrowed_file() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock02_opened(d.path(), false, true);
-    let normal = key_of(&m, "rock01_normal.png");
     let n02 = key_of(&m, "rock02_n.png");
     m.edit_docs("t", None, true, |_, s| {
         s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
@@ -2150,13 +2162,28 @@ fn a_lender_with_its_own_file_and_a_borrow_line_lends_its_own() {
     ));
     assert!(matches!(
         view(&views, "landscape/leaf").slots.get(&SlotKind::Normal),
-        Some(SlotFill::Borrowed { from, item }) if from == "landscape/rock01" && *item == normal
+        Some(SlotFill::Borrowed { from, item }) if from == "landscape/rock02" && *item == n02
     ));
+}
+
+/// Note NS15: the chip a borrower shows is the file its lender exports, so dragging it onto another set is accepted
+/// and the new borrow names the borrowed file's set.
+#[test]
+fn a_dropped_chip_whose_lender_has_its_own_file_and_a_borrow_is_accepted() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+        s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    let views = set_views(&m);
     let SlotShown::Borrowed { from, item } =
         slot_shown(view(&views, "landscape/leaf"), SlotKind::Normal)
     else {
-        panic!("leaf shows the lender's own normal")
+        panic!("leaf shows the lender's exported normal")
     };
+    assert_eq!(from, "landscape/rock02");
     assert_eq!(
         m.drop_borrow(item, from, "landscape/odd"),
         Ok(BorrowOutcome::Joined)
@@ -2169,6 +2196,32 @@ fn a_lender_with_its_own_file_and_a_borrow_line_lends_its_own() {
     );
 }
 
+/// Note NS15: the PGPatcher entry of a lender and the view of its borrower name one file.
+#[test]
+fn a_lenders_entry_and_its_borrowers_view_name_the_same_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+        s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    let entries = sdc_gui::model::pbr_export::json_entries(&m);
+    let lender = entries
+        .iter()
+        .find(|(v, _)| v.id == "landscape/rock01")
+        .map(|(v, _)| v.slots.get(&SlotKind::Normal).cloned())
+        .expect("rock01 writes an entry");
+    let borrower = view(&set_views(&m), "landscape/leaf")
+        .slots
+        .get(&SlotKind::Normal)
+        .cloned();
+    assert!(
+        matches!(lender, Some(SlotFill::Borrowed { .. })),
+        "{lender:?}"
+    );
+    assert_eq!(lender, borrower);
+}
 /// Final wave Group 2 (review Important 3, Q5 b): rock01 owns a normal and borrows rock02's into its Normal slot, and
 /// its own normal still converts (leaf could borrow it). The Output files list is what the set's own members write, so
 /// the displaced normal is listed after the ordered slot pass, under its slot kind.
@@ -3244,9 +3297,10 @@ fn deleting_a_lender_with_its_own_file_and_a_share_line_hands_its_own_file() {
     undo_restores(&mut m, &before);
 }
 
-/// Note JN4 (final review Important 2): rock01 owns its normal and has a hand-edited share line for slot 2 to rock02,
-/// so its card shows rock02's normal. When rock02's normal leaves, rock01's own file fills the slot again, so the
-/// toast does not call rock01's slot empty.
+/// Note JN4 (final review Important 2), NS15: rock01 owns its normal and has a hand-edited share line for slot 2 to
+/// rock02, so its card shows rock02's normal, and so does leaf's, which shares from rock01. When rock02's normal
+/// leaves, rock01's own file fills the slot again, and leaf reads it: the toast calls neither slot empty.
+/// A second case: when rock01's own normal leaves instead, leaf keeps rock02's file and the toast stays silent.
 #[test]
 fn removing_a_file_a_set_shares_over_its_own_does_not_call_that_slot_empty() {
     let d = tempfile::tempdir().unwrap();
@@ -3265,12 +3319,41 @@ fn removing_a_file_a_set_shares_over_its_own_does_not_call_that_slot_empty() {
         view(&set_views(&m), "landscape/rock01")
             .slots
             .get(&SlotKind::Normal),
-        Some(&SlotFill::Own { item: normal })
+        Some(&SlotFill::Own {
+            item: normal.clone()
+        })
     );
+    assert!(matches!(
+        view(&set_views(&m), "landscape/leaf").slots.get(&SlotKind::Normal),
+        Some(SlotFill::Borrowed { from, item }) if from == "landscape/rock01" && *item == normal
+    ));
     let named: Vec<String> = m
         .messages
         .entries()
         .filter(|e| e.text.starts_with("rock02_n.png"))
+        .map(|e| e.text.clone())
+        .collect();
+    assert!(named.is_empty(), "{named:?}");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let normal = key_of(&m, "rock01_normal.png");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+        s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    m.remove_member("landscape/rock01", &normal).unwrap();
+    idle(&mut m);
+    // The file goes to leaf, which shared rock01's slot (JN5), so leaf keeps a normal.
+    assert!(view(&set_views(&m), "landscape/leaf")
+        .slots
+        .get(&SlotKind::Normal)
+        .is_some_and(SlotFill::is_filled));
+    let named: Vec<String> = m
+        .messages
+        .entries()
+        .filter(|e| e.text.contains("that slot is empty"))
         .map(|e| e.text.clone())
         .collect();
     assert!(named.is_empty(), "{named:?}");
