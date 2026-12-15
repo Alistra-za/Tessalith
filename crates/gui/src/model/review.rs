@@ -63,10 +63,10 @@ pub struct Review {
     /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
     /// closing Review drops it, and so do opening it again for any other reason and another Export click.
     pub(crate) intent: Option<super::ExportIntent>,
-    /// Note NW8: the plan generation Export was last drawn enabled over.
-    pub(crate) presented: Option<u64>,
+    /// Note NW8: the rows Export was last drawn enabled over.
+    pub(crate) presented: Option<super::RowsRev>,
     /// Note NW8: `presented` as it was before the frame the primary button went down on Export, until its release.
-    pub(crate) pressed: Option<u64>,
+    pub(crate) pressed: Option<super::RowsRev>,
 }
 
 /// Note NW8: the gate's reason while a plan runs.
@@ -1973,7 +1973,7 @@ impl AppModel {
         // Ruling 3c-35: confirmed for the scope Review showed at the press (`press_refused`: the same as now).
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
-            plan: press.plan,
+            rows: press.rows,
             write_only: self.write_only(),
             reencode_all: self.reencode_all,
             nif_paths,
@@ -1982,16 +1982,17 @@ impl AppModel {
     }
 
     /// The front half of Review's Export (`how` keeps the scope and the plan it was confirmed for), also run when a
-    /// scan-finished read it waited for lands. Note NW8: it writes only the plan whose rows Review showed at the press;
-    /// a press during a plan, or one that meets a newer plan, writes nothing and the user presses again over the new
-    /// rows. Only a scan-finished read (AF4) is waited for, and the plan stamp is checked again when it lands.
+    /// mesh read it waited for lands. Note NW8: it writes only the plan whose rows Review showed at the press; a press
+    /// during a plan, or one that meets a newer plan, writes nothing and the user presses again over the new rows. Only
+    /// a mesh read (AF4) is waited for, and the press is checked again when it lands (`run_continue` compares the
+    /// edits too).
     pub(super) fn continue_review(&mut self, how: Continue) {
         if self.refuse_failed_export_plan() {
             self.intent_dropped(how.carries_intent());
             return;
         }
-        let Continue::Review { plan, .. } = &how;
-        if *plan != Some(self.generation) || self.planning.is_some() {
+        let Continue::Review { rows, .. } = &how;
+        if rows.map(|r| r.plan) != Some(self.generation) || self.planning.is_some() {
             self.plan_changed_dropped();
             self.intent_dropped(how.carries_intent());
             return;

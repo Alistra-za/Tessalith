@@ -12,7 +12,7 @@ use sdc_gui::model::fields::{
     field_view, hidden_reason, weighting_option_lock, BC1_CHANNEL_PACKED_LOCK, BC1_WEIGHTING,
     BC1_WEIGHTING_OPTIONS, PERCEPTUAL_HOVER, WEIGHTING,
 };
-use sdc_gui::model::{AppModel, Dialog};
+use sdc_gui::model::{AppModel, Dialog, DocKind};
 use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -1258,4 +1258,56 @@ fn reload_drops_a_queued_weighting() {
     assert_eq!(m.history.undo.len(), 0, "the follow-up made a step");
     assert!(!m.is_dirty());
     assert_eq!(m.project.as_ref().unwrap().text(), read);
+}
+
+/// Note NW8: the other reloads of `sdc.toml`, the save-conflict dialog's Reload from disk and the focus return's, drop
+/// the queued follow-up as `reload_documents` does.
+#[test]
+fn every_reload_from_disk_drops_a_queued_weighting() {
+    for dialog in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_with(d.path(), None);
+        as_format(&mut m, ROCK, Format::Bc1);
+        m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
+        idle(&mut m);
+        m.save().unwrap();
+        let toml = m.root.clone().unwrap().join("sdc.toml");
+        let on_disk = std::fs::read_to_string(&toml).unwrap() + "# by another editor\n";
+        m.hold_plan_results = true;
+        m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+        if dialog {
+            std::fs::write(&toml, &on_disk).unwrap();
+            assert!(m.save().is_err(), "guard: the save meets the edit on disk");
+            m.resolve_external_change(DocKind::SdcToml, false);
+        } else {
+            // Saved, so nothing is unsaved and the focus return takes the other editor's text at once.
+            m.save().unwrap();
+            std::fs::write(&toml, &on_disk).unwrap();
+            assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+        }
+        assert_eq!(m.project.as_ref().unwrap().text(), on_disk, "guard");
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        let mut held = vec![];
+        let current = m.generation();
+        while !held.iter().any(|x| {
+            matches!(x, sdc_gui::worker::WorkerMsg::Planned { generation, .. } if *generation == current)
+        }) {
+            m.poll();
+            held.extend(m.take_held());
+            assert!(std::time::Instant::now() < end, "the plan never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for x in held {
+            m.handle_held(x);
+        }
+        m.hold_plan_results = false;
+        idle(&mut m);
+        assert_eq!(
+            m.project.as_ref().unwrap().text(),
+            on_disk,
+            "dialog {dialog}: the dropped pick was written"
+        );
+        assert_eq!(m.history.undo.len(), 0, "dialog {dialog}");
+        assert!(!m.is_dirty());
+    }
 }

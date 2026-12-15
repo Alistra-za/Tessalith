@@ -242,8 +242,8 @@ enum Act {
     AcceptAll,
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
-    /// Note NW8: the plan generation of the rows the press was made over (`ExportPress::plan`).
-    Export(Option<u64>),
+    /// Note NW8: the rows the press was made over (`ExportPress::rows`).
+    Export(Option<crate::model::RowsRev>),
     Close,
     OptOut(bool),
 }
@@ -928,7 +928,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             // Note FC8: a focused field commits on the press; the release exports.
                             super::blur_on_press(ui, r.rect);
                             // Note NW8: this frame's rows were not on screen yet when its input was made.
-                            presented = Some(m.generation());
+                            presented = Some(m.rows_rev());
                             let (down, held) =
                                 ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
                             // A tap (press and release in one frame) is already a click, not a held button.
@@ -1207,9 +1207,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }),
         // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
         // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
-        Some(Act::Export(plan)) => {
+        Some(Act::Export(rows)) => {
             let mut press = model.export_press();
-            press.plan = plan;
+            press.rows = rows;
             let nif_paths = writes.nif_paths();
             super::after_commit(ui.ctx(), model, move |m| {
                 m.review_export_pressed(press, nif_paths)

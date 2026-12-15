@@ -3261,6 +3261,140 @@ fn every_kind_of_press_writes_only_rows_that_were_drawn() {
     }
 }
 
+fn json_at(d: &std::path::Path, name: &str) -> bool {
+    d.join("export/PBRNIFPatcher")
+        .join(format!("{name}.json"))
+        .is_file()
+}
+
+/// Review and the JSON editor open on the PBR fixture, the JSON file name field focused and `name` typed into it.
+fn typing_a_json_name(d: &std::path::Path, name: &str) -> Harness<'static, AppModel> {
+    let mut m = support::pbr_opened_chosen_decided(d);
+    m.set_json_name("old");
+    m.open_review();
+    m.open_json_editor();
+    let mut h = harness_sized(m, egui::vec2(1600.0, 1000.0));
+    settle(&mut h);
+    h.get_by_label("JSON file name").click();
+    h.run();
+    if !name.is_empty() {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(name.into()));
+        h.run();
+    }
+    assert!(h.get_by_label("JSON file name").is_focused(), "guard");
+    h
+}
+
+/// A pointer click on Review's Export: press and release in one frame (a tap), or a frame apart.
+fn click_reviews_export(h: &mut Harness<'static, AppModel>, one_frame: bool) {
+    let text = h.state().review_button_text();
+    let pos = h.get_by_label(&text).rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if !one_frame {
+            h.step();
+        }
+    }
+    h.step();
+    h.step();
+    settle(h);
+}
+
+/// Note NW8: the press itself commits the JSON name being typed. That edit starts no plan, but it moves the file the
+/// export writes, so the press writes nothing and says so; the next press, over the new name, exports.
+#[test]
+fn a_press_that_commits_the_json_name_never_writes_the_new_file() {
+    for one_frame in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_json_name(d.path(), "fresh");
+        let generation = h.state().generation();
+        click_reviews_export(&mut h, one_frame);
+        let m = h.state();
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().json_name().as_deref(),
+            Some("fresh"),
+            "the press committed the name"
+        );
+        assert_eq!(m.generation(), generation, "guard: the name plans nothing");
+        assert!(
+            m.export.summary.is_none() && !json_at(d.path(), "fresh"),
+            "one frame {one_frame}: a file name that was never on screen was written"
+        );
+        assert!(
+            m.status_line.contains("press Export again"),
+            "{}",
+            m.status_line
+        );
+        click_reviews_export(&mut h, one_frame);
+        assert!(json_at(d.path(), "fresh") && !json_at(d.path(), "old"));
+    }
+}
+
+/// Note NW8 (controls): a focused name left as it was, and a name committed and drawn before the press, cost no extra
+/// press.
+#[test]
+fn a_press_over_an_unchanged_or_shown_json_name_exports_at_once() {
+    for (typed, want) in [("", "old"), ("fresh", "fresh")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_json_name(d.path(), typed);
+        if !typed.is_empty() {
+            h.key_press(egui::Key::Enter);
+            h.run();
+        }
+        click_reviews_export(&mut h, false);
+        assert!(json_at(d.path(), want), "{want}: {}", h.state().status_line);
+    }
+}
+
+/// Note NW8: a press over a landed plan waits for the mesh read that plan started. A source changed meanwhile stops it
+/// when the read lands, as one that waited for a scan-finished read; the next press exports the new source.
+#[test]
+fn a_press_waiting_for_the_plans_own_mesh_read_checks_the_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let _read = support::scan_read_pending(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.open_review();
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !m.votes_pending() {
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        if !m.votes_pending() {
+            m.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(std::time::Instant::now() < end, "the plan never landed");
+    }
+    m.hold_plan_results = false;
+    assert!(m.review_gate().is_ok(), "guard: {:?}", m.review_gate());
+    let g = m.generation();
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    support::colour(&d.path().join("textures/g/a.png"), 200);
+    land_the_read(&mut m);
+    assert!(
+        m.export.running.is_none(),
+        "the press wrote over a changed source"
+    );
+    assert_eq!(m.generation(), g + 1, "one plan for the changed source");
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.export.summary.is_none() && nothing_written(d.path()));
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/g/a.dds"));
+}
+
 /// Poll until the scan-finished read lands, which delivers the press that waits for it (AF4).
 fn land_the_read(m: &mut AppModel) {
     let end = std::time::Instant::now() + Duration::from_secs(60);

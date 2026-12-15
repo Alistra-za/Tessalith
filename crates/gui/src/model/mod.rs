@@ -502,11 +502,11 @@ enum Continue {
     /// R3: Review's Export: the guards and the Review gate again, then the export (undecided textures skipped).
     /// Ruling 3c-35: `scope_rev` is the scope the user confirmed it for; a different one when it runs drops it.
     /// Note LY: `intent` is the overwrite Review held at the press, moved into this click, so dropping the click
-    /// drops its approvals. Note NW8: `plan` is `ExportPress::plan`; `write_only` and `reencode_all` are the model's
-    /// at the press, since an edit that plans nothing can add files to the run through either.
+    /// drops its approvals. Note NW8: `rows` is `ExportPress::rows`; `write_only` and `reencode_all` are the model's
+    /// at the press.
     Review {
         scope_rev: u64,
-        plan: Option<u64>,
+        rows: Option<RowsRev>,
         write_only: Option<BTreeSet<String>>,
         reencode_all: bool,
         nif_paths: Vec<PathBuf>,
@@ -784,15 +784,25 @@ pub(crate) struct PickKey {
 /// A click or key's action that waits a frame for a text field to commit (Note FC8).
 pub type AfterCommit = Box<dyn FnOnce(&mut AppModel)>;
 
+/// Note NW8: what Review's rows describe: the plan they came from, and the project edits made so far, since an edit
+/// that starts no plan can still change what the export writes (the PGPatcher JSON's file name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowsRev {
+    /// `AppModel::generation`.
+    plan: u64,
+    /// `AppModel::doc_edits`.
+    edits: u64,
+}
+
 /// Ruling 3c-38: what an Export button saw when it fired (`AppModel::export_press`). A click the UI defers a frame
 /// (`ui::after_commit`) carries it into the model call, which drops the click when the scope moved meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportPress {
     /// `AppModel::scope_rev` at the press.
     scope_rev: u64,
-    /// Note NW8: the `AppModel::generation` of the rows the press was made over; Review's Export writes only while it
-    /// is still the plan's, and never for `None` (a click whose press was not on an enabled Export).
-    pub(crate) plan: Option<u64>,
+    /// Note NW8: the `AppModel::rows_rev` of the rows the press was made over; Review's Export writes only while it is
+    /// still the model's, and never for `None` (a click whose press was not on an enabled Export).
+    pub(crate) rows: Option<RowsRev>,
 }
 
 /// E3: the whole project's keyed header terms and the keys they were read under.
@@ -1210,6 +1220,9 @@ pub struct AppModel {
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
     reencode_follow: Option<String>,
+    /// Note NW8: the edits that changed a project document so far (`record_step`). Not the documents' revisions, which
+    /// an equal write moves too.
+    doc_edits: u64,
     /// A Save report write is on a worker (AG130); the app keeps frames coming until it lands.
     pub report_saving: bool,
     /// "Show all in Meshes" asked for this texture (normalised scan path); app.rs switches the view (Note GC).
@@ -1659,6 +1672,7 @@ impl AppModel {
             held_pins: Vec::new(),
             follow_ids: 0,
             reencode_follow: None,
+            doc_edits: 0,
             report_saving: false,
             show_in_meshes: None,
             show_mesh: None,
@@ -2211,16 +2225,16 @@ impl AppModel {
             // DECISIONS AF4: an Export (the header's or Review's) clicked during this scan-finished read starts now,
             // never on a later plan. E3: this branch re-planned nothing and handed nothing over, so the read it ends
             // is the settle.
-            self.deliver_queued(true);
+            self.deliver_queued();
         }
     }
 
     /// What waited for a landing (`export_after_plan`, Review's `Continue`, the armed write) is delivered here, from
-    /// the plan that really settles (`finish_plan`) or the scan-finished read that changed nothing (`votes_landed`;
-    /// `read`). All three are taken together, so a leftover one cannot fire on a later, unrelated plan. Ruling 3c-37
+    /// the plan that really settles (`finish_plan`) or the scan-finished read that changed nothing (`votes_landed`).
+    /// All three are taken together, so a leftover one cannot fire on a later, unrelated plan. Ruling 3c-37
     /// (audit 08f-1): an open dialog drops them all with one warning. Otherwise the export the user clicked wins, then
     /// Review's, and the armed write goes through `write_gate` (`settle_queued`) once nothing is pending.
-    fn deliver_queued(&mut self, read: bool) {
+    fn deliver_queued(&mut self) {
         if !self.full_plan_pending() && !self.plan_failed {
             self.expand_scope_hosts();
         }
@@ -2239,13 +2253,10 @@ impl AppModel {
             self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
             // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
             self.export_go_with(intent);
-        } else {
-            match continued {
-                // A plan may still be in flight, or sources changed: the same front half as Review's Export.
-                Some(how) if read => self.continue_review(how),
-                Some(how) => self.run_continue(how),
-                None => {}
-            }
+        } else if let Some(how) = continued {
+            // A plan may still be in flight, or sources changed during the wait: the same front half as Review's
+            // Export, whichever read it waited for (Note NW8).
+            self.continue_review(how);
         }
         if !self.full_plan_pending() {
             self.settle_queued();
@@ -3268,7 +3279,15 @@ impl AppModel {
     pub fn export_press(&self) -> ExportPress {
         ExportPress {
             scope_rev: self.scope_rev,
-            plan: Some(self.generation),
+            rows: Some(self.rows_rev()),
+        }
+    }
+
+    /// What Review's rows describe now (Note NW8).
+    pub(crate) fn rows_rev(&self) -> RowsRev {
+        RowsRev {
+            plan: self.generation,
+            edits: self.doc_edits,
         }
     }
 
@@ -3866,7 +3885,7 @@ impl AppModel {
         match how {
             Continue::Review {
                 scope_rev,
-                plan,
+                rows,
                 write_only,
                 reencode_all,
                 nif_paths,
@@ -3884,9 +3903,10 @@ impl AppModel {
                     self.intent_dropped(carried);
                     return;
                 }
-                // Note NW8: any plan since the press may have changed the rows it was made over, and so may Include
-                // in export or Re-encode every output during the wait. Not the live preview: currency moves it alone.
-                if plan != Some(self.generation)
+                // Note NW8: any plan or edit since the press may have changed what it was made over, and so may
+                // Include in export or Re-encode every output during the wait. Not the live preview: currency moves it
+                // alone.
+                if rows != Some(self.rows_rev())
                     || reencode_all != self.reencode_all
                     || write_only != self.write_only()
                 {
@@ -3916,7 +3936,7 @@ impl AppModel {
                 if self.votes_pending.is_some() {
                     self.continue_after_plan = Some(Continue::Review {
                         scope_rev,
-                        plan,
+                        rows,
                         write_only,
                         reencode_all,
                         nif_paths,
@@ -3988,6 +4008,7 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
+            self.drop_follow_ups();
             self.drop_undo_note();
             self.history.clear();
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -4866,7 +4887,7 @@ impl AppModel {
             self.counts_status();
         }
         // E3: this is the plan that really settles (every re-plan above returned early).
-        self.deliver_queued(false);
+        self.deliver_queued();
     }
 
     /// Audit 08f-1: an export queued behind a plan never starts over an open question (its answer could open
@@ -5496,6 +5517,7 @@ impl AppModel {
             follow,
         });
         self.auto_replans = 0;
+        self.doc_edits += 1;
         Some(files_edit)
     }
 
@@ -7053,22 +7075,13 @@ impl AppModel {
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
-        // Note NW8: a queued preset pin, held or not, outlives the reload when the switch it belongs to is the preset
-        // the reloaded document holds (the switch was saved).
-        let mut pins = self.take_pins();
-        pins.append(&mut self.held_pins);
-        self.follow.clear();
-        self.reencode_follow = None;
         if let Some(p) = self.project.as_mut() {
             p.reload();
         }
-        let saved = self.project.as_ref().and_then(|p| p.preset());
-        self.follow.extend(pins.into_iter().filter(
-            |(f, _)| matches!(f, history::Follow::PresetPin { preset, .. } if *preset == saved),
-        ));
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }
+        self.drop_follow_ups();
         self.ignored_by_plan = false;
         self.drop_undo_note();
         self.history.clear();
@@ -7078,6 +7091,20 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.replan();
+    }
+
+    /// Note NW8, after every reload from disk: what the dropped edits queued for the next plan must not write onto the
+    /// document just read. A queued preset pin, held or not, outlives the reload when the switch it belongs to is the
+    /// preset that document holds (the switch was saved).
+    fn drop_follow_ups(&mut self) {
+        let mut pins = self.take_pins();
+        pins.append(&mut self.held_pins);
+        self.follow.clear();
+        self.reencode_follow = None;
+        let saved = self.project.as_ref().and_then(|p| p.preset());
+        self.follow.extend(pins.into_iter().filter(
+            |(f, _)| matches!(f, history::Follow::PresetPin { preset, .. } if *preset == saved),
+        ));
     }
 
     /// Note IO1: one Messages line for the removed PGPatcher keys the project's last load dropped from memory.
@@ -7187,6 +7214,7 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    self.drop_follow_ups();
                     self.drop_undo_note();
                     self.history.clear();
                     // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -7210,6 +7238,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.drop_follow_ups();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear();
