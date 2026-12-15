@@ -476,19 +476,32 @@ fn rename_inputs_on_a_read_only_sdc_toml_moves_nothing() {
 /// Note NW9: the dialog says why Apply is off when the file it would write is read-only.
 #[test]
 fn the_plan_names_a_read_only_file_in_both_modes() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = pbr_opened(d.path());
-    select_members(&mut m, ROCK);
-    m.open_rename(RenameMode::Inputs);
-    dialog(&mut m).recipe.prefix = "steel_".into();
-    assert!(plan(&m).can_apply(), "premise: writable");
-    let bad = d.path().join("bad");
-    std::fs::create_dir_all(&bad).unwrap();
-    std::fs::write(bad.join("sdc.toml"), "this is = = not toml\n").unwrap();
-    m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
-    let p = plan(&m);
-    assert!(p.error.is_some(), "{:?}", p.rows);
-    assert!(!p.can_apply());
+    // Inputs: the message names the read-only file, or both.
+    for (project_bad, sets_bad, want) in [
+        (true, false, "sdc.toml is read-only"),
+        (false, true, "sdc-project.toml is read-only"),
+        (true, true, "sdc.toml and sdc-project.toml are read-only"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        select_members(&mut m, ROCK);
+        m.open_rename(RenameMode::Inputs);
+        dialog(&mut m).recipe.prefix = "steel_".into();
+        assert!(plan(&m).can_apply(), "premise: writable");
+        let bad = d.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        if project_bad {
+            std::fs::write(bad.join("sdc.toml"), "this is = = not toml\n").unwrap();
+            m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
+        }
+        if sets_bad {
+            std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+        }
+        let p = plan(&m);
+        assert_eq!(p.error.as_deref(), Some(want), "{:?}", p.rows);
+        assert!(!p.can_apply());
+    }
 
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_leaf(d.path());
@@ -501,7 +514,12 @@ fn the_plan_names_a_read_only_file_in_both_modes() {
     std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
     m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
     let p = plan(&m);
-    assert!(p.error.is_some(), "{:?}", p.rows);
+    assert_eq!(
+        p.error.as_deref(),
+        Some("sdc-project.toml is read-only"),
+        "{:?}",
+        p.rows
+    );
     assert!(!p.can_apply());
     let recipe = m.last_recipe.clone();
     assert!(!m.apply_rename());

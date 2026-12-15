@@ -130,7 +130,8 @@ impl RenameRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenamePlan {
     pub rows: Vec<RenameRow>,
-    /// The recipe itself is wrong (an invalid pattern); nothing applies.
+    /// Nothing applies: the recipe is wrong (an invalid pattern, no rows) or a file the rename writes is read-only
+    /// (rows kept; Note NW9).
     pub error: Option<String>,
 }
 
@@ -237,10 +238,8 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         }
     };
     let sets_read_only = m.sets_doc.as_ref().is_some_and(|s| s.read_only());
-    let read_only = match d.mode {
-        RenameMode::Inputs => m.project.as_ref().is_some_and(|p| p.read_only()) || sets_read_only,
-        RenameMode::Outputs => sets_read_only,
-    };
+    let project_read_only =
+        d.mode == RenameMode::Inputs && m.project.as_ref().is_some_and(|p| p.read_only());
     let rows = match d.mode {
         RenameMode::Inputs => {
             let mut rows = input_rows(m, d, re.as_ref());
@@ -258,10 +257,12 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         }
     };
     // Note NW9: the rows stay, so the user sees what would change; Apply is off and the dialog says why.
-    let error = read_only.then(|| match d.mode {
-        RenameMode::Inputs => "sdc.toml or sdc-project.toml is read-only".to_string(),
-        RenameMode::Outputs => super::sets::READ_ONLY.to_string(),
-    });
+    let error = match (project_read_only, sets_read_only) {
+        (true, true) => Some("sdc.toml and sdc-project.toml are read-only".to_string()),
+        (true, false) => Some("sdc.toml is read-only".to_string()),
+        (false, true) => Some(super::sets::READ_ONLY.to_string()),
+        (false, false) => None,
+    };
     RenamePlan { rows, error }
 }
 
