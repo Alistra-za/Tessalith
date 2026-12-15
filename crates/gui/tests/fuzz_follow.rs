@@ -266,6 +266,34 @@ fn a_typed_fuzz_map_beside_an_f_keeps_its_own_name_in_the_gui() {
     );
 }
 
+/// Note NW9: picking the shader a set already has is no edit, so the sub-type follow-up does not type the untyped
+/// fuzz map or add an undo step.
+#[test]
+fn picking_the_shader_a_set_already_has_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open_with_hook(
+        d.path(),
+        &["rock01_roughness.png", "rock01_fuzz.png"],
+        "",
+        AcceptSuggestions::None,
+        |_| {
+            std::fs::write(
+                d.path().join("sdc-project.toml"),
+                "[[sets]]\nid = \"m/rock01\"\nshader = \"pbr\"\n",
+            )
+            .unwrap();
+        },
+    );
+    assert_eq!(subtype(&m, FUZZ), None, "premise: the fuzz map is untyped");
+    let text = m.project.as_ref().unwrap().text();
+    let steps = m.history.undo.len();
+    m.set_shader("m/rock01", Some(Shader::Pbr));
+    idle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+    assert_eq!(subtype(&m, FUZZ), None);
+    assert_eq!(m.history.undo.len(), steps);
+}
+
 /// Fuzz-18: High, Auto reads PBR (nothing recorded on the fuzz map), then an explicit Glow: the fuzz map is unused.
 #[test]
 fn high_auto_pbr_then_an_explicit_glow_leaves_the_fuzz_map_unused() {

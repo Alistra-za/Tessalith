@@ -4650,6 +4650,17 @@ impl AppModel {
         if !self.sets_editable() {
             return;
         }
+        // Note NW9: the same pick is no edit, so the sub-type follow-up below must not run either.
+        if shader.is_some()
+            && self.sets_doc.as_ref().and_then(|d| {
+                d.entries()
+                    .iter()
+                    .find(|e| same_id(&e.id, set))
+                    .and_then(|e| e.shader)
+            }) == shader
+        {
+            return;
+        }
         let id = set.to_string();
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key
         // gets one final value; R5's other entries stand.
