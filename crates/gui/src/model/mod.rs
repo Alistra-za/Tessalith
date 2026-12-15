@@ -7093,7 +7093,8 @@ impl AppModel {
         self.replan();
     }
 
-    /// Note NW8, after every reload from disk: what the dropped edits queued for the next plan must not write onto the
+    /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
+    /// `sdc-project.toml` alone drops none): what the dropped edits queued for the next plan must not write onto the
     /// document just read. A queued preset pin, held or not, outlives the reload when the switch it belongs to is the
     /// preset that document holds (the switch was saved).
     fn drop_follow_ups(&mut self) {
@@ -7238,7 +7239,6 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
-                    self.drop_follow_ups();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear();

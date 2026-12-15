@@ -1311,3 +1311,34 @@ fn every_reload_from_disk_drops_a_queued_weighting() {
         assert!(!m.is_dirty());
     }
 }
+
+/// Note NW8: reloading `sdc-project.toml` alone keeps the follow-up of a pick in `sdc.toml`, which that reload leaves
+/// as it was saved: the Linear pick over an inherited Perceptual still wins.
+#[test]
+fn reloading_the_sets_file_keeps_a_queued_weighting() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), Some("[defaults.encoder]\nperceptual = true\n"));
+    as_format(&mut m, ROCK, Format::Bc1);
+    m.edit_docs("own", None, true, |p, s| {
+        p.set_file_value(ROCK, "encoder.perceptual", &json!(true));
+        s.create_set("mine/empty");
+    });
+    idle(&mut m);
+    m.save().unwrap();
+    let sets = m.root.clone().unwrap().join("sdc-project.toml");
+    m.hold_plan_results = true;
+    m.set_field(ROCK, BC1_WEIGHTING, json!("linear"));
+    m.edit_docs("sets", None, true, |_, s| s.create_set("mine/other"));
+    let on_disk = std::fs::read_to_string(&sets).unwrap() + "# by another editor\n";
+    std::fs::write(&sets, &on_disk).unwrap();
+    assert!(m.save().is_err(), "guard: the save meets the edit on disk");
+    m.resolve_external_change(DocKind::Project, false);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), on_disk, "guard");
+    m.hold_plan_results = false;
+    for x in m.take_held() {
+        m.handle_held(x);
+    }
+    idle(&mut m);
+    assert_eq!(row_value(&m, ROCK), json!("linear"));
+    assert!(!profile(&m, ROCK).encoder.perceptual, "the encoder's input");
+}
