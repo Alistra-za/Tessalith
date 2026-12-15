@@ -843,7 +843,7 @@ impl AppModel {
                     RenameMode::Inputs => {
                         // Back to its own name: the alias goes.
                         let alias = (r.new != r.key).then_some(r.new.as_str());
-                        m.edit_docs(&label, None, true, |p, _| p.set_read_as(&r.key, alias));
+                        m.set_input_alias(&label, &r.key, alias);
                     }
                     RenameMode::Outputs => {
                         // Refused only on a read-only sdc-project.toml, which the batch then leaves as it is.
@@ -852,6 +852,25 @@ impl AppModel {
                 }
             }
         })
+    }
+
+    /// Write texture `key`'s `[inputs]` alias, or remove it, without touching one another texture uses (Note NW3).
+    pub(crate) fn set_input_alias(&mut self, label: &str, key: &str, alias: Option<&str>) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+        // Most files have one key, the one in use: then no texture is compared.
+        let mut shared = p.spare_read_as_keys(key);
+        shared.retain(|k| {
+            self.items.iter().any(|i| {
+                i.kind != ItemKind::Packed
+                    && i.key != key
+                    && engine::overrides::path_key_matches(k, &i.key)
+            })
+        });
+        self.edit_docs(label, None, true, |p, _| {
+            p.set_read_as_beside(key, alias, &shared)
+        });
     }
 
     /// The selected textures that have an `[inputs]` alias.
@@ -907,7 +926,7 @@ impl AppModel {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
             for k in keys {
-                m.edit_docs(&label, None, true, |p, _| p.set_read_as(k, None));
+                m.set_input_alias(&label, k, None);
             }
         })
     }

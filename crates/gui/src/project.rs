@@ -6,7 +6,7 @@ use engine::policy::SourceStamp;
 use engine::presets::{ConfigFile, ExportConfig};
 use engine::publish::{publish, Claim, NotWritten, NotWrittenReason, Outcome};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
 
@@ -332,7 +332,11 @@ pub struct ProjectDoc {
     stash: Option<(DocumentMut, bool)>,
     /// `[export]` as last parsed, by `rev` (Note CN: Review and `view_key` read it every frame).
     export_cache: std::cell::RefCell<(Option<u64>, ExportConfig)>,
+    /// The `[inputs]` (key, alias) pairs by lower-cased key, by `rev` (Note NW3: every tile asks on each frame).
+    alias_cache: std::cell::RefCell<(Option<u64>, AliasIndex)>,
 }
+
+type AliasIndex = HashMap<String, Vec<(String, String)>>;
 
 /// `v` without the fields equal to `d`'s, recursively; an object left empty goes too. A field that `written` (the
 /// table as it is in the file) holds with the same value stays, even at its default: the edit did not touch it, so
@@ -458,6 +462,7 @@ impl ProjectDoc {
             stash: None,
             type_alpha_edit: None,
             export_cache: Default::default(),
+            alias_cache: Default::default(),
         })
     }
 
@@ -473,6 +478,7 @@ impl ProjectDoc {
             stash: None,
             type_alpha_edit: None,
             export_cache: Default::default(),
+            alias_cache: Default::default(),
         };
         d.check();
         d
@@ -1095,12 +1101,13 @@ impl ProjectDoc {
         }
     }
 
-    /// The `[inputs]` entries that name file `key`, matched as the engine matches them and in the order it tries them
-    /// (`discover::apply_read_as`, Note NW3), each with its alias.
-    fn read_as_entries(&self, key: &str) -> Vec<(&str, Option<&str>)> {
+    /// The `[inputs]` keys that name file `key`, matched as the engine matches them and in the order it tries them
+    /// (`discover::apply_read_as`, Note NW3), each with whether the engine takes its alias: at most one is.
+    fn read_as_keys(&self, key: &str) -> Vec<(String, bool)> {
         let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
             return vec![];
         };
+        alias_walked();
         let forms = engine::overrides::KeyForms::of(key);
         let mut found: Vec<_> = t
             .iter()
@@ -1108,7 +1115,18 @@ impl ProjectDoc {
             .map(|(k, v)| (k, v.get("as").and_then(Item::as_str)))
             .collect();
         found.sort_unstable();
-        found
+        let used = found
+            .iter()
+            .position(|(_, a)| a.is_some_and(|a| !engine::discover::read_as_refused(a, key)));
+        let keys = found.into_iter().enumerate();
+        keys.map(|(i, (k, _))| (k.to_owned(), Some(i) == used))
+            .collect()
+    }
+
+    /// The `[inputs]` keys that name file `key` but whose alias the engine does not take for it.
+    pub(crate) fn spare_read_as_keys(&self, key: &str) -> Vec<String> {
+        let keys = self.read_as_keys(key).into_iter();
+        keys.filter(|(_, used)| !used).map(|(k, _)| k).collect()
     }
 
     /// F3b: the path file `key` is read as: the first of its `[inputs]` aliases the engine takes (Note NW3), or the
@@ -1116,11 +1134,32 @@ impl ProjectDoc {
     // shortcut: an alias refused because another file has that name counts as taken here; upgrade to
     // `apply_read_as` over the project's files if a file with two keys and such a first alias turns up.
     pub fn read_as(&self, key: &str) -> Option<String> {
-        let found = self.read_as_entries(key);
-        let mut aliases = found.iter().filter_map(|(_, a)| *a);
+        let rev = self.f.rev;
+        if self.alias_cache.borrow().0 != Some(rev) {
+            alias_walked();
+            let mut index = AliasIndex::new();
+            for (k, a) in self.read_as_all() {
+                index.entry(k.to_lowercase()).or_default().push((k, a.path));
+            }
+            *self.alias_cache.borrow_mut() = (Some(rev), index);
+        }
+        let cache = self.alias_cache.borrow();
+        if cache.1.is_empty() {
+            return None;
+        }
+        let lower = key.to_lowercase();
+        let forms = [Some(lower.as_str()), without_ext(&lower)];
+        let mut found: Vec<&(String, String)> = forms
+            .into_iter()
+            .flatten()
+            .filter_map(|form| cache.1.get(form))
+            .flatten()
+            .collect();
+        found.sort_unstable();
+        let mut aliases = found.into_iter().map(|(_, a)| a);
         let first = aliases.clone().next()?;
         let used = aliases.find(|a| !engine::discover::read_as_refused(a, key));
-        Some(used.unwrap_or(first).to_string())
+        Some(used.unwrap_or(first).clone())
     }
 
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.
@@ -1136,17 +1175,24 @@ impl ProjectDoc {
             .collect()
     }
 
-    /// F3b: set file `key`'s alias to `alias`, on the entry the engine tries first, or with `None` remove every entry
-    /// that names the file (an empty `[inputs]` goes too).
+    /// [`Self::set_read_as_beside`] for a file that shares no key.
     pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
+        self.set_read_as_beside(key, alias, &[]);
+    }
+
+    /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove that key and
+    /// every other one that names the file (an empty `[inputs]` goes too). `shared` holds the keys that name another
+    /// file too: one the engine does not read for this file is left as it is, and the alias goes on a key of its own
+    /// (Note NW3).
+    // shortcut: a shared key the engine does read here is written or removed for the other file too (a new key would
+    // come after it and be refused); upgrade to a key per file if an alias without an extension, the only kind two
+    // files can both take, turns up on a shared key.
+    pub(crate) fn set_read_as_beside(&mut self, key: &str, alias: Option<&str>, shared: &[String]) {
         if self.read_only() {
             return;
         }
-        let existing: Vec<String> = self
-            .read_as_entries(key)
-            .into_iter()
-            .map(|(k, _)| k.to_owned())
-            .collect();
+        let mut existing = self.read_as_keys(key);
+        existing.retain(|(k, used)| *used || !shared.contains(k));
         match alias {
             Some(a) => {
                 let Some(inputs) = sub_table(self.f.doc.as_table_mut(), "inputs", || {
@@ -1156,7 +1202,8 @@ impl ProjectDoc {
                 }) else {
                     return;
                 };
-                let name = existing.first().map_or(key, String::as_str);
+                let used = existing.iter().find(|(_, used)| *used);
+                let name = used.or(existing.first()).map_or(key, |(k, _)| k);
                 let Some(entry) = sub_table(inputs, name, || Item::Table(Table::new())) else {
                     return;
                 };
@@ -1174,7 +1221,7 @@ impl ProjectDoc {
                 else {
                     return;
                 };
-                for name in &existing {
+                for (name, _) in &existing {
                     inputs.remove(name);
                 }
                 if inputs.is_empty() {
@@ -1341,6 +1388,18 @@ impl ProjectDoc {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static KEY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ALIAS_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note NW3): how many times this thread has read a document's `[inputs]` keys.
+#[cfg(feature = "test-hooks")]
+pub fn alias_walks() -> usize {
+    ALIAS_WALKS.with(std::cell::Cell::get)
+}
+
+fn alias_walked() {
+    #[cfg(feature = "test-hooks")]
+    ALIAS_WALKS.with(|c| c.set(c.get() + 1));
 }
 
 /// Tests (Note JS7, N8-o, N8-s): how many times this thread has walked a document's `[files]` keys: a `file_keys` call,

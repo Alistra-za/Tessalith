@@ -315,7 +315,7 @@ impl AppModel {
         self.batch_edit(&label, |m| {
             for r in &plan.rows {
                 let alias = (r.new != r.key).then_some(r.new.as_str());
-                m.edit_docs(&label, None, true, |p, _| p.set_read_as(&r.key, alias));
+                m.set_input_alias(&label, &r.key, alias);
             }
             if let Some((from, to)) = &plan.retarget {
                 m.edit_docs(&label, None, true, |p, d| {

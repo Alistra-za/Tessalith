@@ -1961,3 +1961,115 @@ fn a_created_set_keeps_its_also_opt_out() {
     assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/b.png"));
     kept(&m, "input name");
 }
+
+const WALL_PNG: &str = "landscape/wall.png";
+const WALL_TGA: &str = "landscape/wall.tga";
+
+/// `wall.png` and `wall.tga` in the project, with the `[inputs]` table `inputs`.
+fn two_walls(dir: &Path, inputs: &str) -> AppModel {
+    let mut m = pbr_opened(dir);
+    for f in [WALL_PNG, WALL_TGA] {
+        let p = m.root.clone().unwrap().join(f);
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 40u8]))
+            .save(p)
+            .unwrap();
+    }
+    m.edit_docs("walls", None, true, |p, _| {
+        let text = p.text() + inputs;
+        p.restore(&text);
+    });
+    m.replan();
+    idle(&mut m);
+    m
+}
+
+/// The name the last plan read `key` under.
+fn planned_name(m: &AppModel, key: &str) -> String {
+    let i = m.item(key).unwrap_or_else(|| panic!("no item {key}"));
+    i.job.as_ref().expect("a job").game_path.clone()
+}
+
+/// Note NW3: a key without an extension names both `wall.png` and `wall.tga`. Clear and Rename on the TGA leave the
+/// PNG's alias as it is, whether or not the TGA has a key of its own, and the TGA's new name takes effect.
+#[test]
+fn clear_and_rename_leave_an_alias_another_file_uses() {
+    const SHARED: &str = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n";
+    const OWN: &str = "\n[inputs.\"landscape/wall.tga\"]\nas = \"landscape/brick.tga\"\n";
+    for own in [true, false] {
+        for clear in [true, false] {
+            let what = format!("own key {own}, clear {clear}");
+            let d = tempfile::tempdir().unwrap();
+            let inputs = format!("{SHARED}{}", if own { OWN } else { "" });
+            let mut m = two_walls(d.path(), &inputs);
+            assert!(
+                planned_name(&m, WALL_PNG).ends_with("landscape/stone.png"),
+                "premise"
+            );
+            if clear {
+                m.clear_input_alias(&[WALL_TGA.into()]);
+            } else {
+                m.click_item(WALL_TGA, false, false);
+                m.open_rename(RenameMode::Inputs);
+                dialog(&mut m)
+                    .typed
+                    .insert(WALL_TGA.into(), "landscape/slab.tga".into());
+                assert!(m.apply_rename(), "{what}");
+            }
+            idle(&mut m);
+            let text = project_text(&m);
+            assert!(text.contains(SHARED.trim()), "{what}: {text}");
+            assert!(!text.contains("brick"), "{what}: {text}");
+            assert!(
+                planned_name(&m, WALL_PNG).ends_with("landscape/stone.png"),
+                "{what}"
+            );
+            let tga = if clear {
+                WALL_TGA
+            } else {
+                "landscape/slab.tga"
+            };
+            assert!(planned_name(&m, WALL_TGA).ends_with(tga), "{what}");
+        }
+    }
+}
+
+/// Note NW3: the PNG whose alias is the shared key is renamed and cleared on that key, the one the engine reads.
+#[test]
+fn the_shared_key_in_use_is_written_and_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_walls(
+        d.path(),
+        "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n",
+    );
+    m.click_item(WALL_PNG, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(WALL_PNG.into(), "landscape/slab.png".into());
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert!(planned_name(&m, WALL_PNG).ends_with("landscape/slab.png"));
+    assert!(m.clear_input_alias(&[WALL_PNG.into()]));
+    assert!(
+        !project_text(&m).contains("[inputs"),
+        "{}",
+        project_text(&m)
+    );
+}
+
+/// Note NW3: every tile asks for its file's alias on each frame, so the keys are read once per document revision.
+#[test]
+fn asking_for_an_alias_again_reads_no_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_keys_on_rock(d.path(), "landscape/a.png");
+    m.read_as_of(ROCK);
+    let before = sdc_gui::project::alias_walks();
+    for _ in 0..10 {
+        for key in [ROCK, LEAF] {
+            m.read_as_of(key);
+        }
+    }
+    assert_eq!(sdc_gui::project::alias_walks(), before);
+    m.edit_docs("alias", None, true, |p, _| p.set_read_as(ROCK, None));
+    assert_eq!(m.read_as_of(ROCK), None, "an edit is seen at once");
+}
