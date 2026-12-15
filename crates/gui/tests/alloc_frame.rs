@@ -212,8 +212,9 @@ overrides = { encoder = { effort = 'max' } }
     let calls = std::array::from_fn::<_, 5, _>(|_| counted(|| h.step()).1);
     let largest = *calls.iter().max().unwrap();
     eprintln!("settled preset frame: calls {calls:?}, largest {largest} calls");
+    // Measured 5,195 with the DDS tag row (Note NS11), 4,905 without it; a run now and then makes a few calls more.
     assert!(
-        largest <= 4_960,
+        largest <= 5_205,
         "the preset frame made {largest} allocation calls"
     );
 }

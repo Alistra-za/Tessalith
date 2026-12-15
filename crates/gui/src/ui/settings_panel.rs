@@ -9,7 +9,7 @@ use crate::model::code_text::{
     alpha_confirm_text, alpha_label, change_line, code_line, not_a_cube,
 };
 use crate::model::fields::{
-    auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
+    auto_subtype_reason, bc3_pair, channel_text, field_help, filter_option_lock,
     filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
     is_weighting, landscape_bc1_lock, mips_on, provenance_text, requested_pair,
     weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
@@ -342,21 +342,20 @@ pub(super) fn picker_options(
         ],
         // The tags the engine allows with the current format, and the current one marked when it is not allowed.
         "color.tag" => {
-            let (requested, _) = requested_pair(p);
-            encoding_options(target, p)
+            let cur = requested_pair(p);
+            let allowed = crate::model::format_rule::allowed(p.subtype, target);
+            let stray = (!allowed.contains(&cur)).then_some(cur);
+            allowed
                 .into_iter()
-                .filter(|((f, _), _)| *f == requested)
-                .filter_map(|((_, t), label)| {
+                .chain(stray)
+                .filter(|(f, _)| *f == cur.0)
+                .filter_map(|(f, t)| {
                     let name = match t {
                         ColorTag::Srgb => "_SRGB",
                         ColorTag::Unorm => UNORM_LABEL,
                         ColorTag::NotApplicable => return None,
                     };
-                    let mark = if label.ends_with(NOT_VALID) {
-                        NOT_VALID
-                    } else {
-                        ""
-                    };
+                    let mark = if stray == Some((f, t)) { NOT_VALID } else { "" };
                     Some((json!(t), format!("{name}{mark}")))
                 })
                 .collect()

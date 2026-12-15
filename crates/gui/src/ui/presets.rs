@@ -637,10 +637,13 @@ fn clear(st: Subtype, scope: Scope, field: &'static str) -> Act {
     Act::Clear(st, scope.map(str::to_string), field)
 }
 
-/// A field's value in `p`, as the options name it (the format as `[format, tag]`).
+/// A field's value in `p`, as the options name it (the format as `[format, tag]`). Every field row calls it twice a
+/// frame; the two rows every type shows read the profile, since serialising it costs hundreds of allocations.
 pub fn value_of(p: &Profile, field: &str) -> Value {
-    if field == "format" {
-        return json!([p.format, p.color.tag]);
+    match field {
+        "format" => return json!([p.format, p.color.tag]),
+        "color.tag" => return json!(p.color.tag),
+        _ => {}
     }
     let v = serde_json::to_value(p).unwrap_or_default();
     v.pointer(&format!("/{}", field.replace('.', "/")))
