@@ -5297,14 +5297,14 @@ impl AppModel {
                     .map(|&(_, pgp)| pgp)
                     .collect()
             });
-            // Note NS13: a companion the TOML holds as a table reads as absent (its children are dotted keys), but the
-            // setter would replace the table whole: the same hand-edited value JSON copy refuses.
+            // Note NS13: a companion the TOML holds as a table, a non-finite float or a value a texture-set block hides
+            // reads as absent or null, but the setter would replace it: the raw document decides.
             if let Some(doc) = self.sets_doc.as_ref() {
                 unreadable.extend(
                     crate::pgp::settings::COMPANIONS
                         .iter()
                         .flat_map(|&(_, keys)| keys.iter().copied())
-                        .filter(|k| !doc.path_open(&v.id, k)),
+                        .filter(|k| !doc.fillable(&v.id, k)),
                 );
             }
             let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);

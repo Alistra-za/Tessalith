@@ -624,6 +624,33 @@ fn copy_json_never_offers_the_disabled_control() {
     );
 }
 
+/// NS16: a target's own `disabled = false` survives a copy from a source with `disabled = true`, and a save.
+#[test]
+fn a_copy_keeps_the_targets_own_disabled() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    m.set_cm_export(ROCK, true);
+    m.set_cm_value(ROCK, "glossiness", Some(json!(50)));
+    m.set_cm_value(ROCK, "disabled", Some(json!(true)));
+    m.set_cm_export(LEAF, true);
+    m.set_cm_value(LEAF, "disabled", Some(json!(false)));
+    idle(&mut m);
+    let rows = m.json_rows(ROCK);
+    m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+    idle(&mut m);
+    m.save().unwrap();
+    let doc = SetsDoc::open(&d.path().join("textures"));
+    let leaf = doc
+        .entries()
+        .iter()
+        .find(|e| e.id == LEAF)
+        .cloned()
+        .unwrap();
+    let cm = leaf.cm.unwrap();
+    assert_eq!(cm.values.get("glossiness"), Some(&json!(50)), "copied");
+    assert_eq!(cm.values.get("disabled"), Some(&json!(false)), "own kept");
+}
+
 fn skin_colour(dir: &Path, name: &str) {
     image::ImageBuffer::from_fn(64, 64, |x, y| {
         image::Rgb([(x * 4) as u8, (y * 4) as u8, 90u8])

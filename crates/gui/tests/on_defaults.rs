@@ -244,6 +244,68 @@ fn a_switch_never_replaces_a_table_valued_companion() {
     }
 }
 
+/// NS13 fix 2: a value the reader turns into null (a non-finite float) or that a texture-set block hides (a flat
+/// string beside the block) is the user's: the tick keeps its TOML text, in the model and in the saved file.
+#[test]
+fn a_switch_keeps_a_non_finite_or_block_hidden_companion() {
+    // (switch, TOML under the set's id, the line that must survive, a companion that still fills)
+    let cases = [
+        (
+            "Emissive",
+            "emissive_scale = nan\n",
+            "emissive_scale = nan",
+            "emissive_color",
+        ),
+        (
+            "Multilayer (coat)",
+            "coat_roughness = inf\n",
+            "coat_roughness = inf",
+            "coat_strength",
+        ),
+        (
+            "Multilayer (coat)",
+            "coat_strength = \"custom\"\n\n[sets.cs_txst]\nedids = []\n",
+            "coat_strength = \"custom\"",
+            "coat_color",
+        ),
+    ];
+    for (label, toml, keep, filled) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let file = d.path().join("sdc-project.toml");
+        std::fs::write(&file, format!("[[sets]]\nid = \"{SET}\"\n{toml}")).unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        let mut h = panel(m);
+        tick(&mut h, label);
+        let text = h.state().sets_doc.as_ref().unwrap().text();
+        assert!(text.contains(keep), "{keep} kept in the model:\n{text}");
+        assert!(stored(h.state(), filled).is_some(), "{filled} filled");
+        h.state_mut().save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(keep), "{keep} kept in the file:\n{saved}");
+    }
+}
+
+/// NS13: a flat dead zero beside a texture-set block is hidden from the settings, so it is an ordinary dead zero: the
+/// tick writes the block's `coatStrength` and drops the flat key (the block is the single source, design 5.1).
+#[test]
+fn a_flat_dead_zero_beside_a_block_is_filled_into_the_block() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    let file = d.path().join("sdc-project.toml");
+    std::fs::write(
+        &file,
+        format!("[[sets]]\nid = \"{SET}\"\ncoat_strength = 0\n\n[sets.cs_txst]\nedids = []\n"),
+    )
+    .unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    let mut h = panel(m);
+    tick(&mut h, "Multilayer (coat)");
+    let text = h.state().sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("coatStrength = 1.0"), "{text}");
+    assert!(!text.contains("coat_strength"), "{text}");
+}
+
 #[test]
 fn emissive_off_then_on_keeps_the_values_changed_in_between() {
     let d = tempfile::tempdir().unwrap();
