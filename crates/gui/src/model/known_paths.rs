@@ -174,14 +174,24 @@ impl AppModel {
         let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
             return;
         };
+        self.known_gen += 1;
+        let generation = self.known_gen;
         spawn_guarded(self.tx.clone(), "known-paths", move |tx| {
             let result = std::panic::catch_unwind(|| read(&db))
                 .unwrap_or_else(|p| Err(format!("panic: {}", crate::worker::panic_text(&*p))));
-            let _ = tx.send(WorkerMsg::KnownPaths(result));
+            let _ = tx.send(WorkerMsg::KnownPaths { generation, result });
         });
     }
 
-    pub(super) fn known_paths_landed(&mut self, result: Result<KnownPaths, String>) {
+    /// A read that started before the latest scan start or read is dropped: it may hold the old scan's rows (NW10).
+    pub(super) fn known_paths_landed(
+        &mut self,
+        generation: u64,
+        result: Result<KnownPaths, String>,
+    ) {
+        if generation != self.known_gen {
+            return;
+        }
         match result {
             Ok(k) => {
                 self.scan_db_error = None;

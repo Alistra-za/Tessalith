@@ -271,10 +271,11 @@ fn sub_object(obj: &str, own: &Settings) -> Vec<(String, Node)> {
             KeyKind::OnlyTrue => {
                 (v.and_then(Value::as_bool) == Some(true)).then_some(Node::Scalar(json!(true)))
             }
-            // AG133: an unset fuzz colour writes its default, like the glint numbers.
-            KeyKind::Rgb => v
-                .and_then(|v| colour(v, false))
-                .or_else(|| rgb_default(k.key).and_then(|c| colour(&json!(c), false))),
+            // AG133: an unset fuzz colour writes its default, like the glint numbers; a malformed one writes nothing (NW10).
+            KeyKind::Rgb => match v {
+                Some(v) => colour(v, false),
+                None => rgb_default(k.key).and_then(|c| colour(&json!(c), false)),
+            },
             _ => None,
         };
         if let Some(n) = node {

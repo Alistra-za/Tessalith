@@ -1336,6 +1336,8 @@ pub struct AppModel {
     /// Generation of the latest scan-database read, and (generation, continues `apply_plan`) while it is pending.
     votes_gen: u64,
     votes_pending: Option<(u64, bool)>,
+    /// Generation of the latest known-paths read; a scan start or a newer read makes an older answer stale (NW10).
+    known_gen: u64,
     /// Note FL6: the inputs (mesh keys, database, its stamp) of the pending read, and of the last read that landed
     /// from the database. A post-plan read with the landed read's inputs lands at once (`refresh_mesh_votes`).
     votes_inputs: Option<VoteInputs>,
@@ -1671,6 +1673,7 @@ impl AppModel {
             type_cleaned: false,
             votes_gen: 0,
             votes_pending: None,
+            known_gen: 0,
             votes_inputs: None,
             votes_read: None,
             generation: 0,
@@ -2085,6 +2088,7 @@ impl AppModel {
         if let Some((_, after_plan)) = self.votes_pending {
             self.refresh_mesh_votes(after_plan);
         }
+        self.known_gen += 1;
     }
 
     /// The scan ended. `completed`: it finished; `store_untouched`: it stopped before `begin_scan` because PGPatcher
@@ -2710,7 +2714,9 @@ impl AppModel {
                 key,
                 result,
             } => self.original_landed(generation, key, result),
-            WorkerMsg::KnownPaths(result) => self.known_paths_landed(result),
+            WorkerMsg::KnownPaths { generation, result } => {
+                self.known_paths_landed(generation, result)
+            }
             WorkerMsg::TargetMod { gen, target } => self.target_mod_landed(gen, target),
             WorkerMsg::Panicked { what, message } => {
                 match what {

@@ -299,3 +299,42 @@ fn a_float_colour_round_trips_through_save_and_reopen() {
         assert!(!rgb_is_legacy(&v), "{v} read as the old 0-255 form");
     }
 }
+
+/// Note NW10: the entry's JSON for `settings`, and the warnings the entry gets.
+fn entry_json(settings: &[(&str, Value)]) -> (Value, Vec<String>) {
+    let settings: sdc_gui::pgp::settings::Settings = settings
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    let mut warnings = sdc_gui::pgp::prefix::pitfalls(&settings, "");
+    warnings.retain(|w| w.contains("not a colour"));
+    let e = sdc_gui::pgp::writer::EntryInput {
+        settings,
+        ..Default::default()
+    };
+    (sdc_gui::pgp::writer::entry_node(&e).to_value(), warnings)
+}
+
+/// A colour that is not three numbers writes nothing, in the `fuzz` object as at the top level, and a warning names
+/// its key. Catches the `fuzz` arm falling back to the default for a present colour (old behaviour).
+#[test]
+fn a_malformed_colour_writes_nothing_and_warns() {
+    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color", json!("red"))]);
+    assert!(v["fuzz"].get("color").is_none(), "{v}");
+    assert!(v["fuzz"].get("weight").is_some(), "{v}");
+    assert!(w.iter().any(|t| t.contains("fuzz.color")), "{w:?}");
+    let (v, w) = entry_json(&[("multilayer", json!(true)), ("coat_color", json!([1, 1]))]);
+    assert!(v.get("coat_color").is_none(), "{v}");
+    assert!(w.iter().any(|t| t.contains("coat_color")), "{w:?}");
+}
+
+/// Pins: a good colour and an unset one are unchanged, and neither warns.
+#[test]
+fn a_good_or_unset_fuzz_colour_still_writes_and_does_not_warn() {
+    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color", json!([7, 8, 9]))]);
+    assert_eq!(v["fuzz"]["color"], json!([0.0275, 0.0314, 0.0353]));
+    assert!(w.is_empty(), "{w:?}");
+    let (v, w) = entry_json(&[("fuzz_on", json!(true))]);
+    assert_eq!(v["fuzz"]["color"], json!([0.08, 0.08, 0.08]));
+    assert!(w.is_empty(), "{w:?}");
+}

@@ -311,15 +311,17 @@ impl AppModel {
         }
     }
 
-    /// How many target meshes and target records name `path` in a slot (`textures/...dds`, ASCII case ignored).
+    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, ASCII case ignored); a
+    /// `MeshPath` stands for `meshes` nifs that share its slots (NW10).
     pub fn used_by(&self, path: &str) -> u32 {
         let has = |s: &BTreeMap<u8, String>| s.values().any(|p| p.eq_ignore_ascii_case(path));
-        let meshes = self
+        let meshes: usize = self
             .target_mod
             .iter()
             .flat_map(|t| &t.meshes)
             .filter(|m| has(&m.slots))
-            .count();
+            .map(|m| m.meshes as usize)
+            .sum();
         let records = self
             .target_records()
             .iter()

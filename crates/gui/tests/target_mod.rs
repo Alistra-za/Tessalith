@@ -332,6 +332,56 @@ fn used_by_counts_meshes_and_records() {
     assert_eq!(m.used_by("textures/none.dds"), 0);
 }
 
+/// Note NW10: a slot-1 path that five nifs share is used by five, not by the one `MeshPath` that stands for them.
+/// Catches counting `MeshPath`s (1).
+#[test]
+fn used_by_counts_every_nif_sharing_a_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain(d.path());
+    let t = target_folder(d.path());
+    for n in 1..5 {
+        std::fs::write(t.join(format!("meshes/a/b{n}.nif")), nif_fixture()).unwrap();
+    }
+    m.set_target_mod(Some(t)).unwrap();
+    landed(&mut m);
+    let mesh = &m.target().unwrap().meshes[0];
+    assert_eq!(mesh.meshes, 5, "the fixture's five nifs share the path");
+    let slot1 = format!("{}.dds", mesh.base);
+    assert_eq!(m.used_by(&slot1), 5);
+}
+
+/// Note NW10: two `MeshPath`s that name one path in different slots (2 and 3 nifs) are 5 uses. Catches counting only
+/// the first match. The read's generation is private, so the target goes in under each of the first ones.
+#[test]
+fn used_by_adds_the_nifs_of_every_meshpath_naming_the_path() {
+    use sdc_gui::model::target_mod::MeshPath;
+    use sdc_gui::worker::WorkerMsg;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain(d.path());
+    m.set_target_mod(Some(target_folder(d.path()))).unwrap();
+    landed(&mut m);
+    let mut t = (**m.target().unwrap()).clone();
+    let mesh = |base: &str, slots: [(u8, &str); 2], meshes| MeshPath {
+        base: base.into(),
+        slots: slots.iter().map(|(n, p)| (*n, p.to_string())).collect(),
+        meshes,
+    };
+    t.meshes = vec![
+        mesh("a", [(1, "textures/a.dds"), (2, "textures/shared.dds")], 2),
+        mesh("b", [(1, "textures/b.dds"), (2, "textures/shared.dds")], 3),
+    ];
+    for gen in 0..32 {
+        let target = std::sync::Arc::new(t.clone());
+        m.sender()
+            .send(WorkerMsg::TargetMod { gen, target })
+            .unwrap();
+    }
+    m.poll();
+    assert_eq!(m.target().unwrap().meshes.len(), 2, "the target went in");
+    assert_eq!(m.used_by("textures/shared.dds"), 5);
+    assert_eq!(m.used_by("textures/a.dds"), 2);
+}
+
 fn blocked_row(m: &AppModel) -> bool {
     problems(m)
         .iter()

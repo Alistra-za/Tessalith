@@ -616,7 +616,10 @@ fn a_scan_database_error_is_logged_once() {
     let mut m = AppModel::placeholder(GuiSettings::default());
     for e in ["locked", "locked", "old schema"] {
         m.sender()
-            .send(WorkerMsg::KnownPaths(Err(e.into())))
+            .send(WorkerMsg::KnownPaths {
+                generation: 0,
+                result: Err(e.into()),
+            })
             .unwrap();
     }
     m.poll();
@@ -629,17 +632,61 @@ fn a_scan_database_error_is_logged_once() {
     assert_eq!(texts.len(), 2, "{texts:?}");
 }
 
+/// Note NW10: a known-paths read that started before a scan did is dropped when it lands; a read of the current
+/// generation still lands. Catches landing every read (the old behaviour).
+#[test]
+fn a_known_paths_read_started_before_a_scan_is_dropped() {
+    use sdc_gui::model::known_paths::KnownPaths;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("scan.db");
+    std::fs::write(&db, b"not a database").unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.scan_db = Some(db);
+    let kept = KnownPaths {
+        textures: [("textures/kept.dds".to_string(), 1)].into(),
+        ..Default::default()
+    };
+    m.set_known(kept.clone());
+    m.refresh_known_paths();
+    m.scan_started();
+    // Generations count from 0: the read above is 1, the scan start makes 2.
+    let tx = m.sender();
+    tx.send(WorkerMsg::KnownPaths {
+        generation: 1,
+        result: Ok(KnownPaths::default()),
+    })
+    .unwrap();
+    let fresh = KnownPaths {
+        mesh_dirs: vec!["fresh".into()],
+        ..kept.clone()
+    };
+    m.poll();
+    assert_eq!(*m.known, kept, "the stale empty read was dropped");
+    tx.send(WorkerMsg::KnownPaths {
+        generation: 2,
+        result: Ok(fresh.clone()),
+    })
+    .unwrap();
+    m.poll();
+    assert_eq!(*m.known, fresh, "a read of the current generation lands");
+}
+
 /// Review M3: a successful read clears the guard, so the same error coming back is logged again.
 #[test]
 fn a_scan_database_error_after_a_good_read_is_logged_again() {
     let mut m = AppModel::placeholder(GuiSettings::default());
     let tx = m.sender();
-    tx.send(WorkerMsg::KnownPaths(Err("locked".into())))
+    for result in [
+        Err("locked".into()),
+        Ok(Default::default()),
+        Err("locked".into()),
+    ] {
+        tx.send(WorkerMsg::KnownPaths {
+            generation: 0,
+            result,
+        })
         .unwrap();
-    tx.send(WorkerMsg::KnownPaths(Ok(Default::default())))
-        .unwrap();
-    tx.send(WorkerMsg::KnownPaths(Err("locked".into())))
-        .unwrap();
+    }
     m.poll();
     let n = m
         .messages

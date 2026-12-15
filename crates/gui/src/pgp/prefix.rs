@@ -437,6 +437,25 @@ pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
             "{NO_MATCH}, so it is left out of the PGPatcher JSON"
         ));
     }
+    // NW10: the writer leaves out a colour that is not an array of three or more, so it says which one.
+    for k in super::schema::KEYS.iter().filter(|k| {
+        matches!(
+            k.kind,
+            super::schema::KeyKind::Rgb | super::schema::KeyKind::Rgba
+        )
+    }) {
+        let bad = s.get(k.key).is_some_and(|v| {
+            !v.is_null()
+                && !super::settings::mesh_fallback(k.key, v)
+                && super::settings::rgb_of(v).is_none()
+        });
+        if bad {
+            out.push(format!(
+                "{} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON",
+                k.key
+            ));
+        }
+    }
     let on = |k: &str| s.get(k).is_some_and(|v| v.as_bool() == Some(true));
     if on("alphaprop_delete") {
         if ["alphaprop_flags", "alphaprop_thresh", "alphaprop_create"]
