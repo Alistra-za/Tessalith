@@ -334,6 +334,8 @@ mod shown_text;
 mod skin_card;
 #[path = "../slot_alpha.rs"]
 mod slot_alpha;
+#[path = "../slot_commands.rs"]
+mod slot_commands;
 #[path = "../slot_file_drop.rs"]
 mod slot_file_drop;
 #[path = "../slot_links.rs"]
