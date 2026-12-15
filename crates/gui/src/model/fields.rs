@@ -616,8 +616,9 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
 }
 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
-/// two-channel pairs of `retypes_for_two_channels`, less what `hides_format` leaves out. The current format stays
-/// listed. Built only while a picker needs its list.
+/// two-channel pairs of `retypes_for_two_channels`, less what `hides_format` leaves out and the uncompressed colour
+/// format that does not fit (`uncompressed_colour`). The current format stays listed. An offer, not a validity rule: the
+/// write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
     job: &ResolvedJob,
@@ -631,8 +632,33 @@ pub fn texture_encodings(
         p.subtype
     };
     let mut all = options_as(st, target, p);
-    all.retain(|((f, _), _)| *f == cur || !hides_format(job, *f));
+    let colour = uncompressed_colour(p, &all, analysis);
+    all.retain(|((f, _), _)| {
+        *f == cur
+            || !(hides_format(job, *f) || matches!(f, Format::Rgba8 | Format::Rgb8) && *f != colour)
+    });
     all
+}
+
+/// Note NZ2: the one uncompressed colour format worth offering for `p`, of those in `list`: RGB8 where it loses nothing,
+/// else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA; an unread source counts as kept), no `_SRGB` tag (FM38) and no
+/// DX10 header.
+fn uncompressed_colour(
+    p: &Profile,
+    list: &[((Format, ColorTag), String)],
+    analysis: Option<&engine::analyse::Analysis>,
+) -> Format {
+    let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
+    let gone = analysis.map_or(p.alpha.policy == AlphaPolicy::Remove, |a| {
+        engine::policy::alpha_gone(p, a)
+    });
+    let srgb = p.color.tag == ColorTag::Srgb
+        || (has(Format::Rgba8, ColorTag::Srgb) && !has(Format::Rgba8, ColorTag::Unorm));
+    if gone && !srgb && p.header != HeaderForm::Dx10 && has(Format::Rgb8, ColorTag::Unorm) {
+        Format::Rgb8
+    } else {
+        Format::Rgba8
+    }
 }
 
 /// Notes IP2, IR, NZ: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or

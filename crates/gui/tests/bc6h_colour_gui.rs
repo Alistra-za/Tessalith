@@ -286,6 +286,76 @@ fn the_slot_card_picker_can_replace_marked_storage_with_direct_bc1() {
     assert_eq!(doc["files"][LO]["color"]["tag"].as_str(), Some("unorm"));
 }
 
+/// The uncompressed colour formats the open texture panel list, then the open set row list, show for `key`.
+fn uncompressed_offers(m: &AppModel, dir: &Path, key: &str) -> [Vec<String>; 2] {
+    let toml = m.project.as_ref().unwrap().text();
+    let open = || {
+        std::fs::write(dir.join("textures/sdc.toml"), &toml).unwrap();
+        reopen(dir, session())
+    };
+    let listed = |h: &Harness<'static, AppModel>, part: &str| -> Vec<String> {
+        h.query_all_by_label_contains(part)
+            .filter(|n| n.accesskit_node().role() == Role::Button)
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| l.starts_with("RGBA8") || l.starts_with("RGB8"))
+            .collect()
+    };
+    let both = |h: &Harness<'static, AppModel>| [listed(h, "RGBA8"), listed(h, "RGB8")].concat();
+    let mut panel = open();
+    panel.select_item(key);
+    let mut panel = harness(panel);
+    open_format(&mut panel);
+    let mut card = open();
+    let set = key.trim_end_matches(".png");
+    let set = card
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(set))
+        .unwrap()
+        .key
+        .clone();
+    card.select_set(&set);
+    let mut card = harness(card);
+    card.get_by_role_and_label(Role::ComboBox, "Diffuse format")
+        .click();
+    card.run();
+    [both(&panel), both(&card)]
+}
+
+/// Note NZ2 (owner: "only show the relevant uncompressed format"): RGB8 while the alpha is gone, RGBA8 while it is
+/// kept, never both; a stored RGBA8 stays listed, unmarked, and the write guard takes one the list leaves out.
+#[test]
+fn the_format_lists_offer_one_uncompressed_colour_format() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_in(
+        d.path(),
+        None,
+        &[],
+        |a| half_alpha(&a.join("leaf.png")),
+        session(),
+    );
+    const LEAF: &str = "a/leaf.png";
+    let rgba = format_label(Format::Rgba8, ColorTag::Unorm);
+    let rgb = format_label(Format::Rgb8, ColorTag::Unorm);
+    let both = |panel: &str, card: &str| [vec![panel.to_string()], vec![card.to_string()]];
+    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    idle(&mut m);
+    assert_eq!(
+        uncompressed_offers(&m, d.path(), LEAF),
+        both("RGBA8", &rgba)
+    );
+    m.set_field(LEAF, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert_eq!(uncompressed_offers(&m, d.path(), LEAF), both("RGB8", &rgb));
+    m.set_format(LEAF, Format::Rgba8, ColorTag::Unorm);
+    idle(&mut m);
+    assert_eq!(pair(&m, LEAF), (Format::Rgba8, ColorTag::Unorm));
+    assert_eq!(
+        uncompressed_offers(&m, d.path(), LEAF),
+        [vec!["RGBA8".to_string(), "RGB8".into()], vec![rgba, rgb]]
+    );
+}
+
 /// P5: a texture with no source facts (a derived job's: the cache gives none) is not offered BC6H, with the P5 reason;
 /// an item with no job keeps `NO_SETTINGS` and draws no Format row.
 #[test]

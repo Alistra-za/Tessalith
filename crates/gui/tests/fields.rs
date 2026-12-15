@@ -1284,6 +1284,90 @@ fn bulk_and_presets_format_pickers_list_bare_formats() {
     }
 }
 
+/// Note NZ2: wherever the engine allows RGB8 or RGBA8 (a grey map lists neither, Note JG), a texture's own pickers offer exactly one of the two: RGB8 where
+/// it loses nothing (the alpha is gone and the file can be linear with a legacy header), else RGBA8. The current format
+/// is the base one here, so it adds neither.
+#[test]
+fn one_uncompressed_colour_format_is_offered_per_texture() {
+    use engine::config::{AlphaPolicy, HeaderForm};
+    use sdc_gui::model::fields::texture_encodings;
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let item = m.item("landscape/rock01.png").unwrap();
+    let opaque = item.analysis.as_deref().unwrap();
+    assert_eq!(opaque.alpha, engine::presets::AlphaContent::None);
+    let reg = PresetRegistry::builtin().unwrap();
+    let (mut three, mut four) = (0, 0);
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let allowed = engine::policy::allowed_encodings_for(st, target, false);
+            let grey = st.category() == Category::Grayscale;
+            let has = |f: Format| !grey && allowed.iter().any(|p| p.0 == f);
+            // (policy, analysis, whether the alpha is gone)
+            for (policy, analysis, gone) in [
+                (AlphaPolicy::Remove, None, true),
+                (AlphaPolicy::Blend, Some(opaque), false),
+                (AlphaPolicy::Data, None, false),
+                // Note FM39: an empty `data` alpha, except the complex material's, which is written as 0.
+                (
+                    AlphaPolicy::Data,
+                    Some(opaque),
+                    st != Subtype::ComplexMaterial,
+                ),
+            ] {
+                for header in [HeaderForm::Auto, HeaderForm::Dx10] {
+                    let mut job = item.job.clone().unwrap();
+                    job.shader = None;
+                    job.profile = reg.base_profile(target, st);
+                    job.profile.alpha.policy = policy;
+                    job.profile.header = header;
+                    assert!(!matches!(job.profile.format, Format::Rgba8 | Format::Rgb8));
+                    let offered: Vec<Format> = texture_encodings(target, &job, analysis)
+                        .into_iter()
+                        .map(|((f, _), _)| f)
+                        .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
+                        .collect();
+                    let srgb_only =
+                        has(Format::Rgba8) && !allowed.contains(&(Format::Rgba8, ColorTag::Unorm));
+                    let want =
+                        if has(Format::Rgb8) && gone && header != HeaderForm::Dx10 && !srgb_only {
+                            three += 1;
+                            vec![Format::Rgb8]
+                        } else if has(Format::Rgba8) {
+                            four += 1;
+                            vec![Format::Rgba8]
+                        } else {
+                            assert!(!has(Format::Rgb8), "{st:?} has RGB8 alone");
+                            vec![]
+                        };
+                    assert_eq!(offered, want, "{target:?} {st:?} {policy:?} {header:?}");
+                }
+            }
+        }
+    }
+    assert!(three > 0 && four > 0, "both were met: {three} {four}");
+}
+
+/// Note NZ1: a `pbr_normal`'s list is a plain normal's plus the two-channel formats, so the pick that retypes is the
+/// only entry the plain type refuses.
+#[test]
+fn a_pbr_normal_list_adds_only_the_two_channel_formats() {
+    let of = |st| engine::policy::allowed_encodings_for(st, Target::Cs, false);
+    let plain = of(Subtype::Normal);
+    let added: Vec<_> = of(Subtype::PbrNormal)
+        .into_iter()
+        .filter(|p| !plain.contains(p))
+        .collect();
+    assert_eq!(
+        added,
+        [
+            (Format::Bc5, ColorTag::Unorm),
+            (Format::Rg8, ColorTag::Unorm)
+        ]
+    );
+    assert_eq!(of(Subtype::PbrNormal).len(), plain.len() + 2);
+}
+
 /// Note NS11 (owner Q-A): the set editor has no tag control, so its Format list (`encoding_options`) keeps the pair
 /// labels. Under cs a type takes one BC7 tag: sRGB for PBR colour, linear for the rest.
 #[test]

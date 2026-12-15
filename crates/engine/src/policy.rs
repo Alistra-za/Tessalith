@@ -1951,6 +1951,20 @@ pub fn landscape_bc1_alpha_ok(policy: AlphaPolicy, alpha: AlphaContent) -> bool 
     policy == AlphaPolicy::Remove || (policy == AlphaPolicy::Data && alpha == AlphaContent::None)
 }
 
+/// Note FM39: whether `a`'s alpha is gone before `p`'s encode, so a format without alpha loses nothing: policy
+/// `remove`, or a `data` alpha that is absent or 255 everywhere (such a format decodes alpha as 255). A complex material
+/// is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
+pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
+    p.alpha.policy == AlphaPolicy::Remove
+        || (p.alpha.policy == AlphaPolicy::Data
+            && alpha_empty(a)
+            && p.subtype != Subtype::ComplexMaterial)
+}
+
+fn alpha_empty(a: &Analysis) -> bool {
+    a.alpha == AlphaContent::None || a.alpha_hist.eq255 == u64::from(a.width) * u64::from(a.height)
+}
+
 /// The checks of `check_profile` that read only the sub-type, its category, the target, the format and the tag: the
 /// one source of [`allowed_encodings`], so a format picker and validation never disagree. `alpha_removed`: the alpha
 /// is gone before the encode (policy `remove`, or a `data` alpha that is empty).
@@ -2420,22 +2434,10 @@ fn check_profile_with(
         }
     }
     let hdr = p.format.is_hdr();
-    // Note FM39: an opaque BC1 or RGB8 decodes alpha as 255, so `data` alpha that is 255 everywhere is kept exactly.
-    // The profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does. A
-    // complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
-    let alpha_empty = a.alpha == AlphaContent::None
-        || a.alpha_hist.eq255 == u64::from(a.width) * u64::from(a.height);
-    let empty_data_alpha =
-        p.alpha.policy == AlphaPolicy::Data && alpha_empty && st != Subtype::ComplexMaterial;
+    // Note FM39: the profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does.
+    let alpha_gone = alpha_gone(p, a);
     // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
-    let encoding = encoding_warnings(
-        st,
-        p.category,
-        p.target,
-        p.format,
-        p.color.tag,
-        p.alpha.policy == AlphaPolicy::Remove || empty_data_alpha,
-    );
+    let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag, alpha_gone);
     w.extend(encoding);
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
     if st == Subtype::SkinWet && a.grayscale {
@@ -2475,7 +2477,7 @@ fn check_profile_with(
     }
     // Note FM: BC1 stores alpha only as 1-bit alpha, which `encoder.bc1_alpha` turns on; `data` alpha never fits,
     // except an empty one (FM39).
-    if p.format == Format::Bc1 && p.alpha.policy != AlphaPolicy::Remove && !empty_data_alpha {
+    if p.format == Format::Bc1 && !alpha_gone {
         if !stores_alpha(p) {
             let fix = if p.alpha.policy == AlphaPolicy::Data {
                 "choose BC7/BC3 or remove the alpha"
@@ -2484,7 +2486,7 @@ fn check_profile_with(
             };
             let msg = if st == Subtype::ComplexMaterial
                 && p.alpha.policy == AlphaPolicy::Data
-                && alpha_empty
+                && alpha_empty(a)
             {
                 "BC1 cannot keep a complex material's alpha 0; an opaque `_m` is read as an env mask. Use BC7/BC3, or the envmask type."
                     .to_string()
@@ -2513,7 +2515,7 @@ fn check_profile_with(
     // Note FM38: rgb8 stores no alpha at all, so any policy but `remove` is a loss the user must choose (an empty `data`
     // alpha is not one, Note FM39).
     if p.format == Format::Rgb8 {
-        if p.alpha.policy != AlphaPolicy::Remove && !empty_data_alpha {
+        if !alpha_gone {
             let id = serde_json::to_value(p.alpha.policy).unwrap_or_default();
             add(
                 FmtRgb8Alpha,
