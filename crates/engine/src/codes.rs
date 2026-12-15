@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 103);
+        assert_eq!(Code::ALL.len(), 104);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
         assert_eq!(
             Code::parse("CFG-INHERIT-DROPPED"),
