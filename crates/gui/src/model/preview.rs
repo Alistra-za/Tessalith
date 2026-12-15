@@ -766,10 +766,7 @@ impl AppModel {
             let rdo = p.encode_after_export;
             p.encode_pending = false;
             p.encode_after_export = false;
-            if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
-                let notice = self.expanded_item().and_then(|i| status_notice(self, i));
-                self.set_base_notice(notice);
-            }
+            self.end_export_wait();
             self.start_encode(rdo);
         }
         if !self.preview.scheduled() {
@@ -797,7 +794,16 @@ impl AppModel {
         }
         self.preview.encode_pending = false;
         self.preview.encode_after_export = false;
+        self.end_export_wait();
         self.start_encode(true);
+    }
+
+    /// The wait for a running export is over (it encodes now): the item's own notice replaces "waits for the export".
+    fn end_export_wait(&mut self) {
+        if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
+            let notice = self.expanded_item().and_then(|i| status_notice(self, i));
+            self.set_base_notice(notice);
+        }
     }
 
     pub fn set_live(&mut self, on: bool) {

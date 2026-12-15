@@ -50,6 +50,8 @@ pub struct PreviewUi {
     /// The item the view was last fitted for, and whether that fit was for its cross: a newly expanded texture starts
     /// fitted, and a cube refits once its cross lands (Note NW13).
     fitted_for: Option<(String, bool)>,
+    /// The zoom and centre that fit left: a view that differs was changed by the user.
+    fit_view: Option<(f32, [f32; 2])>,
     /// The pixel readout of the texel under the cursor, shown in the notes strip (laid out before the viewports).
     readout: Option<Vec<String>>,
     /// The settings were opened from their strip, or the preview started in a wide window: they stay open until the
@@ -623,13 +625,29 @@ fn viewports(
     let mip = model.view.mip;
     let mip_size = info.size_of(mip);
     if info.known() {
-        if fit_due(state.fitted_for.as_ref(), key, info.cross, requests.fit) {
+        let touched = state
+            .fit_view
+            .is_some_and(|v| v != (model.view.zoom, model.view.center));
+        if fit_due(
+            state.fitted_for.as_ref(),
+            key,
+            info.cross,
+            requests.fit,
+            touched,
+        ) {
             model
                 .view
                 .fit_tiled(size, mip_size, model.view.tile && !info.cube_item);
             state.fitted_for = Some((key.to_string(), info.cross));
-        } else if requests.one_to_one {
-            model.view.one_to_one();
+            state.fit_view = Some((model.view.zoom, model.view.center));
+        } else {
+            // A cross that arrived over the user's own zoom or pan is not fitted over it, and not asked again.
+            if let Some(f) = state.fitted_for.as_mut().filter(|_| info.cross) {
+                f.1 = true;
+            }
+            if requests.one_to_one {
+                model.view.one_to_one();
+            }
         }
         interact(ui, &mut model.view, &responses, size, mip_size);
     }
@@ -1069,9 +1087,16 @@ fn paint_ticks(ui: &egui::Ui, rect: Rect, first: usize, end: usize, current: usi
 }
 
 /// Whether the view fits now: a new texture, the Fit button, or a cube whose cross has arrived since it was fitted
-/// (the face and the cross differ in size, Note NW13). One string compare a frame.
-fn fit_due(fitted: Option<&(String, bool)>, key: &str, cross: bool, requested: bool) -> bool {
-    requested || fitted.is_none_or(|(k, for_cross)| k != key || (cross && !for_cross))
+/// (the face and the cross differ in size), unless the user has zoomed or panned since the last fit (`touched`;
+/// Note NW13). One string compare a frame.
+fn fit_due(
+    fitted: Option<&(String, bool)>,
+    key: &str,
+    cross: bool,
+    requested: bool,
+    touched: bool,
+) -> bool {
+    requested || fitted.is_none_or(|(k, for_cross)| k != key || (cross && !for_cross && !touched))
 }
 
 #[cfg(test)]
@@ -1082,23 +1107,33 @@ mod tests {
     fn a_cube_refits_when_its_cross_arrives() {
         let seen = |cross| Some(("k".to_string(), cross));
         assert!(
-            fit_due(seen(false).as_ref(), "k", true, false),
-            "a cross arrived"
+            fit_due(seen(false).as_ref(), "k", true, false, false),
+            "a cross arrived over an untouched view"
         );
         assert!(
-            !fit_due(seen(true).as_ref(), "k", true, false),
+            !fit_due(seen(false).as_ref(), "k", true, false, true),
+            "a cross does not fit over the user's zoom or pan"
+        );
+        assert!(
+            !fit_due(seen(true).as_ref(), "k", true, false, false),
             "fitted for it"
         );
         assert!(
-            !fit_due(seen(false).as_ref(), "k", false, false),
+            !fit_due(seen(false).as_ref(), "k", false, false, false),
             "no cross yet"
         );
         assert!(
-            fit_due(seen(true).as_ref(), "other", true, false),
-            "a new key"
+            fit_due(seen(true).as_ref(), "other", true, false, true),
+            "a new key fits whatever the old view was"
         );
-        assert!(fit_due(None, "k", false, false), "nothing fitted yet");
-        assert!(fit_due(seen(true).as_ref(), "k", true, true), "Fit pressed");
+        assert!(
+            fit_due(None, "k", false, false, false),
+            "nothing fitted yet"
+        );
+        assert!(
+            fit_due(seen(true).as_ref(), "k", true, true, true),
+            "Fit pressed"
+        );
     }
 
     #[test]

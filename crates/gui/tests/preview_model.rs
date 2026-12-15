@@ -829,6 +829,22 @@ fn the_suggested_notice_returns_after_an_encode_waited_for_the_export() {
     assert_eq!(m.preview.notice.as_deref(), Some(SUGGESTED));
 }
 
+/// Note NW13: pressing Encode now again once the export is done, before the debounce, also puts the notice back.
+#[test]
+fn encode_now_after_the_export_restores_the_suggested_notice_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.expand("landscape/leaf.png");
+    m.export.running = Some(Default::default());
+    m.encode_now();
+    m.export.running = None;
+    m.encode_now();
+    assert_eq!(
+        m.preview.notice.as_deref(),
+        Some("Preview of the suggested settings")
+    );
+}
+
 /// Note HF3 guard: a no-set texture asks nothing, so the wait ends with no notice.
 #[test]
 fn a_no_set_texture_has_no_notice_after_the_wait() {
