@@ -156,6 +156,43 @@ fn a_set_colour_stays_and_a_zero_scale_is_replaced() {
     assert_eq!(stored(m, "emissive_scale"), Some(json!(3.5)));
 }
 
+/// NS13: the multilayer tick replaces a coat stored dead (strength 0, black colour) in one undo step; a roughness of 0
+/// is a mirror coat and stays, and a strength the user set stays.
+#[test]
+fn ticking_multilayer_replaces_a_dead_coat() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(
+        d.path(),
+        &[
+            ("coat_strength", json!(0.0)),
+            ("coat_color", json!([0.0, 0.0, 0.0])),
+            ("coat_roughness", json!(0.0)),
+        ],
+    ));
+    let steps = h.state().history.undo.len();
+    tick(&mut h, "Multilayer (coat)");
+    let m = h.state();
+    assert_eq!(stored(m, "coat_strength"), Some(json!(1.0)));
+    assert_eq!(stored(m, "coat_color"), Some(json!([1.0, 1.0, 1.0])));
+    assert_eq!(
+        stored(m, "coat_roughness"),
+        Some(json!(0.0)),
+        "a mirror coat"
+    );
+    assert_eq!(stored(m, "coat_specular_level"), Some(json!(0.04)));
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    h.state_mut().undo();
+    let m = h.state();
+    assert_eq!(stored(m, "coat_strength"), Some(json!(0.0)));
+    assert_eq!(stored(m, "coat_color"), Some(json!([0.0, 0.0, 0.0])));
+    assert_eq!(stored(m, "coat_specular_level"), None);
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[("coat_strength", json!(0.5))]));
+    tick(&mut h, "Multilayer (coat)");
+    assert_eq!(stored(h.state(), "coat_strength"), Some(json!(0.5)));
+}
+
 #[test]
 fn emissive_off_then_on_keeps_the_values_changed_in_between() {
     let d = tempfile::tempdir().unwrap();

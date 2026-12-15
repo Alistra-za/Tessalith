@@ -108,22 +108,34 @@ pub fn start_number(key: &str) -> Option<f64> {
 
 /// Note NA1: the values a switch turned on brings with it. An unset one is the mesh's own value to PGPatcher, often
 /// black on a mesh made without a glow, so the switch alone showed nothing.
-const COMPANIONS: [(&str, [&str; 2]); 3] = [
-    ("emissive", ["emissive_color", "emissive_scale"]),
-    ("subsurface", ["subsurface_color", "subsurface_opacity"]),
-    (FOLIAGE_KEY, ["subsurface_color", "subsurface_opacity"]),
+const COMPANIONS: &[(&str, &[&str])] = &[
+    ("emissive", &["emissive_color", "emissive_scale"]),
+    ("subsurface", &["subsurface_color", "subsurface_opacity"]),
+    (FOLIAGE_KEY, &["subsurface_color", "subsurface_opacity"]),
+    (
+        "multilayer",
+        &[
+            "coat_color",
+            "coat_strength",
+            "coat_roughness",
+            "coat_specular_level",
+        ],
+    ),
 ];
+
+/// Note NS13: a stored 0 here is a value (a mirror coat, no specular), so the switch fills these only when unset.
+const ZERO_IS_A_VALUE: [&str; 2] = ["coat_roughness", "coat_specular_level"];
 
 /// A stored value that makes its feature do nothing: absent, null, a zero number or a colour whose three channels are
 /// zero. Any other value (an invalid one included) is the user's and stays.
-fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>) -> bool {
+fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>, zero_is_a_value: bool) -> bool {
     use super::schema::KeyKind;
     // A value of the wrong kind for its key (an array where a number belongs, a number where a colour does) is the
     // user's, whatever it holds.
     let colour = matches!(kind, Some(KeyKind::Rgb | KeyKind::Rgba));
     match v {
         None | Some(Value::Null) => true,
-        Some(Value::Number(n)) => !colour && n.as_f64() == Some(0.0),
+        Some(Value::Number(n)) => !colour && !zero_is_a_value && n.as_f64() == Some(0.0),
         // Three real zero channels: a channel that is not a number makes the colour the user's, not black.
         Some(Value::Array(a)) => {
             colour && a.len() >= 3 && a.iter().take(3).all(|c| c.as_f64() == Some(0.0))
@@ -142,19 +154,22 @@ pub fn enable_fills(
     unreadable: &[&str],
 ) -> Vec<(String, Option<Value>)> {
     let mut out: Vec<(String, Option<Value>)> = vec![];
-    for (switch, keys) in COMPANIONS {
+    for &(switch, keys) in COMPANIONS {
         if !edits
             .iter()
             .any(|(k, v)| k == switch && *v == Some(Value::Bool(true)))
         {
             continue;
         }
-        for key in keys {
+        for &key in keys {
             // By the key's schema kind, so a number with no start value is left alone, never given a colour, and a
             // value of the wrong kind stays.
             let kind = super::schema::spec(key).map(|s| s.kind);
             let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
-            if taken || unreadable.contains(&key) || !dead(own.get(key), kind.as_ref()) {
+            if taken
+                || unreadable.contains(&key)
+                || !dead(own.get(key), kind.as_ref(), ZERO_IS_A_VALUE.contains(&key))
+            {
                 continue;
             }
             let v = match kind {
