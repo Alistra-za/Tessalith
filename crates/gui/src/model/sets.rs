@@ -1117,18 +1117,12 @@ pub fn chip_letter(v: &SetView, k: SlotKind) -> String {
 /// Note JW1: resolve the empty slots once, after links and record fills, for each rebuilt card.
 fn finish_empty(views: &mut [SetView]) {
     for v in views {
-        let skin = v.slot_names() == SlotNames::Skin;
         for cell in view_row(v) {
             if matches!(slot_shown(v, cell.kind), SlotShown::Empty) {
-                // Note NZ5: an empty slot 3 is the `_sk`'s in an Advanced Skin set; `slot_row` keeps its first kind.
-                let kind = match cell.kind {
-                    SlotKind::Emissive if skin => SlotKind::SkinSk,
-                    k => k,
-                };
                 v.empty_line
                     .push_str(if v.empty.is_empty() { "Empty: " } else { ", " });
-                v.empty_line.push_str(&chip_letter(v, kind));
-                v.empty.push(kind);
+                v.empty_line.push_str(&chip_letter(v, cell.kind));
+                v.empty.push(cell.kind);
             }
         }
     }
