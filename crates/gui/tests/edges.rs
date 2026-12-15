@@ -632,45 +632,107 @@ fn a_scan_database_error_is_logged_once() {
     assert_eq!(texts.len(), 2, "{texts:?}");
 }
 
-/// Note NW10: a known-paths read that started before a scan did is dropped when it lands; a read of the current
-/// generation still lands. Catches landing every read (the old behaviour).
-#[test]
-fn a_known_paths_read_started_before_a_scan_is_dropped() {
+/// A model whose scan database is a valid empty one, so a real read of it gives `KnownPaths::default()`, and whose
+/// `known` holds a marker: a read that lands replaces the marker, one that is dropped leaves it.
+fn known_model(dir: &std::path::Path) -> (AppModel, sdc_gui::model::known_paths::KnownPaths) {
     use sdc_gui::model::known_paths::KnownPaths;
-    let d = tempfile::tempdir().unwrap();
-    let db = d.path().join("scan.db");
-    std::fs::write(&db, b"not a database").unwrap();
+    let db = dir.join("scan.db");
+    modscan::store::Store::open(&db).unwrap();
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.scan_db = Some(db);
-    let kept = KnownPaths {
-        textures: [("textures/kept.dds".to_string(), 1)].into(),
+    let marker = KnownPaths {
+        textures: [("textures/marker.dds".to_string(), 1)].into(),
         ..Default::default()
     };
-    m.set_known(kept.clone());
-    m.refresh_known_paths();
-    m.scan_started();
-    // Generations count from 0: the read above is 1, the scan start makes 2.
-    let tx = m.sender();
-    tx.send(WorkerMsg::KnownPaths {
-        generation: 1,
-        result: Ok(KnownPaths::default()),
-    })
-    .unwrap();
-    let fresh = KnownPaths {
-        mesh_dirs: vec!["fresh".into()],
-        ..kept.clone()
-    };
-    m.poll();
-    assert_eq!(*m.known, kept, "the stale empty read was dropped");
-    tx.send(WorkerMsg::KnownPaths {
-        generation: 2,
-        result: Ok(fresh.clone()),
-    })
-    .unwrap();
-    m.poll();
-    assert_eq!(*m.known, fresh, "a read of the current generation lands");
+    m.set_known(marker.clone());
+    (m, marker)
 }
 
+/// Polls for up to `ms`; true when `known` stops being `marker` in that time.
+fn known_changes(
+    m: &mut AppModel,
+    marker: &sdc_gui::model::known_paths::KnownPaths,
+    ms: u64,
+) -> bool {
+    let end = std::time::Instant::now() + Duration::from_millis(ms);
+    while std::time::Instant::now() < end {
+        m.poll();
+        if *m.known != *marker {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+/// Note NW10: a known-paths read that started before a scan did is dropped when it lands, and the read the settled
+/// scan makes lands. Catches landing every read (the old behaviour), and a worker that sends one fixed generation.
+#[test]
+fn a_known_paths_read_started_before_a_scan_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, marker) = known_model(d.path());
+    m.refresh_known_paths();
+    m.scan_started();
+    assert!(
+        !known_changes(&mut m, &marker, 400),
+        "the read the scan start superseded landed"
+    );
+    m.scan_finished(true, false);
+    assert!(
+        known_changes(&mut m, &marker, 20_000),
+        "the settled scan's read landed"
+    );
+}
+
+/// Note NW10: a scan that ends without completing (here a PGPatcher pause: the store is untouched and settled) reads
+/// again the read its start dropped, so `known` is not left stale for the session.
+#[test]
+fn a_paused_scan_reads_the_known_paths_its_start_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, marker) = known_model(d.path());
+    m.refresh_known_paths();
+    m.scan_started();
+    m.scan_finished(false, true);
+    assert!(
+        known_changes(&mut m, &marker, 20_000),
+        "no read was made again"
+    );
+}
+
+/// Note NW10: a cancelled scan leaves the store unsettled; `known` stays and the next settled scan reads it.
+#[test]
+fn a_cancelled_scan_keeps_the_known_paths_until_a_settled_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, marker) = known_model(d.path());
+    m.refresh_known_paths();
+    m.scan_started();
+    m.scan_finished(false, false);
+    assert!(
+        !known_changes(&mut m, &marker, 400),
+        "an unsettled store's read replaced known"
+    );
+    m.scan_started();
+    m.scan_finished(true, false);
+    assert!(
+        known_changes(&mut m, &marker, 20_000),
+        "the next scan did not read"
+    );
+}
+
+/// Note NW10: a read of the previous database never lands once the database is gone, even though the new refresh
+/// makes no read.
+#[test]
+fn a_read_of_a_replaced_database_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, marker) = known_model(d.path());
+    m.refresh_known_paths();
+    m.scan_db = None;
+    m.refresh_known_paths();
+    assert!(
+        !known_changes(&mut m, &marker, 400),
+        "the old database's read landed"
+    );
+}
 /// Review M3: a successful read clears the guard, so the same error coming back is logged again.
 #[test]
 fn a_scan_database_error_after_a_good_read_is_logged_again() {

@@ -1345,6 +1345,9 @@ pub struct AppModel {
     votes_pending: Option<(u64, bool)>,
     /// Generation of the latest known-paths read; a scan start or a newer read makes an older answer stale (NW10).
     known_gen: u64,
+    /// A known-paths read of `known_gen` is in flight; a scan start that drops it sets `known_reread` (NW10).
+    known_pending: bool,
+    known_reread: bool,
     /// Note FL6: the inputs (mesh keys, database, its stamp) of the pending read, and of the last read that landed
     /// from the database. A post-plan read with the landed read's inputs lands at once (`refresh_mesh_votes`).
     votes_inputs: Option<VoteInputs>,
@@ -1681,6 +1684,8 @@ impl AppModel {
             votes_gen: 0,
             votes_pending: None,
             known_gen: 0,
+            known_pending: false,
+            known_reread: false,
             votes_inputs: None,
             votes_read: None,
             generation: 0,
@@ -2096,6 +2101,7 @@ impl AppModel {
             self.refresh_mesh_votes(after_plan);
         }
         self.known_gen += 1;
+        self.known_reread |= std::mem::take(&mut self.known_pending);
     }
 
     /// The scan ended. `completed`: it finished; `store_untouched`: it stopped before `begin_scan` because PGPatcher
@@ -2111,7 +2117,12 @@ impl AppModel {
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
+        } else if self.known_reread && !self.scan_store_unsettled {
+            // A cancelled or paused scan left the database intact: the read its start dropped is made again. An
+            // unsettled store keeps `known` as it is until the next settled scan reads it (NW10).
+            self.refresh_known_paths();
         }
+        self.known_reread = false;
     }
 
     /// The mesh keys `refresh_mesh_votes` reads: each colour member's (by `shader::colour_mesh_key`); while a tick
