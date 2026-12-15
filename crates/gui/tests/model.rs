@@ -117,7 +117,7 @@ fn items_of_every_kind_keep_their_inert_fields() {
     // (key, kind, status, set (its last path part), job key, has a job, a1, stamp, helper report, warnings, decisions)
     #[rustfmt::skip]
     let want = [
-        ("landscape/broken.png", ItemKind::Image, "failed", None, "landscape/broken.dds", false, false, false, false, 0, 0),
+        ("landscape/broken.png", ItemKind::Image, "failed", Some("broken"), "landscape/broken.dds", false, false, false, false, 0, 0),
         ("landscape/dup.png", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, false, 0, 0),
         ("landscape/dup.tga", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, false, 0, 0),
         ("landscape/stored.dds", ItemKind::Dds, "skipped", Some("stored"), "landscape/stored.dds", false, false, true, false, 0, 0),
