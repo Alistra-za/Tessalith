@@ -17,7 +17,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE, NU
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY, LY, NU
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX
-- Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW
+- Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX
 - CLI: I, J, K, X, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX
@@ -33,7 +33,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG
 - render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO
 - pgpsim: AU, CM, GE, IG, IO
-- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY
 
 ## Digest
 
@@ -3317,3 +3317,7 @@ NS10 is not used: the Copy settings follow-up was taken out, so NF4, NH7 and NP5
 - **NX6 `SetsDoc::drop_entry` never creates a set table (amends DU1).** It returns whether a list lost the key; an id with no `[[sets]]` table changes neither the text nor the revision.
 - **NX7 An `allow` code in `[files]` that is not a string is named in the error.** The message says "allow codes must be strings, found {value}"; it read as an unknown empty code before.
 - **NX8 Five greyed controls carry their reason as the AccessKit description:** the buttons that wait for a plan (`waiting_button`), the Mipmaps tick, **Stop re-encoding**, **Re-encode this file** and **Export without review**. They go through `ui::disabled_reason`, which shows the same hover text. Other controls, the disabled filter choices among them, still set the hover alone.
+
+## Note NY — the 3.5.0 release (main team, 2026-12-15)
+
+- **NY1 Release commit (3.5.0).** 3.5.0 is a MINOR release: it adds settings and drops none that stops a project from loading (Note DM8); `mips.anti_ringing` still loads and is ignored. `RELEASED_ENGINE_VERSION` is "3.5.0", so `bumped()` is false for every sub-type and the pins are strict from here: the next change of bytes or verdict needs a version bump first. CHANGELOG's `## Unreleased` is `## 3.5.0` in release shape (`docs/DOCUMENTATION.md` section 6), and the 3.x entry that added `mips.anti_ringing` is out of its older section (rule 7). RELEASE-NOTES.md has six bullets and the source line for the `v3.5.0` tree (NM7). The release tag waits for the owner's word, their in-game cubemap check (NU6) and a passing CI.

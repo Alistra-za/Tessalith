@@ -1,10 +1,12 @@
-## 3.4.1
+## 3.5.0
 
-- **Crash edits are kept when Tessalith can't read them.** If another program held a crash recovery file while your project opened, **Save** no longer deletes it, and **Messages** names it. Close that program and open the folder again before you save to get those edits back. **Save** also keeps the crash edits beside an `sdc.toml` that was read-only when the folder opened and that you fixed by hand since: open the folder again before you save to get them back. A fixed read-only project no longer gets an older backup restored over it: the recovery its banner named is offered whatever its age, and other backups only when they are newer than the file.
-- **Borrowed BC5 PBR normals.** `FMT-BC5-NORMAL` now blocks BC5 only on the `_n` a borrower whose shader reads Z directly really borrows, also while that file has an error or waits for your answer. That file's Format pickers no longer offer BC5. Advanced Skin sets under Community Shaders now accept BC5 normals too - this needs CS's dev build, as for PBR.
-- **Copy settings and 1-bit alpha.** **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
-- **Archives fixes.** Closing Tessalith from the taskbar while it is minimized now asks about a running extract, Create, export or Pack, and about unsaved edits, as an open window does. A Create recovery report stays until you dismiss it, and the Pack window no longer covers it. Create keeps the rules you typed when two windows are open, and checks for archive names that differ only in case before it asks to replace anything. The Browse table scrolls sideways in a narrow window, and the file filter keeps the keyboard during a mod scan.
+- **Re-encode when you're ready.** Outputs from older versions still work, and most are kept as they are. To encode them all with 3.5, run `sdc convert <project> --recursive --on-existing if-changed --ev`. A normal export only writes again what its new settings change, such as newly weighted normals, PBR landscape normals and `cs-max` cutouts.
+- **Better mips.** Kaiser no longer leaves halos at hard edges, and it now works on cutouts and blended textures. `cs-max` uses it there. `mips.anti_ringing` does nothing now, so you can delete it. With `mips.alpha_filter` you can pick a filter per alpha type, for example tent on cutouts.
+- **Cubemap blur like Community Shaders.** Blur now has the same shape as CS's dynamic cubemaps: about the same contrast as before, with a wider, fainter glow around lights. All four cubemap styles use it.
+- **More normal maps get the better BC7.** Vanilla opaque normals and PBR landscape normals now use the direction-aware weights that came in 3.4. PBR landscape normals drop their alpha unless your project keeps it.
+- **Smaller archives.** **Archive size** now works on opaque colour BC1 (about 20 % smaller) and opaque BC1 `_rmaos` (about 16 %). Strong saves more on BC7 data maps (6.1 %, was 4.5 %) and normal maps (14.3 %, was 8.6 %), and loses more quality there too. Light and Balanced are unchanged on BC7.
+- **Safer exports and easier editing.** If something changed while **Review** was open, **Export** writes nothing and asks you to check the list again. Copy and paste works with other programs, **Copy image** in the 3D view included. **Problems** can mark everything in the filtered list as intended at once, and the bulk **Effort** row works on mixed formats.
 
-Source: https://github.com/Alistra-za/Tessalith/tree/v3.4.1
+Source: https://github.com/Alistra-za/Tessalith/tree/v3.5.0
 
 Full changelog: https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG.md

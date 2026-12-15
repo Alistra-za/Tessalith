@@ -1,68 +1,117 @@
 # Changelog
 
-## Unreleased
+## 3.5.0
 
-- The analysis cache stores thumbnails as BC7, about 2.7 times smaller on disk; the cache rebuilds once.
-- Kaiser mips and resizes are now always kept within the range of the source texels they cover, on every texture, which cuts the halos Kaiser leaves at hard edges; Mitchell's never are. `mips.anti_ringing` no longer does anything: projects that set it still load, and Messages notes it once (`CFG-KEY-IGNORED`). Delete the key. Kaiser output changes; a project with `mips.anti_ringing = true` is written again by a plain `if-changed` run, and other Kaiser outputs (`cs-max` included) count as an older encode and are otherwise kept. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property mips`; for a Kaiser texture that is resized and written without mips, use its texture type in place of `mips`, for example `--property ui_sky`.
-- Kaiser mips now work on alpha-tested and blended colour (`cutout`, `blend`, `cutout_blend`): Tessalith weights Kaiser by alpha and builds the alpha exactly as box does. `cs-max` now uses Kaiser on these textures instead of box, and those outputs are written again by a plain `if-changed` run. On hard cutouts the gain over box is small, and tent shimmers least in motion ([numbers](docs/research/mip-quality.md#kaiser-on-alpha-weighted-colour)).
-- A preset or `sdc.toml` can pick a mip filter per alpha type with `mips.alpha_filter`, for example tent on cutouts and Kaiser elsewhere.
+### Main
+
+- Better mips: Kaiser no longer leaves halos at hard edges, and it now works on cutout and blended textures.
+- Cubemap blur uses the same lobe as Community Shaders' dynamic cubemaps, and more normal maps get the direction-aware BC7 weights.
+- **Archive size** covers opaque colour BC1, and Strong saves more on BC7 data and normal maps.
+- **Review** writes only the list you saw, and settings, links and undo got many fixes.
+- Every output from an earlier version counts as an older encode. Most are kept until you ask for them with `--ev`; the Engine entries name the ones a plain run writes again.
+
+### Engine
+
+- **Encode everything again.** Run `sdc convert <project> --recursive --on-existing if-changed --ev`. To do one part, add the `--property` an entry below names.
+- **Archive size covers more and saves more.** (`encoder.rdo`, `--property rdo`)
+  - Opaque colour BC1 under Perceptual gets levels (about 20 % smaller at 3 dB loss), and so does opaque BC1 `_rmaos` (about 16 %).
+  - Strong on BC7 data maps (`_rmaos`, `_rfaos`, flow, two-channel, generic data) saves about 6.1 % of archive bytes (4.5 % before) for about 2.5 dB RGBA PSNR (1.6 dB before).
+  - Strong on BC7 normal maps saves about 14.3 % (8.6 % before) for about 33 % more mean angle (12 % before). Light and Balanced keep their levels. [Numbers](docs/research/rdo.md#strong-for-bc7-data-and-normal-maps-note-ns22)
+  - A normal map with an Archive size level is encoded without the direction weights, and a plain `if-changed` run writes it again if it had them. A `coat_normal` with `encoder.bc7_weights = "alpha16"` keeps its weights and gets no level.
+  - `RDO-NO-LEVEL` (info) names the main reasons a texture still gets no level.
+- **Direction-aware BC7 weights on more normal maps.** Vanilla opaque normals and PBR Landscape normals now get them at Fast, Default and Max, outside `textures/terrain/`.
+  - A `normal` under `textures/landscape/` keeps its encode. A set's shader pick no longer changes which normals get the weights.
+  - A plain `if-changed` run writes the newly weighted outputs again. The rest are kept: `--property normal` (and `pbr_normal`, `coat_normal`, `rmaos`).
+  - A Community Shaders normal's Vanilla twin is copied again instead of encoded on its own.
+- **Channel weighted** (`encoder.bc1_weights = "channel"`) is only for `_rmaos`, `_rfaos`, complex `_m` and generic data. Elsewhere it is ignored with `ENC-BC1-WEIGHTS-IGNORED`; those outputs are kept until you run `--ev` with their texture type, for example `--property diffuse`.
+- **Cubemap blur uses a GGX lobe**, like the dynamic cubemaps Community Shaders builds: about the same contrast and highlights as before, with longer tails, so a light has a wider, fainter glow. It changes every cubemap with blur, so all four styles. (`--property cubemap`)
+- Cubemap mirrors and 90-degree turns move every texel exactly, so a thin bright line no longer softens. (`--property cubemap`)
+- PBR Landscape `_n` files are now `pbr_normal`, which drops any alpha the `_n` had unless a project setting keeps it. A plain `if-changed` run writes them again. A type saved in `sdc.toml` stays until you change it.
+- `landscape_diffuse` can be BC1 once its alpha is removed or is 255 everywhere; it was refused before.
+- The colour hidden under fully transparent texels is filled smoothly instead of in square blocks, so cutouts compress a little cleaner at their edges. (`--property alpha`)
+- An EXR or float source with +inf alpha is no longer read as fully opaque, unless all its other alpha is opaque.
+- **Kaiser mips without halos.** Kaiser mips and resizes stay within the range of the source texels they cover, on every texture. (`--property mips`; for a Kaiser texture resized and written without mips, its texture type, for example `--property ui_sky`)
+  - `mips.anti_ringing` no longer does anything: projects that set it still load, with one `CFG-KEY-IGNORED` line in Messages. Delete the key. A project with `mips.anti_ringing = true` is written again by a plain `if-changed` run.
+- **Kaiser on cutout and blended colour.** Kaiser is weighted by alpha, and the alpha itself is built as box does. `cs-max` now uses it there, and a plain `if-changed` run writes those outputs again. On hard cutouts the gain over box is small, and tent shimmers least in motion. [Numbers](docs/research/mip-quality.md#kaiser-on-alpha-weighted-colour)
+- Enlarging a map with a wrap edge (the default) blends across the seam. This touches sources a few pixels under a power of two. (`--property <type>`, for example `--property rmaos`)
+- With `mips.edge = "auto"`, the clamp mode of the meshes that use a texture decides its edge when the mod scan has it.
+  - The GUI saves the result as `mips.edge` in the file's `[files]` entry, and `sdc convert` reads it only from there. It stays until you set it back to `auto`.
+  - The next plain `if-changed` run writes that output again. `auto` is never the default.
+- With `cs-compact` or `vanilla-compact`, a normal map takes its size from a kept slot-1 `.dds` diffuse instead of raising `RESIZE-NO-REFERENCE`. A plain `if-changed` run writes those maps again.
+- A packed output is encoded again when you change which source channel feeds it, and not when you rename a byte-identical source.
+- Complex material gloss bake: rough mips average roughness, so gloss at the small mips follows the bumpy areas more closely. (`--property complex_material`)
+- A complex `_m` with parallax on and no alpha in its source keeps alpha exactly 0 at every mip.
+- A baked gloss is baked again when only its normal map's `mips.edge` or size reference changes. With `cs-compact`, or a `vanilla-compact` gloss bake, a plain `if-changed` run writes baked maps again once.
+- **Shared slots follow the whole chain.** When two sets share a slot through a third that also has its own file there, all of them read the file the middle set shares.
+  - A project with such a chain can change on its next export without an edit: the PGPatcher JSON, skin and XPMF files can name the other texture, it can move to another PBR folder, and a roughness map can be baked again. Old files stay on disk.
+  - If the shared texture is a normal whose alpha a regular set reads as specular, check **Keep alpha** in Problems.
+- Also export keeps a Vanilla copy when it keeps the older PBR file the copy came from, instead of encoding it again.
+- Also export copies matching Vanilla files from the PBR folder when the project is opened at or inside its `textures` folder.
+- A derived output that drops its source's format or tag says so with `CFG-INHERIT-DROPPED` (info).
+- A helper larger than its colour map now warns that the colour map is enlarged (`FILL-COLOUR-UPSCALED`). The file is the same.
+
+### GUI
+
+- **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. Leaving a focused field from Review takes two presses. Known limit: a source added on disk while Review is open can still change what the export writes.
+- **Copy and paste with other programs.** The Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard. If Windows refuses a copy, nothing says so.
+- New **Mark n shown as intended** button in **Problems**: marks every markable row in the filtered list, as one undo step.
+- A texture's *Undecided* box has a **Go to** button for the setting that fixes its blocking warning, and that group gets a red dot.
 - The **Filter** menu offers Kaiser on see-through textures, with a note on its trade-off.
-- The colour hidden under fully transparent texels is now filled smoothly instead of in square blocks, so cutout and blended textures, complex grass included, compress a little cleaner at their edges. Their settings are unchanged, so a plain `if-changed` run counts their files as an older encode and keeps them. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property alpha`.
-- PBR Landscape `_n` files are now `pbr_normal`: PBR landscape normals are Community Shaders only, and by default the type drops any alpha the `_n` had (a project setting can still keep it). A plain `if-changed` run writes them again. A texture type saved in `sdc.toml` keeps its old type until you change it, and a plain **PBR** shader pick keeps `landscape_normal` on a landscape row.
-- Direction-aware BC7 weights for normal maps now also reach Vanilla opaque normals and PBR Landscape normals (at Fast, Default and Max, outside `textures/terrain/`). A `normal` under `textures/landscape/` keeps today's encode, and a set's shader pick no longer changes which normals get the weights, so the GUI and `sdc convert` write the same bytes; a `Landscape` pick outside that folder no longer turns them off. A CS normal's Vanilla twin is copied again instead of encoded on its own. A plain run writes the newly weighted outputs again. Older `normal`, `pbr_normal`, `coat_normal` and `_rmaos` outputs count as an older encode and are otherwise kept. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property normal` (and `pbr_normal`, `coat_normal`, `rmaos` in place of `normal`).
-- **Archive size** (`encoder.rdo`) now covers opaque colour BC1 under Perceptual (about 20 % smaller at 3 dB loss) and opaque BC1 `_rmaos` (about 16 %). A normal map that would take direction weights is encoded without them when Archive size has a level for it, because the weights break the Archive size angle budget; a `coat_normal` with `encoder.bc7_weights = "alpha16"` gets no level, keeps its weights and raises no `RDO-NO-LEVEL`. An output written with weights and now on the plain route is written again by a plain run. An output already on the plain route with an unchanged profile counts as an older encode, because the Archive size table changed, and is kept until you run `sdc convert <project> --recursive --on-existing if-changed --ev --property rdo`. `RDO-NO-LEVEL` (info) names the main reasons a texture still gets no level.
-- `landscape_diffuse` can be BC1 directly once its alpha is removed (explicitly, or because the source has none or alpha 255 everywhere; the GUI picker still greys BC1 for alpha 255 under `data`, though validation accepts it). With `encoder.bc1_alpha` off it writes four-colour blocks only. It was refused before, so there is nothing to rewrite.
-- **Channel weighted** (`encoder.bc1_weights = "channel"`) is now only for packed maps of three or more channels: `_rmaos`, `_rfaos`, complex `_m` and generic data. On any other texture it is ignored with `ENC-BC1-WEIGHTS-IGNORED`, and the GUI greys it. A texture that had it set counts as an older encode and is kept until you run `--ev` with its texture type (`--property diffuse`, for example). A BC1 or BC3 cubemap that had it set counts as an older encode too, now that every cubemap does (see the cubemap blur entry).
-- With `mips.edge = "auto"`, the clamp mode of the meshes that use a texture now decides an axis when the mod scan has it and both axes agree. The GUI writes the result into the file's own `[files]` entry as `mips.edge` when the project is writable and the entry is not in a shared or ambiguous table, and it lands in `sdc.toml` on Save. `sdc convert` never reads the scan, so it gets the same bytes only from that saved value; a file with no hint plans from the seam ratio. A recorded edge stays until you set it back to `auto`. The plain run that follows writes an `auto` output again when the scan first supplies the mode. `auto` is never the default, so projects that do not set it are unaffected.
-- A derived output (an Also copy) that drops its source's format or tag now says so with the info code `CFG-INHERIT-DROPPED`; it was silent before.
-- Enlarging a map with a wrap edge, the default, now blends across the seam. This changes sources a few pixels under a power of two, which Tessalith rounds up, on every texture type but cubemaps. Outputs of `generic_data`, `envmask`, `flow`, `height`, `msn_specular`, `generic_two_channel`, `skin_sk`, `projected_noise`, `gray`, `msn`, `skin_wet`, `detail_normal`, `skin_detail`, `landscape_normal`, `skin_rfaos` and `complex_material` now count as an older encode, so a plain `if-changed` run keeps them; the other types were marked older by the entries above. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property <type>`, for example `--property rmaos`, or `--ev` alone for all of them.
-- With `cs-compact` or `vanilla-compact`, a normal map (or any map set to be sized relative to slot 1) in a set whose diffuse is a `.dds` Tessalith keeps now takes its size from that diffuse, as it does from an image diffuse, instead of halving its own size and raising `RESIZE-NO-REFERENCE`. The size changes, so a plain `if-changed` run writes those maps again. A set with two kept slot-1 `.dds` files, or a kept file Tessalith cannot read as one map, still gets `RESIZE-NO-REFERENCE`. A `.dds` that Tessalith writes from the same set, as when you export beside the source, never counts.
-- A baked `_rmaos`, `_rfaos` or complex `_m` gloss is now baked again when only its normal map's `mips.edge` or size reference changes; before, it kept the old bake. Under `cs-compact`, which sizes normal maps from the diffuse, a plain `if-changed` run writes baked maps again once; so does an opt-in `vanilla-compact` gloss bake.
-- **Archive size** at Strong now saves more on BC7 maps, and data maps and normal maps have their own levels. `_rmaos`, `_rfaos`, flow, two-channel and generic data maps lose about 2.5 dB RGBA PSNR at Strong (1.6 dB before) and save about 6.1 % of archive bytes (4.5 % before). BC7 normal maps lose about 33 % more mean angle at Strong (12 % before) and save about 14.3 % (8.6 % before). Light and Balanced are unchanged ([numbers](docs/research/rdo.md#strong-for-bc7-data-and-normal-maps-note-ns22)). Because the Archive size table changed again, an output written with any level counts as an older encode and is kept until you run `sdc convert <project> --recursive --on-existing if-changed --ev --property rdo`.
-- Cubemap blur now uses a GGX lobe, like the dynamic cubemaps Community Shaders builds, with about the same contrast as before and longer tails. The bytes change for every cubemap with blur set (all four styles); every cubemap counts as an older encode and is kept until you run `sdc convert <project> --recursive --on-existing if-changed --ev --property cubemap`.
-- Complex material gloss bake: rough mips now average roughness, which is what the roughness bake already did, so gloss at the small mips follows the bumpy areas more closely. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property complex_material`.
-- A complex material `_m` with parallax set on but no alpha in its source now keeps alpha exactly 0 at every mip.
-- Cubemap mirror and 90-degree turns now move every texel exactly, so a thin bright line or a single hot pixel no longer softens. A cubemap that sets mirror or a turn of 90, 180 or 270 degrees counts as an older encode, like every cubemap (see the cubemap blur entry), and is kept until you run `sdc convert <project> --recursive --on-existing if-changed --ev --property cubemap`.
-- The inspector's line for a skipped preset file, and the hover that names it, no longer start with "preset parse error".
-- When two sets share a slot through a third that also has its own file there, all of them now read the file the middle set shares, as its own JSON entry says; before, the far set got the middle set's own file. A project that already has such a chain can change on its next export without any edit: the PGPatcher JSON, skin and XPMF files can name the other texture, the shared texture can move to another PBR folder, and a roughness map can be baked again from the other normal. If the shared texture is a normal whose alpha a regular set reads as specular, check **Keep alpha** in Problems: opening the project doesn't move an automatic **Data** setting to it. The middle set's own file is still exported, and old files stay on disk.
-- Moving, sharing, removing or clearing a texture that belongs to such a chain of shares now waits for the running plan and says so. After a failed plan you can still clear a share. Simple sharing between two sets doesn't wait for this.
-- If you undo a format fix that Tessalith made as its own undo step, it now stays undone, and Redo still works. Tessalith checks the texture again when you change its type, format or DDS tag, or reopen the project.
-- **Problems** has a **Mark n shown as intended** button that marks every markable row in the filtered list as one undo step. Rows of a hidden kind are left out. It takes a mouse click, never a key.
-- When a blocking warning is fixed by a setting, such as the channel guard's **A** on an `_m`, the texture's *Undecided* box has a **Go to** button for that setting, and the group it sits in gets a red dot.
-- **Treat as DirectX** on a single texture now writes DirectX, so it also wins over a preset or rule that says OpenGL. Before, it only cleared the texture's own setting. A DirectX you set shows as "Green: DirectX (set here)" with **Clear**.
-- **Copy settings** can copy the green convention (**Green**) when the source texture sets its own.
-- The bulk **Effort** row works on mixed formats: **Fast**, **Default** and **Max** write each texture's own setting in one undo step. BC1 has no Max and is skipped there.
-- The bulk and Presets **Format** lists show the plain format name, the Presets window has a **DDS tag** row, and every cubemap setting has its **?** help.
-- Ticking **Multilayer** now replaces a black coat colour and a coat strength of 0, and fills an unset coat roughness and specular level, so the coat shows. A roughness or specular level of 0 that you set stays. Ticking a feature never overwrites a stored value it can't read.
-- A slot link or a cleared slot with no row in the set editor, such as the cubemap's slot 5, now has its own line with **Unlink** or **Restore**.
-- **Copy JSON settings** no longer copies `disabled`, the key that turns a complex material JSON off in PGPatcher. Each set keeps its own.
-- Dropping a texture on a caption of the empty-slot strip now puts it in the strip's card, not in the card underneath.
-- Dragging files from Explorer over a set card no longer shows the empty-slot strip, because a set card can't take them. A drop there still opens the files' folder.
-- Pressing Enter or Space on a menu entry now closes the menu, as a click does.
-- In the light theme, disabled text is easier to read and text boxes have a visible edge in every view. Text boxes in Meshes keep their old look.
-- Review now lists a JSON path that is a link as a link even when the file behind it already has the right content, because the export never writes through a link.
-- When a helper you assigned is larger than its colour map, the colour map is enlarged to match, and that is now a warning (`FILL-COLOUR-UPSCALED`) instead of a quiet note. The file itself is the same.
-- With Also export, a run without `--ev` now keeps a Vanilla copy when it keeps the older PBR file it was copied from; before, it encoded the Vanilla file again. A Vanilla file you changed by hand is still listed as not written.
-- With Also export, a project opened at or inside its `textures` folder now gets its plain Vanilla files copied from the PBR folder when the two match, as other projects do. Before, Tessalith encoded each of them a second time.
-- `sdc dilate` now fills a file whose suffix it does not know, such as `rock_x.png`, as colour instead of raw data. The new `--kind colour|normal|data` sets the kind for every input, and the output line says how each file was filled.
-- **Pack…** now lets go of an archive the Archives page still holds open in its destination (Browse closes, a finished Extract result is dismissed), so it can replace that archive. **Create** drops such a result before it starts, and neither touches an archive open from another folder. A running Extract is not stopped.
-- **Clear input alias** moves the set's `sdc-project.toml` entry back to the id the file's own name gives, as **Rename inputs** moves it, in one undo step. A set whose old id is already taken keeps its entry and says so.
-- Sets renamed together, with **Rename inputs** or **Clear input alias**, now move at once. When one set takes the name another gives up, each keeps its own settings, order, group and borrows; before, the settings could land on the wrong set.
-- Review's **Export** writes only over the list on screen. If the plan changes as you press it, your press commits a new JSON file name, or a source or `sdc.toml` turns out to have changed on disk, nothing is written: the status line says "The plan changed. Check the list and press Export again." and the next press exports. A focused field's commit from Review now takes two presses. **Export** after you edited `sdc.toml` by hand plans once. A reload drops follow-ups queued before it. Known limit: a source added on disk while Review is open can still change what the export writes (`.claude/backlog.md`).
-- `sdc uv` skips a texture whose path leaves `--out`, whether through `..`, a drive, a reserved name or a folder under `--out` that is a link, and exits 1. `sdc dilate` refuses an output that would replace an input before it asks for `--overwrite`.
-- The header's **Export to** chip keeps `\\host\share` of a network folder. A hidden Sets column no longer keeps room that Textures could use, and **Save** is on only when you have unsaved edits.
-- An EXR or float source with +inf alpha is no longer read as fully opaque, unless all its other alpha is opaque. An all-digit `--set channels.swizzle=1010` stays text. A file that two `[inputs]` keys both match is renamed by the first valid alias, and the other reports `IN-ALIAS-INVALID`. The GUI shows the name in use, and **Clear input alias** removes both keys unless another file uses one of them.
-- A packed output is encoded again when you change which source channel feeds it; renaming a byte-identical source no longer does. An output recorded before channel picks were saved is left as it is.
-- A recipe that fails names its own set in `sdc convert` (`FAIL  <source> -> <output>`), in events and in the GUI's failure list. The GUI's helper report lists the fill targets it skipped, for its own set only. The Also not-written scan no longer enters a folder that is a link, and one file or folder it can't read no longer hides the rest of the list.
-- The `gui.toml` of two open Tessalith windows merges: the other window's entries survive, a saved un-hide or un-collapse stays, and the recent folders stay at ten.
-- A Sets search of only `/` or `\` no longer hides every set. Picking the shader a set already has changes nothing. A rename into a read-only `sdc.toml` or `sdc-project.toml` names that file.
-- A colour setting that is not three numbers (`fuzz.color = "red"`) is left out of the PGPatcher JSON, and the export names it once. **Used by** counts each NIF once.
-- A texture's size line says "Reading the source size…" while it reads. An undecided card's type list follows the latest suggestion until you pick.
-- A cube-map DDS that is not square is refused in the preview with its size. The expanded preview fits a cube's cross when it arrives and keeps your zoom and pan, and **Encode now** brings back the "Preview of the suggested settings" notice.
-- Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard, so text moves between Tessalith and other programs. If Windows refuses a copy, nothing says so.
-- When a PGPatcher JSON edited by hand turns on two features that exclude each other, such as glint and fuzz, **Features** opens the group of the one Tessalith writes; before, both read as blocked.
-- An `allow` entry in `[files]` that is not a string now gives an error that says so and shows the value.
-- A screen reader now gets the reason a button is greyed out in the texture panel's settings and for **Export without review**.
+- In bulk and Presets:
+  - **Effort** works on mixed formats, as one undo step; BC1 has no Max and is skipped there;
+  - the **Format** lists show plain format names;
+  - the Presets window has a **DDS tag** row, and every cubemap setting has its **?** help.
+- **Treat as DirectX** on one texture writes DirectX, so it wins over a preset or rule that says OpenGL. **Copy settings** can copy **Green**.
+- Ticking **Multilayer** replaces a black coat colour and a coat strength of 0, and fills unset coat roughness and specular, so the coat shows.
+- A slot link or a cleared slot with no row of its own, such as slot 5, gets a line with **Unlink** or **Restore**.
+- Undoing a format fix Tessalith made as its own undo step now sticks, and Redo still works.
+- **Copy JSON settings** no longer copies `disabled`; each set keeps its own.
+- **Pack…** lets go of an archive the Archives page still holds open in its destination, so it can replace it.
+- **Rename inputs** and **Clear input alias**:
+  - sets renamed together move at once, so each keeps its own settings when one takes the name another gives up;
+  - **Clear input alias** moves the set's `sdc-project.toml` entry back too, in one undo step.
+- Moving, sharing, removing or clearing a texture in a chain of shared slots waits for the running plan and says so.
+- The thumbnail cache is about 2.7 times smaller on disk. It rebuilds once.
+- Two open Tessalith windows no longer overwrite each other's entries in `gui.toml`.
+- A screen reader gets the reason a texture panel setting or **Export without review** is greyed out.
+- Fixed in menus, lists and fields:
+  - Enter or Space on a menu entry closes the menu, as a click does;
+  - dropping a texture on a caption of the empty-slot strip puts it in the strip's card;
+  - dragging files from Explorer over a set card no longer shows the empty-slot strip;
+  - a Sets search of only `/` or `\` no longer hides every set;
+  - an undecided card's type list follows the latest suggestion until you pick;
+  - picking the shader a set already has changes nothing.
+- Fixed in the preview and panels:
+  - a cube-map DDS that is not square is refused with its size;
+  - the expanded preview fits a cube's cross when it arrives and keeps your zoom and pan;
+  - **Encode now** brings back the "Preview of the suggested settings" notice;
+  - a texture's size line says "Reading the source size…" while it reads;
+  - a hidden Sets column no longer takes room from Textures;
+  - in the light theme, disabled text is easier to read and text boxes have a visible edge.
+- Fixed in exports and saving:
+  - **Export to** keeps `\\host\share` of a network folder;
+  - **Save** is on only when you have unsaved edits;
+  - Review lists a JSON path that is a link as a link even when its content is already right;
+  - the not-written scan skips linked folders, and one unreadable file no longer hides the rest of the list;
+  - **Features** opens the group Tessalith writes when a hand-edited JSON turns on two that exclude each other;
+  - **Used by** counts each NIF once;
+  - a rename into a read-only `sdc.toml` or `sdc-project.toml` names that file.
+
+### CLI
+
+- New `sdc dilate --kind colour|normal|data` sets the kind for every input. Without it, a file whose suffix `sdc dilate` does not know is now filled as colour, not raw data.
+- `sdc dilate` refuses an output that would replace an input before it asks for `--overwrite`.
+- `sdc uv` skips a texture whose path leaves `--out` and exits 1.
+- A recipe that fails names its own set: `FAIL  <source> -> <output>`.
+- An all-digit `--set channels.swizzle=1010` stays text.
+
+### Common
+
+- New setting `mips.alpha_filter`, in a preset or `sdc.toml`: a mip filter per alpha type, for example tent on cutouts and Kaiser elsewhere.
+- A file that two `[inputs]` keys match is renamed by the first valid alias, and the other reports `IN-ALIAS-INVALID`.
+- An `allow` entry in `[files]` that is not a string gives an error that shows the value.
+- A colour setting that is not three numbers (`fuzz.color = "red"`) is left out of the PGPatcher JSON, and the export names it once.
+- The message for a skipped preset file no longer starts with "preset parse error".
 
 ## 3.4.1
 
@@ -268,8 +317,7 @@
 - Kaiser mipmaps build faster: on 252 test textures the mip step takes 0.45 of its time on one thread (about 2.2 times as fast) and 0.26 across six threads (about 3.8 times as fast), with the same bytes as the revised filter below. A whole Kaiser convert that also encodes BC7 takes 0.92 of its wall time. Numbers: docs/research/mip-quality.md#kaiser-speed.
 - **Kaiser mips change bytes.** Each Kaiser tap is now the mean of the filter over its source texel, as NVTT does, where it was the filter at the texel's centre, so a profile that uses `mips.filter = "kaiser"` writes different DDS bytes even at the default width. Box stays the default, and box, tent and Mitchell are unchanged. `if-changed` keeps the older outputs of the types that can use Kaiser. To encode them again, run `sdc convert <project> --recursive --on-existing if-changed --ev --property diffuse --property pbr_albedo --property ui_sky --property skin_albedo --property landscape_diffuse --property glow --property subsurface_tint --property backlight_tint --property pbr_subsurface --property pbr_fuzz`.
 - BC6H and RGBA16F colour textures can use Kaiser for mips that are not a cubemap's and not alpha-weighted. Filtered RGB within 0 to 1 uses Kaiser, clamped to that range; a value above 1, a NaN or an infinity selects `tent` and reports `CFG-FILTER-RANGE` with its peak. A project that sets Kaiser for every type without a scope used to get box on these HDR outputs and now gets Kaiser or tent, so their bytes change; the BC6H command above encodes them again. Numbers: docs/research/mip-quality.md#kaiser-on-bc6h-and-rgba16f.
-- Four new mip settings, with defaults (`false`, `wrap`, `3`, `box`) that leave every default output as it was. Numbers: docs/research/mip-quality.md.
-  - `mips.anti_ringing = true` clamps Mitchell and Kaiser mips and down resizes to their source RGB range, which cuts halos at hard edges for some sharpness.
+- Three new mip settings, with defaults (`wrap`, `3`, `box`) that leave every default output as it was. Numbers: docs/research/mip-quality.md.
   - `mips.edge = "auto"` picks wrap or clamp per axis from the texture's own seam; `landscape_diffuse` always wraps.
   - `mips.coverage_rank = "tent"` ranks which cutout texels pass the alpha test by a tent filter; on 500 cutouts it matched the alpha worse than `box`.
   - `mips.kaiser_width` (3 to 8) sets how far the Kaiser filter reaches.
