@@ -420,7 +420,9 @@ pub(crate) fn file_entry(
             .ok_or_else(|| bad("allow must be a list of codes".into()))?;
         let mut codes = BTreeSet::new();
         for c in list {
-            let s = c.as_str().unwrap_or_default();
+            let s = c
+                .as_str()
+                .ok_or_else(|| bad(format!("allow codes must be strings, found {c}")))?;
             codes.insert(Code::parse(s).ok_or_else(|| bad(format!("unknown code '{s}'")))?);
         }
         allow = Some(codes);

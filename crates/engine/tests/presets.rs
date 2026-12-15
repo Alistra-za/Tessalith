@@ -1594,6 +1594,22 @@ fn a_quoted_dotted_files_key_is_refused_not_ignored() {
     assert_eq!(o[0].value, json!("cutout"));
 }
 
+/// A non-string `[files]` allow code is named as what it is, not read as the empty string.
+#[test]
+fn a_files_allow_list_with_a_number_names_it() {
+    let c = ConfigFile::parse("[files.\"a.png\"]\nallow = [3]\n", "t").unwrap();
+    let e = c.file_entries().unwrap_err().to_string();
+    assert!(e.contains("found 3"), "{e}");
+    assert!(!e.contains("unknown code ''"), "{e}");
+}
+
+#[test]
+fn an_unknown_allow_code_still_reads_unknown_code() {
+    let c = ConfigFile::parse("[files.\"a.png\"]\nallow = [\"NOPE\"]\n", "t").unwrap();
+    let e = c.file_entries().unwrap_err().to_string();
+    assert!(e.contains("unknown code 'NOPE'"), "{e}");
+}
+
 /// Note FM22: the output codes of the removed `.dds.json` sidecar and `patch-header` are gone. An allow list that
 /// names one gets the removal message from config and `Code::parse_allow` (so `--set` and `--allow` too).
 #[test]
