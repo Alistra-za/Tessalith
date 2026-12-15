@@ -4710,3 +4710,73 @@ fn a_member_pick_after_a_failed_replan_is_refused() {
     assert_eq!(m.run_menu(pick), Some(FAILED.to_string()), "refused");
     assert_eq!(stored_slot(&m, 1), None, "nothing is stored");
 }
+
+/// Note NS14: a hand-written `slot5` has no card (slot 5 is the cubemap), so no slot row shows it. The editor draws a
+/// line for it with Unlink, and one Undo brings the link back.
+#[test]
+fn a_link_on_slot_5_shows_a_row_with_unlink() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_json_value(LEAF, "slot5", Some(json!(r"textures\cube\x.dds")));
+    settle(&mut m);
+    select_set(&mut m, "arch/leaf");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Slot 5 (Cubemap): x.dds · linked");
+    h.get_by_label("Unlink slot 5 (Cubemap)").click();
+    h.run();
+    assert_eq!(slot5(h.state()), None, "Unlink removes the key");
+    assert!(h.query_by_label_contains("Slot 5 (Cubemap)").is_none());
+    h.state_mut().undo();
+    settle(h.state_mut());
+    h.run();
+    assert_eq!(
+        slot5(h.state()),
+        Some(json!(r"textures\cube\x.dds")),
+        "one Undo restores it"
+    );
+    h.get_by_label("Slot 5 (Cubemap): x.dds · linked");
+}
+
+/// Note NS14, JR14: a set whose statics drop its entry has no `linked`, and its stored link still shows, with the reason
+/// it matters. A clear shows as "(cleared)" with Restore. A set that writes its entry gives no such sentence.
+#[test]
+fn a_statics_never_set_shows_its_stored_link_and_why_it_matters() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    const WHY: &str =
+        "This set writes no entry; the link still keeps a record from filling slot 5.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &extra());
+    m.set_json_value(LEAF, "slot5", Some(json!(r"textures\cube\x.dds")));
+    settle(&mut m);
+    select_set(&mut m, "arch/leaf");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Slot 5 (Cubemap): x.dds · linked");
+    assert!(h.query_by_label(WHY).is_none(), "an entry is written");
+    h.state_mut().add_cs_block(LEAF, Kind::Txst);
+    h.state_mut().set_cs_statics(LEAF, Statics::Never);
+    settle(h.state_mut());
+    h.run();
+    assert!(
+        !h.state().pgp_entry_wanted(&leaf(h.state())),
+        "premise: no entry"
+    );
+    assert!(
+        leaf(h.state()).linked.is_empty(),
+        "premise: no link in the view"
+    );
+    h.get_by_label("Slot 5 (Cubemap): x.dds · linked");
+    h.get_by_label(WHY);
+    h.state_mut().set_json_value(LEAF, "slot5", Some(json!("")));
+    settle(h.state_mut());
+    h.run();
+    h.get_by_label("Slot 5 (Cubemap): (cleared)");
+    h.get_by_label("Restore slot 5 (Cubemap)").click();
+    h.run();
+    assert_eq!(slot5(h.state()), None, "Restore removes the clear");
+}
+
+fn slot5(m: &AppModel) -> Option<Value> {
+    leaf(m).settings.get("slot5").cloned()
+}

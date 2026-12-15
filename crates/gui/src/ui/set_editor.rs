@@ -20,11 +20,11 @@ use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
 use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
-use crate::model::pbr_export::export_blocks;
+use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
-    editor_cells, is_json_set, set_outputs, shows_json_panel, slot_clash_text, slot_of, slot_shown,
-    views, SetView, SlotCell, SlotCommand, SlotFill, SlotKind, SlotLink, SlotShown,
-    DETAIL_NORMAL_HOVER,
+    editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
+    slot_name, slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill,
+    SlotKind, SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
@@ -895,6 +895,76 @@ fn rows(
         d.insert_temp(others_id, widths);
         d.insert_temp(base_id, base_widths);
     });
+    link_only_rows_ui(ui, model, v, &cells, acts);
+}
+
+/// Note NS14: a stored `slotN` link or clear with no slot row gets a line with **Unlink** (or **Restore**), after the
+/// shader's rows. A set whose entry is dropped (statics Never) says why the link still matters (JR14).
+fn link_only_rows_ui(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    cells: &[SlotCell],
+    acts: &mut Vec<Act>,
+) {
+    let mut rows = link_only_rows(v, cells).peekable();
+    if rows.peek().is_none() {
+        return;
+    }
+    let writes = writes_entry(model, v);
+    for LinkOnly { n, path } in rows {
+        let name = slot_name(true, n);
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let cleared = path.is_empty();
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let state = if cleared {
+                "(cleared)".to_string()
+            } else {
+                format!("{file} · linked")
+            };
+            let r = ui.label(format!("Slot {n} ({name}): {state}"));
+            if !cleared {
+                r.on_hover_text(format!("PGPatcher reads {path} for this slot."));
+            }
+            let (button, hover) = if cleared {
+                (
+                    "Restore",
+                    "Remove the clear. The slot goes back to what this set gives.",
+                )
+            } else {
+                (
+                    "Unlink",
+                    "Remove the link. The slot goes back to what this set gives.",
+                )
+            };
+            let off = model.slot_command_off(v, n);
+            let r = ui
+                .add_enabled(off.is_none(), egui::Button::new(button).small())
+                .on_hover_text(hover)
+                .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    r.enabled(),
+                    format!("{button} slot {n} ({name})"),
+                )
+            });
+            if r.clicked() {
+                acts.push(Act::Slot(MenuAction::Slot {
+                    set: v.id.clone(),
+                    n,
+                    cmd: SlotCommand::RemoveSlotKey,
+                }));
+            }
+        });
+        if !writes {
+            let what = if cleared { "clear" } else { "link" };
+            ui.weak(format!(
+                "This set writes no entry; the {what} still keeps a record from filling slot {n}."
+            ));
+        }
+    }
 }
 
 /// What a slot row has to size its cells by, from last frame (`rows`).

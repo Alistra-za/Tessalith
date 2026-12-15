@@ -1072,8 +1072,6 @@ pub fn view_row(v: &SetView) -> Vec<SlotCell> {
     }
     // The shader's usable kinds are built once, and only when a link replaces a cell.
     let mut usable: Option<Option<BTreeSet<SlotKind>>> = None;
-    // shortcut: a link on a game slot with no cell (a typed path with no shader pick and no own file there) shows on
-    // no row; only the Slot commands dialog lists it. Upgrade when the editor should draw an extra row for it.
     for c in &mut cells {
         let Some(k) = c
             .kind
@@ -1107,6 +1105,27 @@ pub fn editor_cells(v: &SetView) -> Vec<SlotCell> {
             v.skin || v.shared || !matches!(c.kind, SlotKind::SkinWet | SlotKind::SkinDetail)
         })
         .collect()
+}
+
+/// A stored `slotN` string no slot row shows (Note NS14): the link or clear of a JSON set on a game slot that has no
+/// card in `cells` (slot 5, or a slot the shader does not use with no file in it). `path` is empty for a clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkOnly<'a> {
+    pub n: u8,
+    pub path: &'a str,
+}
+
+/// The stored `slotN` strings of `v` that none of `cells` (its `editor_cells`) shows, in slot order. Reads the
+/// settings, not `v.linked`: a set whose statics drop its entry has no `linked`, and its link still keeps a record
+/// from filling the slot (JR14). Allocates nothing for a set with no `slotN` string.
+pub fn link_only_rows<'a>(
+    v: &'a SetView,
+    cells: &'a [SlotCell],
+) -> impl Iterator<Item = LinkOnly<'a>> {
+    (1..=LAST_GAME_SLOT)
+        .filter(move |_| v.json)
+        .filter(|n| !cells.iter().any(|c| c.kind.game_slot() == Some(*n)))
+        .filter_map(|n| slot_string(&v.settings, n).map(|path| LinkOnly { n, path }))
 }
 
 /// A shared skin set: marked Advanced skin, with members, and every one of them a map a shared set may hold. That
