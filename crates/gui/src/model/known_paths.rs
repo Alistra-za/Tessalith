@@ -5,6 +5,7 @@ use super::sets::{set_views, SlotFill};
 use super::txst_map::{defining_plugin, formid_text};
 use super::AppModel;
 use crate::worker::{spawn_guarded, WorkerMsg};
+use modscan::plugin_store::TX_TO_NIF;
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -137,13 +138,12 @@ fn read_records(store: &Store) -> Result<Vec<TxstRecord>, String> {
     Ok(out)
 }
 
-// modscan's TX_TO_NIF, +1; private there, and held equal by the_slots_match_txst_textures.
-/// The 1-based lighting slot of raw TXST index `tx` (`TX0n`), `None` outside 0..=7.
+/// The 1-based lighting slot of raw TXST index `tx` (`TX0n`), `None` outside 0..=7. modscan's index is 0-based.
 pub(crate) fn tx_to_slot(tx: i64) -> Option<u8> {
-    const TX_TO_SLOT: [u8; 8] = [1, 2, 6, 3, 4, 5, 7, 8];
     usize::try_from(tx)
         .ok()
-        .and_then(|i| TX_TO_SLOT.get(i).copied())
+        .and_then(|i| TX_TO_NIF.get(i))
+        .map(|n| *n as u8 + 1)
 }
 
 /// `p` without a `.dds` ending.
@@ -234,5 +234,24 @@ impl AppModel {
     /// Mesh folders for a `nif_filter` picker (`architecture/whiterun`).
     pub fn known_mesh_dirs(&self) -> &[String] {
         &self.known.mesh_dirs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tx_to_slot;
+    use modscan::plugin_store::TX_TO_NIF;
+
+    #[test]
+    fn tx_to_slot_is_modscans_table_plus_one() {
+        for tx in -1..=9_i64 {
+            let want = usize::try_from(tx)
+                .ok()
+                .and_then(|i| TX_TO_NIF.get(i))
+                .map(|n| *n as u8 + 1);
+            assert_eq!(tx_to_slot(tx), want, "tx {tx}");
+        }
+        let slots: Vec<_> = (0..8).map(|tx| tx_to_slot(tx).unwrap()).collect();
+        assert_eq!(slots, [1, 2, 6, 3, 4, 5, 7, 8]);
     }
 }
