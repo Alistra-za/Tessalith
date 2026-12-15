@@ -3331,6 +3331,10 @@ impl AppModel {
         if v.locks.contains(&n) {
             return Err(SLOT_LOCKED.into());
         }
+        // Before `borrows_slot`: a line can look dead until the plan lands.
+        if self.borrow_line(&v.id, n).is_some() {
+            self.line_wait(&v.id)?;
+        }
         if !v.borrows_slot(n) {
             return Err(format!("slot {n} of {} borrows nothing", v.id));
         }
@@ -3471,6 +3475,15 @@ impl AppModel {
             return Err(wait_text(wait).into());
         }
         Ok(())
+    }
+
+    /// `chain_wait` for an edit that drops set `set`'s own borrow line. After a failed plan, with none running, it goes
+    /// ahead: dropping the line is how the user breaks the chain.
+    fn line_wait(&self, set: &str) -> Result<(), String> {
+        if self.plan_failed && !self.full_plan_pending() {
+            return Ok(());
+        }
+        self.chain_wait(Some(set), &[])
     }
 
     /// `item`'s set and slot number when `item` is the set's first own file there (`own_in_slot`), lent or displaced by
@@ -4069,7 +4082,9 @@ impl AppModel {
             return Ok(DropPlan::ShareHelper(target));
         }
         if choice != DropChoice::Duplicate {
-            self.chain_wait(None, &[item])?;
+            // A Share also rewrites the lines that name its target (Note JN3).
+            let rewritten = (choice == DropChoice::Share).then_some(target.id.as_str());
+            self.chain_wait(rewritten, &[item])?;
         }
         let from = self.set_of_item(item).map(|f| f.id);
         let share_from = (choice == DropChoice::Share)
@@ -4785,6 +4800,7 @@ impl AppModel {
             // Note JN6: unlike clearing a share that fills its slot (B2-12, `passed_on`), this passes nothing on: the
             // line filled nothing, so the sets sharing through it showed nothing before and still show nothing.
             Missing::Borrow { slot, .. } => {
+                self.line_wait(&id)?;
                 self.edit_docs("Remove from set", None, true, move |_, s| {
                     s.set_borrow(&id, slot, None)
                 })
@@ -5332,6 +5348,12 @@ impl AppModel {
         }
         if self.slot_locked(set, slot) {
             return Err(SLOT_LOCKED.into());
+        }
+        // Before `borrows_slot`: a line can look dead until the plan lands.
+        if matches!(cmd, SlotCommand::FromSet | SlotCommand::Clear)
+            && self.borrow_line(set, slot).is_some()
+        {
+            self.line_wait(set)?;
         }
         let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.

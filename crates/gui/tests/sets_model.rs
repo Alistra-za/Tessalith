@@ -3735,6 +3735,147 @@ fn fill_from_names_checks_the_plan_when_it_fills() {
     assert_eq!(normal_of(&m, "landscape/rock02"), Some(n02));
 }
 
+/// Note NS15: rock01's displaced normal moves to odd, and rock01's line is cleared before that plan lands. It waits; on
+/// the landed plan rock01 has no normal of its own, so leaf is passed on to rock02 (Note JN4, B2-12).
+#[test]
+fn a_clear_on_a_borrow_chain_waits_and_passes_the_borrower_on() {
+    let mut early = vec![];
+    for cmd in [SlotCommand::Clear, SlotCommand::FromSet] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = displaced_normal_chain(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        assert_eq!(
+            m.drop_choice(&normal, "landscape/odd", DropChoice::Move),
+            DropOutcome::Joined
+        );
+        if waits_then_runs(&mut m, |m| {
+            m.set_slot_command("landscape/rock01", 2, cmd.clone()).err()
+        }) {
+            assert_eq!(borrow_of(&m, "landscape/rock01", 2), None, "{cmd:?}");
+            assert_eq!(
+                borrow_of(&m, "landscape/leaf", 2).as_deref(),
+                Some("landscape/rock02"),
+                "{cmd:?}"
+            );
+            reads_rock02(&m, "landscape/leaf");
+        } else {
+            early.push(cmd);
+        }
+    }
+    assert!(early.is_empty(), "not refused: {early:?}");
+}
+
+/// Note NS15: rock01's line to rock02 looks dead until the plan that gives rock02 a normal lands. Every edit that drops
+/// or rewrites a line leaf depends on waits for it: the card's Remove, Clear (slots 1 to 8, and 9), and a Share into
+/// rock01 from a set on no chain.
+#[test]
+fn every_edit_of_a_chains_borrow_lines_waits_for_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+    let other = m.drop_new_set(&n02).unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        for n in [2, 9] {
+            s.set_borrow("landscape/leaf", n, Some("landscape/rock01"));
+            s.set_borrow("landscape/rock01", n, Some("landscape/rock02"));
+        }
+    });
+    idle(&mut m);
+    let dead = view(&set_views(&m), "landscape/rock01")
+        .missing
+        .iter()
+        .find(|x| matches!(x, Missing::Borrow { slot: 2, .. }))
+        .cloned()
+        .expect("premise: the line fills nothing");
+    assert_eq!(
+        normal_of(&m, "landscape/leaf").as_deref(),
+        Some(normal.as_str()),
+        "premise: rock01 lends its own"
+    );
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_file_value(&normal, "subtype", &json!("normal"))
+    });
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let rock01 = "landscape/rock01";
+    let mut got = vec![(
+        "share into",
+        m.choice_refused(&n02, rock01, DropChoice::Share),
+    )];
+    got.push(("remove the line", m.remove_missing(rock01, &dead).err()));
+    if m.sets_doc.as_ref().unwrap().text() != before {
+        m.undo();
+    }
+    got.push((
+        "clear",
+        m.set_slot_command(rock01, 2, SlotCommand::Clear).err(),
+    ));
+    if m.sets_doc.as_ref().unwrap().text() != before {
+        m.undo();
+    }
+    got.push(("clear slot 9", m.clear_slot_borrow(rock01, 9).err()));
+    got.retain(|(_, why)| why.as_deref() != Some(STILL_PLANNING));
+    assert!(got.is_empty(), "not refused as planning: {got:?}");
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    idle(&mut m);
+    assert_eq!(m.choice_refused(&n02, rock01, DropChoice::Share), None);
+    assert!(m.set_of_item_probe(&n02).is_some_and(|v| v.id == other));
+}
+
+/// Note NS15: a plan that failed leaves nothing to wait for. Taking a file out of the chain is still refused, but Clear
+/// goes ahead: it is how the user breaks the chain.
+#[test]
+fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.hold_plan_results = true;
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_file_value(&normal, "subtype", &json!("normal"))
+    });
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    m.dialog = None;
+    assert!(!m.full_plan_pending(), "premise: no plan is out");
+    assert_eq!(
+        m.choice_refused(&normal, "landscape/odd", DropChoice::Move)
+            .as_deref(),
+        Some("The plan must run again first.")
+    );
+    assert_eq!(
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear),
+        Ok(())
+    );
+    assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
+}
+
+/// Note NS15: leaf shares from rock02 and no set shares from leaf, so its Clear never waits for a plan.
+#[test]
+fn a_one_hop_clear_never_waits_for_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let normal = key_of(&m, "rock01_normal.png");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_file_value(&normal, "subtype", &json!("normal"))
+    });
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    assert_eq!(
+        m.set_slot_command("landscape/leaf", 2, SlotCommand::Clear),
+        Ok(())
+    );
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2), None);
+}
+
 /// Note NS15: leaf's record names the file rock01 writes, so its chip carries rock01's own normal although rock01 lends
 /// rock02's. Dropped on rock02, the set rock01's line names, it joins as an ordinary Share does: the edit drops that
 /// line. Dropped on any other set it is refused with the true reason.
