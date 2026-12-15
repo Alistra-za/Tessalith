@@ -114,11 +114,16 @@ fn the_format_list_follows_allowed_encodings() {
             .into_iter()
             .map(|(v, _)| v)
             .collect();
-        // Note JG: the GUI's list (BC4 and R8 only on a grey map).
-        let allowed: Vec<_> = sdc_gui::model::format_rule::allowed(row.subtype, Target::Cs)
-            .into_iter()
-            .map(|(f, t)| json!([f, t]))
-            .collect();
+        // Note JG: the GUI's list (BC4 and R8 only on a grey map); Note NS11: each format once, as the pair the
+        // profile's own tag picks (`format_rule::pair_for`).
+        let list = sdc_gui::model::format_rule::allowed(row.subtype, Target::Cs);
+        let mut allowed: Vec<_> = vec![];
+        for &(f, _) in &list {
+            let e = sdc_gui::model::format_rule::pair_for(&list, f, p.color.tag).unwrap();
+            if !allowed.contains(&json!([e.0, e.1])) {
+                allowed.push(json!([e.0, e.1]));
+            }
+        }
         assert_eq!(offered, allowed, "{:?}", row.subtype);
     }
 }

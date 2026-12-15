@@ -1238,3 +1238,13 @@ fn a_forced_cube_header_opens_without_sliding() {
         "premise: an unforced header slides ({one} vs {settled})"
     );
 }
+
+/// Note NS11: the cube section's rows have a `?` like the texture panel's (Note HI9), named "Help: {label}".
+#[test]
+fn the_cube_rows_have_help() {
+    let d = tempfile::tempdir().unwrap();
+    let h = section(d.path(), CUBE);
+    for label in ["Layout", "Yaw", "Style", "Blur"] {
+        h.get_by_label(&format!("Help: {label}"));
+    }
+}

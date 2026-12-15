@@ -1120,3 +1120,34 @@ fn collapse_pbr(h: &mut Harness<'static, AppModel>) {
     h.get_by_label("PBR / Community Shaders").click();
     h.run();
 }
+
+/// Note NS11: the Presets editor's Format combo names the format alone and a DDS tag row beside it carries the tag;
+/// a Format pick writes the pair the type allows (the current tag where the format takes it).
+#[test]
+fn presets_keep_the_srgb_unorm_choice() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    h.get_by_label("Diffuse — BC7 · linear").click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "DDS tag");
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    assert!(
+        h.query_by_label("BC1 · linear").is_none(),
+        "bare names only"
+    );
+    h.get_by_label("BC1").click();
+    h.run();
+    let field = |h: &mut egui_kittest::Harness<'_, AppModel>, f: &str| {
+        h.state_mut().presets_model().field(Subtype::Diffuse, f)
+    };
+    assert_eq!(field(&mut h, "format"), Some(serde_json::json!("bc1")));
+    assert_eq!(field(&mut h, "color.tag"), Some(serde_json::json!("unorm")));
+}

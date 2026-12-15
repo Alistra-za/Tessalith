@@ -651,7 +651,11 @@ alpha.policy = "remove"
     assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
     let rows = sdc_gui::model::bulk::bulk_fields(&m, &[LO.into()]);
     let format = rows.iter().find(|r| r.field == "format").unwrap();
-    assert_eq!(format.value, Some(json!(["bc3", "unorm"])));
+    assert_eq!(
+        format.value,
+        Some(json!("bc3")),
+        "the DDS tag row carries the tag"
+    );
 
     m.set_preset(Some("hdr".into()));
     idle(&mut m);

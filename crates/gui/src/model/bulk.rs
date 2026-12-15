@@ -636,19 +636,15 @@ fn skip_of(
         if let Some(lock) = weighting {
             return Some(lock.into());
         }
-        // The Format row writes a (format, tag) pair: one this texture's sub-type does not allow is skipped.
-        // A lone tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5), and a bare format
-        // with its own tag, as the write guard pairs them (`format_write_ok`).
-        let (requested, current_tag) = requested_pair(&job.profile);
+        // A format write lands as a (format, tag) pair: one this texture's sub-type does not allow is skipped. A lone
+        // tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5); a bare format resolves
+        // per texture (`pair_written`, Note NS11).
+        let (requested, _) = requested_pair(&job.profile);
         let tag = (field == "color.tag")
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
             .map(|t| (requested, t));
-        let bare = (field == "format")
-            .then(|| serde_json::from_value::<Format>(v.clone()).ok())
-            .flatten()
-            .map(|f| (f, current_tag));
-        if let Some(e) = encoding_of(field, v).or(bare).or(tag) {
+        if let Some(e) = pair_written(job, target, field, v).or(tag) {
             // Note JG: the GUI's list (BC4 and R8 only on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
                 return Some(NOT_ALLOWED.into());
@@ -720,32 +716,59 @@ pub(crate) fn copy_value(
     owns.then(|| weighting_value(f, &job.profile))
 }
 
-/// The pair a format edit `v` writes, when it is one (the Format row's value); a bare format keeps `set_field`, and
-/// `skip_of` checks it paired with each texture's own tag.
+/// The pair a format edit `v` carries, when it is a pair (Copy settings carries the source's own).
 fn encoding_of(field: &str, v: &Value) -> Option<(Format, ColorTag)> {
     (field == "format")
         .then(|| serde_json::from_value(v.clone()).ok())
         .flatten()
 }
 
-/// The bulk Format row's choices, from each texture's `encoding_options`: the pairs every texture of `keys` with a
-/// job offers (their intersection). When they share none (a diffuse with its normal map), every pair any of them
-/// offers, in first-seen order: a pick then reaches only the textures that allow it (`NOT_ALLOWED`, K of N).
-pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<((Format, ColorTag), String)> {
-    let lists: Vec<_> = keys
+/// Note NS11: the pair a format edit `v` writes on the texture of `job`: a pair as it is; a bare format with the
+/// texture's own tag where its sub-type allows that, else the format's first allowed pair (`format_rule::pair_for`).
+/// A format the sub-type does not list comes back with the own tag, which `skip_of` then refuses.
+fn pair_written(
+    job: &ResolvedJob,
+    target: Target,
+    field: &str,
+    v: &Value,
+) -> Option<(Format, ColorTag)> {
+    encoding_of(field, v).or_else(|| {
+        let f = (field == "format")
+            .then(|| serde_json::from_value::<Format>(v.clone()).ok())
+            .flatten()?;
+        let (_, tag) = requested_pair(&job.profile);
+        let list = super::format_rule::allowed(job.profile.subtype, target);
+        Some(super::format_rule::pair_for(&list, f, tag).unwrap_or((f, tag)))
+    })
+}
+
+/// The bulk Format row's choices (Note NS11): the formats every texture of `keys` with a job offers in its
+/// `encoding_options` (their intersection), each named alone, as the row beside it carries the DDS tag. When they
+/// share none (a diffuse with its normal map), every format any of them offers, in first-seen order: a pick then
+/// reaches only the textures that allow it (`NOT_ALLOWED`, K of N).
+pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
+    let lists: Vec<Vec<Format>> = keys
         .iter()
         .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
-        .map(|j| encoding_options(m.target, &j.profile))
+        .map(|j| {
+            let mut formats: Vec<Format> = vec![];
+            for ((f, _), _) in encoding_options(m.target, &j.profile) {
+                if !formats.contains(&f) {
+                    formats.push(f);
+                }
+            }
+            formats
+        })
         .collect();
-    let mut union: Vec<((Format, ColorTag), String)> = vec![];
-    for o in lists.iter().flatten() {
-        if !union.iter().any(|(e, _)| *e == o.0) {
-            union.push(o.clone());
+    let mut union: Vec<(Format, String)> = vec![];
+    for &f in lists.iter().flatten() {
+        if !union.iter().any(|(e, _)| *e == f) {
+            union.push((f, format_name(f).to_string()));
         }
     }
     let shared: Vec<_> = union
         .iter()
-        .filter(|(e, _)| lists.iter().all(|l| l.iter().any(|(o, _)| o == e)))
+        .filter(|(e, _)| lists.iter().all(|l| l.contains(e)))
         .cloned()
         .collect();
     if shared.is_empty() {
@@ -1082,16 +1105,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                     row.applies += 1;
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, k, row.field));
-                        // The Format row shows and writes the (format, tag) pair, as the single panel does.
+                        // Note NS11: the Format row reads the bare format; the DDS tag row beside it reads the tag.
                         let value = match (row.field, job) {
-                            ("format", Some(j)) => {
-                                let doc = |f| live.and_then(|p| p.file_value(k, f));
-                                let (format, tag) = requested_pair(&j.profile);
-                                serde_json::json!([
-                                    doc("format").unwrap_or_else(|| serde_json::json!(format)),
-                                    doc("color.tag").unwrap_or_else(|| serde_json::json!(tag)),
-                                ])
-                            }
+                            ("format", Some(j)) => live
+                                .and_then(|p| p.file_value(k, "format"))
+                                .unwrap_or_else(|| serde_json::json!(requested_pair(&j.profile).0)),
                             // Note JI4: two different Custom pairs are mixed, so the BC3 row compares the pair.
                             (BC3_SEARCH, Some(j)) if v.value == BC3_CUSTOM => {
                                 let (bc1, radius) = bc3_pair(&j.profile);
@@ -1131,7 +1149,7 @@ pub fn is_value_dependent(field: &str) -> bool {
 }
 
 /// E14: the options of a value-dependent row (label, exact write value), in the order the picker lists them. The
-/// Format row's are `bulk_encodings`' pairs; the tag row's, the tags the engine allows with each selected texture's
+/// Format row's are `bulk_encodings`' bare formats; the tag row's, the tags the engine allows with each selected texture's
 /// own format, in first-seen order (a stray current pair is not one a write can make).
 fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String, Value)> {
     match field {
@@ -1145,7 +1163,7 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
             .collect(),
         "format" => bulk_encodings(m, keys)
             .into_iter()
-            .map(|(e, l)| (l, serde_json::json!(e)))
+            .map(|(f, l)| (l, serde_json::json!(f)))
             .collect(),
         "color.tag" => {
             let mut tags: Vec<ColorTag> = vec![];
@@ -1219,7 +1237,7 @@ fn verdict_beside(
         .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
         .map(|(_, w)| (w.0.as_str(), &w.1))
         .collect();
-    let pj = projected(job, &landed);
+    let pj = projected(job, target, &landed);
     let view = field_view(target, &pj, f);
     let op = BulkOp::Set(v.clone());
     skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
@@ -1258,7 +1276,7 @@ pub(super) fn deferred_value(
 /// left out.
 // A copied sub-type projects only `subtype`, not the preset values it brings, so Copy queues BC1/BC3 weighting and
 // 1-bit alpha for the settled plan instead (`Follow::CopyDeferred`, Notes NF4, NS10).
-fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
+fn projected(job: &ResolvedJob, target: Target, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
     pj.profile.format = requested_pair(&job.profile).0;
@@ -1267,7 +1285,7 @@ fn projected(job: &ResolvedJob, landed: &[(&str, &Value)]) -> ResolvedJob {
         pj.profile.encoder.bc1_alpha = alpha;
     }
     for &(field, v) in landed {
-        let sets = match encoding_of(field, v) {
+        let sets = match pair_written(&pj, target, field, v) {
             Some((f, t)) => vec![
                 ("format", serde_json::json!(f)),
                 ("color.tag", serde_json::json!(t)),
@@ -1465,10 +1483,19 @@ impl AppModel {
                     continue;
                 }
                 match &op {
-                    BulkOp::Set(v) => match encoding_of(field, v) {
-                        Some((f, t)) => m.set_format(k, f, t),
-                        None => m.set_field(k, field, v.clone()),
-                    },
+                    BulkOp::Set(v) => {
+                        // A bare format that keeps the texture's own tag leaves the tag key alone; only a tag the
+                        // pick changes is written with it.
+                        let write = m.item(k).and_then(|i| i.job.as_ref()).and_then(|j| {
+                            let own_tag = requested_pair(&j.profile).1;
+                            let e = pair_written(j, m.target, field, v)?;
+                            (encoding_of(field, v).is_some() || e.1 != own_tag).then_some(e)
+                        });
+                        match write {
+                            Some((f, t)) => m.set_format(k, f, t),
+                            None => m.set_field(k, field, v.clone()),
+                        }
+                    }
                     BulkOp::Clear => m.clear_field(k, field),
                 }
             }
@@ -1619,7 +1646,7 @@ impl AppModel {
                         .filter(|w| w.2[n].1 == Change::Write)
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
-                    let pj = projected(job, &landed);
+                    let pj = projected(job, self.target, &landed);
                     let view = field_view(self.target, &pj, f);
                     let op = BulkOp::Set(v.clone());
                     match skip_of(

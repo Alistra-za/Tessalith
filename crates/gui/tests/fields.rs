@@ -1249,3 +1249,51 @@ fn a_bc5_format_write_is_kept_on_a_pbr_normal_only() {
     wait(&mut m);
     assert_eq!(format(&m), None, "BC5 is refused on a plain normal");
 }
+
+/// Note NS11: the bulk Format row and the Presets Format combo have a DDS tag row beside them, so they name the
+/// format alone; the texture panel already did (HI11).
+#[test]
+fn bulk_and_presets_format_pickers_list_bare_formats() {
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let keys = vec![
+        "landscape/rock01.png".to_string(),
+        "landscape/rock01_normal.png".to_string(),
+    ];
+    let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys);
+    let row = rows.iter().find(|r| r.field == "format").unwrap();
+    assert!(!row.option_reach.is_empty());
+    for (label, value, _) in &row.option_reach {
+        assert!(!label.contains('·'), "{label}");
+        assert!(value.is_string(), "a bare format: {value}");
+    }
+    let reg = PresetRegistry::builtin().unwrap();
+    for st in [Subtype::Diffuse, Subtype::PbrAlbedo, Subtype::Normal] {
+        let p = reg.base_profile(Target::Cs, st);
+        let opts = sdc_gui::ui::presets::field_options("format", Target::Cs, &p);
+        assert!(!opts.is_empty());
+        let mut seen = vec![];
+        for (value, label) in &opts {
+            assert!(!label.contains('·'), "{label}");
+            assert!(!seen.contains(label), "{label} twice");
+            seen.push(label.clone());
+            assert_eq!(value.as_array().map(Vec::len), Some(2), "{value}");
+        }
+    }
+}
+
+/// Note NS11 (owner Q-A): the set editor has no tag control, so its Format list (`encoding_options`) keeps the pair
+/// labels. Under cs a type takes one BC7 tag: sRGB for PBR colour, linear for the rest.
+#[test]
+fn the_set_editor_still_offers_pair_labels() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let labels = |st| -> Vec<String> {
+        encoding_options(Target::Cs, &reg.base_profile(Target::Cs, st))
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect()
+    };
+    let (pbr, plain) = (labels(Subtype::PbrAlbedo), labels(Subtype::Diffuse));
+    assert!(pbr.contains(&"BC7 · sRGB".to_string()), "{pbr:?}");
+    assert!(plain.contains(&"BC7 · linear".to_string()), "{plain:?}");
+}

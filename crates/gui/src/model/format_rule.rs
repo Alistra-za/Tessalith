@@ -28,6 +28,20 @@ const BEST: [Format; 5] = [
     Format::Bc1,
 ];
 
+/// The pair a pick of format `f` lands on (Notes HI11, NS11): `(f, cur_tag)` where `list` has it, else `f`'s first
+/// listed pair; `None` when `list` has no `f`. The one rule for `best`, the texture panel's Format choices, the
+/// Presets Format combo and the bulk Format row.
+pub fn pair_for(
+    list: &[(Format, ColorTag)],
+    f: Format,
+    cur_tag: ColorTag,
+) -> Option<(Format, ColorTag)> {
+    list.iter()
+        .copied()
+        .find(|&p| p == (f, cur_tag))
+        .or_else(|| list.iter().copied().find(|p| p.0 == f))
+}
+
 /// The pair a disallowed `cur` takes when no layer gives `st` an allowed one (Note JG3): the best compressed format
 /// `allowed` lists, with `cur`'s tag where that format allows it, else the format's first allowed tag. `None` when
 /// nothing is allowed (the sub-type is unavailable under `target`).
@@ -37,10 +51,7 @@ pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(For
         .into_iter()
         .find(|f| list.iter().any(|(x, _)| x == f))
         .or_else(|| list.first().map(|p| p.0))?;
-    list.iter()
-        .copied()
-        .find(|&p| p == (f, cur.1))
-        .or_else(|| list.iter().copied().find(|p| p.0 == f))
+    pair_for(&list, f, cur.1)
 }
 
 impl super::AppModel {

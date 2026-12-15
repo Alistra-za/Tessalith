@@ -80,9 +80,10 @@ fn a_texture_without_a_job_or_gone_from_the_plan_is_skipped() {
         m.item(RAW).is_some_and(|i| i.job.is_none()),
         "fixture: {RAW} is a raw source packed into rock01_rmaos"
     );
-    // Note NC5 (Task 5 fix round 1): a bare format pairs with each texture's own tag, as the write guard pairs it, so
-    // BC6H is skipped on rock01, whose tag BC6H does not take, and the single write refuses it too. (BC1 is not the
-    // example: a landscape diffuse with no alpha takes it, Note NR5.) rock01's own format is the write below.
+    // Notes NC5, NS11: a bare format resolves per texture (the own tag where the type allows it, else the format's
+    // first allowed pair), so BC6H reaches rock01 as its tagless pair and is skipped for what its 8-bit source cannot
+    // take, and the single write refuses it too. (BC1 is not the example: a landscape diffuse with no alpha takes it,
+    // Note NR5.) rock01's own format is the write below.
     assert_eq!(
         plan_bulk_edit(
             &m,
@@ -92,7 +93,9 @@ fn a_texture_without_a_job_or_gone_from_the_plan_is_skipped() {
         ),
         [(
             ROCK.to_string(),
-            Change::Skip("not valid for this map".into())
+            Change::Skip(
+                "BC6H needs a 16-bit or deeper source without alpha (this source: 8-bit)".into()
+            )
         )]
     );
     m.set_field(ROCK, "format", json!("bc6h_uf16"));
@@ -239,7 +242,7 @@ fn the_per_option_reach_equals_what_the_write_writes() {
         );
         for (label, value, reach) in &row.option_reach {
             if field == "format" {
-                assert_eq!(value.as_array().unwrap().len(), 2);
+                assert!(value.is_string(), "a bare format: {value}");
             }
             let plan = plan_bulk_edit(&m, &keys, field, &BulkOp::Set(value.clone()));
             assert_eq!(
