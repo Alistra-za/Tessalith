@@ -187,10 +187,61 @@ fn ticking_multilayer_replaces_a_dead_coat() {
     assert_eq!(stored(m, "coat_color"), Some(json!([0.0, 0.0, 0.0])));
     assert_eq!(stored(m, "coat_specular_level"), None);
 
+    assert_eq!(stored(m, "multilayer"), None, "undo turns the switch off");
+
     let d = tempfile::tempdir().unwrap();
     let mut h = panel(model(d.path(), &[("coat_strength", json!(0.5))]));
     tick(&mut h, "Multilayer (coat)");
     assert_eq!(stored(h.state(), "coat_strength"), Some(json!(0.5)));
+    assert_eq!(stored(h.state(), "multilayer"), Some(json!(true)));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[("coat_specular_level", json!(0.0))]));
+    tick(&mut h, "Multilayer (coat)");
+    assert_eq!(
+        stored(h.state(), "coat_specular_level"),
+        Some(json!(0.0)),
+        "zero specular is a value"
+    );
+}
+
+/// NS13 fix 1: a companion the TOML holds as a table (read as dotted child keys, so it looks absent) is never
+/// replaced by a switch: its text is unchanged, the other companions fill, and one Undo restores all.
+#[test]
+fn a_switch_never_replaces_a_table_valued_companion() {
+    let cases = [
+        ("Multilayer (coat)", "coat_color", "coat_strength"),
+        ("Multilayer (coat)", "coat_strength", "coat_color"),
+        ("Emissive", "emissive_color", "emissive_scale"),
+    ];
+    for (label, held, filled) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let table = if held.ends_with("color") {
+            "{ r = 0.2, g = 0.3, b = 0.4 }"
+        } else {
+            "{ x = 0.5 }"
+        };
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            format!("[[sets]]\nid = \"{SET}\"\n{held} = {table}\n"),
+        )
+        .unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        assert!(!m.sets_doc.as_ref().unwrap().path_open(SET, held));
+        let text = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+        let before = text(&m);
+        assert!(before.contains(table), "{held} is stored as a table");
+        let mut h = panel(m);
+        let steps = h.state().history.undo.len();
+        tick(&mut h, label);
+        assert!(text(h.state()).contains(table), "{held} text unchanged");
+        assert!(stored(h.state(), filled).is_some(), "{filled} filled");
+        assert_eq!(h.state().history.undo.len(), steps + 1, "one undo step");
+        h.state_mut().undo();
+        assert_eq!(text(h.state()), before, "{held} after undo");
+        assert_eq!(stored(h.state(), filled), None, "undo takes {filled} back");
+    }
 }
 
 #[test]

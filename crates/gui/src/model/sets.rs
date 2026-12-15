@@ -5147,13 +5147,23 @@ impl AppModel {
         let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
         if let Some(v) = switched_on.then(|| self.view_of(set)).flatten() {
             // A texture-set value of the wrong type is left out of the settings, but it stays the user's.
-            let unreadable: Vec<&str> = v.cs_txst.as_deref().map_or(vec![], |b| {
+            let mut unreadable: Vec<&str> = v.cs_txst.as_deref().map_or(vec![], |b| {
                 super::cs_pbr::PGP_MAP
                     .iter()
                     .filter(|(cs, _)| b.bad.iter().any(|k| k == cs))
                     .map(|&(_, pgp)| pgp)
                     .collect()
             });
+            // Note NS13: a companion the TOML holds as a table reads as absent (its children are dotted keys), but the
+            // setter would replace the table whole: the same hand-edited value JSON copy refuses.
+            if let Some(doc) = self.sets_doc.as_ref() {
+                unreadable.extend(
+                    crate::pgp::settings::COMPANIONS
+                        .iter()
+                        .flat_map(|&(_, keys)| keys.iter().copied())
+                        .filter(|k| !doc.path_open(&v.id, k)),
+                );
+            }
             let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
             edits.extend(fills);
         }

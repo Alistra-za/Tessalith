@@ -106,9 +106,10 @@ pub fn start_number(key: &str) -> Option<f64> {
     })
 }
 
-/// Note NA1: the values a switch turned on brings with it. An unset one is the mesh's own value to PGPatcher, often
-/// black on a mesh made without a glow, so the switch alone showed nothing.
-const COMPANIONS: &[(&str, &[&str])] = &[
+/// Note NA1: the values a switch turned on brings with it, stored in the set so the card shows them set. The export
+/// already writes a default for an unset one while the feature is on (NA5, NA6), so the fill changes the export only
+/// where a stored value is dead.
+pub(crate) const COMPANIONS: &[(&str, &[&str])] = &[
     ("emissive", &["emissive_color", "emissive_scale"]),
     ("subsurface", &["subsurface_color", "subsurface_opacity"]),
     (FOLIAGE_KEY, &["subsurface_color", "subsurface_opacity"]),
@@ -127,7 +128,8 @@ const COMPANIONS: &[(&str, &[&str])] = &[
 const ZERO_IS_A_VALUE: [&str; 2] = ["coat_roughness", "coat_specular_level"];
 
 /// A stored value that makes its feature do nothing: absent, null, a zero number or a colour whose three channels are
-/// zero. Any other value (an invalid one included) is the user's and stays.
+/// zero. Any other value (an invalid one included) is the user's and stays. A key that is `ZERO_IS_A_VALUE`
+/// (`coat_roughness`, `coat_specular_level`) is dead only when absent or null: its zero is a real choice.
 fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>, zero_is_a_value: bool) -> bool {
     use super::schema::KeyKind;
     // A value of the wrong kind for its key (an array where a number belongs, a number where a colour does) is the
