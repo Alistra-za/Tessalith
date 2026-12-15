@@ -28,7 +28,8 @@ pub struct FillCandidate {
     pub fill: FillJob,
     /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30).
     pub resized: Option<crate::codes::Warning>,
-    /// `FILL-COLOUR-UPSCALED` when a colour target is the enlarged one (Note NS18).
+    /// `FILL-COLOUR-UPSCALED` when the target is the enlarged one; it counts only for a colour sub-type, which
+    /// `size_warning` judges (Note NS18).
     pub upscaled: Option<crate::codes::Warning>,
 }
 
@@ -116,7 +117,7 @@ struct Helper<'a> {
     targets: Vec<AlphaTarget>,
 }
 
-/// Note NS18: the colour target `output` is enlarged from `from` to `to` to match `helper`. It has no Go to: the
+/// Note NS18: the target `output` is enlarged from `from` to `to` to match `helper`. It has no Go to: the
 /// helper is chosen in the Helpers dialog, not in a panel field.
 fn colour_upscaled_warning(
     output: &Path,
@@ -294,7 +295,7 @@ pub fn plan_fills(
                         // the fill.
                         Some(to) => {
                             resized = resized_warning(&j.output, &found, to);
-                            upscaled = (t == AlphaTarget::Diffuse && tf.size != to).then(|| {
+                            upscaled = (tf.size != to).then(|| {
                                 colour_upscaled_warning(&j.output, &h.f.path, tf.size, to)
                             });
                         }

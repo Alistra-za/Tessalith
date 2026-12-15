@@ -672,12 +672,13 @@ fn a_larger_helper_raises_fill_colour_upscaled() {
         .all(|w| w.code != engine::codes::Code::PackSourceResized));
 }
 
-/// Note NS18: the Warning is for the alpha of a colour map, by the sub-type the job has once its filled alpha is
-/// resolved. A `_n` or `_f` enlarged to its helper keeps the Info, and so does a diffuse that a rule on its filled alpha
-/// turns into a `normal`; one turned into another colour type keeps the Warning. Catches a diagnostic chosen before the
-/// filled image is resolved, and one raised for every enlarged target.
+/// Note NS18: the Warning is for every colour map, by the sub-type the job has once its filled alpha is resolved: a
+/// diffuse, a `_f` and a `_s` get it. A `_n` or `_cnr` enlarged to its helper keeps the Info, and so does a diffuse that
+/// a rule on its filled alpha turns into a `normal` or a data map; one turned into another colour type keeps the
+/// Warning. Catches a diagnostic chosen by the alpha target or before the filled image is resolved, and one raised for
+/// every enlarged target.
 #[test]
-fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
+fn an_enlarged_target_warns_only_when_it_is_a_colour_map() {
     use engine::codes::Code::{FillColourUpscaled, PackSourceResized};
     let fills = |helper: &str, t: &str| {
         format!("[files.\"textures/a/{helper}\"]\nhelper.fills = [\"{t}.a\"]\n")
@@ -685,6 +686,7 @@ fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
     let ruled = |st: &str| {
         format!("{OPACITY_ASSIGNED}[[rules]]\nmatch = {{ glob = \"**/x.png\", alpha = \"varying\" }}\nsubtype = \"{st}\"\n")
     };
+    let mut bad = vec![];
     for (target, helper, text, st, want) in [
         (
             "x_n.png",
@@ -698,6 +700,27 @@ fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
             "x_w",
             fills("x_w", "f"),
             Subtype::PbrFuzz,
+            FillColourUpscaled,
+        ),
+        (
+            "x_s.png",
+            "x_w",
+            fills("x_w", "s"),
+            Subtype::PbrSubsurface,
+            FillColourUpscaled,
+        ),
+        (
+            "x_cnr.png",
+            "x_w",
+            fills("x_w", "cnr"),
+            Subtype::CoatNormal,
+            PackSourceResized,
+        ),
+        (
+            "x.png",
+            "x_opacity",
+            ruled("generic_data"),
+            Subtype::GenericData,
             PackSourceResized,
         ),
         (
@@ -726,6 +749,8 @@ fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
             Target::Cs,
             &[
                 "file:**/x_f.png.subtype=pbr_fuzz",
+                "file:**/x_s.png.subtype=pbr_subsurface",
+                "file:**/x_cnr.png.subtype=coat_normal",
                 "file:**/x_w.png.helper.role=fuzzweight",
             ],
         );
@@ -738,8 +763,11 @@ fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
             .map(|w| w.code)
             .filter(|c| matches!(c, FillColourUpscaled | PackSourceResized))
             .collect();
-        assert_eq!(codes, [want], "{target} {st:?}");
+        if codes != [want] {
+            bad.push((target, st, codes));
+        }
     }
+    assert!(bad.is_empty(), "wrong diagnostic: {bad:?}");
 }
 
 /// Smallest red code of mip 0 of a written DDS.
