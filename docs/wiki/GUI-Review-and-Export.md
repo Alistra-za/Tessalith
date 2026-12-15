@@ -15,7 +15,7 @@ To skip Review on a clean export, tick **Export without review next time** besid
 When the export opens Review, follow these steps.
 
 1. Check the files and resolve any blockers in [Review](#review).
-2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs.
+2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs. Review writes only over the list on screen: while a plan runs the button reads **Planning…**, and if the plan changed since you opened Review, nothing is written, the status line says so and the next press exports.
 3. If a source changed on disk, Tessalith plans again and checks whether the export can proceed.
 4. The [Files tab](#the-files-tab) opens when the export starts.
 5. After a complete texture export, Tessalith writes the [PGPatcher JSON](GUI-PGPatcher-JSON.md#where-the-json-goes), then any [NIF edits](GUI-NIF-Edit.md).
@@ -110,7 +110,7 @@ Or click **Keep these n files**: the list clears and the files stay as they are.
 
 1. Click **Pack…**. **Pack textures into BSAs** opens with your export folder, its folder name as **Name**, and a `<folder> packed` folder beside it as **Destination**.
 2. Change what you need. **Choose…** picks another folder or destination. **Max size** takes what [`--max-size`](CLI-Reference.md#sdc-pack) takes. **Leave `<Name>.bsa` free for meshes and scripts** and **Add a loader plugin (`<Name>.esp`)** match `--keep-main-bsa-free` and `--loader-plugin`.
-3. Click **Pack**. Enter and Space don't start it, because Pack writes files. The dialog counts the files as they go in.
+3. Click **Pack**. Enter and Space don't start it, because Pack writes files. If the Archives page has an archive in the destination open, Pack closes it first so it can replace the archive. The dialog counts the files as they go in.
 4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings, and every loose file Pack scanned, with its reason. **Open folder** opens the destination. The result stays until you click **Close**, even if another dialog hid it: **Pack…** shows it again.
 
 ![The Pack textures into BSAs dialog with its folder, name, destination and size fields.](../img/gui/GUI-Review-and-Export/pack-dialog.png)

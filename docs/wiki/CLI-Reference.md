@@ -480,14 +480,14 @@ A mesh uses a texture when the path is in any slot of its lighting shader's text
 
 Without `--meshes`, `sdc uv` reads the scan database and takes only the meshes the game loads (the winning copy of each path, loose or in a BSA). Run the Meshes scan in the GUI first; without a database `sdc uv` stops and says so. With `--meshes`, the folder is read as it is and the scan isn't touched. A mesh it can't read, and a Skyrim LE mesh, is listed on stderr and skipped.
 
-The images mirror the matched path below the folders of the pattern that come before its first `*` or `?`. `sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048` writes `fs6_arrow_ir_uvmask.png`; `sdc uv Harry2135 --recursive --s 2048` writes `fantasyseries6\fs6_arrow_ir_uvmask.png`. Each written file prints one line: its path, the island count, the padding, the number of 191 texels and the number of meshes read. A texture whose meshes have no usable triangles writes nothing and says so.
+The images mirror the matched path below the folders of the pattern that come before its first `*` or `?`. `sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048` writes `fs6_arrow_ir_uvmask.png`; `sdc uv Harry2135 --recursive --s 2048` writes `fantasyseries6\fs6_arrow_ir_uvmask.png`. Each written file prints one line: its path, the island count, the padding, the number of 191 texels and the number of meshes read. A texture whose meshes have no usable triangles writes nothing and says so. A texture whose path would leave `--out` (a `..`, a drive, a reserved name, or a folder under `--out` that is a link) is skipped with its reason.
 
 ```powershell
 sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048 --out uvmasks
 sdc uv armor\* --recursive --w 2048 --l 4096 --meshes .\meshes
 ```
 
-Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
+Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, an unsafe texture path, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
 
 ## sdc dilate
 
