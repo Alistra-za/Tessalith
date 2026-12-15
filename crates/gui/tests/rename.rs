@@ -630,6 +630,186 @@ fn clear_input_alias_menu_says_when_read_only() {
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
 }
 
+fn sets_text(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().text()
+}
+
+/// References to the aliased set: a borrower, a group, an intended mark.
+fn refer_to(m: &mut AppModel, set: &str, other: &str) {
+    m.edit_docs("refs", None, true, |_, d| {
+        d.create_set("landscape/borrower");
+        d.set_borrow("landscape/borrower", 1, Some(set));
+        d.move_to_group(
+            &[set.to_string(), other.to_string()],
+            &sdc_gui::model::set_groups::GroupTarget::New("G".into()),
+        );
+        d.set_intended(
+            &sdc_gui::sets_doc::IntendedKey {
+                code: "X".into(),
+                subject: format!("set:{set}"),
+                sentence: "meant".into(),
+            },
+            true,
+        );
+    });
+    idle(m);
+}
+
+fn borrow_of_borrower(m: &AppModel) -> Option<String> {
+    let doc = m.sets_doc.as_ref().unwrap();
+    doc.entries()
+        .iter()
+        .find(|e| e.id == "landscape/borrower")
+        .and_then(|e| e.borrow.get(&1).cloned())
+}
+
+fn group_sets(m: &AppModel) -> Vec<String> {
+    m.sets_doc.as_ref().unwrap().groups()[0].sets.clone()
+}
+
+fn intended_subject(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().intended()[0].subject.clone()
+}
+
+/// Note NW2: borrows, group membership and intended marks follow several sets back at once, in one step, and redo.
+#[test]
+fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle(&mut m);
+    m.set_json_value(
+        "landscape/leaf",
+        "specular_level",
+        Some(serde_json::json!(0.25)),
+    );
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    m.click_item(LEAF, true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/steel_leaf");
+    refer_to(&mut m, "landscape/steel_rock01", "landscape/steel_leaf");
+    select_members(&mut m, ROCK);
+    m.click_item(LEAF, true, false);
+    let steps = m.history.undo.len();
+    assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    idle(&mut m);
+    let check = |m: &AppModel| {
+        assert_eq!(set_id_of(m, ROCK), "landscape/rock01");
+        assert_eq!(set_id_of(m, LEAF), "landscape/leaf");
+        assert_eq!(
+            pbr_settings_of(m, "landscape/rock01").unwrap()["specular_level"],
+            serde_json::json!(0.5)
+        );
+        assert_eq!(
+            pbr_settings_of(m, "landscape/leaf").unwrap()["specular_level"],
+            serde_json::json!(0.25)
+        );
+        assert_eq!(borrow_of_borrower(m).as_deref(), Some("landscape/rock01"));
+        assert_eq!(group_sets(m), ["landscape/rock01", "landscape/leaf"]);
+        assert_eq!(intended_subject(m), "set:landscape/rock01");
+    };
+    check(&m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(
+        borrow_of_borrower(&m).as_deref(),
+        Some("landscape/steel_rock01")
+    );
+    m.redo();
+    idle(&mut m);
+    check(&m);
+}
+
+/// Note NW2: a set whose original id already has an entry keeps its entry and every reference; the alias still goes
+/// and the kept-entry warning names the set.
+#[test]
+fn clear_input_alias_keeps_everything_when_the_original_id_has_an_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    m.set_skip_also("landscape/rock01", true);
+    idle(&mut m);
+    alias_rock(&mut m);
+    refer_to(&mut m, "landscape/steel_rock01", "landscape/leaf");
+    m.edit_docs("squatter", None, true, |_, d| {
+        d.set_borrow("landscape/rock01", 2, Some("landscape/leaf"));
+    });
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK), None, "the alias is cleared");
+    let text = sets_text(&m);
+    assert!(text.contains("steel_rock01"), "{text}");
+    assert_eq!(
+        borrow_of_borrower(&m).as_deref(),
+        Some("landscape/steel_rock01")
+    );
+    assert_eq!(group_sets(&m)[0], "landscape/steel_rock01");
+    assert_eq!(intended_subject(&m), "set:landscape/steel_rock01");
+    assert!(
+        project_text(&m).contains("skip = [\"landscape/steel_rock01\"]"),
+        "the Also opt-out stays"
+    );
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.starts_with("landscape/steel_rock01:")
+            && e.text.contains("kept under the old id")));
+}
+
+/// Note NW2: the Clear click waits for the plan that follows an Apply, since the set keys it reads are the last
+/// plan's.
+#[test]
+fn clear_input_alias_is_refused_while_a_plan_is_pending() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    select_members(&mut m, ROCK);
+    let entry = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::ClearInputAlias)
+        .expect("listed");
+    assert!(entry.disabled.is_some(), "off while the plan is out");
+    let read_as = m.read_as_of(ROCK);
+    let msg = m.run_menu(MenuAction::ClearInputAlias).expect("a message");
+    assert!(msg.contains("Planning"), "{msg}");
+    assert!(!m.clear_input_alias(&[ROCK.into()]));
+    assert_eq!(m.read_as_of(ROCK), read_as);
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(
+        pbr_settings_of(&m, "landscape/steel_rock01").unwrap()["specular_level"],
+        serde_json::json!(0.5)
+    );
+}
+
 /// Note NW9: the dialog says why Apply is off when the file it would write is read-only.
 #[test]
 fn the_plan_names_a_read_only_file_in_both_modes() {

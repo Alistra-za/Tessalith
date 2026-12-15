@@ -832,7 +832,7 @@ impl AppModel {
         };
         self.dialog = None;
         self.clear_rename_cache();
-        self.note_kept_entries(&retargets);
+        let retargets = self.split_kept_entries(retargets);
         self.batch_edit(&label, |m| {
             for (from, to) in &retargets {
                 m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));
@@ -866,16 +866,22 @@ impl AppModel {
             .collect()
     }
 
-    /// Why aliases cannot be written: the set entries follow them, so either file read-only stops the change.
+    /// Why aliases cannot be cleared now: the set entries follow them, so either file read-only stops the change, and
+    /// the set keys it reads are the last plan's, so a pending plan does too (Note NW2).
     pub(crate) fn alias_write_blocked(&self) -> Option<&'static str> {
-        (self.project.as_ref().is_some_and(|p| p.read_only())
-            || self.sets_doc.as_ref().is_some_and(|s| s.read_only()))
-        .then_some("sdc.toml or sdc-project.toml is read-only; the alias was not cleared.")
+        if self.project.as_ref().is_some_and(|p| p.read_only())
+            || self.sets_doc.as_ref().is_some_and(|s| s.read_only())
+        {
+            return Some("sdc.toml or sdc-project.toml is read-only; the alias was not cleared.");
+        }
+        self.plan_wait()
+            .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
     }
 
     /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose own diffuse loses its alias
-    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2). False, with
-    /// nothing changed, while `sdc.toml` or `sdc-project.toml` is read-only.
+    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
+    /// original id already has an entry keeps its entry and references (`split_kept_entries`). False, with nothing
+    /// changed, while `sdc.toml` or `sdc-project.toml` is read-only or a plan is pending.
     pub fn clear_input_alias(&mut self, keys: &[String]) -> bool {
         if self.alias_write_blocked().is_some() {
             return false;
@@ -896,7 +902,7 @@ impl AppModel {
                 self.auto_retarget(&v.key, item, item)
             })
             .collect();
-        self.note_kept_entries(&retargets);
+        let retargets = self.split_kept_entries(retargets);
         self.batch_edit(&label, |m| {
             for (from, to) in &retargets {
                 m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));

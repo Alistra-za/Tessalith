@@ -237,22 +237,58 @@ impl AppModel {
             return;
         };
         let e = d.entries();
-        let kept: Vec<String> = retargets
+        let kept: Vec<(String, String)> = retargets
             .iter()
             .filter(|(from, to)| {
                 e.iter()
                     .any(|x| same_id(&x.id, from) && !x.created && x.renamed_from.is_none())
                     && e.iter().any(|x| same_id(&x.id, to))
             })
-            .map(|(from, to)| {
+            .cloned()
+            .collect();
+        self.warn_kept(&kept);
+    }
+
+    fn warn_kept(&mut self, kept: &[(String, String)]) {
+        for (from, to) in kept {
+            self.messages.notify(
+                super::messages::Severity::Warning,
                 format!(
                     "{from}: its sdc-project.toml entry was kept under the old id, because {to} already has one"
-                )
-            })
-            .collect();
-        for k in kept {
-            self.messages.notify(super::messages::Severity::Warning, k);
+                ),
+            );
         }
+    }
+
+    /// Note NW2: the pairs of `retargets` that may move, decided once against the entries before the batch, with a
+    /// warning for each set kept. An entry under `from` stays with all its references when `to` already has an entry
+    /// or an earlier pair of this batch takes `to`: `retarget_auto` alone would leave the entry and still move the
+    /// references.
+    pub(crate) fn split_kept_entries(
+        &mut self,
+        retargets: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        let Some(d) = self.sets_doc.as_ref() else {
+            return retargets;
+        };
+        let e = d.entries();
+        let mut taken: Vec<&str> = vec![];
+        let (mut moving, mut kept) = (vec![], vec![]);
+        for (from, to) in &retargets {
+            let owns = e
+                .iter()
+                .any(|x| same_id(&x.id, from) && !x.created && x.renamed_from.is_none());
+            let occupied =
+                e.iter().any(|x| same_id(&x.id, to)) || taken.iter().any(|t| same_id(t, to));
+            if owns && occupied {
+                kept.push((from.clone(), to.clone()));
+            } else {
+                taken.push(to);
+                moving.push((from.clone(), to.clone()));
+            }
+        }
+        self.warn_kept(&kept);
+        moving
     }
 
     /// The automatic set id follows the diffuse's output (when the id is that output under the export folder): the
@@ -630,5 +666,32 @@ mod tests {
         let c = closest_first(segment_choices(&list, "armor/steel/shield", 2), "shield");
         assert_eq!(c[0].value, "shield_d");
         assert_eq!(c[1].value, "apron");
+    }
+
+    /// Note NW2: two sets returning to one vacant id: the first moves, the second is kept and warned; a set whose
+    /// target already has an entry is kept too.
+    #[test]
+    fn split_kept_entries_lets_one_set_claim_an_id() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            "[[sets]]\nid = \"a/x\"\n\n[[sets]]\nid = \"b/y\"\n\n[[sets]]\nid = \"c/t\"\n\n[[sets]]\nid = \"d/z\"\n",
+        )
+        .unwrap();
+        let session =
+            std::sync::Arc::new(crate::model::Session::new().expect("an encoder session"));
+        let mut m = AppModel::new(crate::settings::GuiSettings::default(), None, session);
+        m.sets_doc = Some(crate::sets_doc::SetsDoc::open(d.path()));
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let moving = m.split_kept_entries(vec![
+            pair("a/x", "q/new"),
+            pair("b/y", "q/new"),
+            pair("d/z", "c/t"),
+        ]);
+        assert_eq!(moving, vec![pair("a/x", "q/new")]);
+        let warned: Vec<String> = m.messages.entries().map(|e| e.text.clone()).collect();
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert!(warned.iter().any(|w| w.starts_with("b/y:")));
+        assert!(warned.iter().any(|w| w.starts_with("d/z:")));
     }
 }
