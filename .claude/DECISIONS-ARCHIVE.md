@@ -2196,6 +2196,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   - **The row.** A link reads as filled: "{file}" and the link "from set {short}" that opens that set (AccessKit "Open set {short} ({slot label})", hover "Open the set this file comes from."), or "{file} · set by path"; the button **Unlink**; no format, alpha or channel-source controls and no status dot. Both sides stay inside the File cell: the file name is cut at the end, the link side takes at most half of the cell and is cut at its end, each with its full text on hover, and a linked row never makes the File column wider (controller ruling, 2026-11-18). On a shared game slot (3 or 7) a linked slot's row belongs to the link's kind, whether or not the set has an own file there, and shows **Unlink**, never Assign… (`sets::view_row`, which `editor_cells` and the status line's slot reasons build on). "Match on this" is not drawn on a linked slot 1 or 2; the Matching group keeps it. **Unlink** and **Use this file** are off on a pinned slot, with the slot menu's reason (`AppModel::slot_command_off`). A link to a slot that has no row (no shader pick and no own file there) draws no row (`// shortcut:` in `view_row`).
 
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
+- **JR14 Export reads what the JSON carries (3b-F3, F12, F13, F18, F19, F23, F35, F41 to F45).** The no-link, no-clear guard pins the export blocks and written JSON bytes for its project (`partial_export::with_no_link_and_no_clear_export_blocks_and_writes_what_it_did`). Membership identifies a pack's owner even when the set borrows slot 6. Mapping that pack to its default path creates no collision with itself. A consumer borrowing the pack can name the lender's legacy output name. JR17 gives the slot path and the checks Export makes before writing the entry.
+
 ## Note HH — Sets share a helper (main team, 2026-11-09)
 
 ARCHIVED (wording before the edit; superseded in part by Note JW5, 2026-11-20)
@@ -2351,6 +2354,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   - Green is not in `fields::FIELDS` or `bulk::panel_fields()`, so Copy settings never carries it (Z5).
+
+ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
+  - The bulk first screen has a **Green** row while a selected texture takes green (`engine::policy::takes_green`: every Normal sub-type except `msn`). It is a wrapped line under the Format rows: one label, "Green: OpenGL", "Green: DirectX" or "Green: mixed" (unset reads DirectX), the two buttons, and "applies to {k} of {n}", with the skip reasons on hover in LM11's form, "locked on {count} of {n}: {reason}" (TPC-R3; "slot locked", "type not decided yet", "not planned yet", "model-space normal (_msn): no green to flip", "not a normal map"). A3-3, A3-4 and TPC-F-3: the row reaches every selected texture that fills no locked slot and has a planned job that takes green and is not waiting for its type (`!locked && job && !waiting && takes_green`). A texture in a locked slot is skipped first, with the lock's reason ("slot locked", or "slot locked in {set}" for a set borrowing it), as every other bulk row skips it (LM11); one still waiting for its type is skipped with "type not decided yet". A normal that already reads DirectX by a written value stays in reach, although the single panel shows no green line for it. The hover shows while `sdc.toml` is read-only.
 
 ## Note FZ — backlog batch B10: dead code (main team, 2026-11-04)
 
