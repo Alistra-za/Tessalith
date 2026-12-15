@@ -57,7 +57,7 @@ pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(For
 impl super::AppModel {
     /// The write guard (Note JG2): false when writing `field` = `value` on `item` would leave a (format, tag) pair its
     /// sub-type does not allow. A bare format pairs with the texture's current tag and a lone tag with its current
-    /// format, as the bulk check does (DECISIONS AF5). The sub-type is the document's when it names one, so a sub-type
+    /// format (DECISIONS AF5); the bulk check resolves a bare format per texture with `pair_for` (Note NS11), which can pick another tag than this guard's pairing. The sub-type is the document's when it names one, so a sub-type
     /// written earlier in the same batch (Copy settings) counts before its plan lands. Note NC5: a format the source
     /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type. Ruling
     /// R-T5a: a texture with no plan has no facts and no landed target, so only P5 applies to it: where its document

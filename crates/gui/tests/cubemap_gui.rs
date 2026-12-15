@@ -1244,7 +1244,15 @@ fn a_forced_cube_header_opens_without_sliding() {
 fn the_cube_rows_have_help() {
     let d = tempfile::tempdir().unwrap();
     let h = section(d.path(), CUBE);
-    for label in ["Layout", "Yaw", "Style", "Blur"] {
+    // The Faces heading carries the help of the six face rotation and flip rows (a layout is set, so they show).
+    for label in [
+        "Layout",
+        "Yaw",
+        "Style",
+        "Blur",
+        "Face rotation",
+        "Face flip",
+    ] {
         h.get_by_label(&format!("Help: {label}"));
     }
 }

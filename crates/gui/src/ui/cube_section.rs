@@ -488,7 +488,17 @@ fn faces(
     put: &mut dyn FnMut(&str, Edit),
 ) {
     let c = &cx.job.profile.cubemap;
-    ui.label(egui::RichText::new("Faces").strong());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Faces").strong());
+        for (field, name) in [
+            ("cubemap.face_rotate", "Face rotation"),
+            ("cubemap.face_flip", "Face flip"),
+        ] {
+            if let Some(help) = crate::model::fields::field_help(field) {
+                super::settings_panel::help_mark(ui, name, help);
+            }
+        }
+    });
     let off = cx.ro.is_some();
     let mut rot = c.face_rotate;
     let mut flip = c.face_flip;
