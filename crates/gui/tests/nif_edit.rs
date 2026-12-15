@@ -16233,7 +16233,9 @@ fn nif_skip_line(h: &AppH) -> String {
 /// textures stand, a line says to review the NIF again, and the next Review exports it.
 #[test]
 fn a_nif_edit_made_during_the_texture_run_is_not_written() {
-    let (_t, _d, mut h) = review_app();
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let (_d, mut h) = in_the_meshes_view(support::opened_chosen_decided(t.path()), 1);
     let (path, out_path, reviewed) = nif_out(&h);
     h.state_mut().model.open_review();
     h.run_steps(4);
@@ -16249,10 +16251,8 @@ fn a_nif_edit_made_during_the_texture_run_is_not_written() {
         !out_path.exists(),
         "an edit Review never showed was written"
     );
-    assert!(
-        h.state().model.export.summary.is_some(),
-        "the textures' export ended"
-    );
+    let summary = h.state().model.export.summary.as_ref();
+    assert_eq!(summary.map(|s| s.converted), Some(4), "the textures stand");
     let line = nif_skip_line(&h);
     assert!(
         line.contains(&path) && line.contains("changed after you pressed Export"),
@@ -16313,6 +16313,92 @@ fn a_nif_closed_during_the_texture_run_is_said_to_be_skipped() {
     assert!(!out_path.exists());
     let line = nif_skip_line(&h);
     assert!(line.contains("closed or undone"), "{line}");
+}
+
+/// Note IV1: the NIF's file on disk went away while Export was held down, which makes its "Keep" row one that would be
+/// written. Review showed it as kept at the press, so the release writes nothing.
+#[test]
+fn a_kept_nif_removed_while_export_is_held_is_not_written() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_label("Keep the edited file").click();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        Some(GuardChoice::KeepTheirs)
+    );
+    let text = h.state().model.review_button_text();
+    let pos = h
+        .get_by_role_and_label(AkRole::Button, &text)
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // One frame each: egui takes no click from a button held longer than 0.8 s.
+    h.event(button(true));
+    h.step();
+    std::fs::remove_file(&out_path).unwrap();
+    h.step();
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].foreign,
+        None,
+        "guard: the row would be written now"
+    );
+    h.event(button(false));
+    h.run_steps(4);
+    frames_until(&mut h, |h| h.state().model.export.running.is_none());
+    assert!(
+        !out_path.exists(),
+        "a NIF Review showed as kept was written"
+    );
+    let m = &h.state().model;
+    assert!(
+        m.review.is_some() && m.status_line.contains("press Export again"),
+        "{}",
+        m.status_line
+    );
+}
+
+/// Note IV2: the NIF Review would repair was put back while the texture run went. The edit is open and unchanged, so
+/// nothing says it was closed or undone.
+#[test]
+fn a_nif_repaired_during_the_texture_run_is_not_called_closed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, out) = nif_out(&h);
+    export_from_review(&mut h);
+    assert!(holds(&out_path, &out), "guard: exported");
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().meshes.refresh_export_record();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_label("Overwrite it").click();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::write(&out_path, &out).unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, &out));
+    let m = &h.state().model;
+    assert!(
+        !m.messages
+            .entries()
+            .any(|e| e.text.contains("closed or undone")),
+        "an open, unchanged edit was called closed or undone"
+    );
 }
 
 /// Note GF9: a cancelled run takes its Overwrite answer with it: the reopened Review asks again, and an Export

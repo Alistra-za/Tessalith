@@ -4451,10 +4451,13 @@ impl MeshesModel {
         if let Some((path, why)) = &refused {
             skipped.push(format!("{path}: {why}"));
         }
-        // Note IV2: the approved edit has no row any more, so the loop below would pass over it in silence.
-        if let Some(nif) = approved.and_then(|a| a.nif.as_ref()) {
+        // Note IV2: the approved edit has no row any more, so the loop below would pass over it in silence. One still
+        // open as approved has nothing left to write (its file was put back on disk).
+        if let Some((a, nif)) = approved.and_then(|a| Some((a, a.nif.as_ref()?))) {
             let refused = refused.as_ref().map(|(path, _)| path);
-            if refused != Some(nif) && rows.iter().all(|r| r.path != *nif) {
+            let as_approved =
+                (self.edit.as_ref()).is_some_and(|e| e.data_path == *nif && a.rev == Some(e.rev));
+            if refused != Some(nif) && !as_approved && rows.iter().all(|r| r.path != *nif) {
                 skipped.push(format!("{nif}: {NIF_GONE_SINCE}"));
             }
         }

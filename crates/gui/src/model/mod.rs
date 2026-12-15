@@ -795,6 +795,8 @@ pub struct RowsRev {
     edits: u64,
     /// `AppModel::nif_edit_rev`.
     nif: Option<u64>,
+    /// `AppModel::nif_rows_rev`: the answer or the file on disk changed, which moves no edit.
+    nif_rows: u64,
 }
 
 /// Ruling 3c-38: what an Export button saw when it fired (`AppModel::export_press`). A click the UI defers a frame
@@ -3295,6 +3297,7 @@ impl AppModel {
             plan: self.generation,
             edits: self.doc_edits,
             nif: self.nif_edit_rev,
+            nif_rows: self.nif_rows_rev,
         }
     }
 
