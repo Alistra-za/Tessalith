@@ -1,7 +1,7 @@
 //! M6 Track F3a D3/D4: map-kind chips over selected sets, and the right-click menus.
 mod support;
 use engine::config::Subtype;
-use sdc_gui::model::bulk::{kind_chips, MenuAction};
+use sdc_gui::model::bulk::{kind_chips, members_of, MenuAction};
 use sdc_gui::model::sets::SlotKind;
 use sdc_gui::model::*;
 use std::time::Duration;
@@ -183,4 +183,81 @@ fn a_picked_kind_that_left_after_a_replan_falls_back_to_all_visibly() {
     let all = kind_chips(&m, &sets)[0].members.clone();
     assert_eq!(m.bulk_targets(), all, "no more than the chips show");
     assert_eq!(m.bulk.kind, None, "the chip row shows All");
+}
+
+/// The members of the set under `key`, from the views.
+fn members_in(m: &AppModel, key: &str) -> Vec<String> {
+    sdc_gui::model::sets::views(m)
+        .iter()
+        .find(|v| v.key == key)
+        .unwrap()
+        .members
+        .clone()
+}
+
+/// Output order follows `set_keys`, then member order, whichever way the model lists the sets: both orders are
+/// asked, so a version that walks the model's views returns one of them wrongly.
+#[test]
+fn members_of_keeps_first_seen_order_and_counts_a_shared_member_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, rock, leaf) = two_sets(d.path());
+    let (r, l) = (members_in(&m, &rock), members_in(&m, &leaf));
+    let both = [r.clone(), l.clone()].concat();
+    let rev = [l, r].concat();
+    assert_ne!(both, rev, "guard: the two orders differ");
+    let ask = |keys: &[&String]| {
+        let keys: Vec<String> = keys.iter().map(|k| (*k).clone()).collect();
+        members_of(&m, &keys, None)
+    };
+    assert_eq!(ask(&[&rock, &leaf]), both);
+    assert_eq!(ask(&[&leaf, &rock]), rev);
+    // A set named again adds nothing, wherever it comes.
+    assert_eq!(ask(&[&leaf, &rock, &leaf, &rock]), rev);
+}
+
+#[test]
+fn members_of_filters_by_kind() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, rock, leaf) = two_sets(d.path());
+    let keys = [leaf.clone(), rock.clone()];
+    assert_eq!(
+        members_of(&m, &keys, Some(SlotKind::Diffuse)),
+        strings(&[LEAF, ROCK])
+    );
+    assert_eq!(
+        members_of(&m, &keys, Some(SlotKind::Normal)),
+        strings(&[NORMAL])
+    );
+    assert!(members_of(&m, &[leaf], Some(SlotKind::Normal)).is_empty());
+}
+
+#[test]
+fn members_of_skips_unknown_set_keys_and_reads_a_duplicate_key_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, rock, _) = two_sets(d.path());
+    let keys = [
+        "no/such/set".to_string(),
+        rock.clone(),
+        rock.clone(),
+        String::new(),
+    ];
+    assert_eq!(members_of(&m, &keys, None), members_in(&m, &rock));
+    assert!(members_of(&m, &["no/such/set".to_string()], None).is_empty());
+}
+
+/// The All chip is `members_of(None)` and each kind chip is `members_of(Some(kind))`, for the same sets in either
+/// order.
+#[test]
+fn kind_chips_all_chip_equals_members_of_none() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, rock, leaf) = two_sets(d.path());
+    for keys in [[rock.clone(), leaf.clone()], [leaf.clone(), rock.clone()]] {
+        let chips = kind_chips(&m, &keys);
+        assert_eq!(chips[0].members, members_of(&m, &keys, None));
+        for c in &chips[1..] {
+            assert_eq!(c.members, members_of(&m, &keys, c.kind), "{:?}", c.kind);
+        }
+    }
+    let dup = [leaf.clone(), rock.clone(), leaf];
+    assert_eq!(kind_chips(&m, &dup)[0].members, members_of(&m, &dup, None));
 }
