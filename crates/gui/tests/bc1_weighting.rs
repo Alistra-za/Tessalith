@@ -1023,6 +1023,96 @@ fn a_child_branch_linear_pick_holds_over_the_parents_same_suffix_rule() {
     );
 }
 
+/// Note NF4: `weighting_inherited` is the profile without exactly the two weighting keys and with every other key of
+/// the same table kept; a sub-type that sets neither has none. A draft sub-type that sets only `bc1_weights` counts.
+#[test]
+fn a_sub_types_inherited_profile_loses_exactly_the_two_weighting_keys() {
+    use engine::config::Bc1Search;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("wk.toml"),
+        "schema_version = 1\nid = \"wk\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [subtypes.diffuse]\nformat = \"bc1\"\ncolor = { tag = \"unorm\" }\n\
+         encoder = { perceptual = true, bc1_weights = \"channel\", bc1_search = \"fast\" }\n\n\
+         [subtypes.rmaos]\nformat = \"bc1\"\ncolor = { tag = \"unorm\" }\n\
+         encoder = { bc1_weights = \"channel\" }\n\n\
+         [subtypes.glow.encoder]\nbc1_search = \"fast\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("wk");
+    let pm = &*m.presets_model();
+    let row = |st| pm.row(st).expect("a row");
+    let diffuse = row(Subtype::Diffuse);
+    let own = diffuse.profile.as_ref().unwrap();
+    assert_eq!(
+        own.encoder.bc1_weights,
+        Some(Bc1Weights::Channel),
+        "premise"
+    );
+    let e = &diffuse
+        .weighting_inherited
+        .as_ref()
+        .expect("the sub-type sets both")
+        .encoder;
+    assert_eq!(e.bc1_weights, None, "bc1_weights is stripped too");
+    assert_eq!(e.bc1_search, Bc1Search::Fast, "other encoder keys stay");
+    assert_eq!(
+        row(Subtype::Rmaos)
+            .weighting_inherited
+            .as_ref()
+            .expect("bc1_weights alone is enough")
+            .encoder
+            .bc1_weights,
+        None
+    );
+    assert!(row(Subtype::Glow).weighting_inherited.is_none());
+    assert!(row(Subtype::Normal).weighting_inherited.is_none());
+}
+
+/// The same for a draft branch rule, and for the rule stripped by its index.
+#[test]
+fn a_branch_inherited_profile_loses_exactly_the_two_weighting_keys() {
+    use engine::config::Bc1Search;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("wb.toml"),
+        "schema_version = 1\nid = \"wb\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+         [[rules]]\nmatch = { subtypes = [\"diffuse\"], suffix = \"d\" }\n\
+         overrides = { format = \"bc1\", color = { tag = \"unorm\" }, \
+         encoder = { perceptual = true, bc1_weights = \"channel\", bc1_search = \"fast\" } }\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.user_presets = Some(dir.path().to_path_buf());
+    m.open_presets();
+    m.presets_model().select("wb");
+    let row = m.presets_model().row(Subtype::Diffuse).expect("a row");
+    let branch = |suffix: &str| row.branches.iter().find(|b| b.suffix == suffix).unwrap();
+    let d = branch("d");
+    assert_eq!(
+        d.profile.as_ref().unwrap().encoder.bc1_weights,
+        Some(Bc1Weights::Channel),
+        "premise"
+    );
+    let e = &d
+        .weighting_inherited
+        .as_ref()
+        .expect("the rule sets both")
+        .encoder;
+    assert_eq!(e.bc1_weights, None);
+    assert_eq!(e.bc1_search, Bc1Search::Fast, "other encoder keys stay");
+    assert!(
+        row.weighting_inherited.is_none(),
+        "the sub-type itself sets neither"
+    );
+    let others: Vec<_> = row.branches.iter().filter(|b| b.suffix != "d").collect();
+    assert!(!others.is_empty(), "premise: another branch");
+    assert!(others.iter().all(|b| b.weighting_inherited.is_none()));
+}
+
 /// Review A2: a copied format can turn on a destination's own 1-bit alpha (BC3 ignored it), so a Channel weighted
 /// write the first plan let through is checked again against the format the copy leaves, and skipped with the lock.
 #[test]

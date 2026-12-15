@@ -150,6 +150,23 @@ fn remap_glob(alias: &str) -> String {
     format!("*_{alias}.*")
 }
 
+/// The two encoder keys the BC1/BC3 weighting row writes over (Note NF4).
+const WEIGHTING_KEYS: [&str; 2] = ["perceptual", "bc1_weights"];
+
+/// `patch` without its `encoder` weighting keys.
+fn strip_weighting(patch: &mut Value) {
+    if let Some(e) = patch.get_mut("encoder").and_then(Value::as_object_mut) {
+        for k in WEIGHTING_KEYS {
+            e.remove(k);
+        }
+    }
+}
+
+/// Whether an `encoder` table sets a weighting key; `has` asks the table (JSON or TOML) for one key.
+fn sets_weighting(has: impl Fn(&str) -> bool) -> bool {
+    WEIGHTING_KEYS.iter().any(|k| has(k))
+}
+
 /// One sub-type's row: the profile the draft resolves to and the base's, under the draft's target.
 pub struct Row {
     pub subtype: Subtype,
@@ -984,19 +1001,12 @@ impl PresetsModel {
                         let own_encoder = own
                             .and_then(|i| layers[i].1.get("encoder"))
                             .and_then(Value::as_object);
-                        if own_encoder.is_some_and(|e| {
-                            e.contains_key("perceptual") || e.contains_key("bc1_weights")
-                        }) {
+                        if own_encoder.is_some_and(|e| sets_weighting(|k| e.contains_key(k))) {
                             let mut without = Value::Object(Map::new());
                             for (i, (_, patch)) in layers.iter().enumerate() {
                                 if Some(i) == own {
                                     let mut patch = patch.clone();
-                                    if let Some(e) =
-                                        patch.get_mut("encoder").and_then(Value::as_object_mut)
-                                    {
-                                        e.remove("perceptual");
-                                        e.remove("bc1_weights");
-                                    }
+                                    strip_weighting(&mut patch);
                                     merge_json(&mut without, &patch);
                                 } else {
                                     merge_json(&mut without, patch);
@@ -1038,12 +1048,7 @@ impl PresetsModel {
                                     match facts.applies(r) {
                                         Some(true) if Some(i) == strip => {
                                             let mut o = r.overrides.clone();
-                                            if let Some(e) =
-                                                o.get_mut("encoder").and_then(Value::as_object_mut)
-                                            {
-                                                e.remove("perceptual");
-                                                e.remove("bc1_weights");
-                                            }
+                                            strip_weighting(&mut o);
                                             merge_json(&mut d, &o)
                                         }
                                         Some(true) if with_own || !facts.is_own(r) => {
@@ -1063,10 +1068,7 @@ impl PresetsModel {
                             .filter(|(_, _, _, t)| {
                                 t.get("encoder")
                                     .and_then(toml::Value::as_table)
-                                    .is_some_and(|e| {
-                                        e.contains_key("perceptual")
-                                            || e.contains_key("bc1_weights")
-                                    })
+                                    .is_some_and(|e| sets_weighting(|k| e.contains_key(k)))
                             })
                             .and_then(|(_, _, i, _)| {
                                 layered(true, Some(*i)).and_then(|(d, _)| finish(d)).ok()
