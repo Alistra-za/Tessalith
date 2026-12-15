@@ -3476,6 +3476,229 @@ fn sharing_a_displaced_normal_is_refused() {
     reads_rock02(&m, "landscape/odd");
 }
 
+const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
+
+/// Note NS15: what rock01 lends is read from the documents, not from the last plan. rock02's normal is removed, and
+/// before that plan lands rock01's own normal leaves rock01 by each edit in turn: rock01 lends it by then, so leaf reads
+/// it in the end. leaf is a PBR set, so no edit changes a texture's settings.
+#[test]
+fn an_edit_before_the_far_files_removal_is_planned_carries_the_borrower() {
+    type Edit = fn(&mut sdc_gui::model::AppModel, &str);
+    let edits: [(&str, Edit); 4] = [
+        ("move", |m, f| {
+            assert_eq!(
+                m.drop_choice(f, "landscape/odd", DropChoice::Move),
+                DropOutcome::Joined
+            )
+        }),
+        ("new set", |m, f| {
+            m.drop_new_set(f).unwrap();
+        }),
+        ("remove", |m, f| {
+            m.remove_member("landscape/rock01", f).unwrap()
+        }),
+        ("delete", |m, _| assert!(m.delete_set("landscape/rock01"))),
+    ];
+    let mut wrong = vec![];
+    for (what, edit) in edits {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = displaced_normal_chain(d.path());
+        m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+        idle(&mut m);
+        reads_rock02(&m, "landscape/leaf");
+        let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+        m.remove_member("landscape/rock02", &n02).unwrap();
+        assert!(m.full_plan_pending(), "premise: no plan in between");
+        edit(&mut m, &normal);
+        idle(&mut m);
+        let views = set_views(&m);
+        let fill = view(&views, "landscape/leaf").slots.get(&SlotKind::Normal);
+        if fill.and_then(SlotFill::item) != Some(normal.as_str()) {
+            wrong.push((what, fill.cloned()));
+        }
+    }
+    assert!(wrong.is_empty(), "leaf lost the file: {wrong:?}");
+}
+
+/// Note NS15, the mirror: rock01 lends its own normal until rock02 gains one (or rock01 gains its line), and before that
+/// plan lands rock01's own normal moves away. By then it is displaced, so leaf stays on rock01 and reads rock02's.
+#[test]
+fn an_edit_before_the_far_files_arrival_is_planned_leaves_the_borrower() {
+    for gains_file in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock02_opened(d.path(), false, true);
+        let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+        if gains_file {
+            m.drop_new_set(&n02).unwrap();
+        }
+        m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+        m.edit_docs("t", None, true, |_, s| {
+            s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+            if gains_file {
+                s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+            }
+        });
+        idle(&mut m);
+        assert_eq!(
+            view(&set_views(&m), "landscape/leaf")
+                .slots
+                .get(&SlotKind::Normal)
+                .and_then(SlotFill::item),
+            Some(normal.as_str()),
+            "premise: rock01 lends its own"
+        );
+        if gains_file {
+            assert_eq!(
+                m.drop_choice(&n02, "landscape/rock02", DropChoice::Move),
+                DropOutcome::Joined
+            );
+        } else {
+            m.edit_docs("t", None, true, |_, s| {
+                s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+            });
+        }
+        assert!(m.full_plan_pending(), "premise: no plan in between");
+        assert_eq!(
+            m.drop_choice(&normal, "landscape/odd", DropChoice::Move),
+            DropOutcome::Joined
+        );
+        idle(&mut m);
+        assert_eq!(
+            borrow_of(&m, "landscape/leaf", 2).as_deref(),
+            Some("landscape/rock01"),
+            "gains a file: {gains_file}"
+        );
+        reads_rock02(&m, "landscape/leaf");
+    }
+}
+
+/// Note NS15: a type change is still planning, and only the plan knows which slot the file fills then. Each edit that
+/// asks what rock01 lends is refused and writes nothing; a set with no borrow line in the slot is never refused, nor a
+/// Share into the set rock01's line names (that edit drops the line). Once the plan lands the edit goes through.
+#[test]
+fn an_edit_that_only_the_plan_can_answer_waits_for_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_file_value(&n02, "subtype", &json!("normal"))
+    });
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let mut accepted = vec![];
+    for choice in [DropChoice::Move, DropChoice::Share] {
+        if m.choice_refused(&normal, "landscape/odd", choice)
+            .as_deref()
+            != Some(STILL_PLANNING)
+        {
+            accepted.push(format!("{choice:?}"));
+        }
+    }
+    assert_eq!(
+        m.choice_refused(&normal, "landscape/rock02", DropChoice::Share),
+        None
+    );
+    assert_eq!(
+        m.choice_refused(&n02, "landscape/odd", DropChoice::Move),
+        None,
+        "rock02 has no borrow line"
+    );
+    type Edit = fn(&mut sdc_gui::model::AppModel, &str) -> bool;
+    let edits: [(&str, Edit); 3] = [
+        ("new set", |m, f| {
+            m.drop_new_set(f).err().as_deref() != Some(STILL_PLANNING)
+        }),
+        ("remove", |m, f| {
+            m.remove_member("landscape/rock01", f).err().as_deref() != Some(STILL_PLANNING)
+        }),
+        ("delete", |m, _| m.delete_set("landscape/rock01")),
+    ];
+    for (what, edit) in edits {
+        if edit(&mut m, &normal) {
+            accepted.push(what.into());
+        }
+        if m.sets_doc.as_ref().unwrap().text() != before {
+            m.undo();
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    assert_eq!(
+        message_starting(&m, STILL_PLANNING),
+        STILL_PLANNING,
+        "the delete says why"
+    );
+    idle(&mut m);
+    assert_eq!(
+        m.drop_choice(&normal, "landscape/odd", DropChoice::Move),
+        DropOutcome::Joined
+    );
+    idle(&mut m);
+    reads_rock02(&m, "landscape/leaf");
+}
+
+/// Note NS15: leaf's record names the file rock01 writes, so its chip carries rock01's own normal although rock01 lends
+/// rock02's. Dropped on rock02, the set rock01's line names, it joins as an ordinary Share does: the edit drops that
+/// line. Dropped on any other set it is refused with the true reason.
+#[test]
+fn a_record_chip_of_a_displaced_file_shares_into_the_set_its_owner_borrows_from() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    let normal = key_of(&m, "rock01_normal.png");
+    let written = format!("textures/{}", m.item(&normal).unwrap().job_key);
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "L".into(),
+        slots: std::collections::BTreeMap::from([(2, written)]),
+        base: None,
+    };
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_txst("landscape/leaf", Some(&map))
+    });
+    idle(&mut m);
+    assert_eq!(
+        slot_shown(view(&set_views(&m), "landscape/leaf"), SlotKind::Normal),
+        SlotShown::Borrowed {
+            item: &normal,
+            from: "landscape/rock01"
+        },
+        "premise: the record fills the slot"
+    );
+    let asked = m.drop_borrow(&normal, "landscape/rock01", "landscape/rock02");
+    let Ok(BorrowOutcome::AskReplace { kind, existing }) = asked else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(
+        m.drop_borrow(&normal, "landscape/rock01", "landscape/odd"),
+        Ok(BorrowOutcome::Refused(
+            "landscape/rock01 lends the file it borrows for slot 2, not its own rock01_normal.png"
+                .into()
+        ))
+    );
+    m.replace_borrow(
+        &normal,
+        "landscape/rock01",
+        "landscape/rock02",
+        kind,
+        &existing,
+    )
+    .unwrap();
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
+    assert_eq!(
+        slot_shown(view(&set_views(&m), "landscape/rock02"), SlotKind::Normal),
+        SlotShown::Borrowed {
+            item: &normal,
+            from: "landscape/rock01"
+        }
+    );
+}
+
 /// Note NS15: once rock01's line is cleared its entry exports its own normal, so leaf, still sharing from rock01, reads
 /// that file.
 #[test]

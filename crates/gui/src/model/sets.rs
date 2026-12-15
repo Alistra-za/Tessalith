@@ -2911,6 +2911,15 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
     }
 }
 
+/// The reason `wait` (`AppModel::pick_waits`) gives an edit that is no file pick.
+fn wait_text(wait: &str) -> &'static str {
+    if wait == PICK_PLANNING {
+        "Tessalith is still planning. Try again in a moment."
+    } else {
+        "The plan must run again first."
+    }
+}
+
 /// The view whose members list `item` (`AppModel::set_of_item`'s lookup, borrowed).
 fn view_with_member<'a>(views: &'a [SetView], item: &str) -> Option<&'a SetView> {
     views.iter().find(|v| v.members.iter().any(|k| k == item))
@@ -3406,6 +3415,7 @@ impl AppModel {
     /// the same rule as `entry_view`'s hit. `None` for a no-set texture, a second file of a kind, the second kind of
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
     /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
+    /// `Err`: only a plan that has not landed can tell (`line_resolves`); the edit that asks is refused with the reason.
     // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
     // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
     // - a type change that moves the file to another slot number, or makes it a helper;
@@ -3413,10 +3423,95 @@ impl AppModel {
     // - files renamed on disk outside the GUI;
     // - a lent file deleted on disk.
     // Upgrade when a user loses a share that way: re-point the sharing sets when the plan sees the file move.
-    pub(crate) fn lent_slot(&self, item: &str) -> Option<(String, u8)> {
-        self.first_own(item)
-            .filter(|(v, n)| !v.borrows_slot(*n))
-            .map(|(v, n)| (v.id, n))
+    pub(crate) fn lent_slot(&self, item: &str) -> Result<Option<(String, u8)>, String> {
+        let Some((v, n)) = self.first_own(item) else {
+            return Ok(None);
+        };
+        let displaced = self.borrow_line(&v.id, n).is_some() && self.line_resolves(&v, item, n)?;
+        Ok((!displaced).then_some((v.id, n)))
+    }
+
+    /// Note NS15: whether the borrow line for slot `n` of set `v`, which owns `item` there, leads to a file by the
+    /// documents as they are now. `Err`: the last plan is behind them and only the next one can tell, with the reason
+    /// to show.
+    fn line_resolves(&self, v: &SetView, item: &str, n: u8) -> Result<bool, String> {
+        match self.pick_waits_cached() {
+            None => Ok(v.borrows_slot(n)),
+            Some(wait) => self
+                .unplanned_line_resolves(v, item, n)
+                .ok_or_else(|| wait_text(wait).into()),
+        }
+    }
+
+    /// `line_resolves` while the plan is behind the documents; `None` when they cannot answer. They can for the Normal
+    /// slot alone: in any other, the plan may give a moved file another slot, or a set a packed file. And only while
+    /// `sdc.toml` is as planned, as its edits can change a file's type.
+    fn unplanned_line_resolves(&self, v: &SetView, item: &str, n: u8) -> Option<bool> {
+        if SlotKind::Normal.slot_number() != Some(n)
+            || self.landed_project.is_none()
+            || self.landed_project != self.project.as_ref().map(|p| p.text())
+        {
+            return None;
+        }
+        let moved = self.unplanned_moves()?;
+        if moved.contains_key(item) {
+            return None;
+        }
+        let views = views(self);
+        let own = |id: &str| {
+            let card = views.iter().find(|v| same_id(&v.id, id));
+            let mut arrived = moved
+                .iter()
+                .filter(|(_, to)| to.as_deref().is_some_and(|to| same_id(to, id)))
+                .map(|(key, _)| key)
+                .peekable();
+            if card.is_none() && arrived.peek().is_none() {
+                return None;
+            }
+            Some(
+                card.iter()
+                    .flat_map(|v| &v.members)
+                    .filter(|key| !moved.contains_key(*key))
+                    .chain(arrived)
+                    .find(|key| self.item(key).and_then(slot_of) == Some(SlotKind::Normal))
+                    .map(|key| (SlotKind::Normal, SlotFill::Own { item: key.clone() }))
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        let line = |id: &str, n: u8| self.borrow_line(id, n);
+        let from = line(&v.id, n)?;
+        Some(lent_file(&from, n, &own, &line, &mut vec![fold_id(&v.id)]).is_ok())
+    }
+
+    /// The files whose set the documents changed since the last plan that landed, each with its set now (`None`: no
+    /// set). `None` when only a plan knows a file's set or type: a renamed set, a file sent back to the set its name
+    /// makes, one no plan has seen, one with no type yet, or a detail map (its type follows the set it joins).
+    fn unplanned_moves(&self) -> Option<BTreeMap<String, Option<String>>> {
+        let now = membership_edits(self);
+        let mut moved = BTreeMap::new();
+        for e in now.iter().filter(|e| !self.landed_membership.contains(e)) {
+            let (file, to) = match e {
+                SetEdit::Create { .. } | SetEdit::Share { .. } => continue,
+                SetEdit::Rename { .. } | SetEdit::Remove { .. } => return None,
+                SetEdit::Move { file, to } => (file, Some(to.clone())),
+                SetEdit::NoSet { file } => (file, None),
+            };
+            let it = self.item(file)?;
+            if to.is_some() && (it.job.is_none() || file.to_lowercase().contains("detail")) {
+                return None;
+            }
+            moved.insert(it.key.clone(), to);
+        }
+        for e in self.landed_membership.iter().filter(|e| !now.contains(e)) {
+            match e {
+                SetEdit::Create { .. } | SetEdit::Share { .. } => {}
+                SetEdit::Move { file, .. } | SetEdit::NoSet { file }
+                    if moved.contains_key(file) => {}
+                _ => return None,
+            }
+        }
+        Some(moved)
     }
 
     /// `item`'s set and slot number when `item` is the set's first own file there (`own_in_slot`), lent or displaced by
@@ -3563,11 +3658,26 @@ impl AppModel {
     /// Note JN5 (B2-6, B2-7, B2-8): where `item` goes instead of no set when it leaves its set together with the
     /// files `leaving` (`[item]` for Remove from set, every member for Delete set); `None` when it stays a no-set
     /// file. Call it before the edit (B2-9).
-    pub(crate) fn handoff(&self, item: &str, leaving: &[String]) -> Option<Handoff> {
+    pub(crate) fn handoff(
+        &self,
+        item: &str,
+        leaving: &[String],
+    ) -> Result<Option<Handoff>, String> {
         if self.is_packed(item) {
-            return None;
+            return Ok(None);
         }
-        let (lender, n) = self.lent_slot(item)?;
+        let lent = self.lent_slot(item)?;
+        Ok(lent.and_then(|(lender, n)| self.handoff_from(item, leaving, lender, n)))
+    }
+
+    /// `handoff` of `item`, which set `lender` lends in slot number `n`.
+    fn handoff_from(
+        &self,
+        item: &str,
+        leaving: &[String],
+        lender: String,
+        n: u8,
+    ) -> Option<Handoff> {
         let t = self.item(item)?;
         let kind = slot_of(t)?;
         let views = views(self);
@@ -3859,7 +3969,7 @@ impl AppModel {
         };
         let source = self
             .item(item)
-            .and_then(|it| Some((it, slot_of(it)?, self.lent_slot(item)?.0)));
+            .and_then(|it| Some((it, slot_of(it)?, self.first_own(item)?.0.id)));
         let Some((it, kind, owner)) = source.filter(|(_, _, owner)| same_id(owner, from)) else {
             return Ok(BorrowOutcome::Refused(SHARED_SOURCE_CHANGED.into()));
         };
@@ -4040,12 +4150,7 @@ impl AppModel {
         approved: &SlotFill,
     ) -> Result<(), String> {
         if let Some(wait) = self.pick_waits() {
-            self.status_line = if wait == PICK_PLANNING {
-                "Tessalith is still planning. Try again in a moment."
-            } else {
-                "The plan must run again first."
-            }
-            .into();
+            self.status_line = wait_text(wait).into();
             return Err(self.status_line.clone());
         }
         if !approved.is_filled() {
@@ -4136,6 +4241,7 @@ impl AppModel {
     ) -> Result<(), String> {
         if choice == DropChoice::Move {
             self.leaves_locked(item)?;
+            self.lent_slot(item)?;
         }
         if let Some(why) = choice.slot_refusal(self.item(item).map(|i| i.kind), slot) {
             return Err(why.into());
@@ -4154,24 +4260,22 @@ impl AppModel {
             DropChoice::Share if self.set_of_item(item).is_none() => {
                 Err("the texture is in no set".into())
             }
-            DropChoice::Share => match self.first_own(item) {
-                None => Err(SHARED_SOURCE_CHANGED.into()),
+            DropChoice::Share => {
+                let (v, n) = self.first_own(item).ok_or(SHARED_SOURCE_CHANGED)?;
                 // Note NS15: the share would give the file the source set borrows. Not when its line names `target`:
                 // the edit drops that line (Note JN3), so the set lends its own file again.
-                Some((v, n))
-                    if v.borrows_slot(n)
-                        && !self
-                            .borrow_line(&v.id, n)
-                            .is_some_and(|f| same_id(&f, &target.id)) =>
-                {
-                    Err(format!(
-                        "{} lends the file it borrows for slot {n}, not its own {}",
-                        v.id,
-                        self.item(item).map_or(item, |i| i.name.as_str())
-                    ))
+                let back = self
+                    .borrow_line(&v.id, n)
+                    .is_some_and(|f| same_id(&f, &target.id));
+                if back || self.lent_slot(item)?.is_some() {
+                    return Ok(());
                 }
-                Some(_) => Ok(()),
-            },
+                Err(format!(
+                    "{} lends the file it borrows for slot {n}, not its own {}",
+                    v.id,
+                    self.item(item).map_or(item, |i| i.name.as_str())
+                ))
+            }
             _ => Ok(()),
         }
     }
@@ -4195,7 +4299,7 @@ impl AppModel {
                 } else {
                     "Move into"
                 };
-                let lent = self.lent_slot(item);
+                let lent = self.lent_slot(item)?;
                 self.edit_docs(&format!("{label} {id}"), None, true, move |_, s| {
                     clear_slot(s, &id, slot, &existing);
                     s.add_member(&id, &it);
@@ -4244,7 +4348,7 @@ impl AppModel {
             n += 1;
         }
         let (i, it) = (id.clone(), item.to_string());
-        let lent = self.lent_slot(item);
+        let lent = self.lent_slot(item)?;
         self.edit_docs(&format!("New set {id}"), None, true, move |_, s| {
             s.create_set(&i);
             s.add_member(&i, &it);
@@ -4439,7 +4543,8 @@ impl AppModel {
     /// the automatic set does not come back; an entry with no files just goes. A file other sets share goes to the
     /// first of them that can take it instead (Note JN5). Returns what it did (how many textures went to no set, the
     /// files handed to a sharing set, and the sets left with an empty shared slot), or `None` (nothing done) when
-    /// there is no such set or the project file takes no edit.
+    /// there is no such set, the project file takes no edit, or only a running plan knows what the set lends (a toast
+    /// says so).
     fn delete_counted(&mut self, id: &str) -> Option<Deleted> {
         if !self.sets_editable() {
             return None;
@@ -4453,10 +4558,22 @@ impl AppModel {
             .collect();
         // Note JN5 (B2-6, owner: "Option 1, hand it over"; B2-7, B2-8): a file other sets share goes to the first of
         // them that can take it, in this step; amends HF1.
-        let mut handoffs: Vec<Handoff> = files
+        let asked = files
             .iter()
-            .filter_map(|f| self.handoff(f, &v.members))
-            .collect();
+            .map(|f| self.handoff(f, &v.members))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|handed| {
+                let lent = v.members.iter().map(|k| self.lent_slot(k));
+                Ok((handed, lent.collect::<Result<Vec<_>, _>>()?))
+            });
+        let (handed, lent) = match asked {
+            Ok(asked) => asked,
+            Err(why) => {
+                self.messages.notify(super::messages::Severity::Info, why);
+                return None;
+            }
+        };
+        let mut handoffs: Vec<Handoff> = handed.into_iter().flatten().collect();
         handoffs.sort_by_key(|h| h.slot);
         let rest: Vec<String> = v
             .members
@@ -4466,12 +4583,7 @@ impl AppModel {
             .collect();
         // Note JN4 (B2-3, B2-9): the sets whose share this edit empties, listed before it; the shares stay (HE3).
         let lost = self.sets_sharing(&rest, &v.members, &v.id);
-        let lent: BTreeSet<u8> = v
-            .members
-            .iter()
-            .filter_map(|k| self.lent_slot(k))
-            .map(|(_, n)| n)
-            .collect();
+        let lent: BTreeSet<u8> = lent.into_iter().flatten().map(|(_, n)| n).collect();
         let i = id.to_string();
         let moved = files.len() - handoffs.len();
         let handed = handoffs.clone();
@@ -4567,7 +4679,7 @@ impl AppModel {
         );
         // Note JN5 (B2-6, owner: "Option 1, hand it over"; B2-7, B2-8): a file other sets share goes to the first of
         // them that can take it, in this step; amends HF1.
-        let h = self.handoff(item, &[item.to_string()]);
+        let h = self.handoff(item, &[item.to_string()])?;
         // Note JN4 (B2-3, B2-9): the sets whose share this edit empties, listed before it; the shares stay (HE3).
         // A handed file is never a pack's last raw map: `handoff` needs a `slot_of`, and a pack's raw map is a
         // `PackedInto` item (`items.rs`), whose own job the engine drops (`pack::plan`), so `gone` is `[item]` then.
@@ -5414,10 +5526,10 @@ impl AppModel {
             .into_iter()
             .filter(|r| r.blocked.is_none() && ticked.contains(&r.item))
             .map(|r| {
-                let lent = self.lent_slot(&r.item);
-                (r.item, r.slot, v.slots.get(&r.slot).cloned(), lent)
+                let lent = self.lent_slot(&r.item)?;
+                Ok((r.item, r.slot, v.slots.get(&r.slot).cloned(), lent))
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         if moves.is_empty() {
             return Err("nothing to fill".into());
         }
