@@ -47,8 +47,9 @@ pub struct GpuStatus {
 /// Drawing state that is not part of the model.
 #[derive(Default)]
 pub struct PreviewUi {
-    /// The item the view was last fitted for: a newly expanded texture starts fitted.
-    fitted_for: Option<String>,
+    /// The item the view was last fitted for, and whether that fit was for its cross: a newly expanded texture starts
+    /// fitted, and a cube refits once its cross lands (Note NW13).
+    fitted_for: Option<(String, bool)>,
     /// The pixel readout of the texel under the cursor, shown in the notes strip (laid out before the viewports).
     readout: Option<Vec<String>>,
     /// The settings were opened from their strip, or the preview started in a wide window: they stay open until the
@@ -622,12 +623,11 @@ fn viewports(
     let mip = model.view.mip;
     let mip_size = info.size_of(mip);
     if info.known() {
-        let first_time = state.fitted_for.as_deref() != Some(key);
-        if first_time || requests.fit {
+        if fit_due(state.fitted_for.as_ref(), key, info.cross, requests.fit) {
             model
                 .view
                 .fit_tiled(size, mip_size, model.view.tile && !info.cube_item);
-            state.fitted_for = Some(key.to_string());
+            state.fitted_for = Some((key.to_string(), info.cross));
         } else if requests.one_to_one {
             model.view.one_to_one();
         }
@@ -1068,9 +1068,38 @@ fn paint_ticks(ui: &egui::Ui, rect: Rect, first: usize, end: usize, current: usi
     }
 }
 
+/// Whether the view fits now: a new texture, the Fit button, or a cube whose cross has arrived since it was fitted
+/// (the face and the cross differ in size, Note NW13). One string compare a frame.
+fn fit_due(fitted: Option<&(String, bool)>, key: &str, cross: bool, requested: bool) -> bool {
+    requested || fitted.is_none_or(|(k, for_cross)| k != key || (cross && !for_cross))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::tick_xs;
+    use super::{fit_due, tick_xs};
+
+    #[test]
+    fn a_cube_refits_when_its_cross_arrives() {
+        let seen = |cross| Some(("k".to_string(), cross));
+        assert!(
+            fit_due(seen(false).as_ref(), "k", true, false),
+            "a cross arrived"
+        );
+        assert!(
+            !fit_due(seen(true).as_ref(), "k", true, false),
+            "fitted for it"
+        );
+        assert!(
+            !fit_due(seen(false).as_ref(), "k", false, false),
+            "no cross yet"
+        );
+        assert!(
+            fit_due(seen(true).as_ref(), "other", true, false),
+            "a new key"
+        );
+        assert!(fit_due(None, "k", false, false), "nothing fitted yet");
+        assert!(fit_due(seen(true).as_ref(), "k", true, true), "Fit pressed");
+    }
 
     #[test]
     fn ticks_are_evenly_spaced_between_the_handle_ends() {

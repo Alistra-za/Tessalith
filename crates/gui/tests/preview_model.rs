@@ -807,6 +807,47 @@ fn encode_now_during_an_export_runs_when_the_export_ends() {
     assert!(m.preview.notice.is_none(), "and goes once it has run");
 }
 
+/// Note NW13: the "suggested settings" notice that Encode now's wait replaced comes back when the wait ends.
+#[test]
+fn the_suggested_notice_returns_after_an_encode_waited_for_the_export() {
+    const SUGGESTED: &str = "Preview of the suggested settings";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.expand("landscape/leaf.png");
+    assert_eq!(m.preview.notice.as_deref(), Some(SUGGESTED));
+    m.export.running = Some(Default::default());
+    m.encode_now();
+    assert_eq!(
+        m.preview.notice.as_deref(),
+        Some("Preview encoding waits for the export to finish")
+    );
+    m.export.running = None;
+    let t0 = Instant::now();
+    m.tick(t0 + DEBOUNCE * 2);
+    m.tick(t0 + DEBOUNCE * 3);
+    m.tick(t0 + DEBOUNCE * 5);
+    assert_eq!(m.preview.notice.as_deref(), Some(SUGGESTED));
+}
+
+/// Note HF3 guard: a no-set texture asks nothing, so the wait ends with no notice.
+#[test]
+fn a_no_set_texture_has_no_notice_after_the_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.remove_member("landscape/leaf", "landscape/leaf.png")
+        .expect("removed");
+    settle(&mut m);
+    m.expand("landscape/leaf.png");
+    m.export.running = Some(Default::default());
+    m.encode_now();
+    m.export.running = None;
+    let t0 = Instant::now();
+    m.tick(t0 + DEBOUNCE * 2);
+    m.tick(t0 + DEBOUNCE * 3);
+    m.tick(t0 + DEBOUNCE * 5);
+    assert_eq!(m.preview.notice, None);
+}
+
 /// The labels of the expanded preview's toolbar controls, sorted.
 fn toolbar_controls(m: AppModel) -> (Vec<String>, Vec<(String, eframe::egui::Pos2)>) {
     use eframe::egui::{self, accesskit::Role};

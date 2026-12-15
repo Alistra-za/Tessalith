@@ -454,6 +454,12 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
             ));
         }
     };
+    if f.is_cubemap && f.width != f.height {
+        return Err(format!(
+            "A cube map's faces must be square; this one is {}x{}.",
+            f.width, f.height
+        ));
+    }
     let dims: Vec<(u32, u32)> = f.levels.iter().map(|(w, h, _)| (*w, *h)).collect();
     // DT22: a cube's cross is 4 faces wide, so its face gets a quarter of the cap.
     let cap = if f.is_cubemap {
@@ -761,7 +767,8 @@ impl AppModel {
             p.encode_pending = false;
             p.encode_after_export = false;
             if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
-                self.set_base_notice(None);
+                let notice = self.expanded_item().and_then(|i| status_notice(self, i));
+                self.set_base_notice(notice);
             }
             self.start_encode(rdo);
         }

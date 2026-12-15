@@ -39,6 +39,47 @@ fn a_cube_preview_keeps_its_cross_within_the_cap() {
     );
 }
 
+/// A one-level RGBA8 cube DDS whose header says `w` x `h` (the writer refuses a face that is not square, so the
+/// header of a square one is patched; the six faces' data stay long enough for either shape).
+fn cube_dds_file(dir: &std::path::Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
+    use engine::dds::{dds_bytes_cube, DdsDesc, Format, ResolvedHeader};
+    let side = w.max(h);
+    let desc = DdsDesc {
+        width: side,
+        height: side,
+        format: Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    let faces: Vec<Vec<u8>> = (0..6u8)
+        .map(|f| vec![40 * f; (side * side * 4) as usize])
+        .collect();
+    let mut bytes = dds_bytes_cube(&desc, &faces).unwrap();
+    bytes[12..16].copy_from_slice(&h.to_le_bytes());
+    bytes[16..20].copy_from_slice(&w.to_le_bytes());
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// Note NW13: a cube DDS whose faces are not square is refused with a message; a square one still previews.
+#[test]
+fn a_cube_dds_that_is_not_square_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    for (w, h) in [(8, 4), (4, 8)] {
+        let path = cube_dds_file(d.path(), &format!("c{w}x{h}.dds"), w, h);
+        let err = sdc_gui::model::preview::dds_preview(&path, 1024)
+            .err()
+            .unwrap_or_else(|| panic!("{w}x{h} previewed"));
+        assert!(
+            err.contains("square") && err.contains(&format!("{w}x{h}")),
+            "{err}"
+        );
+    }
+    let ok = cube_dds_file(d.path(), "c4x4.dds", 4, 4);
+    assert!(sdc_gui::model::preview::dds_preview(&ok, 1024).is_ok());
+}
+
 fn cube_preview(cap: u32) -> Arc<sdc_gui::model::preview::PreviewOut> {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("in/textures/a");
