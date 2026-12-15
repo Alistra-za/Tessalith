@@ -1760,6 +1760,40 @@ pub const UNKNOWN_SUFFIX: &str =
     "unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry";
 
 impl ResolvedJob {
+    /// A job with every optional part empty and every flag false: the base the construction paths override with
+    /// `..ResolvedJob::from_input(..)`. It names every field so a new one cannot be forgotten at a call site.
+    pub(crate) fn from_input(
+        vin: &InputFile,
+        set_key: &str,
+        profile: Profile,
+        status: JobStatus,
+    ) -> ResolvedJob {
+        ResolvedJob {
+            input: vin.path.clone(),
+            output: vin.output.clone(),
+            game_path: vin.game_path.clone(),
+            set_key: set_key.to_string(),
+            profile,
+            provenance: BTreeMap::new(),
+            suggestions: vec![],
+            warnings: vec![],
+            status,
+            suffix_alias: None,
+            source: None,
+            pack: None,
+            bake: None,
+            shader: None,
+            derive: None,
+            cube: None,
+            fill: None,
+            unknown_suffix: false,
+            format_from_preset: false,
+            bc1_alpha_before_storage: None,
+            read_by_non_pbr: false,
+            hdr_source: false,
+        }
+    }
+
     /// Note GY1: an unknown suffix, alone in its set, with no type assigned: unresolved, no suggestion, no set card.
     pub fn waits_for_type(&self) -> bool {
         self.unknown_suffix
@@ -2863,29 +2897,14 @@ fn packing_input_job(
         )
     };
     ResolvedJob {
-        input: f.input.path.clone(),
-        output: f.input.output.clone(),
-        game_path: f.input.game_path.clone(),
-        set_key: f.set.key.clone(),
-        profile,
-        provenance: BTreeMap::new(),
-        suggestions: vec![],
         warnings: vec![Warning::new(Code::InPackingInput, msg)
             .with_data(json!({ "role": role, "term": term }))],
-        status: JobStatus::PackingInput { role },
-        suffix_alias: None,
-        source: None,
-        pack: None,
-        bake: None,
-        derive: None,
-        shader: None,
-        cube: None,
-        fill: None,
-        unknown_suffix: false,
-        format_from_preset: false,
-        bc1_alpha_before_storage: None,
-        read_by_non_pbr: false,
-        hdr_source: false,
+        ..ResolvedJob::from_input(
+            f.input,
+            &f.set.key,
+            profile,
+            JobStatus::PackingInput { role },
+        )
     }
 }
 
@@ -3122,30 +3141,19 @@ fn resolve_unhinted(
             // placeholder profile comes from `sdc-base`, which user presets cannot replace.
             let fallback = ctx.registry.base_profile(ctx.target, subtype);
             return ResolvedJob {
-                input: f.input.path.clone(),
-                output: f.input.output.clone(),
-                game_path: f.input.game_path.clone(),
-                set_key: f.set.key.clone(),
-                profile: fallback,
-                provenance: BTreeMap::new(),
                 suggestions: d.suggestions,
                 warnings: vec![Warning::new(Code::CfgInvalid, e.to_string())],
-                status: JobStatus::Error {
-                    codes: vec![Code::CfgInvalid],
-                },
                 suffix_alias,
-                source: None,
-                pack: None,
-                bake: None,
-                derive: None,
-                shader: None,
-                cube: None,
-                fill: None,
                 unknown_suffix,
-                format_from_preset: false,
-                bc1_alpha_before_storage: None,
-                read_by_non_pbr: false,
                 hdr_source: is_hdr_source(f),
+                ..ResolvedJob::from_input(
+                    f.input,
+                    &f.set.key,
+                    fallback,
+                    JobStatus::Error {
+                        codes: vec![Code::CfgInvalid],
+                    },
+                )
             };
         }
     };
@@ -3263,28 +3271,15 @@ fn resolve_unhinted(
     };
     let hdr_source = converts_above_one(&profile, f);
     ResolvedJob {
-        input: f.input.path.clone(),
-        output: f.input.output.clone(),
-        game_path: f.input.game_path.clone(),
-        set_key: f.set.key.clone(),
-        profile,
         provenance,
         suggestions: d.suggestions,
         warnings,
-        status,
         suffix_alias,
-        source: None,
-        pack: None,
-        bake: None,
-        derive: None,
-        shader: None,
-        cube: None,
-        fill: None,
         unknown_suffix,
         format_from_preset,
         bc1_alpha_before_storage,
-        read_by_non_pbr: false,
         hdr_source,
+        ..ResolvedJob::from_input(f.input, &f.set.key, profile, status)
     }
 }
 
@@ -3327,6 +3322,107 @@ const BC5_SHARED_READ: &str = "BC5 on a pbr_normal is read only by a shader that
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral
+    /// (the CFG-INVALID fallback of `resolve_unhinted` needs a layering failure that `Engine::plan`'s up-front
+    /// validation prevents, so no test reaches it; it shares the constructor).
+    #[test]
+    fn resolved_job_neutral_fields_on_every_construction_path() {
+        use crate::overrides::NO_FILE_SCOPES;
+
+        fn neutral(j: &ResolvedJob, input: &InputFile) {
+            assert_eq!(j.input, input.path);
+            assert_eq!(j.output, input.output);
+            assert_eq!(j.game_path, input.game_path);
+            assert!(j.suffix_alias.is_none() && j.source.is_none() && j.pack.is_none());
+            assert!(j.bake.is_none() && j.shader.is_none() && j.derive.is_none());
+            assert!(j.cube.is_none() && j.fill.is_none());
+            assert!(j.bc1_alpha_before_storage.is_none());
+            assert!(!j.unknown_suffix && !j.read_by_non_pbr && !j.hdr_source);
+        }
+
+        let registry = PresetRegistry::builtin().unwrap();
+        let allow = BTreeSet::new();
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &[],
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+        };
+        let input = InputFile {
+            path: "src/rock_n.png".into(),
+            rel: "rock_n.png".into(),
+            game_path: "textures/a/rock_n.png".into(),
+            output: "out/rock_n.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let set = TextureSet {
+            key: "k".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let info = SourceInfo {
+            bit_depth: 8,
+            channels: 4,
+            has_alpha: true,
+            is_float: false,
+            stored_half: false,
+        };
+        let a = crate::analyse::analyse(&crate::image::Rgba32F::new(4, 4, [0.5; 4]), &info);
+        let facts = FileFacts {
+            input: &input,
+            suffix: Some("n"),
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &info,
+        };
+
+        let j = packing_input_job(&ctx, &facts, "r", RawMap::Roughness, false);
+        neutral(&j, &input);
+        assert_eq!(j.set_key, "k");
+        assert!(j.provenance.is_empty() && j.suggestions.is_empty());
+        assert_eq!(
+            j.status,
+            JobStatus::PackingInput {
+                role: RawMap::Roughness
+            }
+        );
+        assert_eq!(j.warnings[0].code, Code::InPackingInput);
+
+        let j = resolve_file(&ctx, &facts);
+        neutral(&j, &input);
+        assert_eq!(j.set_key, "k");
+
+        let w = Warning::new(Code::CfgInvalid, "x");
+        let j =
+            crate::pack::plan::recipe_error_job(&ctx, &input, "ks", Subtype::Diffuse, "rmaos", w);
+        neutral(&j, &input);
+        assert_eq!(j.set_key, "ks");
+        assert_eq!(
+            j.status,
+            JobStatus::Error {
+                codes: vec![Code::CfgInvalid]
+            }
+        );
+        assert_eq!(j.warnings[0].code, Code::CfgInvalid);
+        assert!(j.suggestions.is_empty());
+        assert_eq!(
+            j.provenance.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["category", "subtype"]
+        );
+    }
 
     /// CFG-FILTER-RANGE's peak to 3 significant digits (hand values), never written as 1 for a value above 1: the
     /// checker of the plan's run root reads the number back and requires it above 1. Catches a plain `{:.2}` (4.00,

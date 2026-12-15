@@ -587,34 +587,19 @@ pub(crate) fn recipe_error_job(
     w: Warning,
 ) -> ResolvedJob {
     let recipe = Provenance::Recipe(recipe_id.into());
+    let code = w.code;
     ResolvedJob {
-        input: vin.path.clone(),
-        output: vin.output.clone(),
-        game_path: vin.game_path.clone(),
-        set_key: set_key.to_string(),
-        profile: ctx.registry.base_profile(ctx.target, subtype),
         provenance: BTreeMap::from([
             ("subtype".to_string(), recipe.clone()),
             ("category".to_string(), recipe),
         ]),
-        suggestions: vec![],
-        status: JobStatus::Error {
-            codes: vec![w.code],
-        },
         warnings: vec![w],
-        suffix_alias: None,
-        source: None,
-        pack: None,
-        bake: None,
-        derive: None,
-        shader: None,
-        cube: None,
-        fill: None,
-        unknown_suffix: false,
-        format_from_preset: false,
-        bc1_alpha_before_storage: None,
-        read_by_non_pbr: false,
-        hdr_source: false,
+        ..ResolvedJob::from_input(
+            vin,
+            set_key,
+            ctx.registry.base_profile(ctx.target, subtype),
+            JobStatus::Error { codes: vec![code] },
+        )
     }
 }
 
