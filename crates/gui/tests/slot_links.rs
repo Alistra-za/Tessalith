@@ -4421,8 +4421,8 @@ fn a_pack_displaced_by_a_borrow_and_mapped_to_its_default_path_is_no_collision()
 }
 
 /// Note NS15 (reverses the own-first of JN1): the excluded consumer borrows slot 6 from `w`, which borrows it from `q`
-/// and still has its own pack under a legacy name. `w` lends what its own entry names, `q`'s pack, so the consumer's
-/// slot is `w`'s slot, not `w`'s own pack.
+/// and still has its own pack under a legacy name. `w` lends what its own entry names, `q`'s pack, so the exported
+/// `slot6` of the consumer is `w`'s, and the file it names is on disk.
 #[test]
 fn an_excluded_borrower_reads_the_pack_its_lenders_entry_names() {
     let layout = LAYOUTS
@@ -4431,12 +4431,30 @@ fn an_excluded_borrower_reads_the_pack_its_lenders_entry_names() {
         .unwrap();
     let d = tempfile::tempdir().unwrap();
     let mut m = layout_project(d.path(), layout);
+    // Export the consumer's albedo before giving it the borrow and leaving it out.
+    m.export_group("Consumer");
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.edit_docs("Legacy name and borrow", None, true, |_, s| {
         s.set_txst("textures/t/w", None);
         s.set_output_name("textures/t/w", Some("w"));
         s.set_borrow(CONSUMER, 6, Some("textures/t/w"));
     });
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let (entry, notes) = exported_entry(&mut m, r"c\con.dds");
+    let entry = entry.unwrap_or_else(|| panic!("consumer missing: {notes}"));
+    let pack = m.item("textures/s/q_rmaos").and_then(|i| i.job.clone());
+    let pack = pack.expect("q's pack has a job").output;
+    let named = entry["slot6"].as_str().expect("slot6 is written");
+    let file = m.export_root().join(named.replace('\\', "/"));
+    assert!(file.is_file(), "{named}: {notes}");
+    assert_eq!(
+        file.canonicalize().unwrap(),
+        pack.canonicalize().unwrap(),
+        "the excluded consumer names q's pack"
+    );
     let all = views(&m);
     let rmaos = |id: &str| {
         all.iter()
@@ -4464,6 +4482,7 @@ fn an_excluded_borrower_reads_the_pack_its_lenders_entry_names() {
         Some(SlotFill::Borrowed { from, .. }) if from == "textures/t/w"
     ));
 }
+
 // ---- Task 15a fix round 4 (ruling 3b-F21): a member pick stores only a settled path ----
 
 /// The reason a From another set row gives while the plan is out (ruling 3b-F21).

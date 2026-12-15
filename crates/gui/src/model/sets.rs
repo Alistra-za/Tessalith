@@ -1821,6 +1821,7 @@ fn lent_file(
         .map(|(kind, item)| (kind, item, lender.to_string()))
         .ok_or(true)
 }
+
 /// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
 /// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
@@ -3404,6 +3405,7 @@ impl AppModel {
     /// before any borrow), `item` is the first `SlotFill::Own`, in `SlotKind` order, whose kind has slot number `n`:
     /// the same rule as `entry_view`'s hit. `None` for a no-set texture, a second file of a kind, the second kind of
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
+    /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
     // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
     // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
     // - a type change that moves the file to another slot number, or makes it a helper;
@@ -3412,6 +3414,14 @@ impl AppModel {
     // - a lent file deleted on disk.
     // Upgrade when a user loses a share that way: re-point the sharing sets when the plan sees the file move.
     pub(crate) fn lent_slot(&self, item: &str) -> Option<(String, u8)> {
+        self.first_own(item)
+            .filter(|(v, n)| !v.borrows_slot(*n))
+            .map(|(v, n)| (v.id, n))
+    }
+
+    /// `item`'s set and slot number when `item` is the set's first own file there (`own_in_slot`), lent or displaced by
+    /// the set's borrow line.
+    fn first_own(&self, item: &str) -> Option<(SetView, u8)> {
         let v = self.set_of_item(item)?;
         let own = self.own_fills(&v.key);
         let n = own
@@ -3419,7 +3429,7 @@ impl AppModel {
             .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
             .and_then(|(k, _)| k.slot_number())?;
         let (_, first) = own_in_slot(own, n)?;
-        (first == item).then_some((v.id, n))
+        (first == item).then_some((v, n))
     }
 
     /// Note JN4 (B2-3, B2-9): call it BEFORE the edit that takes the files `leaving` out of set `except`. The sets
@@ -3635,11 +3645,12 @@ impl AppModel {
         if self.own_slot_numbers(v).contains(&n) {
             return None;
         }
-        self.sets_doc
-            .as_ref()?
-            .entries()
-            .iter()
-            .find(|e| same_id(&e.id, &v.id))?
+        self.borrow_line(&v.id, n)
+    }
+
+    /// The set that set `id`'s own share line for slot `n` names.
+    fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
+        entry_of(&self.sets_doc.as_ref()?.entries(), id)?
             .borrow
             .get(&n)
             .cloned()
@@ -4143,9 +4154,24 @@ impl AppModel {
             DropChoice::Share if self.set_of_item(item).is_none() => {
                 Err("the texture is in no set".into())
             }
-            DropChoice::Share if self.lent_slot(item).is_none() => {
-                Err(SHARED_SOURCE_CHANGED.into())
-            }
+            DropChoice::Share => match self.first_own(item) {
+                None => Err(SHARED_SOURCE_CHANGED.into()),
+                // Note NS15: the share would give the file the source set borrows. Not when its line names `target`:
+                // the edit drops that line (Note JN3), so the set lends its own file again.
+                Some((v, n))
+                    if v.borrows_slot(n)
+                        && !self
+                            .borrow_line(&v.id, n)
+                            .is_some_and(|f| same_id(&f, &target.id)) =>
+                {
+                    Err(format!(
+                        "{} lends the file it borrows for slot {n}, not its own {}",
+                        v.id,
+                        self.item(item).map_or(item, |i| i.name.as_str())
+                    ))
+                }
+                Some(_) => Ok(()),
+            },
             _ => Ok(()),
         }
     }
@@ -4440,15 +4466,20 @@ impl AppModel {
             .collect();
         // Note JN4 (B2-3, B2-9): the sets whose share this edit empties, listed before it; the shares stay (HE3).
         let lost = self.sets_sharing(&rest, &v.members, &v.id);
-        let own = self.own_slot_numbers(&v);
+        let lent: BTreeSet<u8> = v
+            .members
+            .iter()
+            .filter_map(|k| self.lent_slot(k))
+            .map(|(_, n)| n)
+            .collect();
         let i = id.to_string();
         let moved = files.len() - handoffs.len();
         let handed = handoffs.clone();
         self.edit_docs(&format!("Delete {id}"), None, true, move |_, s| {
             // Note JN4 (B2-11): a share that passed through this set is passed on to the set it shared from, before
-            // the entry goes. Only for a slot number this set has no file of its own in: where it has one, the sharing
-            // sets used that file, and the hand-over below (or the lost sentence) covers them. A hand-over is always
-            // a slot number with an own file (`lent_slot`), so the two rewrites never touch the same slot number.
+            // the entry goes. Only for a slot number this set lends no file of its own in: where it lends one, the
+            // sharing sets used that file, and the hand-over below (or the lost sentence) covers them. A hand-over is
+            // always a slot number `lent_slot` gives, so the two rewrites never touch the same slot number.
             let through: Vec<(u8, String)> = s
                 .entries()
                 .iter()
@@ -4456,7 +4487,7 @@ impl AppModel {
                 .map(|e| {
                     e.borrow
                         .iter()
-                        .filter(|(n, _)| !own.contains(n))
+                        .filter(|(n, _)| !lent.contains(n))
                         .map(|(n, x)| (*n, x.clone()))
                         .collect()
                 })
