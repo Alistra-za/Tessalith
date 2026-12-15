@@ -4754,8 +4754,7 @@ fn a_link_on_slot_5_shows_a_row_with_unlink() {
 #[test]
 fn a_statics_never_set_shows_its_stored_link_and_why_it_matters() {
     use sdc_gui::model::cs_pbr::{Kind, Statics};
-    const WHY: &str =
-        "This set writes no entry; the link still keeps a record from filling slot 5.";
+    const WHY: &str = "This set writes no entry.";
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &extra());
     m.set_json_value(LEAF, "slot5", Some(json!(r"textures\cube\x.dds")));
@@ -4790,4 +4789,196 @@ fn a_statics_never_set_shows_its_stored_link_and_why_it_matters() {
 
 fn slot5(m: &AppModel) -> Option<Value> {
     leaf(m).settings.get("slot5").cloned()
+}
+
+// ---- Task A15 fix round 1 (Note NS14): every stored slot command a card does not show gets its row ----
+
+/// The stored `slotN` of set `id`.
+fn stored_of(m: &AppModel, id: &str, n: u8) -> Option<Value> {
+    views(m)
+        .iter()
+        .find(|v| v.id == id)
+        .and_then(|v| v.settings.get(&format!("slot{n}")).cloned())
+}
+
+/// I1: a set with no PGPatcher JSON settings takes a `slot5` from the Slot commands dialog too, so it gets the row.
+#[test]
+fn a_vanilla_set_with_a_stored_slot_5_gets_its_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let leaf = views(&m)
+        .iter()
+        .find(|v| v.id.ends_with("leaf"))
+        .unwrap()
+        .id
+        .clone();
+    m.set_slot_command(&leaf, 5, SlotCommand::Path(r"textures\cube\x.dds".into()))
+        .unwrap();
+    settle(&mut m);
+    select_set(&mut m, "leaf");
+    let mut h = harness(m);
+    h.run();
+    assert!(h.query_by_label_contains("x.dds · linked").is_some());
+    h.get_by_label_contains("Unlink slot 5").click();
+    h.run();
+    assert_eq!(stored_of(h.state(), &leaf, 5), None);
+}
+
+/// I2 and the second-row guard: a card that shows the link takes the stored command, so it gets no second row; once
+/// the statics drop the entry the card shows its own file instead, and the row appears.
+#[test]
+fn a_card_that_shows_the_link_gets_no_second_row_and_one_that_does_not_gets_one() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_slot_command(
+        "arch/wall",
+        2,
+        SlotCommand::Path(r"textures\other\x_n.dds".into()),
+    )
+    .unwrap();
+    settle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Unlink Normal _n");
+    assert!(
+        h.query_by_label_contains("Slot 2 (").is_none(),
+        "the Normal card shows the link"
+    );
+    h.state_mut().add_cs_block("arch/wall", Kind::Txst);
+    h.state_mut().set_cs_statics("arch/wall", Statics::Never);
+    settle(h.state_mut());
+    h.run();
+    assert!(h.query_by_label("Unlink Normal _n").is_none(), "premise");
+    h.get_by_label("Slot 2 (Normal _n): x_n.dds · linked");
+    h.get_by_label_contains("Unlink slot 2");
+}
+
+/// I2: a clear on a card with nothing in it is shown by no card, so it gets a row with Restore, and one Undo takes
+/// the Restore back.
+#[test]
+fn a_clear_on_an_empty_card_gets_a_row_with_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_slot_command("arch/wall", 4, SlotCommand::Clear)
+        .unwrap();
+    settle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label_contains("Slot 4 (");
+    h.get_by_label_contains("(cleared)");
+    h.get_by_label_contains("Restore slot 4").click();
+    h.run();
+    assert_eq!(stored_of(h.state(), "arch/wall", 4), None);
+    h.state_mut().undo();
+    settle(h.state_mut());
+    assert_eq!(stored_of(h.state(), "arch/wall", 4), Some(json!("")));
+}
+
+/// I3: a long file name truncates inside the panel and Unlink stays on screen.
+#[test]
+fn a_long_link_name_keeps_unlink_inside_the_panel() {
+    let long = "x".repeat(200);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_json_value(
+        "arch/wall",
+        "slot5",
+        Some(json!(format!(r"textures\cube\{long}.dds"))),
+    );
+    settle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness_at(m, 900.0);
+    h.run();
+    let unlink = h.get_by_label_contains("Unlink slot 5").rect();
+    let full = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
+    let margin = egui::Frame::central_panel(&h.ctx.global_style())
+        .inner_margin
+        .right as f32;
+    let edge = full.intersect(h.ctx.content_rect()).right() - margin;
+    assert!(unlink.max.x <= edge, "Unlink {unlink:?} passes {edge}");
+    let label = h
+        .query_all_by_label_contains("Slot 5 (")
+        .next()
+        .expect("the row's label")
+        .rect();
+    assert!(
+        label.max.x <= unlink.min.x,
+        "label {label:?} over {unlink:?}"
+    );
+}
+
+/// I4: the row's widgets follow the set and the slot, so after Unlink on slot 3 a second Enter does not reach the
+/// slot 5 row that moved into its place.
+#[test]
+fn unlink_by_keyboard_does_not_move_focus_to_the_next_slots_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(E, &["", "_n"], "")]);
+    m.set_shader(E, Some(engine::shader::Shader::PbrGrass));
+    settle(&mut m);
+    for n in [3, 5] {
+        m.set_json_value(
+            E,
+            &format!("slot{n}"),
+            Some(json!(format!(r"textures\cube\s{n}.dds"))),
+        );
+    }
+    settle(&mut m);
+    select_set(&mut m, "cape");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label_contains("Unlink slot 3").focus();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(stored_of(h.state(), E, 3), None, "slot 3 is unlinked");
+    assert!(stored_of(h.state(), E, 5).is_some());
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(
+        stored_of(h.state(), E, 5).is_some(),
+        "a second Enter leaves slot 5 alone"
+    );
+}
+
+/// The no-entry sentence claims a record is kept from filling the slot only when a record maps that slot and the
+/// record-fill pass runs for the set (it skips a set with a PBR albedo on CS), and the hover on the path says PGPatcher
+/// reads it only when an entry is written.
+#[test]
+fn the_no_entry_sentence_names_a_record_only_when_one_could_fill_the_slot() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    const PLAIN: &str = "This set writes no entry.";
+    const RECORD: &str = "This set writes no entry; the link keeps a record from filling slot 5.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    for set in ["arch/wall", LEAF] {
+        m.set_json_value(set, "slot5", Some(json!(r"textures\cube\x.dds")));
+        m.add_cs_block(set, Kind::Txst);
+        m.set_cs_statics(set, Statics::Never);
+        m.edit_docs("Map a record", None, true, |_, s| {
+            let map = sdc_gui::sets_doc::TxstMap {
+                plugin: "a.esp".into(),
+                formid: "1".into(),
+                edid: "W".into(),
+                slots: std::collections::BTreeMap::from([(5, "textures/cube/x.dds".to_string())]),
+                base: None,
+            };
+            s.set_txst(set, Some(&map));
+        });
+    }
+    settle(&mut m);
+    let wall = cape_view(&m, "arch/wall");
+    assert!(wall.txst.is_some() && !m.pgp_written(&wall), "premise");
+    select_set(&mut m, "arch/wall");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label(PLAIN);
+    assert!(
+        h.query_by_label_contains("keeps a record from").is_none(),
+        "a PBR albedo on CS skips the record fill"
+    );
+    select_set(h.state_mut(), "arch/leaf");
+    h.run();
+    h.get_by_label(RECORD);
 }

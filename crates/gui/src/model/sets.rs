@@ -1108,27 +1108,34 @@ pub fn editor_cells(v: &SetView) -> Vec<SlotCell> {
         .collect()
 }
 
-/// A stored `slotN` string no slot row shows (Note NS14): the link or clear of a JSON set on a game slot that has no
-/// card in `cells` (slot 5, or a slot the shader does not use with no file in it). `path` is empty for a clear.
+/// A stored `slotN` string no card shows (Note NS14): a link or clear on game slot `n` that no card of that slot
+/// displays. `path` is empty for a clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkOnly<'a> {
     pub n: u8,
     pub path: &'a str,
 }
 
-/// The stored `slotN` strings of `v` that none of `cells` (its `editor_cells`) shows, in slot order. Reads the
-/// settings, not `v.linked`: a set whose statics drop its entry has no `linked`, and its link still keeps a record
-/// from filling the slot (JR14). Allocates nothing for a set with no `slotN` string.
+/// The stored `slotN` strings of `v` that none of `cells` (its `editor_cells`) displays, in slot order, on any set that
+/// stores one. A card displays the command when its own shown state is the link or the clear (`slot_shown`), so a
+/// link under statics Never, which `slot_shown` reads as the own file, and a clear over an empty card, get a row.
+/// Reads the settings, not `v.linked`: a set whose statics drop its entry has no `linked`. Allocates nothing.
 pub fn link_only_rows<'a>(
     v: &'a SetView,
     cells: &'a [SlotCell],
 ) -> impl Iterator<Item = LinkOnly<'a>> {
     (1..=LAST_GAME_SLOT)
-        .filter(move |_| v.json)
-        .filter(|n| !cells.iter().any(|c| c.kind.game_slot() == Some(*n)))
         .filter_map(|n| slot_string(&v.settings, n).map(|path| LinkOnly { n, path }))
+        .filter(move |l| {
+            !cells.iter().any(|c| {
+                c.kind.game_slot() == Some(l.n)
+                    && matches!(
+                        slot_shown(v, c.kind),
+                        SlotShown::Linked(_) | SlotShown::Cleared { .. }
+                    )
+            })
+        })
 }
-
 /// A shared skin set: marked Advanced skin, with members, and every one of them a map a shared set may hold. That
 /// is the engine's rule (`group::mark_shared_skin`: `_n`, `_sk`, `_wet`, `_detail_n`), so a set the engine
 /// unmarked after a hand edit (a `_p`, a diffuse, an `_rfaos`) is not shared here either. A lone `_rfaos` is not shared.

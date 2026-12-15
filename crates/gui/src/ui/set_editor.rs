@@ -26,6 +26,7 @@ use crate::model::sets::{
     slot_name, slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill,
     SlotKind, SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
+use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
@@ -898,8 +899,9 @@ fn rows(
     link_only_rows_ui(ui, model, v, &cells, acts);
 }
 
-/// Note NS14: a stored `slotN` link or clear with no slot row gets a line with **Unlink** (or **Restore**), after the
-/// shader's rows. A set whose entry is dropped (statics Never) says why the link still matters (JR14).
+/// Note NS14: a stored `slotN` link or clear that no card displays gets a line with **Unlink** (or **Restore**), after
+/// the shader's rows. The label truncates and the button stays inside the panel; each row's widgets are keyed by set
+/// and slot, so a row that goes away does not hand its focus to the next slot's.
 fn link_only_rows_ui(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -913,60 +915,75 @@ fn link_only_rows_ui(
     }
     let writes = writes_entry(model, v);
     for LinkOnly { n, path } in rows {
-        let name = slot_name(true, n);
+        let name = slot_name(v.json, n);
         let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
         let cleared = path.is_empty();
-        ui.horizontal_wrapped(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            let state = if cleared {
-                "(cleared)".to_string()
-            } else {
-                format!("{file} · linked")
-            };
-            let r = ui.label(format!("Slot {n} ({name}): {state}"));
-            if !cleared {
-                r.on_hover_text(format!("PGPatcher reads {path} for this slot."));
-            }
-            let (button, hover) = if cleared {
-                (
-                    "Restore",
-                    "Remove the clear. The slot goes back to what this set gives.",
-                )
-            } else {
-                (
-                    "Unlink",
-                    "Remove the link. The slot goes back to what this set gives.",
-                )
-            };
-            let off = model.slot_command_off(v, n);
-            let r = ui
-                .add_enabled(off.is_none(), egui::Button::new(button).small())
-                .on_hover_text(hover)
-                .on_disabled_hover_text(off.as_deref().unwrap_or_default());
-            r.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    r.enabled(),
-                    format!("{button} slot {n} ({name})"),
-                )
-            });
-            if r.clicked() {
-                acts.push(Act::Slot(MenuAction::Slot {
-                    set: v.id.clone(),
-                    n,
-                    cmd: SlotCommand::RemoveSlotKey,
-                }));
+        ui.push_id(("slot-link-only", v.id.as_str(), n), |ui| {
+            egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| {
+                    let text = if cleared {
+                        format!("Slot {n} ({name}): (cleared)")
+                    } else {
+                        format!("Slot {n} ({name}): {file} · linked")
+                    };
+                    let r = ui.add(egui::Label::new(text).truncate());
+                    if !cleared {
+                        r.on_hover_ui(|ui| {
+                            ui.label(if writes {
+                                format!("PGPatcher reads {path} for this slot.")
+                            } else {
+                                format!("Stored as {path}.")
+                            });
+                        });
+                    }
+                },
+                |ui| {
+                    let (button, hover) = if cleared {
+                        (
+                            "Restore",
+                            "Remove the clear. The slot goes back to what this set gives.",
+                        )
+                    } else {
+                        (
+                            "Unlink",
+                            "Remove the link. The slot goes back to what this set gives.",
+                        )
+                    };
+                    let off = model.slot_command_off(v, n);
+                    let r = ui
+                        .add_enabled(off.is_none(), egui::Button::new(button).small())
+                        .on_hover_text(hover)
+                        .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            r.enabled(),
+                            format!("{button} slot {n} ({name})"),
+                        )
+                    });
+                    if r.clicked() {
+                        acts.push(Act::Slot(MenuAction::Slot {
+                            set: v.id.clone(),
+                            n,
+                            cmd: SlotCommand::RemoveSlotKey,
+                        }));
+                    }
+                },
+            );
+            if !writes {
+                let what = if cleared { "clear" } else { "link" };
+                ui.weak(if record_fill_blocked(model, v, n) {
+                    format!(
+                        "This set writes no entry; the {what} keeps a record from filling slot {n}."
+                    )
+                } else {
+                    "This set writes no entry.".to_string()
+                });
             }
         });
-        if !writes {
-            let what = if cleared { "clear" } else { "link" };
-            ui.weak(format!(
-                "This set writes no entry; the {what} still keeps a record from filling slot {n}."
-            ));
-        }
     }
 }
-
 /// What a slot row has to size its cells by, from last frame (`rows`).
 #[derive(Clone, Copy)]
 struct RowRoom {

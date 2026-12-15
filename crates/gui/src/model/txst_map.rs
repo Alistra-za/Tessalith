@@ -254,6 +254,11 @@ pub(super) fn game_key(rel: &str) -> String {
     }
 }
 
+/// Whether a stored `slotN` on set `v` keeps a record from filling slot `n`: the set maps a record path for that slot
+/// and the record-fill pass runs for it (`fill_from_records` skips a PBR albedo on CS).
+pub(crate) fn record_fill_blocked(m: &AppModel, v: &SetView, n: u8) -> bool {
+    n >= 2 && v.txst.as_ref().is_some_and(|t| t.slots.contains_key(&n)) && !pbr_on_cs(m, &v.slots)
+}
 /// Note HG: empty record slots of each mapped set borrow from the set that writes that path, or count as supplied.
 /// Runs after `entry_view`, so an explicit borrow, a `slotN` and a pin are already there to win. `own_slots` are the
 /// sets' own files by id, as the plan has them (before any borrow).
