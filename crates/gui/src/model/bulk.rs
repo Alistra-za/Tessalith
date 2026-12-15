@@ -747,17 +747,18 @@ fn pair_written(
     })
 }
 
-/// The bulk Format row's choices (Note NS11): the formats every texture of `keys` with a job offers in its
-/// `encoding_options` (their intersection), each named alone, as the row beside it carries the DDS tag. When they
-/// share none (a diffuse with its normal map), every format any of them offers, in first-seen order: a pick then
-/// reaches only the textures that allow it (`NOT_ALLOWED`, K of N).
+/// The bulk Format row's choices (Note NS11): the formats the type of every texture of `keys` with a job allows
+/// (`format_rule::allowed`, their intersection), each named alone, as the row beside it carries the DDS tag. A current
+/// format the type does not allow (`NOT_VALID` in the texture's own picker) is no choice here. When they share none (a
+/// diffuse with its normal map), every format any of them allows, in first-seen order: a pick then reaches only the
+/// textures that allow it (`NOT_ALLOWED`, K of N).
 pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
     let lists: Vec<Vec<Format>> = keys
         .iter()
         .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
         .map(|j| {
             let mut formats: Vec<Format> = vec![];
-            for ((f, _), _) in encoding_options(m.target, &j.profile) {
+            for (f, _) in super::format_rule::allowed(j.profile.subtype, m.target) {
                 if !formats.contains(&f) {
                     formats.push(f);
                 }

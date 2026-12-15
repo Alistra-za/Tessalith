@@ -832,6 +832,8 @@ pub(super) fn reach_combo(
     total: usize,
     (mixed, busy, rung_hover): (bool, bool, RungHover),
 ) -> (Option<Value>, egui::Response) {
+    use crate::model::fields::format_name;
+    use serde::Deserialize as _;
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
     } else if current.is_null() {
@@ -839,7 +841,13 @@ pub(super) fn reach_combo(
     } else {
         match reach.iter().find(|(_, v, _)| v == current) {
             Some((l, _, _)) => egui::RichText::new(l),
-            None => egui::RichText::new(display_value(current)),
+            // Note NS11: the list leaves out a current format the types do not allow.
+            None => egui::RichText::new(
+                (field == "format")
+                    .then(|| Format::deserialize(current).ok())
+                    .flatten()
+                    .map_or_else(|| display_value(current), |f| format_name(f).to_string()),
+            ),
         }
     };
     let mut picked = None;

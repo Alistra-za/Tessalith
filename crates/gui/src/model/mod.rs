@@ -4008,6 +4008,7 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
+            self.reset_type_follow();
             self.drop_follow_ups();
             self.drop_undo_note();
             self.history.clear();
@@ -7253,6 +7254,7 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    self.reset_type_follow();
                     self.drop_follow_ups();
                     self.drop_undo_note();
                     self.history.clear();
@@ -7277,6 +7279,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.reset_type_follow();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear();

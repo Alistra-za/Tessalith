@@ -66,6 +66,142 @@ fn own(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(k, f)
 }
 
+/// Note NS11: an undone fix leaves a grey map on BC7. Beside a BC7 albedo the bulk Format row still offers BC4 and R8:
+/// BC7 is the albedo's alone, so the two share no format and every format either allows is listed. The grey map by
+/// itself offers its own two. Catches a list built from the pair a picker shows only because it is the current one.
+#[test]
+fn the_bulk_format_row_keeps_a_grey_maps_formats_after_its_fix_is_undone() {
+    use sdc_gui::model::bulk::{bulk_encodings, bulk_fields};
+    const ALBEDO: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with(
+        d.path(),
+        Some(
+            "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n\n[files.\"landscape/rock01.png\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc7\"\n",
+        ),
+    );
+    m.undo();
+    idle(&mut m);
+    assert_eq!(pair(&m, SK).1, Format::Bc7, "premise: the fix is undone");
+    assert_eq!(
+        pair(&m, ALBEDO),
+        (Subtype::PbrAlbedo, Format::Bc7, ColorTag::Srgb)
+    );
+    let formats = |keys: &[String]| -> Vec<Format> {
+        bulk_encodings(&m, keys).into_iter().map(|e| e.0).collect()
+    };
+    let keys = [SK.to_string(), ALBEDO.to_string()];
+    let both = formats(&keys);
+    for f in [Format::Bc4, Format::R8, Format::Bc7] {
+        assert!(both.contains(&f), "{f:?}: {both:?}");
+    }
+    assert_eq!(formats(&[SK.into()]), [Format::Bc4, Format::R8]);
+    let rows = bulk_fields(&m, &keys);
+    let row = rows.iter().find(|r| r.field == "format").unwrap();
+    assert_eq!(
+        row.value,
+        Some(json!("bc7")),
+        "the row shows what both have"
+    );
+    for label in ["BC4", "R8", "BC7"] {
+        let reach = row.option_reach.iter().find(|o| o.0 == label).map(|o| o.2);
+        assert_eq!(reach, Some(1), "{label} reaches the one that allows it");
+    }
+}
+
+/// Note NS11: the closed bulk Format combo names the current format by its label although its list does not offer it.
+#[test]
+fn the_bulk_format_row_names_a_current_format_it_does_not_offer() {
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    const OTHER: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with(
+        d.path(),
+        Some(
+            "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n\n[files.\"landscape/rock01.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n",
+        ),
+    );
+    m.undo();
+    idle(&mut m);
+    m.click_item(SK, false, false);
+    m.click_item(OTHER, true, false);
+    support::open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1100.0, 1500.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    let shown: Vec<_> = h
+        .query_all_by_role(Role::ComboBox)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some("Format"))
+        .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(shown, ["BC7"]);
+}
+
+/// Both `[files]` and the type's layer give `body_sk.png` BC7, so its cleanup takes two rounds: clear, then pin.
+const TWO_ROUNDS: &str =
+    "[subtypes.skin_sk]\nformat = \"bc7\"\n\n[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n";
+
+/// Notes NS12, NW8: a reload of either document between the two rounds of a cleanup starts it again on the documents
+/// just read. A reread `sdc.toml` that holds the pin again gets the whole fix, and the fix is a step of its own, whose
+/// Undo stays undone and keeps Redo. Catches a reload that leaves the round count: round 2 skips an own pin, and records
+/// no judgement for its step.
+#[test]
+fn a_reload_between_the_rounds_starts_the_cleanup_again() {
+    use sdc_gui::model::DocKind;
+    let mut bad = vec![];
+    for how in ["conflict dialog", "focus return", "sets document"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened_with(d.path(), None);
+        let toml = m.root.clone().unwrap().join("sdc.toml");
+        std::fs::write(&toml, TWO_ROUNDS).unwrap();
+        m.hold_plan_results = true;
+        m.reload_documents();
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while own(&m, SK, "format").is_some() {
+            assert!(std::time::Instant::now() < end, "round 1 never ran");
+            m.poll();
+            for x in m.take_held() {
+                m.handle_held(x);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(m.full_plan_pending(), "premise: round 2 waits for its plan");
+        let reread = format!("{TWO_ROUNDS}# by another editor\n");
+        match how {
+            "conflict dialog" => {
+                std::fs::write(&toml, &reread).unwrap();
+                assert!(m.save().is_err(), "premise: the save meets the edit");
+                m.resolve_external_change(DocKind::SdcToml, false);
+            }
+            "focus return" => {
+                m.save().unwrap();
+                std::fs::write(&toml, &reread).unwrap();
+                assert_eq!(m.check_sources(), 1, "premise: the hand edit is seen");
+            }
+            _ => m.resolve_external_change(DocKind::Project, false),
+        }
+        let pinned = how != "sets document";
+        assert_eq!(own(&m, SK, "format").is_some(), pinned, "premise: {how}");
+        m.hold_plan_results = false;
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        idle(&mut m);
+        let fixed = pair(&m, SK).1;
+        m.undo();
+        idle(&mut m);
+        if fixed != Format::Bc4 || !m.can_redo() {
+            bad.push((how, fixed, m.can_redo()));
+        }
+    }
+    assert!(bad.is_empty(), "(path, format, Redo kept): {bad:?}");
+}
+
 /// `body_sk.png` typed `skin_sk` by hand, no format of its own: BC4 from the built-in preset.
 fn typed_sk(dir: &Path) -> AppModel {
     opened_with(
