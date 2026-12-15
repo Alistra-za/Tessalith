@@ -111,7 +111,7 @@ fn plan_with(
         no_set: Default::default(),
         no_set_sets: Default::default(),
         carried_not_written: vec![],
-        kept_copies: Default::default(),
+        kept_twins: Default::default(),
     }
 }
 

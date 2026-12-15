@@ -489,7 +489,8 @@ pub fn derive_sets(
 
 /// O4: the Vanilla job writes what its cs twin wrote, so the PBR folder's file can be copied: both ready, same input,
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
-/// pack and bake, not derived, the same profile but for the target, and the same A1 decision (Note NL5, NR3b): a twin
+/// pack, bake and helper fill (Note NS20), not derived, the same profile but for the target, and the same A1 decision
+/// (Note NL5, NR3b): a twin
 /// that took direction weights is copied when its vanilla job takes them too, and differs only where one twin's
 /// path excludes it (`textures/terrain/`, or an alpha-removed `normal` under `textures/landscape/`, Note NR12).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
@@ -502,6 +503,7 @@ pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_ro
         && folded == output_key(van_root, &van.output)
         && cs.pack == van.pack
         && cs.bake == van.bake
+        && cs.fill == van.fill
         && van.derive.is_none()
         && Profile {
             target: Target::Cs,
@@ -632,22 +634,6 @@ impl EventSink for Gate {
 
 fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
-}
-
-/// Note NS20: `job`'s output in the Vanilla folder is a copy of the twin recorded by `twin`: its record holds the
-/// twin's `output_sha256`, and the file still hashes to it. The hash is read only when the two records agree.
-fn is_copy_of(
-    twin: &ManifestEntry,
-    job: &ResolvedJob,
-    van_records: &BTreeMap<String, ManifestEntry>,
-    van_root: &Path,
-) -> bool {
-    let Some(sha) = twin.output_sha256.as_deref() else {
-        return false;
-    };
-    output_record(van_records, van_root, &job.output)
-        .is_some_and(|v| v.output_sha256.as_deref() == Some(sha))
-        && crate::manifest::sha256_file(&job.output).is_ok_and(|h| h == sha)
 }
 
 /// A Vanilla job taken out of the plan to be copied from the PBR folder: the twin's current record and file.
@@ -1106,11 +1092,6 @@ fn run_phases(
     }
     // Note NS20: only a plain `if-changed` run keeps older encodes, so only it can keep a copy of one.
     let keeps_older = vreq.on_existing == OnExisting::IfChanged && vreq.ev == EvScope::Off;
-    let van_records = if keeps_older {
-        Manifest::at(&folders[1]).read().unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
     let mut copies = vec![];
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
@@ -1124,7 +1105,6 @@ fn run_phases(
         }
         // shortcut: a packed job is never copied (its raw sources' `packed_source` events belong to its encode);
         // upgrade if a pre-packed copy matters for speed.
-        let mut kept_copy = false;
         let copy = (j.pack.is_none())
             .then(|| by_input.get(j.input.as_path()))
             .flatten()
@@ -1136,19 +1116,23 @@ fn run_phases(
                 let e = output_record(&pbr_records, pbr_root, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
-                // then goes through the run's verdict on its own record, unless it is already a copy of the kept
-                // older twin, which stays with it (Note NS20).
+                // then goes through the run's verdict on its own record, which the run judges against the twin's job
+                // when it is already a copy of a kept older twin (Note NS20).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                if keeps_older
-                    && matches!(
-                        now,
-                        Currency::Kept {
-                            older_encode: true,
-                            lower_target: false
-                        }
-                    )
+                if let (
+                    true,
+                    Currency::Kept {
+                        older_encode: true, ..
+                    },
+                    Some(sha),
+                ) = (keeps_older, now, &e.output_sha256)
                 {
-                    kept_copy = is_copy_of(e, &j, &van_records, &folders[1]);
+                    let twin = ResolvedJob {
+                        output: j.output.clone(),
+                        ..(*t).clone()
+                    };
+                    let kept = &mut vplan.kept_twins.0;
+                    kept.insert(j.output.clone(), (sha.clone(), twin));
                 }
                 (now == Currency::Current).then(|| Copy {
                     job: j.clone(),
@@ -1156,9 +1140,6 @@ fn run_phases(
                     twin_output: t.output.clone(),
                 })
             });
-        if kept_copy {
-            vplan.kept_copies.insert(j.output.clone());
-        }
         match copy {
             Some(c) => copies.push(c),
             None => keep.push(j),

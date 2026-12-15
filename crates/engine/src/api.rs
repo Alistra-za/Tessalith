@@ -635,12 +635,26 @@ pub struct Plan {
     /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
     /// run's own `skipped` leaves them out. `plan` leaves it empty.
     pub carried_not_written: Vec<NotWritten>,
-    /// Note NS20: Vanilla outputs that are copies of a PBR twin `if-changed` kept as an older encode; `run` keeps them
-    /// the same way. The Also export fills it; `plan` leaves it empty.
-    pub kept_copies: BTreeSet<PathBuf>,
+    /// Note NS20: the kept PBR twins of this Vanilla plan's outputs. The Also export fills it; `plan` leaves it empty.
+    pub kept_twins: KeptTwins,
 }
 
+/// Note NS20: Vanilla output -> the `output_sha256` its PBR twin's record holds and the twin's job with that Vanilla
+/// output, for twins `if-changed` kept as an older encode. Only the engine can fill it.
+#[derive(Default)]
+pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (String, ResolvedJob)>);
+
 impl Plan {
+    /// Note NS20: the job `job`'s record is judged against. A copy's record is its twin's (Note CN33), so a copy of a
+    /// kept twin is judged as the twin; every other record as `job` itself.
+    fn judged_as<'a>(&'a self, job: &'a ResolvedJob, e: &ManifestEntry) -> &'a ResolvedJob {
+        self.kept_twins
+            .0
+            .get(&job.output)
+            .filter(|(sha, _)| e.copied_from.is_some() && e.output_sha256.as_ref() == Some(sha))
+            .map_or(job, |(_, twin)| twin)
+    }
+
     fn scoped_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
         self.jobs.iter().filter(|job| {
             !self.no_set_sets.contains(&job.set_key)
@@ -1481,7 +1495,7 @@ fn classify_ready_jobs<'a>(
                     if cancel.is_cancelled() {
                         return Currency::Stale;
                     }
-                    let (seen, currency) = look_at(e, job, req, encoders, bc6h);
+                    let (seen, currency) = look_at(e, plan.judged_as(job, e), req, encoders, bc6h);
                     look = Some(seen);
                     currency
                 });
@@ -4542,7 +4556,7 @@ impl Engine {
             no_set,
             no_set_sets,
             carried_not_written: Vec::new(),
-            kept_copies: BTreeSet::new(),
+            kept_twins: KeptTwins::default(),
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -4890,19 +4904,6 @@ impl Engine {
                 presence,
                 ownership.as_ref(),
             );
-            // Note NS20: the copy's record names the twin's profile, so its own verdict is `WillWrite`; the twin's
-            // kept verdict, checked in the Also export, decides instead.
-            let verdict = if exists
-                && verdict == PreviewVerdict::WillWrite
-                && plan.kept_copies.contains(&job.output)
-            {
-                PreviewVerdict::Kept {
-                    older_encode: true,
-                    lower_target: false,
-                }
-            } else {
-                verdict
-            };
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
                     skip(
