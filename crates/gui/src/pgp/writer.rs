@@ -3,7 +3,8 @@
 use super::prefix::{active_matches, json_rename, match_value, pgp_locked};
 use super::schema::{Group, KeyKind, NumRange, KEYS, SCHEMA_URL};
 use super::settings::{
-    feature_on, number_default, rgb_default, subsurface_group_open, Feature, Settings,
+    feature_on, number_default, rgb_default, rgb_malformed, subsurface_group_open, Feature,
+    Settings,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -49,6 +50,9 @@ impl EntryInput {
 }
 
 pub(crate) fn colour(v: &Value, alpha: bool) -> Option<Node> {
+    if !super::settings::rgb_valid(v) {
+        return None;
+    }
     let c = super::settings::rgb_of(v)?;
     // AG133: a float is written as stored (0.08 stays 0.08, 1.25 stays 1.25), within 0..=RGB_MAX; an old 0-255 colour
     // keeps the 4-place rounding it always had, so its JSON does not change.
@@ -236,11 +240,13 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
             // Note NA5: an unset subsurface or coat colour of a live feature writes its default.
             KeyKind::Rgb => match v {
                 Some(v) => colour(v, false),
+                None if rgb_malformed(own, k.key) => None,
                 None => rgb_default(k.key).and_then(|c| colour(&json!(c), false)),
             },
             // Note NA6: an unset emissive colour of a live emissive writes white.
             KeyKind::Rgba => match v {
                 Some(v) => colour(v, true),
+                None if rgb_malformed(own, k.key) => None,
                 None => rgb_default(k.key).and_then(|c| colour(&json!(c), true)),
             },
             KeyKind::Slot => {
@@ -274,6 +280,7 @@ fn sub_object(obj: &str, own: &Settings) -> Vec<(String, Node)> {
             // AG133: an unset fuzz colour writes its default, like the glint numbers; a malformed one writes nothing (NW10).
             KeyKind::Rgb => match v {
                 Some(v) => colour(v, false),
+                None if rgb_malformed(own, k.key) => None,
                 None => rgb_default(k.key).and_then(|c| colour(&json!(c), false)),
             },
             _ => None,
