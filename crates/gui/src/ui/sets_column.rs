@@ -217,6 +217,7 @@ pub(super) struct ChoiceOptions {
     generation: u64,
     views: std::sync::Weak<Vec<SetView>>,
     editable: bool,
+    wait: Option<&'static str>,
     buttons: Vec<(DropChoice, Option<String>)>,
 }
 
@@ -240,12 +241,14 @@ impl DropState {
         let views = crate::model::sets::views(model);
         let generation = model.generation();
         let editable = model.sets_editable();
+        let wait = model.pick_waits_cached();
         if self.choice_options.as_ref().is_some_and(|cached| {
             cached.item != item
                 || cached.set != set
                 || cached.generation != generation
                 || cached.views.as_ptr() != Arc::as_ptr(&views)
                 || cached.editable != editable
+                || cached.wait != wait
         }) {
             self.choice_options = None;
         }
@@ -255,6 +258,7 @@ impl DropState {
             generation,
             views: Arc::downgrade(&views),
             editable,
+            wait,
             buttons: model
                 .drop_choices(item)
                 .into_iter()

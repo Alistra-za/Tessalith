@@ -1316,9 +1316,6 @@ pub struct AppModel {
     last_inputs: Option<EngineInputs>,
     /// Membership edits applied to the sets on screen. A newer request can still be in flight.
     landed_membership: Vec<engine::sets::SetEdit>,
-    /// `sdc.toml`'s text as the latest plan was requested with, and as the last full plan that landed was.
-    sent_project: Option<String>,
-    landed_project: Option<String>,
     /// Automatic re-plans in a row because the inputs changed; bounded so a bug can never loop.
     auto_replans: u8,
     /// A cleanup waiting for the plan that shows its new defaults (the note is written then).
@@ -1662,8 +1659,6 @@ impl AppModel {
             missing_preset_id: None,
             last_inputs: None,
             landed_membership: Vec::new(),
-            sent_project: None,
-            landed_project: None,
             auto_replans: 0,
             type_pending: None,
             type_base: None,
@@ -1739,8 +1734,6 @@ impl AppModel {
         self.continue_after_plan = None;
         self.last_inputs = None;
         self.landed_membership.clear();
-        self.sent_project = None;
-        self.landed_project = None;
         self.slot_paths.clear();
         self.pending_slot_paths.clear();
         self.inputs_rev += 1;
@@ -2260,7 +2253,6 @@ impl AppModel {
         }
         self.plan_failed = false;
         self.pending_slot_paths = slot_paths;
-        self.sent_project = self.project.as_ref().map(ProjectDoc::text);
         self.generation += 1;
         self.invalidate_currency();
         self.send_partial(files_edit, &session, &req, &root);
@@ -2696,7 +2688,6 @@ impl AppModel {
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }
-                        self.landed_project.clone_from(&self.sent_project);
                         self.apply_plan(view)
                     }
                     Err(f) => self.plan_failed(f),
