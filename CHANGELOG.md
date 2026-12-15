@@ -57,6 +57,7 @@
   - With two Tessalith windows open, Create keeps the rules you typed and takes the other window's newer rules only in a box you left alone. A rule it cannot use stops Create before it writes anything, naming the box and the rule.
 - **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
 - The Format pickers of a PBR `_n` that a borrower whose shader reads Z directly borrows no longer offer BC5; a BC5 already set stays listed so you can see it.
+- Copy buttons and Ctrl+C / Ctrl+V in text fields use the system clipboard.
 
 ### Common
 

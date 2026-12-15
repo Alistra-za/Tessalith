@@ -2352,6 +2352,39 @@ fn copy_image_puts_the_last_frame_on_the_clipboard() {
 }
 
 #[test]
+fn copy_button_emits_a_copy_image_command() {
+    use eframe::egui::{Color32, OutputCommand};
+    // 3×2 and opaque, so a swapped size or a wrong row stride changes what the command holds.
+    let rgba: Vec<u8> = (0..6u8).flat_map(|i| [i * 10, 100, 200, 255]).collect();
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.frame = Some(std::sync::Arc::new(v3::Frame {
+        width: 3,
+        height: 2,
+        rgba,
+        id: 1,
+    }));
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label("Copy image").click();
+    h.step();
+    let images: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            OutputCommand::CopyImage(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 1, "one CopyImage command");
+    assert_eq!(images[0].size, [3, 2]);
+    assert_eq!(images[0].pixels[0], Color32::from_rgb(0, 100, 200));
+    assert_eq!(images[0].pixels[5], Color32::from_rgb(50, 100, 200));
+    assert_eq!(h.state().status.as_deref(), Some("Copied 3D view (3×2)"));
+}
+
+#[test]
 fn the_3d_keys_reset_cycle_and_are_listed() {
     use eframe::egui::Key;
     use sdc_gui::ui::actions::{action, keys_text, Area};

@@ -18,16 +18,12 @@ const PROBLEMS_MAX: f32 = 100.0;
 const LOOK_WIDTH: f32 = 520.0;
 pub const MAX_LISTED: usize = 50;
 
-/// The real clipboard for Copy image.
-fn clipboard(w: usize, h: usize, rgba: &[u8]) -> Result<(), String> {
-    let image = arboard::ImageData {
-        width: w,
-        height: h,
-        bytes: std::borrow::Cow::Borrowed(rgba),
-    };
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.set_image(image))
-        .map_err(|e| e.to_string())
+/// Copy image's clipboard: egui-winit applies the command and only logs a refusal by the OS, so this is always `Ok`.
+fn clipboard(ctx: &egui::Context) -> impl FnOnce(usize, usize, &[u8]) -> Result<(), String> + '_ {
+    |w, h, rgba| {
+        ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([w, h], rgba));
+        Ok(())
+    }
 }
 
 /// The 3D panel's keys (`ui::actions` area View3d): Home recentres, V cycles the debug view, Ctrl+Shift+C copies.
@@ -45,7 +41,7 @@ fn keys(ctx: &egui::Context, v: &mut Viewport3d) {
     };
     // The modifier key first: egui ignores an extra Shift when it matches a plain key.
     if pressed("3d-copy") {
-        v.copy_image(clipboard);
+        v.copy_image(clipboard(ctx));
     }
     if pressed("3d-reset") {
         v.orbit.reset();
@@ -145,7 +141,7 @@ pub fn toolbar(ui: &mut egui::Ui, v: &mut Viewport3d) {
         ))
         .on_disabled_hover_text("Nothing rendered yet");
     if copy.clicked() {
-        v.copy_image(clipboard);
+        v.copy_image(clipboard(ui.ctx()));
     }
     if let Some(s) = &v.status {
         ui.weak(s);
