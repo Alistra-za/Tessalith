@@ -361,9 +361,10 @@ fn clear_then_pin_is_one_step_and_one_row() {
     );
 }
 
-/// Undo of the open-time fix brings the BC7 pin back for a moment; the rule fixes it again at once.
+/// Note NS12: Undo of the open-time fix brings the BC7 pin back and it stays; the fix is not applied again, so Redo
+/// survives.
 #[test]
-fn undoing_the_open_fix_fixes_it_again() {
+fn undoing_the_open_fix_stays_undone() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened_with(
         d.path(),
@@ -371,12 +372,8 @@ fn undoing_the_open_fix_fixes_it_again() {
     );
     m.undo();
     idle(&mut m);
-    assert_eq!(
-        pair(&m, SK),
-        (Subtype::SkinSk, Format::Bc4, ColorTag::Unorm)
-    );
-    assert_eq!(own(&m, SK, "format"), None);
-    // The new fix is a step of its own, so Redo is gone (DECISIONS JG3).
-    assert!(m.can_undo());
-    assert!(!m.can_redo());
+    let (st, format, _) = pair(&m, SK);
+    assert_eq!((st, format), (Subtype::SkinSk, Format::Bc7));
+    assert_eq!(own(&m, SK, "format"), Some(json!("bc7")));
+    assert!(m.can_redo());
 }

@@ -31,6 +31,8 @@ pub struct Command {
     pub normal_prunes: [BTreeMap<String, String>; 2],
     /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
     pub follow: Vec<Follow>,
+    /// Note NS12: the step is an Encoding follows type fix no user step caused; its Undo holds the fix off.
+    pub auto_fixed: bool,
 }
 
 /// Note FC8 (NF4): what a settled plan completes inside the step that queued it, once the profile shows what the
@@ -531,6 +533,7 @@ mod tests {
                 type_alpha: true,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: false,
             });
         }
         history.undo_step();
@@ -586,7 +589,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new() });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: false });
             history.apply_auto(&writes);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -635,6 +638,7 @@ mod tests {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: false,
             });
             history.apply_auto(std::slice::from_ref(&write));
             for side in [&history.undo[0].before, &history.undo[0].after] {
@@ -788,6 +792,7 @@ mod tests {
                 type_alpha: true,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: false,
             });
         }
         let writes = [AutoWrite {

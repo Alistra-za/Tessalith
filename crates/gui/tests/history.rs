@@ -20,6 +20,7 @@ fn cmd(label: &str, before: Snapshot, after: Snapshot, merge: Option<&str>) -> C
         type_alpha: false,
         normal_prunes: Default::default(),
         follow: Vec::new(),
+        auto_fixed: false,
     }
 }
 

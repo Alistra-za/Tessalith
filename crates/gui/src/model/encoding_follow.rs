@@ -6,7 +6,7 @@ use super::format_rule::{allowed, best};
 use super::{history, AppModel};
 use crate::project::ProjectDoc;
 use engine::config::{ColorTag, Format, Subtype, Target};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What a cleanup did, waiting for the plan that shows the new formats.
 #[derive(Debug, Default)]
@@ -69,7 +69,67 @@ fn explicit(doc: &ProjectDoc, key: &str) -> bool {
         .any(|f| doc.file_value(key, f).is_some())
 }
 
+/// Per `[files]` entry of one `sdc.toml` text, by lower-cased key: its format and tag, and the whole entry's text.
+fn file_entries(text: &str) -> BTreeMap<String, (String, String)> {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return BTreeMap::new();
+    };
+    let Some(files) = doc.get("files").and_then(|f| f.as_table_like()) else {
+        return BTreeMap::new();
+    };
+    let pair = |e: &dyn toml_edit::TableLike| {
+        let tag = e.get("color").and_then(|c| c.get("tag"));
+        let text = |i: Option<&toml_edit::Item>| i.map(|i| i.to_string().trim().to_owned());
+        format!("{:?}|{:?}", text(e.get("format")), text(tag))
+    };
+    files
+        .iter()
+        .filter_map(|(k, v)| {
+            let e = v.as_table_like()?;
+            Some((k.to_lowercase(), (pair(e), v.to_string())))
+        })
+        .collect()
+}
+
+/// The keys of a step whose format or tag differ between its two snapshots, or (`whole`) whose entry does at all.
+fn changed_keys(before: &history::Snapshot, after: &history::Snapshot, whole: bool) -> Vec<String> {
+    let (b, a) = (
+        file_entries(&before.sdc_toml),
+        file_entries(&after.sdc_toml),
+    );
+    let differs = |x: Option<&(String, String)>, y: Option<&(String, String)>| match (x, y) {
+        (Some(x), Some(y)) if whole => x.1 != y.1,
+        (Some(x), Some(y)) => x.0 != y.0,
+        (None, None) => false,
+        _ => true,
+    };
+    let mut keys: Vec<String> = b.keys().chain(a.keys()).cloned().collect();
+    keys.sort();
+    keys.dedup();
+    keys.retain(|k| differs(b.get(k), a.get(k)));
+    keys
+}
+
+/// Note NS12: the textures an auto-fix step changed.
+pub(super) fn fixed_keys(c: &history::Command) -> Vec<String> {
+    changed_keys(&c.before, &c.after, false)
+}
+
 impl AppModel {
+    /// Note NS12: a user edit of a held texture lets the fix run on it again.
+    pub(super) fn release_follow_hold(
+        &mut self,
+        before: &history::Snapshot,
+        after: &history::Snapshot,
+    ) {
+        if self.follow_held.is_empty() {
+            return;
+        }
+        for k in changed_keys(before, after, true) {
+            self.follow_held.remove(&k);
+        }
+    }
+
     /// Each planned texture's sub-type, by item key.
     pub(super) fn subtypes(&self) -> HashMap<String, Subtype> {
         self.items
@@ -123,6 +183,9 @@ impl AppModel {
             let e = requested_pair(&j.profile);
             let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
             if list.is_empty() || list.contains(&e) {
+                continue;
+            }
+            if !self.follow_held.is_empty() && self.follow_held.contains(&i.key.to_lowercase()) {
                 continue;
             }
             let earlier = prev.and_then(|p| p.fixed.iter().find(|f| f.key == i.key));
@@ -247,6 +310,7 @@ impl AppModel {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow,
+                auto_fixed: true,
             }),
         }
         self.type_pending = Some(pending);
@@ -290,8 +354,8 @@ impl AppModel {
         self.messages
             .log(super::messages::Severity::Info, line.clone());
         self.encoding_note = Some((line, lines.join("\n")));
-        // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note JG3: a fix no
-        // user step caused offers none, since the rule would fix it again.
+        // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note NS12: a fix no
+        // user step caused offers none: Ctrl+Z is the way back, and the hold it sets keeps the undo.
         self.encoding_note_step = if p.undo {
             self.history.pushes
         } else {

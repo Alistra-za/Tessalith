@@ -301,6 +301,80 @@ fn a_skin_wet_clears_an_explicit_r8_grey_or_not() {
     assert_eq!(verdict(Target::Cs, st, r8, true), Verdict::Clear);
 }
 
+const HELD: &str = "landscape/rock01.png";
+const OTHER: &str = "landscape/leaf.png";
+
+/// Note NS12: `rock01.png` is recorded as a PBR albedo with a linear BC7 (sRGB only), so the open fixes it in its own
+/// step. `leaf.png` carries an allowed pair and is left alone.
+fn opened_with_an_invalid_pair(dir: &std::path::Path) -> AppModel {
+    support::mod_folder(dir);
+    std::fs::write(
+        dir.join("textures/sdc.toml"),
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"pbr_albedo\"\nformat = \"bc7\"\n\
+         color.tag = \"unorm\"\n[files.\"landscape/leaf.png\"]\nsubtype = \"pbr_albedo\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened(dir);
+    idle(&mut m);
+    assert_eq!(m.undo_label(), Some("Encoding follows type"));
+    assert_eq!(held_value(&m, "format"), None, "the open fixed it");
+    m
+}
+
+fn held_value(m: &AppModel, f: &str) -> Option<serde_json::Value> {
+    m.project.as_ref().unwrap().file_value(HELD, f)
+}
+
+fn stray_shows(m: &AppModel) -> bool {
+    let p = m.item(HELD).and_then(|i| i.job.clone()).unwrap().profile;
+    sdc_gui::model::fields::encoding_options(m.target, &p)
+        .iter()
+        .any(|(_, label)| label.ends_with(sdc_gui::model::fields::NOT_VALID))
+}
+
+/// Note NS12 (JG3's loop sentence): Ctrl+Z on the fix the open made leaves the old pair, shows its stray, and keeps
+/// Redo. Catches a settled plan that fixes the pair again, which clears Redo.
+#[test]
+fn undo_of_an_auto_fix_stays_undone_and_keeps_redo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert_eq!(held_value(&m, "color.tag"), Some(json!("unorm")));
+    assert!(stray_shows(&m), "the NOT_VALID stray is listed");
+    assert!(m.can_redo(), "the fix did not land again over Redo");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None, "Redo applies the fix");
+}
+
+/// Catches a hold that is a global switch: editing `leaf.png` must not fix the held texture, and must not release it.
+#[test]
+fn an_edit_of_another_texture_does_not_refix_the_held_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(stray_shows(&m));
+}
+
+/// Catches a hold that never lets go: the held texture's own edit runs the rule again, folded into that edit.
+#[test]
+fn the_held_textures_own_edit_lets_the_fix_run_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    m.set_field(HELD, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None);
+    assert!(!stray_shows(&m));
+}
+
 /// Note FC3 (supersedes Z11's status line): a cleared format is an Info row per texture, with Undo while its step is
 /// the last one; it leaves "ready" alone.
 #[test]
