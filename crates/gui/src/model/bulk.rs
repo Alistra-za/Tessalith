@@ -1495,12 +1495,13 @@ impl AppModel {
                 }
                 match &op {
                     BulkOp::Set(v) => {
-                        // A bare format that keeps the texture's own tag leaves the tag key alone; only a tag the
-                        // pick changes is written with it.
+                        // A pick that changes the texture's pair goes through `set_format`, as a single pick does (the
+                        // pair and the weighting cleanup); a bare pick of the format it already has stays a plain
+                        // write, which an equal value turns into no edit.
                         let write = m.item(k).and_then(|i| i.job.as_ref()).and_then(|j| {
-                            let own_tag = requested_pair(&j.profile).1;
                             let e = pair_written(j, m.target, field, v)?;
-                            (encoding_of(field, v).is_some() || e.1 != own_tag).then_some(e)
+                            (encoding_of(field, v).is_some() || e != requested_pair(&j.profile))
+                                .then_some(e)
                         });
                         match write {
                             Some((f, t)) => m.set_format(k, f, t),

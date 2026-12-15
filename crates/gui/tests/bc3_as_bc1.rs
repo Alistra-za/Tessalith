@@ -107,7 +107,7 @@ fn bulk_and_copy_keep_the_bc3_request_for_either_alpha_policy() {
         let (mut m, config) = edit_project(dir.path(), "vanilla");
         assert!(job(&m).profile.stores_bc3_colour_as_bc1());
         let keys = [REMOVE.to_string(), BLEND.to_string()];
-        let op = BulkOp::Set(json!(["bc3", "unorm"]));
+        let op = BulkOp::Set(json!("bc3"));
         assert_eq!(
             plan_bulk_edit(&m, &keys, "format", &op),
             [

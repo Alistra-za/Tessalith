@@ -1174,3 +1174,29 @@ fn a_bare_bulk_bc6h_is_judged_with_the_current_tag() {
     );
     assert_eq!(own(&m, LO, "format"), Some(json!(Format::Rgba16f)));
 }
+
+/// Note NS11 (review I1): a bulk bare Format pick that changes a 16-bit diffuse's format pins its tag as a single pick
+/// does, so the override survives a preset switch whose rule supplies another tag, and a save and reopen.
+#[test]
+fn a_bulk_bare_pick_pins_its_tag_across_a_preset_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), Some("preset = \"cs-quality\"\n"), &[]);
+    let keys = [HI.to_string()];
+    let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys);
+    let row = rows.iter().find(|r| r.field == "format").unwrap();
+    let (_, bc3, _) = row.option_reach.iter().find(|o| o.0 == "BC3").unwrap();
+    m.apply_bulk_edit(&keys, "format", BulkOp::Set(bc3.clone()));
+    idle(&mut m);
+    assert_eq!(own(&m, HI, "format"), Some(json!("bc3")));
+    assert_eq!(own(&m, HI, "color.tag"), Some(json!("unorm")));
+    m.set_preset(Some("cs-max".into()));
+    idle(&mut m);
+    assert_eq!(own(&m, HI, "format"), Some(json!("bc3")));
+    assert_eq!(own(&m, HI, "color.tag"), Some(json!("unorm")));
+    // An opaque BC3 request is stored as BC1 (the marked storage).
+    assert!(job(&m, HI).profile.stores_bc3_colour_as_bc1());
+    m.save().unwrap();
+    let again = reopen(d.path(), session());
+    assert!(job(&again, HI).profile.stores_bc3_colour_as_bc1());
+    assert_eq!(own(&again, HI, "format"), Some(json!("bc3")));
+}

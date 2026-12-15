@@ -388,8 +388,7 @@ fn one_texture_is_singular_in_the_step_label_and_report() {
 }
 
 /// Task 9 merge, Note NS11: the bulk Format row offers the formats every texture allows (else, sharing none, every
-/// format any allows), named alone, and a pick writes each texture's pair; a format only some allow skips the
-/// others ("applies to K of N").
+/// format any allows), named alone, and a pick writes each texture's pair.
 #[test]
 fn the_bulk_format_row_offers_the_shared_formats_and_writes_the_pair() {
     use engine::config::Format;
@@ -423,28 +422,22 @@ fn the_bulk_format_row_offers_the_shared_formats_and_writes_the_pair() {
         .collect();
     let offered: Vec<Format> = bulk_encodings(&m, &ks).into_iter().map(|e| e.0).collect();
     assert_eq!(offered, shared, "the formats both allow");
-    // A format only the normal map allows reaches the normal map alone, and writes its own pair.
-    let not_valid = Change::Skip("not valid for this map".into());
-    let (only, pick, plan) = normal
+    // The row's own entry is what a click writes: each texture takes it with its own pair.
+    let (pick_format, pick) = offered
         .iter()
         .copied()
-        .filter(|f| !rock.contains(f))
-        .map(|f| {
-            let pick = json!(f);
-            let plan = plan_bulk_edit(&m, &ks, "format", &BulkOp::Set(pick.clone()));
-            (f, pick, plan)
+        .map(|f| (f, json!(f)))
+        .find(|(_, v)| {
+            plan_bulk_edit(&m, &ks, "format", &BulkOp::Set(v.clone()))
+                .iter()
+                .all(|(_, c)| *c == Change::Write)
         })
-        .find(|(_, _, plan)| plan[1].1 == Change::Write)
-        .expect("a format the albedo lacks and the normal map takes");
-    assert_eq!(plan[0].1, not_valid);
+        .expect("an offered format both textures take");
     m.apply_bulk_edit(&ks, "format", BulkOp::Set(pick));
-    assert_eq!(file(&m, NORMAL, "format"), Some(json!(only)));
-    assert_eq!(file(&m, NORMAL, "color.tag"), None, "its tag is unchanged");
-    assert_eq!(file(&m, ROCK, "format"), None);
-    assert_eq!(
-        m.bulk.report.as_deref(),
-        Some("Format: written to 1 of 2; locked on 1 of 2: not valid for this map")
-    );
+    for k in [ROCK, NORMAL] {
+        assert_eq!(file(&m, k, "format"), Some(json!(pick_format)), "{k}");
+    }
+    assert_eq!(m.bulk.report.as_deref(), Some("Format: written to 2 of 2"));
 }
 /// R13: Copy settings copies the format with its tag (a pair, through `set_format`), and skips a texture whose
 /// sub-type does not allow the pair.
@@ -957,4 +950,27 @@ fn a_bulk_bare_format_pick_keeps_each_textures_tag() {
     let rows = sdc_gui::model::bulk::bulk_fields(&m, &ks[..2]);
     let row = rows.iter().find(|r| r.field == "format").unwrap();
     assert_eq!(row.value, Some(json!("bc7")));
+}
+
+/// Note NS11 (review I2): a bulk bare pick that changes the format goes through `set_format`, so the weighting the
+/// new format ignores is cleared, as a single pick clears it.
+#[test]
+fn a_bulk_bare_pick_clears_the_weighting_the_new_format_ignores() {
+    use engine::config::{ColorTag, Format, Subtype};
+    use sdc_gui::model::fields::WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
+    idle(&mut m);
+    m.set_format(LEAF, Format::Bc7, ColorTag::Unorm);
+    m.set_field(LEAF, WEIGHTING, json!("alpha4"));
+    idle(&mut m);
+    assert_eq!(file(&m, LEAF, WEIGHTING), Some(json!("alpha4")), "premise");
+    let ks = strings(&[LEAF]);
+    let rows = sdc_gui::model::bulk::bulk_fields(&m, &ks);
+    let row = rows.iter().find(|r| r.field == "format").unwrap();
+    let (_, bc3, _) = row.option_reach.iter().find(|o| o.0 == "BC3").unwrap();
+    m.apply_bulk_edit(&ks, "format", BulkOp::Set(bc3.clone()));
+    assert_eq!(file(&m, LEAF, "format"), Some(json!("bc3")));
+    assert_eq!(file(&m, LEAF, WEIGHTING), None);
 }
