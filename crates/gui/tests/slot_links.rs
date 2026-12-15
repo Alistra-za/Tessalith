@@ -4929,6 +4929,34 @@ fn a_long_link_name_keeps_unlink_inside_the_panel() {
     );
 }
 
+/// Unlink and Restore keep the gutter the slot grid and the shared-helper rows keep, so the editor's scroll bar never
+/// takes a click on them.
+#[test]
+fn unlink_and_restore_keep_clear_of_the_scroll_bar() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_slot_command("arch/wall", 4, SlotCommand::Clear)
+        .unwrap();
+    m.set_json_value("arch/wall", "slot5", Some(json!(r"textures\cube\x.dds")));
+    settle(&mut m);
+    select_set(&mut m, "arch/wall");
+    let mut h = harness_at(m, 900.0);
+    h.run();
+    let full = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
+    let style = h.ctx.global_style();
+    let margin = egui::Frame::central_panel(&style).inner_margin.right as f32;
+    let bar = sdc_gui::look::thin_scroll();
+    let gutter = bar.bar_width + bar.bar_outer_margin + style.spacing.item_spacing.x;
+    let edge = full.intersect(h.ctx.content_rect()).right() - margin - gutter;
+    for label in ["Unlink slot 5", "Restore slot 4"] {
+        let r = h.get_by_label_contains(label).rect();
+        assert!(
+            r.max.x <= edge,
+            "{label} {r:?} is in the gutter from {edge}"
+        );
+    }
+}
+
 /// I4: the row's widgets follow the set and the slot, so after Unlink on slot 3 a second Enter does not reach the
 /// slot 5 row that moved into its place.
 #[test]
@@ -5000,4 +5028,75 @@ fn the_no_entry_sentence_names_a_record_only_when_one_could_fill_the_slot() {
     select_set(h.state_mut(), "arch/leaf");
     h.run();
     h.get_by_label(RECORD);
+}
+
+/// The record is not what the stored link keeps out when the fill pass would skip the slot anyway: a borrow line, a
+/// pin, a fill turned off, or a file in the slot.
+#[test]
+fn the_no_entry_sentence_names_no_record_for_a_slot_the_fill_pass_skips() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    use sdc_gui::sets_doc::SetsDoc;
+    const PLAIN: &str = "This set writes no entry.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.add_cs_block(LEAF, Kind::Txst);
+    m.set_cs_statics(LEAF, Statics::Never);
+    let map = |s: &mut SetsDoc, n: u8| {
+        let map = sdc_gui::sets_doc::TxstMap {
+            plugin: "a.esp".into(),
+            formid: "1".into(),
+            edid: "L".into(),
+            slots: std::collections::BTreeMap::from([(n, "textures/other/x.dds".to_string())]),
+            base: None,
+        };
+        s.set_txst(LEAF, Some(&map));
+        s.set_value(
+            LEAF,
+            &format!("slot{n}"),
+            Some(json!(r"textures\cube\x.dds")),
+        );
+    };
+    m.edit_docs("Map slot 5", None, true, move |_, s| map(s, 5));
+    settle(&mut m);
+    select_set(&mut m, "arch/leaf");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("This set writes no entry; the link keeps a record from filling slot 5.");
+    type Edit = fn(&mut SetsDoc);
+    let skips: [(&str, Edit); 3] = [
+        ("borrow line", |s| s.set_borrow(LEAF, 5, Some("arch/wall"))),
+        ("pin", |s| s.set_lock(LEAF, 5, true)),
+        ("no_fill", |s| s.set_no_fill(LEAF, 5, true)),
+    ];
+    let mut wrong = vec![];
+    for (what, edit) in skips {
+        h.state_mut()
+            .edit_docs(what, None, true, move |_, s| edit(s));
+        settle(h.state_mut());
+        h.run();
+        if h.query_by_label(PLAIN).is_none() {
+            wrong.push(what);
+        }
+        h.state_mut().undo();
+        settle(h.state_mut());
+    }
+    h.state_mut()
+        .edit_docs("Map slot 2", None, true, move |_, s| {
+            s.set_value(LEAF, "slot5", None);
+            map(s, 2);
+        });
+    settle(h.state_mut());
+    h.run();
+    assert!(
+        matches!(
+            leaf(h.state()).slots.get(&SlotKind::Normal),
+            Some(SlotFill::Own { .. })
+        ),
+        "premise: leaf owns a normal"
+    );
+    h.get_by_label("Slot 2 (Normal _n): x.dds · linked");
+    if h.query_by_label(PLAIN).is_none() {
+        wrong.push("own file");
+    }
+    assert!(wrong.is_empty(), "a record is named for: {wrong:?}");
 }

@@ -919,6 +919,10 @@ fn link_only_rows_ui(
         let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
         let cleared = path.is_empty();
         ui.push_id(("slot-link-only", v.id.as_str(), n), |ui| {
+            // The editor's scroll bar floats over the right edge: keep the button clear of it, as `shared_rows` does.
+            let s = &ui.spacing().scroll;
+            let gutter = s.bar_width + s.bar_outer_margin + ui.spacing().item_spacing.x;
+            ui.set_max_width(ui.available_width() - gutter);
             egui::Sides::new().shrink_left().truncate().show(
                 ui,
                 |ui| {
