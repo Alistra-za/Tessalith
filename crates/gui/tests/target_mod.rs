@@ -350,38 +350,44 @@ fn used_by_counts_every_nif_sharing_a_path() {
     assert_eq!(m.used_by(&slot1), 5);
 }
 
-/// Note NW10: two `MeshPath`s that name one path in different slots (2 and 3 nifs) are 5 uses. Catches counting only
-/// the first match. The read's generation is private, so the target goes in under each of the first ones.
+/// Note NW10: five copies of a nif use each of its paths five times (one use per nif, whatever its shape count).
 #[test]
-fn used_by_adds_the_nifs_of_every_meshpath_naming_the_path() {
-    use sdc_gui::model::target_mod::MeshPath;
-    use sdc_gui::worker::WorkerMsg;
+fn used_by_counts_each_nif_once() {
     let d = tempfile::tempdir().unwrap();
     let mut m = plain(d.path());
-    m.set_target_mod(Some(target_folder(d.path()))).unwrap();
-    landed(&mut m);
-    let mut t = (**m.target().unwrap()).clone();
-    let mesh = |base: &str, slots: [(u8, &str); 2], meshes| MeshPath {
-        base: base.into(),
-        slots: slots.iter().map(|(n, p)| (*n, p.to_string())).collect(),
-        meshes,
-    };
-    t.meshes = vec![
-        mesh("a", [(1, "textures/a.dds"), (2, "textures/shared.dds")], 2),
-        mesh("b", [(1, "textures/b.dds"), (2, "textures/shared.dds")], 3),
-    ];
-    for gen in 0..32 {
-        let target = std::sync::Arc::new(t.clone());
-        m.sender()
-            .send(WorkerMsg::TargetMod { gen, target })
-            .unwrap();
+    let t = target_folder(d.path());
+    for n in 1..5 {
+        std::fs::write(t.join(format!("meshes/a/b{n}.nif")), nif_fixture()).unwrap();
     }
-    m.poll();
-    assert_eq!(m.target().unwrap().meshes.len(), 2, "the target went in");
-    assert_eq!(m.used_by("textures/shared.dds"), 5);
-    assert_eq!(m.used_by("textures/a.dds"), 2);
+    m.set_target_mod(Some(t)).unwrap();
+    landed(&mut m);
+    let scan = nif::scan::scan(&nif_fixture()).unwrap();
+    let paths = sdc_gui::model::target_mod::named_paths(&scan);
+    assert!(!paths.is_empty());
+    for p in paths {
+        assert_eq!(m.used_by(&p), 5, "{p}");
+    }
 }
 
+/// Note NW10: a path named by two shapes (in different slots, so in two `MeshPath` groups) or twice in one shape is
+/// one name for the nif. Pin of the dedup: the fixture has no such nif, so the shape is added to its scan; the
+/// mutation that collects the names in a list fails the length check.
+#[test]
+fn named_paths_lists_a_path_once_across_shapes_and_slots() {
+    use sdc_gui::model::target_mod::named_paths;
+    let mut scan = nif::scan::scan(&nif_fixture()).unwrap();
+    let once = named_paths(&scan);
+    let mut again = scan.shapes.iter().find_map(|s| match &s.shader {
+        nif::scan::Shader::Lighting(l, slots) => Some((s.clone(), l.clone(), slots.to_vec())),
+        _ => None,
+    });
+    let (mut shape, light, mut slots) = again.take().expect("the fixture has a lighting shape");
+    slots.rotate_left(1);
+    shape.shader = nif::scan::Shader::Lighting(light, slots.into());
+    scan.shapes.push(shape);
+    assert_eq!(named_paths(&scan), once);
+    assert!(once.len() > 1, "the shapes name more than one path");
+}
 fn blocked_row(m: &AppModel) -> bool {
     problems(m)
         .iter()

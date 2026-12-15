@@ -24,6 +24,8 @@ pub struct TargetMod {
     /// The root-level `.esp`, `.esm` and `.esl` names, lower case.
     pub plugins: BTreeSet<String>,
     pub meshes: Vec<MeshPath>,
+    /// Lower-case slot path (any slot of any shape) to the number of the target's nifs that name it (NW10).
+    pub uses: BTreeMap<String, u32>,
     pub files: Vec<FileBase>,
     /// One line per file that could not be read; the rest is still listed.
     pub problems: Vec<String>,
@@ -101,7 +103,7 @@ pub fn read(root: &Path) -> TargetMod {
                     t.plugins.insert(rel);
                 }
             } else if rel.starts_with("meshes/") && rel.ends_with(".nif") {
-                read_nif(&path, &rel, &mut meshes, &mut t.problems);
+                read_nif(&path, &rel, &mut meshes, &mut t.uses, &mut t.problems);
             } else if rel.starts_with("textures/") && rel.ends_with(".dds") {
                 let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
                 let stem = name.strip_suffix(".dds").unwrap_or(name);
@@ -129,6 +131,7 @@ fn read_nif(
     path: &Path,
     rel: &str,
     out: &mut BTreeMap<String, MeshPath>,
+    uses: &mut BTreeMap<String, u32>,
     problems: &mut Vec<String>,
 ) {
     let scan = match std::fs::read(path)
@@ -164,6 +167,23 @@ fn read_nif(
             m.meshes += 1;
         }
     }
+    for p in named_paths(&scan) {
+        *uses.entry(p).or_default() += 1;
+    }
+}
+
+/// The slot paths (lower case) a nif names in any slot of any shape, each once (NW10).
+pub fn named_paths(scan: &nif::scan::NifScan) -> BTreeSet<String> {
+    scan.shapes
+        .iter()
+        .filter_map(|s| match &s.shader {
+            nif::scan::Shader::Lighting(_, slots) => Some(slots),
+            _ => None,
+        })
+        .flat_map(|slots| slots.iter())
+        .filter(|s| !s.norm.is_empty())
+        .map(|s| s.norm.to_ascii_lowercase())
+        .collect()
 }
 
 /// Whether two folders are the same or one holds the other. A folder that doesn't exist yet is placed under its
@@ -311,17 +331,13 @@ impl AppModel {
         }
     }
 
-    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, ASCII case ignored); a
-    /// `MeshPath` stands for `meshes` nifs that share its slots (NW10).
+    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, ASCII case ignored). A nif
+    /// counts once however many of its shapes or slots name the path (NW10).
     pub fn used_by(&self, path: &str) -> u32 {
         let has = |s: &BTreeMap<u8, String>| s.values().any(|p| p.eq_ignore_ascii_case(path));
-        let meshes: usize = self
-            .target_mod
-            .iter()
-            .flat_map(|t| &t.meshes)
-            .filter(|m| has(&m.slots))
-            .map(|m| m.meshes as usize)
-            .sum();
+        let meshes = self.target_mod.as_ref().map_or(0, |t| {
+            t.uses.get(&path.to_ascii_lowercase()).copied().unwrap_or(0) as usize
+        });
         let records = self
             .target_records()
             .iter()
