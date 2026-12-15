@@ -489,10 +489,10 @@ pub fn derive_sets(
 
 /// O4: the Vanilla job writes what its cs twin wrote, so the PBR folder's file can be copied: both ready, same input,
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
-/// pack, bake and helper fill (Note NS20), not derived, the same profile but for the target, and the same A1 decision
-/// (Note NL5, NR3b): a twin
-/// that took direction weights is copied when its vanilla job takes them too, and differs only where one twin's
-/// path excludes it (`textures/terrain/`, or an alpha-removed `normal` under `textures/landscape/`, Note NR12).
+/// pack, bake, cube and helper fill (Note NS20), not derived, the same profile but for the target, and the same A1
+/// decision (Note NL5, NR3b): a twin that took direction weights is copied when its vanilla job takes them too, and
+/// differs only where one twin's path excludes it (`textures/terrain/`, or an alpha-removed `normal` under
+/// `textures/landscape/`, Note NR12).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
     let folded = vanilla_rel(Path::new(&output_key(cs_root, &cs.output)), &cs.game_path)
         .to_string_lossy()
@@ -504,6 +504,7 @@ pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_ro
         && cs.pack == van.pack
         && cs.bake == van.bake
         && cs.fill == van.fill
+        && cs.cube == van.cube
         && van.derive.is_none()
         && Profile {
             target: Target::Cs,
@@ -747,6 +748,17 @@ fn do_copies(
                 continue;
             }
         };
+        // Note NS20: the record vouches for these bytes only while they hash to it.
+        let recorded = c.twin.output_sha256.as_deref();
+        if recorded.is_some_and(|sha| sha != crate::publish::sha256_hex(&bytes)) {
+            let twin = slash(&c.twin_output);
+            fail(
+                sum,
+                Stage::Load,
+                format!("{twin}: the PBR file changed since it was checked; export again"),
+            );
+            continue;
+        }
         let rec = match <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw) {
             Ok(r) => r,
             Err(e) => {
