@@ -7566,6 +7566,35 @@ mod tests {
     }
 
     #[test]
+    fn also_skipped_copies_no_skipped_set_ids() {
+        use crate::project::SKIPPED_IDS_COPIED;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = packed_named_model(d.path());
+        m.set_also_settings(|c| c.skip = (0..3000).map(|n| format!("sets/{n}")).collect());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        SKIPPED_IDS_COPIED.set(0);
+        assert!(m.also_skipped("sets/7"));
+        assert!(!m.also_skipped("sets/9999"));
+        assert_eq!(
+            SKIPPED_IDS_COPIED.get(),
+            0,
+            "also_skipped copied the skip list"
+        );
+    }
+
+    #[test]
+    fn also_skipped_reads_the_default_for_a_read_only_project() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("sdc.toml"), "not [valid toml").unwrap();
+        let mut m = bare_model();
+        m.open_folder(d.path().to_path_buf());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.project.as_ref().is_some_and(|p| p.read_only()));
+        assert!(!m.also_skipped("sets/7"));
+        assert!(m.recipe_set().is_none());
+    }
+
+    #[test]
     fn reselecting_the_same_folder_changes_the_pick_key() {
         let d = tempfile::tempdir().unwrap();
         let mut m = packed_named_model(d.path());

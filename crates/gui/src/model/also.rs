@@ -64,6 +64,14 @@ impl AppModel {
             .unwrap_or_default()
     }
 
+    /// Reads `[export]` by borrow (the default without a usable `sdc.toml`), for per-frame and per-entry callers.
+    pub(crate) fn with_also_config<T>(&self, read: impl FnOnce(&ExportConfig) -> T) -> T {
+        match self.export_project() {
+            Some(p) => p.with_export_config(read),
+            None => read(&ExportConfig::default()),
+        }
+    }
+
     fn export_project(&self) -> Option<&ProjectDoc> {
         #[cfg(feature = "test-hooks")]
         sets::count_root_read(true);
@@ -149,19 +157,17 @@ impl AppModel {
                 return Some(SetTarget::view(v));
             }
         }
-        let skip = self.also_config().skip;
-        pbr()
-            .find(|v| !skip.iter().any(|s| engine::sets::same_id(s, &v.id)))
-            .or_else(|| pbr().next())
-            .map(SetTarget::view)
+        self.with_also_config(|c| {
+            pbr()
+                .find(|v| !c.skip.iter().any(|s| engine::sets::same_id(s, &v.id)))
+                .or_else(|| pbr().next())
+                .map(SetTarget::view)
+        })
     }
 
     /// C2: set `id` is in `[export] skip`.
     pub fn also_skipped(&self, id: &str) -> bool {
-        self.also_config()
-            .skip
-            .iter()
-            .any(|s| engine::sets::same_id(s, id))
+        self.with_also_config(|c| c.skip.iter().any(|s| engine::sets::same_id(s, id)))
     }
 
     /// TA10: `[project] also_location`, one undo step (with the `sdc-project.toml` text), planned again.

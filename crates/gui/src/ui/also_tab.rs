@@ -109,7 +109,7 @@ fn recipe(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
     let off = (!model.also_on())
         .then(|| RECIPE_OFF.to_string())
         .or_else(|| edit_off(model));
-    let now = model.also_config().legacy;
+    let now = model.with_also_config(|c| c.legacy);
     let mut p = now;
     let rows: [(&mut f64, &str, &str, f64, f64, &str); 9] = [
         (
