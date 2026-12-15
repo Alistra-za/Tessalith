@@ -2054,7 +2054,7 @@ impl AppModel {
             v.push(MenuEntry {
                 action: MenuAction::ClearInputAlias,
                 label: format!("Clear input alias ({aliased})"),
-                disabled: toml,
+                disabled: toml.or_else(|| self.alias_write_blocked().map(String::from)),
             });
         }
         v
@@ -2508,7 +2508,9 @@ impl AppModel {
             MenuAction::RenameOutputs => self.open_rename(super::rename::RenameMode::Outputs),
             MenuAction::ClearInputAlias => {
                 let keys = self.aliased_selection();
-                self.clear_input_alias(&keys);
+                if !self.clear_input_alias(&keys) {
+                    return self.alias_write_blocked().map(String::from);
+                }
             }
             MenuAction::ShowInExplorer(key) => return self.reveal_item(&key).err(),
             MenuAction::BackToAutomaticSet => {

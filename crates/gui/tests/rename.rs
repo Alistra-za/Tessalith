@@ -498,6 +498,138 @@ fn rename_inputs_on_a_read_only_sdc_toml_moves_nothing() {
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
 }
 
+/// Rename ROCK's set inputs with prefix `steel_`, then select its aliased members.
+fn alias_rock(m: &mut AppModel) {
+    select_members(m, ROCK);
+    m.open_rename(RenameMode::Inputs);
+    dialog(m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    idle(m);
+    select_members(m, ROCK);
+}
+
+/// Note NW2: clearing the alias takes the set's entry (and Also opt-out) back to the automatic id, in one step.
+#[test]
+fn clear_input_alias_moves_set_entry_back_with_automatic_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    m.set_skip_also("landscape/rock01", true);
+    idle(&mut m);
+    alias_rock(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    let steps = m.history.undo.len();
+    m.run_menu(MenuAction::ClearInputAlias);
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/rock01");
+    let s = pbr_settings_of(&m, "landscape/rock01").expect("the set under its own id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+    assert!(sdc_gui::model::sets::views(&m)
+        .iter()
+        .all(|v| v.id != "landscape/steel_rock01"));
+    assert!(m.also_skipped("landscape/rock01"));
+    assert!(!m.also_skipped("landscape/steel_rock01"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    let s = pbr_settings_of(&m, "landscape/steel_rock01").expect("the set under the alias id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+}
+
+/// Note NW2: a set the user named keeps its id and entry; `renamed_from` follows the automatic id both ways.
+#[test]
+fn clear_input_alias_keeps_a_user_chosen_set_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.rename_set("landscape/rock01", "Cliffs").unwrap();
+    idle(&mut m);
+    m.set_json_value("Cliffs", "specular_level", Some(serde_json::json!(0.5)));
+    idle(&mut m);
+    let renamed_from = |m: &AppModel| {
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .find(|e| e.id == "Cliffs")
+            .and_then(|e| e.renamed_from.clone())
+    };
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/rock01"));
+    alias_rock(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/steel_rock01"));
+    m.run_menu(MenuAction::ClearInputAlias);
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/rock01"));
+    let s = pbr_settings_of(&m, "cliffs").expect("the entry stays under the user's id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+}
+
+/// Note NW2: with either file read-only the alias stays, and so does the set entry.
+#[test]
+fn clear_input_alias_on_a_read_only_sdc_project_moves_nothing() {
+    for (project_bad, sets_bad) in [(true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.set_json_value(
+            "landscape/rock01",
+            "specular_level",
+            Some(serde_json::json!(0.5)),
+        );
+        idle(&mut m);
+        alias_rock(&mut m);
+        let bad = d.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        let alias = m.read_as_of(ROCK);
+        assert!(alias.is_some());
+        if project_bad {
+            std::fs::write(bad.join("sdc.toml"), "this is = = not toml\n").unwrap();
+            m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
+        }
+        if sets_bad {
+            std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+        }
+        let before = m.sets_doc.as_ref().unwrap().text();
+        let read_as = m.read_as_of(ROCK);
+        assert!(!m.clear_input_alias(&[ROCK.into()]));
+        assert_eq!(m.read_as_of(ROCK), read_as);
+        assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    }
+}
+
+/// Note NW2: the menu entry is off, and a run says why.
+#[test]
+fn clear_input_alias_menu_says_when_read_only() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    alias_rock(&mut m);
+    let bad = d.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let read_as = m.read_as_of(ROCK);
+    let entry = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::ClearInputAlias)
+        .expect("the entry is listed");
+    assert!(entry.disabled.is_some(), "the entry is disabled");
+    let msg = m
+        .run_menu(MenuAction::ClearInputAlias)
+        .expect("a message, not a silent no-op");
+    assert!(msg.contains("read-only"), "{msg}");
+    assert_eq!(m.read_as_of(ROCK), read_as);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
 /// Note NW9: the dialog says why Apply is off when the file it would write is read-only.
 #[test]
 fn the_plan_names_a_read_only_file_in_both_modes() {

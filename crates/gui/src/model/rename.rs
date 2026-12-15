@@ -866,19 +866,46 @@ impl AppModel {
             .collect()
     }
 
-    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan.
+    /// Why aliases cannot be written: the set entries follow them, so either file read-only stops the change.
+    pub(crate) fn alias_write_blocked(&self) -> Option<&'static str> {
+        (self.project.as_ref().is_some_and(|p| p.read_only())
+            || self.sets_doc.as_ref().is_some_and(|s| s.read_only()))
+        .then_some("sdc.toml or sdc-project.toml is read-only; the alias was not cleared.")
+    }
+
+    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose own diffuse loses its alias
+    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2). False, with
+    /// nothing changed, while `sdc.toml` or `sdc-project.toml` is read-only.
     pub fn clear_input_alias(&mut self, keys: &[String]) -> bool {
+        if self.alias_write_blocked().is_some() {
+            return false;
+        }
         let n = keys.len();
-        self.batch_edit(
-            &format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" }),
-            |m| {
-                for k in keys {
-                    m.edit_docs("Clear input alias", None, true, |p, _| {
-                        p.set_read_as(k, None)
-                    });
+        let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
+        let retargets: Vec<(String, String)> = super::sets::views(self)
+            .iter()
+            .filter_map(|v| {
+                let Some(super::sets::SlotFill::Own { item }) =
+                    v.slots.get(&super::sets::SlotKind::Diffuse)
+                else {
+                    return None;
+                };
+                if !keys.contains(item) {
+                    return None;
                 }
-            },
-        )
+                self.auto_retarget(&v.key, item, item)
+            })
+            .collect();
+        self.note_kept_entries(&retargets);
+        self.batch_edit(&label, |m| {
+            for (from, to) in &retargets {
+                m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));
+            }
+            m.edit_docs(&label, None, true, |p, _| p.rename_skips_also(&retargets));
+            for k in keys {
+                m.edit_docs(&label, None, true, |p, _| p.set_read_as(k, None));
+            }
+        })
     }
 
     /// The name texture `key` is read as, when an `[inputs]` alias renames it.
