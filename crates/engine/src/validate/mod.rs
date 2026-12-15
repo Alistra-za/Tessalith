@@ -498,7 +498,7 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
         if let (Some(peak), Some((_, _, Decoded::Hdr(px)))) = (inp.source_peak, decoded.first()) {
             let dec_peak = px
                 .iter()
-                .map(|c| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+                .map(|c| crate::image::luma_rgb(c[0], c[1], c[2]))
                 .fold(0.0f32, f32::max);
             if peak > 0.0 {
                 let r = (dec_peak / peak) as f64;

@@ -129,7 +129,7 @@ fn source_peak(level: &Rgba32F, p: &Profile, domain: Domain) -> Option<f32> {
             .iter()
             .map(|q| {
                 let s = crate::quantize::stored_rgb(q, domain);
-                0.2126 * c(s[0]) + 0.7152 * c(s[1]) + 0.0722 * c(s[2])
+                crate::image::luma_rgb(c(s[0]), c(s[1]), c(s[2]))
             })
             .fold(0.0f32, f32::max)
     })

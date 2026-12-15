@@ -43,7 +43,14 @@ pub struct SourceInfo {
 /// Rec. 709 luma of a texel (a packed channel's `LUMA_CHANNEL`, `helper.read = luma`, `channels.grayscale_source`).
 #[inline]
 pub fn luma(q: &[f32; 4]) -> f32 {
-    0.2126 * q[0] + 0.7152 * q[1] + 0.0722 * q[2]
+    luma_rgb(q[0], q[1], q[2])
+}
+
+/// Rec. 709 luma of three channels. The BC6H peak check, the validator and the analyser share it; the operand
+/// order is part of the float result.
+#[inline]
+pub fn luma_rgb(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// The largest power of two ≤ `v` (`v` ≥ 1).
@@ -90,6 +97,29 @@ pub fn pot_dims((w, h): (u32, u32)) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pin: operand order decides the float bits (the 16288.79 triple differs when the sum is reordered).
+    #[test]
+    fn luma_rgb_is_the_old_expression_bit_for_bit() {
+        for (r, g, b) in [
+            (-0.0f32, -0.0, -0.0),
+            (65504.0, 65504.0, 65504.0),
+            (65504.0, 0.1, 1e-3),
+            (16288.79, -7254.173, 46.70107),
+            (f32::MIN_POSITIVE, 0.5, 1.0),
+            (f32::NAN, 0.5, 0.25),
+            (f32::INFINITY, 1.0, 0.0),
+        ] {
+            let want = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let got = luma_rgb(r, g, b);
+            if want.is_nan() {
+                assert!(got.is_nan());
+            } else {
+                assert_eq!(got.to_bits(), want.to_bits(), "{r} {g} {b}");
+            }
+            assert_eq!(luma(&[r, g, b, 1.0]).is_nan(), want.is_nan());
+        }
+    }
 
     #[test]
     fn indexing_is_row_major() {

@@ -252,7 +252,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
             let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
             len_err += f64::from((len - 1.0).abs());
             len_n += 1;
-            peak = peak.max(0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]);
+            peak = peak.max(crate::image::luma_rgb(p[0], p[1], p[2]));
         }
     }
     for (c, s) in ch.iter_mut().enumerate() {
