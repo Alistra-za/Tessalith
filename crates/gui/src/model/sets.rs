@@ -4226,10 +4226,16 @@ impl AppModel {
                 let (v, n) = self.first_own(item).ok_or(SHARED_SOURCE_CHANGED)?;
                 // Note NS15: the share would give the file the source set borrows. Not when its line names `target`:
                 // the edit drops that line (Note JN3), so the set lends its own file again.
-                let back = self
-                    .borrow_line(&v.id, n)
-                    .is_some_and(|f| same_id(&f, &target.id));
-                if back || !v.borrows_slot(n) {
+                let line = self.borrow_line(&v.id, n);
+                if line.as_ref().is_some_and(|f| same_id(f, &target.id)) {
+                    return Ok(());
+                }
+                // This share makes the source a lender, so `chain_wait` finds no chain yet. What the source's line
+                // leads to is known only on a plan of these documents.
+                if let Some(wait) = line.and_then(|_| self.pick_waits_cached()) {
+                    return Err(wait_text(wait).into());
+                }
+                if !v.borrows_slot(n) {
                     return Ok(());
                 }
                 Err(format!(

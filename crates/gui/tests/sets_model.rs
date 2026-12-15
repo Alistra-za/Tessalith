@@ -3822,6 +3822,59 @@ fn every_edit_of_a_chains_borrow_lines_waits_for_the_plan() {
     assert!(m.set_of_item_probe(&n02).is_some_and(|v| v.id == other));
 }
 
+/// Note NS15: rock01 owns a normal and has a share line to rock02, which has none, so rock01 lends its own. rock02 gains
+/// a normal, and before that plan lands rock01's normal is shared into leaf. No set shares from rock01 yet, so this Share
+/// is what starts the chain: it waits, and the landed plan refuses it. A share of rock01's diffuse, a slot rock01 has no
+/// line for, does not wait.
+#[test]
+fn a_share_that_would_start_a_chain_waits_for_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+    m.drop_new_set(&n02).unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        s.create_set("landscape/empty");
+        s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    let leaf = "landscape/leaf";
+    assert_eq!(
+        m.choice_refused(&normal, leaf, DropChoice::Share),
+        None,
+        "rock01's line leads to no file: it lends its own on a landed plan"
+    );
+    assert_eq!(
+        m.drop_choice(&n02, "landscape/rock02", DropChoice::Move),
+        DropOutcome::Joined
+    );
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    let before = m.sets_doc.as_ref().unwrap().text();
+    assert_eq!(
+        m.drop_choice(&normal, leaf, DropChoice::Share),
+        DropOutcome::Refused(STILL_PLANNING.into())
+    );
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    let albedo = key_of(&m, "rock01.png");
+    assert_eq!(
+        m.choice_refused(&albedo, "landscape/empty", DropChoice::Share),
+        None,
+        "rock01 has no line for slot 1"
+    );
+    assert_eq!(
+        m.choice_refused(&normal, "landscape/rock02", DropChoice::Share),
+        None,
+        "the edit drops a line that names the target"
+    );
+    idle(&mut m);
+    assert_eq!(
+        m.choice_refused(&normal, leaf, DropChoice::Share)
+            .as_deref(),
+        Some(
+            "landscape/rock01 lends the file it borrows for slot 2, not its own rock01_normal.png"
+        )
+    );
+}
+
 /// Note NS15: a plan that failed leaves nothing to wait for. Taking a file out of the chain is still refused, but Clear
 /// goes ahead: it is how the user breaks the chain.
 #[test]
