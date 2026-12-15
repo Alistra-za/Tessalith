@@ -147,7 +147,7 @@ fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>, zero_is_a_valu
 }
 
 /// Whether companion `key` stored as `v` is dead (`dead` by the key's schema kind and zero rule): the one test the
-/// visible value (`enable_fills`) and the raw stored value (`SetsDoc::unfillable`) both go through.
+/// visible value (`enable_fills`) and the raw stored value (`SetsDoc::fillable`) both go through.
 pub(crate) fn key_is_dead(key: &str, v: Option<&Value>) -> bool {
     let kind = super::schema::spec(key).map(|s| s.kind);
     dead(v, kind.as_ref(), ZERO_IS_A_VALUE.contains(&key))
