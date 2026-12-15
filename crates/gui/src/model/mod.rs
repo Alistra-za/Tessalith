@@ -5916,11 +5916,9 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, false);
-        for j in &c.auto_fixed {
-            if !self.history.follow_held.contains(j) {
-                self.history.follow_held.push(j.clone());
-            }
-        }
+        self.history
+            .follow_held
+            .extend(c.auto_fixed.iter().cloned());
         // The result line of a JSON copy ("Copy JSON settings from X: 3 written, ...") describes the step just undone.
         self.status_note
             .take_if(|n| n.starts_with(&format!("{}:", c.label)));
@@ -6131,9 +6129,13 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, true);
-        self.history
-            .follow_held
-            .retain(|j| !c.auto_fixed.contains(j));
+        let h = &mut self.history;
+        for j in &c.auto_fixed {
+            h.follow_held.remove(j);
+        }
+        // Note NS12: a step still on Redo may have judged the same pair, and its Redo needs the hold.
+        h.follow_held
+            .extend(h.redo.iter().flat_map(|s| s.auto_fixed.iter().cloned()));
         // Note NF4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
         // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
         // finds nothing left to do).

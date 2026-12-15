@@ -466,8 +466,85 @@ fn redo_releases_only_its_own_steps_judgement() {
     assert_eq!(m.history.follow_held.len(), 2);
     m.redo();
     idle(&mut m);
-    assert_eq!(m.history.follow_held, first, "only the redone step's own");
+    assert_eq!(
+        m.history.follow_held,
+        first.into_iter().collect(),
+        "only the redone step's own"
+    );
     assert!(m.can_redo());
+}
+
+/// Note NS12: two undone steps judged the same pair. Redo of the first leaves the pair as it was, and the second is
+/// still on Redo, so the hold stays for it. Catches a Redo that releases the pair for every step: the settled plan
+/// fixes it afresh and clears Redo.
+#[test]
+fn redo_keeps_a_hold_that_a_step_left_on_redo_shares() {
+    use sdc_gui::model::history::Command;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    let top = m.history.undo.last().cloned().unwrap();
+    let earlier = Command {
+        after: top.before.clone(),
+        merge: None,
+        ..top
+    };
+    m.history.undo.insert(0, earlier);
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(m.can_redo(), "the second step's Redo is not erased");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None, "Redo applies the fix");
+    assert!(m.history.follow_held.is_empty(), "nothing is left to hold");
+}
+
+/// Note NS12: a plan that has no job for the held texture (its file cannot be read for a moment) says nothing about its
+/// type or pair, so the hold stays and the pair is not fixed when the file is back. Catches a hold dropped with the job.
+#[test]
+fn a_hold_survives_a_plan_without_the_textures_job() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    // Another edit clears Redo, so the plan below judges the holds.
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert!(!m.can_redo());
+    let file = d.path().join("textures").join(HELD);
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"half written").unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item(HELD).is_some_and(|i| i.job.is_none()), "no job");
+    std::fs::write(&file, bytes).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(
+        m.item(HELD).is_some_and(|i| i.job.is_some()),
+        "the file is back"
+    );
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+}
+
+/// A pin: Undo and Redo of a fix over a project of 10,000 textures hold and release each of them once.
+#[test]
+fn undo_and_redo_of_a_large_fix_hold_each_texture_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    let (_, st, pair) = m.history.undo.last().unwrap().auto_fixed[0].clone();
+    let judged: Vec<_> = (0..10_000)
+        .map(|i| (format!("a/{i}.png"), st, pair))
+        .collect();
+    m.history.undo.last_mut().unwrap().auto_fixed = judged;
+    m.undo();
+    assert_eq!(m.history.follow_held.len(), 10_000);
+    m.redo();
+    assert!(m.history.follow_held.is_empty());
+    idle(&mut m);
 }
 
 /// Whatever clears the history drops the hold with it (a reload, an open).

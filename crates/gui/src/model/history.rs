@@ -105,7 +105,7 @@ pub struct History {
     pub evicted_switch: Option<String>,
     /// Note NS12: what undone auto-fix steps judged; the follow skips a texture whose key, type and pair are here.
     /// Part of the history so every reset (open, reload) drops it.
-    pub follow_held: Vec<super::encoding_follow::Judged>,
+    pub follow_held: std::collections::HashSet<super::encoding_follow::Judged>,
 }
 
 impl History {

@@ -172,13 +172,14 @@ impl AppModel {
             (Some(p), true) => p.round + 1,
             _ => 1,
         };
-        // Note NS12: with nothing left to Redo, a hold whose texture has another type or pair is spent.
+        // Note NS12: with nothing left to Redo, a hold whose texture has another type or pair is spent. A texture with no
+        // job (its file cannot be read now) has neither, so its hold stays.
         if self.history.redo.is_empty() && !self.history.follow_held.is_empty() {
             let mut held = std::mem::take(&mut self.history.follow_held);
             held.retain(|(k, st, pair)| {
-                self.item(k).and_then(|i| i.job.as_ref()).is_some_and(|j| {
-                    j.profile.subtype == *st && requested_pair(&j.profile) == *pair
-                })
+                self.item(k)
+                    .and_then(|i| i.job.as_ref())
+                    .is_none_or(|j| j.profile.subtype == *st && requested_pair(&j.profile) == *pair)
             });
             self.history.follow_held = held;
         }
