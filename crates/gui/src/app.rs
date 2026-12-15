@@ -660,8 +660,8 @@ impl eframe::App for SdcApp {
             }
         }
         let mut written = vec![];
-        if let Some(paths) = self.model.take_reviewed_nif_export() {
-            written.push(self.meshes.export_reviewed_nif_edits(Some(&paths)));
+        if let Some(approved) = self.model.take_reviewed_nif_export() {
+            written.push(self.meshes.export_reviewed_nif_edits(Some(&approved)));
         }
         // Note LY: an overwrite's approvals become the NIF rows' Overwrite answers; with no project the NIF export runs
         // now, and only when an approval names the open edit's export path (`AppModel::nif_overwrite_started`).

@@ -240,6 +240,17 @@ pub struct AlsoLabel {
     pub hover: String,
 }
 
+/// What a Review Export press approved of the NIF edit, carried to the write after the texture run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReviewedNif {
+    /// Every file the write may touch.
+    pub(crate) paths: Vec<PathBuf>,
+    /// Note IV2: `AppModel::nif_edit_rev` at the press; the write refuses an edit changed since.
+    pub(crate) rev: Option<u64>,
+    /// The data path of the NIF it writes; `None` when Review listed none to write.
+    pub(crate) nif: Option<String>,
+}
+
 impl ReviewWrites {
     pub(crate) fn nif_paths(&self) -> Vec<PathBuf> {
         self.also_updated
@@ -1553,8 +1564,17 @@ impl AppModel {
         self.nif_answer_request = Some((path.to_string(), choice, sha256));
     }
 
-    /// After Review's texture run and its zips, hand the app the NIF paths approved at the press.
-    pub(crate) fn take_reviewed_nif_export(&mut self) -> Option<Vec<PathBuf>> {
+    /// Note IV2: the NIF edit Review's rows show now, approved for the files `paths`.
+    pub(super) fn reviewed_nif(&self, paths: Vec<PathBuf>) -> ReviewedNif {
+        ReviewedNif {
+            paths,
+            rev: self.nif_edit_rev,
+            nif: (self.nif_rows.iter().find(|r| nif_row_written(r))).map(|r| r.path.clone()),
+        }
+    }
+
+    /// After Review's texture run and its zips, hand the app the NIF edit approved at the press.
+    pub(crate) fn take_reviewed_nif_export(&mut self) -> Option<ReviewedNif> {
         self.nif_export_due.take()
     }
 

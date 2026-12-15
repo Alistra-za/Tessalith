@@ -16211,6 +16211,110 @@ fn a_press_waiting_for_a_scan_read_sees_a_nif_edit_made_meanwhile() {
     assert!(m.status_line.contains("press Export again"));
 }
 
+/// Frames until Review's Export, its run and the NIF export after it have ended.
+fn finish_reviews_export(h: &mut AppH) {
+    frames_until(h, |h| {
+        let m = &h.state().model;
+        m.review.is_none() && m.export.running.is_none() && !m.export_queued()
+    });
+}
+
+/// The one "NIF edits skipped" line, in Messages and in the export's notes.
+fn nif_skip_line(h: &AppH) -> String {
+    let m = &h.state().model;
+    let starts = |t: &str| t.starts_with("NIF edits skipped: ");
+    let lines: Vec<_> = m.messages.entries().filter(|e| starts(&e.text)).collect();
+    assert_eq!(lines.len(), 1, "one line says the NIF was skipped");
+    assert!(m.export.notes.contains(&lines[0].text), "in the notes too");
+    lines[0].text.clone()
+}
+
+/// Note IV2: a NIF edit changed while the texture run goes is not written at its end: Review never showed it. The
+/// textures stand, a line says to review the NIF again, and the next Review exports it.
+#[test]
+fn a_nif_edit_made_during_the_texture_run_is_not_written() {
+    let (_t, _d, mut h) = review_app();
+    let (path, out_path, reviewed) = nif_out(&h);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    finish_reviews_export(&mut h);
+    assert!(
+        !out_path.exists(),
+        "an edit Review never showed was written"
+    );
+    assert!(
+        h.state().model.export.summary.is_some(),
+        "the textures' export ended"
+    );
+    let line = nif_skip_line(&h);
+    assert!(
+        line.contains(&path) && line.contains("changed after you pressed Export"),
+        "{line}"
+    );
+    let (_, _, out) = nif_out(&h);
+    assert_ne!(out, reviewed, "guard: the edit changed");
+    export_from_review(&mut h);
+    assert!(holds(&out_path, &out), "the next Review exports it");
+}
+
+/// Note IV2: with no project there is no run, and the write waits one frame: an Undo made before it is not written.
+#[test]
+fn an_undo_before_the_no_project_write_is_not_written() {
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let mut model = sdc_gui::model::AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        support::session(),
+    );
+    model.set_export_folder(t.path().join("out"));
+    let (_d, mut h) = in_the_meshes_view(model, 1);
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    let out_path = nif_out(&h).1;
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(h.state_mut().meshes.edit.as_mut().unwrap().undo());
+    assert!(
+        h.state().meshes.edit.as_ref().unwrap().pending(),
+        "guard: an edit is left"
+    );
+    h.run_steps(4);
+    assert!(
+        !out_path.exists(),
+        "an undone edit Review never showed was written"
+    );
+    let line = nif_skip_line(&h);
+    assert!(line.contains("changed after you pressed Export"), "{line}");
+}
+
+/// Note IV2: the NIF Review listed was closed while the texture run went, so there is nothing to write: a line says it.
+#[test]
+fn a_nif_closed_during_the_texture_run_is_said_to_be_skipped() {
+    let (_t, _d, mut h) = review_app();
+    let out_path = nif_out(&h).1;
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    h.state_mut().meshes.close_edit();
+    finish_reviews_export(&mut h);
+    assert!(!out_path.exists());
+    let line = nif_skip_line(&h);
+    assert!(line.contains("closed or undone"), "{line}");
+}
+
 /// Note GF9: a cancelled run takes its Overwrite answer with it: the reopened Review asks again, and an Export
 /// without a new answer leaves the foreign file as it is.
 #[test]

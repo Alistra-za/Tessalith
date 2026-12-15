@@ -1305,9 +1305,9 @@ pub struct AppModel {
     /// Note GF2: a foreign NIF row's `Diff…` in Review (its data path); `app.rs` calls `MeshesModel::show_nif_diff`.
     pub nif_diff_request: Option<String>,
     /// Note FC5: the running export was started by Review's Export and not cancelled: the NIF edits export after it.
-    nif_export_queued: Option<Vec<PathBuf>>,
-    /// The finished run's approved NIF paths, handed to the app once. An empty list authorizes no files.
-    nif_export_due: Option<Vec<PathBuf>>,
+    nif_export_queued: Option<review::ReviewedNif>,
+    /// The finished run's approved NIF edit, handed to the app once. An empty path list authorizes no files.
+    nif_export_due: Option<review::ReviewedNif>,
     /// Note LY: an overwrite's approvals (`ExportIntent::approvals`) for `app.rs` to give the NIF edits as Overwrite
     /// answers (`MeshesModel::approve_nif_overwrites`), and whether the NIF export runs at once (the NIF-only route).
     nif_approvals: Option<(Approvals, bool)>,
@@ -2967,9 +2967,9 @@ impl AppModel {
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
         // Note LY: the result is final now, or, when NIF edits are due, once they report (`nif_export_result`).
         match self.nif_export_queued.take() {
-            Some(paths) => {
-                self.export.finish_after_nif = !paths.is_empty();
-                self.nif_export_due = Some(paths);
+            Some(approved) => {
+                self.export.finish_after_nif = !approved.paths.is_empty();
+                self.nif_export_due = Some(approved);
             }
             None => self.export.finish_after_nif = false,
         }
@@ -3928,7 +3928,7 @@ impl AppModel {
                         Ok(_) => {
                             self.review = None;
                             self.show_tab(bottom::BottomTab::Files);
-                            self.nif_export_due = Some(nif_paths);
+                            self.nif_export_due = Some(self.reviewed_nif(nif_paths));
                         }
                         Err(why) => {
                             self.status_line = format!("Export not started: {why}");
@@ -3968,7 +3968,8 @@ impl AppModel {
                         // Note LY: the overwrite this click carries goes to this run, and only to it.
                         self.start_export_pass_with(intent);
                         // Note FC5: Review's Export also writes the NIF edits, once the run has ended.
-                        self.nif_export_queued = self.export.running.is_some().then_some(nif_paths);
+                        self.nif_export_queued =
+                            (self.export.running.is_some()).then(|| self.reviewed_nif(nif_paths));
                         if self.export.running.is_none() {
                             self.intent_dropped(carried);
                         }
@@ -8444,17 +8445,17 @@ mod tests {
         let c = CancelToken::default();
         c.cancel();
         m.export.running = Some(c);
-        m.nif_export_queued = Some(vec![]);
+        m.nif_export_queued = Some(Default::default());
         m.end_export_with(Err("cancelled".into()));
         assert!(!m.take_nif_export_due());
         m.export.running = Some(CancelToken::default());
-        m.nif_export_queued = Some(vec![]);
+        m.nif_export_queued = Some(Default::default());
         m.end_export_with(Err("boom".into()));
         assert!(m.take_nif_export_due());
         assert!(!m.take_nif_export_due());
         // A Review closed while its run still owes the NIF export keeps the NIF answers.
         m.nif_clear_answers_request = false;
-        m.nif_export_queued = Some(vec![]);
+        m.nif_export_queued = Some(Default::default());
         m.close_review();
         assert!(!m.nif_clear_answers_request);
         m.nif_export_queued = None;
