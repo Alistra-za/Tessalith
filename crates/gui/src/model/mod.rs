@@ -1196,9 +1196,6 @@ pub struct AppModel {
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
     held_pins: Vec<(history::Follow, String)>,
-    /// Note NS12: lower-cased keys whose Encoding follows type fix was undone; the follow skips them for the session
-    /// (`reset_type_follow` keeps it).
-    follow_held: std::collections::BTreeSet<String>,
     /// Note NF4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
@@ -1645,7 +1642,6 @@ impl AppModel {
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),
-            follow_held: Default::default(),
             follow_ids: 0,
             reencode_follow: None,
             report_saving: false,
@@ -1723,7 +1719,6 @@ impl AppModel {
         self.nif_approvals = None;
         self.follow.clear();
         self.held_pins.clear();
-        self.follow_held.clear();
         self.reencode_follow = None;
         self.after_commit.clear();
         // Every dialog that can be open here belongs to the previous folder (`OpenUnsaved` and `ExportRunning`
@@ -5401,7 +5396,6 @@ impl AppModel {
         self.drop_undo_note();
         let files_edit = before.project == after.project;
         let follow = self.follows_of(merge.as_deref());
-        self.release_follow_hold(&before, &after);
         self.history.push(history::Command {
             label: label.into(),
             before,
@@ -5411,7 +5405,7 @@ impl AppModel {
             type_alpha,
             normal_prunes: Default::default(),
             follow,
-            auto_fixed: false,
+            auto_fixed: Vec::new(),
         });
         self.auto_replans = 0;
         Some(files_edit)
@@ -5922,8 +5916,10 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, false);
-        if c.auto_fixed {
-            self.follow_held.extend(encoding_follow::fixed_keys(&c));
+        for j in &c.auto_fixed {
+            if !self.history.follow_held.contains(j) {
+                self.history.follow_held.push(j.clone());
+            }
         }
         // The result line of a JSON copy ("Copy JSON settings from X: 3 written, ...") describes the step just undone.
         self.status_note
@@ -6135,11 +6131,9 @@ impl AppModel {
             }
         }
         self.apply_snapshot(&c, true);
-        if c.auto_fixed {
-            for k in encoding_follow::fixed_keys(&c) {
-                self.follow_held.remove(&k);
-            }
-        }
+        self.history
+            .follow_held
+            .retain(|j| !c.auto_fixed.contains(j));
         // Note NF4: an Undo before the step's settled plan ran its follow-ups restored a state without them, so the
         // redone step's plan runs them again, folded into the redone step under its key (a follow-up that already ran
         // finds nothing left to do).
@@ -7005,7 +6999,6 @@ impl AppModel {
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
-        self.follow_held.clear();
         if let Some(p) = self.project.as_mut() {
             p.reload();
         }
