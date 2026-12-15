@@ -365,22 +365,34 @@ fn a_texture_without_a_sub_type_suggestion_stays_listed_and_undecided() {
 
 // ---- fix round 1
 
-/// A scan read that lands before the plan in flight (no scan DB: it lands at once, unchanged) never starts a Review
-/// export on the stale plan. Note NW8: the press during the plan queues nothing, and the next press exports.
+/// A press waits for a scan-finished read (AF4); a plan starts and then a fresh read (no scan DB: it lands at once,
+/// unchanged), which never starts the press on the stale plan. Note NW8: nor does that plan; the next press exports.
 #[test]
 fn a_scan_read_landing_before_the_plan_never_starts_a_queued_review_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
     assert!(m.review.is_some());
-    m.replan();
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
-    assert!(!m.export_queued());
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(
+        m.export_queued() && !m.votes_pending(),
+        "guard: the plan dropped the read and kept the press"
+    );
+    m.scan_db = None;
     m.refresh_mesh_votes(false);
     assert!(
         m.export.running.is_none(),
         "started while a plan was in flight"
     );
+    assert!(m.full_plan_pending(), "guard: the plan is held");
+    m.hold_plan_results = false;
+    for x in m.take_held() {
+        m.handle_held(x);
+    }
     idle(&mut m);
     assert!(
         m.export.summary.is_none(),
@@ -404,6 +416,42 @@ fn closing_review_drops_its_queued_export() {
     assert!(!m.export_queued());
     idle(&mut m);
     assert!(m.export.summary.is_none() && m.export.running.is_none());
+}
+
+/// Note NW8, t9b review (Minor): the notice asks to look at Review's list, so closing Review takes it out of the
+/// status note and the status line, alone or in front of the counts. Its Messages entry stays, and so does any other
+/// note.
+#[test]
+fn closing_review_clears_the_plan_changed_notice() {
+    const NOTICE: &str = "The plan changed. Check the list and press Export again.";
+    for counts_shown in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        m.export_clicked();
+        idle(&mut m);
+        m.replan();
+        m.export_from_review();
+        assert_eq!(m.status_line, NOTICE, "guard: the notice alone");
+        if counts_shown {
+            idle(&mut m);
+            assert_eq!(
+                m.status_line,
+                format!("{NOTICE} {}", m.status_line_counts()),
+                "guard"
+            );
+        }
+        m.close_review();
+        assert_eq!(m.status_note, None, "counts shown: {counts_shown}");
+        assert_eq!(m.status_line, m.status_line_counts());
+        assert_eq!(m.messages.entries().filter(|e| e.text == NOTICE).count(), 1);
+        idle(&mut m);
+        m.open_review();
+        m.status_note = Some("Another note.".into());
+        m.status_line = "Another note. 1 file".into();
+        m.close_review();
+        assert_eq!(m.status_note.as_deref(), Some("Another note."));
+        assert_eq!(m.status_line, "Another note. 1 file");
+    }
 }
 
 /// Review's Export does nothing while Review is closed.

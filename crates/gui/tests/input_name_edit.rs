@@ -1051,6 +1051,73 @@ fn review_export_click_commits_the_field_and_runs() {
     }
 }
 
+/// Note NW8, t9b review 1: the press over Review's Export blurs the name box, whose commit starts a plan; that plan
+/// lands before the release. The click was made over the old rows, so it writes nothing, whatever was drawn while the
+/// button was held: nothing, the new rows, or the disabled button and then the new rows. The next click writes.
+#[test]
+fn a_release_after_the_plan_of_its_own_press_writes_nothing() {
+    for (planning_drawn, rows_drawn) in [(false, false), (false, true), (true, true)] {
+        let case = format!("planning drawn {planning_drawn}, new rows drawn {rows_drawn}");
+        let (_d, mut h) = harness_dt(0.05);
+        h.state_mut().0.open_review();
+        settle(&mut h);
+        focus(&mut h);
+        clear_and_type(&mut h, "rock02");
+        let text = h.state().0.review_button_text();
+        let p = h.get_by_label(&text).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(p));
+        h.run();
+        let button = |h: &mut H, pressed| {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        };
+        let old = h.state().0.generation();
+        button(&mut h, true);
+        assert!(
+            h.state().0.generation() > old && h.state().0.full_plan_pending(),
+            "{case}: guard: the press committed the name and a plan runs"
+        );
+        if planning_drawn {
+            h.step();
+        }
+        assert!(h.state_mut().0.wait_idle(Duration::from_secs(120)));
+        let m = &h.state().0;
+        assert!(m.review_gate().is_ok(), "{case}: guard: the plan landed");
+        let new = m
+            .review_writes()
+            .outputs
+            .iter()
+            .map(|o| o.path.clone())
+            .find(|p| p.ends_with("rock02.dds"))
+            .unwrap_or_else(|| panic!("{case}: guard: Review lists the renamed DDS"));
+        if rows_drawn {
+            h.step();
+        }
+        button(&mut h, false);
+        settle(&mut h);
+        let m = &h.state().0;
+        assert!(
+            m.export.summary.is_none() && !new.exists(),
+            "{case}: the press over the old rows wrote the renamed DDS"
+        );
+        assert!(
+            m.status_line.contains("press Export again"),
+            "{case}: {}",
+            m.status_line
+        );
+        let text = m.review_button_text();
+        let p = h.get_by_label(&text).rect().center();
+        press_release(&mut h, p, false);
+        settle(&mut h);
+        assert!(new.is_file(), "{case}: a fresh click writes it");
+    }
+}
+
 /// Note FC8 (BN3's deferral): a press and release in one frame on another set (a touchpad tap) still commits the
 /// typed name first; the new selection follows a frame later.
 #[test]

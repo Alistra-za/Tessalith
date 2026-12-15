@@ -493,16 +493,22 @@ pub struct NifExportResult {
     pub error: Option<String>,
 }
 
+/// Note NW8: Review's Export was pressed over rows that have changed since.
+const PLAN_CHANGED: &str = "The plan changed. Check the list and press Export again.";
+
 /// How the export continues once the plan in flight has landed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Continue {
     /// R3: Review's Export: the guards and the Review gate again, then the export (undecided textures skipped).
     /// Ruling 3c-35: `scope_rev` is the scope the user confirmed it for; a different one when it runs drops it.
     /// Note LY: `intent` is the overwrite Review held at the press, moved into this click, so dropping the click
-    /// drops its approvals. Note NW8: `plan` is the generation of the plan whose rows Review showed at the press.
+    /// drops its approvals. Note NW8: `plan` is `ExportPress::plan`; `write_only` and `reencode_all` are the model's
+    /// at the press, since an edit that plans nothing can add files to the run through either.
     Review {
         scope_rev: u64,
-        plan: u64,
+        plan: Option<u64>,
+        write_only: Option<BTreeSet<String>>,
+        reencode_all: bool,
         nif_paths: Vec<PathBuf>,
         intent: Option<ExportIntent>,
     },
@@ -784,8 +790,9 @@ pub type AfterCommit = Box<dyn FnOnce(&mut AppModel)>;
 pub struct ExportPress {
     /// `AppModel::scope_rev` at the press.
     scope_rev: u64,
-    /// Note NW8: `AppModel::generation` at the press; Review's Export writes only while it is still the plan's.
-    plan: u64,
+    /// Note NW8: the `AppModel::generation` of the rows the press was made over; Review's Export writes only while it
+    /// is still the plan's, and never for `None` (a click whose press was not on an enabled Export).
+    pub(crate) plan: Option<u64>,
 }
 
 /// E3: the whole project's keyed header terms and the keys they were read under.
@@ -3250,7 +3257,7 @@ impl AppModel {
     pub fn export_press(&self) -> ExportPress {
         ExportPress {
             scope_rev: self.scope_rev,
-            plan: self.generation,
+            plan: Some(self.generation),
         }
     }
 
@@ -3279,13 +3286,25 @@ impl AppModel {
         false
     }
 
-    /// Note NW8: a Review Export press meets another plan than the one whose rows it was made over; nothing starts.
-    /// The note stays in the status line while Review shows the new rows (`status_note`), until the next press.
+    /// Note NW8: a Review Export press meets other rows than the ones it was made over; nothing starts. The note stays
+    /// in the status line while Review shows the new rows (`status_note`), until the next press or Review closes.
     pub(super) fn plan_changed_dropped(&mut self) {
-        let note = "The plan changed. Check the list and press Export again.";
-        self.status_note = Some(note.into());
-        self.status_line = note.into();
-        self.messages.notify(messages::Severity::Warning, note);
+        self.status_note = Some(PLAN_CHANGED.into());
+        self.status_line = PLAN_CHANGED.into();
+        self.messages
+            .notify(messages::Severity::Warning, PLAN_CHANGED);
+    }
+
+    /// Note NW8: takes the `PLAN_CHANGED` notice out of `status_note` and the status line; its Messages entry stays.
+    pub(super) fn drop_plan_changed_note(&mut self) {
+        self.status_note.take_if(|n| *n == PLAN_CHANGED);
+        if self.status_line == PLAN_CHANGED {
+            self.counts_status();
+        } else {
+            self.status_line = self
+                .status_line
+                .replacen(&format!("{PLAN_CHANGED} "), "", 1);
+        }
     }
 
     /// Rulings 3c-35 and 3c-38: an Export confirmed for one scope meets another; nothing starts.
@@ -3837,6 +3856,8 @@ impl AppModel {
             Continue::Review {
                 scope_rev,
                 plan,
+                write_only,
+                reencode_all,
                 nif_paths,
                 intent,
             } => {
@@ -3852,8 +3873,12 @@ impl AppModel {
                     self.intent_dropped(carried);
                     return;
                 }
-                // Note NW8: any plan since the press may have changed the rows it was made over.
-                if plan != self.generation {
+                // Note NW8: any plan since the press may have changed the rows it was made over, and so may Include
+                // in export or Re-encode every output during the wait. Not the live preview: currency moves it alone.
+                if plan != Some(self.generation)
+                    || reencode_all != self.reencode_all
+                    || write_only != self.write_only()
+                {
                     self.plan_changed_dropped();
                     self.intent_dropped(carried);
                     return;
@@ -3881,6 +3906,8 @@ impl AppModel {
                     self.continue_after_plan = Some(Continue::Review {
                         scope_rev,
                         plan,
+                        write_only,
+                        reencode_all,
                         nif_paths,
                         intent,
                     });

@@ -242,7 +242,8 @@ enum Act {
     AcceptAll,
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
-    Export,
+    /// Note NW8: the plan generation of the rows the press was made over (`ExportPress::plan`).
+    Export(Option<u64>),
     Close,
     OptOut(bool),
 }
@@ -774,6 +775,10 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let mut act = None;
     let also_blocked = also_err.is_some();
     let mut options_open = review.options_open || (also_blocked && !review.also_blocked);
+    let before = review.presented;
+    // Cleared on any frame that does not offer Export.
+    let mut pressed = None;
+    let mut presented = before;
     // Note FC14: the footer's lists share one scroll area of at most a third of the tab, so the columns keep room.
     let footer_cap = ui.available_height() / 3.0;
     // The footer first, pinned to the bottom, so the columns scroll above it and it is never clipped.
@@ -922,8 +927,24 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             let r = ui.add(button.fill(ui.visuals().selection.bg_fill));
                             // Note FC8: a focused field commits on the press; the release exports.
                             super::blur_on_press(ui, r.rect);
-                            if r.clicked() {
-                                act = Some(Act::Export);
+                            // Note NW8: this frame's rows were not on screen yet when its input was made.
+                            presented = Some(m.generation());
+                            let (down, held) =
+                                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+                            // A tap (press and release in one frame) is already a click, not a held button.
+                            let clicked = r.clicked_by(egui::PointerButton::Primary);
+                            pressed = review.pressed;
+                            if down && (clicked || r.is_pointer_button_down_on()) {
+                                pressed = pressed.or(before);
+                            }
+                            if before.is_none() && r.clicked() {
+                                ui.ctx().request_repaint();
+                            } else if r.clicked() {
+                                // A key or an AccessKit action has no press to latch.
+                                act = Some(Act::Export(if clicked { pressed } else { before }));
+                            }
+                            if !held {
+                                pressed = None;
                             }
                         }
                         Err(why) => {
@@ -1142,6 +1163,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     if let Some(review) = &mut model.review {
         review.options_open = options_open;
         review.also_blocked = also_blocked;
+        review.presented = presented;
+        review.pressed = pressed;
     }
     match act {
         Some(Act::AlsoTick(t, on)) => model.set_also_tick(t, on),
@@ -1184,8 +1207,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }),
         // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
         // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
-        Some(Act::Export) => {
-            let press = model.export_press();
+        Some(Act::Export(plan)) => {
+            let mut press = model.export_press();
+            press.plan = plan;
             let nif_paths = writes.nif_paths();
             super::after_commit(ui.ctx(), model, move |m| {
                 m.review_export_pressed(press, nif_paths)

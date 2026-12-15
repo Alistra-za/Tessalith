@@ -63,9 +63,13 @@ pub struct Review {
     /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
     /// closing Review drops it, and so do opening it again for any other reason and another Export click.
     pub(crate) intent: Option<super::ExportIntent>,
+    /// Note NW8: the plan generation Export was last drawn enabled over.
+    pub(crate) presented: Option<u64>,
+    /// Note NW8: `presented` as it was before the frame the primary button went down on Export, until its release.
+    pub(crate) pressed: Option<u64>,
 }
 
-/// Note NW8: the gate's reason while Review waits for the plan a hand edit started.
+/// Note NW8: the gate's reason while a plan runs.
 pub const REVIEW_PLANNING: &str = "Planning…";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1323,6 +1327,7 @@ impl AppModel {
         self.review_json_cache.take();
         // Its queued export goes with it (Task 1.4's Close).
         self.continue_after_plan = None;
+        self.drop_plan_changed_note();
         if self.bottom.tab == BottomTab::Review {
             self.collapse_bottom();
         }
@@ -1969,6 +1974,8 @@ impl AppModel {
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
             plan: press.plan,
+            write_only: self.write_only(),
+            reencode_all: self.reencode_all,
             nif_paths,
             intent,
         });
@@ -1984,7 +1991,7 @@ impl AppModel {
             return;
         }
         let Continue::Review { plan, .. } = &how;
-        if *plan != self.generation || self.planning.is_some() {
+        if *plan != Some(self.generation) || self.planning.is_some() {
             self.plan_changed_dropped();
             self.intent_dropped(how.carries_intent());
             return;
@@ -1993,8 +2000,9 @@ impl AppModel {
             self.queue_continue(how);
             return;
         }
-        // shortcut: an added source, or a removed one that had no job, moves no stamp, so the run's own discovery can
-        // still write an output Review did not list; upgrade by giving the run Review's listed outputs as its write list.
+        // shortcut: a source added on disk, a removed one that had no job, or a user preset edited on disk starts no
+        // plan, so the run's own re-plan can write an output Review did not list (Note NW8); upgrade by retaining the
+        // landed plan and its Also phase plans and running those.
         let (n, hand_edited) = self.read_sources();
         if (n > 0 || hand_edited) && self.session.is_some() {
             // Note NW8: the plan this starts may change the rows the press was made over.

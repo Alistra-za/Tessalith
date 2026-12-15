@@ -767,6 +767,31 @@ fn the_review_export_works_on_the_frame_it_becomes_ready() {
     assert!(h.state().export.running.is_some() || h.state().export.summary.is_some());
 }
 
+/// Note NW8: an action that meets the first frame Export is enabled on was made over a button never offered: it writes
+/// nothing and asks for a frame, and the next press works.
+#[test]
+fn a_press_on_the_first_enabled_frame_writes_nothing_and_the_next_one_works() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = awaiting_an_answer(d.path(), 0.05);
+    let text = h.state().review_button_text();
+    assert!(disabled(&h, &text), "guard: never enabled yet");
+    h.state_mut()
+        .set_nif_review_rows(vec![answered_nif(Some(GuardChoice::KeepTheirs))]);
+    assert!(h.state().review_gate().is_ok(), "guard: the gate passes");
+    let before = h.state().export.summary.clone();
+    h.get_by_label(&text).click_accesskit();
+    h.step();
+    assert!(
+        h.state().export.running.is_none() && h.state().review.is_some(),
+        "the press started an export"
+    );
+    assert_eq!(h.state().export.summary, before);
+    assert!(h.ctx.has_requested_repaint(), "a frame was asked for");
+    h.get_by_label(&text).click_accesskit();
+    h.step();
+    assert!(h.state().export.running.is_some(), "the next press works");
+}
+
 fn review_at(dir: &std::path::Path, size: egui::Vec2) -> Harness<'static, AppModel> {
     let mut m = opened(dir);
     m.open_review();
