@@ -153,7 +153,6 @@ fn remap_glob(alias: &str) -> String {
 /// The two encoder keys the BC1/BC3 weighting row writes over (Note NF4).
 const WEIGHTING_KEYS: [&str; 2] = ["perceptual", "bc1_weights"];
 
-/// `patch` without its `encoder` weighting keys.
 fn strip_weighting(patch: &mut Value) {
     if let Some(e) = patch.get_mut("encoder").and_then(Value::as_object_mut) {
         for k in WEIGHTING_KEYS {
@@ -162,7 +161,6 @@ fn strip_weighting(patch: &mut Value) {
     }
 }
 
-/// Whether an `encoder` table sets a weighting key; `has` asks the table (JSON or TOML) for one key.
 fn sets_weighting(has: impl Fn(&str) -> bool) -> bool {
     WEIGHTING_KEYS.iter().any(|k| has(k))
 }

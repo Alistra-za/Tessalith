@@ -2385,6 +2385,43 @@ fn copy_button_emits_a_copy_image_command() {
 }
 
 #[test]
+fn ctrl_shift_c_emits_one_copy_image_command() {
+    use eframe::egui::{Event, Key, Modifiers, OutputCommand};
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.frame = Some(std::sync::Arc::new(v3::Frame {
+        width: 3,
+        height: 2,
+        rgba: vec![200; 24],
+        id: 1,
+    }));
+    let mut h = harness(v);
+    h.run();
+    // One frame holds the key press: `key_press_modifiers` queues a frame for each event, and the output kept is the
+    // last frame's.
+    let mods = Modifiers::COMMAND | Modifiers::SHIFT;
+    h.input_mut().events.push(Event::Key {
+        key: Key::C,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: mods,
+    });
+    h.step();
+    let sizes: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            OutputCommand::CopyImage(i) => Some(i.size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes, [[3, 2]]);
+    assert_eq!(h.state().status.as_deref(), Some("Copied 3D view (3×2)"));
+}
+
+#[test]
 fn the_3d_keys_reset_cycle_and_are_listed() {
     use eframe::egui::Key;
     use sdc_gui::ui::actions::{action, keys_text, Area};

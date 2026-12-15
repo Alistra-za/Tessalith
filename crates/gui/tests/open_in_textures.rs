@@ -97,20 +97,19 @@ fn missing_links_follow_the_items_and_the_list() {
     use sdc_gui::app::SdcApp;
     use sdc_gui::model::nav::ITEM_LOOKUPS;
     const NONE: &str = "textures/none.dds";
+    // The same length as NONE, so a key made of the list's length cannot tell them apart.
+    const NONF: &str = "textures/nonf.dds";
+    let leaf = || Some("landscape/leaf.png".to_string());
+    let links = |app: &mut SdcApp| panels(app).map(|v| v.missing_items.clone());
     let d = tempfile::tempdir().unwrap();
     let mut app = SdcApp::new(opened(d.path()));
     let ctx = eframe::egui::Context::default();
-    for v in panels(&mut app) {
-        v.report = report(&[PATH, NONE]);
-    }
+    // The panels list the same paths in another order, so each keeps its own key.
+    let [a, b] = panels(&mut app);
+    a.report = report(&[PATH, NONE]);
+    b.report = report(&[NONE, PATH]);
     app.route_3d(&ctx);
-    for v in panels(&mut app) {
-        assert_eq!(
-            v.missing_items,
-            [Some("landscape/leaf.png".to_string()), None]
-        );
-    }
-    // Nothing changed: the lookups are not run again.
+    assert_eq!(links(&mut app), [vec![leaf(), None], vec![None, leaf()]]);
     let before = ITEM_LOOKUPS.get();
     app.route_3d(&ctx);
     app.route_3d(&ctx);
@@ -119,30 +118,36 @@ fn missing_links_follow_the_items_and_the_list() {
         before,
         "an unchanged frame looked paths up"
     );
-    // An item for the second path appears (announced, as every real change is).
     let mut extra = app.model.item("landscape/leaf.png").unwrap().clone();
     extra.key = "other/none.png".into();
     extra.job.as_mut().unwrap().game_path = NONE.into();
     app.model.items.push(extra);
     app.model.invalidate_views();
     app.route_3d(&ctx);
-    for v in panels(&mut app) {
-        assert_eq!(
-            v.missing_items,
-            [
-                Some("landscape/leaf.png".to_string()),
-                Some("other/none.png".to_string())
-            ]
-        );
-    }
-    // The report's list changes.
-    for v in panels(&mut app) {
-        v.report = report(&[NONE]);
-    }
+    let other = || Some("other/none.png".to_string());
+    assert_eq!(
+        links(&mut app),
+        [vec![leaf(), other()], vec![other(), leaf()]]
+    );
+    // The item count stays; only its key changes.
+    app.model
+        .items
+        .iter_mut()
+        .find(|i| i.key == "other/none.png")
+        .unwrap()
+        .key = "third/none.png".into();
+    app.model.invalidate_views();
     app.route_3d(&ctx);
-    for v in panels(&mut app) {
-        assert_eq!(v.missing_items, [Some("other/none.png".to_string())]);
-    }
+    let third = || Some("third/none.png".to_string());
+    assert_eq!(
+        links(&mut app),
+        [vec![leaf(), third()], vec![third(), leaf()]]
+    );
+    // One panel's path changes to another of the same length; the other panel's list is as it was.
+    let [a, _] = panels(&mut app);
+    a.report = report(&[PATH, NONF]);
+    app.route_3d(&ctx);
+    assert_eq!(links(&mut app), [vec![leaf(), None], vec![third(), leaf()]]);
 }
 
 #[test]

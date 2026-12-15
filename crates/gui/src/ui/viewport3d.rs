@@ -18,7 +18,8 @@ const PROBLEMS_MAX: f32 = 100.0;
 const LOOK_WIDTH: f32 = 520.0;
 pub const MAX_LISTED: usize = 50;
 
-/// Copy image's clipboard: egui-winit applies the command and only logs a refusal by the OS, so this is always `Ok`.
+/// Copy image's clipboard: egui-winit applies the command, so this is always `Ok`. An image the OS refuses is not
+/// shown to the user, and no logger is installed to keep the error (Note NX2).
 fn clipboard(ctx: &egui::Context) -> impl FnOnce(usize, usize, &[u8]) -> Result<(), String> + '_ {
     |w, h, rgba| {
         ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied([w, h], rgba));

@@ -1356,33 +1356,45 @@ mod tests {
         assert!(!p.coverage_enabled(), "bc1_alpha is inert on BC7");
     }
 
-    /// Pin: `alpha_tested` replaces two copies of the same match (`coverage_enabled`, `ev_scope`'s `cutout`).
+    /// Pin: the alpha is tested for `cutout` and `cutout_blend` always, for `blend` only on a BC1 with 1-bit alpha, and
+    /// never for `data` and `remove`; `coverage_enabled` adds only the coverage mode. Every policy x `bc1_alpha` x
+    /// {BC1, BC7} combination, so a `bc1_alpha` requirement on `cutout`, or a missing one on `blend`, fails.
     #[test]
-    fn alpha_tested_matches_the_two_old_spellings() {
+    fn alpha_tested_over_the_whole_policy_flag_format_product() {
         let reg = crate::presets::PresetRegistry::builtin().unwrap();
         let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
-        for (policy, bc1_alpha, format, want) in [
-            (AlphaPolicy::Cutout, false, Format::Bc7, true),
-            (AlphaPolicy::CutoutBlend, false, Format::Bc1, true),
-            (AlphaPolicy::Blend, true, Format::Bc1, true),
-            (AlphaPolicy::Blend, false, Format::Bc1, false),
-            (AlphaPolicy::Blend, true, Format::Bc7, false),
-            (AlphaPolicy::Data, true, Format::Bc1, false),
-            (AlphaPolicy::Remove, true, Format::Bc1, false),
+        let mut cases = 0;
+        for policy in [
+            AlphaPolicy::Cutout,
+            AlphaPolicy::CutoutBlend,
+            AlphaPolicy::Blend,
+            AlphaPolicy::Data,
+            AlphaPolicy::Remove,
         ] {
-            p.alpha.policy = policy;
-            p.encoder.bc1_alpha = bc1_alpha;
-            p.format = format;
-            assert_eq!(p.alpha_tested(), want, "{policy:?} {bc1_alpha} {format:?}");
-            for mode in [CoverageMode::On, CoverageMode::Auto, CoverageMode::Off] {
-                p.mips.coverage = mode;
-                assert_eq!(
-                    p.coverage_enabled(),
-                    mode != CoverageMode::Off && want,
-                    "{policy:?} {bc1_alpha} {format:?} {mode:?}"
-                );
+            for bc1_alpha in [false, true] {
+                for format in [Format::Bc1, Format::Bc7] {
+                    let want = match policy {
+                        AlphaPolicy::Cutout | AlphaPolicy::CutoutBlend => true,
+                        AlphaPolicy::Blend => bc1_alpha && format == Format::Bc1,
+                        AlphaPolicy::Data | AlphaPolicy::Remove => false,
+                    };
+                    p.alpha.policy = policy;
+                    p.encoder.bc1_alpha = bc1_alpha;
+                    p.format = format;
+                    assert_eq!(p.alpha_tested(), want, "{policy:?} {bc1_alpha} {format:?}");
+                    for mode in [CoverageMode::On, CoverageMode::Auto, CoverageMode::Off] {
+                        p.mips.coverage = mode;
+                        assert_eq!(
+                            p.coverage_enabled(),
+                            mode != CoverageMode::Off && want,
+                            "{policy:?} {bc1_alpha} {format:?} {mode:?}"
+                        );
+                    }
+                    cases += 1;
+                }
             }
         }
+        assert_eq!(cases, 20);
     }
 
     #[test]

@@ -1760,8 +1760,9 @@ pub const UNKNOWN_SUFFIX: &str =
     "unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry";
 
 impl ResolvedJob {
-    /// A job with every optional part empty and every flag false: the base the construction paths override with
-    /// `..ResolvedJob::from_input(..)`. It names every field so a new one cannot be forgotten at a call site.
+    /// A job with every optional part empty and every flag false, for the construction paths to build on with
+    /// `..ResolvedJob::from_input(..)`. A path that omits a field of its own inherits the empty value here, so a field
+    /// added later needs each path checked.
     pub(crate) fn from_input(
         vin: &InputFile,
         set_key: &str,
@@ -3323,9 +3324,8 @@ const BC5_SHARED_READ: &str = "BC5 on a pbr_normal is read only by a shader that
 mod tests {
     use super::*;
 
-    /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral
-    /// (the CFG-INVALID fallback of `resolve_unhinted` needs a layering failure that `Engine::plan`'s up-front
-    /// validation prevents, so no test reaches it; it shares the constructor).
+    /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral,
+    /// including the CFG-INVALID fallback of `resolve_unhinted` (reached here with a registry that has no base).
     #[test]
     fn resolved_job_neutral_fields_on_every_construction_path() {
         use crate::overrides::NO_FILE_SCOPES;
@@ -3401,14 +3401,53 @@ mod tests {
         );
         assert_eq!(j.warnings[0].code, Code::InPackingInput);
 
+        assert!(!j.format_from_preset);
+
         let j = resolve_file(&ctx, &facts);
         neutral(&j, &input);
         assert_eq!(j.set_key, "k");
+        assert_eq!(j.status, JobStatus::Ready);
+        assert_eq!(j.provenance.get("category"), Some(&Provenance::Suggestion));
+        assert!(!j.format_from_preset);
+
+        // A preset that names the format: the flag follows it through the constructor's override.
+        let mut with_format = PresetRegistry::builtin().unwrap();
+        with_format
+            .add_toml("schema_version = 1\nid = \"fmtp\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n[subtypes.normal]\nformat = \"bc7\"\n")
+            .unwrap();
+        let j = resolve_file(
+            &ResolveCtx {
+                registry: &with_format,
+                preset: "fmtp",
+                ..ctx
+            },
+            &facts,
+        );
+        assert!(j.format_from_preset);
+
+        // A registry with no base profile cannot layer one: the CFG-INVALID fallback, from the same constructor.
+        let empty = PresetRegistry::default();
+        let bad = ResolveCtx {
+            registry: &empty,
+            ..ctx
+        };
+        let j = resolve_file(&bad, &facts);
+        neutral(&j, &input);
+        assert_eq!(j.set_key, "k");
+        assert!(!j.format_from_preset && j.provenance.is_empty());
+        assert_eq!(
+            j.status,
+            JobStatus::Error {
+                codes: vec![Code::CfgInvalid]
+            }
+        );
+        assert_eq!(j.warnings[0].code, Code::CfgInvalid);
 
         let w = Warning::new(Code::CfgInvalid, "x");
         let j =
             crate::pack::plan::recipe_error_job(&ctx, &input, "ks", Subtype::Diffuse, "rmaos", w);
         neutral(&j, &input);
+        assert!(!j.format_from_preset);
         assert_eq!(j.set_key, "ks");
         assert_eq!(
             j.status,

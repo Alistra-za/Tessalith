@@ -1058,6 +1058,7 @@ fn a_sub_types_inherited_profile_loses_exactly_the_two_weighting_keys() {
         .expect("the sub-type sets both")
         .encoder;
     assert_eq!(e.bc1_weights, None, "bc1_weights is stripped too");
+    assert!(!e.perceptual, "perceptual is back to its inherited false");
     assert_eq!(e.bc1_search, Bc1Search::Fast, "other encoder keys stay");
     assert_eq!(
         row(Subtype::Rmaos)
@@ -1103,6 +1104,7 @@ fn a_branch_inherited_profile_loses_exactly_the_two_weighting_keys() {
         .expect("the rule sets both")
         .encoder;
     assert_eq!(e.bc1_weights, None);
+    assert!(!e.perceptual, "perceptual is back to its inherited false");
     assert_eq!(e.bc1_search, Bc1Search::Fast, "other encoder keys stay");
     assert!(
         row.weighting_inherited.is_none(),

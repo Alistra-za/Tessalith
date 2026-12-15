@@ -104,8 +104,7 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
-    /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned; the
-    /// literals in `PlanView::build` set what their kind has.
+    /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned.
     fn inert(
         key: String,
         input: PathBuf,

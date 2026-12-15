@@ -35,7 +35,6 @@ fn open_dialog(m: AppModel) -> (Harness<'static, App>, String) {
     (h, id)
 }
 
-/// The set's stored `slot2`.
 fn slot2(h: &Harness<'static, App>, id: &str) -> Option<Value> {
     h.state()
         .0
@@ -49,7 +48,6 @@ fn slot2(h: &Harness<'static, App>, id: &str) -> Option<Value> {
         .map(|(_, v)| v.clone())
 }
 
-/// Opens Slot 2's combo and picks `choice`.
 fn pick(h: &mut Harness<'static, App>, choice: &str) {
     h.get_by_role_and_label(Role::ComboBox, "Slot 2 command")
         .click();
@@ -58,7 +56,6 @@ fn pick(h: &mut Harness<'static, App>, choice: &str) {
     h.run();
 }
 
-/// Slot 2's Path box typed with `text`.
 fn type_path(h: &mut Harness<'static, App>, text: &str) {
     let b = h.get_by_role_and_label(Role::TextInput, "Slot 2 path");
     b.focus();

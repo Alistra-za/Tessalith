@@ -117,7 +117,12 @@ mod tests {
             } else {
                 assert_eq!(got.to_bits(), want.to_bits(), "{r} {g} {b}");
             }
-            assert_eq!(luma(&[r, g, b, 1.0]).is_nan(), want.is_nan());
+            let wrapped = luma(&[r, g, b, 1.0]);
+            if want.is_nan() {
+                assert!(wrapped.is_nan());
+            } else {
+                assert_eq!(wrapped.to_bits(), want.to_bits(), "luma {r} {g} {b}");
+            }
         }
     }
 
