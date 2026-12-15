@@ -132,15 +132,15 @@ pub fn mip_chain(base: Cube, levels: usize) -> Vec<Cube> {
     chain
 }
 
-/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.22 x amount)`, `amount` clamped to 0..=1. The constant
-/// is fitted to the measured two-sided impulse half-width, source-mip filtering included, which the lobe's own
-/// half-width (`sqrt(0.36 x amount)`) misses by about 2x at every default style and face size (Note NU6).
+/// The roughness of the GGX lobe [`blur`] applies: `sqrt(0.12 x amount)`, `amount` clamped to 0..=1. The constant
+/// is fitted to the contrast and highlights real cubemaps kept under the Gaussian cone before it: matching the
+/// half-width alone (0.22) lost over a quarter of the contrast to the lobe's tails (Note NU6).
 pub fn blur_roughness(amount: f64) -> f32 {
-    (0.22 * amount.clamp(0.0, 1.0)).sqrt() as f32
+    (0.12 * amount.clamp(0.0, 1.0)).sqrt() as f32
 }
 
-/// A GGX lobe at roughness [`blur_roughness`], whose measured impulse half-width matches the Gaussian cone it
-/// replaced at each style's default face size (Note NU6). `amount` 0, negative or NaN returns the input.
+/// A GGX lobe at roughness [`blur_roughness`], which keeps about the contrast of the Gaussian cone it
+/// replaced (Note NU6). `amount` 0, negative or NaN returns the input.
 pub fn blur(c: &Cube, amount: f64) -> Cube {
     if amount.is_nan() || amount <= 0.0 {
         return c.clone();
@@ -393,7 +393,7 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0]
             }
         });
-        let b = blur(&c, 0.0008);
+        let b = blur(&c, 0.0008 * 0.22 / 0.12);
         let face = &b.faces[0];
         let mut worst = 0.0f32;
         for y in (0..n).step_by(97) {
@@ -444,7 +444,7 @@ mod tests {
     }
 
     /// Review I1: a tap that snapped to the texel centre inside a fixed radius made the black neighbour of an exposed
-    /// texel jump from code 0 to 255 between blur 0.00007681 and 0.00007682. Swept across the whole transition from
+    /// texel jump from code 0 to 255 within one step of the blur. Swept across the whole transition from
     /// the exact centre to the true tap, the neighbour's 8-bit code moves by at most 1 a step.
     #[test]
     fn a_tiny_blur_brightens_the_neighbour_of_an_exposed_texel_continuously() {
@@ -458,7 +458,7 @@ mod tests {
         let code = |amount: f64| {
             (blur(&c, amount).faces[0].at(1, 1)[0].clamp(0.0, 1.0) * 255.0).round() as i32
         };
-        let (lo, hi, steps) = (2e-5, 1.2e-4, 4000);
+        let (lo, hi, steps) = (3.6e-5, 2.2e-4, 4000);
         let mut prev = code(lo);
         let first = prev;
         for i in 1..=steps {
@@ -490,10 +490,10 @@ mod tests {
     #[test]
     fn blur_roughness_matches_the_hand_values() {
         for (amount, want) in [
-            (0.25, 0.055f64.sqrt()),
-            (1.0, 0.22f64.sqrt()),
-            (4.0, 0.22f64.sqrt()),
-            (0.1, 0.022f64.sqrt()),
+            (0.25, 0.03f64.sqrt()),
+            (1.0, 0.12f64.sqrt()),
+            (4.0, 0.12f64.sqrt()),
+            (0.1, 0.012f64.sqrt()),
         ] {
             let got = blur_roughness(amount);
             assert!(
@@ -503,79 +503,42 @@ mod tests {
         }
     }
 
-    /// Mean over both axes of the half-width of a centre texel's response: the angle between the two points where
-    /// it falls to half its peak, on either side of the peak, halved, in degrees.
-    fn impulse_hwhm_degrees(b: &Cube) -> f32 {
-        let n = b.size as i32;
-        let c = n / 2;
-        let d0 = super::super::cube_dir(0, c as u32, c as u32, b.size);
-        let mut total = 0.0;
-        for axis in 0..2 {
-            let at = |i: i32| {
-                if axis == 0 {
-                    ((c + i) as u32, c as u32)
-                } else {
-                    (c as u32, (c + i) as u32)
-                }
-            };
-            let idx: Vec<i32> = (1 - c..c).collect();
-            let r: Vec<f32> = idx
-                .iter()
-                .map(|&i| {
-                    let (x, y) = at(i);
-                    b.faces[0].at(x, y)[0]
-                })
-                .collect();
-            let angle = |j: usize| {
-                let (x, y) = at(idx[j]);
-                let d = super::super::cube_dir(0, x, y, b.size);
-                let dot = d[0] * d0[0] + d[1] * d0[1] + d[2] * d0[2];
-                dot.clamp(-1.0, 1.0).acos().to_degrees() * idx[j].signum() as f32
-            };
-            let peak = r.iter().copied().fold(0.0, f32::max);
-            let ipk = r.iter().position(|&v| v == peak).unwrap();
-            let mut right = angle(r.len() - 1);
-            for j in ipk..r.len() - 1 {
-                if r[j + 1] < 0.5 * peak {
-                    let f = (r[j] - 0.5 * peak) / (r[j] - r[j + 1]);
-                    right = angle(j) + f * (angle(j + 1) - angle(j));
-                    break;
-                }
-            }
-            let mut left = angle(0);
-            for j in (1..=ipk).rev() {
-                if r[j - 1] < 0.5 * peak {
-                    let f = (r[j] - 0.5 * peak) / (r[j] - r[j - 1]);
-                    left = angle(j) + f * (angle(j - 1) - angle(j));
-                    break;
-                }
-            }
-            total += (right - left) / 2.0;
-        }
-        total / 2.0
+    /// A dark gradient with a bright 2 to 8 degree light on each face: the content a cubemap's reflections live on.
+    fn lights(size: u32) -> Cube {
+        cube_from(size, |f, x, y| {
+            let d = super::super::cube_dir(f, x, y, size);
+            let lit = (0..6).any(|k| {
+                let at = dir_at(k, 0.3 + 0.08 * k as f32, 0.62 - 0.07 * k as f32);
+                let dot = d[0] * at[0] + d[1] * at[1] + d[2] * at[2];
+                dot > ((2.0 + 1.2 * k as f32).to_radians()).cos()
+            });
+            let v = if lit { 1.0 } else { 0.05 + 0.04 * d[2] };
+            [v, v, v, 1.0]
+        })
     }
 
-    /// The calibration of Note NU6: the two-sided half-width of a centre texel's response, as exported, against the
-    /// old Gaussian cone's measured 16.6 degrees (Vanilla Metal, amount 0.6, 32 px) and 9.6 (Room, 0.35, 128 px),
-    /// within 12%. The lobe's own analytic width (a roughness of `sqrt(0.36 x amount)`) measured twice these, from
-    /// source-mip filtering; the fit's worst default style (hd, 2.7 against 3.0) is not pinned here.
+    /// The calibration of Note NU6: a blurred cube keeps the contrast the Gaussian cone before it kept (its measured
+    /// standard deviation over the source's), within 12%.
     #[test]
-    fn the_blur_is_as_wide_as_the_old_gaussian_as_measured() {
-        for (amount, size, old) in [(0.6, 32u32, 16.6f32), (0.35, 128, 9.6)] {
-            let c = cube_from(size, |f, x, y| {
-                if (f, x, y) == (0, size / 2, size / 2) {
-                    [1.0; 4]
-                } else {
-                    [0.0, 0.0, 0.0, 1.0]
-                }
-            });
-            let w = impulse_hwhm_degrees(&blur(&c, amount));
+    fn the_blur_keeps_the_contrast_of_the_old_gaussian() {
+        let std = |c: &Cube| c.faces.iter().map(face_std).sum::<f32>();
+        for (style, size, amount, old) in OLD_CONTRAST {
+            let c = lights(size);
+            let got = std(&blur(&c, amount)) / std(&c);
+            eprintln!("{style}: {got:.4} against {old}");
             assert!(
-                (w - old).abs() < 0.12 * old,
-                "{size} px: {w} deg against {old}"
+                (got - old).abs() < 0.12 * old,
+                "{style}: {got} against {old}"
             );
         }
     }
+    const OLD_CONTRAST: [(&str, u32, f64, f32); 4] = [
+        ("vanilla_metal", 32, 0.6, 0.2975),
+        ("room", 128, 0.35, 0.4340),
+        ("eye", 256, 0.35, 0.4340),
+        ("hd", 512, 0.1, 0.7852),
+    ];
+
     #[test]
     fn blur_is_the_ggx_prefilter_at_the_mapped_roughness() {
         let c = arrow_cube(32);

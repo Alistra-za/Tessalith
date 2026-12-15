@@ -903,20 +903,33 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 
 ## Cubemap blur calibration (Note NU6)
 
-`cubemap.blur` is a GGX lobe at roughness `sqrt(0.22 x amount)`. The constant was fitted to the old Gaussian cone's measured impulse width, not to the analytic width of the lobe.
+`cubemap.blur` is a GGX lobe at roughness `sqrt(0.12 x amount)`. The constant was fitted so that a blurred cubemap keeps about the contrast and highlights it kept under the Gaussian cone Tessalith used up to 3.4.
 
-**Method.** One bright texel at the centre of a face on a black cube. The width is a half-width: half the angle between the two half-maximum crossings of the response around its peak, averaged over the two face axes, with the source-mip filtering the lobe reads included. The old cone was replayed in a scratch test on the same cubes.
+**Method.** Twelve vanilla-path cubemaps from a 1024 px pack, scaled to each style's face size and blurred in linear light by both. Every number compares sRGB luma over all six faces, GGX against the Gaussian: contrast is the ratio of standard deviations, highlights the ratio of the 99.9th percentiles, and the difference is RMS in 8-bit codes.
 
-**Why a measurement.** The lobe takes 16 importance samples a texel, and the ones in its tail read coarser source mips, which widens the response. With the analytic mapping (`0.36 x amount`) the measured width was 1.9 times the Gaussian's at every face size, so one constant fits all four styles.
+| Constant | Contrast | Highlights | Difference |
+|---|---|---|---|
+| 0.08 | 1.06 | 1.14 | 10.2 |
+| 0.10 | 0.99 | 1.08 | 8.2 |
+| **0.12** | **0.93** | **1.03** | **7.4** |
+| 0.14 | 0.88 | 0.99 | 7.6 |
+| 0.22 | 0.72 | 0.88 | 11.6 |
 
-| Style | Amount | Face | Old Gaussian | GGX, k = 0.19 | GGX, k = 0.22 (shipped) | Roughness |
-|---|---|---|---|---|---|---|
-| `vanilla_metal` | 0.6 | 32 | 16.6 deg | 13.2 | 15.0 (-10 %) | 0.363 |
-| `room` | 0.35 | 128 | 9.6 deg | 8.1 | 9.9 (+3 %) | 0.278 |
-| `eye` | 0.35 | 256 | 9.5 deg | 8.6 | 10.4 (+9 %) | 0.278 |
-| `hd` | 0.1 | 512 | 2.7 deg | 2.4 | 3.0 (+11 %) | 0.148 |
+0.12 has the smallest difference. Single cubemaps range from 0.88 to 1.06 in contrast; small lights on black (the eye cubemap) peak 26 % brighter than under the Gaussian, with a wider faint glow.
 
-k = 0.19 came from fitting a one-sided half-width, which read narrow when both crossings were measured. The test `the_blur_is_as_wide_as_the_old_gaussian_as_measured` pins `vanilla_metal` and `room` within 12 %. The lobe's far samples read coarser source mips (7 of 16 at a LOD above 0, the farthest at about 2.8), so alternating one-texel white and black columns on a 2048 face read about 0.6, not 1, for white even at a blur of 0.0008.
+**Why not the width.** Matching the half-width of one bright texel gave 0.22. That number ignores the tails, which hold much of a GGX lobe's light, so whole cubemaps came out flat. The lobe also takes 16 importance samples a texel, and the far ones read coarser source mips, which widens it further.
+
+On a cube of small lights over a dark gradient, the contrast kept against the unblurred cube is:
+
+| Style | Amount | Face | Old Gaussian | GGX at 0.12 | GGX at 0.22 |
+|---|---|---|---|---|---|
+| `vanilla_metal` | 0.6 | 32 | 0.298 | 0.298 | 0.200 |
+| `room` | 0.35 | 128 | 0.434 | 0.408 | 0.281 |
+| `eye` | 0.35 | 256 | 0.434 | 0.408 | 0.281 |
+| `hd` | 0.1 | 512 | 0.785 | 0.698 | 0.563 |
+
+The test `the_blur_keeps_the_contrast_of_the_old_gaussian` pins these within 12 %.
+
 ## Next step
 
 The owner rules on C1, C3 and a C2 default with these numbers. To try a setting yourself, put it under `[defaults]` in your project's `sdc.toml` (the example in [The verdict](#the-verdict)), convert, and compare the result in game; every mip key is listed in [Project config fields](../wiki/Project-Config-Fields.md#mipmaps).

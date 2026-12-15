@@ -131,7 +131,7 @@ These apply to the `cubemap` type (`_e` files and files under a `cubemaps` folde
 | `cubemap.face_rotate` | six of 0, 90, 180, 270 | `[0, 0, 0, 0, 0, 0]` | Clockwise turn per face, in the order +X, −X, +Y, −Y, +Z, −Z. Applied before the flip. Works on every layout. |
 | `cubemap.face_flip` | six of `"none"`, `"h"`, `"v"` | all `"none"` | `h` mirrors left-right, `v` flips top-bottom. |
 | `cubemap.vcross_negz_rotate` | `true`, `false` | `true` | Turn a vertical cross's bottom cell (−Z) by 180°. Other layouts ignore it. |
-| `cubemap.blur` | 0 to 1 | none (0) or the style's | GGX blur across the faces, at roughness `sqrt(0.22 x amount)`. |
+| `cubemap.blur` | 0 to 1 | none (0) or the style's | GGX blur across the faces, at roughness `sqrt(0.12 x amount)`. |
 | `cubemap.exposure` | −10 to 10 | 0 | Stops, in linear light. 1 doubles the light. |
 | `cubemap.brightness` | −1 to 1 | 0 | Added to each channel, on the game curve. |
 | `cubemap.contrast` | −1 to 1 | 0 | Scales around mid-grey by (1 + contrast), on the game curve. |
