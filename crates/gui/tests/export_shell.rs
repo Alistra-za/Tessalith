@@ -2914,6 +2914,39 @@ fn a_second_hand_edit_that_moves_an_output_never_exports_the_old_rows() {
     press_on_the_new_rows(&mut m, d.path());
 }
 
+/// Note NW8, review round 2: Review open on a clean project, no click armed. The focus return loads a hand edit that
+/// moves an output. A press before the plan lands writes nothing, also after Review is closed and opened again, and
+/// Review then lists the new rows; only a fresh press writes.
+#[test]
+fn a_focus_return_hand_edit_with_no_click_holds_review_over_a_reopen() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.open_review();
+    m.hold_plan_results = true;
+    move_a_by_hand(&toml);
+    assert_eq!(m.check_sources(), 1, "the focus return loads the edit");
+    let planning = Err(sdc_gui::model::review::REVIEW_PLANNING.to_string());
+    assert_eq!(m.review_gate(), planning);
+    m.export_from_review();
+    m.close_review();
+    m.open_review();
+    assert_eq!(
+        m.review_gate(),
+        planning,
+        "the hold outlives the Review instance"
+    );
+    m.export_from_review();
+    while m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/g/a.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
 /// Note NW8, review I1: the focus return loads a second hand edit while a click waits. The click goes to Review (ruling
 /// 3c-29); the plan that lands writes nothing.
 #[test]

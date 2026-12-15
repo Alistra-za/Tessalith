@@ -942,8 +942,14 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     }
                     // Note FL: the rows may be an edit's partial plan; a click waits for the full plan (rule 7.2).
                     if m.full_plan_pending() {
-                        ui.weak("Planning…")
-                            .on_hover_text("Export waits for the plan, then checks again");
+                        let held = gate
+                            .as_ref()
+                            .is_err_and(|why| why == crate::model::review::REVIEW_PLANNING);
+                        ui.weak("Planning…").on_hover_text(if held {
+                            "sdc.toml changed on disk. Press Export again once the new rows appear."
+                        } else {
+                            "Export waits for the plan, then checks again"
+                        });
                     }
                 });
             });

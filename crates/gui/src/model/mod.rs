@@ -1196,6 +1196,10 @@ pub struct AppModel {
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
     held_pins: Vec<(history::Follow, String)>,
+    /// Note NW8: the generation of the plan a hand edit of `sdc.toml` started. Until a plan of that generation or a
+    /// later one has landed, Review's rows are the old plan's and no Export press writes over them (`review_gate`).
+    /// Model state, so closing and opening Review does not end it.
+    review_hold: Option<u64>,
     /// Note NF4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
@@ -1642,6 +1646,7 @@ impl AppModel {
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),
+            review_hold: None,
             follow_ids: 0,
             reencode_follow: None,
             report_saving: false,
@@ -2197,8 +2202,8 @@ impl AppModel {
     /// Review's, and the armed write goes through `write_gate` (`settle_queued`) once nothing is pending.
     fn deliver_queued(&mut self, read: bool) {
         if !self.full_plan_pending() {
-            if let Some(r) = self.review.as_mut() {
-                r.replan_wait = false;
+            if self.review_hold.is_some_and(|g| self.generation >= g) {
+                self.review_hold = None;
             }
             if !self.plan_failed {
                 self.expand_scope_hosts();
@@ -3377,9 +3382,6 @@ impl AppModel {
                     self.replan();
                 }
                 self.open_review();
-                if hand_edited {
-                    self.hold_review_for_plan();
-                }
             } else if !hand_edited && self.export_scope().is_some() {
                 self.open_review();
             } else {
@@ -3388,9 +3390,6 @@ impl AppModel {
                     ..made_for
                 });
                 self.replan();
-                if hand_edited {
-                    self.hold_review_for_plan();
-                }
             }
             return;
         }
@@ -3502,9 +3501,6 @@ impl AppModel {
             self.export_after_plan = true;
             self.queued_intent = intent;
             self.replan();
-            if hand_edited {
-                self.hold_review_for_plan();
-            }
             return;
         }
         self.expand_scope_hosts();
@@ -3918,7 +3914,6 @@ impl AppModel {
             // goes to Review, which asks again over the new plan.
             if self.armed.take().is_some() && self.session.is_some() {
                 self.open_review();
-                self.hold_review_for_plan();
             }
         }
         n + usize::from(hand_edited)
@@ -3936,6 +3931,13 @@ impl AppModel {
                 .as_ref()
                 .is_some_and(ProjectDoc::changed_on_disk);
         if hand_edited {
+            if self.session.is_some() {
+                // Note NW8: every caller plans next. Until that plan lands Review's rows are the old plan's, so no
+                // press writes over them and a press queued before this edit is dropped.
+                self.review_hold = Some(self.generation + 1);
+                let queued = self.continue_after_plan.take();
+                self.intent_dropped(queued.is_some_and(|c| c.carries_intent()));
+            }
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
@@ -6547,6 +6549,7 @@ impl AppModel {
         let key = self.follow_id("preset");
         let pin = history::Follow::PresetPin {
             step: key.clone(),
+            preset: id.clone(),
             pairs,
         };
         self.follow.push((pin, key.clone()));
@@ -7003,18 +7006,19 @@ impl AppModel {
         self.disarm_write();
         self.continue_after_plan = None;
         self.reset_type_follow();
-        // Note NW8: a queued preset pin outlives the reload only when its switch is in the reloaded document.
-        let pins = self.take_pins();
-        let preset_before = self.project.as_ref().map(ProjectDoc::preset);
+        // Note NW8: a queued preset pin, held or not, outlives the reload when the switch it belongs to is the preset
+        // the reloaded document holds (the switch was saved).
+        let mut pins = self.take_pins();
+        pins.append(&mut self.held_pins);
         self.follow.clear();
-        self.held_pins.clear();
         self.reencode_follow = None;
         if let Some(p) = self.project.as_mut() {
             p.reload();
         }
-        if self.project.as_ref().map(ProjectDoc::preset) == preset_before {
-            self.follow.extend(pins);
-        }
+        let saved = self.project.as_ref().and_then(|p| p.preset());
+        self.follow.extend(pins.into_iter().filter(
+            |(f, _)| matches!(f, history::Follow::PresetPin { preset, .. } if *preset == saved),
+        ));
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }

@@ -63,9 +63,6 @@ pub struct Review {
     /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
     /// closing Review drops it, and so do opening it again for any other reason and another Export click.
     pub(crate) intent: Option<super::ExportIntent>,
-    /// Note NW8: a hand edit of `sdc.toml` started a plan under this Review. Its rows are the old plan's, so Export is
-    /// off until that plan lands (`deliver_queued` clears it); the user then presses Export over the new rows.
-    pub(crate) replan_wait: bool,
 }
 
 /// Note NW8: the gate's reason while Review waits for the plan a hand edit started.
@@ -1992,7 +1989,6 @@ impl AppModel {
             // Note NW8: the press was made over the old plan's rows; the new rows need their own press.
             self.intent_dropped(how.carries_intent());
             self.replan();
-            self.hold_review_for_plan();
             return;
         }
         if n > 0 && self.session.is_some() {
@@ -2003,16 +1999,10 @@ impl AppModel {
         self.run_continue(how);
     }
 
-    /// Note NW8: Review still shows the old plan while the plan a hand edit started is out (`review_gate`).
+    /// Note NW8: Review's rows are the plan before the one a hand edit started (`review_hold`), whether Review was
+    /// open before it, closed and opened again, or never closed; no Export press writes over them (`review_gate`).
     fn review_waits_for_plan(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.replan_wait) && self.full_plan_pending()
-    }
-
-    /// Note NW8: an open Review offers no Export until the plan a hand edit started has landed.
-    pub(super) fn hold_review_for_plan(&mut self) {
-        if let Some(r) = self.review.as_mut() {
-            r.replan_wait = true;
-        }
+        self.review_hold.is_some() && self.full_plan_pending()
     }
 
     /// `how` waits for the plan or scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose

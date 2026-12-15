@@ -619,6 +619,42 @@ fn a_reload_keeps_the_pin_of_a_saved_preset_switch() {
     pinned_bc1(&m, LO);
 }
 
+/// Note NW8: the saved switch's pin was set aside by a later, unsaved switch; the reload restores the saved preset and
+/// its pin, and drops the unsaved switch's.
+#[test]
+fn a_reload_restores_the_held_pin_of_the_saved_preset() {
+    let alt = HDR.replace("id = \"hdr\"", "id = \"alt\"");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR), ("alt", alt.as_str())]);
+    m.hold_plan_results = true;
+    m.set_preset(Some("hdr".into()));
+    m.save().unwrap();
+    m.set_preset(Some("alt".into()));
+    m.reload_documents();
+    assert_eq!(
+        preset_of(&m).as_deref(),
+        Some("hdr"),
+        "guard: the saved switch"
+    );
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut held = vec![];
+    while !held.iter().any(
+        |x| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == m.generation()),
+    ) {
+        m.poll();
+        held.extend(m.take_held());
+        assert!(Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in held {
+        m.handle_held(x);
+    }
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(pair(&m, HI), (Format::Bc6hUf16, ColorTag::NotApplicable));
+    pinned_bc1(&m, LO);
+}
+
 /// P1: switching the project to a preset whose diffuse is BC6H moves the 16-bit diffuse to BC6H and keeps the 8-bit
 /// one on its BC1, pinned in `[files]`, with a note. The switched project saves and reopens with the pin; one Undo
 /// takes back the switch and the pin together.
