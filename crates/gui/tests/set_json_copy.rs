@@ -591,7 +591,8 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
     );
     let cm = leaf.cm.unwrap();
     assert_eq!(cm.values.get("glossiness"), Some(&json!(50)));
-    assert_eq!(cm.values.get("disabled"), Some(&json!(true)));
+    // `disabled` is a control, like CM `export` and XPMF `pbr` (Note NS16).
+    assert_eq!(cm.values.get("disabled"), None);
     assert!(!cm.export, "leaf keeps its own export choice");
     for (k, v) in [
         ("match2", json!("landscape/leaf_n")),
@@ -601,6 +602,26 @@ fn every_group_copies_material_values_and_keeps_the_targets_own() {
     ] {
         assert_eq!(leaf.settings.get(k), Some(&v), "{k} is leaf's own");
     }
+}
+
+/// NS16: a complex material block with `disabled = true` offers no `disabled` row.
+#[test]
+fn copy_json_never_offers_the_disabled_control() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    m.set_cm_export(ROCK, true);
+    m.set_cm_value(ROCK, "glossiness", Some(json!(50)));
+    m.set_cm_value(ROCK, "disabled", Some(json!(true)));
+    idle(&mut m);
+    let rows = m.json_rows(ROCK);
+    assert!(
+        rows.iter().any(|r| r.key == "glossiness"),
+        "control: the block's real keys are offered"
+    );
+    assert!(
+        !rows.iter().any(|r| r.key == "disabled"),
+        "disabled is offered"
+    );
 }
 
 fn skin_colour(dir: &Path, name: &str) {
