@@ -3871,7 +3871,7 @@ fn slot_3s_reason_has_no_nested_parentheses() {
     use engine::codes::{Code, Warning};
     use sdc_gui::model::bottom::set_reasons;
     use sdc_gui::model::sets::{editor_cells, SlotKind};
-    const SLOT3: &str = "no Emissive / Skin, slot 3 (Assign…)";
+    const SLOT3: &str = "no Emissive, slot 3 (Assign…)";
     // A PBR set outside landscape/ draws a slot 3 card (rock01, PBR Landscape, draws none).
     let d = tempfile::tempdir().unwrap();
     let mut m = flat_parallax_wall(d.path());

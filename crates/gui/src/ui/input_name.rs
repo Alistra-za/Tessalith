@@ -722,7 +722,8 @@ pub fn picker(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, matching: bo
         };
         let chosen = slot;
         let mut all = json && ui.data(|d| d.get_temp(all_id)).unwrap_or(false);
-        let name = |n: u8| format!("Match {n} · {}", crate::model::sets::slot_name(true, n));
+        let names = v.slot_names();
+        let name = |n: u8| format!("Match {n} · {}", crate::model::sets::slot_name(Some(names), n));
         // (The Match menu is TruePBR-only, so the PBR names.)
         if json {
             let r = egui::ComboBox::from_id_salt(slot_id)

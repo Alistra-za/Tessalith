@@ -2075,8 +2075,8 @@ fn reason(v: &sets::SetView, p: &Problem, drawn: &[sets::SlotKind]) -> Reason {
     }
 }
 
-/// A slot label without its own closing parentheses, so the reason's "(Assign…)" is not nested: "Emissive / Skin
-/// (slot 3)" reads "Emissive / Skin, slot 3" (final fix wave A11).
+/// A slot label without its own closing parentheses, so the reason's "(Assign…)" is not nested: "Emissive
+/// (slot 3)" reads "Emissive, slot 3" (final fix wave A11).
 fn unnested(label: &str) -> std::borrow::Cow<'_, str> {
     match label.strip_suffix(')').and_then(|l| l.rsplit_once(" (")) {
         Some((name, inner)) => format!("{name}, {inner}").into(),

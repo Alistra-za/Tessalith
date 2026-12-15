@@ -129,8 +129,8 @@ fn the_set_editor_shows_slot_rows_alpha_and_slot_commands() {
         "Normal _n",
         "RMAOS",
         "Height _p",
-        "Emissive / Skin (slot 3)",
-        "Subsurface _s",
+        "Emissive (slot 3)",
+        "Subsurface / Coat diffuse (slot 8)",
         "Coat normal / Fuzz (slot 7)",
     ] {
         // The Matching header repeats the Diffuse/Normal slot names as its row labels.
@@ -1133,19 +1133,17 @@ fn a_sets_own_warnings_count_in_the_pill_badge() {
 /// M6 Track E spec §3.1 (Note U2): a `_coat` source in the Subsurface slot titles its card "Coat colour + strength".
 #[test]
 fn a_coat_source_titles_the_subsurface_card_coat_colour_and_strength() {
-    use sdc_gui::model::sets::{slot_label, SlotKind};
+    use sdc_gui::model::sets::{slot_label, SlotKind, SlotNames};
+    let pbr = |slot, key| slot_label(slot, key, SlotNames::Pbr);
     assert_eq!(
-        slot_label(SlotKind::Subsurface, "landscape/rock01_s.png"),
-        "Subsurface _s"
+        pbr(SlotKind::Subsurface, "landscape/rock01_s.png"),
+        "Subsurface / Coat diffuse (slot 8)"
     );
     assert_eq!(
-        slot_label(SlotKind::Subsurface, "landscape/rock01_Coat.png"),
+        pbr(SlotKind::Subsurface, "landscape/rock01_Coat.png"),
         "Coat colour + strength"
     );
-    assert_eq!(
-        slot_label(SlotKind::Diffuse, "landscape/rock01.png"),
-        "Diffuse"
-    );
+    assert_eq!(pbr(SlotKind::Diffuse, "landscape/rock01.png"), "Diffuse");
     let d = tempfile::tempdir().unwrap();
     let r = d.path().join("textures/landscape");
     std::fs::create_dir_all(&r).unwrap();
@@ -1162,7 +1160,9 @@ fn a_coat_source_titles_the_subsurface_card_coat_colour_and_strength() {
         .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
     h.run();
     h.get_by_label("Coat colour + strength");
-    assert!(h.query_by_label("Subsurface _s").is_none());
+    assert!(h
+        .query_by_label("Subsurface / Coat diffuse (slot 8)")
+        .is_none());
     // Final wave Group 2: the Output files line of that file takes the row's title, not the bare slot's name.
     h.get_by_label_contains("Output files").click();
     h.run();
@@ -1172,7 +1172,8 @@ fn a_coat_source_titles_the_subsurface_card_coat_colour_and_strength() {
         "the _coat output line reads as its row"
     );
     assert!(
-        h.query_by_label_contains("Subsurface _s: ").is_none(),
+        h.query_by_label_contains("Subsurface / Coat diffuse")
+            .is_none(),
         "no output line calls the _coat Subsurface"
     );
 }
@@ -1778,7 +1779,7 @@ fn slot_rows_line_up_label_thumb_file_and_format() {
 fn an_empty_slot_is_one_dim_row_with_assign() {
     let d = tempfile::tempdir().unwrap();
     let mut h = rows_harness(d.path(), 1200.0);
-    // Height _p, slot 3, slot 7 and Subsurface _s are empty in the fixture (K6).
+    // Height _p, slot 3, slot 7 and slot 8 are empty in the fixture (K6).
     assert_eq!(h.query_all_by_label("Assign…").count(), 4);
     let height = slot_rect(&h, "Height _p");
     let before = h.query_all_by_label("Height _p").count();
@@ -1823,7 +1824,7 @@ fn slot_commands_is_a_normal_button_after_the_rows() {
     let h = rows_harness(d.path(), 1200.0);
     let b = h.get_by_label("Slot commands…").rect();
     assert!(b.width() < 200.0, "not a full-width bar");
-    assert!(b.min.y > slot_rect(&h, "Subsurface _s").max.y);
+    assert!(b.min.y > slot_rect(&h, "Subsurface / Coat diffuse (slot 8)").max.y);
 }
 
 /// Note FI6: the top of the first slot row (the "Diffuse" card title in the centre, right of the Sets column).

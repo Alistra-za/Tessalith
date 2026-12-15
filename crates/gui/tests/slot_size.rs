@@ -235,13 +235,31 @@ fn an_unread_size_says_so() {
     }
 }
 
+/// `rock` with the widest rows: a pinned slot 8 (the longest title) and a fill of its own.
+fn fullest(dir: &Path) -> AppModel {
+    let mut m = rock(dir);
+    let packed = m
+        .items
+        .iter()
+        .find(|i| i.key.ends_with("rock01_rmaos"))
+        .expect("the packed output")
+        .key
+        .clone();
+    m.set_pack_fill(&packed, engine::config::RawMap::Specular, Some(200));
+    idle(&mut m);
+    m.set_slot_lock("landscape/rock01", 8, true).unwrap();
+    idle(&mut m);
+    m
+}
+
 /// Slot (its Match toggle at the right end, in no column of its own), thumbnail, File, Size, Alpha, Format, Status, under
 /// their headings, at every width and with a long file name; no control of a row overlaps another or the status dot.
 #[test]
 fn the_columns_stand_in_order_and_clear_of_each_other() {
-    for w in [1100.0, 1280.0, 1600.0] {
+    // 1520: the rows are just wide enough for one-line titles (`WIDE_ROWS`).
+    for w in [1024.0, 1100.0, 1280.0, 1520.0, 1600.0] {
         let d = tempfile::tempdir().unwrap();
-        let mut m = rock(d.path());
+        let mut m = fullest(d.path());
         m.set_alpha(ROCK, engine::config::AlphaPolicy::Blend);
         idle(&mut m);
         m.set_field(ROCK, "resize", json!("half"));
@@ -260,6 +278,12 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
             slot_alpha(&h),
             one(Role::ComboBox, "Diffuse format"),
         ];
+        use sdc_gui::ui::set_editor::{SIZE_MIN, SIZE_W};
+        let size_w = if w >= 1520.0 { SIZE_W } else { SIZE_MIN };
+        assert!(
+            (diffuse[3].width() - size_w).abs() <= 0.5,
+            "{w}: {diffuse:?}"
+        );
         for p in diffuse.windows(2) {
             assert!(p[0].max.x <= p[1].min.x, "{w}: {p:?} in order");
         }
@@ -270,9 +294,9 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
             "{w}: {diffuse:?}"
         );
         let longest = [
-            "Emissive / Skin (slot 3)",
+            "Emissive (slot 3)",
             "Coat normal / Fuzz (slot 7)",
-            "Subsurface _s",
+            "🔒 Subsurface / Coat diffuse (slot 8)",
         ]
         .map(|l| slot_rect(&h, l).max.x)
         .into_iter()
@@ -336,17 +360,7 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
 #[test]
 fn rows_min_is_what_the_fullest_rows_need() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock(d.path());
-    let packed = m
-        .items
-        .iter()
-        .find(|i| i.key.ends_with("rock01_rmaos"))
-        .expect("the packed output")
-        .key
-        .clone();
-    m.set_pack_fill(&packed, engine::config::RawMap::Specular, Some(200));
-    idle(&mut m);
-    let h = harness_at(m, 1100.0);
+    let h = harness_at(fullest(d.path()), 1100.0);
     let centre = sdc_gui::ui::centre_rect(&h.ctx)
         .unwrap()
         .intersect(h.ctx.content_rect());

@@ -402,9 +402,11 @@ pub(super) fn picker_options(
                         p.subtype,
                         Subtype::PbrNormal | Subtype::Rmaos | Subtype::CoatNormal
                     ));
+            // A profile does not know its set's shader, so slot 3 names both its maps.
+            let names = pbr.then_some(crate::model::sets::SlotNames::PbrUnpicked);
             std::iter::once(opt(json!("self"), "Own size"))
                 .chain((1..=8u8).map(|n| {
-                    let name = crate::model::sets::slot_name(pbr, n);
+                    let name = crate::model::sets::slot_name(names, n);
                     (json!(format!("slot{n}")), format!("Slot {n} · {name}"))
                 }))
                 .collect()

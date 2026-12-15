@@ -24,8 +24,8 @@ use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRo
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
     editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
-    slot_name, slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill,
-    SlotKind, SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
+    slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill, SlotKind,
+    SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
 use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
@@ -61,8 +61,9 @@ pub const SIZE_MIN: f32 = 92.0;
 
 /// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line.
 const SLOT_W: f32 = 108.0;
-/// The width of the rows from which no title wraps and the size combo has its full width.
-const WIDE_ROWS: f32 = 800.0;
+/// The width of the rows from which no title wraps and the size combo has its full width: what the fullest rows need
+/// with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
+const WIDE_ROWS: f32 = 830.0;
 
 const THUMB: f32 = 56.0;
 /// Owner A1-5 (Note DQ2): the hover of the packed row's title on an Advanced Skin set that keeps `_rmaos` because
@@ -914,7 +915,7 @@ fn link_only_rows_ui(
     }
     let writes = writes_entry(model, v);
     for LinkOnly { n, path } in rows {
-        let name = slot_name(v.json, n);
+        let name = v.slot_name(n);
         let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
         let cleared = path.is_empty();
         ui.push_id(("slot-link-only", v.id.as_str(), n), |ui| {
@@ -1359,7 +1360,7 @@ fn row(
                 let menu = ui
                     .push_id(assign_id, |ui| {
                         crate::look::menu_button_036(ui, "Assign…", |ui| {
-                            // C14: the slot label once ("Emissive / Skin (slot 3)").
+                            // C14: the slot label once ("Emissive (slot 3)").
                             bulk_menu(ui, v.slot_label(slot, ""), &model.slot_menu(&v.id, slot))
                         })
                     })

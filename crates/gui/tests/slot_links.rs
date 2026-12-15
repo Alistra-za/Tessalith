@@ -1491,7 +1491,7 @@ fn a_shared_slot_row_belongs_to_the_links_kind() {
     // no own slot-7 or slot-3 file on arch/leaf: `slot_row` alone keeps the card's first kind
     for (n, item, unlink) in [
         (7, "arch/silk_f.png", "Unlink Coat normal / Fuzz (slot 7)"),
-        (3, "arch/glow_g.png", "Unlink Emissive / Skin (slot 3)"),
+        (3, "arch/glow_g.png", "Unlink Emissive (slot 3)"),
     ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = no_albedo_pair_with(

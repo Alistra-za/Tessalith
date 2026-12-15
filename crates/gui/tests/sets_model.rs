@@ -4947,15 +4947,30 @@ fn the_json_panel_and_its_errors_belong_to_json_sets_only() {
 fn a_grass_diffuse_card_is_titled_complex_grass() {
     use engine::shader::Shader;
     assert_eq!(
-        card_title(SlotKind::Diffuse, "a.png", Some(Shader::ComplexGrass)),
+        card_title(
+            SlotKind::Diffuse,
+            "a.png",
+            Some(Shader::ComplexGrass),
+            SlotNames::Other
+        ),
         "Complex grass"
     );
     assert_eq!(
-        card_title(SlotKind::Diffuse, "a.png", Some(Shader::Landscape)),
+        card_title(
+            SlotKind::Diffuse,
+            "a.png",
+            Some(Shader::Landscape),
+            SlotNames::Other
+        ),
         "Diffuse"
     );
     assert_eq!(
-        card_title(SlotKind::Normal, "a.png", Some(Shader::ComplexGrass)),
+        card_title(
+            SlotKind::Normal,
+            "a.png",
+            Some(Shader::ComplexGrass),
+            SlotNames::Other
+        ),
         "Normal _n"
     );
 }
@@ -5143,29 +5158,132 @@ fn one_card_per_pgpatcher_slot_and_the_slot_7_card_holds_cnr_or_f() {
         assert!(three.clash.is_some());
         assert!(slot_clash_text(seven).unwrap().contains("slot 7"));
     }
-    assert_eq!(slot_label(SlotKind::Fuzz, "x/rock01_f.png"), SLOT7_CARD);
-    assert_eq!(slot_label(SlotKind::Coat, ""), SLOT7_CARD);
+    for names in [SlotNames::Pbr, SlotNames::PbrUnpicked, SlotNames::Other] {
+        assert_eq!(
+            slot_label(SlotKind::Fuzz, "x/rock01_f.png", names),
+            SLOT7_CARD
+        );
+        assert_eq!(slot_label(SlotKind::Coat, "", names), SLOT7_CARD);
+    }
 }
 
-/// Review fix: an empty slot 3 card is titled as slot 7's is, and "From another set" names both kinds of the slot.
+/// Notes AO, NZ5, NZ6 (owner: "Emissive/Skin ... should be more clear based on the shader chosen"): an empty slot 3 card
+/// names the map its set's shader reads, both without a pick; a filled one is its file's kind; a PBR set's slot 8 names
+/// both its maps, empty or filled. "From another set" says the same.
 #[test]
-fn slot_3_and_7_cards_name_both_kinds() {
-    assert_eq!(slot_label(SlotKind::Emissive, ""), SLOT3_CARD);
-    assert_eq!(SLOT3_CARD, "Emissive / Skin (slot 3)");
-    assert_eq!(
-        slot_label(SlotKind::Emissive, "x/rock01_g.png"),
-        "Emissive _g"
-    );
-    let d = tempfile::tempdir().unwrap();
-    let m = pbr_opened(d.path());
-    for (kind, both) in [
-        (SlotKind::Coat, "Coat _cnr or Fuzz _f"),
-        (SlotKind::Emissive, "Emissive _g or Skin _sk"),
+fn shared_slot_cards_are_named_by_the_shader() {
+    use engine::shader::Shader;
+    let pbr = SlotNames::of(Some(Shader::Pbr), true);
+    let skin = SlotNames::of(Some(Shader::AdvancedSkin), true);
+    let unpicked = SlotNames::of(None, true);
+    let other = SlotNames::of(Some(Shader::Default), false);
+    assert_eq!(SlotNames::of(Some(Shader::PbrLandscape), true), pbr);
+    const EIGHT: &str = "Subsurface / Coat diffuse (slot 8)";
+    for (names, three, eight) in [
+        (pbr, "Emissive (slot 3)", EIGHT),
+        (skin, "Skin (slot 3)", "Subsurface _s"),
+        (unpicked, "Emissive / Skin (slot 3)", EIGHT),
+        (other, "Emissive / Skin (slot 3)", "Subsurface _s"),
     ] {
-        let menu = m.slot_menu("landscape/rock01", kind);
-        let e = menu.iter().find(|e| e.label == "From another set").unwrap();
-        let why = e.disabled.clone().unwrap_or_default();
-        assert!(why.contains(both), "{why}");
+        for kind in [SlotKind::Emissive, SlotKind::SkinSk] {
+            assert_eq!(slot_label(kind, "", names), three, "{names:?}");
+        }
+        assert_eq!(
+            slot_label(SlotKind::Emissive, "x/rock01_g.png", names),
+            "Emissive _g"
+        );
+        assert_eq!(
+            slot_label(SlotKind::SkinSk, "x/rock01_sk.png", names),
+            "Skin _sk"
+        );
+        for key in ["", "x/rock01_s.png"] {
+            assert_eq!(
+                slot_label(SlotKind::Subsurface, key, names),
+                eight,
+                "{names:?}"
+            );
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    for (shader, named) in [
+        (
+            Shader::Pbr,
+            [
+                (SlotKind::Coat, "a Coat _cnr or Fuzz _f"),
+                (SlotKind::Emissive, "a Emissive _g"),
+                (
+                    SlotKind::Subsurface,
+                    "a Subsurface _s or Coat diffuse _coat",
+                ),
+            ],
+        ),
+        (
+            Shader::AdvancedSkin,
+            [
+                (SlotKind::Coat, "a Coat _cnr or Fuzz _f"),
+                (SlotKind::Emissive, "a Skin _sk"),
+                (SlotKind::Subsurface, "a Subsurface _s"),
+            ],
+        ),
+    ] {
+        m.set_shader("landscape/rock01", Some(shader));
+        idle(&mut m);
+        for (kind, want) in named {
+            let menu = m.slot_menu("landscape/rock01", kind);
+            let e = menu.iter().find(|e| e.label == "From another set").unwrap();
+            let why = e.disabled.clone().unwrap_or_default();
+            assert!(why.ends_with(want), "{shader:?}: {why}");
+        }
+    }
+}
+
+/// Note NZ5: the places that name an empty slot 3 and slot 8 agree, in a PBR and in an Advanced Skin set.
+#[test]
+fn a_sets_places_agree_on_its_slot_names() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    for (shader, three, eight) in [
+        (Shader::Pbr, "Emissive", "Subsurface / Coat diffuse"),
+        (Shader::AdvancedSkin, "Skin", "Subsurface _s"),
+    ] {
+        m.set_shader("landscape/rock01", Some(shader));
+        idle(&mut m);
+        let v = views(&m)
+            .iter()
+            .find(|v| v.id == "landscape/rock01")
+            .unwrap()
+            .clone();
+        for title in [
+            v.slot_label(SlotKind::Emissive, ""),
+            v.row_title(SlotKind::SkinSk, None),
+        ] {
+            assert_eq!(title, format!("{three} (slot 3)"), "{shader:?}");
+        }
+        // The card's strip of empty slots, whose letters and captions go by kind.
+        let third: Vec<SlotKind> = v
+            .empty
+            .iter()
+            .filter(|k| k.slot_number() == Some(3))
+            .copied()
+            .collect();
+        let want = if shader == Shader::Pbr {
+            SlotKind::Emissive
+        } else {
+            SlotKind::SkinSk
+        };
+        assert_eq!(third, [want], "{shader:?}");
+        assert_eq!(v.slot_text(SlotKind::Subsurface), eight, "{shader:?}");
+        assert!(v.slot_label(SlotKind::Subsurface, "").starts_with(eight));
+        assert_eq!(
+            v.row_title(SlotKind::Subsurface, Some("x/a_s.png")),
+            v.slot_label(SlotKind::Subsurface, "")
+        );
+        if v.json {
+            assert_eq!(v.slot_name(3), three, "{shader:?}");
+            assert_eq!(v.slot_name(8), eight, "{shader:?}");
+        }
     }
 }
 

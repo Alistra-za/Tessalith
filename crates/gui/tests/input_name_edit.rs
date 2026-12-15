@@ -448,15 +448,16 @@ fn the_match_menu_uses_the_sets_slot_names() {
     h.run();
     h.run();
     h.get_by_label("match6");
-    h.get_by_label("Match 3 · Emissive / Skin");
+    h.get_by_label("Match 3 · Emissive");
     h.key_press(Key::Escape);
     h.run();
     h.get_by_label("Slot commands…").click();
     h.run();
-    // The set editor's empty slot-3 card reads "Emissive / Skin (slot 3)"; the number is already in the text.
-    h.get_by_label("Slot 3 (Emissive / Skin)");
+    // The set editor's empty slot-3 card reads "Emissive (slot 3)"; the number is already in the text.
+    h.get_by_label("Slot 3 (Emissive)");
     h.get_by_label("Slot 6 (RMAOS)");
     h.get_by_label("Slot 7 (Coat normal / Fuzz)");
+    h.get_by_label("Slot 8 (Subsurface / Coat diffuse)");
 }
 
 /// Note FI17 (was the path lock's filter): the ▾ list and the live list show the paths under the folder before the

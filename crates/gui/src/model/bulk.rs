@@ -2607,9 +2607,12 @@ impl AppModel {
             action: MenuAction::FromAnotherSet,
             label: "From another set".into(),
             disabled: off.clone().or_else(|| {
-                links
-                    .is_empty()
-                    .then(|| format!("no other set has a {}", super::sets::slot_kinds_label(kind)))
+                links.is_empty().then(|| {
+                    format!(
+                        "no other set has a {}",
+                        super::sets::slot_kinds_label(kind, v.slot_names())
+                    )
+                })
             }),
         });
         moves.extend(links);
@@ -2710,7 +2713,10 @@ impl AppModel {
                 label: "From another set".into(),
                 disabled: off.clone().or_else(|| {
                     links.is_empty().then(|| {
-                        format!("no other set has a {}", super::sets::slot_kinds_label(kind))
+                        format!(
+                            "no other set has a {}",
+                            super::sets::slot_kinds_label(kind, v.slot_names())
+                        )
                     })
                 }),
             },

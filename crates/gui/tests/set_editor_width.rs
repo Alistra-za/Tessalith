@@ -258,15 +258,14 @@ fn a_blocked_subsurface_header_reads_its_reason_open_or_closed() {
     assert_eq!(beside(&h, "Subsurface"), reason, "opened by the user");
 }
 
-/// C14: the Assign… menu's header is the slot label, once ("Emissive / Skin (slot 3)", not "Slot 3: Emissive / Skin
-/// (slot 3)").
+/// C14: the Assign… menu's header is the slot label, once ("Emissive (slot 3)", not "Slot 3: Emissive (slot 3)").
 #[test]
 fn the_assign_menu_header_is_the_slot_label() {
     let d = tempfile::tempdir().unwrap();
     let (m, _) = rock_set(d.path());
     let mut h = harness(m, 1400.0);
     h.run();
-    let row = slot_rect(&h, "Emissive / Skin (slot 3)");
+    let row = slot_rect(&h, "Emissive (slot 3)");
     h.query_all_by_label("Assign…")
         .find(|n| (n.rect().center().y - row.center().y).abs() < 20.0)
         .expect("Assign… on the slot 3 row")
@@ -278,7 +277,7 @@ fn the_assign_menu_header_is_the_slot_label() {
         "the header repeats the slot number"
     );
     // The row's own label and the menu's header.
-    assert_eq!(h.query_all_by_label("Emissive / Skin (slot 3)").count(), 2);
+    assert_eq!(h.query_all_by_label("Emissive (slot 3)").count(), 2);
 }
 
 /// Review E24: a centre tab in front (Presets, Settings, JSON) does not take the set editor's floor, so the side

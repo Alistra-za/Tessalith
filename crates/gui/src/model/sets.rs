@@ -115,14 +115,6 @@ impl SlotKind {
             SlotKind::SkinDetail => "detail_n",
         }
     }
-    /// The slot's name without the number: `label`, but a shared slot names both kinds (as `slot_label`'s empty card).
-    pub fn short_label(self) -> &'static str {
-        match self.slot_number() {
-            Some(3) => "Emissive / Skin",
-            Some(7) => "Coat normal / Fuzz",
-            _ => self.label(),
-        }
-    }
     pub fn label(self) -> &'static str {
         match self {
             SlotKind::Diffuse => "Diffuse",
@@ -146,9 +138,57 @@ impl SlotKind {
 pub const DETAIL_NORMAL_HOVER: &str =
     "Community Shaders doesn't draw the projected detail normal in this build; it shows without CS.";
 
-/// The card title of `slot` holding item `key`: a `_coat` source in the Subsurface slot is the coat colour + strength
-/// (M6 Track E spec §3.1, DECISIONS Note U2), decided by the file name.
-pub fn slot_label(slot: SlotKind, key: &str) -> &'static str {
+/// Note NZ5: whose names a set's PGPatcher slots 3 and 8 take, from its shader: every place that names a slot asks
+/// `card` (or a function over it), so they agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotNames {
+    /// The PBR family: slot 3 is the emissive.
+    Pbr,
+    /// Advanced Skin: slot 3 is the `_sk`.
+    Skin,
+    /// A PBR set with no shader pick: slot 3 can be either.
+    PbrUnpicked,
+    Other,
+}
+
+impl SlotNames {
+    /// The names for `shader`, the set's pick or saved choice; without one, for a set that is `pbr` by its files.
+    pub fn of(shader: Option<Shader>, pbr: bool) -> Self {
+        match shader {
+            Some(s) if s.is_pbr_family() => Self::Pbr,
+            Some(Shader::AdvancedSkin) => Self::Skin,
+            None if pbr => Self::PbrUnpicked,
+            _ => Self::Other,
+        }
+    }
+
+    /// The card title of slot `n` where it is not a kind's own label: slots 3 and 7 hold two kinds (Note AO), and slot 8
+    /// of a PBR set the subsurface or the coat diffuse.
+    fn card(self, n: u8) -> Option<&'static str> {
+        match (n, self) {
+            (3, Self::Pbr) => Some("Emissive (slot 3)"),
+            (3, Self::Skin) => Some("Skin (slot 3)"),
+            (3, _) => Some(SLOT3_CARD),
+            (7, _) => Some(SLOT7_CARD),
+            (8, Self::Pbr | Self::PbrUnpicked) => Some(SLOT8_CARD),
+            _ => None,
+        }
+    }
+
+    /// `card` without its "(slot n)", else the kind's own label.
+    fn short(self, kind: SlotKind) -> &'static str {
+        kind.slot_number()
+            .and_then(|n| self.card(n))
+            .map_or(kind.label(), |c| {
+                c.rsplit_once(" (").map_or(c, |(name, _)| name)
+            })
+    }
+}
+
+/// The card title of `slot` holding item `key` (empty for an empty card) in a set that takes `names`: a `_coat` source
+/// in the Subsurface slot is the coat colour + strength (M6 Track E spec §3.1, DECISIONS Note U2), decided by the file
+/// name.
+pub fn slot_label(slot: SlotKind, key: &str, names: SlotNames) -> &'static str {
     let stem = Path::new(key)
         .file_stem()
         .unwrap_or_default()
@@ -157,19 +197,34 @@ pub fn slot_label(slot: SlotKind, key: &str) -> &'static str {
         Some((_, v)) if slot == SlotKind::Subsurface && v.role == VocabRole::CoatColour => {
             "Coat colour + strength"
         }
-        _ if slot.slot_number() == Some(7) => SLOT7_CARD,
-        _ if key.is_empty() && slot.slot_number() == Some(3) => SLOT3_CARD,
-        _ => slot.label(),
+        // A filled slot 3 is one kind: its own label.
+        _ if !key.is_empty() && slot.slot_number() == Some(3) => slot.label(),
+        _ => slot
+            .slot_number()
+            .and_then(|n| names.card(n))
+            .unwrap_or(slot.label()),
     }
 }
 
 /// Note AO: the one card of PGPatcher slot 7, which holds the coat normal `_cnr` or the fuzz `_f`.
 pub const SLOT7_CARD: &str = "Coat normal / Fuzz (slot 7)";
-/// Note AO: the empty card of PGPatcher slot 3, which holds the emissive `_g` or the Advanced skin `_sk`.
+/// Note AO: the empty card of PGPatcher slot 3 in a set whose shader does not say which of its kinds it holds, the
+/// emissive `_g` or the Advanced skin `_sk`.
 pub const SLOT3_CARD: &str = "Emissive / Skin (slot 3)";
+/// Note NZ6: the one card of PGPatcher slot 8 in a PBR set, which holds the subsurface `_s` or the coat diffuse `_coat`.
+pub const SLOT8_CARD: &str = "Subsurface / Coat diffuse (slot 8)";
 
-/// Note AO: the kinds a card of `slot`'s PGPatcher slot takes (`Coat _cnr or Fuzz _f` for slot 7).
-pub fn slot_kinds_label(slot: SlotKind) -> String {
+/// Note AO: the kinds `names` gives a card of `slot`'s PGPatcher slot (`Coat _cnr or Fuzz _f` for slot 7). A drop still
+/// takes every kind of the slot.
+pub fn slot_kinds_label(slot: SlotKind, names: SlotNames) -> String {
+    match (slot.slot_number(), names) {
+        (Some(3), SlotNames::Pbr) => return SlotKind::Emissive.label().into(),
+        (Some(3), SlotNames::Skin) => return SlotKind::SkinSk.label().into(),
+        (Some(8), SlotNames::Pbr | SlotNames::PbrUnpicked) => {
+            return format!("{} or Coat diffuse _coat", SlotKind::Subsurface.label())
+        }
+        _ => {}
+    }
     let kinds: Vec<&str> = SlotKind::ALL
         .iter()
         .filter(|k| k.shares_card(slot))
@@ -179,24 +234,29 @@ pub fn slot_kinds_label(slot: SlotKind) -> String {
 }
 
 /// Note FI11 (A15): slot `n` as the set editor's empty card names it, without the "(slot n)" its title adds (the Match
-/// menu and Slot commands say the number themselves). Slot 5 has no card: the cubemap. A vanilla set (`!pbr`) takes the
+/// menu and Slot commands say the number themselves). Slot 5 has no card: the cubemap. A vanilla set (`None`) takes the
 /// Meshes tab's name for the texture-set slot (`edit_slot_label`, read only; keep in step with nif_edit.rs).
-pub fn slot_name(pbr: bool, n: u8) -> &'static str {
-    if !pbr {
+pub fn slot_name(names: Option<SlotNames>, n: u8) -> &'static str {
+    let Some(names) = names else {
         return super::meshes::nif_edit::edit_slot_label(0, 0, 0, usize::from(n.max(1) - 1));
-    }
+    };
     match SlotKind::ALL.iter().find(|k| k.slot_number() == Some(n)) {
-        Some(k) => k.short_label(),
+        Some(k) => names.short(*k),
         None => "Cubemap",
     }
 }
 
 /// The card title of `slot` holding `key` in a set drawn by `shader`: a grass file in the Diffuse card is "Complex grass".
-pub fn card_title(slot: SlotKind, key: &str, shader: Option<Shader>) -> &'static str {
+pub fn card_title(
+    slot: SlotKind,
+    key: &str,
+    shader: Option<Shader>,
+    names: SlotNames,
+) -> &'static str {
     if slot == SlotKind::Diffuse && shader == Some(Shader::ComplexGrass) {
         return "Complex grass";
     }
-    slot_label(slot, key)
+    slot_label(slot, key, names)
 }
 
 /// One row of the Matching header, or one choice of its + menu (F1 spec §3.2): slot number, slot name, path (stored
@@ -782,13 +842,25 @@ impl SetView {
         }
     }
 
-    /// The slot's name in this set: `SlotKind::label`, but the Rmaos slot of an RFAOS set says RFAOS (Note HE1).
+    /// Whose names this set's slots take (Note NZ5): its shader's, the saved choice on a card with no pick yet.
+    pub fn slot_names(&self) -> SlotNames {
+        let pick = self.shader.as_ref().map(|p| p.shader);
+        SlotNames::of(pick.or(self.shader_choice), self.pbr)
+    }
+
+    /// The slot's name in this set: `SlotKind::label`, but the Rmaos slot of an RFAOS set says RFAOS (Note HE1) and a
+    /// PBR set's slot 8 both its maps.
     pub fn slot_text(&self, k: SlotKind) -> &'static str {
-        if k == SlotKind::Rmaos && self.rfaos {
-            "RFAOS"
-        } else {
-            k.label()
+        match k {
+            SlotKind::Rmaos if self.rfaos => "RFAOS",
+            SlotKind::Subsurface => self.slot_names().short(k),
+            _ => k.label(),
         }
+    }
+
+    /// [`slot_name`] for this set: the PBR names for a set that writes a PGPatcher entry.
+    pub fn slot_name(&self, n: u8) -> &'static str {
+        slot_name(self.json.then(|| self.slot_names()), n)
     }
 
     /// `slot_label` for this set: the Rmaos slot reads `slot_text`; the coat rule stays `slot_label`'s.
@@ -796,7 +868,7 @@ impl SetView {
         if slot == SlotKind::Rmaos {
             self.slot_text(slot)
         } else {
-            slot_label(slot, key)
+            slot_label(slot, key, self.slot_names())
         }
     }
 
@@ -806,7 +878,8 @@ impl SetView {
     pub fn row_title(&self, slot: SlotKind, item: Option<&str>) -> &'static str {
         match item {
             Some(item) if slot != SlotKind::Rmaos => {
-                card_title(slot, item, self.shader.as_ref().map(|p| p.shader))
+                let shader = self.shader.as_ref().map(|p| p.shader);
+                card_title(slot, item, shader, self.slot_names())
             }
             _ => self.slot_label(slot, ""),
         }
@@ -1044,12 +1117,18 @@ pub fn chip_letter(v: &SetView, k: SlotKind) -> String {
 /// Note JW1: resolve the empty slots once, after links and record fills, for each rebuilt card.
 fn finish_empty(views: &mut [SetView]) {
     for v in views {
+        let skin = v.slot_names() == SlotNames::Skin;
         for cell in view_row(v) {
             if matches!(slot_shown(v, cell.kind), SlotShown::Empty) {
+                // Note NZ5: an empty slot 3 is the `_sk`'s in an Advanced Skin set; `slot_row` keeps its first kind.
+                let kind = match cell.kind {
+                    SlotKind::Emissive if skin => SlotKind::SkinSk,
+                    k => k,
+                };
                 v.empty_line
                     .push_str(if v.empty.is_empty() { "Empty: " } else { ", " });
-                v.empty_line.push_str(&chip_letter(v, cell.kind));
-                v.empty.push(cell.kind);
+                v.empty_line.push_str(&chip_letter(v, kind));
+                v.empty.push(kind);
             }
         }
     }
