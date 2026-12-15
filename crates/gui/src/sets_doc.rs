@@ -561,8 +561,6 @@ fn fold_subject(subject: &str) -> String {
     subject.to_string()
 }
 
-/// Removes the entries `gone` matches. Only when the first one goes is the new first one tidied (`tidy_first`): a
-/// first entry that stays keeps its decor as written (final fix wave A5).
 fn push_intended(arr: &mut Array, key: &IntendedKey) {
     let mut t = toml_edit::InlineTable::new();
     t.insert("code", key.code.as_str().into());
@@ -585,6 +583,8 @@ fn push_intended(arr: &mut Array, key: &IntendedKey) {
     arr.push_formatted(v);
 }
 
+/// Removes the entries `gone` matches. Only when the first one goes is the new first one tidied (`tidy_first`): a
+/// first entry that stays keeps its decor as written (final fix wave A5).
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
     let first_gone = arr.get(0).is_some_and(&gone);
     arr.retain(|v| !gone(v));
@@ -3111,7 +3111,6 @@ mod tests {
         assert_eq!(s.f.text(), before);
     }
 
-    /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
     /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
     #[test]
     fn a_bulk_mark_is_one_edit_with_the_single_marks_text() {
