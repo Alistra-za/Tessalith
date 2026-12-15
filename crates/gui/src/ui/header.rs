@@ -409,9 +409,19 @@ pub fn elide_middle(path: &str, max_chars: usize) -> String {
 /// The header reserves the narrower rendered width of this form and the full path.
 pub fn readable_path(path: &str) -> String {
     let base = cut_base(path);
-    let Some((drive, rest)) = base.split_once(['\\', '/']) else {
+    // A UNC path's "drive" is `\\host\share`: the first two names after the double separator (Note NW11).
+    let split = if base.starts_with(r"\\") || base.starts_with("//") {
+        base[2..]
+            .match_indices(['\\', '/'])
+            .nth(1)
+            .map(|(i, _)| i + 2)
+    } else {
+        base.find(['\\', '/'])
+    };
+    let Some(split) = split else {
         return base.to_owned();
     };
+    let (drive, rest) = (&base[..split], &base[split + 1..]);
     let Some((_, leaf)) = rest.rsplit_once(['\\', '/']) else {
         return base.to_owned();
     };

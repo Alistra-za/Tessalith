@@ -267,6 +267,13 @@ fn readable_path_keeps_the_drive_and_the_last_folder() {
             r"C:\…\Landscape textures at full resolution",
         ),
         (r"C:\", r"C:\"),
+        (r"\\nas\share\mods\out", r"\\nas\share\…\out"),
+        ("//nas/share/mods/out", "//nas/share/…/out"),
+        (r"C:\a\b\c", r"C:\…\c"),
+        (r"\\nas\share\a\b\out\", r"\\nas\share\…\out"),
+        (r"\\nas\share", r"\\nas\share"),
+        (r"\\nas\share\out", r"\\nas\share\out"),
+        (r"\\nas\share\", r"\\nas\share"),
     ] {
         let readable = readable_path(path);
         assert_eq!(readable, expected, "{path}");

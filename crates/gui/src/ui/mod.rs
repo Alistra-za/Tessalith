@@ -294,15 +294,12 @@ pub fn draw_with_scan(
             floor = floor.max(set_editor::ROWS_MIN);
         }
         // Note HP: the editor's floor comes out of Textures first, then Sets.
-        let sets_room = {
+        let (sets_room, sets_least) = {
             let (hidden, collapsed) = Column::Sets.flags(&mut model.settings);
-            if !editor || *hidden || *collapsed {
-                columns::SETS_MIN
-            } else {
-                chosen_width(ui.ctx(), "sets")
-                    .unwrap_or(SETS_W)
-                    .max(columns::SETS_MIN)
-            }
+            (
+                sets_reserved(*hidden, *collapsed, editor, chosen_width(ui.ctx(), "sets")),
+                sets_reserved(*hidden, *collapsed, false, None),
+            )
         };
         // Note HP12: Textures' shrunk width rounds up to whole tile columns, the extra room coming from Sets.
         let textures_max = ui.available_width() - sets_room - floor;
@@ -310,7 +307,7 @@ pub fn draw_with_scan(
             ui,
             model.prefs.tile,
             textures_max,
-            ui.available_width() - columns::SETS_MIN - floor,
+            ui.available_width() - sets_least - floor,
         );
         column_panel(
             ui,
@@ -788,6 +785,20 @@ const TEXTURES_W: f32 = 380.0;
 /// (Note JJ2; 260 before the gutter).
 pub(crate) const SETS_W: f32 = 266.0;
 
+/// What the Sets column keeps of the row: nothing when hidden, its strip when collapsed, else its minimum, or the
+/// width it holds while the set editor needs room (Note NW11).
+fn sets_reserved(hidden: bool, collapsed: bool, editor: bool, chosen: Option<f32>) -> f32 {
+    if hidden {
+        0.0
+    } else if collapsed {
+        columns::STRIP_WIDTH
+    } else if !editor {
+        columns::SETS_MIN
+    } else {
+        chosen.unwrap_or(SETS_W).max(columns::SETS_MIN)
+    }
+}
+
 /// The width the user dragged panel `id` to (what `chosen_width_panel` stores), if any.
 fn chosen_width(ctx: &egui::Context, id: &str) -> Option<f32> {
     ctx.data_mut(|d| d.get_persisted::<f32>(panel_ids::chosen_width_id(id)))
@@ -824,5 +835,33 @@ pub(crate) fn chosen_width_panel(
     // egui stores the released width during `show`.
     if let Some(s) = PanelState::load(ui.ctx(), panel_id).filter(|_| released) {
         ui.data_mut(|d| d.insert_persisted(chosen, s.outer_rect.width()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Note NW11: a hidden Sets column keeps no room, a collapsed one its strip.
+    #[test]
+    fn sets_reserved_follows_the_columns_state() {
+        assert_eq!(sets_reserved(true, false, true, Some(300.0)), 0.0);
+        assert_eq!(
+            sets_reserved(false, true, true, Some(300.0)),
+            columns::STRIP_WIDTH
+        );
+        assert_eq!(
+            sets_reserved(false, false, false, Some(300.0)),
+            columns::SETS_MIN
+        );
+        assert_eq!(sets_reserved(false, false, true, Some(300.0)), 300.0);
+        assert_eq!(
+            sets_reserved(false, false, true, None),
+            SETS_W.max(columns::SETS_MIN)
+        );
+        assert_eq!(
+            sets_reserved(false, false, true, Some(10.0)),
+            columns::SETS_MIN
+        );
     }
 }

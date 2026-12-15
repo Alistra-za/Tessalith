@@ -497,6 +497,33 @@ fn a_texture_moved_to_scrolls_into_view() {
     assert_eq!(n(&h, "tex_299.png"), 0);
 }
 
+fn save_enabled(m: &AppModel) -> bool {
+    (actions::action("save").unwrap().enabled)(m)
+}
+
+/// Note NW11: Save is on for the user's unsaved edits or a pending migration, never for automatic recordings alone.
+#[test]
+fn save_ignores_automatic_recordings_and_follows_real_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::auto_project(d.path());
+    assert!(m.needs_write() && !m.save_pending(), "only automatic types");
+    assert!(!save_enabled(&m), "nothing of the user's to save");
+    support::set_type(&mut m, "other_unknown.png", "diffuse");
+    assert!(m.save_pending());
+    assert!(save_enabled(&m), "a real edit");
+}
+
+/// Note NW11: an edit stashed while the retry plan runs is still the user's: Save follows `unsaved`.
+#[test]
+fn save_stays_on_for_an_edit_stashed_by_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::auto_project(d.path());
+    support::set_type(&mut m, "other_unknown.png", "diffuse");
+    m.blame_sdc_toml_while_retrying("rejected by the engine");
+    assert_eq!(save_enabled(&m), m.unsaved());
+    assert!(m.unsaved() && save_enabled(&m), "the stashed edit counts");
+}
+
 #[test]
 fn a_disabled_action_does_not_run_from_its_key() {
     let d = tempfile::tempdir().unwrap();

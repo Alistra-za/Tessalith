@@ -169,6 +169,14 @@ fn assert_file_clean_and_reopen_silent(root: &Path, d: &Path) {
     assert!(lines(&again).is_empty(), "{:?}", lines(&again));
 }
 
+/// Note NW11: a pending migration alone turns the Save action on.
+#[test]
+fn the_save_action_is_on_for_a_pending_migration() {
+    let d = tempfile::tempdir().unwrap();
+    let (_root, m) = migrated_project(d.path());
+    assert!((sdc_gui::ui::actions::action("save").unwrap().enabled)(&m));
+}
+
 #[test]
 fn the_save_button_writes_a_project_whose_only_change_is_the_migration() {
     let d = tempfile::tempdir().unwrap();
