@@ -137,7 +137,8 @@ fn a_pitfall_does_not_stop_export_skipping_the_undecided_textures() {
     assert_eq!(skipped, m.undecided());
 }
 
-/// Was pbr_export.rs::proceeding_with_warnings_waits_for_a_plan_in_flight (audit 08f-2).
+/// Was pbr_export.rs::proceeding_with_warnings_waits_for_a_plan_in_flight (audit 08f-2). Note NW8: a press during the
+/// plan writes nothing; the press after it lands exports past the pitfall.
 #[test]
 fn an_export_with_a_pitfall_waits_for_a_plan_in_flight() {
     let d = tempfile::tempdir().unwrap();
@@ -147,11 +148,15 @@ fn an_export_with_a_pitfall_waits_for_a_plan_in_flight() {
     m.export_clicked();
     m.replan();
     m.export_from_review();
-    assert!(m.export_queued() && m.export.running.is_none());
+    assert!(!m.export_queued() && m.export.running.is_none());
+    idle(&mut m);
+    assert!(m.export.summary.is_none());
+    m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some());
 }
 
+/// Note NW8: a press during a plan writes nothing; the press on the settled plan skips the undecided textures (N3).
 #[test]
 fn export_from_review_waits_for_a_plan_in_flight() {
     let d = tempfile::tempdir().unwrap();
@@ -160,7 +165,10 @@ fn export_from_review_waits_for_a_plan_in_flight() {
     // A plan starts.
     m.decide_undecided_row(ROCK, Subtype::Diffuse);
     m.export_from_review();
-    assert!(m.export_queued() && m.export.running.is_none());
+    assert!(!m.export_queued() && m.export.running.is_none());
+    idle(&mut m);
+    assert!(m.export.summary.is_none());
+    m.export_from_review();
     idle(&mut m);
     let s = m
         .export
@@ -200,6 +208,7 @@ fn export_from_review_reruns_the_blocks() {
     assert!(m.review_gate().unwrap_err().starts_with("Fix "));
 }
 
+/// Note NW8: the press plans again for the changed source and writes nothing; the press over the new rows exports.
 #[test]
 fn export_from_review_plans_again_when_a_source_changed() {
     let d = tempfile::tempdir().unwrap();
@@ -209,11 +218,15 @@ fn export_from_review_plans_again_when_a_source_changed() {
     image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgba([9u8, 9, 9, 255]))
         .save(&p)
         .unwrap();
+    let g = m.generation();
     m.export_from_review();
-    assert!(m.export_queued());
+    assert!(m.generation() == g + 1 && !m.export_queued());
+    idle(&mut m);
+    assert!(m.export.summary.is_none());
+    assert!(m.items.iter().all(|i| !i.changed_on_disk));
+    m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some());
-    assert!(m.items.iter().all(|i| !i.changed_on_disk));
 }
 
 #[test]
@@ -241,8 +254,8 @@ fn opening_another_folder_closes_review_without_exporting() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    // A plan in flight, so the click below is queued.
-    m.replan();
+    // A scan-finished read pending, so the click below is queued (Note NW8: Review queues behind nothing else).
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(m.export_queued());
     let d2 = tempfile::tempdir().unwrap();
@@ -261,7 +274,7 @@ fn reload_closes_review_and_drops_its_queued_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.replan();
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(m.export_queued());
     m.reload_documents();
@@ -352,8 +365,8 @@ fn a_texture_without_a_sub_type_suggestion_stays_listed_and_undecided() {
 
 // ---- fix round 1
 
-/// A scan read that lands before the plan in flight (no scan DB: it lands at once, unchanged) never starts a queued
-/// Review export on the stale plan; the export waits for the plan.
+/// A scan read that lands before the plan in flight (no scan DB: it lands at once, unchanged) never starts a Review
+/// export on the stale plan. Note NW8: the press during the plan queues nothing, and the next press exports.
 #[test]
 fn a_scan_read_landing_before_the_plan_never_starts_a_queued_review_export() {
     let d = tempfile::tempdir().unwrap();
@@ -362,13 +375,18 @@ fn a_scan_read_landing_before_the_plan_never_starts_a_queued_review_export() {
     assert!(m.review.is_some());
     m.replan();
     m.export_from_review();
-    assert!(m.export_queued());
+    assert!(!m.export_queued());
     m.refresh_mesh_votes(false);
     assert!(
         m.export.running.is_none(),
         "started while a plan was in flight"
     );
-    assert!(m.export_queued());
+    idle(&mut m);
+    assert!(
+        m.export.summary.is_none(),
+        "the press during the plan wrote"
+    );
+    m.export_from_review();
     idle(&mut m);
     assert!(m.export.summary.is_some(), "exported on the settled plan");
 }
@@ -379,7 +397,7 @@ fn closing_review_drops_its_queued_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.replan();
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(m.export_queued());
     m.close_review();

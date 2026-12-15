@@ -940,13 +940,14 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             }
                         }
                     }
-                    // Note FL: the rows may be an edit's partial plan; a click waits for the full plan (rule 7.2).
+                    // Note NW8: Export writes only rows Review showed, so it is off while a plan runs; a scan-finished
+                    // read (AF4) is waited for.
                     if m.full_plan_pending() {
                         let held = gate
                             .as_ref()
                             .is_err_and(|why| why == crate::model::review::REVIEW_PLANNING);
                         ui.weak("Planning…").on_hover_text(if held {
-                            "sdc.toml changed on disk. Press Export again once the new rows appear."
+                            "The list is being planned again. Press Export once the new rows appear."
                         } else {
                             "Export waits for the plan, then checks again"
                         });

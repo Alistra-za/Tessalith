@@ -499,9 +499,10 @@ enum Continue {
     /// R3: Review's Export: the guards and the Review gate again, then the export (undecided textures skipped).
     /// Ruling 3c-35: `scope_rev` is the scope the user confirmed it for; a different one when it runs drops it.
     /// Note LY: `intent` is the overwrite Review held at the press, moved into this click, so dropping the click
-    /// drops its approvals.
+    /// drops its approvals. Note NW8: `plan` is the generation of the plan whose rows Review showed at the press.
     Review {
         scope_rev: u64,
+        plan: u64,
         nif_paths: Vec<PathBuf>,
         intent: Option<ExportIntent>,
     },
@@ -783,6 +784,8 @@ pub type AfterCommit = Box<dyn FnOnce(&mut AppModel)>;
 pub struct ExportPress {
     /// `AppModel::scope_rev` at the press.
     scope_rev: u64,
+    /// Note NW8: `AppModel::generation` at the press; Review's Export writes only while it is still the plan's.
+    plan: u64,
 }
 
 /// E3: the whole project's keyed header terms and the keys they were read under.
@@ -1196,10 +1199,6 @@ pub struct AppModel {
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
     held_pins: Vec<(history::Follow, String)>,
-    /// Note NW8: the generation of the plan a hand edit of `sdc.toml` started. Until a plan of that generation or a
-    /// later one has landed, Review's rows are the old plan's and no Export press writes over them (`review_gate`).
-    /// Model state, so closing and opening Review does not end it.
-    review_hold: Option<u64>,
     /// Note NF4 (final re-review R4): the follow-up merge keys handed out so far (`follow_id`), never reset.
     follow_ids: u64,
     /// Note FI3: a re-encode step's history merge key; the FC1 recording its settled plan makes joins that step.
@@ -1646,7 +1645,6 @@ impl AppModel {
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),
-            review_hold: None,
             follow_ids: 0,
             reencode_follow: None,
             report_saving: false,
@@ -2201,13 +2199,8 @@ impl AppModel {
     /// (audit 08f-1): an open dialog drops them all with one warning. Otherwise the export the user clicked wins, then
     /// Review's, and the armed write goes through `write_gate` (`settle_queued`) once nothing is pending.
     fn deliver_queued(&mut self, read: bool) {
-        if !self.full_plan_pending() {
-            if self.review_hold.is_some_and(|g| self.generation >= g) {
-                self.review_hold = None;
-            }
-            if !self.plan_failed {
-                self.expand_scope_hosts();
-            }
+        if !self.full_plan_pending() && !self.plan_failed {
+            self.expand_scope_hosts();
         }
         let (clicked, continued) = (
             std::mem::take(&mut self.export_after_plan),
@@ -3251,6 +3244,7 @@ impl AppModel {
     pub fn export_press(&self) -> ExportPress {
         ExportPress {
             scope_rev: self.scope_rev,
+            plan: self.generation,
         }
     }
 
@@ -3277,6 +3271,15 @@ impl AppModel {
             return true;
         }
         false
+    }
+
+    /// Note NW8: a Review Export press meets another plan than the one whose rows it was made over; nothing starts.
+    /// The note stays in the status line while Review shows the new rows (`status_note`), until the next press.
+    pub(super) fn plan_changed_dropped(&mut self) {
+        let note = "The plan changed. Check the list and press Export again.";
+        self.status_note = Some(note.into());
+        self.status_line = note.into();
+        self.messages.notify(messages::Severity::Warning, note);
     }
 
     /// Rulings 3c-35 and 3c-38: an Export confirmed for one scope meets another; nothing starts.
@@ -3338,9 +3341,8 @@ impl AppModel {
     /// - the source walk: a changed source plans again with a whole-project click armed (with what it was made
     ///   against at the click, ruling 3c-39), or opens the scoped Review. A hand edit of `sdc.toml`, with a session
     ///   open, always plans and arms the click again, under a scope too, so the write or Review follows the new plan;
-    ///   Review shows no Export until that plan lands (Note NW8). A click that already waited through its own replan
-    ///   never writes on a second change and arms no further plan for it: it opens Review, which for a hand edit is
-    ///   held for the plan that edit starts;
+    ///   Review shows no Export while a plan runs (Note NW8). A click that already waited through its own replan
+    ///   never writes on a second change and arms no further plan for it: it opens Review;
     /// - ONE fresh eligibility read (and, for a waiting click, the label's count), then the write or Review.
     fn write_gate(&mut self, waited: bool) {
         let armed = self.armed.take();
@@ -3828,6 +3830,7 @@ impl AppModel {
         match how {
             Continue::Review {
                 scope_rev,
+                plan,
                 nif_paths,
                 intent,
             } => {
@@ -3840,6 +3843,12 @@ impl AppModel {
                 // Ruling 3c-35: confirmed for one scope; the header's Review (or Export set) changed it meanwhile.
                 if scope_rev != self.scope_rev {
                     self.scope_moved_dropped();
+                    self.intent_dropped(carried);
+                    return;
+                }
+                // Note NW8: any plan since the press may have changed the rows it was made over.
+                if plan != self.generation {
+                    self.plan_changed_dropped();
                     self.intent_dropped(carried);
                     return;
                 }
@@ -3861,10 +3870,11 @@ impl AppModel {
                     }
                     return;
                 }
-                // Never on a stale plan, whoever calls: wait again for the plan or the scan read in flight.
-                if self.planning.is_some() || self.votes_pending.is_some() {
+                // AF4: a scan-finished read in flight may still start a plan, whoever calls.
+                if self.votes_pending.is_some() {
                     self.continue_after_plan = Some(Continue::Review {
                         scope_rev,
+                        plan,
                         nif_paths,
                         intent,
                     });
@@ -3931,13 +3941,6 @@ impl AppModel {
                 .as_ref()
                 .is_some_and(ProjectDoc::changed_on_disk);
         if hand_edited {
-            if self.session.is_some() {
-                // Note NW8: every caller plans next. Until that plan lands Review's rows are the old plan's, so no
-                // press writes over them and a press queued before this edit is dropped.
-                self.review_hold = Some(self.generation + 1);
-                let queued = self.continue_after_plan.take();
-                self.intent_dropped(queued.is_some_and(|c| c.carries_intent()));
-            }
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }

@@ -111,21 +111,45 @@ fn review_export_still_skips_what_is_undecided() {
     assert!(!d.path().join("export/textures/landscape/leaf.dds").exists());
 }
 
+/// Note NW8: a press while a decision's plan runs was made over rows without the decided texture, so it writes
+/// nothing, also once the plan lands; the next press writes it.
 #[test]
-fn review_export_after_a_row_waits_for_the_plan_of_that_decision() {
+fn review_export_during_the_plan_of_a_decision_writes_nothing_until_pressed_again() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
     m.decide_undecided_row(ROCK, Subtype::Diffuse);
-    // The decision's plan is in flight: Export does not export on the stale plan.
     m.export_from_review();
     assert!(m.export.running.is_none());
     idle(&mut m);
-    assert!(m.export.summary.is_some());
-    assert!(d
-        .path()
-        .join("export/textures/landscape/rock01.dds")
-        .exists());
+    let rock = d.path().join("export/textures/landscape/rock01.dds");
+    assert!(m.export.summary.is_none() && !rock.exists());
+    m.export_from_review();
+    idle(&mut m);
+    assert!(m.export.summary.is_some() && rock.exists());
+}
+
+/// Note NW8, review r2: Accept all suggestions makes undecided textures writable; a press before its plan lands writes
+/// none of them, and the next press does.
+#[test]
+fn a_press_during_accept_all_writes_nothing_until_pressed_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    answer_all_but_subtypes(&mut m);
+    m.export_clicked();
+    assert!(
+        listed(&m).contains(&ROCK.to_string()),
+        "guard: rock01 is undecided"
+    );
+    m.accept_all_suggestions();
+    m.export_from_review();
+    idle(&mut m);
+    let rock = d.path().join("export/textures/landscape/rock01.dds");
+    assert!(m.export.summary.is_none() && !rock.exists());
+    assert_eq!(m.undecided(), 0);
+    m.export_from_review();
+    idle(&mut m);
+    assert!(m.export.summary.is_some() && rock.exists());
 }
 
 #[test]

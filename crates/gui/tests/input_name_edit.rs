@@ -1003,7 +1003,8 @@ fn export_click_commits_the_field_and_runs() {
 }
 
 /// Note FC8 (supersedes CA14's refusal): Review's Export clicked while the input name box has focus commits the
-/// name, saves it and exports, in one click.
+/// name. Note NW8: the rows that press was made over did not show the new name, so it writes nothing; the next press,
+/// over the new rows, saves and exports.
 #[test]
 fn review_export_click_commits_the_field_and_runs() {
     for one_frame in [false, true] {
@@ -1018,6 +1019,21 @@ fn review_export_click_commits_the_field_and_runs() {
         assert!(h.state().0.review_gate().is_ok());
         focus(&mut h);
         clear_and_type(&mut h, "rock02");
+        let p = h.get_by_label(&text).rect().center();
+        press_release(&mut h, p, one_frame);
+        settle(&mut h);
+        settle(&mut h);
+        let m = &h.state().0;
+        assert_eq!(
+            m.input_name_of("landscape/rock02").as_deref(),
+            Some("textures/landscape/rock02"),
+            "{one_frame}: the press committed the name"
+        );
+        assert!(
+            m.export.running.is_none() && m.export.summary.is_none(),
+            "{one_frame}: the press over the old rows wrote nothing"
+        );
+        let text = m.review_button_text();
         let p = h.get_by_label(&text).rect().center();
         press_release(&mut h, p, one_frame);
         settle(&mut h);

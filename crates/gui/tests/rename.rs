@@ -285,6 +285,31 @@ fn pbr_leaf(dir: &Path) -> AppModel {
     m
 }
 
+/// Note NW8, review r2: Undo of a settled Rename outputs step under open Review restores the old DDS path. A press
+/// while the Undo's plan runs writes nothing, also once it lands; only a fresh press over the restored rows writes.
+#[test]
+fn a_review_press_during_the_undo_of_a_rename_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.click_item(ROCK, false, false);
+    m.run_menu(MenuAction::RenameOutputs);
+    dialog(&mut m).recipe.prefix = "big_".into();
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert!(output_of(&m, ROCK).ends_with("landscape/big_rock01.dds"));
+    m.open_review();
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    m.undo();
+    m.export_from_review();
+    idle(&mut m);
+    let rock = d.path().join("export/textures/pbr/landscape/rock01.dds");
+    assert!(m.export.summary.is_none() && !rock.exists());
+    assert!(m.review.is_some() && output_of(&m, ROCK).ends_with("landscape/rock01.dds"));
+    m.export_from_review();
+    idle(&mut m);
+    assert!(rock.exists());
+}
+
 #[test]
 fn outputs_mode_names_a_set_and_blocks_collisions_and_suffixes() {
     let d = tempfile::tempdir().unwrap();
