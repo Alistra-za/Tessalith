@@ -888,6 +888,22 @@ fn copying_with_no_field_focused_copies_the_selected_label() {
     assert_eq!(copied_texts(&h), ["Drop"]);
 }
 
+/// Note NX2: a button that takes the keyboard copies nothing, so the selected label still copies.
+#[test]
+fn copying_with_a_button_focused_copies_the_selected_label() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    select_the_heading(&mut h);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some(), "premise: focus");
+    assert!(!h.ctx.text_edit_focused(), "premise: not a text field");
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["Drop"]);
+}
+
 /// The project's edited document, as a test reads it.
 fn project_text(m: &AppModel) -> String {
     std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc.toml")).unwrap_or_default()

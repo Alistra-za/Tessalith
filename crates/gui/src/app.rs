@@ -550,7 +550,7 @@ impl eframe::App for SdcApp {
         }
         let ctx = ui.ctx().clone();
         // A selected label would copy after the focused field and replace its text on the system clipboard (Note NX2).
-        let typing = ctx.egui_wants_keyboard_input();
+        let typing = ctx.text_edit_focused();
         if typing && !self.was_typing {
             ctx.plugin::<egui::text_selection::LabelSelectionState>()
                 .lock()
