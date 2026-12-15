@@ -251,6 +251,23 @@ fn bad_size_disables_pack() {
 
 /// Note FC5: egui turns Enter or Space on a focused button into a click; on Pack that click starts nothing. A
 /// pointer click (`pack_writes_archives_and_shows_summary`) and an AccessKit click start it.
+/// Note NW1 guard: a bare `AppModel` (no app to release the Archives page) starts Pack at the click itself.
+#[test]
+fn a_bare_model_pack_click_still_starts_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut h = harness(ready(&input, &dest));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Pack").click();
+    h.run_steps(1);
+    assert!(
+        !matches!(h.state().pack_state(), PackState::Editing),
+        "the click starts Pack with no app frame"
+    );
+    run_until(&mut h, "the pack", is_done);
+}
+
 #[test]
 fn focused_pack_ignores_enter_and_space() {
     let d = tempfile::tempdir().unwrap();

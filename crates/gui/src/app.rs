@@ -73,6 +73,7 @@ pub struct SdcApp {
 
 impl SdcApp {
     pub fn new(mut model: AppModel) -> SdcApp {
+        model.pack.defer_start = true;
         model.refresh_known_paths();
         let mut meshes = crate::model::meshes::MeshesModel::new(
             model.scan_db.clone(),
@@ -856,6 +857,11 @@ impl eframe::App for SdcApp {
             self.model.centre_over_meshes = false;
             self.paused_mesh_focus = None;
             crate::ui::draw_with_scan(ui, &mut self.model, &mut self.state, Some(&mut self.meshes));
+        }
+        // The dialog draws in each view branch above; one take here covers all of them (Note NW1).
+        if std::mem::take(&mut self.model.pack.start_wanted) {
+            self.archives.release_folder(&self.model.pack.draft.dest);
+            self.model.start_pack();
         }
         // A "Open in Textures" click of this frame.
         self.route_3d(&ctx);

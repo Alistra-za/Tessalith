@@ -2597,6 +2597,175 @@ fn running_pack_keeps_frames_coming() {
     );
 }
 
+// ---- Note NW1: Pack releases the archive the Archives page holds in its destination ----
+
+/// An export folder of twelve 100 KiB payloads (not real DDS) whose bytes follow `seed`.
+fn pack_input(dir: &std::path::Path, seed: u64) -> std::path::PathBuf {
+    let input = dir.join("Mod");
+    for i in 0..12u64 {
+        let p = input.join(format!(r"textures\l\{i:02}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut x = (i + seed * 100).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let bytes: Vec<u8> = (0..102_400)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(p, bytes).unwrap();
+    }
+    input
+}
+
+fn pack_harness(input: std::path::PathBuf) -> app_harness::H {
+    app_data();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    app_harness::quiet(&mut h);
+    h
+}
+
+/// The dialog's Pack click, as a user makes it, to `dest` under `name`; returns the finished state.
+fn click_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) -> Result<(), String> {
+    use sdc_gui::model::PackState;
+    {
+        let m = &mut h.state_mut().model;
+        m.close_pack_result();
+        m.open_pack_dialog();
+        m.pack.draft.dest = dest.to_path_buf();
+        m.pack.draft.name = name.into();
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Pack")
+        .click();
+    step_until(h, "the pack", |a| {
+        matches!(a.model.pack_state(), PackState::Done(_))
+    });
+    match h.state().model.pack_state() {
+        PackState::Done(Ok(_)) => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+fn only_bsa(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "bsa"))
+        .collect();
+    assert_eq!(v.len(), 1, "premise: one archive in {dir:?}: {v:?}");
+    v.remove(0)
+}
+
+fn open_in_browse(h: &mut app_harness::H, path: std::path::PathBuf) {
+    use sdc_gui::model::archives::Browse;
+    h.state_mut().archives.open(path.clone());
+    step_until(
+        h,
+        "the archive",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == path.as_path()),
+    );
+}
+
+/// A second pack over the first's archive: Ok, and the file really was replaced.
+#[cfg(windows)]
+fn pack_again_replaces(h: &mut app_harness::H, dest: &std::path::Path, bsa: &std::path::Path) {
+    let before = std::fs::read(bsa).unwrap();
+    click_pack(h, dest, "Mod").unwrap();
+    assert_ne!(
+        std::fs::read(bsa).unwrap(),
+        before,
+        "the archive was replaced"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_releases_archive_open_in_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    pack_input(d.path(), 2);
+    pack_again_replaces(&mut h, &dest, &bsa);
+    assert!(matches!(
+        h.state().archives.browse,
+        sdc_gui::model::archives::Browse::Empty
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_releases_extract_result_archive() {
+    use sdc_gui::model::archives::Job;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let (dest, other) = (d.path().join("out"), d.path().join("other"));
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    click_pack(&mut h, &other, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    let a = &mut h.state_mut().archives;
+    a.extract_dest = Some(d.path().join("extracted"));
+    a.request_extract(vfs::archive::Scope::All);
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    // Browse moves to the other folder's archive; only the extract result holds the destination's.
+    open_in_browse(&mut h, only_bsa(&other));
+    pack_input(d.path(), 2);
+    pack_again_replaces(&mut h, &dest, &bsa);
+    assert!(matches!(h.state().archives.job, Job::Idle));
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_leaves_an_archive_open_in_another_folder() {
+    use sdc_gui::model::archives::Browse;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let (dest, other) = (d.path().join("out"), d.path().join("other"));
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &other, "Mod").unwrap();
+    let kept = only_bsa(&other);
+    open_in_browse(&mut h, kept.clone());
+    // A folder that does not exist yet cannot be compared, and counts as the archive's (as for Create).
+    std::fs::create_dir_all(&dest).unwrap();
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    assert!(
+        matches!(&h.state().archives.browse, Browse::Open(o) if o.archive.path() == kept.as_path()),
+        "the other folder's archive stays open"
+    );
+}
+
+/// Guard: each view draws the dialog, and the click starts Pack from any of them.
+#[test]
+fn pack_click_starts_pack_from_each_view() {
+    for view in ["textures", "archives", "meshes"] {
+        let d = tempfile::tempdir().unwrap();
+        let input = pack_input(d.path(), 1);
+        let mut h = pack_harness(input);
+        match view {
+            "archives" => enter_archives(&mut h),
+            "meshes" => {
+                header::set_meshes_view(&h.ctx, true);
+                app_harness::settle(&mut h, 3);
+            }
+            _ => {}
+        }
+        click_pack(&mut h, &d.path().join("out"), "Mod").unwrap_or_else(|e| panic!("{view}: {e}"));
+    }
+}
+
 // ---- Note IL4: extract from the Archives view (Task B3) ----
 
 const LONG_FOLDER: &str = r"D:\Modding\Staging\runneradmin\AppData\Local\Temp\a rather long folder name number 0\a rather long folder name number 1\mods\Landscape textures at full resolution";

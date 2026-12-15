@@ -3279,10 +3279,36 @@ impl ArchivesModel {
         self.start_create_with(exclude, exclude_except);
     }
 
+    /// Lets go of every handle this page holds on an archive in `dest` (or whose folder cannot be resolved): Browse is
+    /// closed, the open workers a newer open replaced are joined, and an Extract result of such an archive is
+    /// dismissed. A publish exclusively opens the copy it displaces, which fails while this app holds a handle (Note
+    /// NW1). A running Extract is not cancelled: Pack and Create then end with their own message.
+    pub fn release_folder(&mut self, dest: &Path) {
+        let shown = match &self.browse {
+            Browse::Open(o) => Some(o.archive.path()),
+            Browse::Opening(p) => Some(p.as_path()),
+            _ => None,
+        };
+        let lies_in = |p: &Path| {
+            p.parent()
+                .and_then(|f| same_folder(f, dest))
+                .unwrap_or(true)
+        };
+        if shown.is_some_and(lies_in) {
+            self.close_browse();
+        }
+        // Each was told to stop when a newer open replaced it; none may still hold its archive open.
+        for h in self.stale_open.drain(..) {
+            let _ = h.join();
+        }
+        if matches!(&self.job, Job::Extracted { request, .. } if lies_in(request.archive.path())) {
+            self.dismiss_result();
+        }
+    }
+
     /// Runs the draft with these leave-out and still-pack rules on the "archive-create" thread (the app passes the
     /// lists its save published, Note IQ7). Nothing starts while `create_problem` has a reason. Browse is closed first
-    /// when its archive lies in the destination (or either folder cannot be resolved): a publish cannot replace an
-    /// archive another handle holds open. The picked files go with this run.
+    /// when its archive lies in the destination (see `release_folder`). The picked files go with this run.
     pub fn start_create_with(&mut self, exclude: Vec<String>, exclude_except: Vec<String>) {
         if self.create_problem().is_some() {
             return;
@@ -3307,22 +3333,7 @@ impl ArchivesModel {
             exclude_except,
             exclude_files: d.exclude_files.clone(),
         };
-        let shown = match &self.browse {
-            Browse::Open(o) => Some(o.archive.path()),
-            Browse::Opening(p) => Some(p.as_path()),
-            _ => None,
-        };
-        if shown.is_some_and(|p| {
-            p.parent()
-                .and_then(|f| same_folder(f, &options.dest))
-                .unwrap_or(true)
-        }) {
-            self.close_browse();
-        }
-        // Each was told to stop when a newer open replaced it; none may still hold its archive open.
-        for h in self.stale_open.drain(..) {
-            let _ = h.join();
-        }
+        self.release_folder(&options.dest);
         self.cancel_survey();
         self.create.exclude_files.clear();
         self.exclude_note = None;

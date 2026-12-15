@@ -100,7 +100,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     }
     match act {
         Some(Act::Close) => model.close_pack_result(),
-        Some(Act::Pack) => model.start_pack(),
+        Some(Act::Pack) => model.pack_clicked(),
         Some(Act::Cancel) => model.cancel_pack(),
         Some(Act::OpenFolder) => model.open_pack_folder(),
         Some(Act::Pick { input }) => {
