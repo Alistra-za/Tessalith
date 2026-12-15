@@ -484,7 +484,7 @@ pub fn parse_set(s: &str) -> Result<SetOverride, String> {
     let (key, raw) = s
         .split_once('=')
         .ok_or_else(|| format!("--set '{s}': expected <field>=<value>"))?;
-    let value = parse_value(raw.trim());
+    let mut value = parse_value(raw.trim());
     if non_finite(&value) {
         return Err(format!("--set '{s}': not a finite number"));
     }
@@ -567,6 +567,10 @@ pub fn parse_set(s: &str) -> Result<SetOverride, String> {
     } else {
         return Err(format!("--set '{s}': unknown field '{key}'"));
     };
+    // `1010` parses as a number, but `channels.swizzle` is a string (Note NW3).
+    if field == "channels.swizzle" && value.is_number() {
+        value = Value::String(raw.trim().to_string());
+    }
     // A sub-type decides the whole profile, so a misspelt one must not be ignored.
     if field == "subtype" && value.as_str().and_then(Subtype::from_id).is_none() {
         return Err(format!("--set '{s}': unknown type '{raw}'"));
@@ -648,6 +652,24 @@ mod tests {
             );
         }
         assert!(parse_set("subtype:skin_rfaos.format=bc7").is_ok());
+    }
+
+    #[test]
+    fn all_digit_swizzles_stay_strings() {
+        for s in ["1111", "1000", "1110", "1010"] {
+            let o = parse_set(&format!("channels.swizzle={s}")).unwrap();
+            assert_eq!(o.value, Value::String(s.into()), "{s}");
+            let spec: crate::config::ChannelSpec = serde_json::from_value(serde_json::json!({
+                "swizzle": o.value,
+                "flip_green": false,
+                "reconstruct_z": false,
+                "grayscale_source": "r",
+            }))
+            .unwrap();
+            assert_eq!(spec.swizzle.as_deref(), Some(s));
+        }
+        let f = parse_set("file:**/x.png.channels.swizzle=1010").unwrap();
+        assert_eq!(f.value, Value::String("1010".into()));
     }
 
     const ROOT: &str = "C:/proj/textures";

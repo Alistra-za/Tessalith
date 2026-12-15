@@ -99,6 +99,17 @@ pub struct DilateArgs {
     /// Replace an existing image (never an input of this run or the --mask file).
     #[arg(long)]
     pub overwrite: bool,
+    /// How to fill every input, whatever its name says.
+    #[arg(long, value_enum)]
+    pub kind: Option<DilateKind>,
+}
+
+/// `sdc dilate --kind`: colour is filled in linear light, a normal map renormalised, data as stored.
+#[derive(Clone, Copy, ValueEnum)]
+pub enum DilateKind {
+    Colour,
+    Normal,
+    Data,
 }
 
 #[derive(Args)]

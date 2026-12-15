@@ -90,8 +90,8 @@ An **amber border** means the texture still needs an answer (a Medium or Low typ
 |---|---|
 | What kind of texture is this? | Likely-type buttons, a type dropdown and **Confirm** ([below](#picking-the-type)). |
 | What does the alpha channel mean? | An **Alpha** row with its dropdown set to the proposal, which the rows below already follow, and **Confirm**. Pick another, or Confirm the proposal. <!-- D:FM35 --> |
-| "IN-GREEN-UNSTATED" on a plain `_normal` | The map converts as DirectX. **Treat as OpenGL (flip green)** for an OpenGL map; **Treat as DirectX** undoes it. |
-| A blocking warning | **Acknowledge for this texture**, or **Drop the alpha anyway** when the format discards a varying alpha you confirmed: the export writes it without alpha. |
+| "IN-GREEN-UNSTATED" on a plain `_normal` | The map converts as DirectX. **Treat as OpenGL (flip green)** for an OpenGL map; **Treat as DirectX** then writes DirectX, which also wins over a preset or rule. A DirectX you set reads "Green: DirectX (set here)" with **Clear**. <!-- D:NS8 --> |
+| A blocking warning | **Acknowledge for this texture**, or **Drop the alpha anyway** when the format discards a varying alpha you confirmed: the export writes it without alpha. When a setting fixes it, **Go to {setting}** opens that row, and its group has a red dot. <!-- D:NS7 --> |
 | A type the mode doesn't have | A type dropdown and **Confirm**. No **Acknowledge**: it couldn't lift this one. <!-- D:JF3 --> |
 
 Each answer is a field value or an `allow` code on the file's `[files]` entry, and always wins over a suggestion. A field the target or the type fixes is greyed with the reason (a field lock, not a pin or a PGPatcher lock).
@@ -108,7 +108,7 @@ A button shows only a type the mode offers for this texture. A button, like the 
 
 ### When a choice makes a new set
 
-When a type you choose (a button or **Confirm** on one texture, **Apply** on several) makes its own set for a lone file, **Messages** gets one Info line once the plan settles, and the status line reads "New set {id}: see Messages." or "{k} new sets: see Messages." The line reads "{file} is now {type}. New set {id} (1 texture)." (or "({n} textures)."), or for several "2 new sets: {a} and {b}.", "3 new sets: {a}, {b} and {c}." or "{k} new sets: {a}, {b}, {c} and {m} more." Its **Show** selects the first set's card, clearing a Sets filter that hides it and unfolding its group; in another project or once the set is gone it is off with "That set is no longer listed". A partial plan says nothing; Undo, redo, an open, a cancelled open and a failed plan drop a waiting line. <!-- D:LM6 -->
+When a type you choose (a button or **Confirm** on one texture, **Apply** on several) makes its own set for a lone file, **Messages** gets one Info line once the plan settles, and the status line reads "New set {id}: see Messages." or "{k} new sets: see Messages." The line reads "{file} is now {type}. New set {id} (1 texture)." (or "({n} textures)."), or for several "{k} new sets: {a}, {b}, {c} and {m} more." Its **Show** selects the first set's card, clearing a Sets filter that hides it and unfolding its group; in another project or once the set is gone it is off with "That set is no longer listed". <!-- D:LM6 -->
 
 ### Alpha from the meshes
 
@@ -161,6 +161,6 @@ Each edit becomes a `[files."<path>"]` entry in `sdc.toml`, keyed by the path re
 
 Unsaved edits put a dot in the window title until **Save** (**Ctrl+S**); Export saves first. If `sdc.toml` changed on disk while you have unsaved edits, saving asks for **Reload from disk** or **Overwrite with my changes**.
 
-**Encoding follows type.** A format or tag the texture's type doesn't allow never stays: on a type change, an open, an undo, in a pinned slot too. Your format is reset so the type's default applies; if that default isn't allowed either (a preset or rule gives it), the best format the type allows is set, usually BC7. An Info row in Problems says which, with **Undo this change** when your edit caused it. A project that needed it opens unsaved, so **Save** writes the fix.
+**Encoding follows type.** A format or tag the texture's type doesn't allow is fixed on a type change and on an open, in a pinned slot too. Your format is reset so the type's default applies; if that default isn't allowed either (a preset or rule gives it), the best format the type allows is set, usually BC7. An Info row in Problems says which, with **Undo this change** when your edit caused it. A project that needed it opens unsaved, so **Save** writes the fix. Ctrl+Z takes such a fix back, and it stays undone until you change the texture's type, format or DDS tag, or open the project again. <!-- D:NS12 -->
 
 **Grey maps are BC4 or R8.** Every Grayscale map (envmask, height, model-space specular, skin `_sk`, projected noise, gray) is offered and kept as BC4 or R8 only: in the Format row, the slot combo, bulk edits, Copy settings and the Presets tab. The CLI still writes what `sdc.toml` says.

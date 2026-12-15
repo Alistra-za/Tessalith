@@ -262,12 +262,13 @@ impl AnalysisCache {
         hints: AnalyseHints,
         analysis: Analysis,
         info: SourceInfo,
+        thumb: Option<Arc<Thumbnail>>,
     ) {
         let e = PackEntry {
             analysis,
             info,
             non_gray: vec![],
-            thumb: None,
+            thumb,
             hints,
         };
         lock(&self.packs).insert(key, e);
@@ -299,8 +300,13 @@ impl AnalysisCache {
     pub fn thumbnail_of(&self, path: &Path) -> Option<Arc<Thumbnail>> {
         lock(&self.files).get(path).and_then(|e| e.thumb.clone())
     }
-    /// The job's thumbnail: its packed image's for a packed job, else its source's.
+    /// The job's thumbnail: the filled image's for a filled job (Note NW4), its packed image's for a packed job, else
+    /// its source's.
     pub fn thumbnail(&self, job: &ResolvedJob) -> Option<Arc<Thumbnail>> {
+        if let Some(fill) = &job.fill {
+            let key = fill_cache_key(&job.input, job.source, fill, &job.profile)?;
+            return lock(&self.packs).get(&key).and_then(|e| e.thumb.clone());
+        }
         match &job.pack {
             Some(pk) => {
                 let key = pack_cache_key(pk)?;

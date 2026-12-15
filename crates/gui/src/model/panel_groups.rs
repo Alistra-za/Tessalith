@@ -475,13 +475,22 @@ pub fn groups_with_problems(rows: &[Problem]) -> BTreeSet<PanelGroup> {
 }
 
 /// [`groups_with_problems`] with each group's worst level (`Level` orders Blocks first). A row counts for its code and
-/// for the codes it also names (TPC-T5-3), as `panel_problem_rows` treats them as part of the row.
-pub fn problem_levels(rows: &[Problem]) -> BTreeMap<PanelGroup, Level> {
+/// for the codes it also names (TPC-T5-3), as `panel_problem_rows` treats them as part of the row. The panel passes its
+/// rows and its Decide rows together (Note NS7): a blocking code the Undecided card names marks its group too.
+pub fn problem_levels<'a>(
+    rows: impl IntoIterator<Item = &'a Problem>,
+) -> BTreeMap<PanelGroup, Level> {
     let mut out: BTreeMap<PanelGroup, Level> = BTreeMap::new();
     for p in rows {
         for c in p.code.iter().chain(p.also.iter()) {
             if let Some(g) = fix_field(c.as_str()).and_then(panel_group) {
-                let worst = out.get(&g).map_or(p.level, |l| (*l).min(p.level));
+                // A Decide row is a blocker the user answers: its group's mark is the red blocker dot (LQ3).
+                let level = if p.level == Level::Decide {
+                    Level::Blocks
+                } else {
+                    p.level
+                };
+                let worst = out.get(&g).map_or(level, |l| (*l).min(level));
                 out.insert(g, worst);
             }
         }

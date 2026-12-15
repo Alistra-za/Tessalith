@@ -1120,3 +1120,78 @@ fn collapse_pbr(h: &mut Harness<'static, AppModel>) {
     h.get_by_label("PBR / Community Shaders").click();
     h.run();
 }
+
+/// Note NS11: the Presets editor's Format combo names the format alone and a DDS tag row beside it carries the tag;
+/// a Format pick writes the pair the type allows (the current tag where the format takes it).
+#[test]
+fn presets_keep_the_srgb_unorm_choice() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    h.get_by_label("Diffuse — BC7 · linear").click();
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "DDS tag");
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    assert!(
+        h.query_by_label("BC1 · linear").is_none(),
+        "bare names only"
+    );
+    h.get_by_label("BC1").click();
+    h.run();
+    let field = |h: &mut egui_kittest::Harness<'_, AppModel>, f: &str| {
+        h.state_mut().presets_model().field(Subtype::Diffuse, f)
+    };
+    assert_eq!(field(&mut h, "format"), Some(serde_json::json!("bc1")));
+    assert_eq!(field(&mut h, "color.tag"), Some(serde_json::json!("unorm")));
+}
+
+/// Note NS11 (review I3): a preset that owns both Format and DDS tag has one reset, on Format, which drops both; the
+/// DDS tag row has none, so no reset leaves BC7 inheriting the BC6H base's `n/a`.
+#[test]
+fn the_dds_tag_reset_never_leaves_an_invalid_inherited_pair() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("hdr.toml"),
+        "schema_version = 1\nid = \"hdr\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+         [subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("derived.toml"),
+        "schema_version = 1\nid = \"derived\"\nversion = \"1.0.0\"\nbase = \"hdr\"\n",
+    )
+    .unwrap();
+    let mut m = with_folder(d.path());
+    m.presets_model().select("derived");
+    m.presets_model().set_field(
+        Subtype::Diffuse,
+        "format",
+        serde_json::json!(["bc7", "unorm"]),
+    );
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    h.get_by_label("Diffuse — BC7 · linear").click();
+    h.run();
+    let line = |h: &egui_kittest::Harness<'_, AppModel>, name: &str| {
+        let y = h
+            .get_by_role_and_label(Role::ComboBox, name)
+            .rect()
+            .center()
+            .y;
+        h.query_all_by_label("↺")
+            .filter(|n| (n.rect().center().y - y).abs() < 4.0)
+            .count()
+    };
+    assert_eq!(line(&h, "Format"), 1, "Format resets the pair");
+    assert_eq!(line(&h, "DDS tag"), 0, "the tag never resets alone");
+}

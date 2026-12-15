@@ -9,7 +9,7 @@ use crate::model::code_text::{
     alpha_confirm_text, alpha_label, change_line, code_line, not_a_cube,
 };
 use crate::model::fields::{
-    auto_subtype_reason, bc3_pair, channel_text, encoding_options, field_help, filter_option_lock,
+    auto_subtype_reason, bc3_pair, channel_text, field_help, filter_option_lock,
     filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
     is_weighting, landscape_bc1_lock, mips_on, provenance_text, requested_pair,
     weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
@@ -61,6 +61,8 @@ pub enum Action {
     OpenProblems(Option<SetTarget>),
     /// A row took the waiting Go to's focus: it is done.
     RevealTaken,
+    /// The Undecided card's Go to (Note NS7): open the field's group and focus it, as a Problems row's Go to does.
+    GoTo(&'static str),
 }
 
 /// Where the texture panel is drawn: the centre column, the 3D settings window, or the preview's 280 px strip.
@@ -340,21 +342,20 @@ pub(super) fn picker_options(
         ],
         // The tags the engine allows with the current format, and the current one marked when it is not allowed.
         "color.tag" => {
-            let (requested, _) = requested_pair(p);
-            encoding_options(target, p)
+            let cur = requested_pair(p);
+            let allowed = crate::model::format_rule::allowed(p.subtype, target);
+            let stray = (!allowed.contains(&cur)).then_some(cur);
+            allowed
                 .into_iter()
-                .filter(|((f, _), _)| *f == requested)
-                .filter_map(|((_, t), label)| {
+                .chain(stray)
+                .filter(|(f, _)| *f == cur.0)
+                .filter_map(|(f, t)| {
                     let name = match t {
                         ColorTag::Srgb => "_SRGB",
                         ColorTag::Unorm => UNORM_LABEL,
                         ColorTag::NotApplicable => return None,
                     };
-                    let mark = if label.ends_with(NOT_VALID) {
-                        NOT_VALID
-                    } else {
-                        ""
-                    };
+                    let mark = if stray == Some((f, t)) { NOT_VALID } else { "" };
                     Some((json!(t), format!("{name}{mark}")))
                 })
                 .collect()
@@ -813,6 +814,9 @@ pub(super) fn weighting_combo(
     (picked, r)
 }
 
+/// Note NS9: the hover text of one entry of the mixed Effort row, by rung.
+pub(super) type RungHover<'a> = Option<&'a dyn Fn(&str) -> String>;
+
 /// Shown on an entry no selected texture can take.
 const NO_REACH_HOVER: &str = "None of the selected textures can take this";
 
@@ -826,8 +830,10 @@ pub(super) fn reach_combo(
     current: &Value,
     reach: &[(String, Value, usize)],
     total: usize,
-    (mixed, busy): (bool, bool),
+    (mixed, busy, rung_hover): (bool, bool, RungHover),
 ) -> (Option<Value>, egui::Response) {
+    use crate::model::fields::format_name;
+    use serde::Deserialize as _;
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
     } else if current.is_null() {
@@ -835,7 +841,13 @@ pub(super) fn reach_combo(
     } else {
         match reach.iter().find(|(_, v, _)| v == current) {
             Some((l, _, _)) => egui::RichText::new(l),
-            None => egui::RichText::new(display_value(current)),
+            // Note NS11: the list leaves out a current format the types do not allow.
+            None => egui::RichText::new(
+                (field == "format")
+                    .then(|| Format::deserialize(current).ok())
+                    .flatten()
+                    .map_or_else(|| display_value(current), |f| format_name(f).to_string()),
+            ),
         }
     };
     let mut picked = None;
@@ -856,6 +868,21 @@ pub(super) fn reach_combo(
                 } else {
                     None
                 };
+                // Note NS9: the mixed Effort row's hover is built from the plan when it is shown.
+                if let (Some(f), true) = (rung_hover, on || *k == 0) {
+                    let rung = v.as_str().unwrap_or_default();
+                    let r = r
+                        .on_hover_ui(|ui| {
+                            ui.label(f(rung));
+                        })
+                        .on_disabled_hover_ui(|ui| {
+                            ui.label(f(rung));
+                        });
+                    if on && r.clicked() && v != current {
+                        picked = Some(v.clone());
+                    }
+                    continue;
+                }
                 // An entry that reaches nothing stays off after the plan too, so waiting is no reason for it.
                 let r = match (on, hover) {
                     (false, _) if *k == 0 => r.on_disabled_hover_text(NO_REACH_HOVER),
@@ -987,6 +1014,8 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
 /// Everything a group's rows need besides the group name.
 pub struct Ctx<'a> {
     pub key: &'a str,
+    /// `model.folder_epoch`: state kept per texture key does not carry into another folder.
+    pub epoch: u64,
     pub job: &'a ResolvedJob,
     pub target: Target,
     pub busy: bool,
@@ -1918,10 +1947,38 @@ struct ProblemSlot {
     /// The whole list the rows were taken from; holding it keeps its address from being reused for a new list.
     source: Arc<Vec<Problem>>,
     rows: Vec<Problem>,
-    /// `panel_groups::problem_levels(rows)`, built with them: a header reads it every frame.
+    /// `panel_groups::problem_levels` over the rows and the Decide rows, built with them: a header reads it every frame.
     groups: BTreeMap<PanelGroup, Level>,
+    /// The Undecided card's Go to buttons (Note NS7), built with the rows.
+    go_to: Vec<GoTo>,
     /// The "+{n} more" and notes lines, built with the rows.
     lines: ProblemLines,
+}
+
+/// One **Go to {field label}** of the Undecided card: the field a blocking code it names points at (`fix_field`).
+struct GoTo {
+    field: &'static str,
+    text: String,
+}
+
+/// The card's buttons: one per field the Decide rows' `also` codes point at. A row's own `code` is left out: its Problems
+/// row carries the Go to (Note NC5). LOSS-ALPHA-DATA is left out while the alpha question is open, as the question
+/// answers it (Note FM35).
+fn card_go_tos(decide: &[Problem], alpha_asked: bool) -> Vec<GoTo> {
+    let mut out: Vec<GoTo> = vec![];
+    for c in decide.iter().flat_map(|p| p.also.iter()) {
+        let Some(field) = panel_groups::fix_field(c.as_str()) else {
+            continue;
+        };
+        if (alpha_asked && *c == Code::LossAlphaData) || out.iter().any(|g| g.field == field) {
+            continue;
+        }
+        out.push(GoTo {
+            field,
+            text: format!("Go to {}", crate::model::bulk::field_label(field)),
+        });
+    }
+    out
 }
 
 /// The codes whose first-screen widget is not the problem row: the card's low-confidence line and the green line.
@@ -1934,7 +1991,8 @@ const SAID_ELSEWHERE: [Code; 3] = [
 ];
 
 /// This texture's problem rows (`panel_groups::is_panel_problem`, less what another widget says), the groups those
-/// rows point at with their worst level (`problem_levels`, for the header dots and the forced-open fill) and the lines
+/// rows and its Decide rows point at with their worst level (`problem_levels`, for the header dots and the forced-open
+/// fill), the Undecided card's Go to buttons (`card_go_tos`) and the lines
 /// under the rows (`problem_lines`), in the surface's slot. The slot is used while its key is the drawn one, the
 /// selection still is (or is not) that key, and its source list is `bottom::problems(model)` itself (`Arc::ptr_eq`:
 /// `problems` hands out the cached `Arc` until its key moves), so a frame neither rescans the list nor formats a line.
@@ -1958,8 +2016,9 @@ fn texture_problems(
     let alpha_asked = model
         .item(key)
         .is_some_and(|i| crate::model::items::alpha_asked(i).is_some());
-    let (rows, notes) = panel_problem_rows(&all, key, alpha_asked);
-    let groups = panel_groups::problem_levels(&rows);
+    let (rows, decide, notes) = panel_problem_rows(&all, key, alpha_asked);
+    let groups = panel_groups::problem_levels(rows.iter().chain(&decide));
+    let go_to = card_go_tos(&decide, alpha_asked);
     let target = (rows.len() > PROBLEM_ROWS)
         .then(|| problems_target(model, key))
         .flatten();
@@ -1970,18 +2029,25 @@ fn texture_problems(
         lines: problem_lines(rows.len(), notes, target),
         rows,
         groups,
+        go_to,
     });
     ctx.data_mut(|d| d.insert_temp(id, slot.clone()));
     slot
 }
 
-/// The first screen's rows of texture `key` out of the whole problem list, and its note count. Left out, besides notes
-/// (`is_panel_problem`): rows another widget of the first screen already says (TPC-T4-2, as `other_warnings` left them
-/// out), namely the Decide row (the Undecided card is it) and the `SAID_ELSEWHERE` codes; and, while the alpha question
+/// The first screen's rows of texture `key` out of the whole problem list, its Decide rows, and its note count. Left out
+/// of the rows, besides notes (`is_panel_problem`): rows another widget of the first screen already says (TPC-T4-2, as
+/// `other_warnings` left them out), namely the Decide row (the Undecided card is it, so it comes back as the second
+/// value, for its group marks and Go to buttons: Note NS7) and the `SAID_ELSEWHERE` codes; and, while the alpha question
 /// is open (`alpha_asked`), a LOSS-ALPHA-DATA row, which the question answers (Note FM35).
-pub fn panel_problem_rows(all: &[Problem], key: &str, alpha_asked: bool) -> (Vec<Problem>, usize) {
+pub fn panel_problem_rows(
+    all: &[Problem],
+    key: &str,
+    alpha_asked: bool,
+) -> (Vec<Problem>, Vec<Problem>, usize) {
     let has = |p: &Problem, c: Code| p.code == Some(c) || p.also.contains(&c);
     let mut rows = vec![];
+    let mut decide = vec![];
     let mut notes = 0;
     for p in all
         .iter()
@@ -1989,14 +2055,15 @@ pub fn panel_problem_rows(all: &[Problem], key: &str, alpha_asked: bool) -> (Vec
     {
         if !panel_groups::is_panel_problem(p) {
             notes += 1;
-        } else if p.level != Level::Decide
-            && !SAID_ELSEWHERE.iter().any(|c| has(p, *c))
+        } else if p.level == Level::Decide {
+            decide.push(p.clone());
+        } else if !SAID_ELSEWHERE.iter().any(|c| has(p, *c))
             && !(alpha_asked && has(p, Code::LossAlphaData))
         {
             rows.push(p.clone());
         }
     }
-    (rows, notes)
+    (rows, decide, notes)
 }
 
 /// The set `+{n} more` opens Problems on: the selected item's set view (a key-less set by its id), or another drawn
@@ -2032,16 +2099,18 @@ pub(super) fn waiting_button(
     }
 }
 
-/// The amber "Undecided" box: one control per decision, each writing an explicit answer.
+/// The amber "Undecided" box: one control per decision, each writing an explicit answer, then a Go to per field a
+/// blocking code names (Note NS7; centre panel only).
 fn decision_box(
     ui: &mut egui::Ui,
     cx: &Ctx,
     decisions: &[Decision],
-    warnings: &[Warning],
     alpha: Option<AlphaPolicy>,
     likely: &[(Subtype, String)],
+    go_to: &[GoTo],
     actions: &mut Vec<Action>,
 ) {
+    let warnings = cx.warnings;
     // Note HI13: where the groups' grids start (a group's body is not indented, as the first screen's rows are not),
     // so the box's rows line up with theirs.
     let left = (!cx.compact).then(|| ui.max_rect().left());
@@ -2052,75 +2121,85 @@ fn decision_box(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.colored_label(AMBER, egui::RichText::new("Undecided").strong());
-            // Note FK2: the answers wait for the plan; the reason is the box's hover, so nothing moves.
-            if cx.edit_off.is_some() {
-                ui.disable();
-            }
-            for d in decisions {
-                match d {
-                    Decision::Subtype { suggested } => {
-                        subtype_decision(ui, cx, left, *suggested, likely, actions)
-                    }
-                    // Note HI7, HI13: the dropdown on the resolved type and Confirm, in the Alpha row's columns (the
-                    // strip keeps FM35's line); the engine's reason is the label's hover.
-                    Decision::AlphaMeaning => {
-                        if let Some(shown) = alpha {
-                            let id = egui::Id::unique(("alpha-decision", cx.key));
-                            let mut picked = None;
-                            let label = match left {
-                                Some(left) => decision_row(ui, left, "Alpha", |ui, _| {
-                                    picked = alpha_question(ui, id, shown, "", "");
-                                }),
-                                None => {
-                                    let line = ui.label(alpha_confirm_text(shown));
-                                    ui.horizontal(|ui| {
-                                        picked = alpha_question(ui, id, shown, "", "");
-                                    });
-                                    line
-                                }
-                            };
-                            if let Some(m) = message_of(warnings, Code::SugLowConfidence) {
-                                label.on_hover_text(m);
-                            }
-                            if let Some(p) = picked {
-                                actions.push(Action::Decide(Answer::Alpha(p)));
-                            }
-                        }
-                    }
-                    // Note GU2: no layout answer is left; the sub-type picker above is the way out.
-                    Decision::NotACubeSource => {
-                        ui.label(not_a_cube(Some(cx.job)));
-                    }
-                    Decision::Acknowledge(code) => {
-                        // Note FB8: the sentence, with the code on its hover.
-                        ui.label(egui::RichText::new(code_line(*code)).strong())
-                            .on_hover_text(code.as_str());
-                        if let Some(m) = message_of(warnings, *code) {
-                            ui.label(m);
-                        }
-                        if ui
-                            .button(crate::model::code_text::ack_label_for_texture(*code))
-                            .on_hover_text(code_line(*code))
-                            .clicked()
-                        {
-                            actions.push(Action::Decide(Answer::Acknowledge(*code)));
-                        }
-                    }
-                    // Note JF3: a block Acknowledge cannot clear: the sentence, the engine's message and, for a type
-                    // the mode does not have, the type picker. Any other such code names its fix in the sentence.
-                    Decision::Change(code) => {
-                        ui.label(egui::RichText::new(change_line(*code)).strong())
-                            .on_hover_text(code.as_str());
-                        if let Some(m) = message_of(warnings, *code) {
-                            ui.label(m);
-                        }
-                        if *code == Code::CfgUnavailable {
-                            // No likely-type buttons: this type is decided but blocked, not undecided (3d-T11-2).
-                            subtype_decision(ui, cx, left, None, &[], actions);
-                        }
-                    }
+            // Note FK2: the answers wait for the plan; the reason is the box's hover, so nothing moves. Go to is
+            // navigation, which a plan wait or a read-only file never blocks (LQ2), so it is drawn outside this scope.
+            ui.scope(|ui| {
+                if cx.edit_off.is_some() {
+                    ui.disable();
                 }
-                ui.add_space(4.0);
+                for d in decisions {
+                    match d {
+                        Decision::Subtype { suggested } => {
+                            subtype_decision(ui, cx, left, *suggested, likely, actions)
+                        }
+                        // Note HI7, HI13: the dropdown on the resolved type and Confirm, in the Alpha row's columns (the
+                        // strip keeps FM35's line); the engine's reason is the label's hover.
+                        Decision::AlphaMeaning => {
+                            if let Some(shown) = alpha {
+                                let id = egui::Id::unique(("alpha-decision", cx.key));
+                                let mut picked = None;
+                                let label = match left {
+                                    Some(left) => decision_row(ui, left, "Alpha", |ui, _| {
+                                        picked = alpha_question(ui, id, shown, "", "");
+                                    }),
+                                    None => {
+                                        let line = ui.label(alpha_confirm_text(shown));
+                                        ui.horizontal(|ui| {
+                                            picked = alpha_question(ui, id, shown, "", "");
+                                        });
+                                        line
+                                    }
+                                };
+                                if let Some(m) = message_of(warnings, Code::SugLowConfidence) {
+                                    label.on_hover_text(m);
+                                }
+                                if let Some(p) = picked {
+                                    actions.push(Action::Decide(Answer::Alpha(p)));
+                                }
+                            }
+                        }
+                        // Note GU2: no layout answer is left; the sub-type picker above is the way out.
+                        Decision::NotACubeSource => {
+                            ui.label(not_a_cube(Some(cx.job)));
+                        }
+                        Decision::Acknowledge(code) => {
+                            // Note FB8: the sentence, with the code on its hover.
+                            ui.label(egui::RichText::new(code_line(*code)).strong())
+                                .on_hover_text(code.as_str());
+                            if let Some(m) = message_of(warnings, *code) {
+                                ui.label(m);
+                            }
+                            if ui
+                                .button(crate::model::code_text::ack_label_for_texture(*code))
+                                .on_hover_text(code_line(*code))
+                                .clicked()
+                            {
+                                actions.push(Action::Decide(Answer::Acknowledge(*code)));
+                            }
+                        }
+                        // Note JF3: a block Acknowledge cannot clear: the sentence, the engine's message and, for a type
+                        // the mode does not have, the type picker. Any other such code names its fix in the sentence.
+                        Decision::Change(code) => {
+                            ui.label(egui::RichText::new(change_line(*code)).strong())
+                                .on_hover_text(code.as_str());
+                            if let Some(m) = message_of(warnings, *code) {
+                                ui.label(m);
+                            }
+                            if *code == Code::CfgUnavailable {
+                                // No likely-type buttons: this type is decided but blocked, not undecided (3d-T11-2).
+                                subtype_decision(ui, cx, left, None, &[], actions);
+                            }
+                        }
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+            // Note NS7: the block's fix is a field the panel has; the button says which, and the group's dot says where.
+            // Only the centre panel takes the focus request, so the strip and the window offer no button.
+            for g in go_to.iter().filter(|_| cx.surface == Surface::Centre) {
+                if ui.button(&g.text).clicked() {
+                    actions.push(Action::GoTo(g.field));
+                }
             }
         });
     if let Some(why) = &cx.edit_off {
@@ -2219,12 +2298,13 @@ fn subtype_decision(
     actions: &mut Vec<Action>,
 ) {
     ui.label("What kind of texture is this?");
-    let id = egui::Id::unique(("confirm-subtype", cx.key));
-    let mut chosen: Subtype = ui
-        .data(|d| d.get_temp(id))
-        .unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
+    // Only a click in the combo or on a likely type is a pick; without one the combo follows the suggestion, and a
+    // pick belongs to this folder's texture (Note NW12).
+    let id = egui::Id::unique(("confirm-subtype", cx.epoch, cx.key));
+    let mut pick: Option<Subtype> = ui.data(|d| d.get_temp(id)).flatten();
+    let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
-        chosen = st;
+        (pick, chosen) = (Some(st), st);
         actions.push(Action::DecideAndAdvance(Answer::Subtype(st)));
     }
     let mut controls = |ui: &mut egui::Ui| {
@@ -2235,8 +2315,12 @@ fn subtype_decision(
                 for (heading, members) in offered_groups(cx.target, grass) {
                     ui.label(egui::RichText::new(heading).weak());
                     for st in members {
-                        ui.selectable_value(&mut chosen, st, subtype_label(st))
+                        let r = ui
+                            .selectable_value(&mut chosen, st, subtype_label(st))
                             .on_hover_text(type_hover(st));
+                        if r.clicked() {
+                            pick = Some(st);
+                        }
                     }
                 }
             })
@@ -2268,7 +2352,7 @@ fn subtype_decision(
     if confirm {
         actions.push(Action::DecideAndAdvance(Answer::Subtype(chosen)));
     }
-    ui.data_mut(|d| d.insert_temp(id, chosen));
+    ui.data_mut(|d| d.insert_temp(id, pick));
 }
 
 /// One line per packed channel, from the job's `pack.r` … `pack.a` provenance, under the Channels header.
@@ -2675,6 +2759,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             };
             let cx = Ctx {
                 key,
+                epoch: model.folder_epoch,
                 job,
                 target,
                 busy,
@@ -2730,13 +2815,24 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     }
                 });
             } else if job.profile.channels.green_convention == Some(GreenConvention::Opengl) {
+                // Note NS8: DirectX is written, so it also beats an OpenGL that a preset or a rule gives.
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Green: OpenGL (flipped)");
-                    if matches!(
-                        job.provenance.get("channels.green_convention"),
-                        Some(Provenance::ProjectFile | Provenance::User)
-                    ) && waiting_button(ui, &edit_off, GREEN_TO_DIRECTX).clicked()
-                    {
+                    if waiting_button(ui, &edit_off, GREEN_TO_DIRECTX).clicked() {
+                        actions.push(Action::Decide(Answer::Green(GreenConvention::Directx)));
+                    }
+                });
+            }
+            // Apart from the chain above: CHK-GREEN-GUESS can still fire on a DirectX the user wrote.
+            if job.profile.channels.green_convention == Some(GreenConvention::Directx)
+                && matches!(
+                    job.provenance.get("channels.green_convention"),
+                    Some(Provenance::ProjectFile | Provenance::User)
+                )
+            {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Green: DirectX (set here)");
+                    if waiting_button(ui, &edit_off, "Clear").clicked() {
                         actions.push(Action::Clear("channels.green_convention"));
                     }
                 });
@@ -2750,14 +2846,22 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 } else {
                     vec![]
                 };
-                decision_box(ui, &cx, &decisions, &warnings, alpha, &likely, &mut actions);
+                decision_box(
+                    ui,
+                    &cx,
+                    &decisions,
+                    alpha,
+                    &likely,
+                    &problems.go_to,
+                    &mut actions,
+                );
             }
             let asks_type = decisions
                 .iter()
                 .any(|d| matches!(d, Decision::Subtype { .. }));
             first_screen(ui, &cx, &pc.views, tick.as_ref(), !asks_type, &mut actions);
             if let Some(size) = size {
-                size_line(ui, size);
+                size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
             }
             // Panel order is `PanelGroup::ALL`; Sources is drawn last, after this closure (a jobless texture has it too).
@@ -2848,13 +2952,19 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             Action::OpenProblems(Some(target)) => model.open_set_problems(target),
             Action::OpenProblems(None) => model.open_problems(None),
             Action::RevealTaken => model.nav.reveal_field = None,
+            Action::GoTo(field) => model.go_to_field(key, field, ui.ctx().cumulative_pass_nr()),
         }
     }
 }
 
 /// Item 22 (DECISIONS AG118): the DDS this texture writes: format, size after any resize, mips, bytes. A compressed
 /// size is also its video memory.
-fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>) {
+/// `pending` is asked only for an unknown size: it scans every waiting file (Note NW12).
+fn size_line(
+    ui: &mut egui::Ui,
+    size: Option<crate::model::out_size::SizeEst>,
+    pending: impl FnOnce() -> bool,
+) {
     use crate::model::{fields::format_name, out_size::human};
     match size {
         Some(e) => {
@@ -2874,7 +2984,30 @@ fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>) {
             ));
         }
         None => {
-            ui.weak("Output size unknown: the source size could not be read.");
+            ui.weak(size_unknown_text(pending()));
         }
+    }
+}
+
+/// While the source sizes are still being read the size is not unknown, only late (Note NW12).
+fn size_unknown_text(pending: bool) -> &'static str {
+    if pending {
+        "Reading the source size…"
+    } else {
+        "Output size unknown: the source size could not be read."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_line_says_reading_while_sizes_are_pending() {
+        assert_eq!(size_unknown_text(true), "Reading the source size…");
+        assert_eq!(
+            size_unknown_text(false),
+            "Output size unknown: the source size could not be read."
+        );
     }
 }

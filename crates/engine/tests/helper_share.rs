@@ -489,6 +489,58 @@ fn a_no_set_helper_shared_as_first_source_writes_the_target() {
     assert!(!w.iter().any(|f| f.starts_with("textures/a/")), "{w:?}");
 }
 
+/// Sets an engine test-hook variable for one test and removes it when dropped. The value names an output no other
+/// test has, so tests running in parallel never match it.
+struct HookVar(&'static str);
+
+impl HookVar {
+    fn set(name: &'static str, value: &str) -> HookVar {
+        std::env::set_var(name, value);
+        HookVar(name)
+    }
+}
+
+impl Drop for HookVar {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+/// Note NW5: a failed recipe is listed under the set that owns its output, not under the set of its first source.
+#[test]
+fn a_failed_recipe_with_a_shared_first_source_is_attributed_to_its_own_set() {
+    let d = fixture(&[
+        "textures/a/rock_roughness.png",
+        "textures/c/pbr/boomslab.png",
+    ]);
+    let _hook = HookVar::set("SDC_TEST_PANIC_ON_PLAN", "boomslab_rmaos.dds@load");
+    let p = plan(
+        &d,
+        vec![
+            SetEdit::NoSet {
+                file: "textures/a/rock_roughness.png".into(),
+            },
+            share("textures/a/rock_roughness.png", "textures/c/pbr/boomslab"),
+        ],
+    );
+    assert_eq!(p.failed.len(), 1, "{:#?}", p.failed);
+    let want = key(&p, "textures/c/pbr/boomslab");
+    assert_eq!(p.failed[0].set.as_deref(), Some(want.as_str()));
+    // The run's event carries it too. One test: the hook variable is process-wide.
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    Engine::new()
+        .unwrap()
+        .run(p, &rep, &CancelToken::default())
+        .unwrap();
+    let sets: Vec<Option<String>> = sink
+        .take()
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::FileFailed { .. }))
+        .map(|e| e.set)
+        .collect();
+    assert_eq!(sets, [Some(want)]);
+}
 #[test]
 fn a_no_set_file_still_writes_nothing_of_its_own() {
     let d = fixture(&["textures/a/rock_roughness.png"]);

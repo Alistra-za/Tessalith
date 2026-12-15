@@ -29,11 +29,11 @@ In 2D, **Output files** lists planned DDS files from this set’s slots and memb
 
 ## Slot rows
 
-One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command.
+One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
 
 A heading line names the columns ("Slot", "File", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A format value cut short in a narrow window shows in full on hover. <!-- D:JR4 -->
 
-When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file. Even if the lending set shows a borrowed normal, it can lend you its own.
+When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file.
 
 When a PGPatcher entry or skin material uses a borrowed slot, **Problems** warns if no entry or material uses your own DDS. Export still writes it, and the warning can name a pack missing from **Output files**. The row names the lender and, when known, each shared pack input's owning set. <!-- D:LB -->
 

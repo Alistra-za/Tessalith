@@ -321,8 +321,8 @@ fn unreadable_child(parent: &Path) -> String {
 /// M6 Track F3b: apply the project's `[inputs]` aliases. A file whose project-relative path matches a key (as a
 /// `[files]` key does) takes the alias as its `rel`, `game_path` and output, and keeps its real `rel` in
 /// `real_rel`; its `path` (what is decoded) is unchanged. Call it right after discovery, before
-/// `canonicalise_outputs`. A refused alias leaves the file as it is (IN-ALIAS-INVALID); a key that matches no file
-/// is IN-ALIAS-STALE.
+/// `canonicalise_outputs`. A refused alias leaves the file as it is (IN-ALIAS-INVALID), and so does a second key on a file that already took
+/// one (the first valid alias in key order wins); a key that matches no file is IN-ALIAS-STALE.
 pub fn apply_read_as(
     files: &mut [InputFile],
     root: &Path,
@@ -356,7 +356,9 @@ pub fn apply_read_as(
         }
         for i in hits {
             let own = rels[i].as_deref().unwrap_or_default().to_lowercase();
-            let applied =
+            let applied = if files[i].real_rel.is_some() {
+                Err("another [inputs] key already renames this file".to_string())
+            } else {
                 read_as_target(&files[i], root, output_root, &read_as.path).and_then(|t| {
                     let lower = t.project_rel.to_lowercase();
                     if lower != own && taken.contains(&lower) {
@@ -364,7 +366,8 @@ pub fn apply_read_as(
                     } else {
                         Ok((t, lower))
                     }
-                });
+                })
+            };
             match applied {
                 Ok((t, lower)) => {
                     taken.insert(lower);
@@ -399,12 +402,15 @@ struct ReadAsTarget {
     output: PathBuf,
 }
 
-fn read_as_target(
-    f: &InputFile,
-    root: &Path,
-    output_root: &Path,
-    alias: &str,
-) -> Result<ReadAsTarget, String> {
+/// Whether the engine refuses `alias` for the file at project-relative path `rel` whatever the other files are named:
+/// the part of `read_as_target` that needs no folder. The GUI uses it to find the alias in use (Note NW3).
+pub fn read_as_refused(alias: &str, rel: &str) -> bool {
+    let ext = Path::new(rel).extension().unwrap_or_default();
+    read_as_path(alias, &ext.to_string_lossy()).is_err()
+}
+
+/// `alias` as a '/'-separated path with the file's own extension `real_ext`, or why it names no place for the file.
+fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
     use std::path::Component;
     let alias = alias.trim().replace('\\', "/");
     let alias = alias.trim_start_matches("./");
@@ -421,21 +427,26 @@ fn read_as_target(
     {
         return Err("an alias cannot leave the folder holding sdc.toml (..)".into());
     }
-    let real_ext = f
-        .path
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let typed_ext = ext_lower(as_path);
-    let with_ext = if typed_ext == real_ext.to_ascii_lowercase() {
-        alias.to_string()
+    if typed_ext == real_ext.to_ascii_lowercase() {
+        Ok(alias.to_string())
     } else if typed_ext == "dds" || IMAGE_EXTS.contains(&typed_ext.as_str()) {
-        return Err(format!(
+        Err(format!(
             "an alias keeps the file's own extension (.{real_ext}, not .{typed_ext})"
-        ));
+        ))
     } else {
-        format!("{alias}.{real_ext}")
-    };
+        Ok(format!("{alias}.{real_ext}"))
+    }
+}
+
+fn read_as_target(
+    f: &InputFile,
+    root: &Path,
+    output_root: &Path,
+    alias: &str,
+) -> Result<ReadAsTarget, String> {
+    let real_ext = f.path.extension().unwrap_or_default();
+    let with_ext = read_as_path(alias, &real_ext.to_string_lossy())?;
     // The folder the file was found in: its path less the components of its rel.
     let mut found_in = crate::overrides::absolute_or_same(&f.path);
     for _ in f.rel.components() {

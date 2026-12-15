@@ -729,8 +729,9 @@ fn closing_review_ends_the_scope() {
 fn a_dropped_queued_export_ends_the_scope() {
     let d = tempfile::tempdir().unwrap();
     let mut m = plain(d.path(), &["a", "b"], &[]);
-    // Round 2 (3c-25): a scoped click never queues a write; Review's own Export is what waits for the plan.
-    m.replan();
+    // Round 2 (3c-25): a scoped click never queues a write; Review's own Export is what waits, and only for a
+    // scan-finished read (Note NW8).
+    let _read = scan_read_pending(&mut m);
     let k = keys(&m, &["g/a"]);
     m.export_sets(k, "Export set g/a".into());
     assert!(
@@ -738,7 +739,7 @@ fn a_dropped_queued_export_ends_the_scope() {
         "Review opens at once"
     );
     m.export_from_review();
-    assert!(m.export_queued(), "waits for the plan");
+    assert!(m.export_queued(), "waits for the read");
     assert!(m.export_scope().is_some());
     m.dialog = Some(sdc_gui::model::Dialog::Error("x".into()));
     idle(&mut m);
@@ -831,7 +832,8 @@ fn a_queued_scoped_export_that_covers_the_whole_project_still_opens_its_review()
     }
 }
 /// E3: without the opt-out a scoped click during a plan opens its Review at once (nothing queues) and writes
-/// nothing; Review's own Export then queues behind the plan as usual.
+/// nothing. Note NW8: Review's own Export during the plan writes nothing either; pressed after it lands, it writes only
+/// the scope.
 #[test]
 fn a_scoped_click_during_a_plan_opens_its_review_at_once() {
     let d = tempfile::tempdir().unwrap();
@@ -846,7 +848,13 @@ fn a_scoped_click_during_a_plan_opens_its_review_at_once() {
         Some("Export set g/a")
     );
     m.export_from_review();
-    assert!(m.export_queued(), "Review's Export waits for the plan");
+    assert!(
+        !m.export_queued(),
+        "Review's Export during the plan queues nothing"
+    );
+    idle(&mut m);
+    assert!(!out(&m, "textures/g/a.dds").exists());
+    m.export_from_review();
     idle(&mut m);
     assert!(out(&m, "textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(!out(&m, "textures/g/b.dds").exists());

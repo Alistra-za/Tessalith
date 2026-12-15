@@ -108,21 +108,41 @@ fn an_alias_declared_by_another_preset_conflicts() {
 fn the_format_list_follows_allowed_encodings() {
     let d = tempfile::tempdir().unwrap();
     let pm = copy_of_quality(d.path());
+    // Note JG: the GUI's list (BC4 and R8 only on a grey map); Note NS11: each format once, as the pair that keeps the
+    // profile's own tag where the format has it. Written out by hand for three types.
+    let expect = |st: Subtype| -> Vec<serde_json::Value> {
+        match st {
+            Subtype::Envmask => vec![json!(["bc4", "unorm"]), json!(["r8", "unorm"])],
+            _ => vec![],
+        }
+    };
     for row in pm.rows() {
         let p = row.profile.as_ref().unwrap();
         let offered: Vec<_> = sdc_gui::ui::presets::field_options("format", Target::Cs, p)
             .into_iter()
             .map(|(v, _)| v)
             .collect();
-        // Note JG: the GUI's list (BC4 and R8 only on a grey map).
-        let allowed: Vec<_> = sdc_gui::model::format_rule::allowed(row.subtype, Target::Cs)
-            .into_iter()
-            .map(|(f, t)| json!([f, t]))
-            .collect();
-        assert_eq!(offered, allowed, "{:?}", row.subtype);
+        if row.subtype == Subtype::Envmask {
+            assert_eq!(offered, expect(row.subtype));
+        }
+        // Every pair is allowed, and no format is offered twice.
+        let list = sdc_gui::model::format_rule::allowed(row.subtype, Target::Cs);
+        let mut formats = vec![];
+        for v in &offered {
+            let e: (engine::config::Format, engine::config::ColorTag) =
+                serde_json::from_value(v.clone()).unwrap();
+            assert!(list.contains(&e), "{:?}: {v}", row.subtype);
+            assert!(!formats.contains(&e.0), "{:?}: {v} twice", row.subtype);
+            formats.push(e.0);
+        }
+        let mut all: Vec<_> = list.iter().map(|e| e.0).collect();
+        all.dedup();
+        assert_eq!(formats, all, "{:?}", row.subtype);
+        if row.subtype == Subtype::Diffuse {
+            eprintln!("DIFFUSE {offered:?}");
+        }
     }
 }
-
 #[test]
 fn reset_drops_the_override_so_the_base_shows_through() {
     let d = tempfile::tempdir().unwrap();

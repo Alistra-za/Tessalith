@@ -509,34 +509,15 @@ fn bulk_effort_follows_the_shared_field() {
     }
     assert_eq!(h.state().undo_label(), Some("Change Effort on 2 textures"));
 
-    // BC1 and BC3 read different fields (BC3 also the radius): no combo, the row says why.
+    // BC1 and BC3 read different fields (BC3 also the radius): the row still offers the shared rungs (Note NS9).
     let d = tempfile::tempdir().unwrap();
-    let h = harness(pair(d.path(), Format::Bc1, Format::Bc3));
+    let mut h = harness(pair(d.path(), Format::Bc1, Format::Bc3));
     h.get_by_label("2 textures selected");
-    let c = centre(&h);
+    let entries = open_effort(&mut h);
     assert_eq!(
-        h.query_all(by().role(Role::ComboBox).label("Effort"))
-            .filter(|n| c.contains(n.rect().center()))
-            .count(),
-        0
+        labels(&entries),
+        ["Fast (2 of 2)", "Default (2 of 2)", "Max (1 of 2)"]
     );
-    let effort_y = h
-        .query_all(by().role(Role::Label).label("Effort"))
-        .map(|n| n.rect())
-        .find(|r| c.contains(r.center()))
-        .expect("the bulk Effort label")
-        .center()
-        .y;
-    let differ = h
-        .query_all(by().label("Formats differ: edit one format at a time"))
-        .map(|n| n.rect())
-        .find(|r| c.contains(r.center()))
-        .expect("the formats-differ text");
-    assert!(
-        differ.min.y <= effort_y && effort_y <= differ.max.y,
-        "on the Effort row"
-    );
-
     // BC7 and RGBA8: the choices apply to the one texture that reads Effort.
     let d = tempfile::tempdir().unwrap();
     let mut m = pair(d.path(), Format::Bc7, Format::Rgba8);
@@ -677,28 +658,23 @@ fn bulk_effort_options_come_from_a_texture_that_reads_the_field() {
     );
 }
 
-/// Rule 3.1: the bulk row's "Formats differ" text stays inside the centre, with every note and ↺ of its group.
+/// Rule 3.1: the mixed-format Effort row's combo and note stay inside the centre, with every note and ↺ of its group.
 #[test]
 fn formats_differ_stays_inside_the_centre() {
     for w in [1100.0, 1280.0] {
         let d = tempfile::tempdir().unwrap();
         let h = wide_harness(pair(d.path(), Format::Bc1, Format::Bc3), w);
         let c = centre(&h);
-        let differ = h
-            .query_all(by().label("Formats differ: edit one format at a time"))
-            .map(|n| n.rect())
-            .find(|r| c.contains(r.center()))
-            .expect("the formats-differ text");
-        assert!(differ.max.x <= c.max.x, "at {w}: {differ:?} past {c:?}");
+        let combo = effort(&h);
+        assert!(combo.max.x <= c.max.x, "at {w}: {combo:?} past {c:?}");
         let below = named(&h)
             .into_iter()
-            .filter(|(_, r, _)| r.min.y >= differ.min.y - 1.0 && c.contains(r.center()));
+            .filter(|(_, r, _)| r.min.y >= combo.min.y - 1.0 && c.contains(r.center()));
         for (n, r, _) in below {
             assert!(r.max.x <= c.max.x + 0.5, "at {w}: {n:?} {r:?} past {c:?}");
         }
     }
 }
-
 #[test]
 fn every_bulk_combo_has_its_row_name() {
     let d = tempfile::tempdir().unwrap();
@@ -721,4 +697,189 @@ fn every_bulk_combo_has_its_row_name() {
             "every bulk combo is named after its row: {names:?}"
         );
     }
+}
+
+const ODD: &str = "landscape/odd.png";
+const NORM: &str = "landscape/rock01_normal.png";
+
+/// `fs` pinned in order on rock01, leaf, odd and rock01_normal, all selected.
+fn mixed(dir: &std::path::Path, fs: &[Format]) -> (AppModel, Vec<String>) {
+    let keys: Vec<String> = [ROCK, LEAF, ODD, NORM]
+        .iter()
+        .take(fs.len())
+        .map(|k| k.to_string())
+        .collect();
+    let mut m = cs(dir);
+    for (k, f) in keys.iter().zip(fs) {
+        pin(&mut m, k, *f);
+    }
+    m.click_item(&keys[0], false, false);
+    for k in &keys[1..] {
+        m.click_item(k, true, false);
+    }
+    (m, keys)
+}
+
+/// Opens the bulk Effort combo and clicks the entry starting with `rung`; returns every entry's text.
+fn pick_rung(h: &mut Harness<'static, AppModel>, rung: &str) -> Vec<String> {
+    let entries = open_effort(h);
+    let all: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
+    let label = all
+        .iter()
+        .find(|l| l.starts_with(rung))
+        .unwrap_or_else(|| panic!("{rung} in {all:?}"))
+        .clone();
+    pick(h, &entries, &label);
+    all
+}
+
+/// Note NS9: with formats that read different search fields the Effort row still offers the three rungs, and a pick
+/// writes each texture's own field in one step.
+#[test]
+fn bulk_effort_writes_each_formats_own_field_in_one_step() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, keys) = mixed(
+        d.path(),
+        &[Format::Bc7, Format::Bc5, Format::Bc4, Format::Bc3],
+    );
+    let mut h = harness(m);
+    h.get_by_label("4 textures selected");
+    let offered = pick_rung(&mut h, "Default");
+    assert_eq!(
+        offered,
+        ["Fast (4 of 4)", "Default (4 of 4)", "Max (4 of 4)"]
+    );
+    let m = h.state();
+    assert_eq!(file(m, &keys[0], "encoder.effort"), Some(json!("default")));
+    assert_eq!(file(m, &keys[1], RADIUS), Some(json!("default")));
+    assert_eq!(file(m, &keys[2], RADIUS), Some(json!("default")));
+    assert_eq!(file(m, &keys[3], BC1), Some(json!("default")));
+    assert_eq!(file(m, &keys[3], RADIUS), Some(json!("default")));
+    assert_eq!(m.undo_label(), Some("Change Effort on 4 textures"));
+    h.state_mut().undo();
+    idle(h.state_mut());
+    for k in &keys {
+        for f in ["encoder.effort", RADIUS, BC1] {
+            assert_eq!(file(h.state(), k, f), None, "{k} {f} after one Undo");
+        }
+    }
+}
+
+/// Review Focus 3: Max over BC7 + BC1 + RGBA8 writes BC7 only; BC1 and the uncompressed texture are skipped with
+/// their reasons, in one step.
+#[test]
+fn bulk_effort_max_skips_bc1_and_uncompressed_with_reasons() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, keys) = mixed(d.path(), &[Format::Bc7, Format::Bc1, Format::Rgba8]);
+    let mut h = harness(m);
+    let offered = pick_rung(&mut h, "Max");
+    assert_eq!(
+        offered,
+        ["Fast (2 of 3)", "Default (2 of 3)", "Max (1 of 3)"]
+    );
+    let m = h.state();
+    assert_eq!(file(m, &keys[0], "encoder.effort"), Some(json!("max")));
+    assert_eq!(file(m, &keys[1], BC1), None);
+    assert_eq!(file(m, &keys[2], "encoder.effort"), None);
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Effort: BC7: written to 1; BC1: skipped, no Max; RGBA8: skipped, no search setting")
+    );
+    assert_eq!(m.undo_label(), Some("Change Effort on 1 texture"));
+}
+
+/// Guard: one shared field keeps the row's own editor, with the value shown.
+#[test]
+fn same_format_bulk_effort_is_unchanged() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = mixed(d.path(), &[Format::Bc7, Format::Bc7]);
+    for k in &keys {
+        m.set_field(k, "encoder.effort", json!("ultrafast"));
+    }
+    idle(&mut m);
+    let mut h = harness(m);
+    assert_eq!(effort_value(&h).as_deref(), Some("Ultra fast"));
+    let entries = open_effort(&mut h);
+    assert_eq!(labels(&entries), LEVELS);
+    pick(&mut h, &entries, "Max");
+    for k in &keys {
+        assert_eq!(file(h.state(), k, "encoder.effort"), Some(json!("max")));
+    }
+    assert_eq!(h.state().undo_label(), Some("Change Effort on 2 textures"));
+}
+
+/// Each rung's hover names how many textures it reaches and why the rest are skipped (Note LM11's form).
+#[test]
+fn a_mixed_effort_rung_hover_names_its_reach_and_skips() {
+    use sdc_gui::model::bulk::effort_rung_hover;
+    let d = tempfile::tempdir().unwrap();
+    let (m, keys) = mixed(d.path(), &[Format::Bc7, Format::Bc1, Format::Rgba8]);
+    assert_eq!(
+        effort_rung_hover(&m, &keys, "max"),
+        "applies to 1 of 3\nlocked on 1 of 3: BC1 has no Max\nlocked on 1 of 3: this format has no search setting"
+    );
+    assert_eq!(
+        effort_rung_hover(&m, &keys, "fast"),
+        "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting"
+    );
+}
+
+/// The hovers of the mixed row are built with the cached view (a frame that draws a tooltip rebuilds no plan), and an
+/// entry of the open menu shows its hover.
+#[test]
+fn the_mixed_effort_hovers_are_cached_and_shown_in_the_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = mixed(d.path(), &[Format::Bc7, Format::Bc1, Format::Rgba8]);
+    let view = m.bulk_view();
+    assert_eq!(
+        view.effort_hover,
+        [
+            "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting",
+            "applies to 2 of 3\nlocked on 1 of 3: this format has no search setting",
+            "applies to 1 of 3\nlocked on 1 of 3: BC1 has no Max\nlocked on 1 of 3: this format has no search setting",
+        ]
+    );
+    assert_eq!(view.keys, keys);
+    let mut h = harness(m);
+    let entries = open_effort(&mut h);
+    let max = entries.iter().find(|e| e.0 == "Max (1 of 3)").unwrap().1;
+    h.query_all(by().label("Max (1 of 3)"))
+        .find(|n| n.rect() == max)
+        .unwrap()
+        .hover();
+    h.run();
+    h.get_by_label_contains("BC1 has no Max");
+}
+
+/// Max on a mixed BC3 selection writes the Max pair (the default colour search, the max radius), not the Default one.
+#[test]
+fn a_mixed_bulk_effort_max_writes_the_bc3_max_pair() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, keys) = mixed(d.path(), &[Format::Bc3, Format::Bc4, Format::Bc7]);
+    let mut h = harness(m);
+    pick_rung(&mut h, "Max");
+    let m = h.state();
+    assert_eq!(file(m, &keys[0], BC1), Some(json!("default")));
+    assert_eq!(file(m, &keys[0], RADIUS), Some(json!("max")));
+    assert_eq!(file(m, &keys[1], RADIUS), Some(json!("max")));
+    assert_eq!(file(m, &keys[2], "encoder.effort"), Some(json!("max")));
+}
+
+/// BC6H reads the same `encoder.effort` as BC7 (no source here is high-range, so its profile is built from a job).
+#[test]
+fn bulk_effort_writes_bc6h_effort_and_refuses_what_it_lacks() {
+    use sdc_gui::model::fields::effort_write;
+    let d = tempfile::tempdir().unwrap();
+    let mut p = bc3_job(d.path()).profile;
+    p.format = Format::Bc6hUf16;
+    for rung in ["fast", "default", "max"] {
+        assert_eq!(
+            effort_write(&p, rung),
+            Ok(("encoder.effort", json!(rung))),
+            "{rung}"
+        );
+    }
+    p.format = Format::Bc1;
+    assert_eq!(effort_write(&p, "max"), Err("BC1 has no Max".to_string()));
+    assert_eq!(effort_write(&p, "fast"), Ok((BC1, json!("fast"))));
 }

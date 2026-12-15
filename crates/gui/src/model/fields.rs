@@ -433,6 +433,26 @@ pub(crate) fn effort_id(field: &str, p: &Profile) -> &'static str {
     }
 }
 
+/// Note NS9: what the bulk Effort row's `rung` ("fast", "default" or "max") writes on `p`: its `effort_field` and the
+/// value that field takes (on BC3 the `BC3_CHOICES` id of the rung). `Err` is the reason the texture is skipped.
+pub fn effort_write(p: &Profile, rung: &str) -> Result<(&'static str, Value), String> {
+    let field = effort_field(p).ok_or_else(|| NO_SEARCH.to_string())?;
+    let Some((id, _)) = super::labels::effort_choice(field, rung) else {
+        let name = super::labels::effort_choice("encoder.effort", rung).map_or(rung, |c| c.1);
+        return Err(format!("{} has no {name}", format_name(p.format)));
+    };
+    let id = if field == BC3_SEARCH {
+        BC3_CHOICES
+            .iter()
+            .find(|c| c.0 == id)
+            .and_then(|&(_, bc1, radius)| bc3_choice(bc1, radius))
+            .ok_or_else(|| format!("BC3 has no {rung}"))?
+    } else {
+        id
+    };
+    Ok((field, Value::from(id)))
+}
+
 /// Note JI4: the texture panel's Effort row, labelled "Effort" on every format, over the field `effort_field` names.
 /// On BC3 its value is the `BC3_CHOICES` choice the pair matches, else `"custom"`; its provenance is the radius's when
 /// the radius is not `default`, else the BC1 search's when that is not, else the radius's (spec 4.5), and either
@@ -603,18 +623,16 @@ pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), S
         .filter(|((f, _), _)| *f == cur.0 || !keeps_length(p, *f))
         .collect();
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
+    let pairs: Vec<_> = all.iter().map(|(e, _)| *e).collect();
     let mut out: Vec<((Format, ColorTag), String)> = vec![];
-    for &(first, _) in &all {
-        let f = first.0;
+    for &(f, _) in &pairs {
         if out.iter().any(|((x, _), _)| *x == f) {
             continue;
         }
         let value = if f == cur.0 {
             cur
-        } else if all.iter().any(|(e, _)| *e == (f, cur.1)) {
-            (f, cur.1)
         } else {
-            first
+            super::format_rule::pair_for(&pairs, f, cur.1).unwrap_or((f, cur.1))
         };
         let mark = if f == cur.0 && stray { NOT_VALID } else { "" };
         out.push((value, format!("{}{mark}", format_name(f))));
@@ -804,7 +822,7 @@ pub const HELPER_HELP: &str = "A helper fills a channel of another texture, such
 /// Help of the basic Mipmaps tick row (Note HI9); the Levels row under it reads `field_help("mips.levels")`.
 pub const MIPMAPS_HELP: &str = "Mipmaps are the smaller copies the game shows at a distance. Off writes only the full-size level. The Levels row sets the count.";
 
-/// The help a field's row shows on its `?` and its label (Note HI9); `None` for a row with no `?` (the cube section).
+/// The help a field's row shows on its `?` and its label (Notes HI9, NS11); `None` for a row with no `?`.
 pub fn field_help(field: &str) -> Option<&'static str> {
     Some(match field {
         "subtype" => "What this texture is. It sets the defaults for everything below: format, tag, alpha and mipmaps.",
@@ -840,6 +858,23 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "encoder.bc1_alpha" => BC1_ALPHA_HOVER,
         "alpha.parallax" => PARALLAX_HOVER,
         "alpha.exr_straight" => EXR_STRAIGHT_HOVER,
+        // Note NS11: the cube section's rows.
+        "cubemap.layout" => "How the source image holds the six faces. Auto picks it from the image's shape. A set of six face files is detected, not chosen.",
+        "cubemap.face_size" => "The edge of each face in pixels, a power of two. Auto takes it from the source and the layout.",
+        "cubemap.vcross_negz_rotate" => "Tools differ on how a vertical cross stores its bottom face (-Z). Ticked turns it by 180 degrees, unticked leaves it as stored. Other layouts ignore it.",
+        "cubemap.yaw" => "Turns the cube about world up, in degrees. Positive is clockwise seen from above, the way Skyrim headings turn. A multiple of 90 moves every texel exactly; any other angle blends neighbouring texels.",
+        "cubemap.mirror" => "Swaps world east and west. Every texel moves exactly.",
+        "cubemap.exposure" => "Stops of light, in linear light. 1 doubles the light.",
+        "cubemap.brightness" => "Added to each channel, on the game curve.",
+        "cubemap.contrast" => "Scales each channel around mid-grey by 1 plus this value, on the game curve.",
+        "cubemap.midtones" => "A power curve on the game curve. Above 1 brightens the mid-tones, below 1 darkens them, 1 is off.",
+        "cubemap.saturation" => "0 is grey, 1 leaves the colour as it is.",
+        "cubemap.tint" => "Multiplies each channel by its value over 255, on the game curve. White leaves the colour as it is, but any tint sends the image through the colour grade, which clamps each channel, so HDR highlights are cut.",
+        "cubemap.highlight_clamp" => "For HDR sources. Compresses brightness softly so this linear level becomes full white. Lower values are pulled down a little, and the hue is kept.",
+        "cubemap.face_rotate" => "Turns each face clockwise, in the order +X, -X, +Y, -Y, +Z, -Z. Applied before the flip. Works on every layout.",
+        "cubemap.face_flip" => "H mirrors a face left to right, V flips it top to bottom. Applied after the rotation.",
+        "cubemap.style" => "A starting look for the settings you leave unset: face size, format, blur and saturation. None sets nothing.",
+        "cubemap.blur" => "Blurs the image across the faces, like a rougher reflection. 0 is sharp, 1 is the most. A style can set it.",
         _ => return None,
     })
 }

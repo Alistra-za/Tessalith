@@ -254,6 +254,26 @@ pub(super) fn game_key(rel: &str) -> String {
     }
 }
 
+/// Whether a stored `slotN` on set `v` is what keeps a record from filling slot `n`: the set maps a record path for
+/// that slot, and `fill_from_records` would fill it without the `slotN`.
+pub(crate) fn record_fill_blocked(m: &AppModel, v: &SetView, n: u8) -> bool {
+    n >= 2
+        && v.txst.as_ref().is_some_and(|t| t.slots.contains_key(&n))
+        && !pbr_on_cs(m, &v.slots)
+        && m.sets_doc.as_ref().is_some_and(|d| {
+            entry_of(&d.entries(), &v.id)
+                .is_some_and(|e| !slot_taken(v, e, n) && !e.no_fill.contains(&n))
+        })
+}
+
+/// Whether a source other than a `slotN` setting decided slot `n` of `v` (its entry is `e`) before any record: its own
+/// file, an explicit borrow, or a pin.
+fn slot_taken(v: &SetView, e: &SetEntry, n: u8) -> bool {
+    v.slots.keys().any(|k| k.slot_number() == Some(n))
+        || e.borrow.contains_key(&n)
+        || v.locks.contains(&n)
+}
+
 /// Note HG: empty record slots of each mapped set borrow from the set that writes that path, or count as supplied.
 /// Runs after `entry_view`, so an explicit borrow, a `slotN` and a pin are already there to win. `own_slots` are the
 /// sets' own files by id, as the plan has them (before any borrow).
@@ -281,13 +301,10 @@ pub(super) fn fill_from_records(
         if pbr_on_cs(m, &v.slots) {
             continue;
         }
-        // A slot another source already decided: its own file, an explicit borrow, a pin, or a `slotN` setting.
         // Ruling 3b-F13: a `slotN` of any value decides it on every set, a set that writes no entry included, as on
         // main: the decision feeds the engine's `borrowed_normal` input, so encoded bytes follow it.
         let decided = |v: &SetView, n: u8| {
-            v.slots.keys().any(|k| k.slot_number() == Some(n))
-                || e.borrow.contains_key(&n)
-                || v.locks.contains(&n)
+            slot_taken(v, e, n)
                 || (n <= LAST_GAME_SLOT && v.settings.contains_key(&format!("slot{n}")))
         };
         for (&n, path) in txst.slots.iter().filter(|(n, _)| **n >= 2) {

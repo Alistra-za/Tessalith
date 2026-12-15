@@ -55,6 +55,9 @@ pub struct GuiSettings {
     pub texture_groups: std::collections::BTreeMap<String, bool>,
 }
 
+/// How many project folders `recent` holds.
+const RECENT_FOLDERS: usize = 10;
+
 /// The analysis disk cache's limit when `analysis_cache_mb` is unset (Note HV2), in MB.
 pub const ANALYSIS_CACHE_MB: u32 = 500;
 
@@ -153,6 +156,7 @@ impl GuiSettings {
                 Ok(text) => match parse(text) {
                     Ok(mut s) => {
                         // Here and not in `parse`, which the merge's read of the file shares.
+                        s.recent.truncate(RECENT_FOLDERS);
                         s.archives.dedupe_recent();
                         s.archives.recent.retain(|p| p.is_file());
                         s.archives.recent.truncate(RECENT_ARCHIVES);
@@ -186,9 +190,10 @@ impl GuiSettings {
         s
     }
 
-    /// [`Self::representable`] with the archive list cut to its own limit.
+    /// [`Self::representable`] with the recent folders and archives cut to their own limits (Note NW7).
     fn publishable(&self) -> GuiSettings {
         let mut s = self.representable();
+        s.recent.truncate(RECENT_FOLDERS);
         s.archives.normalize_recent();
         s
     }
@@ -371,7 +376,7 @@ impl GuiSettings {
     pub fn push_recent(&mut self, p: PathBuf) {
         self.recent.retain(|r| r != &p);
         self.recent.insert(0, p);
-        self.recent.truncate(10);
+        self.recent.truncate(RECENT_FOLDERS);
     }
 }
 
@@ -498,8 +503,10 @@ fn left_note(left: &Path) -> String {
     )
 }
 
-/// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. `None` when a side does not
-/// serialise or the result does not deserialise. `promote`, the archive a save is for, leads `[archives].recent`.
+/// Field by field (tables recursed): `mine` where it differs from `base`, else `disk`. The exception is the set lists
+/// (`group_collapsed`, each `problems_hidden` entry): the file's entries plus what `mine` added to `base` minus what it
+/// removed. `None` when a side does not serialise or the result does not deserialise. `promote`, the archive a save is
+/// for, leads `[archives].recent`.
 fn merge(
     base: &GuiSettings,
     mine: &GuiSettings,
@@ -549,6 +556,56 @@ fn merge(
                     let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
                     out.insert(k.clone(), toml::Value::Table(table(a, b, d, &nested)));
                 }
+                (Some(toml::Value::Table(a)), None, Some(toml::Value::Table(d))) => {
+                    let nested: Vec<&str> = path.iter().copied().chain([k.as_str()]).collect();
+                    out.insert(
+                        k.clone(),
+                        toml::Value::Table(table(a, &toml::Table::new(), d, &nested)),
+                    );
+                }
+                // The Problems hide table: per project, so a window that un-hid the last kind still merges (Note NW7).
+                (a, b, d) if path.is_empty() && k == "problems_hidden" => {
+                    fn tab<'a>(
+                        v: Option<&'a toml::Value>,
+                        none: &'a toml::Table,
+                    ) -> &'a toml::Table {
+                        v.and_then(toml::Value::as_table).unwrap_or(none)
+                    }
+                    let none = toml::Table::new();
+                    let hidden = table(
+                        tab(a, &none),
+                        tab(b, &none),
+                        tab(d, &none),
+                        &["problems_hidden"],
+                    );
+                    out.insert(k.clone(), toml::Value::Table(hidden));
+                }
+                // A set: the file's entries, plus what this window added, minus what it removed (Note NW7).
+                (a, b, d)
+                    if (path.is_empty() && k == "group_collapsed")
+                        || path == ["problems_hidden"] =>
+                {
+                    let items = |v: Option<&toml::Value>| {
+                        v.and_then(toml::Value::as_array)
+                            .cloned()
+                            .unwrap_or_default()
+                    };
+                    let (a, b, d) = (items(a), items(b), items(d));
+                    let mut list: Vec<toml::Value> = d
+                        .into_iter()
+                        .filter(|x| a.contains(x) || !b.contains(x))
+                        .collect();
+                    for x in a.iter().filter(|x| !b.contains(x)) {
+                        if !list.contains(x) {
+                            list.push(x.clone());
+                        }
+                    }
+                    if list.is_empty() {
+                        out.remove(k);
+                    } else {
+                        out.insert(k.clone(), toml::Value::Array(list));
+                    }
+                }
                 (Some(a), _, _) => {
                     out.insert(k.clone(), a.clone());
                 }
@@ -564,6 +621,7 @@ fn merge(
         .try_into()
         .ok()?;
     merged.archives.normalize_recent();
+    merged.recent.truncate(RECENT_FOLDERS);
     if let Some(p) = promote {
         // An open's save puts the archive on the file's latest list; the windows' three-way rule is for other saves.
         merged.archives.recent = promoted_recent(&disk.archives.recent, p);
@@ -919,5 +977,153 @@ mod tests {
         assert_eq!(s.recent.len(), 10);
         assert_eq!(s.recent[0], PathBuf::from("f11"));
         assert_eq!(s.archives.recent, [PathBuf::from("x")]);
+    }
+
+    fn slots(pairs: &[(&str, u8)]) -> GuiSettings {
+        GuiSettings {
+            match_slots: pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            ..GuiSettings::default()
+        }
+    }
+
+    fn set(items: &[&str]) -> std::collections::BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hidden(key: &str, kinds: &[&str]) -> GuiSettings {
+        let mut s = GuiSettings::default();
+        s.problems_hidden.insert(key.into(), set(kinds));
+        s
+    }
+
+    fn collapsed(groups: &[&str]) -> GuiSettings {
+        GuiSettings {
+            group_collapsed: set(groups),
+            ..GuiSettings::default()
+        }
+    }
+
+    /// Note NW7: a table this window never had (absent in `base`) still holds the other window's entries on disk.
+    /// Catches a merge that takes this window's whole table, which drops P, "b" and the group "b".
+    #[test]
+    fn a_table_new_to_this_window_keeps_the_files_entries() {
+        let base = GuiSettings::default();
+        let m = merge(&base, &slots(&[("Q", 2)]), &slots(&[("P", 1)]), None).unwrap();
+        assert_eq!(m.match_slots, slots(&[("P", 1), ("Q", 2)]).match_slots);
+
+        let m = merge(&base, &hidden("a", &["x"]), &hidden("b", &["y"]), None).unwrap();
+        assert_eq!(m.problems_hidden["a"], set(&["x"]));
+        assert_eq!(m.problems_hidden["b"], set(&["y"]));
+
+        let m = merge(
+            &base,
+            &collapsed(&["a", "z"]),
+            &collapsed(&["b", "z"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(m.group_collapsed, set(&["a", "b", "z"]));
+
+        let m = merge(
+            &base,
+            &hidden("a", &["x", "z"]),
+            &hidden("a", &["y", "z"]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(m.problems_hidden["a"], set(&["x", "y", "z"]));
+    }
+
+    /// Note NW7 (C1): a saved un-collapse stays when a window that still held the group saves, and the other
+    /// window's entries survive, in both save orders. Catches a merge that restores the removed entry from the stale
+    /// window, or drops the other window's entry along with it.
+    #[test]
+    fn a_removed_set_entry_stays_removed_and_unrelated_entries_stay() {
+        let base = collapsed(&["A"]);
+        let (removed, added) = (collapsed(&[]), collapsed(&["A", "B"]));
+        // The window that removed A saves second: the file already holds B from the other.
+        let m = merge(&base, &removed, &collapsed(&["A", "B"]), None).unwrap();
+        assert_eq!(m.group_collapsed, set(&["B"]));
+        // The window that added B saves second: the file already lost A.
+        let m = merge(&base, &added, &collapsed(&[]), None).unwrap();
+        assert_eq!(m.group_collapsed, set(&["B"]));
+
+        let base = hidden("p", &["A"]);
+        let (removed, added) = (hidden("p", &[]), hidden("p", &["A", "B"]));
+        let m = merge(&base, &removed, &hidden("p", &["A", "B"]), None).unwrap();
+        assert_eq!(m.problems_hidden.get("p"), Some(&set(&["B"])));
+        let m = merge(&base, &added, &hidden("p", &[]), None).unwrap();
+        assert_eq!(m.problems_hidden["p"], set(&["B"]));
+        // The last kind un-hidden in this window (the table gone) with the file holding another project's.
+        let mut theirs = hidden("p", &["A"]);
+        theirs.problems_hidden.insert("q".into(), set(&["y"]));
+        let m = merge(&base, &GuiSettings::default(), &theirs, None).unwrap();
+        assert!(!m.problems_hidden.contains_key("p") || m.problems_hidden["p"].is_empty());
+        assert_eq!(m.problems_hidden["q"], set(&["y"]));
+    }
+
+    /// Note NW7: both windows add the same key to a table neither started with: this window's value wins, every
+    /// other key of both stays. Catches a merge that lets the file's value win for the shared key.
+    #[test]
+    fn the_same_key_in_a_new_table_takes_this_windows_value() {
+        let mine = slots(&[("P", 2), ("Q", 3)]);
+        let disk = slots(&[("P", 1), ("R", 4)]);
+        let m = merge(&GuiSettings::default(), &mine, &disk, None).unwrap();
+        assert_eq!(
+            m.match_slots,
+            slots(&[("P", 2), ("Q", 3), ("R", 4)]).match_slots
+        );
+    }
+
+    /// Note NW7: a table all three hold still merges per key (guard; a rewrite that always takes `mine` fails it).
+    #[test]
+    fn a_table_in_all_three_still_merges_per_key() {
+        let m = merge(
+            &slots(&[("P", 1)]),
+            &slots(&[("P", 1), ("Q", 2)]),
+            &slots(&[("P", 1), ("R", 3)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            m.match_slots,
+            slots(&[("P", 1), ("Q", 2), ("R", 3)]).match_slots
+        );
+    }
+
+    /// Note NW7 (I1): an over-long Recent in the file is cut on a save that never touched it. Catches the equality
+    /// guard keeping the file's list whole.
+    #[test]
+    fn an_oversized_recent_in_the_file_is_capped_on_any_save() {
+        let eleven: Vec<PathBuf> = (1..=11).map(|i| PathBuf::from(format!("f{i}"))).collect();
+        let disk = GuiSettings {
+            recent: eleven,
+            ..GuiSettings::default()
+        };
+        let mine = GuiSettings {
+            live_encode: true,
+            ..disk.clone()
+        };
+        let s = merge(&disk, &mine, &disk, None).unwrap();
+        assert!(s.live_encode);
+        assert_eq!(s.recent.len(), RECENT_FOLDERS);
+        assert_eq!(s.recent[0], PathBuf::from("f1"));
+    }
+
+    /// Note NW7: the other window's newest folder is the one the cap cuts. Catches a merge that leaves 11.
+    #[test]
+    fn recent_folders_stay_within_ten_after_a_merge() {
+        let ten: Vec<PathBuf> = (1..=10).map(|i| PathBuf::from(format!("f{i}"))).collect();
+        let base = GuiSettings {
+            recent: ten,
+            ..GuiSettings::default()
+        };
+        let (mut mine, mut disk) = (base.clone(), base.clone());
+        mine.push_recent(PathBuf::from("X"));
+        disk.push_recent(PathBuf::from("Y"));
+        let s = merge(&base, &mine, &disk, None).unwrap();
+        assert_eq!(s.recent.len(), RECENT_FOLDERS);
+        assert_eq!(s.recent[0], PathBuf::from("X"));
+        assert!(!s.recent.contains(&PathBuf::from("Y")));
     }
 }

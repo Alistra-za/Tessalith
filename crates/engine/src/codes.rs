@@ -156,6 +156,8 @@ codes! {
     PackDefaulted = "PACK-DEFAULTED" => Warning,
     // Note FM30: sources of one aspect ratio but different sizes; the smaller ones are enlarged to the largest.
     PackSourceResized = "PACK-SOURCE-RESIZED" => Info,
+    // Note NS18: an assigned fill enlarges the colour target to its helper's size; replaces PACK-SOURCE-RESIZED there.
+    FillColourUpscaled = "FILL-COLOUR-UPSCALED" => Warning,
     // Sources of different aspect ratios (Note FM30).
     PackSizeMismatch = "PACK-SIZE-MISMATCH" => Error,
     PackConflict = "PACK-CONFLICT" => Warning,
@@ -283,7 +285,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 103);
+        assert_eq!(Code::ALL.len(), 104);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
         assert_eq!(
             Code::parse("CFG-INHERIT-DROPPED"),

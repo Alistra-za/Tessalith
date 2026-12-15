@@ -214,6 +214,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
     let mut hist = AlphaHistogram::default();
     let mut low_alpha = 0u64;
     let mut nonfinite = [0u64; 4];
+    let mut inf255 = 0u64;
     let mut finite = [0u64; 4];
     let mut len_n = 0u64;
     let (mut gray, mut len_err, mut peak) = (true, 0.0f64, 0f32);
@@ -230,6 +231,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
             finite[c] += 1;
         }
         let a = code8(p[3]);
+        inf255 += u64::from(p[3] == f32::INFINITY);
         match a {
             255 => hist.eq255 += 1,
             0 => hist.eq0 += 1,
@@ -268,11 +270,15 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
         s.steep = hints.steps.map(|c| crate::checks::steep_share(img, c));
     }
     let ln = len_n.max(1) as f64;
-    // A NaN texel has code 0 but no value: it must not turn all-255 into near-opaque (trace #6).
-    let all_255 = hist.eq255 > 0 && (hist.eq255 + nonfinite[3]) as usize == count;
+    // A NaN texel has code 0 but no value: it must not turn all-255 into near-opaque (trace #6). +inf has code 255
+    // and is non-finite, so it sits in both counters: take it out of one, and require a finite 255 texel.
+    let all_255 = hist.eq255 > inf255 && (hist.eq255 - inf255 + nonfinite[3]) as usize == count;
     let near_opaque = info.has_alpha && !is_low_alpha(ch[3].min);
+    // An alpha with no finite sample and a +inf one has no 255 texel to call constant; the zero low texels would
+    // otherwise read as speckle (Note NW3).
+    let only_inf_alpha = finite[3] == 0 && inf255 > 0;
     let speckled = info.has_alpha
-        && !(all_255 || near_opaque)
+        && !(all_255 || near_opaque || only_inf_alpha)
         && low_alpha_is_speck_noise(img.width as usize, img.height as usize, low_alpha, |i| {
             is_low_alpha(img.px[i][3])
         });
@@ -433,6 +439,33 @@ mod tests {
         // Only the fully finite pixel (index 3) is measured: (0, 0, 1) has unit length.
         assert!(a.normal_len_err < 1e-6);
         assert!(a.peak_luminance.is_finite());
+    }
+
+    fn alpha_of(a: [f32; 2]) -> AlphaContent {
+        let mut img = Rgba32F::new(2, 1, [0.5, 0.5, 0.5, 1.0]);
+        img.px[0][3] = a[0];
+        img.px[1][3] = a[1];
+        analyse(&img, &RGBA8).alpha
+    }
+
+    #[test]
+    fn plus_inf_alpha_is_not_counted_as_opaque_twice() {
+        assert_eq!(
+            alpha_of([f32::INFINITY, 0.0]),
+            AlphaContent::Varying,
+            "+inf has code 255 and is non-finite: it must not fill the all-255 count alone"
+        );
+    }
+
+    #[test]
+    fn plus_inf_with_an_opaque_texel_stays_constant255() {
+        assert_eq!(alpha_of([f32::INFINITY, 1.0]), AlphaContent::Constant255);
+        assert_eq!(alpha_of([f32::NAN, 1.0]), AlphaContent::Constant255);
+        assert_ne!(
+            alpha_of([f32::INFINITY, f32::INFINITY]),
+            AlphaContent::Constant255,
+            "no finite 255 texel"
+        );
     }
 
     #[test]

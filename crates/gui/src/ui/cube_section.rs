@@ -181,7 +181,8 @@ impl Cx<'_> {
         body: impl FnOnce(&mut egui::Ui) -> (Edit, egui::Response),
     ) -> Edit {
         // Note HI1: the texture panel's label and control columns.
-        super::settings_panel::field_label(ui, true, f.label, None);
+        let help = crate::model::fields::field_help(f.field);
+        super::settings_panel::field_label(ui, true, f.label, help);
         let off = f.lock.is_some() || self.ro.is_some();
         let w = super::settings_panel::column_widths(ui).1;
         let scope = super::settings_panel::control_slot(ui, w, |ui| {
@@ -487,7 +488,17 @@ fn faces(
     put: &mut dyn FnMut(&str, Edit),
 ) {
     let c = &cx.job.profile.cubemap;
-    ui.label(egui::RichText::new("Faces").strong());
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Faces").strong());
+        for (field, name) in [
+            ("cubemap.face_rotate", "Face rotation"),
+            ("cubemap.face_flip", "Face flip"),
+        ] {
+            if let Some(help) = crate::model::fields::field_help(field) {
+                super::settings_panel::help_mark(ui, name, help);
+            }
+        }
+    });
     let off = cx.ro.is_some();
     let mut rot = c.face_rotate;
     let mut flip = c.face_flip;

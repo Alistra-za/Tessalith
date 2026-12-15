@@ -83,12 +83,13 @@ A warning you checked and want to keep as it is (a `_flow` map you made small on
 1. Click **Mark as intended** on its row. The row moves to Notes with a grey dot and stops counting against Ready.
 2. To take it back, click the **Notes (n)** pill, then **Undo mark** on the row.
 
+**Mark n shown as intended** marks every markable row the list shows, so filter or [hide kinds](#hiding-kinds-of-row) first. It works on a mouse click only. <!-- D:NS6 -->
+
 Each click is one undo step. <!-- D:JO4 -->
 
 - **Where it's kept:** `[project] intended` in `sdc-project.toml` records the code, location and sentence. Marks survive a set rename. Deleting the set drops them. A changed sentence shows again. <!-- D:JO4 -->
 - **Warnings and checks only:** blockers, questions and a file that failed validation in the last export have no mark. Fix those, or export again. <!-- D:JO4 -->
 - **Greyed** with no project open and while `sdc-project.toml` is read-only; the hover says why. <!-- D:JO4 -->
-- To hide a whole kind, use [Kinds ▾](#hiding-kinds-of-row). <!-- D:JO4 -->
 
 #### Reading marked warnings
 

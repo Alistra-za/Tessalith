@@ -419,8 +419,498 @@ fn a_1x_twin_without_encode_version_is_re_encoded_and_the_copy_records_the_curre
     );
 }
 
+const CUP: &str = "textures/clutter/cup.dds";
+
+/// Appends `folder`'s record of `key` again with an encode version no engine has, so `if-changed` reads it as an
+/// older encode.
+fn age(folder: &Path, key: &str) {
+    let mut rec: ManifestRecord = serde_json::from_value(record(folder, key).raw).unwrap();
+    rec.encode_version = Some("0.9.0".into());
+    Manifest::at(folder).append(&rec).unwrap();
+}
+
+/// Both folders hold `build`'s outputs after one export, then the two records of each of `keys` are aged.
+fn an_aged_export(
+    build: impl Fn(&Path),
+    keys: &[&str],
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (d, m, loc) = project(build);
+    also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]))
+        .0
+        .unwrap();
+    for key in keys {
+        age(&loc.join("Mod PBR"), key);
+        age(&loc.join("Mod Vanilla"), key);
+    }
+    (d, m, loc)
+}
+
+fn an_export_with_aged_cup_records() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)
+{
+    an_aged_export(cup, &[CUP])
+}
+
+/// An uncompressed 24-bit 16x16 TGA, so one byte of it can change while its size and mtime stay (`edit_in_place`).
+fn raw_tga(path: &Path) {
+    let mut b = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 16, 0, 24, 0x20];
+    for y in 0..16u8 {
+        for x in 0..16u8 {
+            b.extend([(x + y) * 8, y * 16, x * 16]);
+        }
+    }
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b).unwrap();
+}
+
+const CUP_TGA: &str = "textures/clutter/cup.tga";
+
+/// `cup` with a TGA diffuse, beside a second diffuse `bowl`, which plans before it.
+fn tga_cup_and_bowl(m: &Path) {
+    cup(m);
+    std::fs::remove_file(m.join("textures/clutter/cup.png")).unwrap();
+    raw_tga(&m.join(CUP_TGA));
+    gradient(&m.join("textures/clutter/bowl.png"));
+}
+
+const BOWL: &str = "textures/clutter/bowl.dds";
+
+/// Runs `f` after the Vanilla phase judged the twins and before it classifies its outputs: `cup_n`'s Vanilla file is
+/// gone, so `cup_n` is copied in between.
+fn before_the_vanilla_run(
+    loc: &Path,
+    f: impl Fn() + Send + Sync + 'static,
+) -> engine::publish::Hook {
+    let copy = loc.join("Mod Vanilla").join(CUP_N);
+    std::fs::remove_file(&copy).unwrap();
+    engine::publish::on_before_copy_read(&copy, f)
+}
+
+/// Flips the last byte of `p`; its mtime moves. Returns the bytes now there.
+fn edit(p: &Path) -> Vec<u8> {
+    let bytes = edit_in_place(p);
+    let later =
+        std::fs::metadata(p).unwrap().modified().unwrap() + std::time::Duration::from_secs(5);
+    let f = std::fs::File::options().write(true).open(p).unwrap();
+    f.set_modified(later).unwrap();
+    bytes
+}
+
+/// Note NS20: the copy's verdict reads the source when the run classifies, not when the twin was judged. An edit that
+/// keeps the source's size and mtime is encoded; one that moves the mtime fails the run's source check, as it does for
+/// every output. Catches a kept verdict remembered from before the edit: the old bytes stay and the export succeeds.
+#[test]
+fn a_source_edited_after_its_twin_was_judged_is_not_kept() {
+    for same_stamp in [true, false] {
+        let (_d, m, loc) = an_aged_export(tga_cup_and_bowl, &[CUP]);
+        let copy = loc.join("Mod Vanilla").join(CUP);
+        let before = std::fs::read(&copy).unwrap();
+        let source = m.join(CUP_TGA);
+        let _hook = before_the_vanilla_run(&loc, move || {
+            if same_stamp {
+                edit_in_place(&source);
+            } else {
+                edit(&source);
+            }
+        });
+        let s = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]))
+            .0
+            .unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).kept_older_encode, 1, "{s:#?}");
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(
+            (v.kept_older_encode, v.converted, v.failed),
+            if same_stamp { (0, 1, 0) } else { (0, 0, 1) },
+            "{s:#?}"
+        );
+        assert_eq!(std::fs::read(&copy).unwrap() != before, same_stamp);
+    }
+}
+
+/// Runs `f` when the event of job `key` goes out.
+struct OnJob<F>(String, F, VecSink);
+
+impl<F: Fn() + Send + Sync> EventSink for OnJob<F> {
+    fn emit(&self, ev: &EngineEvent) {
+        if ev.job.as_deref() == Some(&self.0) && matches!(ev.kind, EventKind::FileSkipped { .. }) {
+            (self.1)();
+        }
+        self.2.emit(ev);
+    }
+}
+
+/// Note NS20: a Vanilla file edited after classification gets what any other output gets: a stale one is listed as
+/// changed at its write, the edit kept. `bowl`'s skip event goes out between the classification and `cup`'s verdict.
+/// Catches a kept verdict that hides the changed file.
+#[test]
+fn a_vanilla_file_edited_after_classification_is_listed_when_its_source_changed() {
+    let (_d, m, loc) = an_aged_export(tga_cup_and_bowl, &[CUP, BOWL]);
+    let copy = loc.join("Mod Vanilla").join(CUP);
+    let source = m.join(CUP_TGA);
+    let _hook = before_the_vanilla_run(&loc, move || {
+        edit_in_place(&source);
+    });
+    let target = copy.clone();
+    let before = std::fs::read(&copy).unwrap();
+    let sink = Arc::new(OnJob(
+        format!("Mod Vanilla/{BOWL}"),
+        move || {
+            edit(&target);
+        },
+        VecSink::default(),
+    ));
+    let s = also_with(
+        request(&m, &loc),
+        &spec(&loc, &[AlsoTarget::Vanilla]),
+        sink,
+        &CancelToken::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        std::fs::read(&copy).unwrap(),
+        before,
+        "the edit ran and stays"
+    );
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.kept_older_encode, v.converted), (1, 0), "bowl: {s:#?}");
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(v.not_written[0].path, copy);
+    assert_eq!(
+        v.not_written[0].reason,
+        engine::publish::NotWrittenReason::Changed
+    );
+}
+
+/// Note NS20: `--overwrite-foreign` rewrites a hand-edited Vanilla file beside a kept twin, also when the edit lands
+/// after the twin was judged. Catches a kept verdict that overrides the scope's write.
+#[test]
+fn overwrite_foreign_rewrites_a_vanilla_file_edited_beside_a_kept_twin() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let copy = loc.join("Mod Vanilla").join(CUP);
+    let good = std::fs::read(&copy).unwrap();
+    let target = copy.clone();
+    let _hook = before_the_vanilla_run(&loc, move || {
+        edit(&target);
+    });
+    let mut req = request(&m, &loc);
+    req.overwrite = OverwriteScope::Foreign;
+    let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.kept_older_encode, v.converted), (0, 1), "{s:#?}");
+    assert_eq!(std::fs::read(&copy).unwrap(), good, "the edit is gone");
+}
+
+/// Note NS20: a twin kept for both reasons (older encode, lower target) keeps its copy for both. Catches a rule that
+/// takes the twin only without a lower target: the copy is encoded again at the lower effort.
+#[test]
+fn a_vanilla_copy_of_a_doubly_kept_twin_is_kept() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let at = |effort: &str| {
+        let mut r = request(&m, &loc);
+        r.overrides
+            .push(parse_set(&format!("file:**/cup.png.encoder.effort={effort}")).unwrap());
+        also(r, &sp).0.unwrap()
+    };
+    at("default");
+    for f in ["Mod PBR", "Mod Vanilla"] {
+        age(&loc.join(f), CUP);
+    }
+    let s = at("fast");
+    for p in [Phase::Pbr, Phase::Vanilla] {
+        let b = phase(&s, p);
+        assert_eq!(
+            (b.converted, b.kept_older_encode, b.kept_lower_target),
+            (0, 1, 1),
+            "{p:?}: {s:#?}"
+        );
+    }
+}
+
+const SKY: &str = "textures/a/sky_e.dds";
+
+/// Swaps the -X and -Y faces of `sky_e` when the PBR phase ends: two `[inputs]` aliases saved while the CLI runs.
+struct SwapFacesOnPbrDone(std::path::PathBuf, VecSink);
+
+impl EventSink for SwapFacesOnPbrDone {
+    fn emit(&self, ev: &EngineEvent) {
+        if matches!(ev.kind, EventKind::BatchDone { .. }) {
+            std::fs::write(
+                self.0.join("sdc.toml"),
+                "[inputs.\"textures/a/sky_e_negx.png\"]\nas = \"textures/a/sky_e_ny.png\"\n\
+                 [inputs.\"textures/a/sky_e_negy.png\"]\nas = \"textures/a/sky_e_nx.png\"\n",
+            )
+            .unwrap();
+        }
+        self.1.emit(ev);
+    }
+}
+
+/// Note NS20: a Vanilla cube with other faces than its twin is another picture, so it is encoded: neither copied from a
+/// current twin nor kept with an older one. Its first face, output and profile are the twin's. Catches an identity that
+/// leaves out the cube.
+#[test]
+fn cube_faces_swapped_between_the_phases_are_encoded_in_vanilla() {
+    for older in [true, false] {
+        let (_d, m, loc) = project(|m| {
+            for (k, f) in ["posx", "negx", "posy", "negy", "posz", "negz"]
+                .iter()
+                .enumerate()
+            {
+                let p = m.join(format!("textures/a/sky_e_{f}.png"));
+                png(&p, 16, 16, [40 * k as u8, 90, 200, 255]);
+            }
+        });
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+        let s = also(request(&m, &loc), &sp).0.unwrap();
+        assert_eq!(s.copied, 1, "the fixture is copied: {s:#?}");
+        if older {
+            age(&pbr, SKY);
+            age(&van, SKY);
+        } else {
+            std::fs::remove_file(van.join(SKY)).unwrap();
+        }
+        let sink = Arc::new(SwapFacesOnPbrDone(m.clone(), VecSink::default()));
+        let s = also_with(request(&m, &loc), &sp, sink, &CancelToken::default()).unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(
+            (s.copied, v.kept_older_encode, v.converted),
+            (0, 0, 1),
+            "older {older}: {s:#?}"
+        );
+        assert_ne!(
+            std::fs::read(van.join(SKY)).unwrap(),
+            std::fs::read(pbr.join(SKY)).unwrap(),
+            "older {older}"
+        );
+    }
+}
+
+/// Note NS20: a PBR file replaced after its record was checked is not copied: the job fails, and nothing is written or
+/// recorded in the Vanilla folder. Catches a copy that publishes whatever the twin's path holds now.
+#[test]
+fn a_twin_replaced_before_the_copy_reads_it_is_not_copied() {
+    let (_d, m, loc) = project(cup);
+    let (twin, copy) = (
+        loc.join("Mod PBR").join(CUP),
+        loc.join("Mod Vanilla").join(CUP),
+    );
+    let _hook = engine::publish::on_before_copy_read(&copy, move || {
+        std::fs::write(&twin, b"another program's file").unwrap();
+    });
+    let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    let key = format!("Mod Vanilla/{CUP}");
+    let errors: Vec<_> = ev
+        .iter()
+        .filter(|e| e.job.as_deref() == Some(&key))
+        .filter_map(|e| match &e.kind {
+            EventKind::FileFailed { error, .. } => Some(error.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1, "{s:#?}");
+    assert!(
+        errors[0].ends_with("the PBR file changed since it was checked; export again"),
+        "{errors:?}"
+    );
+    assert_eq!(
+        (s.copied, phase(&s, Phase::Vanilla).failed),
+        (1, 1),
+        "cup_n only"
+    );
+    assert!(!copy.exists());
+    let records = Manifest::at(&loc.join("Mod Vanilla")).read().unwrap();
+    assert!(records.values().all(|r| r.output != CUP));
+}
+
+/// Note NS20: a Vanilla output with its own encode's record is judged as its own job even when its bytes equal the kept
+/// twin's. Catches the twin's job taken by the equal hash alone: the profiles differ, so every run encodes it again.
+#[test]
+fn a_vanilla_output_encoded_beside_a_kept_twin_stays_current() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    std::fs::remove_file(van.join(CUP)).unwrap();
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    assert_eq!(phase(&s, Phase::Vanilla).converted, 1, "{s:#?}");
+    let own = record(&van, CUP);
+    assert!(own.copied_from.is_none());
+    assert_eq!(own.output_sha256, record(&pbr, CUP).output_sha256);
+    let s = also(request(&m, &loc), &sp).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).kept_older_encode, 1, "{s:#?}");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
+}
+
+const MUG: &str = "textures/clutter/mug.dds";
+
+/// `mug`, whose alpha an assigned opacity checker fills. Half of the checker is 0 and half 255, so inverting it changes
+/// the alpha and nothing the plan measures.
+fn mug(m: &Path) {
+    let d = m.join("textures/clutter");
+    std::fs::create_dir_all(&d).unwrap();
+    image::ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Rgb([(x * 16) as u8, (y * 16) as u8, 90u8])
+    })
+    .save(d.join("mug.png"))
+    .unwrap();
+    image::ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Luma([if (x / 4 + y / 4) % 2 == 0 { 255u8 } else { 0 }])
+    })
+    .save(d.join("mug_opacity.png"))
+    .unwrap();
+    write_mug_toml(m, false);
+}
+
+fn write_mug_toml(m: &Path, invert: bool) {
+    std::fs::write(
+        m.join("sdc.toml"),
+        format!("[files.\"textures/clutter/mug_opacity\"]\nhelper.fills = [\"diffuse.a\"]\nhelper.invert = {invert}\n"),
+    )
+    .unwrap();
+}
+
+/// Inverts `mug`'s helper when the PBR phase ends, as a project file saved while the CLI runs does.
+struct InvertOnPbrDone(std::path::PathBuf, VecSink);
+
+impl EventSink for InvertOnPbrDone {
+    fn emit(&self, ev: &EngineEvent) {
+        if matches!(ev.kind, EventKind::BatchDone { .. }) {
+            write_mug_toml(&self.0, true);
+        }
+        self.1.emit(ev);
+    }
+}
+
+/// Note NS20: a Vanilla job whose helper fill differs from its twin's is another picture, so it is encoded: neither
+/// copied from a current twin nor kept with an older one. Catches an identity that leaves out the fill.
+#[test]
+fn a_helper_inverted_between_the_phases_is_encoded_in_vanilla() {
+    for older in [false, true] {
+        let (_d, m, loc) = project(mug);
+        let req = || {
+            let mut r = request(&m, &loc);
+            r.overrides.extend([
+                parse_set("file:**/mug.png.subtype=diffuse").unwrap(),
+                parse_set("file:**/mug.png.alpha.policy=blend").unwrap(),
+            ]);
+            r
+        };
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+        let s = also(req(), &sp).0.unwrap();
+        assert_eq!(s.copied, 1, "the fixture is copied: {s:#?}");
+        if older {
+            age(&pbr, MUG);
+            age(&van, MUG);
+        } else {
+            std::fs::remove_file(van.join(MUG)).unwrap();
+        }
+        let sink = Arc::new(InvertOnPbrDone(m.clone(), VecSink::default()));
+        let s = also_with(req(), &sp, sink, &CancelToken::default()).unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(
+            (s.copied, v.kept_older_encode, v.converted),
+            (0, 0, 1),
+            "older {older}: {s:#?}"
+        );
+        assert_ne!(
+            std::fs::read(van.join(MUG)).unwrap(),
+            std::fs::read(pbr.join(MUG)).unwrap(),
+            "older {older}"
+        );
+    }
+}
+
+/// Note NS20 (JA7): a Vanilla copy of a twin that `if-changed` keeps as an older encode is kept with it, with the same
+/// code, instead of being encoded again.
+#[test]
+fn a_vanilla_copy_of_a_kept_older_twin_is_kept() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let stamps = || {
+        [pbr.join(CUP), van.join(CUP)].map(|p| {
+            (
+                std::fs::read(&p).unwrap(),
+                std::fs::metadata(&p).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = stamps();
+    let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    assert!(stamps() == before, "neither file is rewritten");
+    let (p, v) = (phase(&s, Phase::Pbr), phase(&s, Phase::Vanilla));
+    assert_eq!((p.converted, p.kept_older_encode), (0, 1), "{s:#?}");
+    assert_eq!((v.converted, v.kept_older_encode), (0, 1), "{s:#?}");
+    assert_eq!(s.copied, 0, "{s:#?}");
+    assert_eq!(s.combined().kept_older_encode, 2);
+    let kept = keys_of(
+        &ev,
+        |k| matches!(k, EventKind::FileSkipped { kind: SkipKind::UpToDate, reason, .. } if reason.starts_with("kept: written by an older encode version")),
+    );
+    // The PBR phase's keys carry no folder prefix.
+    for key in [CUP.to_string(), format!("Mod Vanilla/{CUP}")] {
+        assert!(kept.contains(&key), "{key}: {kept:?}");
+    }
+    assert_eq!(s.exit_code(), 0);
+}
+
+/// Note NS20: a Vanilla file edited by hand is not the bytes its record names, so the copy is not kept for it: the
+/// run lists it as changed. As for every output, an edit that keeps the size and mtime is not seen (FS-T2).
+#[test]
+fn a_hand_edited_vanilla_copy_of_a_kept_older_twin_is_listed_not_kept() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let van = loc.join("Mod Vanilla");
+    let edited = edit(&van.join(CUP));
+    let s = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]))
+        .0
+        .unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.kept_older_encode, 0, "{s:#?}");
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(std::fs::read(van.join(CUP)).unwrap(), edited);
+}
+
+/// Note NS20: `--ev` re-encodes the older twin, and its Vanilla copy follows it as before.
+#[test]
+fn an_ev_run_copies_the_re_encoded_twin_as_before() {
+    for ev in [
+        engine::ev_scope::EvScope::All,
+        // Outside the scope: the twin is kept, and the Vanilla job is encoded as before.
+        engine::ev_scope::EvScope::matching(vec!["rdo".parse().unwrap()]).unwrap(),
+    ] {
+        let (_d, m, loc) = an_export_with_aged_cup_records();
+        let mut req = request(&m, &loc);
+        req.ev = ev.clone();
+        let (s, events) = also(req, &spec(&loc, &[AlsoTarget::Vanilla]));
+        let s = s.unwrap();
+        let (p, v) = (phase(&s, Phase::Pbr), phase(&s, Phase::Vanilla));
+        if ev == engine::ev_scope::EvScope::All {
+            // The twin is encoded again to the same bytes, so its copy is still the file it was: the copy step says so.
+            let copy = format!("Mod Vanilla/{CUP}");
+            let reasons: Vec<_> = events
+                .iter()
+                .filter(|e| e.job.as_deref() == Some(&copy))
+                .filter_map(|e| match &e.kind {
+                    EventKind::FileSkipped { reason, .. } => Some(reason.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasons, ["up to date"], "{s:#?}");
+            assert_eq!((p.converted, p.kept_older_encode), (1, 0), "{s:#?}");
+            assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
+        } else {
+            assert_eq!((p.kept_older_encode, v.kept_older_encode), (1, 0), "{s:#?}");
+            assert_eq!(v.converted, 1, "{s:#?}");
+        }
+    }
+}
+
 /// Note JA (TA25 kept): a PBR twin if-changed keeps, because an older encode version wrote it and the run has no
-/// `--ev`, is not copied; the Vanilla job goes through the run's verdict on its own record instead.
+/// `--ev`, is not copied; a Vanilla record that is not a copy of it (another hash, Note NS20) goes through the run's
+/// verdict on its own record instead.
 #[test]
 fn a_twin_kept_for_an_older_encode_is_not_copied() {
     let (_d, m, loc) = project(cup);
@@ -432,8 +922,11 @@ fn a_twin_kept_for_an_older_encode_is_not_copied() {
     assert!(copy.raw.get("copied_from").is_some());
     // The copy's record is the twin's (Note CN33): it holds the PBR job's profile hash.
     assert_eq!(copy.profile_sha256, record(&pbr, f).profile_sha256);
+    age(&van, f);
+    // The twin's record names another encode's hash. Nothing else differs: both files are as they were.
     let mut rec: ManifestRecord = serde_json::from_value(record(&pbr, f).raw).unwrap();
     rec.encode_version = Some("0.9.0".into());
+    rec.output_sha256 = Some(engine::publish::sha256_hex(b"another encode"));
     Manifest::at(&pbr).append(&rec).unwrap();
     let twin = std::fs::read(pbr.join(f)).unwrap();
     let (s, ev) = also(request(&m, &loc), &sp);
@@ -742,6 +1235,22 @@ fn same_identity_fails_when_any_compared_field_differs() {
                     shift: 0,
                     stamp: None,
                     fit: None,
+                })
+            }),
+        ),
+        (
+            "fill",
+            Box::new(|j| {
+                j.fill = Some(engine::helper::FillJob {
+                    source: engine::pack::PackSource {
+                        read: None,
+                        stamp: None,
+                        path: j.input.with_file_name("cup_opacity.png"),
+                        role: engine::config::RawMap::Opacity,
+                    },
+                    read: None,
+                    invert: false,
+                    assigned: true,
                 })
             }),
         ),
@@ -1504,6 +2013,35 @@ fn a_textures_root_notes_none_of_its_own_files() {
     assert!(all.iter().all(|f| f.starts_with("textures/")), "{all:?}");
 }
 
+/// Notes NS20, HQ1: a project opened inside `textures` keeps each phase's manifest under that phase's output root, below
+/// its folder, so the twin's record is found there: the plain set is copied, then kept with an older twin. Catches a
+/// record looked up in the outer folder: both files are encoded on their own.
+#[test]
+fn a_project_inside_textures_copies_and_keeps_its_twins() {
+    for below in ["textures", "textures/clutter"] {
+        let (_d, m, loc) = project(cup);
+        let root = m.join(below);
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let s = also(request(&root, &loc), &sp).0.unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!((s.copied, v.converted), (2, 0), "{below}: {s:#?}");
+        // The project is named after the opened folder.
+        let name = root.file_name().unwrap().to_str().unwrap();
+        let key = CUP.strip_prefix(&format!("{below}/")).unwrap();
+        for folder in ["PBR", "Vanilla"] {
+            age(&loc.join(format!("{name} {folder}")).join(below), key);
+        }
+        let s = also(request(&root, &loc), &sp).0.unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(phase(&s, Phase::Pbr).kept_older_encode, 1, "{s:#?}");
+        assert_eq!(
+            (v.converted, v.kept_older_encode),
+            (0, 1),
+            "{below}: {s:#?}"
+        );
+    }
+}
+
 // ---- Note LY: a copy publishes through `publish`, so it never replaces a file it cannot show is its own ----
 
 const CUP_N: &str = "textures/clutter/cup_n.dds";
@@ -1952,7 +2490,12 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         // The twin stays current: an older arm would keep it and stop the copy (the `normal` arm moved in 3.5, NR3b).
         twin["encode_version"] =
             engine::manifest::encode_version(engine::config::Subtype::Normal).into();
-        twin["output_sha256"] = serde_json::json!(other);
+        // A 3.2 record has no hash, so a copy that kept the twin's field would have none; one that names other bytes is
+        // never copied (Note NS20).
+        twin.as_object_mut()
+            .unwrap()
+            .remove("output_sha256")
+            .unwrap();
         twin.as_object_mut().unwrap().remove("spelling").unwrap();
         twin["encoders"]["bc7e_patch"] = PATCH.into();
         twin["encoders"]["rgbcx_patch"] = RGBCX.into();
@@ -2011,7 +2554,6 @@ fn a_copy_records_the_hash_of_its_own_bytes() {
         assert_eq!(kept_fields(&copy), kept_fields(&twins[key]), "{key}");
         assert!(!copy["copied_from"].is_null(), "{key}");
         let got = copy["output_sha256"].as_str();
-        assert_ne!(got, Some(other.as_str()));
         assert_eq!(got, Some(engine::publish::sha256_hex(&now).as_str()));
         if key == TERRAIN_N {
             wire::assert_members(line, released);

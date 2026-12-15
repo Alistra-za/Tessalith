@@ -301,6 +301,264 @@ fn a_skin_wet_clears_an_explicit_r8_grey_or_not() {
     assert_eq!(verdict(Target::Cs, st, r8, true), Verdict::Clear);
 }
 
+const HELD: &str = "landscape/rock01.png";
+const OTHER: &str = "landscape/leaf.png";
+const ODD: &str = "landscape/odd.png";
+const INVALID: &str = "subtype = \"pbr_albedo\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n";
+
+/// Note NS12: each `(key, body)` of `entries` is a `[files]` entry. A PBR albedo with a linear BC7 (sRGB only) is
+/// fixed by the open in its own step.
+fn opened_with(dir: &std::path::Path, entries: &[(&str, &str)]) -> AppModel {
+    support::mod_folder(dir);
+    let toml: String = entries
+        .iter()
+        .map(|(k, body)| format!("[files.\"{k}\"]\n{body}"))
+        .collect();
+    std::fs::write(dir.join("textures/sdc.toml"), toml).unwrap();
+    let mut m = support::opened(dir);
+    idle(&mut m);
+    assert_eq!(m.undo_label(), Some("Encoding follows type"));
+    assert_eq!(held_value(&m, "format"), None, "the open fixed it");
+    m
+}
+
+fn opened_with_an_invalid_pair(dir: &std::path::Path) -> AppModel {
+    opened_with(
+        dir,
+        &[(HELD, INVALID), (OTHER, "subtype = \"pbr_albedo\"\n")],
+    )
+}
+
+fn held_value(m: &AppModel, f: &str) -> Option<serde_json::Value> {
+    m.project.as_ref().unwrap().file_value(HELD, f)
+}
+
+fn stray_shows(m: &AppModel) -> bool {
+    let p = m.item(HELD).and_then(|i| i.job.clone()).unwrap().profile;
+    sdc_gui::model::fields::encoding_options(m.target, &p)
+        .iter()
+        .any(|(_, label)| label.ends_with(sdc_gui::model::fields::NOT_VALID))
+}
+
+/// Note NS12 (JG3's loop sentence): Ctrl+Z on the fix the open made leaves the old pair, shows its stray, and keeps
+/// Redo. Catches a settled plan that fixes the pair again, which clears Redo.
+#[test]
+fn undo_of_an_auto_fix_stays_undone_and_keeps_redo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert_eq!(held_value(&m, "color.tag"), Some(json!("unorm")));
+    assert!(stray_shows(&m), "the NOT_VALID stray is listed");
+    assert!(m.can_redo(), "the fix did not land again over Redo");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None, "Redo applies the fix");
+    assert!(m.history.follow_held.is_empty(), "Redo released the hold");
+}
+
+/// An entry spelled without its extension is the same texture: a hold keyed by the entry's spelling would miss it and
+/// fix the pair again.
+#[test]
+fn an_extensionless_entry_stays_undone_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with(d.path(), &[("landscape/rock01", INVALID)]);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(m.can_redo());
+}
+
+/// Catches a hold that is a global switch: editing `leaf.png` must not fix the held texture, and must not release it.
+#[test]
+fn an_edit_of_another_texture_does_not_refix_the_held_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(stray_shows(&m));
+}
+
+/// Note NS12: the hold is for what was judged (key, type, pair). An alpha write to the held texture, a
+/// borrower's cleanup of a lender's alpha policy among them, changes neither, so the undone pair stays.
+#[test]
+fn an_edit_that_changes_neither_type_nor_pair_keeps_the_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    m.set_field(HELD, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(stray_shows(&m));
+}
+
+/// Catches a hold that never lets go: a type that allows the pair, then the old type again, is a new judgement.
+#[test]
+fn a_type_that_allows_the_pair_and_back_runs_the_fix_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    m.set_field(HELD, "subtype", json!("complex_grass"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")), "valid there");
+    m.set_field(HELD, "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None);
+    assert!(!stray_shows(&m));
+}
+
+/// One Undo holds several textures. One changes type and is fixed again, the other stays held, and an invalid
+/// texture nobody held is still fixed. Catches a global suppression while any hold exists.
+#[test]
+fn one_undo_holds_several_and_each_is_judged_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with(d.path(), &[(HELD, INVALID), (OTHER, INVALID)]);
+    let other = |m: &AppModel, f| m.project.as_ref().unwrap().file_value(OTHER, f);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(other(&m, "format"), Some(json!("bc7")));
+    m.set_field(OTHER, "subtype", json!("complex_grass"));
+    idle(&mut m);
+    m.set_field(OTHER, "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(other(&m, "format"), None, "the retyped texture is fixed");
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")), "still held");
+    m.set_field(ODD, "subtype", json!("complex_grass"));
+    m.set_format(ODD, Format::Bc7, ColorTag::Unorm);
+    idle(&mut m);
+    m.set_field(ODD, "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    let odd = m.project.as_ref().unwrap().file_value(ODD, "format");
+    assert_eq!(odd, None, "an unheld invalid texture is fixed");
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")), "still held");
+}
+
+/// Redo of an earlier step releases that step's judgement only: a later fix of the same texture, still undone, stays
+/// held, so its Redo is not erased by a fresh fix.
+#[test]
+fn redo_releases_only_its_own_steps_judgement() {
+    use sdc_gui::model::history::Command;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    let top = m.history.undo.last().cloned().unwrap();
+    let first = top.auto_fixed.clone();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let second = vec![(
+        first[0].0.clone(),
+        Subtype::SkinSk,
+        (Format::Bc4, ColorTag::Unorm),
+    )];
+    let earlier = Command {
+        auto_fixed: second.clone(),
+        merge: None,
+        ..top
+    };
+    m.history.undo.insert(0, earlier);
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(m.history.follow_held.len(), 2);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(
+        m.history.follow_held,
+        first.into_iter().collect(),
+        "only the redone step's own"
+    );
+    assert!(m.can_redo());
+}
+
+/// Note NS12: two undone steps judged the same pair. Redo of the first leaves the pair as it was, and the second is
+/// still on Redo, so the hold stays for it. Catches a Redo that releases the pair for every step: the settled plan
+/// fixes it afresh and clears Redo.
+#[test]
+fn redo_keeps_a_hold_that_a_step_left_on_redo_shares() {
+    use sdc_gui::model::history::Command;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    let top = m.history.undo.last().cloned().unwrap();
+    let earlier = Command {
+        after: top.before.clone(),
+        merge: None,
+        ..top
+    };
+    m.history.undo.insert(0, earlier);
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+    assert!(m.can_redo(), "the second step's Redo is not erased");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(held_value(&m, "format"), None, "Redo applies the fix");
+    assert!(m.history.follow_held.is_empty(), "nothing is left to hold");
+}
+
+/// Note NS12: a plan that has no job for the held texture (its file cannot be read for a moment) says nothing about its
+/// type or pair, so the hold stays and the pair is not fixed when the file is back. Catches a hold dropped with the job.
+#[test]
+fn a_hold_survives_a_plan_without_the_textures_job() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    // Another edit clears Redo, so the plan below judges the holds.
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert!(!m.can_redo());
+    let file = d.path().join("textures").join(HELD);
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, b"half written").unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item(HELD).is_some_and(|i| i.job.is_none()), "no job");
+    std::fs::write(&file, bytes).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(
+        m.item(HELD).is_some_and(|i| i.job.is_some()),
+        "the file is back"
+    );
+    assert_eq!(held_value(&m, "format"), Some(json!("bc7")));
+}
+
+/// A pin: Undo and Redo of a fix over a project of 10,000 textures hold and release each of them once.
+#[test]
+fn undo_and_redo_of_a_large_fix_hold_each_texture_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    let (_, st, pair) = m.history.undo.last().unwrap().auto_fixed[0].clone();
+    let judged: Vec<_> = (0..10_000)
+        .map(|i| (format!("a/{i}.png"), st, pair))
+        .collect();
+    m.history.undo.last_mut().unwrap().auto_fixed = judged;
+    m.undo();
+    assert_eq!(m.history.follow_held.len(), 10_000);
+    m.redo();
+    assert!(m.history.follow_held.is_empty());
+    idle(&mut m);
+}
+
+/// Whatever clears the history drops the hold with it (a reload, an open).
+#[test]
+fn clearing_the_history_drops_the_hold() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    idle(&mut m);
+    assert_eq!(m.history.follow_held.len(), 1);
+    m.history.clear();
+    assert!(m.history.follow_held.is_empty());
+}
+
 /// Note FC3 (supersedes Z11's status line): a cleared format is an Info row per texture, with Undo while its step is
 /// the last one; it leaves "ready" alone.
 #[test]

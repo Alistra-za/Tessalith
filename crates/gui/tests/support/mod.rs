@@ -254,6 +254,18 @@ pub fn opened_chosen_decided(dir: &Path) -> AppModel {
     m
 }
 
+/// A scan-finished read pending on an empty scan database, kept in the returned folder; it lands on the next polls.
+/// Note NW8: Review's Export queues only behind such a read (AF4), never behind a plan.
+pub fn scan_read_pending(m: &mut AppModel) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("scan.db");
+    drop(modscan::store::Store::open(&db).unwrap());
+    m.scan_db = Some(db);
+    m.refresh_mesh_votes(false);
+    assert!(m.votes_pending(), "guard: a read is pending");
+    dir
+}
+
 /// Mid-test event: two more clean outputs (`textures/g/{name}.png` and `{name}_n.png`) for the next plan.
 pub fn add_ready_set(dir: &Path, name: &str) {
     let g = dir.join("textures/g");

@@ -775,6 +775,7 @@ impl AppModel {
                 type_alpha: !joins_user,
                 normal_prunes: [BTreeMap::new(), baseline_pruned],
                 follow: Vec::new(),
+                auto_fixed: Vec::new(),
             });
         }
         if let Some(k) = join {

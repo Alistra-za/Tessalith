@@ -63,7 +63,14 @@ pub struct Review {
     /// Note LY: the overwrite this Review was opened for. Review's Export moves it into its click (`Continue::Review`);
     /// closing Review drops it, and so do opening it again for any other reason and another Export click.
     pub(crate) intent: Option<super::ExportIntent>,
+    /// Note NW8: the rows Export was last drawn enabled over.
+    pub(crate) presented: Option<super::RowsRev>,
+    /// Note NW8: `presented` as it was before the frame the primary button went down on Export, until its release.
+    pub(crate) pressed: Option<super::RowsRev>,
 }
+
+/// Note NW8: the gate's reason while a plan runs.
+pub const REVIEW_PLANNING: &str = "Planning…";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsonKind {
@@ -865,7 +872,8 @@ impl AppModel {
             self.writes_fs_query();
             let link = matches!(engine::publish::link_at(&p.path), Ok(true));
             if run_dep {
-                run_records = true;
+                // Publish refuses a link before it hashes, so a link forecasts no record write (FS-C99).
+                run_records |= !link;
                 let last = self.pgp_record(&p.path);
                 // A file edited outside Tessalith changes only under the export's approval of its bytes, which alone
                 // decides, as in `finish_json` (FS-C35; otherwise only the same bytes are written over it, which can
@@ -1145,7 +1153,7 @@ impl AppModel {
     /// `finish_json`'s decision for the PGPatcher JSON `text` (ruling 3c-46): `pbr_export::finish` writes a file that is
     /// absent, holds these bytes or hashes to the export's approval for this exact path (`approved`, which alone
     /// decides, FS-C35) or else to Tessalith's record (`may_replace`). `link`: the entry is a link, which `publish`
-    /// never replaces (FS-C45); equal bytes behind it are adopted, as there.
+    /// never replaces and the preview never lists as written (FS-C99, Note NS1).
     fn pgp_writes(
         &self,
         p: &pbr_export::PendingJson,
@@ -1318,6 +1326,7 @@ impl AppModel {
         self.review_json_cache.take();
         // Its queued export goes with it (Task 1.4's Close).
         self.continue_after_plan = None;
+        self.drop_plan_changed_note();
         if self.bottom.tab == BottomTab::Review {
             self.collapse_bottom();
         }
@@ -1393,6 +1402,20 @@ impl AppModel {
 
     /// Ok((files, skipped_undecided)) or Err(the reason the button shows), in A9's order.
     pub fn review_gate(&self) -> Result<(usize, usize), String> {
+        // Note NW8: the rows on screen are not the plan running; a press now could not write what it was made over.
+        if self.planning.is_some() {
+            return Err(REVIEW_PLANNING.into());
+        }
+        self.live_gate()?;
+        Ok(if self.root.is_none() {
+            (0, 0)
+        } else {
+            (self.export_files(), self.undecided())
+        })
+    }
+
+    /// `review_gate` without the running plan (Note NW8): the header's button stays live then (ruling 3c-21).
+    fn live_gate(&self) -> Result<(), String> {
         self.gate_check(
             || pbr_export::export_blocks(self).len(),
             || {
@@ -1402,12 +1425,7 @@ impl AppModel {
                     Ok(())
                 }
             },
-        )?;
-        Ok(if self.root.is_none() {
-            (0, 0)
-        } else {
-            (self.export_files(), self.undecided())
-        })
+        )
     }
 
     /// The gate's checks in A9's order. The caller says where its keyed term (the export blockers) comes from and what
@@ -1686,14 +1704,14 @@ impl AppModel {
         f(self.whole_disk.borrow().as_ref().expect("filled above"))
     }
 
-    /// The whole project's gate as the header draws it (rulings 3c-21, 3c-28). With no scope it is `review_gate`.
+    /// The whole project's gate as the header draws it (rulings 3c-21, 3c-28). With no scope it is `live_gate`.
     /// Under one: the same checks, with the keyed blocker count, and the whole project's Also check (a tick runs on a
     /// whole-project export) from the drawing cache; every other part live. The drawing cache
     /// is read only once the cheap checks before it pass (ruling 3c-36): a missing folder or a known blocker pays no
     /// whole-project preparation.
     fn whole_gate(&self, whole: Option<&(super::ViewKey, WholeTerms)>) -> Result<(), String> {
         let Some((view, t)) = whole else {
-            return self.review_gate().map(|_| ());
+            return self.live_gate();
         };
         self.gate_check(
             || t.blocks,
@@ -1921,9 +1939,8 @@ impl AppModel {
         t
     }
 
-    /// Review's Export (R3): `export_clicked`'s front half (a plan in flight → wait; changed sources → plan again and
-    /// wait), then `Continue::Review`: the guards and the gate again before the export. Never on a stale plan.
-    /// A click run at once.
+    /// Review's Export (R3): `continue_review`'s checks, then `Continue::Review`: the guards and the gate again before
+    /// the export. A click run at once.
     pub fn export_from_review(&mut self) {
         self.review_export_pressed(self.export_press(), self.review_writes().nif_paths());
     }
@@ -1955,31 +1972,51 @@ impl AppModel {
         // Ruling 3c-35: confirmed for the scope Review showed at the press (`press_refused`: the same as now).
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
+            rows: press.rows,
+            write_only: self.write_only(),
+            reencode_all: self.reencode_all,
             nif_paths,
             intent,
         });
     }
 
-    /// The front half of Review's Export (`how` keeps the scope it was confirmed for), also run when a scan-finished
-    /// read it waited for lands.
+    /// The front half of Review's Export (`how` keeps the scope and the plan it was confirmed for), also run when a
+    /// mesh read it waited for lands. Note NW8: it writes only the plan whose rows Review showed at the press; a press
+    /// during a plan, or one that meets a newer plan, writes nothing and the user presses again over the new rows. Only
+    /// a mesh read (AF4) is waited for, and the press is checked again when it lands (`run_continue` compares the
+    /// edits too).
     pub(super) fn continue_review(&mut self, how: Continue) {
         if self.refuse_failed_export_plan() {
             self.intent_dropped(how.carries_intent());
             return;
         }
-        if self.planning.is_some() || self.votes_pending.is_some() {
+        let Continue::Review { rows, .. } = &how;
+        if rows.map(|r| r.plan) != Some(self.generation) || self.planning.is_some() {
+            self.plan_changed_dropped();
+            self.intent_dropped(how.carries_intent());
+            return;
+        }
+        if self.votes_pending.is_some() {
             self.queue_continue(how);
             return;
         }
-        if self.check_sources() > 0 && self.session.is_some() {
-            self.queue_continue(how);
+        // shortcut: a source added on disk, a removed one that had no job, or a user preset edited on disk starts no
+        // plan, so the run's own re-plan can write an output Review did not list, give a listed destination another
+        // job, or fill an approved overwrite from a source added later (Note NW8); no unapproved foreign or
+        // user-edited file is replaced. Upgrade by retaining the landed plan and its Also phase plans and running
+        // those; the smallest guard is the worker's re-plan (worker.rs `spawn_export`).
+        let (n, hand_edited) = self.read_sources();
+        if (n > 0 || hand_edited) && self.session.is_some() {
+            // Note NW8: the plan this starts may change the rows the press was made over.
+            self.plan_changed_dropped();
+            self.intent_dropped(how.carries_intent());
             self.replan();
             return;
         }
         self.run_continue(how);
     }
 
-    /// `how` waits for the plan or scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose
+    /// `how` waits for the scan read in flight. FS-C30: it replaces an earlier queued Review Export, whose
     /// approval Review's preview may show, so the preview is made again (a press has cancelled one already, FS-C33).
     fn queue_continue(&mut self, how: Continue) {
         let replaced = self.continue_after_plan.replace(how).is_some();

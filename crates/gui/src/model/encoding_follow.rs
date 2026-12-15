@@ -8,6 +8,9 @@ use crate::project::ProjectDoc;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use std::collections::HashMap;
 
+/// Note NS12: what a fix judged, for the hold: a texture's key, resolved sub-type and requested pair.
+pub type Judged = (String, Subtype, (Format, ColorTag));
+
 /// What a cleanup did, waiting for the plan that shows the new formats.
 #[derive(Debug, Default)]
 pub(super) struct Pending {
@@ -106,7 +109,7 @@ impl AppModel {
         self.type_cleaned = false;
     }
 
-    /// The fixes this settled plan needs, as (key, verdict, head). Round 1 looks at every texture; round 2 only pins
+    /// The fixes this settled plan needs, as (key, verdict, head, what was judged). Round 1 looks at every texture; round 2 only pins
     /// a texture round 1 cleared whose default is not allowed either.
     fn format_fixes(
         &self,
@@ -114,7 +117,7 @@ impl AppModel {
         base: &HashMap<String, Subtype>,
         prev: Option<&Pending>,
         round: u8,
-    ) -> Vec<(String, Verdict, String)> {
+    ) -> Vec<(String, Verdict, String, Judged)> {
         let mut lists: HashMap<Subtype, Vec<(Format, ColorTag)>> = HashMap::new();
         let mut out = vec![];
         for i in &self.items {
@@ -123,6 +126,10 @@ impl AppModel {
             let e = requested_pair(&j.profile);
             let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
             if list.is_empty() || list.contains(&e) {
+                continue;
+            }
+            let judged = (i.key.clone(), st, e);
+            if self.history.follow_held.contains(&judged) {
                 continue;
             }
             let earlier = prev.and_then(|p| p.fixed.iter().find(|f| f.key == i.key));
@@ -145,7 +152,7 @@ impl AppModel {
                 });
             match decide(list, self.target, st, e, ex) {
                 Verdict::Keep => {}
-                v => out.push((i.key.clone(), v, head)),
+                v => out.push((i.key.clone(), v, head, judged)),
             }
         }
         out
@@ -165,6 +172,17 @@ impl AppModel {
             (Some(p), true) => p.round + 1,
             _ => 1,
         };
+        // Note NS12: with nothing left to Redo, a hold whose texture has another type or pair is spent. A texture with no
+        // job (its file cannot be read now) has neither, so its hold stays.
+        if self.history.redo.is_empty() && !self.history.follow_held.is_empty() {
+            let mut held = std::mem::take(&mut self.history.follow_held);
+            held.retain(|(k, st, pair)| {
+                self.item(k)
+                    .and_then(|i| i.job.as_ref())
+                    .is_none_or(|j| j.profile.subtype == *st && requested_pair(&j.profile) == *pair)
+            });
+            self.history.follow_held = held;
+        }
         let fixes = match self.project.as_ref().filter(|p| !p.read_only()) {
             Some(doc) if round <= 2 => self.format_fixes(doc, &base, prev.as_ref(), round),
             _ => vec![],
@@ -197,7 +215,9 @@ impl AppModel {
             .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))
             .flatten();
         self.batch = true;
-        for (k, v, head) in fixes {
+        let mut judged = Vec::new();
+        for (k, v, head, j) in fixes {
+            judged.push(j);
             let pinned = match v {
                 // Clearing the format clears the explicit tag too (`clear_field`).
                 Verdict::Clear => {
@@ -247,6 +267,7 @@ impl AppModel {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow,
+                auto_fixed: if round == 1 { judged } else { vec![] },
             }),
         }
         self.type_pending = Some(pending);
@@ -290,8 +311,8 @@ impl AppModel {
         self.messages
             .log(super::messages::Severity::Info, line.clone());
         self.encoding_note = Some((line, lines.join("\n")));
-        // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note JG3: a fix no
-        // user step caused offers none, since the rule would fix it again.
+        // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note NS12: a fix no
+        // user step caused offers none: Ctrl+Z is the way back, and the hold it sets keeps the undo.
         self.encoding_note_step = if p.undo {
             self.history.pushes
         } else {

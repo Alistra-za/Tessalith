@@ -242,7 +242,8 @@ enum Act {
     AcceptAll,
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
-    Export,
+    /// Note NW8: the rows the press was made over (`ExportPress::rows`).
+    Export(Option<crate::model::RowsRev>),
     Close,
     OptOut(bool),
 }
@@ -518,7 +519,8 @@ fn name_field(
     let id = egui::Id::unique(("also-name", which, root));
     let saved = saved.unwrap_or_default().to_string();
     let mut t: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| saved.clone());
-    let r = ui.add(
+    let r = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut t)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)
@@ -774,6 +776,10 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let mut act = None;
     let also_blocked = also_err.is_some();
     let mut options_open = review.options_open || (also_blocked && !review.also_blocked);
+    let before = review.presented;
+    // Cleared on any frame that does not offer Export.
+    let mut pressed = None;
+    let mut presented = before;
     // Note FC14: the footer's lists share one scroll area of at most a third of the tab, so the columns keep room.
     let footer_cap = ui.available_height() / 3.0;
     // The footer first, pinned to the bottom, so the columns scroll above it and it is never clipped.
@@ -922,8 +928,24 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             let r = ui.add(button.fill(ui.visuals().selection.bg_fill));
                             // Note FC8: a focused field commits on the press; the release exports.
                             super::blur_on_press(ui, r.rect);
-                            if r.clicked() {
-                                act = Some(Act::Export);
+                            // Note NW8: this frame's rows were not on screen yet when its input was made.
+                            presented = Some(m.rows_rev());
+                            let (down, held) =
+                                ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+                            // A tap (press and release in one frame) is already a click, not a held button.
+                            let clicked = r.clicked_by(egui::PointerButton::Primary);
+                            pressed = review.pressed;
+                            if down && (clicked || r.is_pointer_button_down_on()) {
+                                pressed = pressed.or(before);
+                            }
+                            if before.is_none() && r.clicked() {
+                                ui.ctx().request_repaint();
+                            } else if r.clicked() {
+                                // A key or an AccessKit action has no press to latch.
+                                act = Some(Act::Export(if clicked { pressed } else { before }));
+                            }
+                            if !held {
+                                pressed = None;
                             }
                         }
                         Err(why) => {
@@ -931,17 +953,26 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
                             }
                             // Note FP8: the Blockers column already lists these two reasons.
-                            let listed = toml_row.as_deref() == Some(why.as_str())
+                            // Note NW8: "Planning…" is already drawn beside the button.
+                            let listed = why == crate::model::review::REVIEW_PLANNING
+                                || toml_row.as_deref() == Some(why.as_str())
                                 || preset_row.as_ref().is_some_and(|(t, _)| t == why);
                             if !listed {
                                 ui.colored_label(RED, why);
                             }
                         }
                     }
-                    // Note FL: the rows may be an edit's partial plan; a click waits for the full plan (rule 7.2).
+                    // Note NW8: Export writes only rows Review showed, so it is off while a plan runs; a scan-finished
+                    // read (AF4) is waited for.
                     if m.full_plan_pending() {
-                        ui.weak("Planning…")
-                            .on_hover_text("Export waits for the plan, then checks again");
+                        let held = gate
+                            .as_ref()
+                            .is_err_and(|why| why == crate::model::review::REVIEW_PLANNING);
+                        ui.weak("Planning…").on_hover_text(if held {
+                            "The list is being planned again. Press Export once the new rows appear."
+                        } else {
+                            "Export waits for the plan, then checks again"
+                        });
                     }
                 });
             });
@@ -1133,6 +1164,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     if let Some(review) = &mut model.review {
         review.options_open = options_open;
         review.also_blocked = also_blocked;
+        review.presented = presented;
+        review.pressed = pressed;
     }
     match act {
         Some(Act::AlsoTick(t, on)) => model.set_also_tick(t, on),
@@ -1175,8 +1208,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }),
         // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
         // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
-        Some(Act::Export) => {
-            let press = model.export_press();
+        Some(Act::Export(rows)) => {
+            let mut press = model.export_press();
+            press.rows = rows;
             let nif_paths = writes.nif_paths();
             super::after_commit(ui.ctx(), model, move |m| {
                 m.review_export_pressed(press, nif_paths)

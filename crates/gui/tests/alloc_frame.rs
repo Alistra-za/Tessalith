@@ -74,6 +74,10 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
+// Measured 2026-12-15, 5 frames: 5195 calls in each, 290 of them the DDS tag row (Note NS11). Now and then a frame
+// makes 1 to 3 more, so the budget is the measured count plus a margin of 10 calls.
+const PRESET_FRAME_CALLS: u64 = 5_205;
+
 /// The demo's BC7 colour map the panel frame selects.
 const PANEL_KEY: &str = "architecture/stone/stonewall.png";
 
@@ -213,8 +217,8 @@ overrides = { encoder = { effort = 'max' } }
     let largest = *calls.iter().max().unwrap();
     eprintln!("settled preset frame: calls {calls:?}, largest {largest} calls");
     assert!(
-        largest <= 4_960,
-        "the preset frame made {largest} allocation calls"
+        largest <= PRESET_FRAME_CALLS,
+        "the preset frame made {largest} allocation calls, budget {PRESET_FRAME_CALLS}"
     );
 }
 
@@ -590,6 +594,11 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
         let m = &mut h.state_mut().model;
         support::open_texture_groups(m);
         m.select_item(PANEL_KEY);
+        // An unsaved edit, so Save is live as it was when ABOUT_EXTRA_CALLS was measured: the panel frame matches the
+        // live keys and a frame under a dialog does not, so one live key more or less moves the difference by a call.
+        let sets = m.sets_doc.as_mut().expect("the project's sets file");
+        sets.set_order(&["no/such".to_string()]);
+        assert!(m.save_pending());
     }
     app_harness::quiet(&mut h);
     let guard = h

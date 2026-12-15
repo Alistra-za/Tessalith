@@ -107,7 +107,7 @@ fn bulk_and_copy_keep_the_bc3_request_for_either_alpha_policy() {
         let (mut m, config) = edit_project(dir.path(), "vanilla");
         assert!(job(&m).profile.stores_bc3_colour_as_bc1());
         let keys = [REMOVE.to_string(), BLEND.to_string()];
-        let op = BulkOp::Set(json!(["bc3", "unorm"]));
+        let op = BulkOp::Set(json!("bc3"));
         assert_eq!(
             plan_bulk_edit(&m, &keys, "format", &op),
             [
@@ -117,7 +117,7 @@ fn bulk_and_copy_keep_the_bc3_request_for_either_alpha_policy() {
         );
         assert!(bulk_encodings(&m, &keys)
             .iter()
-            .any(|(e, _)| *e == (Format::Bc3, ColorTag::Unorm)));
+            .any(|(e, _)| *e == Format::Bc3));
         if copy {
             m.apply_copy_settings(ROCK, &keys, &["format".into()]);
         } else {
@@ -174,7 +174,7 @@ fn a_tag_only_edit_pairs_with_the_landscapes_bc3_request() {
                 .any(|(_, v, n)| *v == json!("unorm") && *n == 1));
             assert!(bulk_encodings(&m, &keys)
                 .iter()
-                .any(|(e, _)| e.0 == Format::Bc1));
+                .any(|(e, _)| *e == Format::Bc1));
             m.apply_bulk_edit(&keys, "color.tag", BulkOp::Set(json!("unorm")));
             let report = m.bulk.report.as_deref().unwrap();
             assert!(

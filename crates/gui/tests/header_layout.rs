@@ -267,6 +267,18 @@ fn readable_path_keeps_the_drive_and_the_last_folder() {
             r"C:\…\Landscape textures at full resolution",
         ),
         (r"C:\", r"C:\"),
+        (r"\\nas\share\mods\out", r"\\nas\share\…\out"),
+        ("//nas/share/mods/out", "//nas/share/…/out"),
+        (r"C:\a\b\c", r"C:\…\c"),
+        (r"\\?\UNC\nas\share\mods\out", r"\\nas\share\…\out"),
+        (r"\\?\UNC\nas\share", r"\\nas\share"),
+        (r"\\?\C:\a\b\c", r"C:\…\c"),
+        (r"\\?\C:\", r"C:\"),
+        (r"\/nas\share\mods\out", r"\/nas\share\…\out"),
+        (r"\\nas\share\a\b\out\", r"\\nas\share\…\out"),
+        (r"\\nas\share", r"\\nas\share"),
+        (r"\\nas\share\out", r"\\nas\share\out"),
+        (r"\\nas\share\", r"\\nas\share"),
     ] {
         let readable = readable_path(path);
         assert_eq!(readable, expected, "{path}");
@@ -537,6 +549,39 @@ fn painted_chip(h: &H) -> String {
     let rect = h.get_by_label_contains("Export to: ").rect();
     assert!(!painted_elided(h, rect));
     painted_in(h, rect)
+}
+
+/// Note NW11: a UNC folder keeps its host and share while the cut path is narrowed: the chip never falls to a form
+/// without them while `\\host\share\…\leaf` fits, also for a verbatim path (whose stored form the hover keeps).
+#[test]
+fn a_unc_destination_keeps_host_and_share_in_the_chip() {
+    let d = tempfile::tempdir().unwrap();
+    let mut reference = harness_with_destination(d.path(), r"\\nas\share\…\x", 1600.0, false);
+    let w = first_fit(&mut reference, tools_on_row);
+    for stored in [
+        r"\\nas\share\mods\other\x",
+        r"\\?\UNC\nas\share\mods\other\x",
+    ] {
+        let h = harness_with_destination(d.path(), stored, w, false);
+        assert!(
+            tools_on_row(&h),
+            "Tools moved while the cut path fits: {stored}"
+        );
+        assert_eq!(
+            painted_chip(&h),
+            r"Export to: \\nas\share\…\x ▾",
+            "{stored}"
+        );
+    }
+}
+
+#[test]
+fn elide_middle_keeps_a_unc_host_and_share() {
+    assert_eq!(
+        elide_middle(r"\\nas\share\mods\other\out", 22),
+        r"\\nas\share\…\out"
+    );
+    assert_eq!(elide_middle(r"\\nas\share\out", 30), r"\\nas\share\out");
 }
 
 #[test]

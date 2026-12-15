@@ -156,6 +156,184 @@ fn a_set_colour_stays_and_a_zero_scale_is_replaced() {
     assert_eq!(stored(m, "emissive_scale"), Some(json!(3.5)));
 }
 
+/// NS13: the multilayer tick replaces a coat stored dead (strength 0, black colour) in one undo step; a roughness of 0
+/// is a mirror coat and stays, and a strength the user set stays.
+#[test]
+fn ticking_multilayer_replaces_a_dead_coat() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(
+        d.path(),
+        &[
+            ("coat_strength", json!(0.0)),
+            ("coat_color", json!([0.0, 0.0, 0.0])),
+            ("coat_roughness", json!(0.0)),
+        ],
+    ));
+    let steps = h.state().history.undo.len();
+    tick(&mut h, "Multilayer (coat)");
+    let m = h.state();
+    assert_eq!(stored(m, "coat_strength"), Some(json!(1.0)));
+    assert_eq!(stored(m, "coat_color"), Some(json!([1.0, 1.0, 1.0])));
+    assert_eq!(
+        stored(m, "coat_roughness"),
+        Some(json!(0.0)),
+        "a mirror coat"
+    );
+    assert_eq!(stored(m, "coat_specular_level"), Some(json!(0.04)));
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    h.state_mut().undo();
+    let m = h.state();
+    assert_eq!(stored(m, "coat_strength"), Some(json!(0.0)));
+    assert_eq!(stored(m, "coat_color"), Some(json!([0.0, 0.0, 0.0])));
+    assert_eq!(stored(m, "coat_specular_level"), None);
+
+    assert_eq!(stored(m, "multilayer"), None, "undo turns the switch off");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[("coat_strength", json!(0.5))]));
+    tick(&mut h, "Multilayer (coat)");
+    assert_eq!(stored(h.state(), "coat_strength"), Some(json!(0.5)));
+    assert_eq!(stored(h.state(), "multilayer"), Some(json!(true)));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[("coat_specular_level", json!(0.0))]));
+    tick(&mut h, "Multilayer (coat)");
+    assert_eq!(
+        stored(h.state(), "coat_specular_level"),
+        Some(json!(0.0)),
+        "zero specular is a value"
+    );
+}
+
+/// NS13 fix 1: a companion the TOML holds as a table (read as dotted child keys, so it looks absent) is never
+/// replaced by a switch: its text is unchanged, the other companions fill, and one Undo restores all.
+#[test]
+fn a_switch_never_replaces_a_table_valued_companion() {
+    let cases = [
+        ("Multilayer (coat)", "coat_color", "coat_strength"),
+        ("Multilayer (coat)", "coat_strength", "coat_color"),
+        ("Emissive", "emissive_color", "emissive_scale"),
+    ];
+    for (label, held, filled) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let table = if held.ends_with("color") {
+            "{ r = 0.2, g = 0.3, b = 0.4 }"
+        } else {
+            "{ x = 0.5 }"
+        };
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            format!("[[sets]]\nid = \"{SET}\"\n{held} = {table}\n"),
+        )
+        .unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        assert!(!m.sets_doc.as_ref().unwrap().path_open(SET, held));
+        let text = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+        let before = text(&m);
+        assert!(before.contains(table), "{held} is stored as a table");
+        let mut h = panel(m);
+        let steps = h.state().history.undo.len();
+        tick(&mut h, label);
+        assert!(text(h.state()).contains(table), "{held} text unchanged");
+        assert!(stored(h.state(), filled).is_some(), "{filled} filled");
+        assert_eq!(h.state().history.undo.len(), steps + 1, "one undo step");
+        h.state_mut().undo();
+        assert_eq!(text(h.state()), before, "{held} after undo");
+        assert_eq!(stored(h.state(), filled), None, "undo takes {filled} back");
+    }
+}
+
+/// NS13 fix 2: a value the reader turns into null (a non-finite float) or that a texture-set block hides (a flat
+/// string beside the block) is the user's: the tick keeps its TOML text, in the model and in the saved file.
+#[test]
+fn a_switch_keeps_a_non_finite_or_block_hidden_companion() {
+    // (switch, TOML under the set's id, the line that must survive, a companion that still fills)
+    let cases = [
+        (
+            "Emissive",
+            "emissive_scale = nan\n",
+            "emissive_scale = nan",
+            "emissive_color",
+        ),
+        (
+            "Multilayer (coat)",
+            "coat_roughness = inf\n",
+            "coat_roughness = inf",
+            "coat_strength",
+        ),
+        (
+            "Multilayer (coat)",
+            "coat_strength = \"custom\"\n\n[sets.cs_txst]\nedids = []\n",
+            "coat_strength = \"custom\"",
+            "coat_color",
+        ),
+    ];
+    for (label, toml, keep, filled) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let file = d.path().join("sdc-project.toml");
+        std::fs::write(&file, format!("[[sets]]\nid = \"{SET}\"\n{toml}")).unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        let mut h = panel(m);
+        tick(&mut h, label);
+        let text = h.state().sets_doc.as_ref().unwrap().text();
+        assert!(text.contains(keep), "{keep} kept in the model:\n{text}");
+        assert!(stored(h.state(), filled).is_some(), "{filled} filled");
+        h.state_mut().save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(keep), "{keep} kept in the file:\n{saved}");
+    }
+}
+
+/// NS13: a flat dead zero beside a texture-set block is hidden from the settings, so it is an ordinary dead zero: the
+/// tick writes the block's `coatStrength` and drops the flat key (the block is the single source, design 5.1).
+#[test]
+fn a_flat_dead_zero_beside_a_block_is_filled_into_the_block() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    let file = d.path().join("sdc-project.toml");
+    std::fs::write(
+        &file,
+        format!("[[sets]]\nid = \"{SET}\"\ncoat_strength = 0\n\n[sets.cs_txst]\nedids = []\n"),
+    )
+    .unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    let mut h = panel(m);
+    tick(&mut h, "Multilayer (coat)");
+    let text = h.state().sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("coatStrength = 1.0"), "{text}");
+    assert!(!text.contains("coat_strength"), "{text}");
+}
+
+/// NS13 fix 3: a live flat value beside a texture-set block that lacks the mapped field is hidden from the settings
+/// but is the user's: the tick keeps it, in the model and in the saved file. Zero roughness is a value.
+#[test]
+fn a_switch_keeps_a_live_value_a_block_hides() {
+    for keep in [
+        "coat_strength = 0.5",
+        "coat_roughness = 0",
+        "coat_color = [0.2, 0.1, 0.0]",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let file = d.path().join("sdc-project.toml");
+        std::fs::write(
+            &file,
+            format!("[[sets]]\nid = \"{SET}\"\n{keep}\n\n[sets.cs_txst]\nedids = []\n"),
+        )
+        .unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        let mut h = panel(m);
+        tick(&mut h, "Multilayer (coat)");
+        let text = h.state().sets_doc.as_ref().unwrap().text();
+        assert!(text.contains(keep), "{keep} kept in the model:\n{text}");
+        h.state_mut().save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(keep), "{keep} kept in the file:\n{saved}");
+    }
+}
+
 #[test]
 fn emissive_off_then_on_keeps_the_values_changed_in_between() {
     let d = tempfile::tempdir().unwrap();

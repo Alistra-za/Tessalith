@@ -307,7 +307,7 @@ fn undo_takes_the_opengl_button_back() {
 }
 
 #[test]
-fn the_treat_as_directx_button_clears_an_opengl_setting() {
+fn the_treat_as_directx_button_writes_directx_over_an_own_opengl() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
@@ -318,9 +318,9 @@ fn the_treat_as_directx_button_clears_an_opengl_setting() {
     h.get_by_label_contains("Green: OpenGL (flipped)");
     press(&mut h, "Treat as DirectX");
     settle(&mut h);
-    assert_eq!(green_of(&h), None);
+    assert_eq!(green_of(&h), Some(engine::config::GreenConvention::Directx));
     assert!(h.query_by_label_contains("Green: OpenGL").is_none());
-    h.get_by_label("Treat as OpenGL (flip green)");
+    h.get_by_label("Green: DirectX (set here)");
 }
 
 #[test]

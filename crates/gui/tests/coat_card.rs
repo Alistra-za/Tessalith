@@ -299,3 +299,76 @@ fn a_float_colour_round_trips_through_save_and_reopen() {
         assert!(!rgb_is_legacy(&v), "{v} read as the old 0-255 form");
     }
 }
+
+/// Note NW10: the entry's JSON for `settings`, and the notes the export's `finish` makes for it. The entry is one
+/// `finish` publishes (no dependency holds it back), as that of a set outside the run whose DDS are on disk is.
+fn entry_json(settings: &[(&str, Value)]) -> (Value, Vec<String>) {
+    let settings: sdc_gui::pgp::settings::Settings = settings
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.clone()))
+        .collect();
+    let e = sdc_gui::pgp::writer::EntryInput {
+        settings,
+        ..Default::default()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let p = sdc_gui::model::pbr_export::PendingJson {
+        root: d.path().to_path_buf(),
+        path: d.path().join("PBRNIFPatcher").join("x.json"),
+        entries: vec![("the_set".to_string(), vec![], e.clone())],
+        copies: vec![],
+        leaves_sets_out: true,
+        held: vec![],
+    };
+    let mut notes = vec![];
+    sdc_gui::model::pbr_export::finish(&p, &[], None, None, &mut notes);
+    notes.retain(|w| w.contains("not a colour"));
+    (sdc_gui::pgp::writer::entry_node(&e).to_value(), notes)
+}
+
+/// A colour that is not three numbers writes nothing, in the `fuzz` object as at the top level, and the export names
+/// its key once. Catches the `fuzz` arm falling back to the default for a present colour (old behaviour).
+#[test]
+fn a_malformed_colour_writes_nothing_and_the_export_names_it() {
+    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color", json!("red"))]);
+    assert!(v["fuzz"].get("color").is_none(), "{v}");
+    assert!(v["fuzz"].get("weight").is_some(), "{v}");
+    assert!(w.len() == 1 && w[0].contains("fuzz.color"), "{w:?}");
+    assert!(w[0].starts_with("the_set: "), "{w:?}");
+    let (v, w) = entry_json(&[("multilayer", json!(true)), ("coat_color", json!([1, 1]))]);
+    assert!(v.get("coat_color").is_none(), "{v}");
+    assert!(w.len() == 1 && w[0].contains("coat_color"), "{w:?}");
+}
+
+/// A colour with a channel that is not a number is malformed, not black with a hole; a colour written as a TOML table
+/// reaches the writer as `<key>.<child>` settings and is malformed too, never unset. Catches `rgb_of`'s 0.0 for a
+/// text channel and the table reading as an unset key.
+#[test]
+fn a_text_channel_or_a_table_colour_is_malformed() {
+    let (v, w) = entry_json(&[
+        ("fuzz_on", json!(true)),
+        ("fuzz.color", json!([0.2, "red", 0.4])),
+    ]);
+    assert!(v["fuzz"].get("color").is_none(), "{v}");
+    assert!(w.len() == 1 && w[0].contains("fuzz.color"), "{w:?}");
+    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color.r", json!(1))]);
+    assert!(v["fuzz"].get("color").is_none(), "{v}");
+    assert!(w.len() == 1 && w[0].contains("fuzz.color"), "{w:?}");
+    let (v, w) = entry_json(&[
+        ("multilayer", json!(true)),
+        ("coat_color", json!([0.2, null, 0.4])),
+    ]);
+    assert!(v.get("coat_color").is_none(), "{v}");
+    assert!(w.len() == 1 && w[0].contains("coat_color"), "{w:?}");
+}
+
+/// Pins: a good colour and an unset one are unchanged, and neither is named.
+#[test]
+fn a_good_or_unset_fuzz_colour_still_writes_and_is_not_named() {
+    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color", json!([7, 8, 9]))]);
+    assert_eq!(v["fuzz"]["color"], json!([0.0275, 0.0314, 0.0353]));
+    assert!(w.is_empty(), "{w:?}");
+    let (v, w) = entry_json(&[("fuzz_on", json!(true))]);
+    assert_eq!(v["fuzz"]["color"], json!([0.08, 0.08, 0.08]));
+    assert!(w.is_empty(), "{w:?}");
+}

@@ -89,8 +89,8 @@ pub(super) fn guarded_write(
 }
 
 /// Whether a preview says `publish` writes `text` at `path` (`engine::dds::may_replace`, with `ours` the ownership
-/// test). FS-C49: the link check comes first, before the NotFound shortcut and ownership: a link, dangling or not, is
-/// never written through, and only equal bytes behind it are adopted (FS-C45), so a dangling one is not written.
+/// test). FS-C99 (Note NS1): a link, live, dangling or holding equal bytes, is never written or adopted, because
+/// `publish` refuses every link first; Review then lists it as a link.
 pub(super) fn preview_writes(
     path: &Path,
     text: &[u8],
@@ -98,7 +98,7 @@ pub(super) fn preview_writes(
     ours: impl FnOnce(&[u8]) -> bool,
 ) -> bool {
     if link {
-        return std::fs::read(path).is_ok_and(|b| b == text);
+        return false;
     }
     engine::dds::may_replace(path, text, ours).is_ok()
 }
@@ -110,8 +110,7 @@ pub(super) fn preview_writes(
 /// `guarded_write` (FS-C17). Ruling 3c-48: a case-only rename (`fix_case` gives the published file the new spelling,
 /// `history::renamed_twin`) changes the file's name on disk, so it is a change, and the old spelling counts under this
 /// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
-/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed (this replaces 3c-51 (a)'s
-/// removal before the check). The third value: the publish step settles the file now (writes or adopts it), so the
+/// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed. The third value: the publish step settles the file now (writes or adopts it), so the
 /// finisher names its record (FS-C61, FS-C63).
 pub(super) fn guarded_plan(
     path: &Path,
@@ -126,12 +125,11 @@ pub(super) fn guarded_plan(
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
     let renamed = renamed_twin(path).is_some();
     let Some(text) = text else {
-        // FS-C47: `publish` never replaces a link, whatever its target holds.
+        // FS-C47, FS-C99: `publish` refuses a link before it hashes, so a link is neither listed nor recorded.
         let changes = !link && (renamed || super::review::may_change(path, claim));
-        return (changes.then_some(true), true, false);
+        return (changes.then_some(true), !link, false);
     };
-    // Spec C14: a kept file is left as it is, old spelling included. A link is kept too; equal bytes behind it are
-    // adopted, as `publish` does (FS-C45).
+    // Spec C14: a kept file is left as it is, old spelling included. A link is kept too (FS-C99).
     if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
         return (None, false, false);
     }
@@ -595,7 +593,7 @@ mod tests {
             let before = out.clone();
             assert_eq!(
                 guarded_plan(&path, text, &mut out, approved, true),
-                (None, by_run, false),
+                (None, false, false),
                 "link {text:?} {approved:?}"
             );
             assert_eq!(out, before, "a link gets no record");
@@ -610,21 +608,56 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             guarded_plan(&dangling, None, &mut out, None, true),
-            (None, true, false)
+            (None, false, false)
         );
         assert!(!preview_writes(&dangling, b"new", true, |_| true));
         assert!(
             preview_writes(&dangling, b"new", false, |_| true),
             "control: absent is new"
         );
-        // Equal bytes behind a link are adopted, as in `publish`: no change to list, record kept.
+        // FS-C99 (Note NS1): a link is never written or adopted, equal bytes included.
         let mut out = BTreeMap::new();
         assert_eq!(
             guarded_plan(&path, Some("old"), &mut out, None, true),
+            (None, false, false)
+        );
+        let key = super::super::history::record_key(&path);
+        assert_eq!(out.get(&key), None, "{out:?}");
+    }
+
+    /// FS-C99 (Note NS1): a live link to a file holding the exact text previews as a link, as Review's row does.
+    /// Catches a preview that adopts equal bytes behind the link.
+    #[test]
+    fn a_link_to_identical_json_is_listed_by_review_as_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("target.json");
+        std::fs::write(&target, b"old").unwrap();
+        let link = d.path().join("rock.json");
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &link);
+        #[cfg(not(windows))]
+        let made = std::os::unix::fs::symlink(&target, &link);
+        if let Err(e) = made {
+            eprintln!("skipped: symbolic links unavailable ({e})");
+            return;
+        }
+        assert!(!preview_writes(&link, b"old", true, |_| true));
+        assert!(super::super::review::is_link(&link));
+    }
+
+    /// Control for the link rule: the same text as a plain file with no record is still adopted. Catches a link
+    /// branch widened to every file.
+    #[test]
+    fn a_plain_file_with_the_same_text_is_still_adopted() {
+        let d = tempfile::tempdir().unwrap();
+        let plain = d.path().join("rock.json");
+        std::fs::write(&plain, b"old").unwrap();
+        let mut out = BTreeMap::new();
+        assert_eq!(
+            guarded_plan(&plain, Some("old"), &mut out, None, false),
             (None, false, true)
         );
-        // Adopted, not refused: the record is made. Catches an implementation that refuses every link.
-        let key = super::super::history::record_key(&path);
+        let key = super::super::history::record_key(&plain);
         assert_eq!(out.get(&key), Some(&sha256_hex(b"old")), "{out:?}");
     }
 

@@ -209,11 +209,16 @@ pub fn reports(
                 fills: went.into_iter().map(|(t, _)| t).collect(),
                 fills_hand_set: sel.fills.is_some(),
                 options,
-                skipped_targets: fills
-                    .skipped_targets
-                    .get(&f.path)
-                    .cloned()
-                    .unwrap_or_default(),
+                // A helper that fills nothing says its first reason in `not_used`, so the list would repeat it.
+                skipped_targets: if not_used.is_some() || fills.skipped_targets.is_empty() {
+                    vec![]
+                } else {
+                    fills
+                        .skipped_targets
+                        .get(&(set.key.clone(), f.path.clone()))
+                        .cloned()
+                        .unwrap_or_default()
+                },
                 not_used,
                 read: sel.read,
                 invert: sel.invert,

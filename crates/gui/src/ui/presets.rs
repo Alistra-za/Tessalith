@@ -6,9 +6,9 @@ use super::settings_panel::{
 };
 use crate::look::Combo036 as _;
 use crate::model::fields::{
-    encoding_options, field_hidden, field_lock, filter_option_lock, format_label, is_cutout,
+    field_hidden, field_lock, filter_option_lock, format_label, format_name, is_cutout,
     weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
-    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, PERCEPTUAL_HOVER,
+    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, NOT_VALID, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
     is_data, layout, OwnEffort, PresetsModel, Row, FAMILIES, FILL_ROLES, ORM_EXAMPLE,
@@ -269,7 +269,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
             let mut id = pm.id();
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut id)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .desired_width(180.0),
@@ -406,7 +407,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         .id_salt("presets-toml")
         .show(ui, |ui| {
             let mut text = pm.toml_text();
-            let r = ui.add(
+            let r = crate::look::text_box(
+                ui,
                 egui::TextEdit::multiline(&mut text)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .code_editor()
@@ -507,7 +509,11 @@ fn tree(
     sub(ui, st, scope, "Compression", |ui| {
         grid(ui, st, scope, "c", |ui| {
             let effort = own_effort(row, scope).map_or("encoder.effort", |own| own.field);
-            for (f, l) in [("format", "Format"), (effort, "Effort")] {
+            for (f, l) in [
+                ("format", "Format"),
+                ("color.tag", "DDS tag"),
+                (effort, "Effort"),
+            ] {
                 field_row(ui, pm, row, p, scope, f, l, acts);
             }
             // Final review (GUI M2): vanilla-quality sets perceptual (FM42, FM43), so a copy can turn it off here.
@@ -631,10 +637,13 @@ fn clear(st: Subtype, scope: Scope, field: &'static str) -> Act {
     Act::Clear(st, scope.map(str::to_string), field)
 }
 
-/// A field's value in `p`, as the options name it (the format as `[format, tag]`).
+/// A field's value in `p`, as the options name it (the format as `[format, tag]`). Every field row calls it twice a
+/// frame; the two rows every type shows read the profile, since serialising it costs hundreds of allocations.
 pub fn value_of(p: &Profile, field: &str) -> Value {
-    if field == "format" {
-        return json!([p.format, p.color.tag]);
+    match field {
+        "format" => return json!([p.format, p.color.tag]),
+        "color.tag" => return json!(p.color.tag),
+        _ => {}
     }
     let v = serde_json::to_value(p).unwrap_or_default();
     v.pointer(&format!("/{}", field.replace('.', "/")))
@@ -642,13 +651,31 @@ pub fn value_of(p: &Profile, field: &str) -> Value {
         .unwrap_or_else(|| crate::model::fields::unset_default(field))
 }
 
-/// The options a field offers for `p`: only what the engine accepts (owner design §2).
+/// The options a field offers for `p`: only what the engine accepts (owner design §2). The Format combo names each
+/// format once (the DDS tag row beside it carries the tag, Note NS11); its value stays a pair so a pick writes both.
 pub fn field_options(field: &str, t: Target, p: &Profile) -> Options {
     match field {
-        "format" => encoding_options(t, p)
-            .into_iter()
-            .map(|((f, tag), label)| (json!([f, tag]), label))
-            .collect(),
+        "format" => {
+            let cur = crate::model::fields::requested_pair(p);
+            let mut pairs = crate::model::format_rule::allowed(p.subtype, t);
+            let stray = !pairs.contains(&cur);
+            if stray {
+                pairs.push(cur);
+            }
+            let mut seen: Vec<Format> = vec![];
+            let mut out = Options::new();
+            for &(f, _) in &pairs {
+                if seen.contains(&f) {
+                    continue;
+                }
+                seen.push(f);
+                let e = crate::model::format_rule::pair_for(&pairs, f, p.color.tag)
+                    .unwrap_or((f, p.color.tag));
+                let mark = if stray && e == cur { NOT_VALID } else { "" };
+                out.push((json!([e.0, e.1]), format!("{}{mark}", format_name(f))));
+            }
+            out
+        }
         "mips.filter" => options_of(field, t, p)
             .unwrap_or_default()
             .into_iter()
@@ -776,9 +803,15 @@ fn field_row(
         hint(
             ui,
             name,
-            h.map(|base| label_of(&opts, &value_of(base, field))),
+            h.map(|base| match field {
+                "format" => format_name(base.format).to_string(),
+                _ => label_of(&opts, &value_of(base, field)),
+            }),
         );
+        // Note NS11: a scope that owns the format owns its tag with it; the Format reset drops both, so the tag has no
+        // reset of its own to leave the base's tag (a BC6H base's `n/a`) on another format.
         own_value(pm, st, scope, field)
+            && !(field == "color.tag" && own_value(pm, st, scope, "format"))
     };
     reset(ui, edited, || acts.push(clear(st, scope, field)));
     ui.end_row();
@@ -1090,7 +1123,8 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
         .unwrap_or_else(|| own[0].to_string());
     ui.horizontal(|ui| {
         let l = ui.label("New alias _");
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut text)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .desired_width(120.0),

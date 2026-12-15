@@ -473,7 +473,11 @@ impl PlanView {
             .helpers
             .iter()
             .map(|h| {
-                let failed = plan.failed.iter().find(|f| f.path == h.path);
+                // Another set's recipe can name this helper as its first source: that failure is not the helper's
+                // (Note NW5).
+                let failed = plan.failed.iter().find(|f| {
+                    f.path == h.path && f.set.as_ref().is_none_or(|set| *set == h.set_key)
+                });
                 let status = match (failed, h.outputs.first()) {
                     (Some(f), _) => ItemStatus::Failed(f.error.clone()),
                     (None, Some(o)) => ItemStatus::PackedInto(output_key(out_root, o)),
@@ -523,6 +527,7 @@ impl PlanView {
         for f in &plan.failed {
             items.push(TextureItem {
                 job_key: output_key(out_root, &f.output),
+                set_key: f.set.clone(),
                 ..TextureItem::inert(
                     key_of(root, &f.path),
                     f.path.clone(),
@@ -532,9 +537,13 @@ impl PlanView {
                 )
             });
         }
-        // De-duplicate by key (a raw source can feed two recipes): keep the first.
+        // De-duplicate by key (a raw source can feed two recipes): keep the first. A failure item is also keyed by its
+        // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5).
         let mut seen = std::collections::BTreeSet::new();
-        items.retain(|i| seen.insert(i.key.clone()));
+        items.retain(|i| {
+            let set = matches!(i.status, ItemStatus::Failed(_)).then(|| i.set_key.clone());
+            seen.insert((i.key.clone(), set))
+        });
         items.sort_by_key(|i| i.key.to_lowercase());
 
         // Note HS2: not packed items: two sets' packed outputs can share a first source; each joins by `set_key` below.

@@ -480,19 +480,19 @@ A mesh uses a texture when the path is in any slot of its lighting shader's text
 
 Without `--meshes`, `sdc uv` reads the scan database and takes only the meshes the game loads (the winning copy of each path, loose or in a BSA). Run the Meshes scan in the GUI first; without a database `sdc uv` stops and says so. With `--meshes`, the folder is read as it is and the scan isn't touched. A mesh it can't read, and a Skyrim LE mesh, is listed on stderr and skipped.
 
-The images mirror the matched path below the folders of the pattern that come before its first `*` or `?`. `sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048` writes `fs6_arrow_ir_uvmask.png`; `sdc uv Harry2135 --recursive --s 2048` writes `fantasyseries6\fs6_arrow_ir_uvmask.png`. Each written file prints one line: its path, the island count, the padding, the number of 191 texels and the number of meshes read. A texture whose meshes have no usable triangles writes nothing and says so.
+The images mirror the matched path below the folders of the pattern that come before its first `*` or `?`. `sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048` writes `fs6_arrow_ir_uvmask.png`; `sdc uv Harry2135 --recursive --s 2048` writes `fantasyseries6\fs6_arrow_ir_uvmask.png`. Each written file prints one line: its path, the island count, the padding, the number of 191 texels and the number of meshes read. A texture whose meshes have no usable triangles writes nothing and says so. A texture whose path would leave `--out` (a `..`, a drive, a reserved name, or a folder under `--out` that is a link) is skipped with its reason.
 
 ```powershell
 sdc uv Harry2135\FantasySeries6\FS6_Arrow_IR --s 2048 --out uvmasks
 sdc uv armor\* --recursive --w 2048 --l 4096 --meshes .\meshes
 ```
 
-Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
+Exit codes: 0 every image written; 1 a texture wrote nothing (no UV triangles, an unsafe texture path, the file exists and `--overwrite` is missing, or an earlier texture of the run wrote or kept the same mask file); 2 a usage error: a bad size, a pattern that matches no texture, a missing scan database; 3 a write failed.
 
 ## sdc dilate
 
 ```text
-sdc dilate <PATTERN>... [--recursive] [--mask <file>] [--out <dir>] [--overwrite]
+sdc dilate <PATTERN>... [--recursive] [--mask <file>] [--kind <colour|normal|data>] [--out <dir>] [--overwrite]
 ```
 
 Fills the texels outside a mask with colour pulled in from the texels inside it, so mips and filtering don't bleed the empty background into your islands. The masked texels are written back exactly as they were. Use it with the `_uvmask.png` that `sdc uv` writes, or with a `_matid` image.
@@ -502,12 +502,13 @@ Fills the texels outside a mask with colour pulled in from the texels inside it,
 | `<PATTERN>` | An image file, a folder or a glob on disk (`*` and `?` match inside one name). A folder takes the PNG, TGA and TIFF files directly in it. Give several. |
 | `--recursive` | With a folder, take the images below it too. |
 | `--mask <file>` | Use this mask for every input. Default: the mask beside each input (below). |
+| `--kind <colour\|normal\|data>` | Fill every input as this kind, whatever its name says. Default: the kind its suffix gives (below). <!-- D:NS21 --> |
 | `--out <dir>` | Where the images go. Default: a `dilated` folder beside each input. |
 | `--overwrite` | Replace an existing image, but never an input of the run or the `--mask` file. Otherwise it is kept and reported. |
 
 The mask for `rock_n.png` is `rock_matid.png` (or `.tga`, `.tif`, `.tiff`), then `rock_uvmask.png`, then the same two for the full name `rock_n`. `rock` is the name without its texture suffix, the way Tessalith groups a set. An input with no mask is skipped and says so; a mask of another size than its image is an error for that input. In a `_uvmask` image only 255 counts as inside (127 and 191 are padding, and padding is what gets filled). In any other mask, a texel with red, green or blue above 0 is inside.
 
-How the fill treats the map depends on the suffix, as Tessalith reads it. Colour maps are filled in linear light. Normal maps are filled as stored and the filled texels renormalised to unit length. Everything else is filled as stored, and so is a name Tessalith can't place (`rock_x`); the output line says so. Alpha is always filled as data.
+How the fill treats the map depends on the suffix, as Tessalith reads it, unless you pass `--kind`. Colour maps are filled in linear light, and so is a name with no suffix Tessalith knows (`rock`, `rock_x`). Normal maps with three or four channels are filled as stored and the filled texels renormalised to unit length. Everything else is filled as stored. The output line says which fill each file got. Alpha is always filled as data. <!-- D:IB9,NS21 -->
 
 Files named `*_matid.*` or `*_uvmask.*`, and any file in a folder named `dilated` below the file, folder or glob you name, are never inputs; a `dilated` folder above what you name doesn't count. Inputs are 8- and 16-bit PNG, TGA and TIFF files; other files a pattern matches are ignored, and a pattern that matches no image is named on stderr: exit 2 if none of the patterns match, exit 1 (the others still run) if only some do. A 32-bit float TIFF is refused. Two inputs that would write the same output file (`rock.png` and `rock.tga`, or one name from two folders with `--out`) are not both written: the first is, and the later ones are refused by name, even with `--overwrite`. An output that would replace any input of the run, or the `--mask` file, is refused the same way. The output is a PNG with the same name, bit depth and channels (grey, grey and alpha, RGB, RGBA), so `rock_n.png` stays `rock_n.png` and Tessalith still reads its suffix. Each written file prints one line: its path, the kind, the mask and the number of texels filled.
 

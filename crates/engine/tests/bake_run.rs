@@ -99,6 +99,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         no_set: Default::default(),
         no_set_sets: Default::default(),
         carried_not_written: vec![],
+        kept_twins: Default::default(),
     }
 }
 

@@ -247,7 +247,7 @@ pub static ACTIONS: &[Action] = &[
             // A failed save raises its own dialog.
             let _ = m.save();
         }),
-        |m| m.is_dirty() || m.migration_pending(),
+        AppModel::save_pending,
     ),
     when(
         a("export", "Export", Global, &[], |m, _| m.header_export_clicked()),
@@ -850,7 +850,8 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
             )
         });
         let r = super::name_input(
-            ui.add(
+            crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(&mut p.query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("Search actions, textures and sets")

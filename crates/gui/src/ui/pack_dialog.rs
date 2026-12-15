@@ -100,7 +100,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     }
     match act {
         Some(Act::Close) => model.close_pack_result(),
-        Some(Act::Pack) => model.start_pack(),
+        Some(Act::Pack) => model.pack_clicked(),
         Some(Act::Cancel) => model.cancel_pack(),
         Some(Act::OpenFolder) => model.open_pack_folder(),
         Some(Act::Pick { input }) => {
@@ -188,7 +188,8 @@ pub(super) fn path_row(
 pub(super) fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.horizontal(|ui| {
         let l = field_label(ui, label);
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(value)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text(hint)

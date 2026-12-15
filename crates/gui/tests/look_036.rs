@@ -314,3 +314,94 @@ fn problems_rows_sit_as_on_036() {
         "dot {dot:?} text {text:?} button {go:?} row {steel:?}"
     );
 }
+
+/// Note NS2: a key activation closes a menu exactly when a pointer click on the same item would.
+fn pressed(h: &mut Harness<'static>, k: egui::Key) {
+    h.key_press(k);
+    h.run();
+}
+
+type Picks = std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>;
+
+#[test]
+fn enter_on_a_menu_button_picks_and_closes() {
+    let picks = Picks::default();
+    let p = picks.clone();
+    let mut h = bare(egui::vec2(300.0, 200.0), move |ui| {
+        let _ = sdc_gui::look::menu_button_036(ui, "Tools", |ui| {
+            if ui.button("Row 1").clicked() {
+                p.borrow_mut().push("Row 1");
+            }
+        });
+    });
+    h.run();
+    h.get_by_label("Tools").click();
+    h.run();
+    pressed(&mut h, egui::Key::ArrowDown);
+    pressed(&mut h, egui::Key::Enter);
+    assert_eq!(*picks.borrow(), ["Row 1"]);
+    assert!(
+        h.query_by_label("Row 1").is_none(),
+        "the menu is still open"
+    );
+}
+
+/// The guard for the `close_behavior` check: a stay-open menu keeps its rows after Enter, as after a click.
+#[test]
+fn enter_on_a_tick_in_a_stay_open_menu_keeps_it_open() {
+    let ticked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let t = ticked.clone();
+    let mut h = bare(egui::vec2(300.0, 200.0), move |ui| {
+        let config = egui::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let _ = sdc_gui::look::menu_button_036_with_config(ui, "Tools", config, |ui| {
+            let mut on = t.get();
+            if ui.checkbox(&mut on, "Tick").changed() {
+                t.set(on);
+            }
+        });
+    });
+    h.run();
+    h.get_by_label("Tools").click();
+    h.run();
+    pressed(&mut h, egui::Key::ArrowDown);
+    pressed(&mut h, egui::Key::Enter);
+    assert!(ticked.get(), "Enter toggles the tick");
+    assert!(h.query_by_label("Tick").is_some(), "the menu closed");
+}
+
+/// JY13's keyboard submenus: Enter on a submenu entry opens it and does not close; Enter on a leaf in it picks and
+/// closes the whole stack.
+#[test]
+fn enter_in_a_submenu_closes_the_stack_and_enter_on_a_submenu_entry_opens_it() {
+    let picks = Picks::default();
+    let p = picks.clone();
+    let mut h = bare(egui::vec2(400.0, 300.0), move |ui| {
+        let _ = sdc_gui::look::menu_button_036(ui, "Tools", |ui| {
+            let _ = sdc_gui::look::menu_button_036(ui, "Preset", |ui| {
+                if ui.button("Row A").clicked() {
+                    p.borrow_mut().push("Row A");
+                }
+            });
+        });
+    });
+    h.run();
+    h.get_by_label("Tools").click();
+    h.run();
+    pressed(&mut h, egui::Key::ArrowDown);
+    pressed(&mut h, egui::Key::Enter);
+    h.run();
+    assert!(
+        h.query_by_label("Row A").is_some(),
+        "Enter on the entry opens the submenu"
+    );
+    assert!(h.query_by_label("Preset").is_some(), "and the menu stays");
+    pressed(&mut h, egui::Key::Enter);
+    assert_eq!(*picks.borrow(), ["Row A"]);
+    h.run();
+    assert!(h.query_by_label("Row A").is_none(), "Row A is left open");
+    assert!(
+        h.query_by_label("Preset").is_none(),
+        "the stack is left open"
+    );
+}

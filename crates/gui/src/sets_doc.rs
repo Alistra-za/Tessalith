@@ -12,7 +12,7 @@ use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
 use serde_json::Value as Json;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -545,6 +545,11 @@ fn intended_of(v: &Value) -> Option<IntendedKey> {
     })
 }
 
+/// The set id a stored mark names, if it marks a set.
+fn marked_set(v: &Value) -> Option<String> {
+    Some(intended_of(v)?.subject.strip_prefix("set:")?.to_string())
+}
+
 /// `subject` with a `set:` id, a `texture:` item key or a `file:` job key folded as set ids and `[files]` keys fold
 /// (Note BF): two subjects naming one set or file compare equal. A `nif:` game path is left as it is.
 fn fold_subject(subject: &str) -> String {
@@ -554,6 +559,28 @@ fn fold_subject(subject: &str) -> String {
         }
     }
     subject.to_string()
+}
+
+fn push_intended(arr: &mut Array, key: &IntendedKey) {
+    let mut t = toml_edit::InlineTable::new();
+    t.insert("code", key.code.as_str().into());
+    t.insert("subject", key.subject.as_str().into());
+    t.insert("sentence", key.sentence.as_str().into());
+    // In a one-entry-per-line array the new entry takes its own line, indented as the last one; else it follows
+    // `, ` as `Array::push` would put it.
+    let line = arr
+        .iter()
+        .last()
+        .and_then(|v| v.decor().prefix()?.as_str())
+        .filter(|p| p.contains('\n'))
+        .map(str::to_string);
+    let mut v = Value::InlineTable(t);
+    if let Some(p) = line {
+        v.decor_mut().set_prefix(p);
+    } else if !arr.is_empty() {
+        v.decor_mut().set_prefix(" ");
+    }
+    arr.push_formatted(v);
 }
 
 /// Removes the entries `gone` matches. Only when the first one goes is the new first one tidied (`tidy_first`): a
@@ -592,6 +619,27 @@ fn folded(k: &IntendedKey) -> IntendedKey {
 static NEXT_REV: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn next_rev() -> u64 {
     NEXT_REV.fetch_add(1, Ordering::Relaxed)
+}
+
+/// (old, new) set ids.
+pub(crate) type SetMoves = Vec<(String, String)>;
+
+/// Folded old set id → new id.
+type Renames<'a> = HashMap<String, &'a str>;
+
+/// What one pair of `SetsDoc::retarget_autos` moves.
+#[derive(Debug, Clone, PartialEq)]
+enum Retarget {
+    /// The `renamed_from` of the entry with this id, which the user named.
+    Named(String),
+    /// The entry under the old id, and every reference to it.
+    Entry,
+    /// The references alone: no entry is under the old id.
+    References,
+    /// Nothing: the old id is a created set's, or one the user gave another set.
+    Nothing,
+    /// Nothing: the new id stays taken (`split_retargets`).
+    Stays,
 }
 
 pub struct SetsDoc {
@@ -1584,11 +1632,11 @@ impl SetsDoc {
         self.write_groups(&groups);
     }
 
-    /// Note HF4: set `from` is now `to` in every group (a rename carries membership, as `order` does).
-    fn rename_in_groups(&mut self, from: &str, to: &str) {
+    /// Note HF4: every renamed set keeps its place in its group (a rename carries membership, as `order` does).
+    fn rename_in_groups(&mut self, map: &Renames) {
         let mut groups = self.groups();
         for s in groups.iter_mut().flat_map(|g| g.sets.iter_mut()) {
-            if same_id(s, from) {
+            if let Some(to) = map.get(&fold_id(s)) {
                 *s = to.to_string();
             }
         }
@@ -1662,36 +1710,42 @@ impl SetsDoc {
         self.edit_intended(|arr| {
             let had = arr.iter().any(has);
             if on && !had {
-                let mut t = toml_edit::InlineTable::new();
-                t.insert("code", key.code.as_str().into());
-                t.insert("subject", key.subject.as_str().into());
-                t.insert("sentence", key.sentence.as_str().into());
-                // In a one-entry-per-line array the new entry takes its own line, indented as the last one; else
-                // it follows `, ` as `Array::push` would put it.
-                let line = arr
-                    .iter()
-                    .last()
-                    .and_then(|v| v.decor().prefix()?.as_str())
-                    .filter(|p| p.contains('\n'))
-                    .map(str::to_string);
-                let mut v = Value::InlineTable(t);
-                if let Some(p) = line {
-                    v.decor_mut().set_prefix(p);
-                } else if !arr.is_empty() {
-                    v.decor_mut().set_prefix(" ");
-                }
-                arr.push_formatted(v);
+                push_intended(arr, key);
             } else if !on && had {
                 remove_entries(arr, has);
             }
         });
     }
 
-    /// Whether `set_intended` can write: false while read-only, or when `[project] intended` is there but is not an
-    /// array (a hand-written value the app leaves as written).
+    /// Mark every key of `keys` not marked yet: one array edit and one touch, entries and formatting as
+    /// `set_intended` writes them (Note NS6).
+    pub fn set_intended_many(&mut self, keys: &[IntendedKey]) {
+        self.edit_intended(|arr| {
+            let mut seen: BTreeSet<IntendedKey> = arr
+                .iter()
+                .filter_map(intended_of)
+                .map(|k| folded(&k))
+                .collect();
+            for key in keys {
+                if seen.insert(folded(key)) {
+                    push_intended(arr, key);
+                }
+            }
+        });
+    }
+
+    /// Whether `[project]` is absent or a table. A scalar `project = "x"` parses, but nothing can be written under it.
+    pub fn project_is_table(&self) -> bool {
+        self.f.doc.get("project").is_none_or(|p| p.is_table_like())
+    }
+
+    /// Whether `set_intended` can write: false while read-only, when `project` is not a table, or when
+    /// `[project] intended` is there but is not an array (a hand-written value the app leaves as written).
     pub fn intended_editable(&self) -> bool {
         let stored = self.f.doc.get("project").and_then(|p| p.get("intended"));
-        !self.read_only() && stored.is_none_or(|i| i.as_array().is_some())
+        !self.read_only()
+            && self.project_is_table()
+            && stored.is_none_or(|i| i.as_array().is_some())
     }
 
     /// `[project] intended` as stored. `None` when absent or not an array.
@@ -1710,25 +1764,30 @@ impl SetsDoc {
         self.set_project("intended", (!arr.is_empty()).then_some(Value::Array(arr)));
     }
 
-    /// Review E2: the marks on set `from` move to `to` (`rename_refs`), or go with it (`to = None`, `delete_set`).
-    fn move_intended(&mut self, from: &str, to: Option<&str>) {
-        let on_from = |v: &Value| {
-            intended_of(v)
-                .and_then(|k| k.subject.strip_prefix("set:").map(|id| same_id(id, from)))
-                .unwrap_or(false)
-        };
-        if !self.intended_array().is_some_and(|a| a.iter().any(on_from)) {
+    /// Review E2: the marks on set `id` go with it (`delete_set`).
+    fn drop_intended(&mut self, id: &str) {
+        let on_set = |v: &Value| marked_set(v).is_some_and(|s| same_id(&s, id));
+        if self.intended_array().is_some_and(|a| a.iter().any(on_set)) {
+            self.edit_intended(|arr| remove_entries(arr, on_set));
+        }
+    }
+
+    /// Review E2: the marks on each renamed set follow it, in one pass (`rename_refs`).
+    fn rename_intended(&mut self, map: &Renames) {
+        let new_id = |v: &Value| marked_set(v).and_then(|s| map.get(&fold_id(&s)).copied());
+        if !self
+            .intended_array()
+            .is_some_and(|a| a.iter().any(|v| new_id(v).is_some()))
+        {
             return;
         }
-        self.edit_intended(|arr| match to {
-            None => remove_entries(arr, on_from),
-            Some(to) => {
-                for v in arr.iter_mut().filter(|v| on_from(v)) {
-                    if let Some(s) = v.as_inline_table_mut().and_then(|t| t.get_mut("subject")) {
-                        let decor = s.decor().clone();
-                        *s = Value::from(format!("set:{to}"));
-                        *s.decor_mut() = decor;
-                    }
+        self.edit_intended(|arr| {
+            for v in arr.iter_mut() {
+                let Some(to) = new_id(v) else { continue };
+                if let Some(s) = v.as_inline_table_mut().and_then(|t| t.get_mut("subject")) {
+                    let decor = s.decor().clone();
+                    *s = Value::from(format!("set:{to}"));
+                    *s.decor_mut() = decor;
                 }
             }
         });
@@ -2097,7 +2156,7 @@ impl SetsDoc {
         }
         // Note HF4: the set leaves its group in the same step; a group left with no sets goes.
         self.move_to_group(&[id.to_string()], &GroupTarget::None);
-        self.move_intended(id, None);
+        self.drop_intended(id);
     }
 
     /// Rename set `from` to `to`. A created set just changes its id; an automatic set records `renamed_from`. Other
@@ -2126,18 +2185,24 @@ impl SetsDoc {
                 t.insert("renamed_from", toml_edit::value(original));
             }
         }
-        self.rename_refs(from, to);
+        self.rename_refs(&[(from.to_string(), to.to_string())]);
         self.f.touch();
     }
 
-    /// Note HS13: every reference to set `from` becomes `to`: the order list (one place for `to`, the first), other
-    /// entries' borrows, group membership and its intended marks.
-    fn rename_refs(&mut self, from: &str, to: &str) {
+    /// Note HS13: every reference to the `from` of a pair becomes its `to`: the order list (one place for an id, the
+    /// first), other entries' borrows, group membership and the intended marks. Each reference moves at most once, so
+    /// a chain or a swap of ids is safe (Note NW2).
+    fn rename_refs(&mut self, pairs: &[(String, String)]) {
+        let mut map = Renames::new();
+        for (from, to) in pairs {
+            map.entry(fold_id(from)).or_insert(to);
+        }
         let before = self.order();
+        let mut seen = HashSet::new();
         let mut order: Vec<String> = vec![];
         for o in &before {
-            let o = if same_id(o, from) { to } else { o.as_str() };
-            if !order.iter().any(|p| same_id(p, o)) {
+            let o = map.get(&fold_id(o)).copied().unwrap_or(o);
+            if seen.insert(fold_id(o)) {
                 order.push(o.to_string());
             }
         }
@@ -2146,13 +2211,13 @@ impl SetsDoc {
         }
         for e in self.parse_entries() {
             for (slot, src) in &e.borrow {
-                if same_id(src, from) {
+                if let Some(to) = map.get(&fold_id(src)) {
                     self.set_borrow(&e.id, *slot, Some(to));
                 }
             }
         }
-        self.rename_in_groups(from, to);
-        self.move_intended(from, Some(to));
+        self.rename_in_groups(&map);
+        self.rename_intended(&map);
     }
 
     /// Note JN2 (B2-1): every entry whose `borrow.slot<slot>` names set `lender` now names `to`, a locked slot too (as
@@ -2171,43 +2236,150 @@ impl SetsDoc {
         }
     }
 
-    /// GUI tweaks G1: the automatic set `from` is now named `to` by the engine (its members were given new input
-    /// names). The entry that applies to it follows: a renamed entry (`renamed_from = from`) gets
-    /// `renamed_from = to`; an entry under the automatic id itself takes the new id, with the order list and other
-    /// entries' borrows. Created sets are never touched.
-    pub fn retarget_auto(&mut self, from: &str, to: &str) {
+    /// `retarget_autos` for one set. Notes HF4, HS13: here the order, borrows and membership follow the set even when
+    /// its entry stays (one is already at `to`), so the set never silently leaves its group or the order. Returns what
+    /// `retarget_autos` does.
+    pub fn retarget_auto(&mut self, from: &str, to: &str) -> SetMoves {
         if self.read_only() || same_id(from, to) {
-            return;
+            return vec![];
         }
-        let entries = self.parse_entries();
-        if let Some(e) = entries
-            .iter()
-            .find(|e| !e.created && e.renamed_from.as_deref().is_some_and(|r| same_id(r, from)))
-        {
-            let id = e.id.clone();
-            let t = self.table_mut(&id);
-            if same_id(&id, to) {
-                t.remove("renamed_from");
-            } else {
-                t.insert("renamed_from", toml_edit::value(to));
+        let pair = vec![(from.to_string(), to.to_string())];
+        if self.retarget_moves(&pair) == [Retarget::Stays] {
+            self.rename_refs(&pair);
+            pair
+        } else {
+            self.retarget_autos(&pair)
+        }
+    }
+
+    /// GUI tweaks G1: each automatic set `from` is now named `to` by the engine (its members were given new input
+    /// names). The entry that applies to it follows: a renamed entry (`renamed_from = from`) gets
+    /// `renamed_from = to`; an entry under the automatic id itself takes the new id, with every reference to it
+    /// (`rename_refs`); with no entry the references alone move (Notes HF4, HS13). Created sets are never touched.
+    /// Note NW2: all pairs move at once, judged against the document as it is now, so a chain (`a -> b`, `b -> c`) or
+    /// a swap moves each set once; a pair `split_retargets` keeps moves nothing. Returns the pairs whose set now has
+    /// the new id, for what names sets elsewhere (the Also opt-outs): not a created or user-named set, which keeps its
+    /// id.
+    pub fn retarget_autos(&mut self, pairs: &[(String, String)]) -> SetMoves {
+        if self.read_only() {
+            return vec![];
+        }
+        let moves = self.retarget_moves(pairs);
+        // Every table is found by its id before any id changes.
+        let mut writes: Vec<(usize, &Retarget, &str)> = vec![];
+        if let Some(tables) = self.f.doc.get("sets").and_then(Item::as_array_of_tables) {
+            let mut at: HashMap<String, usize> = HashMap::new();
+            for (i, t) in tables.iter().enumerate() {
+                if let Some(id) = t.get("id").and_then(Item::as_str) {
+                    at.entry(fold_id(id)).or_insert(i);
+                }
             }
-            self.f.touch();
-        } else if entries
+            for ((from, to), m) in pairs.iter().zip(&moves) {
+                let id = match m {
+                    Retarget::Entry => from,
+                    Retarget::Named(id) => id,
+                    _ => continue,
+                };
+                writes.extend(at.get(&fold_id(id)).map(|i| (*i, m, to.as_str())));
+            }
+        }
+        let refs: Vec<(String, String)> = pairs
             .iter()
-            .any(|e| !e.created && e.renamed_from.is_none() && same_id(&e.id, from))
-            // Never two entries under one id: an entry already at `to` keeps this one where it is.
-            && !entries.iter().any(|e| same_id(&e.id, to))
-        {
-            self.rename_set(from, to);
-            self.table_mut(to).remove("renamed_from");
-            self.f.touch();
-        } else if !entries
+            .zip(&moves)
+            .filter(|(_, m)| matches!(m, Retarget::Entry | Retarget::References))
+            .map(|(p, _)| p.clone())
+            .collect();
+        // Before the ids: a borrow is written into the table of its entry's id.
+        self.rename_refs(&refs);
+        if writes.is_empty() {
+            return refs;
+        }
+        for (i, m, to) in writes {
+            let t = self.tables_mut().get_mut(i).expect("index in range");
+            match m {
+                Retarget::Named(id) if !same_id(id, to) => {
+                    t.insert("renamed_from", toml_edit::value(to));
+                }
+                Retarget::Named(_) => {
+                    t.remove("renamed_from");
+                }
+                _ => {
+                    t.insert("id", toml_edit::value(to));
+                }
+            }
+        }
+        self.f.touch();
+        refs
+    }
+
+    /// Note NW2: `pairs` split into those `retarget_autos` moves and those it keeps, each in order. A set is kept, with
+    /// an entry of its own or without, when an entry holds its new id, unless that entry leaves it in this batch, or
+    /// when an earlier moving pair takes the id. The id of a kept set stays taken, so a set moving onto it is kept too.
+    pub(crate) fn split_retargets(&self, pairs: SetMoves) -> (SetMoves, SetMoves) {
+        let moves = self.retarget_moves(&pairs);
+        let (kept, moving): (Vec<_>, Vec<_>) = pairs
+            .into_iter()
+            .zip(moves)
+            .partition(|(_, m)| *m == Retarget::Stays);
+        let pairs = |l: Vec<((String, String), Retarget)>| l.into_iter().map(|(p, _)| p).collect();
+        (pairs(moving), pairs(kept))
+    }
+
+    /// What each of `pairs` does to the document as it is now (`split_retargets`, `retarget_autos`).
+    fn retarget_moves(&self, pairs: &[(String, String)]) -> Vec<Retarget> {
+        let entries = self.parse_entries();
+        let mut named: HashMap<String, &SetEntry> = HashMap::new();
+        let mut by_id: HashMap<String, &SetEntry> = HashMap::new();
+        for e in &entries {
+            by_id.entry(fold_id(&e.id)).or_insert(e);
+            if let Some(r) = e.renamed_from.as_ref().filter(|_| !e.created) {
+                named.entry(fold_id(r)).or_insert(e);
+            }
+        }
+        let folded: Vec<(String, String)> = pairs
             .iter()
-            .any(|e| (e.created || e.renamed_from.is_some()) && same_id(&e.id, from))
-        {
-            // Notes HF4, HS13: order, borrows and membership follow the automatic set even when no entry moved (none to
-            // move, or one already at `to`), so the set never silently leaves its group or the order.
-            self.rename_refs(from, to);
+            .map(|(from, to)| (fold_id(from), fold_id(to)))
+            .collect();
+        let leaves: HashMap<&str, usize> = folded
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, (from, _))| (from.as_str(), i))
+            .collect();
+        let mut moves: Vec<Retarget> = folded
+            .iter()
+            .map(|(from, _)| match (named.get(from), by_id.get(from)) {
+                (Some(e), _) => Retarget::Named(e.id.clone()),
+                (None, None) => Retarget::References,
+                (None, Some(e)) if e.created || e.renamed_from.is_some() => Retarget::Nothing,
+                (None, Some(_)) => Retarget::Entry,
+            })
+            .collect();
+        // Keeping one pair can take the id another pair moves onto, so this repeats until no more are kept.
+        loop {
+            let mut claimed = HashSet::new();
+            let mut kept_one = false;
+            for (i, (_, to)) in folded.iter().enumerate() {
+                let holder = leaves.get(to.as_str()).map(|j| &moves[*j]);
+                let held = holder == Some(&Retarget::Stays);
+                let keep = match &moves[i] {
+                    Retarget::Stays => continue,
+                    Retarget::Entry | Retarget::References => {
+                        held || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
+                            || claimed.contains(to.as_str())
+                    }
+                    Retarget::Named(_) | Retarget::Nothing => false,
+                };
+                if keep {
+                    moves[i] = Retarget::Stays;
+                    kept_one = true;
+                } else {
+                    claimed.insert(to.as_str());
+                }
+            }
+            if !kept_one {
+                return moves;
+            }
         }
     }
 
@@ -2483,22 +2655,25 @@ impl SetsDoc {
         if shader.is_none() && !has_table {
             return;
         }
+        // An equal write is no edit and must not rewrite the line (its comment); Note NW9.
+        if let Some(s) = shader {
+            let same = self
+                .table(id)
+                .is_some_and(|t| t.get("shader").and_then(Item::as_str) == Some(s.id()));
+            if same {
+                return;
+            }
+        }
         let t = self.table_mut(id);
-        let same = match shader {
+        match shader {
             Some(s) => {
-                let same = has_table && t.get("shader").and_then(Item::as_str) == Some(s.id());
                 t.insert("shader", toml_edit::value(s.id()));
-                same
             }
             None => {
                 t.remove("shader");
-                false
             }
-        };
-        // An equal write is no edit (trace #28 review M3).
-        if !same {
-            self.f.touch();
         }
+        self.f.touch();
     }
 
     /// F3b D2: set (or with `None` remove) the base name of set `id`'s outputs.
@@ -2811,6 +2986,31 @@ impl SetsDoc {
         cur.get(last)
             .is_none_or(|item| item.is_value() && item.as_inline_table().is_none())
     }
+
+    /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
+    /// finite number or an array of them that `key_is_dead` accepts. Anything else (a string, a non-finite float the
+    /// reader turns into null, a table, a live number) is the user's and stays, even where a texture-set block hides
+    /// it from the settings.
+    pub fn fillable(&self, id: &str, key: &str) -> bool {
+        if !self.path_open(id, key) {
+            return false;
+        }
+        let finite = |v: &Value| match v {
+            Value::Integer(_) => true,
+            Value::Float(f) => f.value().is_finite(),
+            _ => false,
+        };
+        let Some(item) = self.table(id).and_then(|t| t.get(key)) else {
+            return true;
+        };
+        let readable = match item.as_value() {
+            Some(Value::Array(a)) => a.iter().all(finite),
+            Some(v) => finite(v),
+            None => false,
+        };
+        // The item itself, not the entry's settings: a texture-set block's overlay has already removed a flat key.
+        readable && crate::pgp::settings::key_is_dead(key, toml_to_json(item).as_ref())
+    }
 }
 
 /// Write `v` at dotted `path` under `t` (sub-tables as dotted keys), or remove it with `None` (and any sub-table it
@@ -2889,6 +3089,47 @@ fn is_id(t: &Table, lower: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn mark_key(n: usize) -> IntendedKey {
+        IntendedKey {
+            code: "CHAN-NOT-GRAY".into(),
+            subject: format!("texture:t/t{n:03}"),
+            sentence: format!("row {n}"),
+        }
+    }
+
+    /// Note NS6: a `project` that is not a table takes no mark.
+    #[test]
+    fn a_scalar_project_is_not_editable() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(FILE_NAME), "project = \"bad\"\n").unwrap();
+        let mut s = SetsDoc::open(d.path());
+        assert!(!s.read_only(), "valid TOML");
+        assert!(!s.intended_editable());
+        let before = s.f.text();
+        s.set_intended_many(&[mark_key(1)]);
+        assert_eq!(s.f.text(), before);
+    }
+
+    /// Note NS6: marking many keys is one array edit and one touch, with the entries single Mark would write.
+    #[test]
+    fn a_bulk_mark_is_one_edit_with_the_single_marks_text() {
+        let d = tempfile::tempdir().unwrap();
+        let keys: Vec<_> = (0..200).map(mark_key).collect();
+        let mut one = SetsDoc::open(d.path());
+        one.set_intended(&keys[7], true);
+        let mut by_one = SetsDoc::open(d.path());
+        by_one.set_intended(&keys[7], true);
+        for k in &keys {
+            by_one.set_intended(k, true);
+        }
+        let before = crate::project::TOUCHES.with(|n| n.get());
+        one.set_intended_many(&keys);
+        let touches = crate::project::TOUCHES.with(|n| n.get()) - before;
+        assert_eq!(touches, 1, "one touch for 200 keys");
+        assert_eq!(one.intended().len(), 200, "the marked key is not doubled");
+        assert_eq!(one.f.text(), by_one.f.text(), "same entries and formatting");
+    }
 
     /// Review M7 (#58, Note BS11): a hash record written by hand as a standard `[project.cs_pbr_sha256]` table is
     /// compared like the inline form: an equal rewrite is no edit, and clearing it removes the table.
@@ -3019,7 +3260,12 @@ mod tests {
                     s.rename_set("a/renamed", "a/again")
                 }),
             ),
-            ("retarget_auto", Box::new(|s| s.retarget_auto("a/x", "a/y"))),
+            (
+                "retarget_auto",
+                Box::new(|s| {
+                    s.retarget_auto("a/x", "a/y");
+                }),
+            ),
             ("delete_set", Box::new(|s| s.delete_set("c/z", &[]))),
             ("add_section", Box::new(|s| s.add_section(&Settings::new()))),
             ("set_json_name", Box::new(|s| s.set_json_name(Some("n")))),

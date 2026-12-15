@@ -585,6 +585,76 @@ fn preset_of(m: &AppModel) -> Option<String> {
         .map(|v| v.trim_matches('"').to_string())
 }
 
+/// Note NW8: a reload keeps the queued pin of a preset switch that was saved before it (the reloaded document holds
+/// the switch), so the 8-bit file keeps its format under the new preset.
+#[test]
+fn a_reload_keeps_the_pin_of_a_saved_preset_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR)]);
+    m.hold_plan_results = true;
+    m.set_preset(Some("hdr".into()));
+    m.save().unwrap();
+    m.reload_documents();
+    assert_eq!(
+        preset_of(&m).as_deref(),
+        Some("hdr"),
+        "guard: the switch survived"
+    );
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut held = vec![];
+    while !held.iter().any(
+        |x| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == m.generation()),
+    ) {
+        m.poll();
+        held.extend(m.take_held());
+        assert!(Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in held {
+        m.handle_held(x);
+    }
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(pair(&m, HI), (Format::Bc6hUf16, ColorTag::NotApplicable));
+    pinned_bc1(&m, LO);
+}
+
+/// Note NW8: the saved switch's pin was set aside by a later, unsaved switch; the reload restores the saved preset and
+/// its pin, and drops the unsaved switch's.
+#[test]
+fn a_reload_restores_the_held_pin_of_the_saved_preset() {
+    let alt = HDR.replace("id = \"hdr\"", "id = \"alt\"");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = on_compact(d.path(), &[("hdr", HDR), ("alt", alt.as_str())]);
+    m.hold_plan_results = true;
+    m.set_preset(Some("hdr".into()));
+    m.save().unwrap();
+    m.set_preset(Some("alt".into()));
+    m.reload_documents();
+    assert_eq!(
+        preset_of(&m).as_deref(),
+        Some("hdr"),
+        "guard: the saved switch"
+    );
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut held = vec![];
+    while !held.iter().any(
+        |x| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == m.generation()),
+    ) {
+        m.poll();
+        held.extend(m.take_held());
+        assert!(Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in held {
+        m.handle_held(x);
+    }
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(pair(&m, HI), (Format::Bc6hUf16, ColorTag::NotApplicable));
+    pinned_bc1(&m, LO);
+}
+
 /// P1: switching the project to a preset whose diffuse is BC6H moves the 16-bit diffuse to BC6H and keeps the 8-bit
 /// one on its BC1, pinned in `[files]`, with a note. The switched project saves and reopens with the pin; one Undo
 /// takes back the switch and the pin together.
@@ -651,7 +721,11 @@ alpha.policy = "remove"
     assert_eq!(pair(&m, LO), (Format::Bc1, ColorTag::Unorm));
     let rows = sdc_gui::model::bulk::bulk_fields(&m, &[LO.into()]);
     let format = rows.iter().find(|r| r.field == "format").unwrap();
-    assert_eq!(format.value, Some(json!(["bc3", "unorm"])));
+    assert_eq!(
+        format.value,
+        Some(json!("bc3")),
+        "the DDS tag row carries the tag"
+    );
 
     m.set_preset(Some("hdr".into()));
     idle(&mut m);
@@ -1169,4 +1243,30 @@ fn a_bare_bulk_bc6h_is_judged_with_the_current_tag() {
         Some(format!("Format: written to 0 of 1; locked on 1 of 1: {EIGHT_BIT}").as_str())
     );
     assert_eq!(own(&m, LO, "format"), Some(json!(Format::Rgba16f)));
+}
+
+/// Note NS11 (review I1): a bulk bare Format pick that changes a 16-bit diffuse's format pins its tag as a single pick
+/// does, so the override survives a preset switch whose rule supplies another tag, and a save and reopen.
+#[test]
+fn a_bulk_bare_pick_pins_its_tag_across_a_preset_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), Some("preset = \"cs-quality\"\n"), &[]);
+    let keys = [HI.to_string()];
+    let rows = sdc_gui::model::bulk::bulk_fields(&m, &keys);
+    let row = rows.iter().find(|r| r.field == "format").unwrap();
+    let (_, bc3, _) = row.option_reach.iter().find(|o| o.0 == "BC3").unwrap();
+    m.apply_bulk_edit(&keys, "format", BulkOp::Set(bc3.clone()));
+    idle(&mut m);
+    assert_eq!(own(&m, HI, "format"), Some(json!("bc3")));
+    assert_eq!(own(&m, HI, "color.tag"), Some(json!("unorm")));
+    m.set_preset(Some("cs-max".into()));
+    idle(&mut m);
+    assert_eq!(own(&m, HI, "format"), Some(json!("bc3")));
+    assert_eq!(own(&m, HI, "color.tag"), Some(json!("unorm")));
+    // An opaque BC3 request is stored as BC1 (the marked storage).
+    assert!(job(&m, HI).profile.stores_bc3_colour_as_bc1());
+    m.save().unwrap();
+    let again = reopen(d.path(), session());
+    assert!(job(&again, HI).profile.stores_bc3_colour_as_bc1());
+    assert_eq!(own(&again, HI, "format"), Some(json!("bc3")));
 }

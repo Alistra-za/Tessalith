@@ -305,6 +305,12 @@ const SHARED_NAME_ALLOWED: &[(&str, &str, &[&str], &str)] = &[
         SUBTYPE_ROWS,
     ),
     ("presets", "Format", &["ComboBox", "ComboBox"], SUBTYPE_ROWS),
+    (
+        "presets",
+        "DDS tag",
+        &["ComboBox", "ComboBox"],
+        SUBTYPE_ROWS,
+    ),
     ("presets", "Effort", &["ComboBox", "ComboBox"], SUBTYPE_ROWS),
     (
         "presets",

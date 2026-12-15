@@ -2,7 +2,7 @@
 //! decides only from the plain file jobs, the [`AlphaFacts`] and the `helper.*` selectors; packed targets belong to
 //! packing (`pack::recipes_for_sel`).
 use super::{AlphaTarget, FillJob, FillTarget, HelperRole, HelperSel};
-use crate::config::{RawMap, Subtype, Target};
+use crate::config::{Category, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind};
 use crate::group::TextureSet;
 use crate::pack::common_size;
@@ -28,6 +28,20 @@ pub struct FillCandidate {
     pub fill: FillJob,
     /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30).
     pub resized: Option<crate::codes::Warning>,
+    /// `FILL-COLOUR-UPSCALED` when the target is the enlarged one; it counts only for a colour sub-type, which
+    /// `size_warning` judges (Note NS18).
+    pub upscaled: Option<crate::codes::Warning>,
+}
+
+impl FillCandidate {
+    /// Note NS18: the one size diagnostic of the filled job, by the sub-type `st` it has once its filled image is
+    /// resolved (a rule on the filled alpha can change it).
+    pub fn size_warning(&self, st: Subtype) -> Option<&crate::codes::Warning> {
+        self.upscaled
+            .as_ref()
+            .filter(|_| st.category() == Category::Color)
+            .or(self.resized.as_ref())
+    }
 }
 
 /// The alpha fills of a batch. `used` and `not_used` cover only helpers that had an alpha target: a helper may miss
@@ -38,8 +52,9 @@ pub struct FillPlan {
     pub used: BTreeSet<PathBuf>,
     /// Helper → why it fills no alpha (the first reason over its targets).
     pub not_used: BTreeMap<PathBuf, String>,
-    /// Helper → hand-set targets its role cannot fill.
-    pub skipped_targets: BTreeMap<PathBuf, Vec<(FillTarget, String)>>,
+    /// (Set key, helper) → the hand-set alpha targets that got no job in that set, with the reason. Per set, since a
+    /// shared helper (Note HH1) can land in one set and miss in another.
+    pub skipped_targets: BTreeMap<(String, PathBuf), Vec<(FillTarget, String)>>,
 }
 
 /// Ruling 5: the alpha a role fills when nothing is hand-set (`cnr.a` never: base roughness is not coat roughness).
@@ -100,6 +115,34 @@ struct Helper<'a> {
     role: RawMap,
     sel: HelperSel,
     targets: Vec<AlphaTarget>,
+}
+
+/// Note NS18: the target `output` is enlarged from `from` to `to` to match `helper`. It has no Go to: the
+/// helper is chosen in the Helpers dialog, not in a panel field.
+fn colour_upscaled_warning(
+    output: &Path,
+    helper: &Path,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> crate::codes::Warning {
+    crate::codes::Warning::new(
+        crate::codes::Code::FillColourUpscaled,
+        format!(
+            "{}: the colour map is enlarged from {}x{} to {}x{} to match its helper {}; use a helper of the colour map's size to keep it sharp.",
+            name(output),
+            from.0,
+            from.1,
+            to.0,
+            to.1,
+            name(helper)
+        ),
+    )
+    .with_data(serde_json::json!({
+        "output": output.to_string_lossy().replace('\\', "/"),
+        "helper": helper.to_string_lossy().replace('\\', "/"),
+        "from": [from.0, from.1],
+        "to": [to.0, to.1],
+    }))
 }
 
 /// Plans every set's alpha fills (Rulings 4-8). An assigned fill whose aspect ratio differs from its target's turns
@@ -176,7 +219,10 @@ pub fn plan_fills(
             for t in h.targets {
                 let id = FillTarget::Alpha(t).id();
                 if let Some(w) = winner.get(&id) {
-                    why.push(format!("{id} is filled by {}", name(w)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{id} is filled by {}", name(w)),
+                    ));
                     continue;
                 }
                 // Two matching jobs in one set: the first by input.
@@ -195,7 +241,10 @@ pub fn plan_fills(
                     } else {
                         ""
                     };
-                    why.push(format!("no {} planned{under}", what(t)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("no {} planned{under}", what(t)),
+                    ));
                     continue;
                 };
                 let target = jobs[ji].input.clone();
@@ -206,7 +255,10 @@ pub fn plan_fills(
                     } else {
                         &h.f.path
                     };
-                    why.push(format!("{} was not analysed", name(missing)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} was not analysed", name(missing)),
+                    ));
                     // An assigned fill still holds its target: no suggested helper takes it instead.
                     if assigned {
                         winner.insert(id, h.f.path.clone());
@@ -225,12 +277,15 @@ pub fn plan_fills(
                     invert: h.sel.invert,
                     assigned,
                 };
-                let mut resized = None;
+                let (mut resized, mut upscaled) = (None, None);
                 if hf.size != tf.size {
                     let ((hw, hh), (tw, th)) = (hf.size, tf.size);
                     if !assigned {
                         // Ruling 7: a suggestion never makes an existing project fail.
-                        why.push(format!("{hw}x{hh}, target {tw}x{th}: sizes differ"));
+                        why.push((
+                            FillTarget::Alpha(t),
+                            format!("{hw}x{hh}, target {tw}x{th}: sizes differ"),
+                        ));
                         continue;
                     }
                     let found = [(h.f.path.clone(), hw, hh), (target.clone(), tw, th)];
@@ -238,7 +293,12 @@ pub fn plan_fills(
                     match common_size(&[hf.size, tf.size]) {
                         // Note FM30: the smaller of the two is enlarged to the other's size when the load applies
                         // the fill.
-                        Some(to) => resized = resized_warning(&j.output, &found, to),
+                        Some(to) => {
+                            resized = resized_warning(&j.output, &found, to);
+                            upscaled = (tf.size != to).then(|| {
+                                colour_upscaled_warning(&j.output, &h.f.path, tf.size, to)
+                            });
+                        }
                         None => {
                             // Ruling 7: the user asked; never silently drop it.
                             j.status = JobStatus::Error {
@@ -255,7 +315,10 @@ pub fn plan_fills(
                     }
                 }
                 if !assigned && !tf.empty {
-                    why.push(format!("{} already has alpha", name(&target)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} already has alpha", name(&target)),
+                    ));
                     continue;
                 }
                 out.candidates.push(FillCandidate {
@@ -263,15 +326,22 @@ pub fn plan_fills(
                     target,
                     fill,
                     resized,
+                    upscaled,
                 });
                 winner.insert(id, h.f.path.clone());
                 landed = true;
             }
             // Note HH1: a shared helper is planned once per set; the set it lands in wins over one it didn't.
+            // Note NW4: a hand-set target that got no job keeps its reason, whether the helper filled another alpha
+            // target, only packs, or fills nothing (the report drops it again in that last case).
+            if h.sel.fills.is_some() && !why.is_empty() {
+                out.skipped_targets
+                    .insert((set.key.clone(), h.f.path.clone()), why.clone());
+            }
             if landed {
                 out.used.insert(h.f.path.clone());
                 out.not_used.remove(&h.f.path);
-            } else if let Some(r) = why.into_iter().next() {
+            } else if let Some((_, r)) = why.into_iter().next() {
                 if !out.used.contains(&h.f.path) {
                     out.not_used.insert(h.f.path.clone(), r);
                 }

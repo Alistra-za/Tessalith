@@ -192,6 +192,7 @@ fn cube_section_alone(
     let (groups, forced, problems) = Default::default();
     let cx = Ctx {
         key: CUBE,
+        epoch: m.folder_epoch,
         job,
         target: m.target,
         busy: m.edit_busy(),
@@ -1237,4 +1238,22 @@ fn a_forced_cube_header_opens_without_sliding() {
         one < settled,
         "premise: an unforced header slides ({one} vs {settled})"
     );
+}
+
+/// Note NS11: the cube section's rows have a `?` like the texture panel's (Note HI9), named "Help: {label}".
+#[test]
+fn the_cube_rows_have_help() {
+    let d = tempfile::tempdir().unwrap();
+    let h = section(d.path(), CUBE);
+    // The Faces heading carries the help of the six face rotation and flip rows (a layout is set, so they show).
+    for label in [
+        "Layout",
+        "Yaw",
+        "Style",
+        "Blur",
+        "Face rotation",
+        "Face flip",
+    ] {
+        h.get_by_label(&format!("Help: {label}"));
+    }
 }

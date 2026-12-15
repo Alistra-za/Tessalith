@@ -7,11 +7,9 @@ use super::settings_panel::{
     set_group_open, subtype_label, waiting_button, RowEdit,
 };
 use crate::look::Combo036 as _;
-use crate::model::bulk::{is_value_dependent, BulkField, BulkOp, GreenReach};
+use crate::model::bulk::{is_value_dependent, BulkField, BulkOp, GreenReach, EFFORT_RUNGS};
 use crate::model::fields::{effort_field, field_help, FieldView, EFFORT_FIELDS};
-use crate::model::labels::{
-    type_hover, GREEN_TO_DIRECTX, GREEN_TO_DIRECTX_BULK_HOVER, GREEN_TO_OPENGL,
-};
+use crate::model::labels::{type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL};
 use crate::model::panel_groups::{self, PanelGroup};
 use crate::model::sets::SlotKind;
 use crate::model::AppModel;
@@ -20,10 +18,9 @@ use engine::config::{GreenConvention, Subtype, Target};
 use engine::policy::ResolvedJob;
 use serde_json::Value;
 
-/// Note JI4: the bulk Effort row's text when the selected formats read different search fields.
-const FORMATS_DIFFER: &str = "Formats differ: edit one format at a time";
-
 enum Act {
+    /// Note NS9: a rung picked on the Effort row over mixed formats.
+    Effort(String),
     Kind(Option<SlotKind>),
     Edit(&'static str, RowEdit),
     Reencode(Vec<String>),
@@ -246,8 +243,20 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                     })
                     .flatten();
                 let job = reader.unwrap_or(&job);
-                if let Some(e) = row(ui, &id, job, target, busy, r) {
-                    acts.push(Act::Edit(r.field, e));
+                let hover = |rung: &str| {
+                    EFFORT_RUNGS
+                        .iter()
+                        .position(|r| *r == rung)
+                        .and_then(|i| view.effort_hover.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                match row(ui, &id, job, target, busy, r, &hover) {
+                    Some(RowEdit::Set(v)) if r.formats_differ => {
+                        acts.push(Act::Effort(v.as_str().unwrap_or_default().to_string()));
+                    }
+                    Some(e) => acts.push(Act::Edit(r.field, e)),
+                    None => {}
                 }
             };
             let read_only = read_only.is_some();
@@ -308,6 +317,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                 let _ = model.decide_many_green(keys, g);
             }
             Act::SetGroupOpen(g, open) => set_group_open(model, g, open),
+            Act::Effort(rung) => model.apply_bulk_effort(keys, &rung),
             Act::Edit(f, RowEdit::Set(v)) => model.apply_bulk_edit(keys, f, BulkOp::Set(v)),
             Act::Edit(f, RowEdit::Clear) => model.apply_bulk_edit(keys, f, BulkOp::Clear),
         }
@@ -329,14 +339,7 @@ fn green_row(ui: &mut egui::Ui, model: &AppModel, green: &GreenReach, acts: &mut
             (GREEN_TO_OPENGL, GreenConvention::Opengl),
             (GREEN_TO_DIRECTX, GreenConvention::Directx),
         ] {
-            let r = waiting_button(ui, &off, text);
-            // A3-2: the one-texture "Treat as DirectX" clears; this one writes, so it says so.
-            let r = if g == GreenConvention::Directx {
-                r.on_hover_text(GREEN_TO_DIRECTX_BULK_HOVER)
-            } else {
-                r
-            };
-            if r.clicked() {
+            if waiting_button(ui, &off, text).clicked() {
                 acts.push(Act::Green(g));
             }
         }
@@ -356,13 +359,11 @@ fn row(
     target: Target,
     busy: bool,
     r: &BulkField,
+    rung_hover: &dyn Fn(&str) -> String,
 ) -> Option<RowEdit> {
     let mut edit = None;
     let label = field_label(ui, false, r.label, field_help(r.field));
-    // Note JI4 (spec 4.6): textures whose formats read different search fields get no Effort choices.
-    if r.formats_differ {
-        ui.weak(FORMATS_DIFFER);
-    } else {
+    {
         let view = FieldView {
             field: r.field,
             label: r.label,
@@ -374,6 +375,18 @@ fn row(
         let (set, control) = ui
             .add_enabled_ui(r.applies > 0, |ui| {
                 let mixed = r.value.is_none() && r.applies > 0;
+                // Note NS9: mixed formats offer the shared rungs, each with its own reach.
+                if r.formats_differ {
+                    return reach_combo(
+                        ui,
+                        egui::Id::unique((id, r.field)),
+                        r.field,
+                        &view.value,
+                        &r.option_reach,
+                        r.total,
+                        (mixed, busy, Some(rung_hover)),
+                    );
+                }
                 // E14: a value-dependent row lists every option with how many textures a pick reaches.
                 // With no option to list the combo is drawn off, never the editor with one texture's locks.
                 if is_value_dependent(r.field) {
@@ -386,7 +399,7 @@ fn row(
                                 &view.value,
                                 &r.option_reach,
                                 r.total,
-                                (mixed, busy),
+                                (mixed, busy, None),
                             )
                         })
                         .inner;

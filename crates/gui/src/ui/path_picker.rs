@@ -17,7 +17,8 @@ pub fn list(
     let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
     let mut picked = None;
     let r = super::name_input(
-        ui.add(
+        crate::look::text_box(
+            ui,
             egui::TextEdit::singleline(&mut q)
                 .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text("Filter: words of the path")

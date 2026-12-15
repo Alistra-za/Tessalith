@@ -1296,7 +1296,10 @@ fn a_long_reach_note_stays_inside_the_panel_with_its_text_on_hover() {
     let resets: Vec<f32> = h.query_all_by_label("↺").map(|n| n.rect().max.x).collect();
     assert!(resets.len() >= 3, "{resets:?}");
     assert!(resets.iter().all(|x| *x <= 1100.0 - 8.0), "{resets:?}");
-    // The longest of them does not fit its column: it is cut, not drawn at its full width.
+    // The longest of them does not fit its column: it is cut, not drawn at its full width. The last hover is moved
+    // off the note first, or its tooltip repeats the text.
+    h.query_all_by_label("↺").next().unwrap().hover();
+    h.run();
     let longest = notes.iter().max_by_key(|n| n.len()).unwrap();
     let r = h.get_by_label(longest).rect();
     let font = eframe::egui::TextStyle::Small.resolve(&h.ctx.global_style());

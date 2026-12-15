@@ -295,7 +295,7 @@ fn mato_rows(e: &SetEntry) -> Vec<JsonRow> {
     rows
 }
 
-/// Complex material rows: the schema keys (and PGPatcher's `disabled`) with a valid value. `export` is a control.
+/// Complex material rows: the schema keys with a valid value. `export` and `disabled` are controls (Note NS16).
 fn cm_rows(e: &SetEntry) -> Vec<JsonRow> {
     let Some(b) = &e.cm else {
         return vec![];
@@ -303,7 +303,6 @@ fn cm_rows(e: &SetEntry) -> Vec<JsonRow> {
     cm_json::KEYS
         .iter()
         .map(|k| k.name)
-        .chain(["disabled"])
         .filter_map(|name| {
             let k = cm_json::key(name)?;
             let v = b.values.get(name).filter(|v| cm_json::valid(k.kind, v))?;

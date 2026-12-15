@@ -2662,6 +2662,287 @@ fn running_pack_keeps_frames_coming() {
     );
 }
 
+// ---- Note NW1: Pack releases the archive the Archives page holds in its destination ----
+
+/// An export folder of twelve 100 KiB payloads (not real DDS) whose bytes follow `seed`.
+fn pack_input(dir: &std::path::Path, seed: u64) -> std::path::PathBuf {
+    let input = dir.join("Mod");
+    for i in 0..12u64 {
+        let p = input.join(format!(r"textures\l\{i:02}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut x = (i + seed * 100).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let bytes: Vec<u8> = (0..102_400)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(p, bytes).unwrap();
+    }
+    input
+}
+
+fn pack_harness(input: std::path::PathBuf) -> app_harness::H {
+    app_data();
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    app_harness::quiet(&mut h);
+    h
+}
+
+/// The dialog's Pack click, as a user makes it, to `dest` under `name`; returns the finished state.
+fn click_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) -> Result<(), String> {
+    press_pack(h, dest, name);
+    pack_done(h)
+}
+
+/// The click of `click_pack`, queued for the next frame.
+fn press_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) {
+    {
+        let m = &mut h.state_mut().model;
+        m.close_pack_result();
+        m.open_pack_dialog();
+        m.pack.draft.dest = dest.to_path_buf();
+        m.pack.draft.name = name.into();
+    }
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Pack")
+        .click();
+}
+
+/// The state of a clicked pack once it has finished.
+fn pack_done(h: &mut app_harness::H) -> Result<(), String> {
+    use sdc_gui::model::PackState;
+    step_until(h, "the pack", |a| {
+        matches!(a.model.pack_state(), PackState::Done(_))
+    });
+    match h.state().model.pack_state() {
+        PackState::Done(Ok(_)) => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+fn only_bsa(dir: &std::path::Path) -> std::path::PathBuf {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "bsa"))
+        .collect();
+    assert_eq!(v.len(), 1, "premise: one archive in {dir:?}: {v:?}");
+    v.remove(0)
+}
+
+fn open_in_browse(h: &mut app_harness::H, path: std::path::PathBuf) {
+    use sdc_gui::model::archives::Browse;
+    h.state_mut().archives.open(path.clone());
+    step_until(
+        h,
+        "the archive",
+        |a| matches!(&a.archives.browse, Browse::Open(o) if o.archive.path() == path.as_path()),
+    );
+}
+
+/// A second pack over the first's archive: Ok, and the file really was replaced.
+#[cfg(windows)]
+fn pack_again_replaces(h: &mut app_harness::H, dest: &std::path::Path, bsa: &std::path::Path) {
+    let before = std::fs::read(bsa).unwrap();
+    click_pack(h, dest, "Mod").unwrap();
+    assert_ne!(
+        std::fs::read(bsa).unwrap(),
+        before,
+        "the archive was replaced"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_releases_archive_open_in_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    pack_input(d.path(), 2);
+    pack_again_replaces(&mut h, &dest, &bsa);
+    assert!(matches!(
+        h.state().archives.browse,
+        sdc_gui::model::archives::Browse::Empty
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_releases_extract_result_archive() {
+    use sdc_gui::model::archives::Job;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let (dest, other) = (d.path().join("out"), d.path().join("other"));
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    click_pack(&mut h, &other, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    let a = &mut h.state_mut().archives;
+    a.extract_dest = Some(d.path().join("extracted"));
+    a.request_extract(vfs::archive::Scope::All);
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    // Browse moves to the other folder's archive; only the extract result holds the destination's.
+    open_in_browse(&mut h, only_bsa(&other));
+    pack_input(d.path(), 2);
+    pack_again_replaces(&mut h, &dest, &bsa);
+    assert!(matches!(h.state().archives.job, Job::Idle));
+}
+
+#[cfg(windows)]
+#[test]
+fn pack_leaves_an_archive_open_in_another_folder() {
+    use sdc_gui::model::archives::Browse;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let (dest, other) = (d.path().join("out"), d.path().join("other"));
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &other, "Mod").unwrap();
+    let kept = only_bsa(&other);
+    open_in_browse(&mut h, kept.clone());
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    assert!(
+        matches!(&h.state().archives.browse, Browse::Open(o) if o.archive.path() == kept.as_path()),
+        "the other folder's archive stays open"
+    );
+}
+
+/// An archive still opening when Pack is clicked is stopped and joined before the swap. Its worker is held, with the
+/// archive open, until the click tells it to stop, so Browse never gets past Opening.
+#[cfg(windows)]
+#[test]
+fn pack_releases_an_archive_still_opening() {
+    use sdc_gui::model::archives::Browse;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    let (hold, held) = std::sync::mpsc::channel();
+    h.state_mut().archives.hold_messages.push_back(held);
+    h.state_mut().archives.open(bsa.clone());
+    pack_input(d.path(), 2);
+    let before = std::fs::read(&bsa).unwrap();
+    press_pack(&mut h, &dest, "Mod");
+    assert!(
+        matches!(h.state().archives.browse, Browse::Opening(_)),
+        "guard: still opening at the click"
+    );
+    // The click tells the worker to stop and then joins it, so another thread ends the hold once it has.
+    let told = h.state().archives.open_stop_flag();
+    let release = std::thread::spawn(move || {
+        while !told.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(hold);
+    });
+    h.run_steps(1);
+    assert!(
+        matches!(h.state().archives.browse, Browse::Empty),
+        "the click released the opening archive"
+    );
+    release.join().unwrap();
+    pack_done(&mut h).unwrap();
+    assert_ne!(
+        std::fs::read(&bsa).unwrap(),
+        before,
+        "the archive was replaced"
+    );
+}
+
+/// A click the edited draft refuses releases nothing, and a later valid draft does not start by itself.
+#[cfg(windows)]
+#[test]
+fn a_refused_pack_click_releases_nothing_and_leaves_no_request() {
+    use sdc_gui::model::archives::{Browse, Job};
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    let a = &mut h.state_mut().archives;
+    a.extract_dest = Some(d.path().join("extracted"));
+    a.request_extract(vfs::archive::Scope::All);
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    {
+        let m = &mut h.state_mut().model;
+        m.close_pack_result();
+        m.open_pack_dialog();
+        m.pack.draft.dest = dest.clone();
+        m.pack.draft.name.clear();
+        assert!(m.pack.draft.problem().is_some(), "premise: refused");
+        m.pack_clicked();
+    }
+    h.run_steps(4);
+    let kept = |h: &app_harness::H| {
+        matches!(&h.state().archives.browse, Browse::Open(o) if o.archive.path() == bsa.as_path())
+            && matches!(h.state().archives.job, Job::Extracted { .. })
+    };
+    assert!(kept(&h), "a refused click released the page");
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    h.state_mut().model.pack.draft.name = "Mod".into();
+    h.run_steps(4);
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    assert!(kept(&h), "a later valid draft started by itself");
+}
+
+/// Guard: each view draws the dialog, and the click starts Pack from any of them, in the click's own frame.
+#[test]
+fn pack_click_starts_pack_from_each_view() {
+    for view in ["textures", "archives", "meshes"] {
+        let d = tempfile::tempdir().unwrap();
+        let input = pack_input(d.path(), 1);
+        let mut h = pack_harness(input);
+        match view {
+            "archives" => enter_archives(&mut h),
+            "meshes" => {
+                header::set_meshes_view(&h.ctx, true);
+                app_harness::settle(&mut h, 3);
+            }
+            _ => {}
+        }
+        {
+            let m = &mut h.state_mut().model;
+            m.open_pack_dialog();
+            m.pack.draft.dest = d.path().join("out");
+            m.pack.draft.name = "Mod".into();
+        }
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Pack")
+            .click();
+        h.run_steps(1);
+        assert!(
+            !matches!(
+                h.state().model.pack_state(),
+                sdc_gui::model::PackState::Editing
+            ),
+            "{view}: Pack did not start in the click's frame"
+        );
+        step_until(&mut h, "the pack", |a| {
+            matches!(a.model.pack_state(), sdc_gui::model::PackState::Done(_))
+        });
+    }
+}
+
 // ---- Note IL4: extract from the Archives view (Task B3) ----
 
 const LONG_FOLDER: &str = r"D:\Modding\Staging\runneradmin\AppData\Local\Temp\a rather long folder name number 0\a rather long folder name number 1\mods\Landscape textures at full resolution";

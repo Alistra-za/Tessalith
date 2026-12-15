@@ -28,6 +28,20 @@ const BEST: [Format; 5] = [
     Format::Bc1,
 ];
 
+/// The pair a pick of format `f` lands on (Notes HI11, NS11): `(f, cur_tag)` where `list` has it, else `f`'s first
+/// listed pair; `None` when `list` has no `f`. The one rule for `best`, the texture panel's Format choices, the
+/// Presets Format combo and the bulk Format row.
+pub fn pair_for(
+    list: &[(Format, ColorTag)],
+    f: Format,
+    cur_tag: ColorTag,
+) -> Option<(Format, ColorTag)> {
+    list.iter()
+        .copied()
+        .find(|&p| p == (f, cur_tag))
+        .or_else(|| list.iter().copied().find(|p| p.0 == f))
+}
+
 /// The pair a disallowed `cur` takes when no layer gives `st` an allowed one (Note JG3): the best compressed format
 /// `allowed` lists, with `cur`'s tag where that format allows it, else the format's first allowed tag. `None` when
 /// nothing is allowed (the sub-type is unavailable under `target`).
@@ -37,16 +51,13 @@ pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(For
         .into_iter()
         .find(|f| list.iter().any(|(x, _)| x == f))
         .or_else(|| list.first().map(|p| p.0))?;
-    list.iter()
-        .copied()
-        .find(|&p| p == (f, cur.1))
-        .or_else(|| list.iter().copied().find(|p| p.0 == f))
+    pair_for(&list, f, cur.1)
 }
 
 impl super::AppModel {
     /// The write guard (Note JG2): false when writing `field` = `value` on `item` would leave a (format, tag) pair its
     /// sub-type does not allow. A bare format pairs with the texture's current tag and a lone tag with its current
-    /// format, as the bulk check does (DECISIONS AF5). The sub-type is the document's when it names one, so a sub-type
+    /// format (DECISIONS AF5); the bulk check resolves a bare format per texture with `pair_for` (Note NS11), which can pick another tag than this guard's pairing. The sub-type is the document's when it names one, so a sub-type
     /// written earlier in the same batch (Copy settings) counts before its plan lands. Note NC5: a format the source
     /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type. Ruling
     /// R-T5a: a texture with no plan has no facts and no landed target, so only P5 applies to it: where its document

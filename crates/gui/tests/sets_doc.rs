@@ -540,6 +540,19 @@ fn an_equal_shader_write_leaves_the_sets_document_clean() {
     assert!(s.is_dirty(), "a change still dirties");
 }
 
+/// Note NW9: an equal `set_shader` keeps the line as written, trailing comment included, and the dirty flag.
+#[test]
+fn an_equal_shader_write_keeps_the_text_byte_identical() {
+    let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/one\"\nshader = \"pbr\" # keep\n"));
+    let before = s.text();
+    s.set_shader("a/one", Some(engine::shader::Shader::Pbr));
+    assert_eq!(s.text(), before);
+    assert!(!s.is_dirty());
+    s.set_shader("a/one", Some(engine::shader::Shader::Parallax));
+    assert!(s.text().contains("shader = \"parallax\""), "{}", s.text());
+    assert!(s.is_dirty(), "a different shader still writes");
+}
+
 /// Final review I1: a `.dds` beside `a/f.png` is a same-stem sibling too (discovery admits DDS inputs).
 #[test]
 fn a_dds_beside_the_moved_file_stays_removed() {

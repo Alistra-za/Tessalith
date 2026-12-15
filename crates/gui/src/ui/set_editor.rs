@@ -20,12 +20,13 @@ use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
 use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
-use crate::model::pbr_export::export_blocks;
+use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
-    editor_cells, is_json_set, set_outputs, shows_json_panel, slot_clash_text, slot_of, slot_shown,
-    views, SetView, SlotCell, SlotCommand, SlotFill, SlotKind, SlotLink, SlotShown,
-    DETAIL_NORMAL_HOVER,
+    editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
+    slot_name, slot_of, slot_shown, views, LinkOnly, SetView, SlotCell, SlotCommand, SlotFill,
+    SlotKind, SlotLink, SlotShown, DETAIL_NORMAL_HOVER,
 };
+use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
@@ -895,8 +896,98 @@ fn rows(
         d.insert_temp(others_id, widths);
         d.insert_temp(base_id, base_widths);
     });
+    link_only_rows_ui(ui, model, v, &cells, acts);
 }
 
+/// Note NS14: a stored `slotN` link or clear that no card displays gets a line with **Unlink** (or **Restore**), after
+/// the shader's rows. The label truncates and the button stays inside the panel; each row's widgets are keyed by set
+/// and slot, so a row that goes away does not hand its focus to the next slot's.
+fn link_only_rows_ui(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    cells: &[SlotCell],
+    acts: &mut Vec<Act>,
+) {
+    let mut rows = link_only_rows(v, cells).peekable();
+    if rows.peek().is_none() {
+        return;
+    }
+    let writes = writes_entry(model, v);
+    for LinkOnly { n, path } in rows {
+        let name = slot_name(v.json, n);
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        let cleared = path.is_empty();
+        ui.push_id(("slot-link-only", v.id.as_str(), n), |ui| {
+            // The editor's scroll bar floats over the right edge: keep the button clear of it, as `shared_rows` does.
+            let s = &ui.spacing().scroll;
+            let gutter = s.bar_width + s.bar_outer_margin + ui.spacing().item_spacing.x;
+            ui.set_max_width(ui.available_width() - gutter);
+            egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| {
+                    let text = if cleared {
+                        format!("Slot {n} ({name}): (cleared)")
+                    } else {
+                        format!("Slot {n} ({name}): {file} · linked")
+                    };
+                    let r = ui.add(egui::Label::new(text).truncate());
+                    if !cleared {
+                        r.on_hover_ui(|ui| {
+                            ui.label(if writes {
+                                format!("PGPatcher reads {path} for this slot.")
+                            } else {
+                                format!("Stored as {path}.")
+                            });
+                        });
+                    }
+                },
+                |ui| {
+                    let (button, hover) = if cleared {
+                        (
+                            "Restore",
+                            "Remove the clear. The slot goes back to what this set gives.",
+                        )
+                    } else {
+                        (
+                            "Unlink",
+                            "Remove the link. The slot goes back to what this set gives.",
+                        )
+                    };
+                    let off = model.slot_command_off(v, n);
+                    let r = ui
+                        .add_enabled(off.is_none(), egui::Button::new(button).small())
+                        .on_hover_text(hover)
+                        .on_disabled_hover_text(off.as_deref().unwrap_or_default());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            r.enabled(),
+                            format!("{button} slot {n} ({name})"),
+                        )
+                    });
+                    if r.clicked() {
+                        acts.push(Act::Slot(MenuAction::Slot {
+                            set: v.id.clone(),
+                            n,
+                            cmd: SlotCommand::RemoveSlotKey,
+                        }));
+                    }
+                },
+            );
+            if !writes {
+                let what = if cleared { "clear" } else { "link" };
+                ui.weak(if record_fill_blocked(model, v, n) {
+                    format!(
+                        "This set writes no entry; the {what} keeps a record from filling slot {n}."
+                    )
+                } else {
+                    "This set writes no entry.".to_string()
+                });
+            }
+        });
+    }
+}
 /// What a slot row has to size its cells by, from last frame (`rows`).
 #[derive(Clone, Copy)]
 struct RowRoom {

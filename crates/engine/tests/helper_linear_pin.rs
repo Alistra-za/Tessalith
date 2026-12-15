@@ -205,6 +205,7 @@ fn fills_and_reports_pin_first_match_order() {
                     assigned: false,
                 },
                 resized: None,
+                upscaled: None,
             }],
             used: [sp(1), sp(2)].into_iter().collect(),
             not_used: BTreeMap::new(),

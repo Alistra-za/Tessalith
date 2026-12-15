@@ -1,12 +1,12 @@
 //! M6 Track F3a (design `2026-10-13-sdc-m6-f3a-design.md`): the multi-selection, the bulk edit plan and its
 //! commands. No egui types.
 use super::fields::{
-    all_fields, bc3_pair, effort_field, encoding_options, field_view, filter_option_lock,
-    format_option_lock, hidden_reason, is_weighting, landscape_bc1_lock, no_effect_reason,
-    requested_pair, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS,
-    FIELDS, FILTER_FIELD, FILTER_OPTIONS, GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
-    WEIGHTING,
+    all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
+    filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
+    landscape_bc1_lock, no_effect_reason, requested_pair, views_of, weighting_option_lock,
+    weighting_options, weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -101,6 +101,9 @@ pub struct BulkView {
     pub groups: Vec<(PanelGroup, GroupSummary)>,
     /// What the Green row reaches (A3), built here with the rest of the cached view.
     pub green: GreenReach,
+    /// Note NS9: each EFFORT_RUNGS entry's hover of the mixed Effort row, built with the view so a frame that draws a
+    /// tooltip rebuilds no plan; empty while no row reads mixed formats.
+    pub effort_hover: Vec<String>,
 }
 
 pub const SKIP_NOT_NORMAL: &str = "not a normal map";
@@ -108,6 +111,15 @@ pub const SKIP_MSN: &str = "model-space normal (_msn): no green to flip";
 pub const SKIP_NO_PLAN: &str = "not planned yet";
 pub const SKIP_UNDECIDED: &str = "type not decided yet";
 pub const GREEN_NONE: &str = "No selected texture takes green.";
+/// Copy settings' green row: no field of `all_fields` or `panel_fields` (TPC-R2), written by `decide` (Note NS8).
+const GREEN_FIELD: &str = "channels.green_convention";
+
+/// The rows Copy settings can offer: `all_fields`, then green.
+fn copy_rows() -> Vec<(&'static str, &'static str)> {
+    let mut v = all_fields();
+    v.push((GREEN_FIELD, "Green"));
+    v
+}
 
 /// A3-1, A3-4: what the bulk panel's Green row reaches. Built in `bulk_view()`'s cache, never per frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,36 +140,58 @@ pub struct GreenReach {
     pub hover: String,
 }
 
+/// What texture `k` resolves green to when it takes a green write, or the reason it does not (`green_reach` and Copy
+/// settings share it).
+fn green_verdict<'a>(
+    m: &AppModel,
+    locked: &'a std::collections::BTreeMap<String, String>,
+    k: &str,
+    will_be: Option<Subtype>,
+) -> Result<engine::config::GreenConvention, &'a str> {
+    match (locked.get(k), m.item(k)) {
+        (Some(why), _) => Err(why.as_str()),
+        (None, None) => Err(SKIP_NO_PLAN),
+        // Copy settings writes the type in the same step: green reads the type that lands (Note NS8).
+        (None, Some(i)) if will_be.is_some() => match will_be {
+            Some(Subtype::Msn) => Err(SKIP_MSN),
+            Some(st) if !engine::policy::takes_green(st) => Err(SKIP_NOT_NORMAL),
+            _ => Ok(i
+                .job
+                .as_ref()
+                .and_then(|j| j.profile.channels.green_convention)
+                .unwrap_or(engine::config::GreenConvention::Directx)),
+        },
+        (None, Some(i)) if i.waiting => Err(SKIP_UNDECIDED),
+        (None, Some(i)) => match i.job.as_ref() {
+            None => Err(SKIP_NO_PLAN),
+            Some(j) if j.profile.subtype == Subtype::Msn => Err(SKIP_MSN),
+            Some(j) if !engine::policy::takes_green(j.profile.subtype) => Err(SKIP_NOT_NORMAL),
+            Some(j) => Ok(j
+                .profile
+                .channels
+                .green_convention
+                .unwrap_or(engine::config::GreenConvention::Directx)),
+        },
+    }
+}
+
 /// A3-1, A3-4: `keys` split by reach: a planned job whose sub-type takes green and that is not waiting for its
 /// type (a written DirectX stays in reach). TPC-F-3: a texture filling a locked slot is skipped first, with the lock's
 /// reason, as `skip_of` skips it for every other bulk row.
 pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
-    use engine::config::GreenConvention;
     let mut r = GreenReach::default();
-    let mut values: Vec<GreenConvention> = vec![];
+    let mut values: Vec<engine::config::GreenConvention> = vec![];
     let locked = locked_items(m);
     for k in keys {
-        let reason = match (locked.get(k), m.item(k)) {
-            (Some(why), _) => why.as_str(),
-            (None, None) => SKIP_NO_PLAN,
-            (None, Some(i)) if i.waiting => SKIP_UNDECIDED,
-            (None, Some(i)) => match i.job.as_ref() {
-                None => SKIP_NO_PLAN,
-                Some(j) if j.profile.subtype == Subtype::Msn => SKIP_MSN,
-                Some(j) if !engine::policy::takes_green(j.profile.subtype) => SKIP_NOT_NORMAL,
-                Some(j) => {
-                    r.takes.push(k.clone());
-                    let g = j
-                        .profile
-                        .channels
-                        .green_convention
-                        .unwrap_or(GreenConvention::Directx);
-                    if !values.contains(&g) {
-                        values.push(g);
-                    }
-                    continue;
+        let reason = match green_verdict(m, &locked, k, None) {
+            Ok(g) => {
+                r.takes.push(k.clone());
+                if !values.contains(&g) {
+                    values.push(g);
                 }
-            },
+                continue;
+            }
+            Err(reason) => reason,
         };
         match r.skipped.iter_mut().find(|e| e.0 == reason) {
             Some(e) => e.1 += 1,
@@ -533,6 +567,9 @@ pub fn field_label(field: &str) -> &str {
     if field == BC3_SEARCH {
         return "Effort";
     }
+    if field == GREEN_FIELD {
+        return "Green";
+    }
     all_fields()
         .into_iter()
         .find(|(f, _)| *f == field)
@@ -604,19 +641,15 @@ fn skip_of(
         if let Some(lock) = weighting {
             return Some(lock.into());
         }
-        // The Format row writes a (format, tag) pair: one this texture's sub-type does not allow is skipped.
-        // A lone tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5), and a bare format
-        // with its own tag, as the write guard pairs them (`format_write_ok`).
-        let (requested, current_tag) = requested_pair(&job.profile);
+        // A format write lands as a (format, tag) pair: one this texture's sub-type does not allow is skipped. A lone
+        // tag pairs with the texture's own (explicit or effective) format (DECISIONS AF5); a bare format resolves
+        // per texture (`pair_written`, Note NS11).
+        let (requested, _) = requested_pair(&job.profile);
         let tag = (field == "color.tag")
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
             .map(|t| (requested, t));
-        let bare = (field == "format")
-            .then(|| serde_json::from_value::<Format>(v.clone()).ok())
-            .flatten()
-            .map(|f| (f, current_tag));
-        if let Some(e) = encoding_of(field, v).or(bare).or(tag) {
+        if let Some(e) = pair_written(job, target, field, v).or(tag) {
             // Note JG: the GUI's list (BC4 and R8 only on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
                 return Some(NOT_ALLOWED.into());
@@ -688,32 +721,60 @@ pub(crate) fn copy_value(
     owns.then(|| weighting_value(f, &job.profile))
 }
 
-/// The pair a format edit `v` writes, when it is one (the Format row's value); a bare format keeps `set_field`, and
-/// `skip_of` checks it paired with each texture's own tag.
+/// The pair a format edit `v` carries, when it is a pair (Copy settings carries the source's own).
 fn encoding_of(field: &str, v: &Value) -> Option<(Format, ColorTag)> {
     (field == "format")
         .then(|| serde_json::from_value(v.clone()).ok())
         .flatten()
 }
 
-/// The bulk Format row's choices, from each texture's `encoding_options`: the pairs every texture of `keys` with a
-/// job offers (their intersection). When they share none (a diffuse with its normal map), every pair any of them
-/// offers, in first-seen order: a pick then reaches only the textures that allow it (`NOT_ALLOWED`, K of N).
-pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<((Format, ColorTag), String)> {
-    let lists: Vec<_> = keys
+/// Note NS11: the pair a format edit `v` writes on the texture of `job`: a pair as it is; a bare format with the
+/// texture's own tag where its sub-type allows that, else the format's first allowed pair (`format_rule::pair_for`).
+/// A format the sub-type does not list comes back with the own tag, which `skip_of` then refuses.
+fn pair_written(
+    job: &ResolvedJob,
+    target: Target,
+    field: &str,
+    v: &Value,
+) -> Option<(Format, ColorTag)> {
+    encoding_of(field, v).or_else(|| {
+        let f = (field == "format")
+            .then(|| serde_json::from_value::<Format>(v.clone()).ok())
+            .flatten()?;
+        let (_, tag) = requested_pair(&job.profile);
+        let list = super::format_rule::allowed(job.profile.subtype, target);
+        Some(super::format_rule::pair_for(&list, f, tag).unwrap_or((f, tag)))
+    })
+}
+
+/// The bulk Format row's choices (Note NS11): the formats the type of every texture of `keys` with a job allows
+/// (`format_rule::allowed`, their intersection), each named alone, as the row beside it carries the DDS tag. A current
+/// format the type does not allow (`NOT_VALID` in the texture's own picker) is no choice here. When they share none (a
+/// diffuse with its normal map), every format any of them allows, in first-seen order: a pick then reaches only the
+/// textures that allow it (`NOT_ALLOWED`, K of N).
+pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
+    let lists: Vec<Vec<Format>> = keys
         .iter()
         .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
-        .map(|j| encoding_options(m.target, &j.profile))
+        .map(|j| {
+            let mut formats: Vec<Format> = vec![];
+            for (f, _) in super::format_rule::allowed(j.profile.subtype, m.target) {
+                if !formats.contains(&f) {
+                    formats.push(f);
+                }
+            }
+            formats
+        })
         .collect();
-    let mut union: Vec<((Format, ColorTag), String)> = vec![];
-    for o in lists.iter().flatten() {
-        if !union.iter().any(|(e, _)| *e == o.0) {
-            union.push(o.clone());
+    let mut union: Vec<(Format, String)> = vec![];
+    for &f in lists.iter().flatten() {
+        if !union.iter().any(|(e, _)| *e == f) {
+            union.push((f, format_name(f).to_string()));
         }
     }
     let shared: Vec<_> = union
         .iter()
-        .filter(|(e, _)| lists.iter().all(|l| l.iter().any(|(o, _)| o == e)))
+        .filter(|(e, _)| lists.iter().all(|l| l.contains(e)))
         .cloned()
         .collect();
     if shared.is_empty() {
@@ -750,6 +811,104 @@ pub fn plan_bulk_edit(
         .collect()
 }
 
+/// Note NS9: the rungs the Effort row offers over mixed formats, shared by every format that has them. `ultrafast`
+/// (BC7 and BC6H only) is not one.
+pub const EFFORT_RUNGS: [&str; 3] = ["fast", "default", "max"];
+
+/// The rung's label ("Fast", "Default", "Max").
+pub fn effort_rung_label(rung: &str) -> &'static str {
+    super::labels::effort_choice("encoder.effort", rung).map_or("", |c| c.1)
+}
+
+/// Note NS9: what a bulk Effort pick of `rung` does to each of `keys`: each texture takes its own format's field
+/// (`effort_write`), and one without the rung, without a search or in a locked slot is skipped with its reason.
+pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(String, Change)> {
+    let locked = locked_items(m);
+    keys.iter()
+        .map(|k| {
+            let why = match (locked.get(k), m.item(k).and_then(|i| i.job.as_ref())) {
+                (Some(lock), _) => Some(lock.clone()),
+                (None, None) => Some(NO_SETTINGS.to_string()),
+                (None, Some(j)) => effort_write(&j.profile, rung).err(),
+            };
+            (k.clone(), why.map_or(Change::Write, Change::Skip))
+        })
+        .collect()
+}
+
+/// Note NS9: the hover of one rung of the mixed Effort row: "applies to {k} of {n}", then a "locked on" line per skip
+/// reason (Note LM11). `bulk_view` builds it once for the cached view.
+pub fn effort_rung_hover(m: &AppModel, keys: &[String], rung: &str) -> String {
+    let mut skipped: Vec<(String, usize)> = vec![];
+    let mut applies = 0;
+    for (_, c) in plan_bulk_effort(m, keys, rung) {
+        match c {
+            Change::Write => applies += 1,
+            Change::Skip(r) => match skipped.iter_mut().find(|e| e.0 == r) {
+                Some(e) => e.1 += 1,
+                None => skipped.push((r, 1)),
+            },
+        }
+    }
+    let mut s = format!("applies to {applies} of {}", keys.len());
+    if !skipped.is_empty() {
+        s.push('\n');
+        s.push_str(&skipped_lines(&skipped, keys.len()));
+    }
+    s
+}
+
+/// Note NS9: the Effort report names each format (first seen first): "Effort: BC7: written to 1; BC1: skipped, no
+/// Max; RGBA8: skipped, no search setting". A skip reason loses its "{format} has " or "this format has " lead, and a
+/// skip count shows only above one.
+fn effort_report(m: &AppModel, plan: &[(String, Change)]) -> String {
+    // (format name, written, (skip reason, count) in first-seen order)
+    type Tally<'a> = (&'a str, usize, Vec<(&'a str, usize)>);
+    let mut formats: Vec<Tally> = vec![];
+    for (k, c) in plan {
+        let name = m
+            .item(k)
+            .and_then(|i| i.job.as_ref())
+            .map_or("No settings", |j| format_name(j.profile.format));
+        let n = match formats.iter().position(|f| f.0 == name) {
+            Some(n) => n,
+            None => {
+                formats.push((name, 0, vec![]));
+                formats.len() - 1
+            }
+        };
+        match c {
+            Change::Write => formats[n].1 += 1,
+            Change::Skip(r) => {
+                let own = format!("{name} has ");
+                let why = r
+                    .strip_prefix(own.as_str())
+                    .or_else(|| r.strip_prefix("this format has "))
+                    .unwrap_or(r);
+                match formats[n].2.iter_mut().find(|e| e.0 == why) {
+                    Some(e) => e.1 += 1,
+                    None => formats[n].2.push((why, 1)),
+                }
+            }
+        }
+    }
+    let mut parts = vec![];
+    for (name, written, skips) in formats {
+        let mut s = vec![];
+        if written > 0 {
+            s.push(format!("written to {written}"));
+        }
+        for (why, k) in skips {
+            s.push(if k > 1 {
+                format!("skipped {k}, {why}")
+            } else {
+                format!("skipped, {why}")
+            });
+        }
+        parts.push(format!("{name}: {}", s.join(", ")));
+    }
+    format!("Effort: {}", parts.join("; "))
+}
 /// One row of the bulk panel (F3a D2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BulkField {
@@ -765,7 +924,8 @@ pub struct BulkField {
     pub skipped: Vec<(String, usize)>,
     pub total: usize,
     /// Note JI4 (spec 4.6): the Effort row over textures whose formats read different search fields (BC1 and BC3
-    /// count as different): nothing is offered, and the row says to edit one format at a time.
+    /// count as different). Note NS9: it offers `EFFORT_RUNGS` in `option_reach`, and a pick goes through
+    /// `AppModel::apply_bulk_effort`, not through `field`.
     pub formats_differ: bool,
     /// E14: the fields whose locks depend on the value (mip filter, the weightings, Format, DDS tag) list every option
     /// they offer here: its label, its exact write value and the textures that write reaches (`Change::Write` of
@@ -775,11 +935,11 @@ pub struct BulkField {
 
 impl BulkField {
     /// The note column: "— mixed", then "applies to K of N", or, on a value-dependent row, the options grouped by
-    /// equal reach ("Box: 4 of 4 · Tent, Mitchell: 1 of 4", two groups at most, then "others vary"); nothing when the
-    /// formats differ (the control cell says why).
+    /// equal reach ("Box: 4 of 4 · Tent, Mitchell: 1 of 4", two groups at most, then "others vary"); over mixed formats
+    /// (`formats_differ`) only "applies to K of N", as each rung's hover gives its own reach.
     pub fn note(&self) -> String {
         if self.formats_differ {
-            return String::new();
+            return format!("applies to {} of {}", self.applies, self.total);
         }
         let mut parts = vec![];
         if self.value.is_none() && self.applies > 0 {
@@ -873,7 +1033,31 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         match read.as_slice() {
             [f] => rows[n].field = f,
             [] => {}
-            _ => rows[n].formats_differ = true,
+            _ => {
+                // Note NS9: mixed formats offer the shared rungs; each option's reach is what `apply_bulk_effort` writes.
+                let row = &mut rows[n];
+                row.formats_differ = true;
+                row.option_reach = EFFORT_RUNGS
+                    .iter()
+                    .map(|&r| {
+                        let k = plan_bulk_effort(m, keys, r)
+                            .iter()
+                            .filter(|(_, c)| *c == Change::Write)
+                            .count();
+                        (effort_rung_label(r).to_string(), Value::from(r), k)
+                    })
+                    .collect();
+                // "default" is the one rung every format with a search takes, so it gives the value-independent counts.
+                for (_, c) in plan_bulk_effort(m, keys, "default") {
+                    match c {
+                        Change::Write => row.applies += 1,
+                        Change::Skip(r) => match row.skipped.iter_mut().find(|e| e.0 == r) {
+                            Some(e) => e.1 += 1,
+                            None => row.skipped.push((r, 1)),
+                        },
+                    }
+                }
+            }
         }
     }
     // Note FB3: while a plan runs, the jobs are the ones from before the last edit; a field the document sets itself
@@ -927,16 +1111,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                     row.applies += 1;
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, k, row.field));
-                        // The Format row shows and writes the (format, tag) pair, as the single panel does.
+                        // Note NS11: the Format row reads the bare format; the DDS tag row beside it reads the tag.
                         let value = match (row.field, job) {
-                            ("format", Some(j)) => {
-                                let doc = |f| live.and_then(|p| p.file_value(k, f));
-                                let (format, tag) = requested_pair(&j.profile);
-                                serde_json::json!([
-                                    doc("format").unwrap_or_else(|| serde_json::json!(format)),
-                                    doc("color.tag").unwrap_or_else(|| serde_json::json!(tag)),
-                                ])
-                            }
+                            ("format", Some(j)) => live
+                                .and_then(|p| p.file_value(k, "format"))
+                                .unwrap_or_else(|| serde_json::json!(requested_pair(&j.profile).0)),
                             // Note JI4: two different Custom pairs are mixed, so the BC3 row compares the pair.
                             (BC3_SEARCH, Some(j)) if v.value == BC3_CUSTOM => {
                                 let (bc1, radius) = bc3_pair(&j.profile);
@@ -976,7 +1155,7 @@ pub fn is_value_dependent(field: &str) -> bool {
 }
 
 /// E14: the options of a value-dependent row (label, exact write value), in the order the picker lists them. The
-/// Format row's are `bulk_encodings`' pairs; the tag row's, the tags the engine allows with each selected texture's
+/// Format row's are `bulk_encodings`' bare formats; the tag row's, the tags the engine allows with each selected texture's
 /// own format, in first-seen order (a stray current pair is not one a write can make).
 fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String, Value)> {
     match field {
@@ -990,7 +1169,7 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
             .collect(),
         "format" => bulk_encodings(m, keys)
             .into_iter()
-            .map(|(e, l)| (l, serde_json::json!(e)))
+            .map(|(f, l)| (l, serde_json::json!(f)))
             .collect(),
         "color.tag" => {
             let mut tags: Vec<ColorTag> = vec![];
@@ -1064,7 +1243,7 @@ fn verdict_beside(
         .filter(|(j, w)| *j != i && w.2[n].1 == Change::Write)
         .map(|(_, w)| (w.0.as_str(), &w.1))
         .collect();
-    let pj = projected(job, &landed, f);
+    let pj = projected(job, target, &landed, f);
     let view = field_view(target, &pj, f);
     let op = BulkOp::Set(v.clone());
     skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
@@ -1079,7 +1258,12 @@ fn verdict_beside(
 // with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha, or a `remove` the
 // rules never saw).
 // Upgrade if another lock needs the new type's values, or if inert Channel picks are reported.
-fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> ResolvedJob {
+fn projected(
+    job: &ResolvedJob,
+    target: Target,
+    landed: &[(&str, &Value)],
+    judged: &str,
+) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
     pj.profile.format = requested_pair(&job.profile).0;
@@ -1103,7 +1287,7 @@ fn projected(job: &ResolvedJob, landed: &[(&str, &Value)], judged: &str) -> Reso
         pj.profile.encoder.bc1_alpha = alpha;
     }
     for &(field, v) in landed {
-        let sets = match encoding_of(field, v) {
+        let sets = match pair_written(&pj, target, field, v) {
             Some((f, t)) => vec![
                 ("format", serde_json::json!(f)),
                 ("color.tag", serde_json::json!(t)),
@@ -1284,10 +1468,20 @@ impl AppModel {
                     continue;
                 }
                 match &op {
-                    BulkOp::Set(v) => match encoding_of(field, v) {
-                        Some((f, t)) => m.set_format(k, f, t),
-                        None => m.set_field(k, field, v.clone()),
-                    },
+                    BulkOp::Set(v) => {
+                        // A pick that changes the texture's pair goes through `set_format`, as a single pick does (the
+                        // pair and the weighting cleanup); a bare pick of the format it already has stays a plain
+                        // write, which an equal value turns into no edit.
+                        let write = m.item(k).and_then(|i| i.job.as_ref()).and_then(|j| {
+                            let e = pair_written(j, m.target, field, v)?;
+                            (encoding_of(field, v).is_some() || e != requested_pair(&j.profile))
+                                .then_some(e)
+                        });
+                        match write {
+                            Some((f, t)) => m.set_format(k, f, t),
+                            None => m.set_field(k, field, v.clone()),
+                        }
+                    }
                     BulkOp::Clear => m.clear_field(k, field),
                 }
             }
@@ -1299,7 +1493,31 @@ impl AppModel {
         }
     }
 
-    /// F3a D4: the copy checklist for the active texture: every field of `all_fields` its `[files]` entry sets,
+    /// Note NS9: write the Effort rung `rung` on every texture of `keys` whose format has it, each in its own field,
+    /// as one step "Change Effort on {n} textures"; the report is `report("Effort", ..)`.
+    pub fn apply_bulk_effort(&mut self, keys: &[String], rung: &str) {
+        if !self.toml_writable() {
+            return;
+        }
+        let plan = plan_bulk_effort(self, keys, rung);
+        let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
+        let changed = self.batch_edit(&format!("Change Effort on {}", textures(written)), |m| {
+            for (k, _) in plan.iter().filter(|(_, c)| *c == Change::Write) {
+                let w = m
+                    .item(k)
+                    .and_then(|i| i.job.as_ref())
+                    .and_then(|j| effort_write(&j.profile, rung).ok());
+                if let Some((field, v)) = w {
+                    m.set_field(k, field, v);
+                }
+            }
+        });
+        if changed || written == 0 || plan.iter().any(|(_, c)| matches!(c, Change::Skip(_))) {
+            self.bulk.report = Some(effort_report(self, &plan));
+        }
+    }
+
+    /// F3a D4: the copy checklist for the active texture: every field of `copy_rows` its `[files]` entry sets,
     /// ticked. Nothing opens without another selected texture or a field to copy.
     pub fn open_copy_settings(&mut self) {
         let Selection::Item(from) = self.selection.clone() else {
@@ -1314,7 +1532,7 @@ impl AppModel {
             return;
         };
         let source = self.item(&from).and_then(|i| i.job.as_ref());
-        let fields: Vec<(String, bool)> = all_fields()
+        let fields: Vec<(String, bool)> = copy_rows()
             .into_iter()
             .filter(|(f, _)| copy_value(p, source, &from, f).is_some())
             .map(|(f, _)| (f.to_string(), true))
@@ -1340,9 +1558,14 @@ impl AppModel {
         // A source with a tag but no format of its own copies the tag alone (F3a ledger R15, DECISIONS AF5).
         let pair = fields.iter().any(|f| f == "format") && p.file_value(from, "format").is_some();
         let from_job = self.item(from).and_then(|i| i.job.as_ref());
+        let green = fields.iter().any(|f| f == GREEN_FIELD).then(|| {
+            let v = copy_value(p, from_job, from, GREEN_FIELD)?;
+            serde_json::from_value::<engine::config::GreenConvention>(v).ok()
+        });
+        let green = green.flatten();
         let mut writes: Vec<CopyWrite> = fields
             .iter()
-            .filter(|f| !(pair && *f == "color.tag"))
+            .filter(|f| !(pair && *f == "color.tag") && *f != GREEN_FIELD)
             .filter_map(|f| {
                 let mut v = copy_value(p, from_job, from, f)?;
                 if f == "format" {
@@ -1409,7 +1632,7 @@ impl AppModel {
                         .filter(|w| w.2[n].1 == Change::Write)
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
-                    let pj = projected(job, &landed, f);
+                    let pj = projected(job, self.target, &landed, f);
                     let view = field_view(self.target, &pj, f);
                     let op = BulkOp::Set(v.clone());
                     match skip_of(
@@ -1492,6 +1715,31 @@ impl AppModel {
                 ));
             }
         }
+        // Note NS8: green is no field, so TPC-R2's rule holds: it is written by `decide` inside the copy's one step,
+        // and refused while a plan runs. A destination is judged on the type the copy writes, else its current one.
+        let green_plan: Option<(engine::config::GreenConvention, Vec<(String, Change)>)> = green
+            .map(|g| {
+                let off = self.fix_off();
+                let locked = locked_items(self);
+                let plan = to
+                    .iter()
+                    .enumerate()
+                    .map(|(n, k)| {
+                        let will_be = writes.iter().find_map(|(f, v, plan)| {
+                            (f == "subtype" && plan[n].1 == Change::Write)
+                                .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
+                                .flatten()
+                        });
+                        let c = match (&off, green_verdict(self, &locked, k, will_be)) {
+                            (Some(why), _) => Change::Skip(why.clone()),
+                            (_, Err(why)) => Change::Skip(why.to_string()),
+                            (_, Ok(_)) => Change::Write,
+                        };
+                        (k.clone(), c)
+                    })
+                    .collect();
+                (g, plan)
+            });
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             for (f, v, plan) in &writes {
@@ -1504,18 +1752,22 @@ impl AppModel {
                     }
                 }
             }
+            if let Some((g, plan)) = &green_plan {
+                for (k, _) in plan.iter().filter(|(_, c)| *c == Change::Write) {
+                    m.decide(k, super::Answer::Green(*g));
+                }
+            }
         });
         let refused = std::mem::take(&mut self.batch_refused);
         for (f, _, plan) in &mut writes {
             refuse_refused(plan, &refused, f);
         }
-        self.bulk.report = Some(
-            writes
-                .iter()
-                .map(|(f, _, plan)| report(field_label(f), plan))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        let mut lines: Vec<String> = writes
+            .iter()
+            .map(|(f, _, plan)| report(field_label(f), plan))
+            .collect();
+        lines.extend(green_plan.map(|(_, plan)| report("Green", &plan)));
+        self.bulk.report = Some(lines.join("\n"));
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.
@@ -1860,8 +2112,17 @@ impl AppModel {
                 .collect()
         });
         let green = green_reach(self, &keys);
+        let effort_hover = if rows.iter().any(|r| r.formats_differ) {
+            EFFORT_RUNGS
+                .iter()
+                .map(|r| effort_rung_hover(self, &keys, r))
+                .collect()
+        } else {
+            vec![]
+        };
         let view = std::sync::Arc::new(BulkView {
             green,
+            effort_hover,
             keys,
             rows,
             chips,
@@ -1939,7 +2200,7 @@ impl AppModel {
         let has_fields = active.is_some_and(|k| {
             let job = self.item(k).and_then(|i| i.job.as_ref());
             self.project.as_ref().is_some_and(|p| {
-                all_fields()
+                copy_rows()
                     .iter()
                     .any(|(f, _)| copy_value(p, job, k, f).is_some())
             })
@@ -2054,7 +2315,7 @@ impl AppModel {
             v.push(MenuEntry {
                 action: MenuAction::ClearInputAlias,
                 label: format!("Clear input alias ({aliased})"),
-                disabled: toml,
+                disabled: toml.or_else(|| self.alias_write_blocked().map(String::from)),
             });
         }
         v
@@ -2508,7 +2769,9 @@ impl AppModel {
             MenuAction::RenameOutputs => self.open_rename(super::rename::RenameMode::Outputs),
             MenuAction::ClearInputAlias => {
                 let keys = self.aliased_selection();
-                self.clear_input_alias(&keys);
+                if !self.clear_input_alias(&keys) {
+                    return self.alias_write_blocked().map(String::from);
+                }
             }
             MenuAction::ShowInExplorer(key) => return self.reveal_item(&key).err(),
             MenuAction::BackToAutomaticSet => {

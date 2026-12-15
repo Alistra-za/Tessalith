@@ -31,6 +31,9 @@ pub struct Command {
     pub normal_prunes: [BTreeMap<String, String>; 2],
     /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
     pub follow: Vec<Follow>,
+    /// Note NS12: what the first round of an Encoding follows type step of its own judged; its Undo holds the fix
+    /// off for exactly these. Empty for every other step.
+    pub auto_fixed: Vec<super::encoding_follow::Judged>,
 }
 
 /// Note FC8 (NF4): what a settled plan completes inside the step that queued it, once the profile shows what the
@@ -52,6 +55,8 @@ pub enum Follow {
     /// which clears the merge keys, still finds the switch a queued pin belongs to (every switch step carries one).
     PresetPin {
         step: String,
+        /// The preset the switch picked, so a reload can tell whether the switch is in the reloaded document (Note NW8).
+        preset: Option<String>,
         pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
     },
 }
@@ -100,6 +105,9 @@ pub struct History {
     /// Note NC12: the step id of the last preset switch the `LIMIT` pushed off the undo stack. With no switch left on
     /// the stack it is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
     pub evicted_switch: Option<String>,
+    /// Note NS12: what undone auto-fix steps judged; the follow skips a texture whose key, type and pair are here.
+    /// Part of the history so every reset (open, reload) drops it.
+    pub follow_held: std::collections::HashSet<super::encoding_follow::Judged>,
 }
 
 impl History {
@@ -222,6 +230,7 @@ impl History {
         self.retype_untouched.clear();
         self.normal_followed.clear();
         self.evicted_switch = None;
+        self.follow_held.clear();
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
@@ -536,6 +545,7 @@ mod tests {
                 type_alpha: true,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: Vec::new(),
             });
         }
         history.undo_step();
@@ -591,7 +601,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new() });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new() });
             history.apply_auto(&writes);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -640,6 +650,7 @@ mod tests {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: Vec::new(),
             });
             history.apply_auto(std::slice::from_ref(&write));
             for side in [&history.undo[0].before, &history.undo[0].after] {
@@ -793,6 +804,7 @@ mod tests {
                 type_alpha: true,
                 normal_prunes: Default::default(),
                 follow: Vec::new(),
+                auto_fixed: Vec::new(),
             });
         }
         let writes = [AutoWrite {

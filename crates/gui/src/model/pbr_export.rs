@@ -1130,7 +1130,14 @@ pub(super) fn json_text(
             })
             .find_map(Result::err)
         {
-            None => kept.push(e.clone()),
+            None => {
+                for key in crate::pgp::prefix::malformed_colours(&e.settings) {
+                    notes.push(format!(
+                        "{id}: {key} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON"
+                    ));
+                }
+                kept.push(e.clone());
+            }
             Some(why) => notes.push(format!("not in JSON: {id} ({why})")),
         }
     }

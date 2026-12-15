@@ -1824,8 +1824,11 @@ fn the_first_screen_leaves_out_what_another_widget_says() {
         all.push(coded(c, false));
         all.push(coded(c, true));
     }
-    let (rows, notes) = panel_problem_rows(&all, KEY, false);
+    let (rows, decide, notes) = panel_problem_rows(&all, KEY, false);
     assert_eq!(rows, vec![kept.clone()]);
+    // The Decide row is the Undecided card: it is no row, and the card's marks and Go to buttons read it (Note NS7).
+    assert_eq!(decide.len(), 1);
+    assert_eq!(decide[0].level, Level::Decide);
     // A note is any row of this texture that is not a panel problem (the Info row, and the coded rows whose code
     // is a note by `row_class`): counted, never listed.
     let this = |p: &&Problem| p.at == At::Texture(KEY.into());
@@ -1843,6 +1846,7 @@ fn the_first_screen_leaves_out_what_another_widget_says() {
     ];
     assert_eq!(panel_problem_rows(&loss, KEY, false).0.len(), 2);
     assert_eq!(panel_problem_rows(&loss, KEY, true).0.len(), 0);
+    assert_eq!(panel_problem_rows(&loss, KEY, true).1.len(), 0);
 }
 
 /// `texture_problems` keeps its slot by `Arc::ptr_eq` on the problem list, which only fires if `problems` hands out the
@@ -1941,6 +1945,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                     let forced = std::collections::BTreeSet::new();
                     let cx = Ctx {
                         key: "k",
+                        epoch: 0,
                         job,
                         target: Target::Cs,
                         busy: false,
@@ -3445,7 +3450,8 @@ fn a_stale_green_click_writes_only_to_what_is_still_selected() {
     );
 }
 
-/// Pin of existing behaviour (Z5): Green is no field, so Copy settings never carries it.
+/// Pin of existing behaviour (Z5): Green is no field of the panel or the plain Copy list; Copy settings carries it as
+/// its own row (Note NS8).
 #[test]
 fn green_stays_out_of_the_copied_fields() {
     assert!(!sdc_gui::model::bulk::panel_fields()
@@ -3873,7 +3879,7 @@ fn an_hdr_source_line_is_a_note_and_hides_no_problem_row() {
     own.code = Some(Code::FmtHdrSource);
     let mut also = problem_row("a problem that also names the HDR line");
     also.also = vec![Code::FmtHdrSource];
-    let (rows, notes) = panel_problem_rows(&[own, also.clone()], KEY, false);
+    let (rows, _, notes) = panel_problem_rows(&[own, also.clone()], KEY, false);
     assert_eq!(rows, vec![also], "listed as any problem row");
     assert_eq!(notes, 1, "the Info row is counted as a note");
 }
@@ -4066,15 +4072,180 @@ fn changed_follows_the_resets_on_both_panels() {
     assert_eq!(resets(&h), 0, "no bulk row reaches a texture, so no ↺");
 }
 
-/// LQ13 and TPC-F-1 (Minor 9): the bulk "Treat as DirectX" writes DirectX, unlike the one-texture button, and says so.
+/// Press `label` the way a pointer does: settle on it first, because egui hit-tests against the previous frame.
+fn press_green(h: &mut Harness<'static, AppModel>, label: &str) {
+    h.get_by_label(label).hover();
+    h.run();
+    h.get_by_label(label).click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+}
+
+/// Note NS8: on one texture "Treat as DirectX" writes DirectX, as the bulk button does, so it beats an OpenGL that a
+/// `[[rules]]` entry gives (a Clear would leave it).
 #[test]
-fn the_bulk_directx_button_says_it_writes_directx() {
+fn treat_as_directx_on_one_texture_writes_directx_over_a_rule_opengl() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = green_panel(normals_and_others(d.path()), &GREEN_KEYS, false);
+    let mut m = normals_in(
+        d.path(),
+        Some(
+            "[[rules]]\nmatch = { subtypes = ['normal'] }\noverrides = { channels = { green_convention = 'opengl' } }\n",
+        ),
+        false,
+    );
+    assert_eq!(green_read(&m, "g/a_n.png"), GreenConvention::Opengl);
+    assert_eq!(
+        green_of(&m, "g/a_n.png"),
+        None,
+        "premise: nothing of its own"
+    );
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
     h.run();
-    h.get_by_label("Treat as DirectX").hover();
+    h.get_by_label("Green: OpenGL (flipped)");
+    press_green(&mut h, "Treat as DirectX");
+    let m = h.state();
+    assert_eq!(green_of(m, "g/a_n.png"), Some(json!("directx")));
+    assert_eq!(green_read(m, "g/a_n.png"), GreenConvention::Directx);
+}
+
+/// Note NS8: Copy settings lists the source's own green convention and writes it to the destinations that take green
+/// (one step, TPC-R2's `decide`); a model-space normal is skipped with the bulk row's reason.
+#[test]
+fn copy_settings_carries_an_own_green_convention() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let to = select(&mut m, &["g/b_n.png", "g/c_msn.png", "g/a_n.png"]);
+    assert!(matches!(&m.selection, Selection::Item(k) if k == "g/a_n.png"));
+    m.open_copy_settings();
+    match &m.dialog {
+        Some(sdc_gui::model::Dialog::CopySettings { fields, .. }) => assert!(
+            fields.contains(&("channels.green_convention".to_string(), true)),
+            "{fields:?}"
+        ),
+        _ => panic!("the checklist did not open"),
+    }
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(
+        "g/a_n.png",
+        &to[..2],
+        &["channels.green_convention".to_string()],
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(green_of(&m, "g/b_n.png"), Some(json!("opengl")));
+    assert_eq!(green_read(&m, "g/b_n.png"), GreenConvention::Opengl);
+    assert_eq!(green_of(&m, "g/c_msn.png"), None);
+    assert_eq!(
+        sdc_gui::model::bulk::field_label("channels.green_convention"),
+        "Green"
+    );
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Green: written to 1 of 2; locked on 1 of 2: model-space normal (_msn): no green to flip")
+    );
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    for k in ["g/b_n.png", "g/c_msn.png"] {
+        assert_eq!(green_of(&m, k), None, "{k} after Undo");
+    }
+}
+
+/// Note NS8: green is judged on the type the copy writes, so Type and Green ticked together reach a normal map that
+/// is still classified Diffuse, in the same one Undo step.
+#[test]
+fn copy_settings_green_follows_the_type_it_copies() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value("g/plain.png", "subtype"),
+        Some(json!("diffuse")),
+        "premise: the destination is classified Diffuse"
+    );
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(
+        "g/a_n.png",
+        &["g/plain.png".to_string()],
+        &[
+            "subtype".to_string(),
+            "channels.green_convention".to_string(),
+        ],
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let file = |m: &AppModel, f: &str| m.project.as_ref().unwrap().file_value("g/plain.png", f);
+    assert_eq!(file(&m, "subtype"), Some(json!("normal")));
+    assert_eq!(file(&m, "channels.green_convention"), Some(json!("opengl")));
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(file(&m, "subtype"), Some(json!("diffuse")));
+    assert_eq!(file(&m, "channels.green_convention"), None);
+}
+
+/// Note NS8, TPC-R2: while a plan is pending Copy settings writes no green, and the report says why.
+#[test]
+fn copy_settings_writes_no_green_while_a_plan_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field("g/plain.png", "resize", json!("half"));
+    assert!(m.plan_wait(), "premise: a plan is pending");
+    m.apply_copy_settings(
+        "g/a_n.png",
+        &["g/b_n.png".to_string()],
+        &["channels.green_convention".to_string()],
+    );
+    assert_eq!(green_of(&m, "g/b_n.png"), None);
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Green: written to 0 of 1; locked on 1 of 1: Wait for the plan to finish")
+    );
+}
+
+/// Note NS8: an own DirectX shows as set here, and Clear removes it.
+#[test]
+fn an_explicit_directx_shows_and_clears() {
+    let d = tempfile::tempdir().unwrap();
+    // A bumpy map stored OpenGL: CHK-GREEN-GUESS fires beside the user's DirectX, and Clear must stay.
+    let r = d.path().join("textures/g");
+    std::fs::create_dir_all(&r).unwrap();
+    image::RgbImage::from_fn(64, 64, |x, y| {
+        let (u, v) = (x as f32 / 64.0, y as f32 / 64.0);
+        let h = |u: f32, v: f32| 0.05 * (u * 12.0).sin() * (v * 7.0).cos();
+        let e = 1e-3;
+        let (dx, dy) = (
+            (h(u + e, v) - h(u - e, v)) / (2.0 * e),
+            (h(u, v + e) - h(u, v - e)) / (2.0 * e),
+        );
+        let (nx, ny) = (-dx * 0.1, dy * 0.1);
+        let nz = (1.0f32 - nx * nx - ny * ny).sqrt();
+        let enc = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+        image::Rgb([enc(nx), enc(ny), enc(nz)])
+    })
+    .save(r.join("a_n.png"))
+    .unwrap();
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.decide("g/a_n.png", Answer::Subtype(Subtype::Normal));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.select_item("g/a_n.png");
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Directx));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut h = harness(m, 1280.0, 800.0);
     h.run();
-    h.get_by_label_contains("Writes DirectX to each of these normal maps");
+    h.get_by_label("Treat as OpenGL (flip green)");
+    h.get_by_label("Green: DirectX (set here)");
+    press_green(&mut h, "Clear");
+    assert_eq!(green_of(h.state(), "g/a_n.png"), None);
+    assert!(h.query_by_label_contains("set here").is_none());
 }
 
 /// LQ5: a texture selected while a plan is pending draws its last job, which may not have the plan's problems yet; the

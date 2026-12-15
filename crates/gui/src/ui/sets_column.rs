@@ -217,6 +217,7 @@ pub(super) struct ChoiceOptions {
     generation: u64,
     views: std::sync::Weak<Vec<SetView>>,
     editable: bool,
+    wait: Option<&'static str>,
     buttons: Vec<(DropChoice, Option<String>)>,
 }
 
@@ -240,12 +241,14 @@ impl DropState {
         let views = crate::model::sets::views(model);
         let generation = model.generation();
         let editable = model.sets_editable();
+        let wait = model.pick_waits_cached();
         if self.choice_options.as_ref().is_some_and(|cached| {
             cached.item != item
                 || cached.set != set
                 || cached.generation != generation
                 || cached.views.as_ptr() != Arc::as_ptr(&views)
                 || cached.editable != editable
+                || cached.wait != wait
         }) {
             self.choice_options = None;
         }
@@ -255,6 +258,7 @@ impl DropState {
             generation,
             views: Arc::downgrade(&views),
             editable,
+            wait,
             buttons: model
                 .drop_choices(item)
                 .into_iter()
@@ -1636,7 +1640,8 @@ fn legend_button(ui: &mut egui::Ui) {
 
 /// R17: the search box, the pills with their counts and the shader popup, under the heading.
 fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
-    let search = ui.add(
+    let search = crate::look::text_box(
+        ui,
         egui::TextEdit::singleline(&mut model.sets_filter.search)
             .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text("Search sets")
@@ -3385,7 +3390,8 @@ fn pill(
                 egui::StrokeKind::Inside,
             );
         }
-        let strip = (over && !v.empty.is_empty()).then(|| {
+        // Note NS5: an Explorer drop opens the folder and fills no slot, so no strip is offered for it.
+        let strip = (over && !look.os_drag && !v.empty.is_empty()).then(|| {
             let clip = ui.clip_rect();
             let layer = egui::LayerId::new(
                 egui::Order::Foreground,
@@ -3397,9 +3403,9 @@ fn pill(
             let rect = strip_rect(zone.rect, lay.size, clip);
             let flipped = strip_flipped(rect, zone.rect);
             paint_strip(&p, ui.style(), rect, &lay, flipped);
-            // Note 3d-T5-1: the captions are painted over whatever lies below, but only the letter grid owns a
-            // release, so a drop where the user sees another card goes to that card.
-            let painted = strip_grid_rect(rect, &lay, flipped).intersect(clip);
+            // Note NS4: what the user sees decides, so the captions own a release like the letter grid does, even
+            // where they hang over another card.
+            let painted = rect.intersect(clip);
             let mut hit = painted;
             if rect.top() >= zone.rect.bottom() {
                 hit.min.y = zone.rect.bottom();
@@ -4445,7 +4451,10 @@ fn rename_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "set-rename", false, 420.0, &title, &buttons, |ui| {
             let field = super::name_input(
-                ui.add(egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN)),
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+                ),
                 "New set name",
             );
             if !field.has_focus() && !field.lost_focus() {
@@ -4486,8 +4495,10 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     // Only Esc cancels: a click outside could lose the typed name (AG11).
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "group-name", false, 420.0, &title, &buttons, |ui| {
-            let field =
-                ui.add(egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN));
+            let field = crate::look::text_box(
+                ui,
+                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+            );
             // A TextEdit takes no label from its text, so the box gets its name here.
             field.widget_info(|| egui::WidgetInfo {
                 label: Some("Group name".into()),
@@ -4548,7 +4559,8 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = ui.add(
+            let field = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("Number or name")
@@ -4879,7 +4891,8 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = ui.add(
+            let field = crate::look::text_box(
+                ui,
                 egui::TextEdit::singleline(query)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("EDID, plugin, FormID or path")
@@ -5175,7 +5188,7 @@ mod tests {
     }
 
     /// The real pin of Task 7 (the kittest's OS position is egui's pointer): with files from Explorer, the card under the
-    /// OS cursor shows the strip, and the card under egui's stale pointer does not.
+    /// OS cursor takes the drag (its outline; no strip, Note NS5), and the card under egui's stale pointer does not.
     #[test]
     fn files_from_explorer_place_the_strip_by_the_os_cursor() {
         // Two cards, A above B, as `draw` stacks them.

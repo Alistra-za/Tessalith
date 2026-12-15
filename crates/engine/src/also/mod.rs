@@ -9,6 +9,7 @@ use crate::codes::{Code, Warning};
 use crate::config::{GraySource, Profile, RawMap, Subtype, Target};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
 use crate::encode::a1_applies;
+use crate::ev_scope::EvScope;
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
@@ -480,9 +481,10 @@ pub fn derive_sets(
 
 /// O4: the Vanilla job writes what its cs twin wrote, so the PBR folder's file can be copied: both ready, same input,
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
-/// pack and bake, not derived, the same profile but for the target, and the same A1 decision (Note NL5, NR3b): a twin
-/// that took direction weights is copied when its vanilla job takes them too, and differs only where one twin's
-/// path excludes it (`textures/terrain/`, or an alpha-removed `normal` under `textures/landscape/`, Note NR12).
+/// pack, bake, cube and helper fill (Note NS20), not derived, the same profile but for the target, and the same A1
+/// decision (Note NL5, NR3b): a twin that took direction weights is copied when its vanilla job takes them too, and
+/// differs only where one twin's path excludes it (`textures/terrain/`, or an alpha-removed `normal` under
+/// `textures/landscape/`, Note NR12).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
     let folded = vanilla_rel(Path::new(&output_key(cs_root, &cs.output)), &cs.game_path)
         .to_string_lossy()
@@ -493,6 +495,8 @@ pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_ro
         && folded == output_key(van_root, &van.output)
         && cs.pack == van.pack
         && cs.bake == van.bake
+        && cs.fill == van.fill
+        && cs.cube == van.cube
         && van.derive.is_none()
         && Profile {
             target: Target::Cs,
@@ -547,14 +551,51 @@ impl EventSink for Recorder {
 /// never deletes) and reported.
 pub const NOT_WRITTEN: &str = "not written by this export; kept as it is";
 
-/// Every file under `folder` but `_sdc` folders and leftover `.sdc-*.tmp` files (08d-3).
-fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let (mut out, mut todo) = (vec![], vec![folder.to_path_buf()]);
+/// Every file under `folder` but `_sdc` folders and leftover `.sdc-*.tmp` files (08d-3), and the first path that could
+/// not be read, with why. Such a path is left out and the walk goes on (Note NW4); one that is gone is no failure.
+fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error)>) {
+    let mut unread = None;
+    let mut failed = |p: &Path, e: std::io::Error| {
+        if e.kind() != std::io::ErrorKind::NotFound && unread.is_none() {
+            unread = Some((p.to_path_buf(), e));
+        }
+    };
+    let (mut out, mut todo) = (vec![], vec![]);
+    // Note NW4: a linked folder (junction or directory symlink), the root included, is neither walked nor listed: it
+    // can loop or lead outside the output folder. A file link is listed.
+    match std::fs::symlink_metadata(folder) {
+        Ok(m) if is_linked_dir(&m, folder) => {}
+        Ok(_) => todo.push(folder.to_path_buf()),
+        Err(e) => failed(folder, e),
+    }
     while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(&d)? {
-            let p = e?.path();
+        let entries = match std::fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed(&d, e);
+                continue;
+            }
+        };
+        for e in entries {
+            let p = match e {
+                Ok(e) => e.path(),
+                Err(e) => {
+                    failed(&d, e);
+                    continue;
+                }
+            };
+            let meta = match std::fs::symlink_metadata(&p) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed(&p, e);
+                    continue;
+                }
+            };
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if p.is_dir() {
+            if is_linked_dir(&meta, &p) {
+                continue;
+            }
+            if meta.is_dir() {
                 // Note HQ1: the manifest sits in the output root, which can be below the folder.
                 if !name.eq_ignore_ascii_case("_sdc") {
                     todo.push(p);
@@ -564,7 +605,28 @@ fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
             }
         }
     }
-    Ok(out)
+    (out, unread)
+}
+
+/// Whether `meta` (of `path` itself, links not followed) is a junction or directory symlink. On Windows the
+/// directory attribute of the link's own metadata says so without resolving the target.
+fn is_linked_dir(meta: &std::fs::Metadata, path: &Path) -> bool {
+    // `is_symlink` is true only for name-surrogate reparse points (symlinks and junctions): a cloud placeholder or a
+    // dedup folder carries another tag and is walked as the plain folder it is.
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        let _ = path;
+        meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+    }
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -576,15 +638,13 @@ fn folder_name(folder: &Path) -> String {
 }
 
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
-/// and gets a `NOT_WRITTEN` note. A folder that cannot be walked gets none.
+/// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder.
 fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
     let ran: Vec<usize> = s.phases.iter().map(|(p, _)| *p as usize).collect();
     for i in ran {
         let folder = s.folders[i].clone();
         let name = folder_name(&folder);
-        let Ok(files) = folder_files(&folder) else {
-            continue;
-        };
+        let (files, unread) = folder_files(&folder);
         let mut left: Vec<_> = files
             .into_iter()
             .filter(|f| !keys[i].contains(&output_key(&folder, f)))
@@ -593,6 +653,12 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
         for f in left {
             let rel = slash(f.strip_prefix(&folder).unwrap_or(&f));
             s.notes.push(format!("{name}/{rel}: {NOT_WRITTEN}"));
+        }
+        if let Some((p, e)) = unread {
+            s.notes.push(format!(
+                "{name}: some files could not be listed ({}: {e}); they are kept as they are",
+                p.display()
+            ));
         }
     }
 }
@@ -736,6 +802,17 @@ fn do_copies(
                 continue;
             }
         };
+        // Note NS20: the record vouches for these bytes only while they hash to it.
+        let recorded = c.twin.output_sha256.as_deref();
+        if recorded.is_some_and(|sha| sha != crate::publish::sha256_hex(&bytes)) {
+            let twin = slash(&c.twin_output);
+            fail(
+                sum,
+                Stage::Load,
+                format!("{twin}: the PBR file changed since it was checked; export again"),
+            );
+            continue;
+        }
         let rec = match <ManifestRecord as serde::Deserialize>::deserialize(&c.twin.raw) {
             Ok(r) => r,
             Err(e) => {
@@ -1072,13 +1149,18 @@ fn run_phases(
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
     let pbr_root = &folders[0];
-    let pbr_records = Manifest::at(pbr_root).read().unwrap_or_default();
+    // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
+    // `textures` puts below the phase's folder.
+    let pbr_out = &pbr_req.output_root;
+    let pbr_records = Manifest::at(pbr_out).read().unwrap_or_default();
     let encoders = EncoderVersions::current(crate::encode::Bc7Route::Std);
     let bc6h = crate::manifest::Bc6hMaxNames::current();
     let mut by_input: BTreeMap<&Path, Vec<&ResolvedJob>> = BTreeMap::new();
     for j in &pbr_jobs {
         by_input.entry(j.input.as_path()).or_default().push(j);
     }
+    // Note NS20: only a plain `if-changed` run keeps older encodes, so only it can keep a copy of one.
+    let keeps_older = vreq.on_existing == OnExisting::IfChanged && vreq.ev == EvScope::Off;
     let mut copies = vec![];
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
@@ -1100,11 +1182,27 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             })
             .and_then(|t| {
-                let e = output_record(&pbr_records, pbr_root, &t.output)?;
+                let e = output_record(&pbr_records, pbr_out, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
-                // then goes through the run's verdict on its own record.
+                // then goes through the run's verdict on its own record, which the run judges against the twin's job
+                // when it is already a copy of a kept older twin (Note NS20).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
+                if let (
+                    true,
+                    Currency::Kept {
+                        older_encode: true, ..
+                    },
+                    Some(sha),
+                ) = (keeps_older, now, &e.output_sha256)
+                {
+                    let twin = ResolvedJob {
+                        output: j.output.clone(),
+                        ..(*t).clone()
+                    };
+                    let kept = &mut vplan.kept_twins.0;
+                    kept.insert(j.output.clone(), (sha.clone(), twin));
+                }
                 (now == Currency::Current).then(|| Copy {
                     job: j.clone(),
                     twin: e.clone(),
@@ -1206,4 +1304,155 @@ fn run_phases(
         Err(e) => failed(&mut s, Phase::Cm, e, &[]),
     }
     Ok(s)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::folder_files;
+    use std::path::Path;
+
+    /// The junction, or why `mklink /J` was refused (the test prints that and returns).
+    fn junction(link: &Path, target: &Path) -> Result<(), String> {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        match made {
+            Ok(o) if o.status.success() => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    }
+
+    fn walked(folder: &Path) -> Vec<String> {
+        let (files, unread) = folder_files(folder);
+        assert!(unread.is_none(), "{unread:?}");
+        let mut v: Vec<String> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(folder)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A folder `top` with `a.dds` and `sub\b.dds`, and a second folder `outside` with `c.dds`.
+    fn tree(d: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (top, outside) = (d.join("top"), d.join("outside"));
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(top.join("a.dds"), b"a").unwrap();
+        std::fs::write(top.join("sub").join("b.dds"), b"b").unwrap();
+        std::fs::write(outside.join("c.dds"), b"c").unwrap();
+        (top, outside)
+    }
+
+    /// Note NW4 (bug 22): a junction is neither walked nor listed. One loop junction only: the old walk follows it a
+    /// bounded depth and returns, so the failure is an assertion on the file set.
+    #[test]
+    fn folder_files_does_not_follow_a_junction() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, outside) = tree(d.path());
+        let made =
+            junction(&top.join("loop"), &top).and_then(|()| junction(&top.join("out"), &outside));
+        if let Err(e) = made {
+            eprintln!("skipped: no junction here ({e})");
+            return;
+        }
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+    }
+
+    #[test]
+    fn folder_files_does_not_follow_a_directory_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, outside) = tree(d.path());
+        if let Err(e) = std::os::windows::fs::symlink_dir(&outside, top.join("linked")) {
+            eprintln!("skipped: no directory symlink here ({e})");
+            return;
+        }
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+    }
+
+    /// The notes `note_unwritten_files` adds for a PBR folder `top` that this run wrote nothing in.
+    fn notes_for(top: &Path) -> Vec<String> {
+        let mut s = super::AlsoSummary {
+            phases: vec![(super::Phase::Pbr, Default::default())],
+            copied: 0,
+            sets: vec![],
+            folders: [top.to_path_buf(), Default::default(), Default::default()],
+            notes: vec![],
+            cancelled_after: None,
+            error: None,
+        };
+        super::note_unwritten_files(&mut s, &Default::default());
+        s.notes
+    }
+
+    /// Note NW4: an entry that is gone when it is looked at (here a name Windows enumerates but cannot find again: it
+    /// ends in a dot) is skipped without a word; its siblings are still listed.
+    #[test]
+    fn an_entry_that_is_gone_does_not_end_the_walk() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let odd = format!(r"\\?\{}\gone.", top.display());
+        std::fs::write(&odd, b"x").unwrap();
+        assert!(
+            std::fs::symlink_metadata(top.join("gone.")).is_err(),
+            "guard: the enumerated name is not found"
+        );
+        let notes = notes_for(&top);
+        std::fs::remove_file(&odd).unwrap();
+        let kept = super::NOT_WRITTEN;
+        assert_eq!(
+            notes,
+            [
+                format!("top/a.dds: {kept}"),
+                format!("top/sub/b.dds: {kept}")
+            ]
+        );
+    }
+
+    /// Note NW4: a folder that cannot be read is named once for the phase; the files beside it are still listed.
+    #[test]
+    fn an_unreadable_folder_does_not_end_the_walk() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let icacls = |args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(top.join("sub"))
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let denied = icacls(&["/deny", "*S-1-1-0:(RD)"]) && top.join("sub").read_dir().is_err();
+        let notes = denied.then(|| notes_for(&top));
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        let Some(notes) = notes else {
+            eprintln!("skipped: the folder cannot be denied here");
+            return;
+        };
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[0], format!("top/a.dds: {}", super::NOT_WRITTEN));
+        assert!(
+            notes[1].starts_with("top: ") && notes[1].contains("sub"),
+            "{notes:?}"
+        );
+    }
+
+    /// Review I1: a phase root that is itself a junction is not opened.
+    #[test]
+    fn folder_files_does_not_open_a_junction_root() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let root = d.path().join("root");
+        if let Err(e) = junction(&root, &top) {
+            eprintln!("skipped: no junction here ({e})");
+            return;
+        }
+        assert_eq!(walked(&root), Vec::<String>::new());
+    }
 }

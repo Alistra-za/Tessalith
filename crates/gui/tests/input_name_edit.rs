@@ -1003,7 +1003,8 @@ fn export_click_commits_the_field_and_runs() {
 }
 
 /// Note FC8 (supersedes CA14's refusal): Review's Export clicked while the input name box has focus commits the
-/// name, saves it and exports, in one click.
+/// name. Note NW8: the rows that press was made over did not show the new name, so it writes nothing; the next press,
+/// over the new rows, saves and exports.
 #[test]
 fn review_export_click_commits_the_field_and_runs() {
     for one_frame in [false, true] {
@@ -1022,6 +1023,21 @@ fn review_export_click_commits_the_field_and_runs() {
         press_release(&mut h, p, one_frame);
         settle(&mut h);
         settle(&mut h);
+        let m = &h.state().0;
+        assert_eq!(
+            m.input_name_of("landscape/rock02").as_deref(),
+            Some("textures/landscape/rock02"),
+            "{one_frame}: the press committed the name"
+        );
+        assert!(
+            m.export.running.is_none() && m.export.summary.is_none(),
+            "{one_frame}: the press over the old rows wrote nothing"
+        );
+        let text = m.review_button_text();
+        let p = h.get_by_label(&text).rect().center();
+        press_release(&mut h, p, one_frame);
+        settle(&mut h);
+        settle(&mut h);
         let on_disk = std::fs::read_to_string(&file).unwrap_or_default();
         assert!(
             on_disk.contains("landscape/rock02"),
@@ -1032,6 +1048,73 @@ fn review_export_click_commits_the_field_and_runs() {
             m.export.running.is_some() || m.export.summary.is_some(),
             "{one_frame}: the export ran"
         );
+    }
+}
+
+/// Note NW8, t9b review 1: the press over Review's Export blurs the name box, whose commit starts a plan; that plan
+/// lands before the release. The click was made over the old rows, so it writes nothing, whatever was drawn while the
+/// button was held: nothing, the new rows, or the disabled button and then the new rows. The next click writes.
+#[test]
+fn a_release_after_the_plan_of_its_own_press_writes_nothing() {
+    for (planning_drawn, rows_drawn) in [(false, false), (false, true), (true, true)] {
+        let case = format!("planning drawn {planning_drawn}, new rows drawn {rows_drawn}");
+        let (_d, mut h) = harness_dt(0.05);
+        h.state_mut().0.open_review();
+        settle(&mut h);
+        focus(&mut h);
+        clear_and_type(&mut h, "rock02");
+        let text = h.state().0.review_button_text();
+        let p = h.get_by_label(&text).rect().center();
+        h.input_mut().events.push(egui::Event::PointerMoved(p));
+        h.run();
+        let button = |h: &mut H, pressed| {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        };
+        let old = h.state().0.generation();
+        button(&mut h, true);
+        assert!(
+            h.state().0.generation() > old && h.state().0.full_plan_pending(),
+            "{case}: guard: the press committed the name and a plan runs"
+        );
+        if planning_drawn {
+            h.step();
+        }
+        assert!(h.state_mut().0.wait_idle(Duration::from_secs(120)));
+        let m = &h.state().0;
+        assert!(m.review_gate().is_ok(), "{case}: guard: the plan landed");
+        let new = m
+            .review_writes()
+            .outputs
+            .iter()
+            .map(|o| o.path.clone())
+            .find(|p| p.ends_with("rock02.dds"))
+            .unwrap_or_else(|| panic!("{case}: guard: Review lists the renamed DDS"));
+        if rows_drawn {
+            h.step();
+        }
+        button(&mut h, false);
+        settle(&mut h);
+        let m = &h.state().0;
+        assert!(
+            m.export.summary.is_none() && !new.exists(),
+            "{case}: the press over the old rows wrote the renamed DDS"
+        );
+        assert!(
+            m.status_line.contains("press Export again"),
+            "{case}: {}",
+            m.status_line
+        );
+        let text = m.review_button_text();
+        let p = h.get_by_label(&text).rect().center();
+        press_release(&mut h, p, false);
+        settle(&mut h);
+        assert!(new.is_file(), "{case}: a fresh click writes it");
     }
 }
 

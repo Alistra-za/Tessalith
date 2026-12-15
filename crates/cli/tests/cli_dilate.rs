@@ -300,6 +300,162 @@ fn a_colour_map_fills_in_linear_light() {
     }
 }
 
+/// A 8x1 grey image, black at x = 0 and white at x = 7, both masked in; the other texels are filled.
+fn ends_image(d: &Path, name: &str) -> PathBuf {
+    let mut codes = vec![0u16; 8];
+    codes[7] = 255;
+    let src = d.join(name);
+    write_png(&src, 8, 1, 1, 8, &codes);
+    write_mask(&d.join("rock_matid.png"), 8, 1, |x, _| x == 0 || x == 7);
+    src
+}
+
+/// Note NS21: a name with no known suffix is read as a colour map, as a lone file is everywhere else. Its filled texels
+/// are the linear-light mean of the two ends, not the mean of their codes.
+#[test]
+fn a_lone_name_is_filled_as_colour() {
+    // Step 1: the fixture really is a lone name, which `suggest` leaves without a type when it may wait.
+    let none = std::collections::BTreeSet::new();
+    let suffix = engine::group::split_vocab("rock_face")
+        .and_then(|(_, v)| v.canonical())
+        .or_else(|| engine::group::split_suffix("rock_face").1);
+    let waiting = engine::suggest::suggest(&engine::suggest::SuggestContext {
+        target: engine::config::Target::Vanilla,
+        suffix: suffix.as_deref(),
+        game_path: "rock_face",
+        set_suffixes: &none,
+        alpha: engine::presets::AlphaContent::None,
+        is_float: false,
+        advanced_skin: false,
+        may_wait: true,
+    });
+    assert!(waiting.is_empty(), "{waiting:?}");
+    let d = dir();
+    let src = ends_image(d.path(), "rock_face.png");
+    // The as-stored fill of the same pixels, from a name that says data: w * 255 for the weight w of the white end.
+    let stored = d.path().join("rock_p.png");
+    std::fs::copy(&src, &stored).unwrap();
+    let (code, out, err) = run(&[
+        &s(&src),
+        &s(&stored),
+        "--mask",
+        &s(&d.path().join("rock_matid.png")),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let got = read_png(&d.path().join("dilated").join("rock_face.png")).2;
+    let data = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    for x in [3usize, 4] {
+        // sRGB encode of the linear weight, by the standard formula and not by the engine's function.
+        let w = f64::from(data[x]) / 255.0;
+        let want = 255.0 * (1.055 * w.powf(1.0 / 2.4) - 0.055);
+        assert!(
+            (f64::from(got[x]) - want).abs() <= 2.0,
+            "texel {x}: got {} want {want:.1} (as stored {})",
+            got[x],
+            data[x]
+        );
+        assert!(got[x] > data[x] + 20, "texel {x}: {got:?} {data:?}");
+    }
+    let line = out.lines().find(|l| l.contains("rock_face.png")).unwrap();
+    assert!(line.contains("filled as colour"), "{line}");
+}
+
+/// Note NS21: `--kind` decides for every input, and the output line says it did.
+#[test]
+fn kind_data_overrides_the_name() {
+    let d = dir();
+    let known = ends_image(d.path(), "rock_d.png");
+    let lone = d.path().join("rock_face.png");
+    let stored = d.path().join("rock_p.png");
+    std::fs::copy(&known, &lone).unwrap();
+    std::fs::copy(&known, &stored).unwrap();
+    let mask = s(&d.path().join("rock_matid.png"));
+    let (code, out, err) = run(&[&s(&known), &s(&lone), "--kind", "data", "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&[&s(&stored), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let data = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    for name in ["rock_d.png", "rock_face.png"] {
+        assert_eq!(
+            read_png(&d.path().join("dilated").join(name)).2,
+            data,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        out.matches("kind from --kind, filled as data").count(),
+        2,
+        "{out}"
+    );
+}
+
+/// Note NS21: a colour fill decodes before it fills. With a mid-grey end (128) beside the white one, a fill that only
+/// encodes gives another value; black and white decode to themselves and cannot show it. `--kind colour` fills a data
+/// name the same way.
+#[test]
+fn a_colour_fill_decodes_the_masked_texels_first() {
+    let d = dir();
+    // The weight of the x = 7 end at each texel, as 0..255 codes.
+    let weights = ends_image(d.path(), "rock_p.png");
+    let mask = s(&d.path().join("rock_matid.png"));
+    let (code, _, err) = run(&[&s(&weights), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let w = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    let mut codes = [0u16; 8];
+    (codes[0], codes[7]) = (128, 255);
+    let named = d.path().join("rock_face.png");
+    let forced = d.path().join("grey_p.png");
+    write_png(&named, 8, 1, 1, 8, &codes);
+    write_png(&forced, 8, 1, 1, 8, &codes);
+    let (code, _, err) = run(&[&s(&named), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&[&s(&forced), "--kind", "colour", "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("kind from --kind, filled as colour"), "{out}");
+    for name in ["rock_face.png", "grey_p.png"] {
+        let got = read_png(&d.path().join("dilated").join(name)).2;
+        for x in [3usize, 4] {
+            let w = f64::from(w[x]) / 255.0;
+            // The sRGB decode of code 128 is 0.2159, by the standard formula.
+            let linear = (1.0 - w) * 0.2159 + w;
+            let want = 255.0 * (1.055 * linear.powf(1.0 / 2.4) - 0.055);
+            assert!(
+                (f64::from(got[x]) - want).abs() <= 2.0,
+                "{name} texel {x}: got {} want {want:.1}",
+                got[x]
+            );
+        }
+    }
+}
+
+/// Note NS21: the line says what was done. A normal map with one or two channels has no Z to renormalise, so it is
+/// filled as stored and the line says data, with `--kind normal` too; three channels are renormalised.
+#[test]
+fn a_normal_fill_below_three_channels_says_data() {
+    for (channels, want) in [
+        (1u8, "filled as data"),
+        (2, "filled as data"),
+        (3, "filled as normal"),
+    ] {
+        for (name, kind) in [("rock_n.png", None), ("rock_p.png", Some("normal"))] {
+            let d = dir();
+            let src = d.path().join(name);
+            let mut codes = vec![128u16; 8 * usize::from(channels)];
+            codes[0] = 230;
+            write_png(&src, 8, 1, channels, 8, &codes);
+            write_mask(&d.path().join("rock_matid.png"), 8, 1, |x, _| {
+                x == 0 || x == 7
+            });
+            let src = s(&src);
+            let mut args = vec![src.as_str()];
+            args.extend(kind.iter().flat_map(|k| ["--kind", *k]));
+            let (code, out, err) = run(&args);
+            assert_eq!(code, 0, "{err}");
+            assert!(out.contains(want), "{name}, {channels} channels: {out}");
+        }
+    }
+}
+
 #[test]
 fn the_filled_texels_of_a_normal_map_have_unit_length() {
     let d = dir();
@@ -611,6 +767,28 @@ fn an_output_that_would_replace_another_input_of_the_run_is_refused() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(!out.contains("wrote"), "{out}");
     assert_eq!(std::fs::read(b.join("rock.png")).unwrap(), before);
+}
+
+/// Note NW6: an output that is its own input is refused as such, not with advice to add `--overwrite` (which
+/// would not help). A different existing output still gets the hint.
+#[test]
+fn an_output_that_is_its_own_input_is_refused_without_overwrite() {
+    let d = dir();
+    let o = d.path().join("out");
+    write_png(&o.join("foo_p.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    write_mask(&o.join("foo_matid.png"), 4, 4, |x, _| x < 2);
+    let (code, out, err) = run(&[&s(&o.join("foo_p.png")), "--out", &s(&o)]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("would replace an input of this run"), "{err}");
+    assert!(!err.contains("--overwrite"), "{err}");
+
+    let i = d.path().join("in");
+    write_png(&i.join("foo_p.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    write_mask(&i.join("foo_matid.png"), 4, 4, |x, _| x < 2);
+    write_png(&o.join("foo_p.png"), 4, 4, 3, 8, &[1, 2, 3].repeat(16));
+    let (code, out, err) = run(&[&s(&i.join("foo_p.png")), "--out", &s(&o)]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("--overwrite"), "{err}");
 }
 
 /// Note HS10: the explicit `--mask` file counts as an input too.
