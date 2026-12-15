@@ -18,7 +18,7 @@ use crate::pgp::settings::{
     start_number, sub_edits, sub_mode, subsurface_group_open, Feature, Settings, SubMode,
     FEATURE_KEYS, FOLIAGE_KEY, MESH_FALLBACK_KEYS, MESH_VALUE, RGB_MAX,
 };
-use crate::pgp::writer::FIXED_NUMBERS;
+use crate::pgp::writer::{live, FIXED_NUMBERS};
 use eframe::egui;
 use engine::sets::same_id;
 use serde_json::{json, Value};
@@ -58,7 +58,7 @@ fn group_open(g: Group, own: &Settings) -> bool {
     let Some(f) = group_feature(g) else {
         return true;
     };
-    feature_on(own, f) && blocked_by(own, f).is_none()
+    live(own, f)
 }
 
 fn group_feature(g: Group) -> Option<Feature> {
@@ -73,8 +73,12 @@ fn group_feature(g: Group) -> Option<Feature> {
 }
 
 /// Note FC9 (CC9/CC10): a feature that is on but blocked reads `{state}, blocked by {x}` in amber in its header, not
-/// "off". The group stays closed (`group_open`).
+/// "off". The group stays closed (`group_open`) for a feature the writer drops; of two exclusive features switched on
+/// by hand, the one the writer writes (`live`) reads as plain on and open.
 fn blocked_head(f: Feature, s: &Settings, state: &str) -> Option<egui::RichText> {
+    if live(s, f) {
+        return None;
+    }
     let by = blocked_by(s, f)?;
     Some(egui::RichText::new(format!("{state}, blocked by {}", feature_name(by))).color(AMBER))
 }
@@ -1199,6 +1203,34 @@ mod tests {
     use super::*;
     use crate::model::sets::SET_VIEWS_CLONES;
     use std::sync::Arc;
+
+    fn on(keys: &[&str]) -> Settings {
+        keys.iter()
+            .map(|k| (k.to_string(), Value::Bool(true)))
+            .collect()
+    }
+
+    /// Hand-edited JSON can switch on two exclusive features; the writer writes glint and drops fuzz (`live`), so the
+    /// header and the open state say the same.
+    #[test]
+    fn group_open_follows_the_writer_for_hand_edited_exclusive_features() {
+        let both = on(&["glint_on", "fuzz_on"]);
+        assert!(group_open(Group::Glint, &both), "the writer writes glint");
+        assert!(!group_open(Group::Fuzz, &both), "and drops fuzz");
+        assert!(blocked_head(Feature::Glint, &both, "on").is_none());
+        assert!(blocked_head(Feature::Fuzz, &both, "on").is_some());
+        // Guards: one feature on opens; one the writer drops for hair stays closed; none on closes every group.
+        assert!(group_open(Group::Glint, &on(&["glint_on"])));
+        assert!(!group_open(Group::Emissive, &on(&["hair", "emissive"])));
+        for g in [
+            Group::Emissive,
+            Group::Multilayer,
+            Group::Glint,
+            Group::Fuzz,
+        ] {
+            assert!(!group_open(g, &Settings::new()), "{g:?}");
+        }
+    }
 
     #[test]
     fn context_does_not_clone_the_whole_view_list() {
