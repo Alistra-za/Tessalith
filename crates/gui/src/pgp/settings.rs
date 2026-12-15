@@ -146,6 +146,13 @@ fn dead(v: Option<&Value>, kind: Option<&super::schema::KeyKind>, zero_is_a_valu
     }
 }
 
+/// Whether companion `key` stored as `v` is dead (`dead` by the key's schema kind and zero rule): the one test the
+/// visible value (`enable_fills`) and the raw stored value (`SetsDoc::unfillable`) both go through.
+pub(crate) fn key_is_dead(key: &str, v: Option<&Value>) -> bool {
+    let kind = super::schema::spec(key).map(|s| s.kind);
+    dead(v, kind.as_ref(), ZERO_IS_A_VALUE.contains(&key))
+}
+
 /// Note NA1: the edits that go with `edits` when one turns a switch on: each companion key of that switch whose value
 /// in `own` (the set's settings) is dead and that `edits` does not set itself gets its start value. `unreadable`
 /// names the keys whose stored value is the user's although `own` lacks it (a texture-set value of the wrong type):
@@ -168,10 +175,7 @@ pub fn enable_fills(
             // value of the wrong kind stays.
             let kind = super::schema::spec(key).map(|s| s.kind);
             let taken = edits.iter().chain(&out).any(|(k, _)| k == key);
-            if taken
-                || unreadable.contains(&key)
-                || !dead(own.get(key), kind.as_ref(), ZERO_IS_A_VALUE.contains(&key))
-            {
+            if taken || unreadable.contains(&key) || !key_is_dead(key, own.get(key)) {
                 continue;
             }
             let v = match kind {

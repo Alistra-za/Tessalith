@@ -2841,9 +2841,9 @@ impl SetsDoc {
     }
 
     /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
-    /// finite number or an array of them (`dead` then judges it). Anything else (a string, a non-finite float the
-    /// reader turns into null, a table) is the user's and stays, even where a texture-set block hides it from the
-    /// settings.
+    /// finite number or an array of them that `key_is_dead` accepts. Anything else (a string, a non-finite float the
+    /// reader turns into null, a table, a live number) is the user's and stays, even where a texture-set block hides
+    /// it from the settings.
     pub fn fillable(&self, id: &str, key: &str) -> bool {
         if !self.path_open(id, key) {
             return false;
@@ -2853,14 +2853,16 @@ impl SetsDoc {
             Value::Float(f) => f.value().is_finite(),
             _ => false,
         };
-        match self.table(id).and_then(|t| t.get(key)) {
-            None => true,
-            Some(item) => match item.as_value() {
-                Some(Value::Array(a)) => a.iter().all(finite),
-                Some(v) => finite(v),
-                None => false,
-            },
-        }
+        let Some(item) = self.table(id).and_then(|t| t.get(key)) else {
+            return true;
+        };
+        let readable = match item.as_value() {
+            Some(Value::Array(a)) => a.iter().all(finite),
+            Some(v) => finite(v),
+            None => false,
+        };
+        // The item itself, not the entry's settings: a texture-set block's overlay has already removed a flat key.
+        readable && crate::pgp::settings::key_is_dead(key, toml_to_json(item).as_ref())
     }
 }
 

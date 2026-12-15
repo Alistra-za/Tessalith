@@ -306,6 +306,34 @@ fn a_flat_dead_zero_beside_a_block_is_filled_into_the_block() {
     assert!(!text.contains("coat_strength"), "{text}");
 }
 
+/// NS13 fix 3: a live flat value beside a texture-set block that lacks the mapped field is hidden from the settings
+/// but is the user's: the tick keeps it, in the model and in the saved file. Zero roughness is a value.
+#[test]
+fn a_switch_keeps_a_live_value_a_block_hides() {
+    for keep in [
+        "coat_strength = 0.5",
+        "coat_roughness = 0",
+        "coat_color = [0.2, 0.1, 0.0]",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[]);
+        let file = d.path().join("sdc-project.toml");
+        std::fs::write(
+            &file,
+            format!("[[sets]]\nid = \"{SET}\"\n{keep}\n\n[sets.cs_txst]\nedids = []\n"),
+        )
+        .unwrap();
+        m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+        let mut h = panel(m);
+        tick(&mut h, "Multilayer (coat)");
+        let text = h.state().sets_doc.as_ref().unwrap().text();
+        assert!(text.contains(keep), "{keep} kept in the model:\n{text}");
+        h.state_mut().save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(keep), "{keep} kept in the file:\n{saved}");
+    }
+}
+
 #[test]
 fn emissive_off_then_on_keeps_the_values_changed_in_between() {
     let d = tempfile::tempdir().unwrap();
