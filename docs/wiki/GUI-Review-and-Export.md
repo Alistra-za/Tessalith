@@ -15,8 +15,8 @@ To skip Review on a clean export, tick **Export without review next time** besid
 When the export opens Review, follow these steps.
 
 1. Check the files and resolve any blockers in [Review](#review).
-2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs. Review writes only over the list on screen: while a plan runs the button reads **Planning…**, and if the plan changed since you opened Review, nothing is written, the status line says so and the next press exports.
-3. If a source changed on disk, Tessalith plans again and checks whether the export can proceed.
+2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs. Review writes only over the list on screen: while a plan runs the button reads **Planning…**, and if the plan changes as you press, nothing is written, the status line says so and the next press exports.
+3. If a source changed on disk, Tessalith plans again and writes nothing: check the new list and press **Export** again.
 4. The [Files tab](#the-files-tab) opens when the export starts.
 5. After a complete texture export, Tessalith writes the [PGPatcher JSON](GUI-PGPatcher-JSON.md#where-the-json-goes), then any [NIF edits](GUI-NIF-Edit.md).
 

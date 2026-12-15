@@ -26,7 +26,7 @@
 - The inspector's line for a skipped preset file, and the hover that names it, no longer start with "preset parse error".
 - **Pack…** now lets go of an archive the Archives page still holds open in its destination (Browse closes, a finished Extract result is dismissed), so it can replace that archive. **Create** drops such a result before it starts, and neither touches an archive open from another folder. A running Extract is not stopped.
 - **Clear input alias** moves the set's `sdc-project.toml` entry back to the id the file's own name gives, as **Rename inputs** moves it, in one undo step. A set whose old id is already taken keeps its entry and says so.
-- Review's **Export** writes only over the list on screen. If the plan changed since you opened Review, or while you pressed the button, nothing is written: the status line says "The plan changed. Check the list and press Export again." and the next press exports. A focused field's commit from Review now takes two presses. **Export** after you edited `sdc.toml` by hand plans once. A reload drops follow-ups queued before it. Known limit: a source added on disk while Review is open can still change what the export writes (`.claude/backlog.md`).
+- Review's **Export** writes only over the list on screen. If the plan changes as you press it, or a source or `sdc.toml` turns out to have changed on disk, nothing is written: the status line says "The plan changed. Check the list and press Export again." and the next press exports. A focused field's commit from Review now takes two presses. **Export** after you edited `sdc.toml` by hand plans once. A reload drops follow-ups queued before it. Known limit: a source added on disk while Review is open can still change what the export writes (`.claude/backlog.md`).
 - `sdc uv` skips a texture whose path leaves `--out`, whether through `..`, a drive, a reserved name or a folder under `--out` that is a link, and exits 1. `sdc dilate` refuses an output that would replace an input before it asks for `--overwrite`.
 - The header's **Export to** chip keeps `\\host\share` of a network folder. A hidden Sets column no longer keeps room that Textures could use, and **Save** is on only when you have unsaved edits.
 - An EXR or float source with +inf alpha is no longer read as fully opaque. An all-digit `--set channels.swizzle=1010` stays text. A file that two `[inputs]` keys both match is renamed by the first, and the second reports `IN-ALIAS-INVALID`.
@@ -35,7 +35,7 @@
 - The `gui.toml` of two open Tessalith windows merges: the other window's entries survive, a saved un-hide or un-collapse stays, and the recent folders stay at ten.
 - A Sets search of only `/` or `\` no longer hides every set. Picking the shader a set already has changes nothing. A rename into a read-only `sdc.toml` or `sdc-project.toml` names that file.
 - A colour setting that is not three numbers (`fuzz.color = "red"`) is left out of the PGPatcher JSON, and the export names it once. **Used by** counts each NIF once.
-- A texture's size line says "Reading the source size…" while it reads. An undecided card's format list follows the latest suggestion until you pick.
+- A texture's size line says "Reading the source size…" while it reads. An undecided card's type list follows the latest suggestion until you pick.
 - A cube-map DDS that is not square is refused in the preview with its size. The expanded preview fits a cube's cross when it arrives and keeps your zoom and pan, and **Encode now** brings back the "Preview of the suggested settings" notice.
 
 ## 3.4.1
