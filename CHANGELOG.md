@@ -59,6 +59,9 @@
 - A colour setting that is not three numbers (`fuzz.color = "red"`) is left out of the PGPatcher JSON, and the export names it once. **Used by** counts each NIF once.
 - A texture's size line says "Reading the source size…" while it reads. An undecided card's type list follows the latest suggestion until you pick.
 - A cube-map DDS that is not square is refused in the preview with its size. The expanded preview fits a cube's cross when it arrives and keeps your zoom and pan, and **Encode now** brings back the "Preview of the suggested settings" notice.
+- Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard, so text moves between Tessalith and other programs. If Windows refuses a copy, nothing says so.
+- When a PGPatcher JSON edited by hand turns on two features that exclude each other, such as glint and fuzz, **Features** opens the group of the one Tessalith writes; before, both stayed closed and both read as blocked.
+- A screen reader now gets the reason a button is greyed out in the texture panel's settings and for **Export without review**.
 
 ## 3.4.1
 
@@ -93,7 +96,6 @@
   - With two Tessalith windows open, Create keeps the rules you typed and takes the other window's newer rules only in a box you left alone. A rule it cannot use stops Create before it writes anything, naming the box and the rule.
 - **Copy settings** no longer refuses **Channel weighted** on a BC1 or BC3 texture whose 1-bit alpha came from a rule, when the copied **Alpha** switches to or from **Remove**.
 - The Format pickers of a PBR `_n` that a borrower whose shader reads Z directly borrows no longer offer BC5; a BC5 already set stays listed so you can see it.
-- Copy buttons and Ctrl+C / Ctrl+V in text fields use the system clipboard.
 
 ### Common
 
