@@ -2489,19 +2489,23 @@ impl SetsDoc {
     }
 
     /// Note DU1: drop `key` from set `id`'s `add`, `remove` and `share` lists, as written: an entry that names no
-    /// file, so there is nothing to move.
-    pub fn drop_entry(&mut self, id: &str, key: &str) {
-        if self.read_only() {
-            return;
+    /// file, so there is nothing to move. True when a list lost the key. An id with no table is left alone (no table
+    /// is made, no revision bump), so a caller can tell a drop from a miss without comparing document text.
+    pub fn drop_entry(&mut self, id: &str, key: &str) -> bool {
+        if self.read_only() || self.table(id).is_none() {
+            return false;
         }
+        let mut dropped = false;
         for list in ["add", "remove", "share"] {
-            let mut items = strings(self.table_mut(id).get(list));
+            let mut items = strings(self.table(id).and_then(|t| t.get(list)));
             let n = items.len();
             items.retain(|f| !same_id(f, key));
             if items.len() != n {
                 self.set_list(id, list, &items);
+                dropped = true;
             }
         }
+        dropped
     }
 
     /// Review M4: `key` names `file` (`names_file`) and no other file: an extension-less key also names every file
@@ -3350,6 +3354,65 @@ mod tests {
 
     fn side_file(s: &SetsDoc) -> Json {
         serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap()
+    }
+
+    /// Note DU1: a set with `x.png` and `k.png` in each of `add`, `remove` and `share`.
+    fn set_with_key(dir: &Path, with_key: bool) -> SetsDoc {
+        let mut s = SetsDoc::open(dir);
+        s.create_set("a/s");
+        for list in ["add", "remove", "share"] {
+            s.list_edit("a/s", list, "x.png", true);
+            if with_key {
+                s.list_edit("a/s", list, "k.png", true);
+            }
+        }
+        s
+    }
+
+    /// Note DU1: the key leaves all three lists, and the text is that of a set that never had it.
+    #[test]
+    fn drop_entry_removes_the_key_from_add_remove_and_share() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = set_with_key(d.path(), true);
+        let d2 = tempfile::tempdir().unwrap();
+        let want = set_with_key(d2.path(), false).text();
+        assert_ne!(s.text(), want, "guard: the key is in the text");
+        assert!(s.drop_entry("a/s", "K.PNG"), "the key was in three lists");
+        assert_eq!(s.text(), want);
+    }
+
+    /// Note DU1: a key no list names changes nothing and says so.
+    #[test]
+    fn drop_entry_on_an_absent_key_leaves_the_text_identical() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = set_with_key(d.path(), false);
+        let (text, rev) = (s.text(), s.rev());
+        assert!(!s.drop_entry("a/s", "k.png"));
+        assert_eq!((s.text(), s.rev()), (text, rev));
+    }
+
+    /// Note DU1: a read-only document drops nothing.
+    #[test]
+    fn drop_entry_on_a_read_only_doc_reports_no_change() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = read_only_doc(d.path());
+        assert!(!s.drop_entry("a/s", "k.png"));
+    }
+
+    /// Note DU1: an id with no `[[sets]]` table gets none made, so no entry appears and the cache key holds.
+    #[test]
+    fn drop_entry_on_an_unknown_id_creates_no_table() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = set_with_key(d.path(), true);
+        let (text, rev) = (s.text(), s.rev());
+        assert!(!s.drop_entry("nowhere/else", "k.png"));
+        assert_eq!(s.text(), text, "no table was appended");
+        assert_eq!(s.rev(), rev);
+        let d2 = tempfile::tempdir().unwrap();
+        let mut empty = SetsDoc::open(d2.path());
+        let (text, rev) = (empty.text(), empty.rev());
+        assert!(!empty.drop_entry("nowhere/else", "k.png"));
+        assert_eq!((empty.text(), empty.rev()), (text, rev), "no `sets` array");
     }
 
     /// A document that cannot be edited (a broken `sdc-project.toml`, ruling P8).

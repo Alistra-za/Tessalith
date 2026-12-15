@@ -4747,9 +4747,7 @@ impl AppModel {
             let Some(doc) = self.sets_doc.as_mut() else {
                 return;
             };
-            let before = doc.text();
-            doc.drop_entry(&id, &f);
-            if doc.text() == before {
+            if !doc.drop_entry(&id, &f) {
                 continue;
             }
             cleared = true;
@@ -4797,7 +4795,7 @@ impl AppModel {
                 self.delete_set(&id);
             }
             Missing::File(f) => self.edit_docs("Remove from set", None, true, move |_, s| {
-                s.drop_entry(&id, &f)
+                s.drop_entry(&id, &f);
             }),
             // F3a Task 8: a locked slot keeps its borrow, dead or not.
             Missing::Borrow { slot, .. } if self.slot_locked(&id, slot) => {

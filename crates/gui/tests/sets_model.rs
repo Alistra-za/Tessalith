@@ -5659,3 +5659,42 @@ fn every_view_has_its_short_name() {
         );
     }
 }
+
+/// Note HE2: a line naming a deleted file logs one line for each (set, file) pair, whatever lists hold it. A file
+/// still on disk that no plan lists keeps its line and logs nothing.
+#[test]
+fn clear_deleted_lines_logs_one_line_per_missing_pair() {
+    const OTHER: &str = "landscape/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    std::fs::write(m.root.clone().unwrap().join("landscape/kept.txt"), "x").unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        s.create_set(OTHER);
+        // `a` sits in two lists of one set and in a second set; `b` in one; `kept.txt` is on disk.
+        s.add_member(ROCK, "landscape/a.png");
+        s.add_remove_line(ROCK, "landscape/a.png");
+        s.add_share(OTHER, "landscape/a.png");
+        s.add_member(ROCK, "landscape/b.png");
+        s.add_member(ROCK, "landscape/kept.txt");
+    });
+    idle(&mut m);
+    let mut logged: Vec<String> = m
+        .messages
+        .entries()
+        .filter(|e| e.text.contains("no longer exists"))
+        .map(|e| e.text.clone())
+        .collect();
+    logged.sort();
+    let line =
+        |set: &str, f: &str| format!("{set}: {f} no longer exists, so it was cleared from the set");
+    assert_eq!(
+        logged,
+        [
+            line(OTHER, "landscape/a.png"),
+            line(ROCK, "landscape/a.png"),
+            line(ROCK, "landscape/b.png"),
+        ]
+    );
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("kept.txt") && !text.contains("a.png") && !text.contains("b.png"));
+}
