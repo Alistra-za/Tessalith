@@ -300,6 +300,25 @@ fn a_divider_drag_with_files_hovering_leaves_no_gap() {
     ev(&mut h, button(egui::pos2(left + 700.0, 400.0), false));
 }
 
+/// Note NW11: a hidden Sets column leaves its minimum to Textures, so a drag to the far right ends that much wider
+/// than with Sets shown. Fails if the layout reserves `SETS_MIN` whatever `sets_reserved` says.
+#[test]
+fn a_hidden_sets_column_gives_its_room_to_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let widest = |hidden: bool| {
+        let mut h = harness(d.path(), 1800.0);
+        h.state_mut().0.settings.sets_hidden = hidden;
+        h.run_steps(3);
+        let to = right_edge(&h) - 10.0;
+        drag(&mut h, "textures", to).1
+    };
+    let (shown, hidden) = (widest(false), widest(true));
+    assert!(
+        hidden >= shown + SETS_MIN - 1.0,
+        "hidden {hidden}, shown {shown}"
+    );
+}
+
 #[test]
 fn collapsed_and_hidden_columns_leave_no_gap() {
     let d = tempfile::tempdir().unwrap();
