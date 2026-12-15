@@ -236,6 +236,11 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
             r.included = !d.exclude.contains(&r.key);
         }
     };
+    let sets_read_only = m.sets_doc.as_ref().is_some_and(|s| s.read_only());
+    let read_only = match d.mode {
+        RenameMode::Inputs => m.project.as_ref().is_some_and(|p| p.read_only()) || sets_read_only,
+        RenameMode::Outputs => sets_read_only,
+    };
     let rows = match d.mode {
         RenameMode::Inputs => {
             let mut rows = input_rows(m, d, re.as_ref());
@@ -252,7 +257,12 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
             rows
         }
     };
-    RenamePlan { rows, error: None }
+    // Note NW9: the rows stay, so the user sees what would change; Apply is off and the dialog says why.
+    let error = read_only.then(|| match d.mode {
+        RenameMode::Inputs => "sdc.toml or sdc-project.toml is read-only".to_string(),
+        RenameMode::Outputs => super::sets::READ_ONLY.to_string(),
+    });
+    RenamePlan { rows, error }
 }
 
 fn row(key: &str, old: String) -> RenameRow {
