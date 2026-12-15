@@ -230,8 +230,6 @@ impl AppModel {
 
     /// Review M1: tell the user about each retarget `retarget_auto` will not do because the new id already has an
     /// entry (the old entry stays where it is).
-    // shortcut: checked against the entries before the batch, so a chain (x→y while y→z) in one Apply is not
-    // reported or ordered; upgrade if recipes that map one set onto another's name turn up.
     pub(crate) fn note_kept_entries(&mut self, retargets: &[(String, String)]) {
         let Some(d) = self.sets_doc.as_ref() else {
             return;
@@ -254,16 +252,13 @@ impl AppModel {
             self.messages.notify(
                 super::messages::Severity::Warning,
                 format!(
-                    "{from}: its sdc-project.toml entry was kept under the old id, because {to} already has one"
+                    "{from}: its sdc-project.toml settings were kept under the old id, because {to} already has an entry"
                 ),
             );
         }
     }
 
-    /// Note NW2: the pairs of `retargets` that may move, decided once against the entries before the batch, with a
-    /// warning for each set kept. An entry under `from` stays with all its references when `to` already has an entry
-    /// or an earlier pair of this batch takes `to`: `retarget_auto` alone would leave the entry and still move the
-    /// references.
+    /// Note NW2: the pairs of `retargets` that may move (`SetsDoc::split_retargets`), with a warning for each set kept.
     pub(crate) fn split_kept_entries(
         &mut self,
         retargets: Vec<(String, String)>,
@@ -271,22 +266,7 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_ref() else {
             return retargets;
         };
-        let e = d.entries();
-        let mut taken: Vec<&str> = vec![];
-        let (mut moving, mut kept) = (vec![], vec![]);
-        for (from, to) in &retargets {
-            let owns = e
-                .iter()
-                .any(|x| same_id(&x.id, from) && !x.created && x.renamed_from.is_none());
-            let occupied =
-                e.iter().any(|x| same_id(&x.id, to)) || taken.iter().any(|t| same_id(t, to));
-            if owns && occupied {
-                kept.push((from.clone(), to.clone()));
-            } else {
-                taken.push(to);
-                moving.push((from.clone(), to.clone()));
-            }
-        }
+        let (moving, kept) = d.split_retargets(retargets);
         self.warn_kept(&kept);
         moving
     }

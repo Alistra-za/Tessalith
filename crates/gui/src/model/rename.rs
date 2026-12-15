@@ -834,11 +834,11 @@ impl AppModel {
         self.clear_rename_cache();
         let retargets = self.split_kept_entries(retargets);
         self.batch_edit(&label, |m| {
-            for (from, to) in &retargets {
-                m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));
-            }
-            // The Also opt-outs follow in one pass over the whole mapping, so a chain moves each once (Note FT1).
-            m.edit_docs(&label, None, true, |p, _| p.rename_skips_also(&retargets));
+            // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
+            m.edit_docs(&label, None, true, |p, d| {
+                d.retarget_autos(&retargets);
+                p.rename_skips_also(&retargets);
+            });
             for r in &rows {
                 match d.mode {
                     RenameMode::Inputs => {
@@ -904,10 +904,10 @@ impl AppModel {
             .collect();
         let retargets = self.split_kept_entries(retargets);
         self.batch_edit(&label, |m| {
-            for (from, to) in &retargets {
-                m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));
-            }
-            m.edit_docs(&label, None, true, |p, _| p.rename_skips_also(&retargets));
+            m.edit_docs(&label, None, true, |p, d| {
+                d.retarget_autos(&retargets);
+                p.rename_skips_also(&retargets);
+            });
             for k in keys {
                 m.edit_docs(&label, None, true, |p, _| p.set_read_as(k, None));
             }

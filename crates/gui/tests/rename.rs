@@ -1619,3 +1619,206 @@ fn open_rename_refuses_inputs_over_a_set_selection() {
     m.open_rename(RenameMode::Inputs);
     assert!(m.dialog.is_none(), "two sets: {:?}", m.dialog);
 }
+
+/// Rock's diffuse is read as `a` and the leaf's as `b`, in the saved order [a, b].
+fn read_as_a_and_b(dir: &Path) -> AppModel {
+    let mut m = pbr_opened(dir);
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle(&mut m);
+    m.edit_docs("aliases", None, true, |p, s| {
+        p.set_read_as(ROCK, Some("landscape/a.png"));
+        p.set_read_as(LEAF, Some("landscape/b.png"));
+        s.set_order(&strs(&["landscape/a", "landscape/b"]));
+    });
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/a");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/b");
+    m
+}
+
+fn set_level(m: &mut AppModel, id: &str, v: f64) {
+    m.set_json_value(id, "specular_level", Some(serde_json::json!(v)));
+    idle(m);
+}
+
+/// The `specular_level` the set `id`'s own entry holds.
+fn level(m: &AppModel, id: &str) -> Option<f64> {
+    let doc = m.sets_doc.as_ref().unwrap();
+    let e = doc.entries().iter().find(|e| e.id == id)?.clone();
+    e.settings.get("specular_level")?.as_f64()
+}
+
+/// Rename rock and the leaf together, in one Apply.
+fn rename_both(m: &mut AppModel, rock: &str, leaf: &str) {
+    m.click_item(ROCK, false, false);
+    m.click_item(LEAF, true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(m).typed.insert(ROCK.into(), rock.into());
+    dialog(m).typed.insert(LEAF.into(), leaf.into());
+    assert!(plan(m).can_apply(), "{:?}", plan(m).rows);
+    assert!(m.apply_rename());
+    idle(m);
+}
+
+/// Undo takes both documents back to the exact text they had.
+fn undo_restores(m: &mut AppModel, before: (String, String)) {
+    m.undo();
+    idle(m);
+    assert_eq!((project_text(m), sets_text(m)), before);
+}
+
+/// Note NW2: `a -> b`, `b -> c` in one Apply moves both sets at once: the order keeps both places, and each set's
+/// settings and references go to its own new id, whether or not both have an entry.
+#[test]
+fn a_rename_chain_moves_the_order_settings_and_references_at_once() {
+    for leaf_entry in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        set_level(&mut m, "landscape/a", 0.5);
+        if leaf_entry {
+            set_level(&mut m, "landscape/b", 0.25);
+        }
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().order(),
+            ["landscape/b", "landscape/c"],
+            "leaf entry: {leaf_entry}"
+        );
+        assert_eq!(set_id_of(&m, ROCK), "landscape/b");
+        assert_eq!(set_id_of(&m, LEAF), "landscape/c");
+        assert_eq!(level(&m, "landscape/b"), Some(0.5));
+        assert_eq!(level(&m, "landscape/c"), leaf_entry.then_some(0.25));
+        assert_eq!(level(&m, "landscape/a"), None);
+        assert_eq!(borrow_of_borrower(&m).as_deref(), Some("landscape/b"));
+        assert_eq!(group_sets(&m), ["landscape/b", "landscape/c"]);
+        assert_eq!(intended_subject(&m), "set:landscape/b");
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: the chain the other way round (the second set takes the id the first leaves), and a swap.
+#[test]
+fn a_reverse_chain_and_a_swap_move_both_sets_at_once() {
+    for rock_to in ["c", "b"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        set_level(&mut m, "landscape/a", 0.5);
+        set_level(&mut m, "landscape/b", 0.25);
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(
+            &mut m,
+            &format!("landscape/{rock_to}.png"),
+            "landscape/a.png",
+        );
+        let rock = format!("landscape/{rock_to}");
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().order(),
+            [rock.as_str(), "landscape/a"]
+        );
+        assert_eq!(level(&m, &rock), Some(0.5));
+        assert_eq!(level(&m, "landscape/a"), Some(0.25));
+        assert_eq!(borrow_of_borrower(&m), Some(rock.clone()));
+        assert_eq!(group_sets(&m), [rock.as_str(), "landscape/a"]);
+        assert_eq!(intended_subject(&m), format!("set:{rock}"));
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: an entry already at the chain's end keeps the second set where it is, so its id stays taken and the
+/// first set stays too, each with its settings, references and opt-out, and a warning names both. With no entry of its
+/// own the first set still never mixes its references into the kept one's.
+#[test]
+fn a_chain_into_a_kept_set_keeps_every_pair() {
+    for rock_entry in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        if rock_entry {
+            set_level(&mut m, "landscape/a", 0.5);
+        }
+        set_level(&mut m, "landscape/b", 0.25);
+        m.edit_docs("squatter", None, true, |_, s| {
+            s.set_borrow("landscape/c", 2, Some("landscape/odd"));
+        });
+        idle(&mut m);
+        m.set_skip_also("landscape/a", true);
+        idle(&mut m);
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+        assert_eq!(sets_text(&m), before.1, "nothing moved ({rock_entry})");
+        assert!(project_text(&m).contains("skip = [\"landscape/a\"]"));
+        for id in ["landscape/a:", "landscape/b:"] {
+            assert!(
+                m.messages
+                    .entries()
+                    .any(|e| e.text.starts_with(id) && e.text.contains("kept under the old id")),
+                "{id}"
+            );
+        }
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: a set the user named follows its own automatic id once, and the set after it in the chain keeps its own.
+#[test]
+fn a_rename_chain_keeps_a_user_named_sets_source() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = read_as_a_and_b(d.path());
+    m.rename_set("landscape/a", "cliffs").unwrap();
+    idle(&mut m);
+    set_level(&mut m, "cliffs", 0.5);
+    set_level(&mut m, "landscape/b", 0.25);
+    let before = (project_text(&m), sets_text(&m));
+    rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/c");
+    assert_eq!(level(&m, "cliffs"), Some(0.5));
+    assert_eq!(level(&m, "landscape/c"), Some(0.25));
+    undo_restores(&mut m, before);
+}
+
+/// Note NW2: Clear makes the same chain: `b_albedo.png` read as `a` returns to `b` while `c.png`, read as `b`, returns
+/// to `c`.
+#[test]
+fn clearing_aliases_that_form_a_chain_moves_both_sets_at_once() {
+    const B: &str = "landscape/b_albedo.png";
+    const C: &str = "landscape/c.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    for f in [B, C] {
+        let p = m.root.clone().unwrap().join(f);
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 40u8]))
+            .save(p)
+            .unwrap();
+    }
+    m.replan();
+    idle(&mut m);
+    for f in [B, C] {
+        m.decide(f, Answer::Subtype(Subtype::PbrAlbedo));
+    }
+    idle(&mut m);
+    m.edit_docs("aliases", None, true, |p, s| {
+        p.set_read_as(B, Some("landscape/a.png"));
+        p.set_read_as(C, Some("landscape/b.png"));
+        s.set_order(&strs(&["landscape/a", "landscape/b"]));
+    });
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, B), "landscape/a");
+    assert_eq!(set_id_of(&m, C), "landscape/b");
+    set_level(&mut m, "landscape/a", 0.5);
+    let before = (project_text(&m), sets_text(&m));
+    assert!(m.clear_input_alias(&[B.into(), C.into()]));
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, B), "landscape/b");
+    assert_eq!(set_id_of(&m, C), "landscape/c");
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().order(),
+        ["landscape/b", "landscape/c"]
+    );
+    assert_eq!(level(&m, "landscape/b"), Some(0.5));
+    assert_eq!(level(&m, "landscape/c"), None);
+    undo_restores(&mut m, before);
+}
