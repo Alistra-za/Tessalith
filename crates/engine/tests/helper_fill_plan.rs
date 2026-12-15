@@ -305,17 +305,22 @@ fn assigned_fill_of_other_size_lands_with_a_resize_notice() {
         );
         assert_eq!(landed(&p), own("x_opacity.png", "x.png", true), "{size}");
         let w = p.candidates[0].resized.as_ref().expect("a resize notice");
-        assert_eq!(w.code, Code::PackSourceResized);
-        let (small, big) = if size == 32 {
-            ("x_opacity.png 32x32", "64x64")
+        if size == 32 {
+            assert_eq!(w.code, Code::PackSourceResized);
+            assert!(
+                w.message.contains("x_opacity.png 32x32")
+                    && w.message.ends_with("resized to 64x64"),
+                "{}",
+                w.message
+            );
         } else {
-            ("x.png 64x64", "128x128")
-        };
-        assert!(
-            w.message.contains(small) && w.message.ends_with(&format!("resized to {big}")),
-            "{}",
-            w.message
-        );
+            // Note NS18: the colour target is the enlarged one, so one Warning replaces the Info.
+            assert_eq!(w.code, Code::FillColourUpscaled);
+            assert_eq!(
+                w.message,
+                "x.dds: the colour map is enlarged from 64x64 to 128x128 to match its helper; use a helper of the colour map's size to keep it sharp."
+            );
+        }
     }
 }
 

@@ -26,7 +26,8 @@ pub struct FillCandidate {
     pub set_key: String,
     pub target: PathBuf,
     pub fill: FillJob,
-    /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30).
+    /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30), or
+    /// `FILL-COLOUR-UPSCALED` when that enlarges the colour target (Note NS18).
     pub resized: Option<crate::codes::Warning>,
 }
 
@@ -100,6 +101,31 @@ struct Helper<'a> {
     role: RawMap,
     sel: HelperSel,
     targets: Vec<AlphaTarget>,
+}
+
+/// Note NS18: the colour target `output` is enlarged from `from` to `to` to match its helper. It has no Go to: the
+/// helper is chosen in the Helpers dialog, not in a panel field.
+fn colour_upscaled_warning(
+    output: &Path,
+    from: (u32, u32),
+    to: (u32, u32),
+) -> crate::codes::Warning {
+    crate::codes::Warning::new(
+        crate::codes::Code::FillColourUpscaled,
+        format!(
+            "{}: the colour map is enlarged from {}x{} to {}x{} to match its helper; use a helper of the colour map's size to keep it sharp.",
+            name(output),
+            from.0,
+            from.1,
+            to.0,
+            to.1
+        ),
+    )
+    .with_data(serde_json::json!({
+        "output": output.to_string_lossy().replace('\\', "/"),
+        "from": [from.0, from.1],
+        "to": [to.0, to.1],
+    }))
 }
 
 /// Plans every set's alpha fills (Rulings 4-8). An assigned fill whose aspect ratio differs from its target's turns
@@ -237,7 +263,10 @@ pub fn plan_fills(
                     let j = &mut jobs[ji];
                     match common_size(&[hf.size, tf.size]) {
                         // Note FM30: the smaller of the two is enlarged to the other's size when the load applies
-                        // the fill.
+                        // the fill. Note NS18: an enlarged colour target gets one Warning in place of the Info.
+                        Some(to) if t == AlphaTarget::Diffuse && tf.size != to => {
+                            resized = Some(colour_upscaled_warning(&j.output, tf.size, to));
+                        }
                         Some(to) => resized = resized_warning(&j.output, &found, to),
                         None => {
                             // Ruling 7: the user asked; never silently drop it.

@@ -599,10 +599,20 @@ fn assigned_helper_of_another_size_is_resized() {
         let p = plan(d.path(), Target::Cs, &RGBA8);
         let j = job(&p, "x.png");
         assert_eq!(j.status, JobStatus::Ready, "{n}: {:?}", j.warnings);
+        // Note NS18: one row per fact. The enlarged colour target gets FILL-COLOUR-UPSCALED instead of the Info.
+        let (has, not) = if n == 128 {
+            (
+                engine::codes::Code::FillColourUpscaled,
+                engine::codes::Code::PackSourceResized,
+            )
+        } else {
+            (
+                engine::codes::Code::PackSourceResized,
+                engine::codes::Code::FillColourUpscaled,
+            )
+        };
         assert!(
-            j.warnings
-                .iter()
-                .any(|w| w.code == engine::codes::Code::PackSourceResized),
+            j.warnings.iter().any(|w| w.code == has) && j.warnings.iter().all(|w| w.code != not),
             "{n}: {:?}",
             j.warnings
         );
@@ -625,6 +635,36 @@ fn assigned_helper_of_another_size_is_resized() {
             assert!(near(1, 2) && near(62, 246), "{n}: {row:?}");
         }
     }
+}
+
+/// Note NS18: a helper larger than the colour target enlarges it, and the plan says so once, as a Warning that names
+/// both sizes.
+#[test]
+fn a_larger_helper_raises_fill_colour_upscaled() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    ImageBuffer::from_pixel(128, 128, Luma([255u8]))
+        .save(at(d.path(), "x_opacity.png"))
+        .unwrap();
+    toml(d.path(), OPACITY_ASSIGNED);
+    let p = plan(d.path(), Target::Cs, &RGBA8);
+    let j = job(&p, "x.png");
+    let up: Vec<_> = j
+        .warnings
+        .iter()
+        .filter(|w| w.code == engine::codes::Code::FillColourUpscaled)
+        .collect();
+    assert_eq!(up.len(), 1, "{:?}", j.warnings);
+    assert_eq!(up[0].code.severity(), engine::codes::Severity::Warning);
+    assert!(
+        up[0].message.contains("from 64x64 to 128x128"),
+        "{}",
+        up[0].message
+    );
+    assert!(j
+        .warnings
+        .iter()
+        .all(|w| w.code != engine::codes::Code::PackSourceResized));
 }
 
 /// Smallest red code of mip 0 of a written DDS.
