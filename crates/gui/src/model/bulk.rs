@@ -1203,19 +1203,33 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
 /// The members of sets `set_keys` (in that order, then member order) whose slot is `kind`; `None` is every member.
 pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> Vec<String> {
     let views = super::sets::views(m);
+    let by_key = views_by_key(&views);
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<String> = vec![];
     for s in set_keys {
-        let Some(v) = views.iter().find(|v| &v.key == s) else {
+        let Some(v) = by_key.get(s.as_str()) else {
             continue;
         };
         for k in &v.members {
             let fits = kind.is_none() || m.item(k).and_then(super::sets::slot_of) == kind;
-            if fits && !out.contains(k) {
+            if fits && seen.insert(k.as_str()) {
                 out.push(k.clone());
             }
         }
     }
     out
+}
+
+/// The views by key, the first of a key winning as a linear `find` would; callers walk their own key list, so the
+/// map's iteration order never reaches an output.
+fn views_by_key(
+    views: &[super::sets::SetView],
+) -> std::collections::HashMap<&str, &super::sets::SetView> {
+    let mut map = std::collections::HashMap::with_capacity(views.len());
+    for v in views {
+        map.entry(v.key.as_str()).or_insert(v);
+    }
+    map
 }
 
 /// "1 texture", "3 textures".
@@ -1851,17 +1865,18 @@ pub struct KindChip {
 /// Members without a slot (raw packing sources, sub-types without a card) are under All only.
 pub fn kind_chips(m: &AppModel, set_keys: &[String]) -> Vec<KindChip> {
     let views = super::sets::views(m);
+    let by_key = views_by_key(&views);
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<String> = vec![];
     let mut by_kind: Vec<(SlotKind, Vec<String>, usize)> =
         SlotKind::ALL.into_iter().map(|k| (k, vec![], 0)).collect();
     for s in set_keys {
-        let Some(v) = views.iter().find(|v| &v.key == s) else {
+        let Some(v) = by_key.get(s.as_str()) else {
             continue;
         };
         let mut hit = vec![false; by_kind.len()];
         for k in &v.members {
-            if !seen.insert(k.clone()) {
+            if !seen.insert(k.as_str()) {
                 continue;
             }
             all.push(k.clone());
