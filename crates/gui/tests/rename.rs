@@ -1894,3 +1894,70 @@ fn a_new_alias_on_a_file_with_two_keys_takes_effect() {
         engine_reads(&m)
     );
 }
+
+/// Note NW2: a set with no entry of its own does not move its place in the order or its references onto an id that a
+/// set staying where it is has an entry for; the set moving onto the kept one is kept too, and both are named.
+#[test]
+fn a_chain_whose_end_has_an_entry_keeps_a_set_without_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = read_as_a_and_b(d.path());
+    set_level(&mut m, "landscape/a", 0.5);
+    m.edit_docs("stationary", None, true, |_, s| {
+        s.set_borrow("landscape/c", 2, Some("landscape/odd"));
+        s.set_order(&strs(&["landscape/a", "landscape/b", "landscape/c"]));
+    });
+    idle(&mut m);
+    refer_to(&mut m, "landscape/a", "landscape/b");
+    let before = (project_text(&m), sets_text(&m));
+    rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().order(),
+        ["landscape/a", "landscape/b", "landscape/c"]
+    );
+    assert_eq!(sets_text(&m), before.1);
+    for id in ["landscape/a:", "landscape/b:"] {
+        assert!(
+            m.messages
+                .entries()
+                .any(|e| e.text.starts_with(id) && e.text.contains("kept under the old id")),
+            "{id}"
+        );
+    }
+    undo_restores(&mut m, before);
+}
+
+/// Note NW2: a created set keeps its id when its diffuse is read under another name, so its Also opt-out stays, from
+/// the rename dialog, Clear and the input name box.
+#[test]
+fn a_created_set_keeps_its_also_opt_out() {
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.edit_docs("created", None, true, |_, s| {
+        s.create_set(SET);
+        s.add_member(SET, ROCK);
+    });
+    idle(&mut m);
+    m.set_skip_also(SET, true);
+    idle(&mut m);
+    let kept = |m: &AppModel, what: &str| {
+        assert_eq!(set_id_of(m, ROCK), SET, "{what}: the created set stays");
+        assert!(m.also_skipped(SET), "{what}: {}", project_text(m));
+    };
+    kept(&m, "premise");
+    m.click_item(ROCK, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(ROCK.into(), "landscape/b.png".into());
+    assert!(m.apply_rename());
+    idle(&mut m);
+    kept(&m, "rename");
+    assert!(m.clear_input_alias(&[ROCK.into()]));
+    idle(&mut m);
+    kept(&m, "clear");
+    m.set_input_name(SET, "textures/landscape/b").unwrap();
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/b.png"));
+    kept(&m, "input name");
+}

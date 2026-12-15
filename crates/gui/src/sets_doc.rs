@@ -2209,16 +2209,18 @@ impl SetsDoc {
     }
 
     /// `retarget_autos` for one set. Notes HF4, HS13: here the order, borrows and membership follow the set even when
-    /// its entry stays (one is already at `to`), so the set never silently leaves its group or the order.
-    pub fn retarget_auto(&mut self, from: &str, to: &str) {
+    /// its entry stays (one is already at `to`), so the set never silently leaves its group or the order. Returns what
+    /// `retarget_autos` does.
+    pub fn retarget_auto(&mut self, from: &str, to: &str) -> SetMoves {
         if self.read_only() || same_id(from, to) {
-            return;
+            return vec![];
         }
-        let pair = [(from.to_string(), to.to_string())];
+        let pair = vec![(from.to_string(), to.to_string())];
         if self.retarget_moves(&pair) == [Retarget::Stays] {
             self.rename_refs(&pair);
+            pair
         } else {
-            self.retarget_autos(&pair);
+            self.retarget_autos(&pair)
         }
     }
 
@@ -2227,10 +2229,12 @@ impl SetsDoc {
     /// `renamed_from = to`; an entry under the automatic id itself takes the new id, with every reference to it
     /// (`rename_refs`); with no entry the references alone move (Notes HF4, HS13). Created sets are never touched.
     /// Note NW2: all pairs move at once, judged against the document as it is now, so a chain (`a -> b`, `b -> c`) or
-    /// a swap moves each set once; a pair `split_retargets` keeps moves nothing.
-    pub fn retarget_autos(&mut self, pairs: &[(String, String)]) {
+    /// a swap moves each set once; a pair `split_retargets` keeps moves nothing. Returns the pairs whose set now has
+    /// the new id, for what names sets elsewhere (the Also opt-outs): not a created or user-named set, which keeps its
+    /// id.
+    pub fn retarget_autos(&mut self, pairs: &[(String, String)]) -> SetMoves {
         if self.read_only() {
-            return;
+            return vec![];
         }
         let moves = self.retarget_moves(pairs);
         // Every table is found by its id before any id changes.
@@ -2260,7 +2264,7 @@ impl SetsDoc {
         // Before the ids: a borrow is written into the table of its entry's id.
         self.rename_refs(&refs);
         if writes.is_empty() {
-            return;
+            return refs;
         }
         for (i, m, to) in writes {
             let t = self.tables_mut().get_mut(i).expect("index in range");
@@ -2277,11 +2281,12 @@ impl SetsDoc {
             }
         }
         self.f.touch();
+        refs
     }
 
-    /// Note NW2: `pairs` split into those `retarget_autos` moves and those it keeps, each in order. A set with an
-    /// entry is kept when an entry holds its new id, unless that entry leaves it in this batch, or when an earlier
-    /// moving pair takes the id. The id of a kept set stays taken, so a set moving onto it is kept too.
+    /// Note NW2: `pairs` split into those `retarget_autos` moves and those it keeps, each in order. A set is kept, with
+    /// an entry of its own or without, when an entry holds its new id, unless that entry leaves it in this batch, or
+    /// when an earlier moving pair takes the id. The id of a kept set stays taken, so a set moving onto it is kept too.
     pub(crate) fn split_retargets(&self, pairs: SetMoves) -> (SetMoves, SetMoves) {
         let moves = self.retarget_moves(&pairs);
         let (kept, moving): (Vec<_>, Vec<_>) = pairs
@@ -2331,11 +2336,10 @@ impl SetsDoc {
                 let held = holder == Some(&Retarget::Stays);
                 let keep = match &moves[i] {
                     Retarget::Stays => continue,
-                    Retarget::Entry => {
+                    Retarget::Entry | Retarget::References => {
                         held || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
                             || claimed.contains(to.as_str())
                     }
-                    Retarget::References => held,
                     Retarget::Named(_) | Retarget::Nothing => false,
                 };
                 if keep {
@@ -3162,7 +3166,12 @@ mod tests {
                     s.rename_set("a/renamed", "a/again")
                 }),
             ),
-            ("retarget_auto", Box::new(|s| s.retarget_auto("a/x", "a/y"))),
+            (
+                "retarget_auto",
+                Box::new(|s| {
+                    s.retarget_auto("a/x", "a/y");
+                }),
+            ),
             ("delete_set", Box::new(|s| s.delete_set("c/z", &[]))),
             ("add_section", Box::new(|s| s.add_section(&Settings::new()))),
             ("set_json_name", Box::new(|s| s.set_json_name(Some("n")))),

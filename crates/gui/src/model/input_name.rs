@@ -319,9 +319,8 @@ impl AppModel {
             }
             if let Some((from, to)) = &plan.retarget {
                 m.edit_docs(&label, None, true, |p, d| {
-                    d.retarget_auto(from, to);
                     // T34: the Also export opt-out follows the automatic id, as `rename_set` does.
-                    p.rename_skip_also(from, to);
+                    p.rename_skips_also(&d.retarget_auto(from, to));
                 });
             }
         });
