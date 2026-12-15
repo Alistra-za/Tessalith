@@ -1463,7 +1463,7 @@ fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mu
         (None, r)
     });
     let ticked = match &cx.edit_off {
-        Some(why) => ticked.on_disabled_hover_text(why),
+        Some(why) => super::disabled_reason(ticked, why),
         None => ticked,
     };
     if ticked.changed() {
@@ -2094,7 +2094,7 @@ pub(super) fn waiting_button(
 ) -> egui::Response {
     let r = ui.add_enabled(off.is_none(), egui::Button::new(text).small());
     match off {
-        Some(why) => r.on_disabled_hover_text(why),
+        Some(why) => super::disabled_reason(r, why),
         None => r,
     }
 }
@@ -2659,7 +2659,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     "Leave the DDS file as it is again: it is not written to the export.",
                 );
             let r = match &edit_off {
-                Some(why) => r.on_disabled_hover_text(why),
+                Some(why) => super::disabled_reason(r, why),
                 None => r,
             };
             if r.clicked() {
@@ -2706,7 +2706,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
                     .on_hover_text(hover);
                 let r = match &reencode_off {
-                    Some(why) => r.on_disabled_hover_text(why),
+                    Some(why) => super::disabled_reason(r, why),
                     None => r,
                 };
                 if r.clicked() {

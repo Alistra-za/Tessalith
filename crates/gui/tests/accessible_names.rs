@@ -717,6 +717,54 @@ fn every_input_has_a_name_in_the_open_texture_groups() {
     audit_names(&h, "bulk normals groups open");
 }
 
+/// A control the settings panel draws off says why on hover, and to AccessKit as its description: egui's disabled
+/// tooltip sets none. `waiting_button` while a plan is in flight (bulk normals' green buttons) and the Settings tab's
+/// "Export without review" while `sdc-project.toml` takes no edit.
+#[test]
+fn settings_disabled_buttons_carry_their_reason_as_a_description() {
+    let d = tempfile::tempdir().unwrap();
+    let g = d.path().join("textures/g");
+    std::fs::create_dir_all(&g).unwrap();
+    for n in ["a_n.png", "b_n.png"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+            .save(g.join(n))
+            .unwrap();
+    }
+    let mut m = opened(d.path());
+    for k in ["g/a_n.png", "g/b_n.png"] {
+        m.decide(
+            k,
+            sdc_gui::model::Answer::Subtype(engine::config::Subtype::Normal),
+        );
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.select_item("g/a_n.png");
+    m.click_item("g/b_n.png", true, false);
+    assert!(m.in_bulk(), "premise: two normals selected");
+    open_texture_groups(&mut m);
+    m.hold_plan_results = true;
+    m.set_field("g/a_n.png", "resize", serde_json::json!("half"));
+    let why = m.fix_off().expect("the edit left a plan in flight");
+    let mut h = tall_harness(m);
+    h.run();
+    let green = h.get_by_label("Treat as OpenGL (flip green)");
+    assert!(green.accesskit_node().is_disabled());
+    assert_eq!(green.accesskit_node().description(), Some(why));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let root = m.root.clone().unwrap();
+    std::fs::write(root.join("sdc-project.toml"), "[[sets]\nbroken").unwrap();
+    m.reload_documents();
+    let why = m.sets_read_only_reason().expect("premise: read-only");
+    m.open_settings_tab();
+    let mut h = harness(m);
+    h.run();
+    let box_ = h.get_by_role_and_label(Role::CheckBox, "Export without review");
+    assert!(box_.accesskit_node().is_disabled());
+    assert_eq!(box_.accesskit_node().description(), Some(why));
+}
+
 /// The Files tab's bar while an export runs (`drawer.rs`): a `ProgressIndicator`, which kittest's check does not
 /// cover. A held `running` stands in for the export, as in `also_export.rs`.
 #[test]

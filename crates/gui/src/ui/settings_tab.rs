@@ -146,7 +146,7 @@ pub(super) fn opt_out_checkbox(
     let mut on = model.export_without_review();
     let r = ui.add_enabled(off.is_none(), egui::Checkbox::new(&mut on, text));
     let r = match &off {
-        Some(why) => r.on_disabled_hover_text(why),
+        Some(why) => super::disabled_reason(r, why),
         None => r.on_hover_text(hover),
     };
     r.changed().then_some(on)
