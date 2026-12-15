@@ -80,6 +80,71 @@ fn only_a_path_in_the_open_folder_has_the_button_and_a_click_asks_for_it() {
     );
 }
 
+fn report(paths: &[&str]) -> Option<render3d::LoadReport> {
+    Some(render3d::LoadReport {
+        missing_textures: paths.iter().map(|p| p.to_string()).collect(),
+        ..Default::default()
+    })
+}
+
+/// Both 3D panels, in `route_3d`'s order.
+fn panels(app: &mut sdc_gui::app::SdcApp) -> [&mut sdc_gui::model::viewport3d::Viewport3d; 2] {
+    [&mut app.meshes.v3, &mut app.state.set3d.v3]
+}
+
+#[test]
+fn missing_links_follow_the_items_and_the_list() {
+    use sdc_gui::app::SdcApp;
+    use sdc_gui::model::nav::ITEM_LOOKUPS;
+    const NONE: &str = "textures/none.dds";
+    let d = tempfile::tempdir().unwrap();
+    let mut app = SdcApp::new(opened(d.path()));
+    let ctx = eframe::egui::Context::default();
+    for v in panels(&mut app) {
+        v.report = report(&[PATH, NONE]);
+    }
+    app.route_3d(&ctx);
+    for v in panels(&mut app) {
+        assert_eq!(
+            v.missing_items,
+            [Some("landscape/leaf.png".to_string()), None]
+        );
+    }
+    // Nothing changed: the lookups are not run again.
+    let before = ITEM_LOOKUPS.get();
+    app.route_3d(&ctx);
+    app.route_3d(&ctx);
+    assert_eq!(
+        ITEM_LOOKUPS.get(),
+        before,
+        "an unchanged frame looked paths up"
+    );
+    // An item for the second path appears (announced, as every real change is).
+    let mut extra = app.model.item("landscape/leaf.png").unwrap().clone();
+    extra.key = "other/none.png".into();
+    extra.job.as_mut().unwrap().game_path = NONE.into();
+    app.model.items.push(extra);
+    app.model.invalidate_views();
+    app.route_3d(&ctx);
+    for v in panels(&mut app) {
+        assert_eq!(
+            v.missing_items,
+            [
+                Some("landscape/leaf.png".to_string()),
+                Some("other/none.png".to_string())
+            ]
+        );
+    }
+    // The report's list changes.
+    for v in panels(&mut app) {
+        v.report = report(&[NONE]);
+    }
+    app.route_3d(&ctx);
+    for v in panels(&mut app) {
+        assert_eq!(v.missing_items, [Some("other/none.png".to_string())]);
+    }
+}
+
 #[test]
 fn open_in_textures_switches_the_view_selects_and_reveals_the_texture() {
     use sdc_gui::app::SdcApp;

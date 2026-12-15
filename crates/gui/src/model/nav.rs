@@ -7,6 +7,12 @@ use super::view::Channel;
 use super::{AppModel, Selection, ViewKey};
 use std::sync::Arc;
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// Tests: how many times `item_for_game_path` ran on this thread.
+    pub static ITEM_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The palette lists at most this many results.
 pub const PALETTE_CAP: usize = 200;
 
@@ -178,8 +184,10 @@ impl AppModel {
 
     /// A texture or set picked in the palette: the same as clicking it, and its column scrolls to it.
     /// The item in the open folder whose game path is `norm` (a mesh's texture path, any case, extension ignored).
-    /// shortcut: a linear scan, called per frame only for the 3D panel's missing paths; index it if that list grows.
+    /// shortcut: a linear scan, called only when a 3D panel's missing paths or the items change; index it if that list grows.
     pub fn item_for_game_path(&self, norm: &str) -> Option<String> {
+        #[cfg(feature = "test-hooks")]
+        ITEM_LOOKUPS.with(|n| n.set(n.get() + 1));
         fn stem(p: &str) -> &str {
             match p.rfind('.') {
                 Some(i) if !p[i..].contains('/') => &p[..i],

@@ -66,6 +66,8 @@ pub struct SdcApp {
     /// A close that `logic` held because its poll ended a job: the next `ui` does that job's follow-up work, then
     /// closes if nothing holds the close (Note IQ4, ruling C11).
     close_wanted: bool,
+    /// Per 3D panel (meshes, set), the missing texture paths and `items_rev` its `missing_items` were built for.
+    missing_for: [(Vec<String>, u64); 2],
     /// Test seam (the UI driver, Note HM3): `Some` records Explorer requests instead of spawning explorer.exe.
     #[cfg(feature = "test-hooks")]
     pub shell_log: Option<Vec<crate::model::shell::ShellRequest>>,
@@ -105,6 +107,7 @@ impl SdcApp {
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
             close_wanted: false,
+            missing_for: [(vec![], u64::MAX), (vec![], u64::MAX)],
             model,
             meshes,
             archives,
@@ -238,16 +241,24 @@ impl SdcApp {
             }
         }
         let model = &mut self.model;
-        for v in [&mut self.meshes.v3, &mut self.state.set3d.v3] {
+        let rev = model.items_rev();
+        for (v, key) in [&mut self.meshes.v3, &mut self.state.set3d.v3]
+            .into_iter()
+            .zip(&mut self.missing_for)
+        {
             let missing = v
                 .report
                 .as_ref()
                 .map_or(&[][..], |r| &r.missing_textures[..]);
-            v.missing_items = missing
-                .iter()
-                .take(crate::ui::viewport3d::MAX_LISTED)
-                .map(|p| model.item_for_game_path(p))
-                .collect();
+            let listed = missing.iter().take(crate::ui::viewport3d::MAX_LISTED);
+            // Runs every frame: the check allocates nothing; the list is copied only on a miss.
+            if key.1 != rev || !listed.clone().eq(key.0.iter()) {
+                v.missing_items = listed
+                    .clone()
+                    .map(|p| model.item_for_game_path(p))
+                    .collect();
+                *key = (listed.cloned().collect(), rev);
+            }
             if let Some(k) = v.show_in_textures.take() {
                 crate::ui::header::set_meshes_view(ctx, false);
                 model.palette_pick(&crate::model::nav::Pick::Texture(k));
