@@ -823,6 +823,71 @@ fn palette_search(h: &mut app_harness::H, query: &str) {
     h.run_steps(2);
 }
 
+/// Double-clicks the first word of the Archives page's heading, which selects it as label text.
+fn select_the_heading(h: &mut app_harness::H) {
+    use eframe::egui::text_selection::LabelSelectionState;
+    let r = app_harness::rect_of(h, sdc_gui::ui::archives::DROP_HEADING);
+    let at = egui::pos2(r.min.x + 4.0, r.center().y);
+    h.hover_at(at);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    h.run_steps(2);
+    h.remove_cursor();
+    h.run_steps(2);
+    assert!(
+        h.ctx.plugin::<LabelSelectionState>().lock().has_selection(),
+        "premise: the heading's first word is selected"
+    );
+}
+
+/// The texts the last frame put on the clipboard.
+fn copied_texts(h: &app_harness::H) -> Vec<String> {
+    h.output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Note NX2: one Ctrl+C puts one text on the clipboard, the focused field's, though a heading is still selected.
+#[test]
+fn copying_from_a_text_field_wins_over_a_selected_label() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    select_the_heading(&mut h);
+    palette_search(&mut h, "rock");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["rock"]);
+}
+
+/// The guard of the test above: with no field focused, Ctrl+C still copies the selected label.
+#[test]
+fn copying_with_no_field_focused_copies_the_selected_label() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    select_the_heading(&mut h);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["Drop"]);
+}
+
 /// The project's edited document, as a test reads it.
 fn project_text(m: &AppModel) -> String {
     std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc.toml")).unwrap_or_default()
