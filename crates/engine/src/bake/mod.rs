@@ -247,12 +247,12 @@ impl BakeJob {
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
     pub fn load_lengths(&self) -> Result<LengthPyramid, String> {
         let (img, info) = crate::load::load_image(&self.normal).map_err(|e| e.to_string())?;
-        lengths_from(
+        Ok(lengths_from(
             img,
             crate::ops::SourceTransfer::of(&info),
             &self.normal_profile,
             self.fit,
-        )
+        ))
     }
 
     /// Peak bytes the bake holds, for `--mem-budget` admission (DECISIONS R4, Task 7 review I2): the `_n`'s
@@ -286,15 +286,15 @@ pub fn lengths_from(
     transfer: crate::ops::SourceTransfer,
     normal_profile: &Profile,
     fit: Option<(u32, u32)>,
-) -> Result<LengthPyramid, String> {
+) -> LengthPyramid {
     let mut work = crate::ops::preprocess_with(img, normal_profile, transfer);
     for px in &mut work.img.px {
         crate::mips::normalize_base_direction(px, work.domain, normal_profile.mips.normal_base);
     }
-    Ok(match fit {
+    match fit {
         Some(member) => LengthPyramid::fitted(&work.img, member),
         None => LengthPyramid::build(&work.img),
-    })
+    }
 }
 
 /// `load::load_image`'s peak on `path`, from its header: [`BakeJob::peak_bytes`] of its size and decoded texel width.
@@ -422,7 +422,7 @@ mod tests {
             img
         };
         let bake = |img, member, fit| {
-            let lengths = lengths_from(img, crate::ops::SourceTransfer::Stored, &p, fit).unwrap();
+            let lengths = lengths_from(img, crate::ops::SourceTransfer::Stored, &p, fit);
             NormalVariance::new(lengths, member, 0.25).unwrap()
         };
         let add = |l: f64| 0.5 * (1.0 - l * l) / (3.0 * l - l.powi(3));

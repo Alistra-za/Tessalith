@@ -847,8 +847,7 @@ pub(crate) mod tests {
         let mut normal = profile(Subtype::PbrNormal);
         normal.mips.normal_base = NormalBase::Keep;
         let lengths =
-            crate::bake::lengths_from(img, crate::ops::SourceTransfer::Stored, &normal, None)
-                .unwrap();
+            crate::bake::lengths_from(img, crate::ops::SourceTransfer::Stored, &normal, None);
         let external = NormalVariance::new(lengths, (4, 4), 0.25).unwrap();
         for (level, x, want) in [(1, 0, 0.0_f64), (1, 1, 0.019647), (2, 0, 0.009906)] {
             let add = f64::from(external.add_at(level, x, 0));
