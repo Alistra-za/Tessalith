@@ -987,6 +987,8 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
 /// Everything a group's rows need besides the group name.
 pub struct Ctx<'a> {
     pub key: &'a str,
+    /// `model.folder_epoch`: state kept per texture key does not carry into another folder.
+    pub epoch: u64,
     pub job: &'a ResolvedJob,
     pub target: Target,
     pub busy: bool,
@@ -2219,11 +2221,13 @@ fn subtype_decision(
     actions: &mut Vec<Action>,
 ) {
     ui.label("What kind of texture is this?");
-    let id = egui::Id::unique(("confirm-subtype", cx.key));
-    let seed = suggested.unwrap_or(cx.job.profile.subtype);
-    let mut chosen = seeded_choice(ui.data(|d| d.get_temp(id)), seed);
+    // Only a click in the combo or on a likely type is a pick; without one the combo follows the suggestion, and a
+    // pick belongs to this folder's texture (Note NW12).
+    let id = egui::Id::unique(("confirm-subtype", cx.epoch, cx.key));
+    let mut pick: Option<Subtype> = ui.data(|d| d.get_temp(id)).flatten();
+    let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
-        chosen = st;
+        (pick, chosen) = (Some(st), st);
         actions.push(Action::DecideAndAdvance(Answer::Subtype(st)));
     }
     let mut controls = |ui: &mut egui::Ui| {
@@ -2234,8 +2238,12 @@ fn subtype_decision(
                 for (heading, members) in offered_groups(cx.target, grass) {
                     ui.label(egui::RichText::new(heading).weak());
                     for st in members {
-                        ui.selectable_value(&mut chosen, st, subtype_label(st))
+                        let r = ui
+                            .selectable_value(&mut chosen, st, subtype_label(st))
                             .on_hover_text(type_hover(st));
+                        if r.clicked() {
+                            pick = Some(st);
+                        }
                     }
                 }
             })
@@ -2267,17 +2275,7 @@ fn subtype_decision(
     if confirm {
         actions.push(Action::DecideAndAdvance(Answer::Subtype(chosen)));
     }
-    ui.data_mut(|d| d.insert_temp(id, (seed, chosen)));
-}
-
-/// The combo's type: what the user holds, else `seed`. `stored` is `(the seed when it was stored, the choice)`; a
-/// choice still equal to an older seed was never the user's, so a later suggestion replaces it (Note NW12).
-fn seeded_choice(stored: Option<(Subtype, Subtype)>, seed: Subtype) -> Subtype {
-    match stored {
-        Some((old, chosen)) if old != seed && chosen == old => seed,
-        Some((_, chosen)) => chosen,
-        None => seed,
-    }
+    ui.data_mut(|d| d.insert_temp(id, pick));
 }
 
 /// One line per packed channel, from the job's `pack.r` … `pack.a` provenance, under the Channels header.
@@ -2684,6 +2682,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             };
             let cx = Ctx {
                 key,
+                epoch: model.folder_epoch,
                 job,
                 target,
                 busy,
@@ -2766,7 +2765,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 .any(|d| matches!(d, Decision::Subtype { .. }));
             first_screen(ui, &cx, &pc.views, tick.as_ref(), !asks_type, &mut actions);
             if let Some(size) = size {
-                size_line(ui, size, model.dims_pending());
+                size_line(ui, size, model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
             }
             // Panel order is `PanelGroup::ALL`; Sources is drawn last, after this closure (a jobless texture has it too).
@@ -2900,7 +2899,6 @@ fn size_unknown_text(pending: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Subtype::{Diffuse as A, GenericData as C, Normal as B};
 
     #[test]
     fn the_size_line_says_reading_while_sizes_are_pending() {
@@ -2908,19 +2906,6 @@ mod tests {
         assert_eq!(
             size_unknown_text(false),
             "Output size unknown: the source size could not be read."
-        );
-    }
-
-    #[test]
-    fn a_later_suggestion_replaces_a_choice_the_user_never_made() {
-        assert_eq!(seeded_choice(None, B), B);
-        assert_eq!(seeded_choice(Some((A, A)), B), B, "left on the old seed");
-        assert_eq!(seeded_choice(Some((A, C)), B), C, "the user picked C");
-        assert_eq!(seeded_choice(Some((A, A)), A), A);
-        assert_eq!(
-            seeded_choice(Some((B, C)), B),
-            C,
-            "a pick equal to the new seed stays"
         );
     }
 }

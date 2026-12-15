@@ -1941,6 +1941,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                     let forced = std::collections::BTreeSet::new();
                     let cx = Ctx {
                         key: "k",
+                        epoch: 0,
                         job,
                         target: Target::Cs,
                         busy: false,

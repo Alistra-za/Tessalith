@@ -362,4 +362,21 @@ impl AppModel {
     pub fn dims_pending(&self) -> bool {
         self.sizes.running || !self.sizes.pending.is_empty()
     }
+
+    /// The source of item `key` is waiting for, or in, a header job (a size that failed to read is neither).
+    pub fn dims_pending_for(&self, key: &str) -> bool {
+        let c = &self.sizes;
+        if !self.dims_pending() {
+            return false;
+        }
+        let Some(job) = self.item(key).and_then(|i| i.job.as_ref()) else {
+            return false;
+        };
+        let stamp = job.source.map(|s| (s.size, s.mtime_ns));
+        // No key is built: this runs every frame the line shows.
+        c.pending
+            .iter()
+            .chain(&c.inflight)
+            .any(|(p, s)| *p == job.input && *s == stamp)
+    }
 }
