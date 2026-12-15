@@ -230,17 +230,9 @@ pub fn check_names(cfg: &ExportConfig, project: &str) -> Result<(), String> {
 
 /// I1: a plan-time error job of a derived output: a derive recipe's (`recipe:<kind>`) on a member of a PBR set.
 fn derive_error(j: &ResolvedJob, members: &BTreeSet<&Path>) -> bool {
-    const KINDS: [DeriveKind; 6] = [
-        DeriveKind::VanillaDiffuse,
-        DeriveKind::CmDiffuse,
-        DeriveKind::LegacyN,
-        DeriveKind::CmM,
-        DeriveKind::EnvM,
-        DeriveKind::GrassStack,
-    ];
     matches!(j.status, JobStatus::Error { .. })
         && members.contains(j.input.as_path())
-        && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(id)) if KINDS.iter().any(|k| k.id() == id))
+        && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(id)) if DeriveKind::ALL.iter().any(|k| k.id() == id))
 }
 
 /// A set the Vanilla plan skipped whole (`DERIVE-DDS-SOURCE`, `DERIVE-NO-ALBEDO`), read before the plan runs: one

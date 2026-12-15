@@ -134,6 +134,16 @@ pub enum DeriveKind {
 }
 
 impl DeriveKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [DeriveKind; 6] = [
+        DeriveKind::VanillaDiffuse,
+        DeriveKind::CmDiffuse,
+        DeriveKind::LegacyN,
+        DeriveKind::CmM,
+        DeriveKind::EnvM,
+        DeriveKind::GrassStack,
+    ];
+
     pub fn id(self) -> &'static str {
         match self {
             DeriveKind::VanillaDiffuse => "vanilla_diffuse",
@@ -220,5 +230,36 @@ impl DeriveJob {
             }
         }
         crate::manifest::sha256_json(&j).expect("a DeriveJob serialises")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pin: `ALL` lists every variant once. The exhaustive `match` stops compiling when a variant is added, which
+    /// is the cue to extend `ALL`.
+    #[test]
+    fn derive_kind_all_lists_every_variant_once() {
+        let index = |k: DeriveKind| match k {
+            DeriveKind::VanillaDiffuse => 0,
+            DeriveKind::CmDiffuse => 1,
+            DeriveKind::LegacyN => 2,
+            DeriveKind::CmM => 3,
+            DeriveKind::EnvM => 4,
+            DeriveKind::GrassStack => 5,
+        };
+        assert_eq!(DeriveKind::ALL.map(index), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            DeriveKind::ALL.map(DeriveKind::id),
+            [
+                "vanilla_diffuse",
+                "cm_diffuse",
+                "legacy_n",
+                "cm_m",
+                "env_m",
+                "grass_stack"
+            ]
+        );
     }
 }
