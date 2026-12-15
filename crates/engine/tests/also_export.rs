@@ -1907,6 +1907,35 @@ fn a_textures_root_notes_none_of_its_own_files() {
     assert!(all.iter().all(|f| f.starts_with("textures/")), "{all:?}");
 }
 
+/// Notes NS20, HQ1: a project opened inside `textures` keeps each phase's manifest under that phase's output root, below
+/// its folder, so the twin's record is found there: the plain set is copied, then kept with an older twin. Catches a
+/// record looked up in the outer folder: both files are encoded on their own.
+#[test]
+fn a_project_inside_textures_copies_and_keeps_its_twins() {
+    for below in ["textures", "textures/clutter"] {
+        let (_d, m, loc) = project(cup);
+        let root = m.join(below);
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let s = also(request(&root, &loc), &sp).0.unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!((s.copied, v.converted), (2, 0), "{below}: {s:#?}");
+        // The project is named after the opened folder.
+        let name = root.file_name().unwrap().to_str().unwrap();
+        let key = CUP.strip_prefix(&format!("{below}/")).unwrap();
+        for folder in ["PBR", "Vanilla"] {
+            age(&loc.join(format!("{name} {folder}")).join(below), key);
+        }
+        let s = also(request(&root, &loc), &sp).0.unwrap();
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(phase(&s, Phase::Pbr).kept_older_encode, 1, "{s:#?}");
+        assert_eq!(
+            (v.converted, v.kept_older_encode),
+            (0, 1),
+            "{below}: {s:#?}"
+        );
+    }
+}
+
 // ---- Note LY: a copy publishes through `publish`, so it never replaces a file it cannot show is its own ----
 
 const CUP_N: &str = "textures/clutter/cup_n.dds";

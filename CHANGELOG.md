@@ -42,6 +42,7 @@
 - Review now lists a JSON path that is a link as a link even when the file behind it already has the right content, because the export never writes through a link.
 - When a helper you assigned is larger than its colour map, the colour map is enlarged to match, and that is now a warning (`FILL-COLOUR-UPSCALED`) instead of a quiet note. The file itself is the same.
 - With Also export, a run without `--ev` now keeps a Vanilla copy when it keeps the older PBR file it was copied from; before, it encoded the Vanilla file again. A Vanilla file you changed by hand is still listed as not written.
+- With Also export, a project opened at or inside its `textures` folder now gets its plain Vanilla files copied from the PBR folder when the two match, as other projects do. Before, Tessalith encoded each of them a second time.
 - `sdc dilate` now fills a file with no known suffix, such as `rock.png` or `rock_x.png`, as colour instead of raw data. The new `--kind colour|normal|data` sets the kind for every input, and the output line says how each file was filled.
 
 ## 3.4.1

@@ -1083,7 +1083,10 @@ fn run_phases(
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
     let pbr_root = &folders[0];
-    let pbr_records = Manifest::at(pbr_root).read().unwrap_or_default();
+    // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
+    // `textures` puts below the phase's folder.
+    let pbr_out = &pbr_req.output_root;
+    let pbr_records = Manifest::at(pbr_out).read().unwrap_or_default();
     let encoders = EncoderVersions::current(crate::encode::Bc7Route::Std);
     let bc6h = crate::manifest::Bc6hMaxNames::current();
     let mut by_input: BTreeMap<&Path, Vec<&ResolvedJob>> = BTreeMap::new();
@@ -1113,7 +1116,7 @@ fn run_phases(
                     .find(|t| same_identity(t, pbr_root, &j, &folders[1]))
             })
             .and_then(|t| {
-                let e = output_record(&pbr_records, pbr_root, &t.output)?;
+                let e = output_record(&pbr_records, pbr_out, &t.output)?;
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record, which the run judges against the twin's job
