@@ -1812,14 +1812,7 @@ impl SetsDoc {
             .unwrap_or_default()
     }
     pub fn set_auto_skin(&mut self, keys: &BTreeMap<String, String>) {
-        let mut t = toml_edit::InlineTable::new();
-        for (k, v) in keys {
-            t.insert(k.as_str(), Value::from(v.as_str()));
-        }
-        self.set_project(
-            "auto_skin",
-            (!keys.is_empty()).then_some(Value::InlineTable(t)),
-        );
+        self.set_project("auto_skin", shas_value(keys));
     }
 
     /// Note JS5 (N-17, N-27): the tangent-space normal sub-types Tessalith wrote, each with the word it wrote
@@ -3354,6 +3347,25 @@ mod tests {
 
     fn side_file(s: &SetsDoc) -> Json {
         serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap()
+    }
+
+    /// `[project] auto_skin` is an inline table of the keys in map order, a quote and a backslash escaped in a key;
+    /// an empty map removes it.
+    #[test]
+    fn set_auto_skin_writes_the_same_inline_table() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let keys = BTreeMap::from([
+            ("a/first.png".to_string(), "11".to_string()),
+            (r#"b/se"c\ond.png"#.to_string(), "22".to_string()),
+        ]);
+        s.set_auto_skin(&keys);
+        assert_eq!(
+            s.text(),
+            "[project]\nauto_skin = { \"a/first.png\" = \"11\", 'b/se\"c\\ond.png' = \"22\" }\n"
+        );
+        s.set_auto_skin(&BTreeMap::new());
+        assert!(!s.text().contains("auto_skin"), "{}", s.text());
     }
 
     /// Note DU1: a set with `x.png` and `k.png` in each of `add`, `remove` and `share`.
