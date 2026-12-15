@@ -1027,12 +1027,15 @@ impl Profile {
     /// Never on for other policies, even with `mips.coverage = on` (spec §5.5: blended alpha keeps box-averaged
     /// opacity), except `blend` on a BC1 with `encoder.bc1_alpha`: its 1-bit alpha is a cutout (Note FM).
     pub fn coverage_enabled(&self) -> bool {
-        self.mips.coverage != CoverageMode::Off
-            && match self.alpha.policy {
-                AlphaPolicy::Cutout | AlphaPolicy::CutoutBlend => true,
-                AlphaPolicy::Blend => self.bc1_one_bit_alpha(),
-                AlphaPolicy::Data | AlphaPolicy::Remove => false,
-            }
+        self.mips.coverage != CoverageMode::Off && self.alpha_tested()
+    }
+    /// The alpha is a cutout: `cutout` and `cutout_blend`, and `blend` on a BC1 with 1-bit alpha (Note FM).
+    pub fn alpha_tested(&self) -> bool {
+        match self.alpha.policy {
+            AlphaPolicy::Cutout | AlphaPolicy::CutoutBlend => true,
+            AlphaPolicy::Blend => self.bc1_one_bit_alpha(),
+            AlphaPolicy::Data | AlphaPolicy::Remove => false,
+        }
     }
     /// BC1 output with `encoder.bc1_alpha` on: the alpha is cut to 0 or 255 before encoding (Note FM).
     pub fn bc1_one_bit_alpha(&self) -> bool {
@@ -1351,6 +1354,35 @@ mod tests {
         p.format = Format::Bc7;
         p.alpha.policy = AlphaPolicy::Blend;
         assert!(!p.coverage_enabled(), "bc1_alpha is inert on BC7");
+    }
+
+    /// Pin: `alpha_tested` replaces two copies of the same match (`coverage_enabled`, `ev_scope`'s `cutout`).
+    #[test]
+    fn alpha_tested_matches_the_two_old_spellings() {
+        let reg = crate::presets::PresetRegistry::builtin().unwrap();
+        let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+        for (policy, bc1_alpha, format, want) in [
+            (AlphaPolicy::Cutout, false, Format::Bc7, true),
+            (AlphaPolicy::CutoutBlend, false, Format::Bc1, true),
+            (AlphaPolicy::Blend, true, Format::Bc1, true),
+            (AlphaPolicy::Blend, false, Format::Bc1, false),
+            (AlphaPolicy::Blend, true, Format::Bc7, false),
+            (AlphaPolicy::Data, true, Format::Bc1, false),
+            (AlphaPolicy::Remove, true, Format::Bc1, false),
+        ] {
+            p.alpha.policy = policy;
+            p.encoder.bc1_alpha = bc1_alpha;
+            p.format = format;
+            assert_eq!(p.alpha_tested(), want, "{policy:?} {bc1_alpha} {format:?}");
+            for mode in [CoverageMode::On, CoverageMode::Auto, CoverageMode::Off] {
+                p.mips.coverage = mode;
+                assert_eq!(
+                    p.coverage_enabled(),
+                    mode != CoverageMode::Off && want,
+                    "{policy:?} {bc1_alpha} {format:?} {mode:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -105,14 +105,7 @@ impl Property {
         match self {
             Property::Format(f) => p.format == *f,
             Property::Alpha => alpha(),
-            Property::Cutout => {
-                alpha()
-                    && match p.alpha.policy {
-                        AlphaPolicy::Cutout | AlphaPolicy::CutoutBlend => true,
-                        AlphaPolicy::Blend => p.bc1_one_bit_alpha(),
-                        AlphaPolicy::Data | AlphaPolicy::Remove => false,
-                    }
-            }
+            Property::Cutout => alpha() && p.alpha_tested(),
             Property::Mips => recorded.levels.is_none_or(|n| n > 1),
             Property::Rdo => recorded.rdo || crate::rdo::lambda(p).is_some(),
             Property::Subtype(s) => p.subtype == *s,
