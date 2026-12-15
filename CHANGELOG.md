@@ -60,6 +60,7 @@
   - **Match on this** stands beside the slot's name, and **Confirm** and **↺** stand under their dropdown.
 - **BC5 and RG8 on any normal of a PBR or Advanced Skin set**, the texture panel included. Picking one on a *Normal map* also makes it a *PBR normal*, in one undo step. It is not offered while the normal keeps varying alpha or a set with another shader shares it. Both need Community Shaders' `dev` build.
 - The **Format** lists of a texture show one uncompressed colour format: RGB8 when the alpha is dropped, RGBA8 when it is kept or the file is sRGB. A format you already chose stays listed.
+- An open **Format** list shows the bits per pixel of each format, such as "BC7 8 bpp" or "RGBA16F 64 bpp".
 - An empty slot 3 reads "Emissive" in a PBR set and "Skin" in an Advanced Skin set, and slot 8 of a PBR set reads "Subsurface / Coat diffuse".
 - New **Mark n shown as intended** button in **Problems**: marks every markable row in the filtered list, as one undo step.
 - A texture's *Undecided* box has a **Go to** button for the setting that fixes its blocking warning, and that group gets a red dot.

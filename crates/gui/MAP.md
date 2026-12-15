@@ -38,7 +38,7 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - Pickers, Explorer opens, Pack, Archives state: `src/model/picker.rs`, `shell.rs`, `pack.rs`, `archives.rs`.
 
 ### Texture panel, formats, fields
-- Allowed Format and tag choices in a texture's pickers: `src/model/fields.rs` `texture_encodings` (one texture: the set row and the texture panel), `format_choices` and `encoding_options` (a profile alone), `hides_format`; the hard grey-map rule: `src/model/format_rule.rs` `allowed`; the pair a bare format pick lands on (texture panel, Presets, bulk): `format_rule::pair_for`.
+- Allowed Format and tag choices in a texture's pickers: `src/model/fields.rs` `texture_encodings` (one texture: the set row and the texture panel), `format_choices` and `encoding_options` (a profile alone), `bpp_text` (the number beside each), `hides_format`; the hard grey-map rule: `src/model/format_rule.rs` `allowed`; the pair a bare format pick lands on (texture panel, Presets, bulk): `format_rule::pair_for`.
 - Why a field is locked, hidden or no-op: `src/model/fields.rs` `field_lock`, `hidden_reason`, `no_effect_reason`.
 - Which group a settings field sits in: `src/model/panel_groups.rs` `panel_group`.
 - Texture panel Format combo: `src/ui/settings_panel.rs` `format_editor` (BC6H lock via `format_option_lock`), row built by `field_row`; the Presets editor's Format row is in `src/ui/presets.rs`.

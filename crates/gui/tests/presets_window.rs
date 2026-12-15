@@ -1140,10 +1140,10 @@ fn presets_keep_the_srgb_unorm_choice() {
     h.get_by_role_and_label(Role::ComboBox, "Format").click();
     h.run();
     assert!(
-        h.query_by_label("BC1 · linear").is_none(),
+        h.query_by_label_contains("BC1 · linear").is_none(),
         "bare names only"
     );
-    h.get_by_label("BC1").click();
+    h.get_by_label("BC1 4 bpp").click();
     h.run();
     let field = |h: &mut egui_kittest::Harness<'_, AppModel>, f: &str| {
         h.state_mut().presets_model().field(Subtype::Diffuse, f)

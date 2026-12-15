@@ -770,7 +770,13 @@ fn field_row(
             &shown_opts,
             own.and_then(|own| own.locked_label)
                 .map(egui::RichText::new),
-            |_| None,
+            |v| super::settings_panel::OptionExtra {
+                off: None,
+                right: (field == "format")
+                    .then(|| serde_json::from_value(v[0].clone()).ok())
+                    .flatten()
+                    .map(|f| crate::model::fields::bpp_text(f, Some(p))),
+            },
         );
         (v, c.labelled_by(l.id))
     });

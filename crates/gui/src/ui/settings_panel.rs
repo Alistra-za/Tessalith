@@ -581,11 +581,33 @@ pub(super) fn combo_for(
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
     let shown = mixed.then(|| egui::RichText::new("— mixed").weak());
-    combo_locked(field, ui, id, current, options, shown, |_| None)
+    combo_locked(field, ui, id, current, options, shown, |_| {
+        OptionExtra::default()
+    })
 }
 
-/// [`combo_for`] with a per-option lock: an option `lock` gives a reason for is drawn disabled with that reason on
-/// hover (Note NC5: the texture panel's Format row). `lock` runs only while the list is open, once per option.
+/// An entry of an open Format list: `bpp` (`fields::bpp_text`) at its right edge, weak unless it is the selected one,
+/// and in its accessible name.
+pub(super) fn format_button<'a>(selected: bool, label: String, bpp: String) -> egui::Button<'a> {
+    let b = egui::Button::selectable(selected, label);
+    // Weak text is unreadable on the selection colour.
+    if selected {
+        b.right_text(bpp)
+    } else {
+        b.shortcut_text(bpp)
+    }
+}
+
+/// What an open list adds to one option: the reason it is off (Note NC5: the texture panel's Format row), and the text
+/// at its right edge (Note NZ7).
+#[derive(Default)]
+pub(super) struct OptionExtra {
+    pub off: Option<String>,
+    pub right: Option<String>,
+}
+
+/// [`combo_for`] with an `OptionExtra` per option: one that is off is drawn disabled with its reason on hover. `extra`
+/// runs only while the list is open, once per option.
 pub(super) fn combo_locked(
     field: &str,
     ui: &mut egui::Ui,
@@ -593,7 +615,7 @@ pub(super) fn combo_locked(
     current: &Value,
     options: &[(Value, String)],
     shown: Option<egui::RichText>,
-    lock: impl Fn(&Value) -> Option<String>,
+    extra: impl Fn(&Value) -> OptionExtra,
 ) -> (Option<Value>, egui::Response) {
     // Note FB4: "— mixed" and "— not set" (no value, nothing to mix) are drawn weak, never the word `null`.
     let shown = shown.unwrap_or_else(|| {
@@ -625,6 +647,11 @@ pub(super) fn combo_locked(
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
             for (v, label) in options {
+                let OptionExtra { off, right } = extra(v);
+                let button = |on: bool| match right {
+                    Some(right) => format_button(on, label.clone(), right),
+                    None => egui::Button::selectable(on, label),
+                };
                 // A null value is a non-selectable group heading.
                 if v.is_null() {
                     ui.label(egui::RichText::new(label).weak());
@@ -632,11 +659,11 @@ pub(super) fn combo_locked(
                     // Note JI4: the mixed pair is shown, never picked.
                     ui.add_enabled(false, egui::Button::selectable(v == current, label))
                         .on_disabled_hover_text(CUSTOM_HOVER);
-                } else if let Some(why) = lock(v) {
-                    ui.add_enabled(false, egui::Button::selectable(v == current, label))
+                } else if let Some(why) = off {
+                    ui.add_enabled(false, button(v == current))
                         .on_disabled_hover_text(why);
                 } else {
-                    let mut r = ui.selectable_label(v == current, label);
+                    let mut r = ui.add(button(v == current));
                     if field == "alpha.policy" {
                         if let Ok(p) = serde_json::from_value::<AlphaPolicy>(v.clone()) {
                             r = r.on_hover_text(alpha_hint(p));
@@ -840,7 +867,7 @@ pub(super) fn reach_combo(
     total: usize,
     (mixed, busy, rung_hover): (bool, bool, RungHover),
 ) -> (Option<Value>, egui::Response) {
-    use crate::model::fields::format_name;
+    use crate::model::fields::{bpp_text, format_name};
     use serde::Deserialize as _;
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
@@ -865,7 +892,16 @@ pub(super) fn reach_combo(
             for (label, v, k) in reach {
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
-                let r = ui.add_enabled(on, egui::Button::selectable(!mixed && v == current, text));
+                let selected = !mixed && v == current;
+                let bpp = (field == "format")
+                    .then(|| Format::deserialize(v).ok())
+                    .flatten()
+                    .map(|f| bpp_text(f, None));
+                let button = match bpp {
+                    Some(bpp) => format_button(selected, text, bpp),
+                    None => egui::Button::selectable(selected, text),
+                };
+                let r = ui.add_enabled(on, button);
                 let hover = if is_weighting(field) {
                     weighting_options(field)
                         .iter()
@@ -999,13 +1035,18 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
     let marked = p.stores_bc3_colour_as_bc1();
     let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
     let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
-    let lock = |v: &Value| {
-        let pick = Format::deserialize(&v[0]).ok()?;
-        format_option_lock(cx.target, p.subtype, source, alpha, pick)
-            .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
+    let extra = |v: &Value| {
+        let Ok(pick) = Format::deserialize(&v[0]) else {
+            return OptionExtra::default();
+        };
+        OptionExtra {
+            off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
+                .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from)),
+            right: Some(crate::model::fields::bpp_text(pick, Some(p))),
+        }
     };
     let id = egui::Id::unique((cx.key, f.field));
-    let (picked, response) = combo_locked(f.field, ui, id, &current, &options, shown, lock);
+    let (picked, response) = combo_locked(f.field, ui, id, &current, &options, shown, extra);
     let response = if marked {
         response.on_hover_text("BC3 is set. Alpha is removed, so this texture is stored as BC1.")
     } else {

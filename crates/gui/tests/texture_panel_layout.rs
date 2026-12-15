@@ -1090,8 +1090,13 @@ fn picking_a_format_keeps_the_tag() {
         .expect("the Format combo");
     combo.click();
     h.run();
-    h.get_by_role_and_label(Role::Button, format_name(srgb[1]))
-        .click();
+    // The type's alpha is removed, so BC3 is written as BC1 (Notes NH, NZ7).
+    assert_eq!(srgb[1], Format::Bc3);
+    h.get_by_role_and_label(
+        Role::Button,
+        &format_option(format_name(srgb[1]), Format::Bc1),
+    )
+    .click();
     h.step();
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     let p = &h.state().item(KEY).unwrap().job.as_ref().unwrap().profile;

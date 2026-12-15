@@ -545,6 +545,20 @@ pub fn format_name(format: Format) -> &'static str {
     }
 }
 
+/// Note NZ7: the bits per pixel an open Format list shows beside `format`, of the DDS that is written: BC3 under a `p`
+/// whose alpha is removed is stored as BC1 (Note NH). `None` is a list that names no one profile (a bulk edit).
+pub fn bpp_text(format: Format, p: Option<&Profile>) -> String {
+    let stored = p.map_or(format, |p| {
+        let mut p = p.clone();
+        p.format = format;
+        engine::policy::resolve_bc3_storage(&mut p);
+        p.format
+    });
+    // 4x4 texels: one block, or 16 pixels.
+    let bits = stored.pixel_format(false).level_size(4, 4) * 8 / 16;
+    format!("{bits} bpp")
+}
+
 /// "BC7 · sRGB": the name and what the format stores.
 pub fn format_label(format: Format, tag: ColorTag) -> String {
     let space = if tag == ColorTag::Srgb {

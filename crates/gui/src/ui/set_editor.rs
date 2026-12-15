@@ -13,7 +13,7 @@ use crate::model::bottom::{
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
-    channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
+    bpp_text, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
     landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
     PARALLAX_HOVER,
 };
@@ -1416,6 +1416,11 @@ fn row(
                                     texture_encodings(model.target, job, i.analysis.as_deref())
                                 {
                                     let st = job.profile.subtype;
+                                    let b = super::settings_panel::format_button(
+                                        choice == e,
+                                        label,
+                                        bpp_text(e.0, Some(&job.profile)),
+                                    );
                                     match format_option_lock(
                                         model.target,
                                         st,
@@ -1428,11 +1433,12 @@ fn row(
                                             .map(String::from)
                                     }) {
                                         Some(why) => {
-                                            let b = egui::Button::selectable(choice == e, label);
                                             ui.add_enabled(false, b).on_disabled_hover_text(why);
                                         }
                                         None => {
-                                            ui.selectable_value(&mut choice, e, label);
+                                            if ui.add(b).clicked() {
+                                                choice = e;
+                                            }
                                         }
                                     }
                                 }

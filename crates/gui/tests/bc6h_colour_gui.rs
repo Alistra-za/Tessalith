@@ -10,7 +10,7 @@ use engine::codes::{Code, Severity};
 use engine::config::{ColorTag, Format, Subtype};
 use sdc_gui::model::bottom::{problems, At, Fix, Level};
 use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change, NO_SETTINGS};
-use sdc_gui::model::fields::{format_label, format_option_lock, NO_SOURCE_FACTS};
+use sdc_gui::model::fields::{format_label, format_name, format_option_lock, NO_SOURCE_FACTS};
 use sdc_gui::model::items::ItemStatus;
 use sdc_gui::model::panel_groups::fix_field;
 use sdc_gui::model::AppModel;
@@ -163,7 +163,7 @@ fn the_format_picker_greys_bc6h_for_an_8_bit_diffuse() {
     m.select_item(LO);
     let mut h = harness(m);
     open_format(&mut h);
-    assert_eq!(entry(&mut h, "BC6H", EIGHT_BIT), (true, true));
+    assert_eq!(entry(&mut h, "BC6H 8 bpp", EIGHT_BIT), (true, true));
 }
 
 /// Control: a 16-bit opaque diffuse is offered BC6H.
@@ -175,7 +175,7 @@ fn the_format_picker_offers_bc6h_for_a_16_bit_opaque_diffuse() {
     m.select_item(HI);
     let mut h = harness(m);
     open_format(&mut h);
-    assert!(!h.get_by_label("BC6H").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("BC6H 8 bpp").accesskit_node().is_disabled());
 }
 
 /// A 16-bit diffuse with varying alpha: BC6H is greyed and says "has alpha".
@@ -193,7 +193,7 @@ fn the_picker_greys_bc6h_for_a_16_bit_diffuse_with_alpha() {
     m.select_item(HI_ALPHA);
     let mut h = harness(m);
     open_format(&mut h);
-    assert_eq!(entry(&mut h, "BC6H", HAS_ALPHA), (true, true));
+    assert_eq!(entry(&mut h, "BC6H 8 bpp", HAS_ALPHA), (true, true));
 }
 
 /// The set editor's slot-card Format combo shows the same lock and hover.
@@ -223,7 +223,10 @@ fn the_slot_card_picker_greys_bc6h_too() {
         combos[0].click();
     }
     h.run();
-    let label = format_label(Format::Bc6hUf16, ColorTag::NotApplicable);
+    let label = format_option(
+        &format_label(Format::Bc6hUf16, ColorTag::NotApplicable),
+        Format::Bc6hUf16,
+    );
     assert_eq!(entry(&mut h, &label, EIGHT_BIT), (true, true));
 }
 
@@ -266,10 +269,13 @@ fn the_slot_card_picker_can_replace_marked_storage_with_direct_bc1() {
     picker.click();
     h.run();
     assert_eq!(
-        h.get_by_label(&bc3).accesskit_node().toggled(),
+        // Alpha is removed, so BC3 is written as BC1: 4 bits (Note NZ7).
+        h.get_by_label(&format_option(&bc3, Format::Bc1))
+            .accesskit_node()
+            .toggled(),
         Some(Toggled::True)
     );
-    let bc1 = format_label(Format::Bc1, ColorTag::Unorm);
+    let bc1 = format_option(&format_label(Format::Bc1, ColorTag::Unorm), Format::Bc1);
     let direct = h.get_by_label(&bc1);
     assert_eq!(direct.accesskit_node().toggled(), Some(Toggled::False));
     assert!(!direct.accesskit_node().is_disabled());
@@ -335,25 +341,85 @@ fn the_format_lists_offer_one_uncompressed_colour_format() {
         session(),
     );
     const LEAF: &str = "a/leaf.png";
-    let rgba = format_label(Format::Rgba8, ColorTag::Unorm);
-    let rgb = format_label(Format::Rgb8, ColorTag::Unorm);
+    let rgba = format_option(&format_label(Format::Rgba8, ColorTag::Unorm), Format::Rgba8);
+    let rgb = format_option(&format_label(Format::Rgb8, ColorTag::Unorm), Format::Rgb8);
     let both = |panel: &str, card: &str| [vec![panel.to_string()], vec![card.to_string()]];
     m.set_field(LEAF, "alpha.policy", json!("blend"));
     idle(&mut m);
     assert_eq!(
         uncompressed_offers(&m, d.path(), LEAF),
-        both("RGBA8", &rgba)
+        both("RGBA8 32 bpp", &rgba)
     );
     m.set_field(LEAF, "alpha.policy", json!("remove"));
     idle(&mut m);
-    assert_eq!(uncompressed_offers(&m, d.path(), LEAF), both("RGB8", &rgb));
+    assert_eq!(
+        uncompressed_offers(&m, d.path(), LEAF),
+        both("RGB8 24 bpp", &rgb)
+    );
     m.set_format(LEAF, Format::Rgba8, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(pair(&m, LEAF), (Format::Rgba8, ColorTag::Unorm));
     assert_eq!(
         uncompressed_offers(&m, d.path(), LEAF),
-        [vec!["RGBA8".to_string(), "RGB8".into()], vec![rgba, rgb]]
+        [
+            vec!["RGBA8 32 bpp".to_string(), "RGB8 24 bpp".into()],
+            vec![rgba, rgb]
+        ]
     );
+}
+
+/// Note NZ7 (owner: "only when the dropdown is open"): every option of the texture panel's and the set row's open list
+/// ends with its bits per pixel; the closed combo's name and value have none.
+#[test]
+fn an_open_format_list_shows_the_bits_per_pixel() {
+    let d = tempfile::tempdir().unwrap();
+    for (picker, value) in [("Format", "BC7"), ("Diffuse format", "BC7 · linear")] {
+        let mut m = project(d.path(), None, &[]);
+        m.set_format(LO, Format::Bc7, ColorTag::Unorm);
+        idle(&mut m);
+        if picker == "Format" {
+            m.select_item(LO);
+        } else {
+            let set = m.sets.iter().find(|s| s.key.ends_with("a/lo")).unwrap();
+            let set = set.key.clone();
+            m.select_set(&set);
+        }
+        let mut h = harness(m);
+        let closed = |h: &Harness<'static, AppModel>| {
+            let c = h.get_by_role_and_label(Role::ComboBox, picker);
+            c.accesskit_node().value().unwrap_or_default().to_string()
+        };
+        assert_eq!(closed(&h), value);
+        assert_eq!(h.query_all_by_label_contains("bpp").count(), 0, "{picker}");
+        h.get_by_role_and_label(Role::ComboBox, picker).click();
+        h.run();
+        let shown: Vec<String> = h
+            .query_all_by_label_contains(" bpp")
+            .filter_map(|n| n.accesskit_node().label())
+            .collect();
+        for f in [Format::Bc1, Format::Bc3, Format::Bc7, Format::Bc6hUf16] {
+            let label = if picker == "Format" {
+                format_name(f).to_string()
+            } else {
+                let tag = if f == Format::Bc6hUf16 {
+                    ColorTag::NotApplicable
+                } else {
+                    ColorTag::Unorm
+                };
+                format_label(f, tag)
+            };
+            let written = if f == Format::Bc3
+                && job(h.state(), LO).profile.alpha.policy == engine::config::AlphaPolicy::Remove
+            {
+                Format::Bc1
+            } else {
+                f
+            };
+            let want = format_option(&label, written);
+            assert!(shown.contains(&want), "{picker}: {want} in {shown:?}");
+        }
+        assert_eq!(closed(&h), value, "open: the combo itself is unchanged");
+    }
 }
 
 /// P5: a texture with no source facts (a derived job's: the cache gives none) is not offered BC6H, with the P5 reason;
@@ -415,7 +481,7 @@ fn no_facts_means_no_bc6h() {
     m.select_item(HI);
     let mut h = harness(m);
     open_format(&mut h);
-    assert_eq!(entry(&mut h, "BC6H", NO_SOURCE_FACTS), (true, true));
+    assert_eq!(entry(&mut h, "BC6H 8 bpp", NO_SOURCE_FACTS), (true, true));
     h.state_mut().select_item(&kept);
     h.run();
     assert_eq!(format_combos(&h), 0, "no Format row without a job");

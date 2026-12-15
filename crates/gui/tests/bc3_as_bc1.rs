@@ -598,15 +598,15 @@ fn the_texture_picker_shows_storage_and_offers_legal_requests() {
     .is_empty());
     open_format(&mut h);
     assert_eq!(
-        h.get_by_label("BC3").accesskit_node().toggled(),
+        h.get_by_label("BC3 4 bpp").accesskit_node().toggled(),
         Some(Toggled::True)
     );
     // Alpha is removed, so a direct BC1 is offered beside the stored one (Note NR5).
-    assert!(h.query_by_label("BC1").is_some());
+    assert!(h.query_by_label("BC1 4 bpp").is_some());
     assert!(h
         .query_by_label_contains("not valid for this map")
         .is_none());
-    h.get_by_label("BC7").click();
+    h.get_by_label("BC7 8 bpp").click();
     h.step();
     idle(h.state_mut());
     h.run();

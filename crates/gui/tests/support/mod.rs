@@ -346,6 +346,21 @@ pub fn pbr_clean_exported(dir: &Path) -> (AppModel, PathBuf) {
 }
 
 /// A session of its own per call: a shared one would drop another test's cache entries on every plan (audit 8).
+/// The accessible name of the option `label` of `f` in an open Format list: its bits per pixel follow the label (Note
+/// NZ7). The numbers are the formats' own, apart from the code under test.
+pub fn format_option(label: &str, f: engine::config::Format) -> String {
+    use engine::config::Format::*;
+    let bpp = match f {
+        Bc1 | Bc4 => 4,
+        Bc3 | Bc5 | Bc6hUf16 | Bc7 | R8 => 8,
+        Rg8 => 16,
+        Rgb8 => 24,
+        Rgba8 => 32,
+        Rgba16f => 64,
+    };
+    format!("{label} {bpp} bpp")
+}
+
 pub fn session() -> Arc<engine::session::Session> {
     Arc::new(engine::session::Session::new().unwrap())
 }

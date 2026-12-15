@@ -50,7 +50,7 @@ pub(crate) fn model(dir: &Path, shader: Option<Shader>, keep: bool) -> AppModel 
 }
 
 fn bc5_label() -> String {
-    format_label(Format::Bc5, ColorTag::Unorm)
+    format_option(&format_label(Format::Bc5, ColorTag::Unorm), Format::Bc5)
 }
 
 /// Whether the texture panel's Format combo of `N` lists BC5; it lists RG8 with it (Note NZ1).
@@ -60,8 +60,12 @@ fn panel_offers_bc5(m: AppModel) -> bool {
     let mut h = crate::bc6h_colour_gui::harness(m);
     crate::bc6h_colour_gui::open_format(&mut h);
     // The texture panel's choices are named by format alone (Note HI11).
-    let bc5 = h.query_by_label("BC5").is_some();
-    assert_eq!(h.query_by_label("RG8").is_some(), bc5, "RG8 goes with BC5");
+    let bc5 = h.query_by_label("BC5 8 bpp").is_some();
+    assert_eq!(
+        h.query_by_label("RG8 16 bpp").is_some(),
+        bc5,
+        "RG8 goes with BC5"
+    );
     bc5
 }
 
@@ -89,7 +93,7 @@ fn card_offers_bc5(m: AppModel) -> bool {
     combos[0].click();
     h.run();
     let bc5 = h.query_by_label(&bc5_label()).is_some();
-    let rg8 = format_label(Format::Rg8, ColorTag::Unorm);
+    let rg8 = format_option(&format_label(Format::Rg8, ColorTag::Unorm), Format::Rg8);
     assert_eq!(h.query_by_label(&rg8).is_some(), bc5, "RG8 goes with BC5");
     bc5
 }

@@ -89,6 +89,50 @@ fn field_views_mark_edited_fields() {
     assert_eq!(panel_group("color.tag").unwrap().title(), "Compression");
 }
 
+/// Note NZ7: the bits per pixel beside each format are those of the DDS that is written: the numbers by hand, and the
+/// bytes of a texture with no mips in the size estimate (`level_size`, which the DDS writer checks each level
+/// against). BC3 with its alpha removed is written as BC1.
+#[test]
+fn bits_per_pixel_are_the_written_ones() {
+    use engine::policy::resolve_bc3_storage;
+    let base = PresetRegistry::builtin()
+        .unwrap()
+        .base_profile(Target::Cs, Subtype::Diffuse);
+    let table = [
+        (Format::Bc1, 4),
+        (Format::Bc3, 8),
+        (Format::Bc4, 4),
+        (Format::Bc5, 8),
+        (Format::Bc6hUf16, 8),
+        (Format::Bc7, 8),
+        (Format::R8, 8),
+        (Format::Rg8, 16),
+        (Format::Rgb8, 24),
+        (Format::Rgba8, 32),
+        (Format::Rgba16f, 64),
+    ];
+    for (f, bits) in table {
+        assert_eq!(bpp_text(f, None), format!("{bits} bpp"), "{f:?}");
+        for (policy, removed) in [(AlphaPolicy::Blend, false), (AlphaPolicy::Remove, true)] {
+            let mut p = base.clone();
+            p.alpha.policy = policy;
+            let bits = if removed && f == Format::Bc3 { 4 } else { bits };
+            assert_eq!(
+                bpp_text(f, Some(&p)),
+                format!("{bits} bpp"),
+                "{f:?} {policy:?}"
+            );
+            p.format = f;
+            resolve_bc3_storage(&mut p);
+            p.mips.levels = MipLevels::Count(1);
+            p.resize = ResizeMode::None;
+            let e = sdc_gui::model::out_size::estimate((64, 32), &p);
+            assert_eq!((e.width, e.height, e.mips), (64, 32, 1));
+            assert_eq!(e.chain_bytes * 8, 64 * 32 * bits, "{f:?} {policy:?}");
+        }
+    }
+}
+
 #[test]
 fn format_choices_show_no_tag() {
     let reg = PresetRegistry::builtin().unwrap();

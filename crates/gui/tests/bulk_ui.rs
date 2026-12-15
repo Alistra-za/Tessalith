@@ -1186,7 +1186,12 @@ fn popup_of(row: &str, m: AppModel, keys: Vec<String>) -> Vec<(String, bool)> {
                 .iter()
                 .filter(|(_, c)| *c == Change::Write)
                 .count();
-            (format!("{label} ({k}{tail}"), k == 0)
+            let entry = format!("{label} ({k}{tail}");
+            let entry = match serde_json::from_value(v.clone()) {
+                Ok(f) if field == "format" => format_option(&entry, f),
+                _ => entry,
+            };
+            (entry, k == 0)
         })
         .collect();
     shown.sort();
