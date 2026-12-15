@@ -104,6 +104,37 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
+    /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned; the
+    /// literals in `PlanView::build` set what their kind has.
+    fn inert(
+        key: String,
+        input: PathBuf,
+        name: String,
+        kind: ItemKind,
+        status: ItemStatus,
+    ) -> TextureItem {
+        TextureItem {
+            key,
+            job_key: String::new(),
+            input,
+            name,
+            set_key: None,
+            kind,
+            job: None,
+            status,
+            decisions: vec![],
+            warnings: vec![],
+            thumb: None,
+            analysis: None,
+            source: None,
+            changed_on_disk: false,
+            stamp: None,
+            helper: None,
+            waiting: false,
+            a1: false,
+        }
+    }
+
     /// A DDS input kept as it is, copied and never encoded again (Note FI3). `ItemKind::Dds` is only built for a
     /// skipped DDS, which has no job; a DDS encoded again (`reencode = true`) is an `Image` item with a job. The job
     /// test states the rule and does not change the answer today.
@@ -400,17 +431,14 @@ impl PlanView {
             } else {
                 file_name(&job.input)
             };
+            let kind = if packed {
+                ItemKind::Packed
+            } else {
+                ItemKind::Image
+            };
             items.push(TextureItem {
-                key,
                 job_key: output_key(out_root, &job.output),
-                input: job.input.clone(),
-                name,
                 set_key: Some(job.set_key.clone()),
-                kind: if packed {
-                    ItemKind::Packed
-                } else {
-                    ItemKind::Image
-                },
                 decisions: decisions_of(job),
                 warnings: job.warnings.clone(),
                 thumb: session.thumbnail(job),
@@ -419,10 +447,7 @@ impl PlanView {
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
                 a1: engine::encode::a1_applies(job),
                 job: Some(job.clone()),
-                status,
-                changed_on_disk: false,
-                stamp: None,
-                helper: None,
+                ..TextureItem::inert(key, job.input.clone(), name, kind, status)
             });
             if let Some(pk) = &job.pack {
                 for s in pk
@@ -431,24 +456,15 @@ impl PlanView {
                     .filter(|s| !helper_paths.contains(s.path.as_path()))
                 {
                     items.push(TextureItem {
-                        key: key_of(root, &s.path),
-                        job_key: String::new(),
-                        input: s.path.clone(),
-                        name: file_name(&s.path),
                         set_key: Some(job.set_key.clone()),
-                        kind: ItemKind::Image,
-                        job: None,
-                        status: ItemStatus::PackedInto(output_key(out_root, &job.output)),
-                        decisions: vec![],
-                        warnings: vec![],
                         thumb: session.cache().thumbnail_of(&s.path),
-                        analysis: None,
-                        source: None,
-                        changed_on_disk: false,
-                        stamp: None,
-                        helper: None,
-                        waiting: false,
-                        a1: false,
+                        ..TextureItem::inert(
+                            key_of(root, &s.path),
+                            s.path.clone(),
+                            file_name(&s.path),
+                            ItemKind::Image,
+                            ItemStatus::PackedInto(output_key(out_root, &job.output)),
+                        )
                     });
                 }
             }
@@ -465,24 +481,17 @@ impl PlanView {
                     (None, None) => ItemStatus::Skipped(h.not_used.clone().unwrap_or_default()),
                 };
                 TextureItem {
-                    key: key_of(root, &h.path),
-                    job_key: String::new(),
-                    input: h.path.clone(),
-                    name: file_name(&h.path),
                     set_key: Some(h.set_key.clone()),
-                    kind: ItemKind::Helper,
-                    job: None,
-                    status,
-                    decisions: vec![],
                     warnings: helper_warnings.remove(h.path.as_path()).unwrap_or_default(),
                     thumb: session.cache().thumbnail_of(&h.path),
-                    analysis: None,
-                    source: None,
-                    changed_on_disk: false,
-                    stamp: None,
                     helper: Some(std::sync::Arc::new(h.clone())),
-                    waiting: false,
-                    a1: false,
+                    ..TextureItem::inert(
+                        key_of(root, &h.path),
+                        h.path.clone(),
+                        file_name(&h.path),
+                        ItemKind::Helper,
+                        status,
+                    )
                 }
             })
             .collect();
@@ -490,16 +499,10 @@ impl PlanView {
         let mut items = helpers;
         for s in &plan.skipped {
             let dds = s.code == Some(Code::InDdsSkipped);
+            let kind = if dds { ItemKind::Dds } else { ItemKind::Image };
             items.push(TextureItem {
-                key: key_of(root, &s.path),
                 job_key: output_key(out_root, &s.output),
-                input: s.path.clone(),
-                name: file_name(&s.path),
                 set_key: s.set.clone(),
-                kind: if dds { ItemKind::Dds } else { ItemKind::Image },
-                job: None,
-                status: ItemStatus::Skipped(s.reason.clone()),
-                decisions: vec![],
                 // Preflight P4: GEN-REPLACED stays on the item (Info: never a Problems row) for the rival's name.
                 // SKIN-WET-GREY is a Warning: the grey `_wet` gets no job, so its row is the only place it shows.
                 warnings: match s.code {
@@ -508,36 +511,26 @@ impl PlanView {
                     }
                     _ => vec![],
                 },
-                thumb: None,
-                analysis: None,
-                source: None,
-                changed_on_disk: false,
                 stamp: if dds { SourceStamp::of(&s.path) } else { None },
-                helper: None,
-                waiting: false,
-                a1: false,
+                ..TextureItem::inert(
+                    key_of(root, &s.path),
+                    s.path.clone(),
+                    file_name(&s.path),
+                    kind,
+                    ItemStatus::Skipped(s.reason.clone()),
+                )
             });
         }
         for f in &plan.failed {
             items.push(TextureItem {
-                key: key_of(root, &f.path),
                 job_key: output_key(out_root, &f.output),
-                input: f.path.clone(),
-                name: file_name(&f.path),
-                set_key: None,
-                kind: ItemKind::Image,
-                job: None,
-                status: ItemStatus::Failed(f.error.clone()),
-                decisions: vec![],
-                warnings: vec![],
-                thumb: None,
-                analysis: None,
-                source: None,
-                changed_on_disk: false,
-                stamp: None,
-                helper: None,
-                waiting: false,
-                a1: false,
+                ..TextureItem::inert(
+                    key_of(root, &f.path),
+                    f.path.clone(),
+                    file_name(&f.path),
+                    ItemKind::Image,
+                    ItemStatus::Failed(f.error.clone()),
+                )
             });
         }
         // De-duplicate by key (a raw source can feed two recipes): keep the first.

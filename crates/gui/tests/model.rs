@@ -60,6 +60,80 @@ fn opening_a_folder_lists_items_sets_and_decisions() {
     assert_eq!(m.target, Target::Cs);
 }
 
+/// The five item kinds `PlanView::build` makes, each with the fields it leaves at their inert value.
+#[test]
+fn items_of_every_kind_keep_their_inert_fields() {
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let r = root.join("landscape");
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format: engine::config::Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    std::fs::write(
+        r.join("stored.dds"),
+        dds_bytes(&desc, &[[0u8, 0, 255, 255].repeat(16)]).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(r.join("broken.png"), b"not a png").unwrap();
+    for (n, v) in [("x_roughness.png", 90u8), ("x_opacity.png", 200)] {
+        image::GrayImage::from_fn(64, 64, |x, _| image::Luma([v.wrapping_add(x as u8)]))
+            .save(r.join(n))
+            .unwrap();
+    }
+    image::RgbImage::from_fn(64, 64, |x, y| {
+        image::Rgb([(x * 4) as u8, (y * 4) as u8, 90])
+    })
+    .save(r.join("x.png"))
+    .unwrap();
+    for n in ["dup.png", "dup.tga"] {
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([(x * 4) as u8, (y * 4) as u8, 40])
+        })
+        .save(r.join(n))
+        .unwrap();
+    }
+    let m = opened(d.path());
+    let label = |s: &ItemStatus| match s {
+        ItemStatus::Failed(_) => "failed",
+        ItemStatus::Skipped(_) => "skipped",
+        ItemStatus::PackedInto(_) => "packed into",
+        ItemStatus::Ready => "ready",
+        ItemStatus::NeedsDecision => "needs decision",
+        other => panic!("{other:?}"),
+    };
+    // (key, kind, status, in a set, job key, a1, stamp, helper report, warnings; decisions are 0 unless it has a job)
+    #[rustfmt::skip]
+    let want = [
+        ("landscape/broken.png", ItemKind::Image, "failed", false, "landscape/broken.dds", false, false, false, 0),
+        ("landscape/dup.png", ItemKind::Image, "skipped", true, "landscape/dup.dds", false, false, false, 0),
+        ("landscape/dup.tga", ItemKind::Image, "skipped", true, "landscape/dup.dds", false, false, false, 0),
+        ("landscape/stored.dds", ItemKind::Dds, "skipped", true, "landscape/stored.dds", false, true, false, 0),
+        ("landscape/rock01_roughness.png", ItemKind::Helper, "packed into", true, "", false, false, true, 0),
+        ("landscape/x_opacity.png", ItemKind::Helper, "skipped", true, "", false, false, true, 1),
+        ("landscape/rock01_rmaos", ItemKind::Packed, "ready", true, "landscape/rock01_rmaos.dds", false, false, false, 3),
+        ("landscape/rock01.png", ItemKind::Image, "needs decision", true, "landscape/rock01.dds", false, false, false, 1),
+        ("landscape/rock01_normal.png", ItemKind::Image, "needs decision", true, "landscape/rock01_n.dds", true, false, false, 2),
+    ];
+    for (key, kind, status, in_set, job_key, a1, stamp, helper, warnings) in want {
+        let i = m.item(key).unwrap_or_else(|| panic!("no item {key}"));
+        assert_eq!(i.kind, kind, "{key}");
+        assert_eq!(label(&i.status), status, "{key}");
+        assert_eq!(i.set_key.is_some(), in_set, "{key}");
+        assert_eq!(i.job_key, job_key, "{key}");
+        assert!(!i.waiting, "{key}");
+        assert_eq!(i.a1, a1, "{key}");
+        assert_eq!(i.stamp.is_some(), stamp, "{key}");
+        assert_eq!(i.helper.is_some(), helper, "{key}");
+        assert_eq!(i.warnings.len(), warnings, "{key}");
+        assert!(i.job.is_some() || i.decisions.is_empty(), "{key}");
+    }
+}
+
 #[test]
 fn decisions_re_resolve_before_saving_and_save_writes_them() {
     let d = tempfile::tempdir().unwrap();
