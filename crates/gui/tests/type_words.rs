@@ -663,6 +663,55 @@ fn the_undecided_card_hovers_the_description_not_the_id() {
     assert!(h.query_by_label("envmask").is_none());
 }
 
+/// Note NW12: a suggestion that arrives after the card was drawn moves the combo, and Confirm answers with it.
+#[test]
+fn a_suggestion_that_arrives_later_moves_the_undecided_combo() {
+    use engine::config::Subtype::Normal;
+    use sdc_gui::model::items::Decision;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = waiting_folder(dir.path());
+    idle(&mut m);
+    let key = key_of(&m, "rock_bump.png");
+    m.select_item(&key);
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    let generic = sdc_gui::model::labels::subtype_name(engine::config::Subtype::GenericData);
+    let combo = |h: &Harness<'static, AppModel>| h.get_by_label("Type for this texture").value();
+    assert_eq!(
+        combo(&h).as_deref(),
+        Some(generic.as_str()),
+        "no suggestion"
+    );
+    let item = h
+        .state_mut()
+        .items
+        .iter_mut()
+        .find(|i| i.key == key)
+        .unwrap();
+    item.decisions = vec![Decision::Subtype {
+        suggested: Some(Normal),
+    }];
+    h.run();
+    h.run();
+    let normal = sdc_gui::model::labels::subtype_name(Normal);
+    assert_eq!(
+        combo(&h).as_deref(),
+        Some(normal.as_str()),
+        "the suggestion"
+    );
+    h.get_by_label("Confirm").click();
+    h.run();
+    idle(h.state_mut());
+    let on_disk = h
+        .state()
+        .project
+        .as_ref()
+        .unwrap()
+        .file_value(&key, "subtype");
+    assert_eq!(on_disk, Some(serde_json::json!("normal")));
+}
+
 /// The words the owner reads verbatim (ruling 3d-R6), pinned literally once: the 18 legend lines as the plan's "For
 /// the owner to read" lists them, and Table B's texture-panel and set-card hovers. The drawn tests compare against the
 /// constants, so a reworded, added or dropped line fails here.
