@@ -41,6 +41,15 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The picker keeps BC3 selected, and switching alpha to **Blend** uses BC3 again. The 1-bit alpha control is hidden while the texture stores BC3’s colour blocks as BC1. <!-- D:NH6 -->
 
+### Which formats are listed
+
+**Format** here and on the [set editor's rows](GUI-Set-Editor.md#slot-rows) lists what the texture's type takes ([formats and mips](Texture-Types.md#formats-and-mips)), less what doesn't fit this texture. The format it has now always stays listed.
+
+- **RGB8 or RGBA8, not both.** You get RGB8 when the alpha is dropped or empty, because it stores the same picture in three quarters of the size. You get RGBA8 when the alpha is kept or the file is tagged sRGB, which RGB8 can't store. <!-- D:NZ2 -->
+- **BC5 and RG8 on a *Normal map*.** They are listed in a PBR or Advanced Skin set, and picking one also changes the type to *PBR normal*, in the same undo step. They are missing while the normal keeps an alpha that varies, because neither stores it, and while a set with another shader shares the normal, because that shader would read it wrong. Both need [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips). <!-- D:NZ1 -->
+
+Bulk edits and Presets list every format the type takes, and never change the type.
+
 ### BC7 weighting against BC3
 
 *BC7 weighting* (BC7) weighs alpha against colour; *BC1/BC3 weighting* has **Channel weighted** instead of alpha weights, for packed maps of three or more channels (`_rmaos`, `_rfaos`, complex `_m`, generic data; greyed on any other texture; [trade-off](Project-Config-Fields.md#encoder)). Switching away from BC1/BC3 clears the texture's own `encoder.bc1_weights` (Channel weighted or a Linear override), so an inherited Channel weighted comes back on a return to BC1/BC3; turning on 1-bit alpha keeps **Channel weighted** shown, with a Note that it is ignored. <!-- D:NF4 -->

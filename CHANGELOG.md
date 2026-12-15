@@ -47,6 +47,7 @@
   - If the shared texture is a normal whose alpha a regular set reads as specular, check **Keep alpha** in Problems.
 - Also export keeps a Vanilla copy when it keeps the older PBR file the copy came from, instead of encoding it again.
 - Also export copies matching Vanilla files from the PBR folder when the project is opened at or inside its `textures` folder.
+- RG8 is allowed on a `pbr_normal` under `cs`, uncompressed, wherever BC5 is. Like BC5 it needs Community Shaders' `dev` build.
 - A derived output that drops its source's format or tag says so with `CFG-INHERIT-DROPPED` (info).
 - A helper larger than its colour map now warns that the colour map is enlarged (`FILL-COLOUR-UPSCALED`). The file is the same.
 
@@ -54,6 +55,12 @@
 
 - **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. Leaving a focused field from Review takes two presses. Known limit: a source added on disk while Review is open can still change what the export writes.
 - **Copy and paste with other programs.** The Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard. If Windows refuses a copy, nothing says so.
+- **Slot rows show and set more.** The set editor's columns are now Slot, File, Size, Alpha and Format.
+  - The new **Size** dropdown shows the size a texture is written at and lists the size each Resize value gives.
+  - **Match on this** stands beside the slot's name, and **Confirm** and **↺** stand under their dropdown.
+- **BC5 and RG8 on any normal of a PBR or Advanced Skin set**, the texture panel included. Picking one on a *Normal map* also makes it a *PBR normal*, in one undo step. It is not offered while the normal keeps varying alpha or a set with another shader shares it. Both need Community Shaders' `dev` build.
+- The **Format** lists of a texture show one uncompressed colour format: RGB8 when the alpha is dropped, RGBA8 when it is kept or the file is sRGB. A format you already chose stays listed.
+- An empty slot 3 reads "Emissive" in a PBR set and "Skin" in an Advanced Skin set, and slot 8 of a PBR set reads "Subsurface / Coat diffuse".
 - New **Mark n shown as intended** button in **Problems**: marks every markable row in the filtered list, as one undo step.
 - A texture's *Undecided* box has a **Go to** button for the setting that fixes its blocking warning, and that group gets a red dot.
 - The **Filter** menu offers Kaiser on see-through textures, with a note on its trade-off.

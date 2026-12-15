@@ -38,7 +38,7 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - Pickers, Explorer opens, Pack, Archives state: `src/model/picker.rs`, `shell.rs`, `pack.rs`, `archives.rs`.
 
 ### Texture panel, formats, fields
-- Allowed Format and tag choices in a texture's pickers: `src/model/fields.rs` `format_choices`, `encoding_options`, `hides_format`; the hard grey-map rule: `src/model/format_rule.rs` `allowed`; the pair a bare format pick lands on (texture panel, Presets, bulk): `format_rule::pair_for`.
+- Allowed Format and tag choices in a texture's pickers: `src/model/fields.rs` `texture_encodings` (one texture: the set row and the texture panel), `format_choices` and `encoding_options` (a profile alone), `hides_format`; the hard grey-map rule: `src/model/format_rule.rs` `allowed`; the pair a bare format pick lands on (texture panel, Presets, bulk): `format_rule::pair_for`.
 - Why a field is locked, hidden or no-op: `src/model/fields.rs` `field_lock`, `hidden_reason`, `no_effect_reason`.
 - Which group a settings field sits in: `src/model/panel_groups.rs` `panel_group`.
 - Texture panel Format combo: `src/ui/settings_panel.rs` `format_editor` (BC6H lock via `format_option_lock`), row built by `field_row`; the Presets editor's Format row is in `src/ui/presets.rs`.
@@ -129,7 +129,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/encoding_follow.rs` - "encoding follows type": fixes format and tag a sub-type does not allow on the settled plan; `Verdict`, `verdict`.
 - `src/model/export.rs` - export report rows and summary; `Row`, `RowState`, `RowKind`, `ExportSummary`, `NotWrittenRow`.
 - `src/model/export_scope.rs` - export scope (Export set, group, N sets), `write_only`, untouched-file check, orphan reports; `ExportScope`, `export_scope`, `export_sets`, `export_group`.
-- `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
+- `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `texture_encodings`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
 - `src/model/format_rule.rs` - the hard rule for grey maps (BC4 or R8) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.
 - `src/model/heatmap.rs` - error heatmap job off the UI thread; `HeatImage`, `HeatKey`, `HeatJob`, `heatmap_frame`, `heatmap_image`.
 - `src/model/helpers.rs` - helper panel edits writing `helper.*` selectors of `[files]` entries; `set_base`, `fill_slot`, `fill_channel`, `helper_tails`, `current_fills`.
@@ -148,7 +148,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/nav.rs` - keyboard navigation and command palette search; `Nav`, `Palette`, `Hit`, `palette_hits`, `rank`, `RevealSlot`, `RevealField`.
 - `src/model/new_set_note.rs` - note for a type choice that makes a new set card; `new_set_notes_pending`.
 - `src/model/normal_follow.rs` - untouched tangent-space normals become `pbr_normal` in PBR sets; `tangent`, `untouched_normal`, `normal_for`.
-- `src/model/out_size.rs` - estimated output DDS size from engine size rules; `SizeEst`, `SizeCache`, `estimate_job`, `file_bytes`, `human`.
+- `src/model/out_size.rs` - estimated output DDS size from engine size rules; `SizeEst`, `SizeCache`, `estimate_job`, `resized_to`, `file_bytes`, `human`.
 - `src/model/pack.rs` - "Pack..." dialog in Files tab: draft, job, result over `vfs::pack`; `PackDraft`, `PackModel`, `PackState`, `PackFailure`.
 - `src/model/pack_fills.rs` - per-output packing fills and `_rmaos` or `_rfaos` choice; `set_pack_fill`, `set_packing_recipe`, `clear_packing_recipe`, `set_channel_helper`, `channel_roles`.
 - `src/model/panel_groups.rs` - texture panel collapsible groups, field-to-group map, open state in gui.toml; `PanelGroup`, `panel_group`, `panel_views`, `GroupSummary`.
@@ -298,7 +298,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 #### Groups (files are tests/<name>.rs unless noted)
 - Crash, recovery, device loss: crash_recovery (panic hook writes `.recovery`), fonts_crash_hook (caught font panic is not a crash), device_lost (lost-device restart path), recovery (a `.recovery` file restores on next open), edges (source changed on disk, worker panic, no GPU), app_no_local_store.
 - Export, save, reports: export, export_drawer, export_folder, export_layout, export_shell, export_undecided, partial_export, also_export, not_written, report_save, history, generated_sidecar, m3b_flow (build sets, block, fix, export twice), review, review_tab, review_nif_answer, pbr_export, cs_pbr_export, xpmf_export, project, sets_doc, settings, window_layout.
-- Sets (model and editor): sets_model, sets_filter, set_cards, set_drag, set_order, set_groups, set_groups_ui, set_cleanup, set_editor_ui, set_editor_width, set_panel, set_json_copy, set_preview_{layout,model,ui,mato,xpmf}, slot_{alpha,file_drop,links,lock,menu,menu_ui}, no_set, fill_from_names, wet_assign, txst_map, view_cache, pbr_members, packing_fills, helper_{panel,picker,share}, helpers_list.
+- Sets (model and editor): sets_model, sets_filter, set_cards, set_drag, set_order, set_groups, set_groups_ui, set_cleanup, set_editor_ui, set_editor_width, set_panel, set_json_copy, set_preview_{layout,model,ui,mato,xpmf}, slot_{alpha,file_drop,links,lock,menu,menu_ui,size}, no_set, fill_from_names, wet_assign, txst_map, view_cache, pbr_members, packing_fills, helper_{panel,picker,share}, helpers_list.
 - Pickers, formats, encoding: picker (off-thread file pickers), type_picker, type_words, encoding_follows_type, grey_format, bc1_weighting, bc7_weighting, bc3_as_bc1, bc6h_colour_{gui,render}, pbr_bc5_pickers, effort_search, rdo_setting, channel_guard, resize_field, normal_alpha, msn_source, subtype_hints, unknown_suffix, subsurface_mode, parallax, reencode_toggle, texture_groups, textures_filter, texture_panel_layout, column_stats, column_widths, dds_thumbs, cube_preview, cubemap_gui, cubemap_keys_removed, out_size.
 - Bulk, copy, rename: bulk_apply, bulk_plan, bulk_selection, bulk_sets, bulk_ui, rename, rename_outputs_scope, rename_scale, rename_slots, output_names, input_name_edit, backlog_b4_input_name, auto_accept, auto_flags, fast_replan, plan_progress, open_cancel, open_in_textures, model.
 - Archives: archives_view (Browse page on vfs fixtures), pack_dialog (Pack dialog and job), plus ui_proof/archives.rs.

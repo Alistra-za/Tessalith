@@ -29,7 +29,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `LOSS-ALPHA-DATA` | blocking | Varying alpha would be discarded by `remove` or a format without alpha. Not raised for an explicit `alpha.policy = "remove"`, nor for a `pbr_normal` unless it is BC5 with `alpha.policy = "data"` and the source has varying alpha. | Keep the alpha, choose `remove` explicitly, or acknowledge. |
+| `LOSS-ALPHA-DATA` | blocking | Varying alpha would be discarded by `remove` or a format without alpha. Not raised for an explicit `alpha.policy = "remove"`, nor for a `pbr_normal` unless it is BC5 or RG8 with `alpha.policy = "data"` and the source has varying alpha. | Keep the alpha, choose `remove` explicitly, or acknowledge. |
 | `LOSS-CLAMP-HDR` | warning | Float values outside 0 to 1 written to an LDR format are clamped. | Use an HDR format under `cs`, or accept. |
 | `LOSS-REENCODE` | warning | A compressed DDS is being re-encoded. | Use the source image. |
 
@@ -44,7 +44,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except BC5 on `skin_detail` and on a PBR/Advanced Skin `pbr_normal` under `cs`, unless a borrower whose shader reads Z directly shares it ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2 -->
+| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except BC5 on `skin_detail`, and BC5 or RG8 on a PBR/Advanced Skin `pbr_normal` under `cs` that no borrower whose shader reads Z directly shares ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2,NZ1 -->
 | `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` that keeps its alpha would discard the snow mask. A removed alpha (or a source with none) passes. | Set Alpha to Remove, or use BC7 or BC3. | <!-- D:NH2 -->
 | `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |
@@ -72,7 +72,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `CFG-UNAVAILABLE` | blocking | The type or format isn't available under the target. | Accept the fallback, or change the type or target. |
-| `CFG-INVALID` | error | A value is outside its range or settings conflict (legacy header on BC7 or `_SRGB`, bad swizzle or filter scope). A config, preset or rule with an invalid value is refused. After layering, only the affected file fails. On `normal`, `landscape_normal` or `pbr_normal`, `mips.normal_base = "keep"` conflicts with BC5, RG8, BC4 or R8, even where the format is allowed (BC5 on a `pbr_normal`) or `FMT-BC5-NORMAL` is acknowledged. <!-- D:LA1 --> | Fix the invalid value. For Keep, choose XYZ storage such as BC7, or set `mips.normal_base = "renormalize"`. |
+| `CFG-INVALID` | error | A value is outside its range or settings conflict (legacy header on BC7 or `_SRGB`, bad swizzle or filter scope). A config, preset or rule with an invalid value is refused. After layering, only the affected file fails. On `normal`, `landscape_normal` or `pbr_normal`, `mips.normal_base = "keep"` conflicts with BC5, RG8, BC4 or R8, even where the format is allowed (BC5 or RG8 on a `pbr_normal`) or `FMT-BC5-NORMAL` is acknowledged. <!-- D:LA1 --> | Fix the invalid value. For Keep, choose XYZ storage such as BC7, or set `mips.normal_base = "renormalize"`. |
 | `CFG-FILE-UNMATCHED` | info | A `[files]` key matches no file. | Fix or remove the entry. |
 | `CFG-FILTER-IGNORED` | info | An unscoped [`mips.filter`](Project-Config-Fields.md#mipmaps) this texture can't use; it uses box. | Scope the filter to colour maps, or ignore. |
 | `CFG-INHERIT-DROPPED` | info | A derived (Vanilla) texture did not take the `format` or `color.tag` set for its source file, because its own type cannot use it; the preset's value is used. One line per dropped key. | Set the value on the derived texture's own path, or ignore. |
