@@ -2062,6 +2062,12 @@ impl ArchivesModel {
         }
     }
 
+    /// Tests: the flag that tells the open worker to stop; a newer open has its own.
+    #[cfg(feature = "test-hooks")]
+    pub fn open_stop_flag(&self) -> Arc<AtomicBool> {
+        self.open_stop.clone()
+    }
+
     /// Tests: the open worker has sent its last message and ended.
     #[cfg(feature = "test-hooks")]
     pub fn open_worker_finished(&self) -> bool {

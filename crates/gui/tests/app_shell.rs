@@ -2756,7 +2756,7 @@ fn pack_leaves_an_archive_open_in_another_folder() {
 }
 
 /// An archive still opening when Pack is clicked is stopped and joined before the swap. Its worker is held, with the
-/// archive open, until after the click, so Browse never gets past Opening.
+/// archive open, until the click tells it to stop, so Browse never gets past Opening.
 #[cfg(windows)]
 #[test]
 fn pack_releases_an_archive_still_opening() {
@@ -2777,9 +2777,12 @@ fn pack_releases_an_archive_still_opening() {
         matches!(h.state().archives.browse, Browse::Opening(_)),
         "guard: still opening at the click"
     );
-    // The click joins the worker, so only another thread can end the hold.
+    // The click tells the worker to stop and then joins it, so another thread ends the hold once it has.
+    let told = h.state().archives.open_stop_flag();
     let release = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        while !told.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(hold);
     });
     h.run_steps(1);

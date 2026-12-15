@@ -156,6 +156,7 @@ impl GuiSettings {
                 Ok(text) => match parse(text) {
                     Ok(mut s) => {
                         // Here and not in `parse`, which the merge's read of the file shares.
+                        s.recent.truncate(RECENT_FOLDERS);
                         s.archives.dedupe_recent();
                         s.archives.recent.retain(|p| p.is_file());
                         s.archives.recent.truncate(RECENT_ARCHIVES);
