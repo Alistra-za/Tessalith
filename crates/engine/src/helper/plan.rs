@@ -51,8 +51,9 @@ pub struct FillPlan {
     pub used: BTreeSet<PathBuf>,
     /// Helper → why it fills no alpha (the first reason over its targets).
     pub not_used: BTreeMap<PathBuf, String>,
-    /// Helper → hand-set targets its role cannot fill.
-    pub skipped_targets: BTreeMap<PathBuf, Vec<(FillTarget, String)>>,
+    /// (Set key, helper) → the hand-set alpha targets that got no job in that set, with the reason. Per set, since a
+    /// shared helper (Note HH1) can land in one set and miss in another.
+    pub skipped_targets: BTreeMap<(String, PathBuf), Vec<(FillTarget, String)>>,
 }
 
 /// Ruling 5: the alpha a role fills when nothing is hand-set (`cnr.a` never: base roughness is not coat roughness).
@@ -217,7 +218,10 @@ pub fn plan_fills(
             for t in h.targets {
                 let id = FillTarget::Alpha(t).id();
                 if let Some(w) = winner.get(&id) {
-                    why.push(format!("{id} is filled by {}", name(w)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{id} is filled by {}", name(w)),
+                    ));
                     continue;
                 }
                 // Two matching jobs in one set: the first by input.
@@ -236,7 +240,10 @@ pub fn plan_fills(
                     } else {
                         ""
                     };
-                    why.push(format!("no {} planned{under}", what(t)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("no {} planned{under}", what(t)),
+                    ));
                     continue;
                 };
                 let target = jobs[ji].input.clone();
@@ -247,7 +254,10 @@ pub fn plan_fills(
                     } else {
                         &h.f.path
                     };
-                    why.push(format!("{} was not analysed", name(missing)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} was not analysed", name(missing)),
+                    ));
                     // An assigned fill still holds its target: no suggested helper takes it instead.
                     if assigned {
                         winner.insert(id, h.f.path.clone());
@@ -271,7 +281,10 @@ pub fn plan_fills(
                     let ((hw, hh), (tw, th)) = (hf.size, tf.size);
                     if !assigned {
                         // Ruling 7: a suggestion never makes an existing project fail.
-                        why.push(format!("{hw}x{hh}, target {tw}x{th}: sizes differ"));
+                        why.push((
+                            FillTarget::Alpha(t),
+                            format!("{hw}x{hh}, target {tw}x{th}: sizes differ"),
+                        ));
                         continue;
                     }
                     let found = [(h.f.path.clone(), hw, hh), (target.clone(), tw, th)];
@@ -301,7 +314,10 @@ pub fn plan_fills(
                     }
                 }
                 if !assigned && !tf.empty {
-                    why.push(format!("{} already has alpha", name(&target)));
+                    why.push((
+                        FillTarget::Alpha(t),
+                        format!("{} already has alpha", name(&target)),
+                    ));
                     continue;
                 }
                 out.candidates.push(FillCandidate {
@@ -315,10 +331,16 @@ pub fn plan_fills(
                 landed = true;
             }
             // Note HH1: a shared helper is planned once per set; the set it lands in wins over one it didn't.
+            // Note NW4: a hand-set target that got no job keeps its reason, whether the helper filled another alpha
+            // target, only packs, or fills nothing (the report drops it again in that last case).
+            if h.sel.fills.is_some() && !why.is_empty() {
+                out.skipped_targets
+                    .insert((set.key.clone(), h.f.path.clone()), why.clone());
+            }
             if landed {
                 out.used.insert(h.f.path.clone());
                 out.not_used.remove(&h.f.path);
-            } else if let Some(r) = why.into_iter().next() {
+            } else if let Some((_, r)) = why.into_iter().next() {
                 if !out.used.contains(&h.f.path) {
                     out.not_used.insert(h.f.path.clone(), r);
                 }

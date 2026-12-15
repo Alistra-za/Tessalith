@@ -284,7 +284,8 @@ fn measure_export_end(ui: &egui::Ui, model: &AppModel, edits: bool) -> ExportEnd
     } + if edits { gap + EXPORT_WIDTH } else { 0.0 };
     let (normal_width, give_way_width, min_width, readable) = if let Some(path) = &full_path {
         let width = |p: &str| button_width(ui, &format!("Export to: {p} ▾")) + buttons_width;
-        let base = cut_base(path);
+        let shown = display_path(path);
+        let base = cut_base(&shown);
         let readable = readable_path(path);
         let full = width(path);
         let give_way = full.min(width(&readable));
@@ -317,7 +318,8 @@ fn right_end(ui: &mut egui::Ui, model: &mut AppModel, edits: bool, end: ExportEn
         None => end.lead.to_string(),
         Some(p) if end.normal_width <= room(ui) => format!("Export to: {p} ▾"),
         Some(p) => {
-            let base = cut_base(p);
+            let shown = display_path(p);
+            let base = cut_base(&shown);
             let glyph = button_width(ui, "0") - 2.0 * ui.spacing().button_padding.x;
             let fixed = button_width(ui, end.lead) + end.buttons_width;
             let estimate = ((room(ui) - fixed - gap) / glyph).floor().max(0.0) as usize;
@@ -382,15 +384,19 @@ pub fn elide_middle(path: &str, max_chars: usize) -> String {
     if len(path) <= max_chars {
         return path.to_string();
     }
-    let parts: Vec<&str> = path.split(['\\', '/']).collect();
+    // The first part is the drive, or `\\host\share` of a UNC path (Note NW11).
+    let (first, parts): (&str, Vec<&str>) = match drive_end(path) {
+        Some(i) => (&path[..i], path[i + 1..].split(['\\', '/']).collect()),
+        None => (path, vec![]),
+    };
     let sep = path
         .chars()
         .find(|c| *c == '\\' || *c == '/')
         .unwrap_or('\\');
     let last = parts.last().copied().unwrap_or(path);
-    let head = format!("{}{sep}…", parts[0]);
+    let head = format!("{first}{sep}…");
     let mut tail = String::new();
-    for p in parts[1..].iter().rev() {
+    for p in parts.iter().rev() {
         let next = format!("{sep}{p}{tail}");
         if len(&head) + len(&next) > max_chars {
             break;
@@ -408,15 +414,39 @@ pub fn elide_middle(path: &str, max_chars: usize) -> String {
 /// Replace any middle folders with an ellipsis, keeping the drive and the whole last folder.
 /// The header reserves the narrower rendered width of this form and the full path.
 pub fn readable_path(path: &str) -> String {
-    let base = cut_base(path);
-    let Some((drive, rest)) = base.split_once(['\\', '/']) else {
+    let shown = display_path(path);
+    let base = cut_base(&shown);
+    // A UNC path's "drive" is `\\host\share` (Note NW11).
+    let Some(split) = drive_end(base) else {
         return base.to_owned();
     };
+    let (drive, rest) = (&base[..split], &base[split + 1..]);
     let Some((_, leaf)) = rest.rsplit_once(['\\', '/']) else {
         return base.to_owned();
     };
     let sep = &base[drive.len()..drive.len() + 1];
     format!("{drive}{sep}…{sep}{leaf}")
+}
+
+/// The path as the header shows it: the Windows verbatim prefix dropped (`\\?\C:\x` reads `C:\x`, `\\?\UNC\h\s\x`
+/// reads `\\h\s\x`). The hover keeps the stored path (Note NW11).
+pub fn display_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else {
+        std::borrow::Cow::Borrowed(path.strip_prefix(r"\\?\").unwrap_or(path))
+    }
+}
+
+/// Where a path's "drive" ends: the first separator, or for a UNC path (two leading separators, either kind) the
+/// separator after `\\host\share`. `None` when no separator ends it.
+fn drive_end(path: &str) -> Option<usize> {
+    let sep = ['\\', '/'];
+    if path.starts_with(sep) && path[1..].starts_with(sep) {
+        path[2..].match_indices(sep).nth(1).map(|(i, _)| i + 2)
+    } else {
+        path.find(sep)
+    }
 }
 
 fn cut_base(path: &str) -> &str {

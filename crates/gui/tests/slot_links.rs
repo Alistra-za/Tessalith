@@ -4598,7 +4598,10 @@ fn a_queued_group_export_includes_the_mirrored_host_at_the_new_root() {
     m.export_group("Consumer");
     assert!(m.review.is_some(), "a pending scoped export opens Review");
     m.export_from_review();
-    assert!(m.export_queued());
+    assert!(
+        !m.export_queued(),
+        "Note NW8: Review's Export during the plan queues nothing"
+    );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     if m.review.is_some() {
         m.export_from_review();

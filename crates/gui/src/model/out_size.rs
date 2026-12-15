@@ -68,6 +68,13 @@ pub fn estimate_job(src: (u32, u32), p: &Profile, cube: Option<&engine::cube::Cu
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static HEADER_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PENDING_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `dims_pending_for` calls on this thread (tests: none for a size that is known).
+#[cfg(feature = "test-hooks")]
+pub fn pending_scans_on_this_thread() -> u32 {
+    PENDING_SCANS.with(|c| c.get())
 }
 
 /// Header reads `source_dims` made on this thread (tests: the UI thread must make none).
@@ -361,5 +368,24 @@ impl AppModel {
     /// A header job is in flight or waiting: the app keeps frames coming until it lands.
     pub fn dims_pending(&self) -> bool {
         self.sizes.running || !self.sizes.pending.is_empty()
+    }
+
+    /// The source of item `key` is waiting for, or in, a header job (a size that failed to read is neither).
+    pub fn dims_pending_for(&self, key: &str) -> bool {
+        #[cfg(feature = "test-hooks")]
+        PENDING_SCANS.with(|c| c.set(c.get() + 1));
+        let c = &self.sizes;
+        if !self.dims_pending() {
+            return false;
+        }
+        let Some(job) = self.item(key).and_then(|i| i.job.as_ref()) else {
+            return false;
+        };
+        let stamp = job.source.map(|s| (s.size, s.mtime_ns));
+        // No key is built: this runs every frame the line shows.
+        c.pending
+            .iter()
+            .chain(&c.inflight)
+            .any(|(p, s)| *p == job.input && *s == stamp)
     }
 }

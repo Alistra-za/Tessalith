@@ -213,6 +213,26 @@ pub fn rgb_of(v: &Value) -> Option<[f64; 3]> {
     }))
 }
 
+/// What the writer accepts as a colour: an array whose first three channels are all numbers (NW10).
+pub fn rgb_valid(v: &Value) -> bool {
+    v.as_array()
+        .is_some_and(|a| a.len() >= 3 && a.iter().take(3).all(Value::is_number))
+}
+
+/// Colour key `key` holds something the writer leaves out (NW10): a value that is not `rgb_valid` (a mesh fallback
+/// aside), or a table, which the TOML reader flattens to `<key>.<child>` settings with no `<key>` of its own.
+pub fn rgb_malformed(own: &Settings, key: &str) -> bool {
+    match own.get(key).filter(|v| !v.is_null()) {
+        Some(v) => !mesh_fallback(key, v) && !rgb_valid(v),
+        None => {
+            let child = format!("{key}.");
+            own.range(child.clone()..)
+                .next()
+                .is_some_and(|(k, _)| k.starts_with(&child))
+        }
+    }
+}
+
 /// Every channel is an integer: the 0-255 form of projects before AG133.
 pub fn rgb_is_legacy(v: &Value) -> bool {
     v.as_array()

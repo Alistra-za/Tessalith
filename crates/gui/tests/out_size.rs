@@ -214,6 +214,67 @@ fn the_header_vram_line_is_cached_and_follows_landing_dims() {
     );
 }
 
+fn unreadable(_: &std::path::Path) -> Option<(u32, u32)> {
+    None
+}
+
+fn harness(
+    m: sdc_gui::model::AppModel,
+) -> egui_kittest::Harness<'static, sdc_gui::model::AppModel> {
+    egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, model),
+            m,
+        )
+}
+
+/// Note NW12: "Reading the source size…" shows for the texture whose size is in a header job, and the unknown sentence
+/// once its read has failed.
+#[test]
+fn the_size_line_reads_per_texture_and_gives_way_to_a_failed_read() {
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.session = Some(support::session());
+    m.sizes.reader = Some(unreadable);
+    m.invalidate_views();
+    m.select_item("landscape/rock01.png");
+    let mut h = harness(m);
+    h.step();
+    assert!(h.state().dims_pending_for("landscape/rock01.png"));
+    assert!(!h.state().dims_pending_for("no/such/key.png"));
+    h.get_by_label("Reading the source size…");
+    settle(h.state_mut());
+    h.step();
+    h.step();
+    assert!(!h.state().dims_pending_for("landscape/rock01.png"));
+    assert!(h.query_by_label("Reading the source size…").is_none());
+    h.get_by_label("Output size unknown: the source size could not be read.");
+}
+
+/// Note NW12: the line asks whether the size is still being read only while it does not know it; the answer is a scan
+/// of every waiting file, made on each frame.
+#[test]
+fn a_known_size_asks_for_no_pending_read() {
+    use sdc_gui::model::out_size::pending_scans_on_this_thread as scans;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    m.select_item("landscape/rock01.png");
+    let mut h = harness(m);
+    settle(h.state_mut());
+    h.step();
+    h.step();
+    let size = h.state_mut().size_of("landscape/rock01.png");
+    assert!(size.is_some(), "guard: the size is known");
+    let before = scans();
+    h.step();
+    assert_eq!(scans(), before);
+}
+
 fn panics(_: &std::path::Path) -> Option<(u32, u32)> {
     panic!("header reader blew up")
 }

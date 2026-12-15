@@ -142,6 +142,43 @@ fn thumbnails_of_float_and_16_bit_sources_are_visible() {
     assert!((100..=140).contains(&t.rgba[0]), "{:?}", &t.rgba[..4]);
 }
 
+/// Note NW4 (bug 21): a filled job's thumbnail is the filled image's, not its source file's.
+#[test]
+fn a_filled_jobs_thumbnail_is_the_filled_image() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("in");
+    std::fs::create_dir_all(&r).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgba([y as u8 * 4, 60, 90, x as u8 * 4])
+    })
+    .save(r.join("x.png"))
+    .unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        Luma([if (x / 16 + y / 16) % 2 == 0 { 255u8 } else { 0 }])
+    })
+    .save(r.join("x_opacity.png"))
+    .unwrap();
+    let s = Session::new().unwrap();
+    let mut rq = BatchRequest::new(vec![r.clone()], d.path().join("out"), Target::Cs);
+    rq.overrides = [
+        "file:**/x.png.subtype=diffuse",
+        "file:**/x_opacity.png.helper.role=opacity",
+        "file:**/x_opacity.png.helper.fills=[\"diffuse.a\"]",
+    ]
+    .iter()
+    .map(|o| parse_set(o).unwrap())
+    .collect();
+    let p = plan(&s, rq);
+    let job = p.jobs.iter().find(|j| j.input.ends_with("x.png")).unwrap();
+    let fill = job.fill.as_ref().expect("x.png takes the fill");
+    let (mut img, mut info) = engine::load::load_image(&job.input).unwrap();
+    engine::helper::apply_fill(&mut img, &mut info, fill, &job.profile).unwrap();
+    let want = make_thumbnail(&img, &info).rgba;
+    let own = s.cache().thumbnail_of(&job.input).unwrap().rgba.clone();
+    assert_ne!(want, own, "the fixture's fill must change the thumbnail");
+    assert_eq!(s.thumbnail(job).unwrap().rgba, want);
+}
+
 /// A recipe with a source that has no stamp is never cached (nothing says when that source changed), and a
 /// serialisable one is keyed by everything including its stamps.
 #[test]

@@ -81,6 +81,23 @@ fn search_folds_like_set_ids() {
     assert!(m.visible_sets().is_empty());
 }
 
+/// Note NW9: a search of separators only folds to nothing, so it filters nothing (and is no active filter).
+#[test]
+fn a_slash_only_search_is_no_filter() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let all = views(&m).len();
+    for q in ["/", "\\", " / "] {
+        m.sets_filter.search = q.into();
+        assert!(!m.sets_filter_active(), "{q:?}");
+        assert_eq!(m.visible_sets().len(), all, "{q:?}");
+    }
+    m.sets_filter.search = "dir/".into();
+    assert!(m.sets_filter_active());
+    m.sets_filter.search = "rock".into();
+    assert!(m.sets_filter_active());
+}
+
 #[test]
 fn the_pills_count_and_partition_the_sets() {
     let d = tempfile::tempdir().unwrap();

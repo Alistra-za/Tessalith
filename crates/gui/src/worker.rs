@@ -72,7 +72,10 @@ pub enum WorkerMsg {
         result: Result<Vec<String>, String>,
     },
     /// The scan's texture and mesh paths were read (`AppModel::refresh_known_paths`).
-    KnownPaths(Result<crate::model::known_paths::KnownPaths, String>),
+    KnownPaths {
+        generation: u64,
+        result: Result<crate::model::known_paths::KnownPaths, String>,
+    },
     /// Note HL: the target mod of request `gen` was read (`AppModel::refresh_target_mod`); a stale `gen` is dropped.
     TargetMod {
         gen: u64,

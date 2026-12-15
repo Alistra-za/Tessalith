@@ -55,6 +55,8 @@ pub enum Follow {
     /// which clears the merge keys, still finds the switch a queued pin belongs to (every switch step carries one).
     PresetPin {
         step: String,
+        /// The preset the switch picked, so a reload can tell whether the switch is in the reloaded document (Note NW8).
+        preset: Option<String>,
         pairs: Vec<(String, engine::config::Format, engine::config::ColorTag)>,
     },
 }

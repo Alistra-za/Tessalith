@@ -454,6 +454,12 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
             ));
         }
     };
+    if f.is_cubemap && f.width != f.height {
+        return Err(format!(
+            "A cube map's faces must be square; this one is {}x{}.",
+            f.width, f.height
+        ));
+    }
     let dims: Vec<(u32, u32)> = f.levels.iter().map(|(w, h, _)| (*w, *h)).collect();
     // DT22: a cube's cross is 4 faces wide, so its face gets a quarter of the cap.
     let cap = if f.is_cubemap {
@@ -760,9 +766,7 @@ impl AppModel {
             let rdo = p.encode_after_export;
             p.encode_pending = false;
             p.encode_after_export = false;
-            if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
-                self.set_base_notice(None);
-            }
+            self.end_export_wait();
             self.start_encode(rdo);
         }
         if !self.preview.scheduled() {
@@ -790,7 +794,16 @@ impl AppModel {
         }
         self.preview.encode_pending = false;
         self.preview.encode_after_export = false;
+        self.end_export_wait();
         self.start_encode(true);
+    }
+
+    /// The wait for a running export is over (it encodes now): the item's own notice replaces "waits for the export".
+    fn end_export_wait(&mut self) {
+        if self.preview.base_notice.as_deref() == Some(WAITS_FOR_EXPORT) {
+            let notice = self.expanded_item().and_then(|i| status_notice(self, i));
+            self.set_base_notice(notice);
+        }
     }
 
     pub fn set_live(&mut self, on: bool) {

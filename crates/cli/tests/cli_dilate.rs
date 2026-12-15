@@ -769,6 +769,28 @@ fn an_output_that_would_replace_another_input_of_the_run_is_refused() {
     assert_eq!(std::fs::read(b.join("rock.png")).unwrap(), before);
 }
 
+/// Note NW6: an output that is its own input is refused as such, not with advice to add `--overwrite` (which
+/// would not help). A different existing output still gets the hint.
+#[test]
+fn an_output_that_is_its_own_input_is_refused_without_overwrite() {
+    let d = dir();
+    let o = d.path().join("out");
+    write_png(&o.join("foo_p.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    write_mask(&o.join("foo_matid.png"), 4, 4, |x, _| x < 2);
+    let (code, out, err) = run(&[&s(&o.join("foo_p.png")), "--out", &s(&o)]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("would replace an input of this run"), "{err}");
+    assert!(!err.contains("--overwrite"), "{err}");
+
+    let i = d.path().join("in");
+    write_png(&i.join("foo_p.png"), 4, 4, 3, 8, &[10, 20, 30].repeat(16));
+    write_mask(&i.join("foo_matid.png"), 4, 4, |x, _| x < 2);
+    write_png(&o.join("foo_p.png"), 4, 4, 3, 8, &[1, 2, 3].repeat(16));
+    let (code, out, err) = run(&[&s(&i.join("foo_p.png")), "--out", &s(&o)]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("--overwrite"), "{err}");
+}
+
 /// Note HS10: the explicit `--mask` file counts as an input too.
 #[test]
 fn an_output_that_would_replace_the_mask_file_is_refused() {

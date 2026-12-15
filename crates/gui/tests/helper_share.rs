@@ -438,6 +438,34 @@ fn a_helper_no_set_uses_reads_not_used() {
     assert!(text.starts_with("not used"), "{text}");
 }
 
+/// Note NW4 (review I3): the sharing set's miss of a hand-set target never shows under the home set's fill.
+#[test]
+fn a_sharing_sets_skipped_target_is_not_shown_under_the_home_sets_fill() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = "a/rock_opacity.png";
+    let mut m = fixture(
+        d.path(),
+        &["a/rock.png", "a/rock_n.png", helper, "b/stone.png"],
+        "[files.\"a/rock_opacity.png\"]\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n",
+    );
+    m.edit_docs("t", None, true, |_, s| s.add_share(B, helper));
+    idle(&mut m);
+    let h = m.item(helper).unwrap().helper.clone().expect("a helper");
+    assert_eq!(h.shared_with.len(), 1, "shared with b");
+    // Both land in its own set; the sharing set has a colour texture but no `_n`.
+    let alpha = |a| engine::helper::FillTarget::Alpha(a);
+    assert!(
+        h.fills.contains(&alpha(engine::helper::AlphaTarget::N)),
+        "{h:#?}"
+    );
+    assert!(
+        h.fills
+            .contains(&alpha(engine::helper::AlphaTarget::Diffuse)),
+        "{h:#?}"
+    );
+    assert!(h.skipped_targets.is_empty(), "{h:#?}");
+}
+
 #[test]
 fn a_share_survives_reopen() {
     let d = tempfile::tempdir().unwrap();
@@ -1089,4 +1117,53 @@ fn shots() {
         img.save(Path::new(&out).join(format!("helper-share-editor-{w}.png")))
             .expect("save png");
     }
+}
+
+/// Note NW5: a failed recipe whose first source is another set's helper shows under its own set, and the helper's own
+/// item does not take its place in the de-duplication.
+#[test]
+fn a_failed_recipe_with_a_shared_first_source_shows_under_its_own_set() {
+    let d = tempfile::tempdir().unwrap();
+    let m = ab(d.path());
+    let root = m.root.clone().unwrap();
+    let out = d.path().join("plan_out");
+    let mut req =
+        engine::api::BatchRequest::new(vec![root.clone()], out.clone(), engine::config::Target::Cs);
+    req.recursive = true;
+    let target = engine::sets::set_key(&out, B);
+    let helper = root.join(AO);
+    let session = engine::session::Session::new().unwrap();
+    let rep =
+        engine::events::Reporter::new(std::sync::Arc::new(engine::events::VecSink::default()), "t");
+    let mut plan = session
+        .plan_and_keep(req, &rep, &engine::api::CancelToken::default())
+        .unwrap();
+    plan.failed.push(engine::api::FailedFile {
+        path: helper.clone(),
+        output: out.join("b/stone_rmaos.dds"),
+        stage: engine::events::Stage::Load,
+        error: "boom".into(),
+        set: Some(target.clone()),
+    });
+    let failed = |plan: &engine::api::Plan| {
+        let view = sdc_gui::model::items::PlanView::build(plan, &[], &session, &root);
+        view.items
+            .iter()
+            .filter(|i| matches!(i.status, ItemStatus::Failed(_)))
+            .map(|i| (i.key.clone(), i.kind, i.set_key.clone()))
+            .collect::<Vec<_>>()
+    };
+    // One row, under the failed recipe's set: the helper's own recipe did not fail.
+    assert_eq!(
+        failed(&plan),
+        [(AO.to_string(), ItemKind::Image, Some(target))]
+    );
+    // Control: a failure of the helper's own set is the helper's, once.
+    let own = plan.helpers.iter().find(|h| h.path == helper).unwrap();
+    let own = own.set_key.clone();
+    plan.failed[0].set = Some(own.clone());
+    assert_eq!(
+        failed(&plan),
+        [(AO.to_string(), ItemKind::Helper, Some(own))]
+    );
 }

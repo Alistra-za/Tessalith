@@ -663,6 +663,136 @@ fn the_undecided_card_hovers_the_description_not_the_id() {
     assert!(h.query_by_label("envmask").is_none());
 }
 
+/// Note NW12: a suggestion that arrives after the card was drawn moves the combo, and Confirm answers with it.
+#[test]
+fn a_suggestion_that_arrives_later_moves_the_undecided_combo() {
+    use engine::config::Subtype::Normal;
+    use sdc_gui::model::items::Decision;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = waiting_folder(dir.path());
+    idle(&mut m);
+    let key = key_of(&m, "rock_bump.png");
+    m.select_item(&key);
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    let generic = sdc_gui::model::labels::subtype_name(engine::config::Subtype::GenericData);
+    let combo = |h: &Harness<'static, AppModel>| h.get_by_label("Type for this texture").value();
+    assert_eq!(
+        combo(&h).as_deref(),
+        Some(generic.as_str()),
+        "no suggestion"
+    );
+    let item = h
+        .state_mut()
+        .items
+        .iter_mut()
+        .find(|i| i.key == key)
+        .unwrap();
+    item.decisions = vec![Decision::Subtype {
+        suggested: Some(Normal),
+    }];
+    h.run();
+    h.run();
+    let normal = sdc_gui::model::labels::subtype_name(Normal);
+    assert_eq!(
+        combo(&h).as_deref(),
+        Some(normal.as_str()),
+        "the suggestion"
+    );
+    h.get_by_label("Confirm").click();
+    h.run();
+    idle(h.state_mut());
+    let on_disk = h
+        .state()
+        .project
+        .as_ref()
+        .unwrap()
+        .file_value(&key, "subtype");
+    assert_eq!(on_disk, Some(serde_json::json!("normal")));
+}
+
+type Card = (Harness<'static, AppModel>, String);
+
+/// The Undecided card of `rock_bump.png`, drawn with no suggestion.
+fn card(dir: &Path) -> Card {
+    let mut m = waiting_folder(dir);
+    idle(&mut m);
+    let key = key_of(&m, "rock_bump.png");
+    m.select_item(&key);
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    (h, key)
+}
+
+fn suggest(c: &mut Card, st: Option<engine::config::Subtype>) {
+    let key = c.1.clone();
+    let item =
+        c.0.state_mut()
+            .items
+            .iter_mut()
+            .find(|i| i.key == key)
+            .unwrap();
+    item.decisions = vec![sdc_gui::model::items::Decision::Subtype { suggested: st }];
+    c.0.run();
+    c.0.run();
+}
+
+fn shown(c: &Card) -> String {
+    c.0.get_by_label("Type for this texture").value().unwrap()
+}
+
+/// Click `st` in the open combo, as the user does (also the type it already shows).
+fn pick(c: &mut Card, st: engine::config::Subtype) {
+    let label = sdc_gui::model::labels::subtype_name(st);
+    let h = &mut c.0;
+    let combo = h.get_by_label("Type for this texture").rect();
+    h.get_by_label("Type for this texture").click();
+    h.run();
+    entry_below(h, &label, combo).scroll_to_me();
+    h.run();
+    entry_below(h, &label, combo).click();
+    h.run();
+    h.run();
+}
+
+/// Note NW12: a type the user chose stays when a suggestion arrives, also when it is the type the combo already showed.
+#[test]
+fn a_picked_type_is_kept_when_a_suggestion_arrives() {
+    use engine::config::Subtype::{Diffuse, GenericData, Normal};
+    let name = sdc_gui::model::labels::subtype_name;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = card(dir.path());
+    pick(&mut c, GenericData);
+    suggest(&mut c, Some(Normal));
+    assert_eq!(shown(&c), name(GenericData), "the current value, picked");
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = card(dir.path());
+    pick(&mut c, Normal);
+    suggest(&mut c, Some(Normal));
+    suggest(&mut c, Some(Diffuse));
+    assert_eq!(
+        shown(&c),
+        name(Normal),
+        "a pick the suggestion once equalled"
+    );
+}
+
+/// Note NW12: a texture of another project with the same key starts with no pick.
+#[test]
+fn a_pick_does_not_carry_into_another_project() {
+    use engine::config::Subtype::{GenericData, Normal};
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = card(dir.path());
+    pick(&mut c, Normal);
+    c.0.state_mut().folder_epoch += 1;
+    c.0.run();
+    c.0.run();
+    assert_eq!(shown(&c), sdc_gui::model::labels::subtype_name(GenericData));
+}
+
 /// The words the owner reads verbatim (ruling 3d-R6), pinned literally once: the 18 legend lines as the plan's "For
 /// the owner to read" lists them, and Table B's texture-panel and set-card hovers. The drawn tests compare against the
 /// constants, so a reworded, added or dropped line fails here.

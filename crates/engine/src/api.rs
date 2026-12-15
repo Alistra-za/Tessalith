@@ -1907,7 +1907,7 @@ fn currency_with(
             }))
         })
     };
-    if !(passed && same_sources() && pack_roles_match(e, job) && {
+    if !(passed && same_sources() && pack_roles_match(e, job) && pack_identity_matches(e, job) && {
         let _span = profile::span(Timing::CurrencyHash);
         sha256_file(&job.input)
     }
@@ -3793,7 +3793,7 @@ impl Engine {
                         output,
                         stage,
                         error,
-                        set: None,
+                        set: Some(c.set_key.clone()),
                     });
                 }
             }
@@ -3885,9 +3885,11 @@ impl Engine {
                             if let Some(&dxgi) = load_meta.get(&c.target) {
                                 a.dds_dxgi = dxgi;
                             }
+                            // No key, no entry to keep a thumbnail in.
+                            let thumb = key.as_ref().and_then(|_| cache.make_thumb(&img, &info));
                             drop(img);
                             if let Some(k) = key {
-                                cache.put_fill(k, hints, a.clone(), info);
+                                cache.put_fill(k, hints, a.clone(), info, thumb);
                             }
                             (a, info)
                         }
@@ -4533,7 +4535,10 @@ impl Engine {
             })
             .collect();
         for f in &mut failed {
-            f.set = set_of.get(f.path.as_path()).map(|k| k.to_string());
+            f.set = f
+                .set
+                .take()
+                .or_else(|| set_of.get(f.path.as_path()).map(|k| k.to_string()));
         }
         // Note HF9: a file cancelled while planning is listed only when its set is in the run (`run` filters the
         // rest; a cancelled path keeps no set, so it is done here, where the sets are known).
@@ -4718,7 +4723,7 @@ impl Engine {
         for f in &plan.failed {
             rep.emit_job(
                 Some(&key(&f.output)),
-                None,
+                f.set.as_deref(),
                 Some(&f.path),
                 EventKind::FileFailed {
                     stage: f.stage,
@@ -4961,7 +4966,6 @@ impl Engine {
                         if let Some(entry) = record.filter(|entry| {
                             entry.raw["validation"]["skipped"] == true
                                 && entry.raw["copied_from"].is_null()
-                                && pack_identity_matches(entry, job)
                         }) {
                             todo.push(Work::Check(job, job_key.clone(), entry));
                             continue;
@@ -5184,27 +5188,48 @@ fn kept_warnings(
 }
 
 /// Whether a packed job's recorded `pack.*` provenance entries equal the ones it resolves now: the same keys, and
-/// each label serialised to JSON equals the recorded value. Pass two can select the same profile after pass one's
-/// source-channel choice changed, so the profile hash alone does not identify the pack. A job without `pack` has
-/// nothing to compare and returns true.
+/// each label's pick (inversion and channel, not the source's file name: the source hash covers its bytes) equals
+/// the recorded one. Pass two can select the same profile after pass one's source-channel choice changed, so the
+/// profile hash alone does not identify the pack. A job without `pack`, and a record that holds no `pack.*` key
+/// (written before the labels existed), have nothing to compare and return true (Note NW5).
+///
+/// A label is never parsed: `source:1-a.png:R` is an inverted `a.png` or a plain `1-a.png`. The job's labels are made
+/// again with the names the record has for the same sources, which `currency_with` has matched one to one in order.
 pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) -> bool {
-    if job.pack.is_none() {
+    let Some(pk) = &job.pack else {
+        return true;
+    };
+    let Some(recorded) = entry.raw["provenance"].as_object() else {
+        return true;
+    };
+    let count = recorded.keys().filter(|k| k.starts_with("pack.")).count();
+    if count == 0 {
         return true;
     }
-    let Some(recorded) = entry.raw["provenance"].as_object() else {
-        return false;
+    let recorded_path = |path: &Path| {
+        let i = pk.sources.iter().position(|s| s.path == path)?;
+        let mut sources = entry.sources.iter().filter(|r| r.bake.is_none());
+        sources.nth(i).map(|r| PathBuf::from(&r.path))
     };
-    let mut expected = job
-        .provenance
+    let mut expected = 0;
+    let same = ["r", "g", "b", "a"]
         .iter()
-        .filter(|(k, _)| k.starts_with("pack."));
-    let count = recorded.keys().filter(|k| k.starts_with("pack.")).count();
-    expected.clone().count() == count
-        && expected.all(|(key, label)| {
-            serde_json::to_value(label)
-                .ok()
-                .is_some_and(|value| recorded.get(key) == Some(&value))
-        })
+        .zip(&pk.channels)
+        .all(|(ch, c)| {
+            let mut c = c.clone();
+            if let pack::ChannelSource::Source { path, .. } = &mut c {
+                if let Some(p) = recorded_path(path) {
+                    *path = p;
+                }
+            }
+            let Some(label) = c.provenance(pk.gray) else {
+                return true;
+            };
+            expected += 1;
+            recorded.get(&format!("pack.{ch}")).and_then(Value::as_str)
+                == Some(label.to_string().as_str())
+        });
+    same && expected == count
 }
 
 /// The listed form of a kept output: why, and the hash seen there when it could be read.

@@ -2559,10 +2559,10 @@ fn the_header_reads_the_disk_only_after_the_cheap_gate_checks() {
     assert_eq!(whole_disk_reads(&m2), before + 1);
 }
 
-/// Round 4, ruling 3c-35 (re-review, out-of-scope observation 2): Review's Export, queued behind a plan, was
-/// confirmed for one scope. The header's "Review…" pressed before the plan lands clears the scope (the open Review
-/// becomes the whole project's); the queued export must not run for the whole project: nothing is written and the
-/// continuation is dropped. FS-C30: the newer click cancels it at once, so it never meets the moved scope.
+/// Round 4, ruling 3c-35 (re-review, out-of-scope observation 2): Review's Export pressed for one scope waits for a
+/// scan-finished read (AF4). An edit that plans nothing brings another set into the scope before the read lands, so
+/// the press meets a scope it was not confirmed for and writes nothing. The header's "Review…" then clears the scope
+/// (the open Review becomes the whole project's); nothing runs for the whole project either.
 #[test]
 fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
     let d = tempfile::tempdir().unwrap();
@@ -2573,15 +2573,58 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         m.review.is_some() && m.export_scope().is_some(),
         "guard: scoped Review"
     );
-    m.hold_plan_results = true;
-    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let _read = support::scan_read_pending(&mut m);
     m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    let (g, scope) = (m.generation(), m.export_scope().cloned());
+    m.edit_docs("share", None, false, |_, s| {
+        s.set_borrow("g/u", 2, Some("g/a"))
+    });
     assert!(
-        m.export_queued(),
-        "guard: Review's Export waits for the plan"
+        m.export_queued() && m.generation() == g && m.export_scope().cloned() != scope,
+        "guard: the scope moved under the queued press, with no plan"
     );
+    land_the_read(&mut m);
+    assert!(
+        m.status_line
+            .starts_with("Export not started: what Review exports changed"),
+        "{}",
+        m.status_line
+    );
+    assert!(m.export.running.is_none() && !m.export_queued());
     assert_eq!(m.header_export_text(), "Review 4 files…", "guard");
     m.header_export_clicked();
+    assert!(
+        m.review.is_some() && m.export_scope().is_none(),
+        "guard: the header's Review made the open Review the whole project's"
+    );
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.export.running.is_none() && m.export.summary.is_none() && nothing_written(d.path()),
+        "the export confirmed for set g/u ran for the whole project"
+    );
+    assert!(!m.export_queued(), "nothing waits");
+}
+
+/// FS-C30: Review's Export pressed for one scope still waits for a scan-finished read when the header's "Review…" is
+/// clicked. The newer click cancels the continuation at once, before the read lands, and clears the scope; nothing
+/// runs for the whole project.
+#[test]
+fn the_header_click_cancels_a_live_scoped_review_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let k = key_of(&m, "g/u");
+    m.export_sets([k].into(), "Export set g/u".into());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let _read = support::scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(
+        m.export_queued() && m.export_scope().is_some(),
+        "guard: the scoped press waits for the read"
+    );
+    m.header_export_clicked();
+    assert!(m.votes_pending(), "guard: the read is still out");
     assert!(
         m.review.is_some() && m.export_scope().is_none(),
         "guard: the header's Review made the open Review the whole project's"
@@ -2590,13 +2633,12 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
         !m.export_queued(),
         "the newer click cancels the continuation"
     );
-    let msgs = held_plan(&mut m);
-    land_plan(&mut m, msgs);
+    land_the_read(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(120)));
     assert!(
         m.export.running.is_none() && m.export.summary.is_none() && nothing_written(d.path()),
         "the export confirmed for set g/u ran for the whole project"
     );
-    assert!(!m.export_queued(), "the continuation is dropped");
 }
 
 /// Round 4, ruling 3c-34 (re-review B1): a fresh blocker read drops what was derived from the old one. The export
@@ -2740,9 +2782,8 @@ fn edit_sdc_toml_by_hand(toml: &std::path::Path, text: &str) {
 }
 
 /// Round 3, ruling 3c-29 (re-review B1): the replan guarantee for a hand-edited `sdc.toml`. The first hand edit arms
-/// the click and plans (the walk's reload plans, then the gate plans again for the click). A second hand edit while the
-/// click waits ends in Review: nothing is written and nothing is armed. The plan `check_sources` starts for the
-/// reload is the reload's own; the gate requests none.
+/// the click and plans once. A second hand edit while the click waits ends in Review, which waits for the plan that
+/// edit starts: nothing is written and nothing is armed.
 #[test]
 fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second_one() {
     let d = tempfile::tempdir().unwrap();
@@ -2763,7 +2804,7 @@ fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second
     );
     let mut msgs = held_plan(&mut m);
     edit_sdc_toml_by_hand(&toml, "# by hand 2\n");
-    // Deliver until the click's plan lands (the reload's own first plan is superseded by the gate's).
+    // Deliver until the click's plan lands (the first hand edit's one plan, armed with the click, is that plan).
     loop {
         for x in msgs {
             m.handle_held(x);
@@ -2786,6 +2827,793 @@ fn a_click_that_waited_through_a_hand_edited_sdc_toml_never_replans_for_a_second
         "nothing was written after the reload's plan either"
     );
     assert!(m.review.is_some());
+}
+
+/// `sdc.toml` on disk and taken, so the edits after it are the only changes and the header's label is settled.
+fn taken_baseline(m: &mut AppModel, toml: &std::path::Path) {
+    edit_sdc_toml_by_hand(toml, "# start\n");
+    assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    // A dirty document keeps a later hand edit from being taken (the save dialog asks instead).
+    if m.is_dirty() {
+        m.save().unwrap();
+    }
+    assert!(!m.is_dirty(), "guard: nothing unsaved");
+}
+
+/// A hand edit that moves `g/a`'s two outputs from `textures/g` to `textures/pbr/g`.
+fn move_a_by_hand(toml: &std::path::Path) {
+    let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(toml).unwrap().parse().unwrap();
+    doc["files"]["g/a.png"]["subtype"] = toml_edit::value("pbr_albedo");
+    std::fs::write(toml, doc.to_string()).unwrap();
+}
+
+/// Deliver the held plan messages up to and including the newest plan's result; the hold stays on.
+fn deliver_current_plan(m: &mut AppModel) {
+    let (end, current) = (
+        std::time::Instant::now() + Duration::from_secs(60),
+        m.generation(),
+    );
+    let mut got = vec![];
+    while !got.iter().any(|x| {
+        matches!(x, sdc_gui::worker::WorkerMsg::Planned { generation, .. } if *generation == current)
+    }) {
+        m.poll();
+        got.extend(m.take_held());
+        assert!(std::time::Instant::now() < end, "the plan never arrived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for x in got {
+        m.handle_held(x);
+    }
+    // The rest of that plan's messages, until it has landed or a newer plan went out.
+    while m.generation() == current && m.full_plan_pending() {
+        m.poll();
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        assert!(std::time::Instant::now() < end, "the plan never landed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether Review lists the output `rel` (under the export folder) among the files it would write.
+fn review_lists(m: &AppModel, rel: &str) -> bool {
+    m.expire_review_json();
+    m.review_writes()
+        .outputs
+        .iter()
+        .any(|o| o.path.ends_with(rel))
+}
+
+fn exported(d: &std::path::Path, rel: &str) -> bool {
+    d.join("export").join(rel).exists()
+}
+
+/// Settle the plan in flight, then the Export the user presses on Review's new rows: it writes the moved output and
+/// not the old one (Note NW8).
+fn press_on_the_new_rows(m: &mut AppModel, d: &std::path::Path) {
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.review.is_some() && m.review_gate().is_ok(),
+        "{:?}",
+        m.review_gate()
+    );
+    assert!(review_lists(m, "textures/pbr/g/a.dds"));
+    assert!(
+        !review_lists(m, "textures/g/a.dds"),
+        "the old rows are gone"
+    );
+    assert!(
+        !exported(d, "textures/pbr/g/a.dds"),
+        "nothing written before the press"
+    );
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d, "textures/pbr/g/a.dds") && !exported(d, "textures/g/a.dds"));
+}
+
+/// Note NW8, review C1: a click that already waited through its plan meets a second hand edit that moves an output.
+/// Review opens over the old rows with Export off; a press then writes nothing; the new plan's rows replace them and
+/// only a fresh press writes.
+#[test]
+fn a_second_hand_edit_that_moves_an_output_never_exports_the_old_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.hold_plan_results = true;
+    edit_sdc_toml_by_hand(&toml, "# by hand 1\n");
+    m.header_export_clicked();
+    assert!(m.export_queued(), "guard: the click waits");
+    move_a_by_hand(&toml);
+    // The click's plan may start a recording re-plan of its own; the landing that opens Review is the one that counts.
+    while m.review.is_none() && m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    assert!(
+        m.review.is_some() && !m.export_queued(),
+        "Review, nothing armed"
+    );
+    assert!(m.full_plan_pending(), "the hand edit's plan is out");
+    assert!(
+        review_lists(&m, "textures/g/a.dds"),
+        "guard: the rows are still the old plan's"
+    );
+    assert_eq!(
+        m.review_gate(),
+        Err(sdc_gui::model::review::REVIEW_PLANNING.to_string())
+    );
+    m.export_from_review();
+    while m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/g/a.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8, review round 2: Review open on a clean project, no click armed. The focus return loads a hand edit that
+/// moves an output. A press before the plan lands writes nothing, also after Review is closed and opened again, and
+/// Review then lists the new rows; only a fresh press writes.
+#[test]
+fn a_focus_return_hand_edit_with_no_click_holds_review_over_a_reopen() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.open_review();
+    m.hold_plan_results = true;
+    move_a_by_hand(&toml);
+    assert_eq!(m.check_sources(), 1, "the focus return loads the edit");
+    let planning = Err(sdc_gui::model::review::REVIEW_PLANNING.to_string());
+    assert_eq!(m.review_gate(), planning);
+    m.export_from_review();
+    m.close_review();
+    m.open_review();
+    assert_eq!(
+        m.review_gate(),
+        planning,
+        "the hold outlives the Review instance"
+    );
+    m.export_from_review();
+    while m.full_plan_pending() {
+        deliver_current_plan(&mut m);
+    }
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/g/a.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8, review I1: the focus return loads a second hand edit while a click waits. The click goes to Review (ruling
+/// 3c-29); the plan that lands writes nothing.
+#[test]
+fn a_focus_return_that_loads_a_hand_edit_under_an_armed_click_never_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.hold_plan_results = true;
+    edit_sdc_toml_by_hand(&toml, "# by hand 1\n");
+    m.header_export_clicked();
+    assert!(m.export_queued(), "guard: the click waits");
+    move_a_by_hand(&toml);
+    assert_eq!(m.check_sources(), 1, "the focus return loads the edit");
+    assert!(m.review.is_some() && !m.export_queued());
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_some() && m.export.running.is_none());
+    assert!(!exported(d.path(), "textures/g/u.dds") && !exported(d.path(), "textures/pbr/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8: the plain Export (`export_clicked`, through `export_go_with`, which starts the run itself when nothing
+/// needs Review) after a hand edit and a changed source plans once, and the run writes the new plan's outputs.
+#[test]
+fn the_plain_export_after_a_hand_edit_plans_once_and_writes_the_new_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    move_a_by_hand(&toml);
+    support::colour(&d.path().join("textures/g/u.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.export_clicked();
+    assert_eq!(m.generation(), g + 1, "one plan");
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/pbr/g/a.dds") && exported(d.path(), "textures/g/u.dds"));
+    assert!(
+        !exported(d.path(), "textures/g/a.dds"),
+        "the old path is not written"
+    );
+}
+
+/// Note NW8: Review's own Export (`continue_review`) over rows a hand edit has outdated plans once and writes nothing
+/// until the user presses on the new rows.
+#[test]
+fn reviews_export_after_a_hand_edit_plans_once_and_asks_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.open_review();
+    move_a_by_hand(&toml);
+    support::colour(&d.path().join("textures/g/u.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.export_from_review();
+    assert_eq!(m.generation(), g + 1, "one plan");
+    assert!(
+        m.export.running.is_none() && !m.export_queued(),
+        "the press waits for no plan: the new rows need their own"
+    );
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!exported(d.path(), "textures/pbr/g/a.dds") && !exported(d.path(), "textures/g/a.dds"));
+    press_on_the_new_rows(&mut m, d.path());
+}
+
+/// Note NW8: Review is open over settled rows that do not list `rel`; `change` starts a plan whose rows do. A press
+/// made then writes nothing, also once that plan lands; Review then lists `rel`, and only a fresh press writes it.
+fn a_press_over_the_old_rows_writes_nothing(
+    m: &mut AppModel,
+    d: &std::path::Path,
+    rel: &str,
+    change: impl FnOnce(&mut AppModel),
+) {
+    if m.review.is_none() {
+        m.open_review();
+    }
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    assert!(!review_lists(m, rel), "guard: the old rows lack {rel}");
+    change(m);
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.export.summary.is_none() && !exported(d, rel),
+        "the press over the old rows wrote nothing"
+    );
+    assert!(m.review.is_some() && review_lists(m, rel), "the new rows");
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d, rel), "a fresh press writes {rel}");
+}
+
+/// A user preset `pick` whose rule decides the undecided `mystery_0.png` as a diffuse.
+const PICK: &str =
+    "schema_version = 1\nid = \"pick\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[[rules]]\nmatch = { glob = \"mystery_0.png\" }\nsubtype = \"diffuse\"\n";
+
+const MYSTERY: &str = "textures/mystery_0.dds";
+
+/// `opened_chosen_decided`'s sets plus an undecided `mystery_0.png`, with the user preset `pick` on offer.
+fn with_a_mystery(d: &std::path::Path) -> AppModel {
+    support::write_undecided_pngs(d, 1);
+    let mut m = support::project_with(d, &["a", "u"], &[]);
+    assert_eq!(m.undecided(), 1, "guard: mystery is undecided");
+    let presets = d.join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(presets.join("pick.toml"), PICK).unwrap();
+    m.user_presets = Some(presets);
+    m
+}
+
+/// Note NW8, review r2: a preset switch under open Review.
+#[test]
+fn a_press_during_a_preset_switch_never_writes_the_switch_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_a_mystery(d.path());
+    a_press_over_the_old_rows_writes_nothing(&mut m, d.path(), MYSTERY, |m| {
+        m.set_preset(Some("pick".into()));
+    });
+}
+
+/// Note NW8, review r2: a plan superseded before it lands (a preset switch, then its Undo). The press made over the
+/// first rows writes nothing when the last plan lands; a fresh press writes the rows Review shows.
+#[test]
+fn a_press_before_a_superseded_plan_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_a_mystery(d.path());
+    m.open_review();
+    m.set_preset(Some("pick".into()));
+    m.export_from_review();
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.export.summary.is_none() && !exported(d.path(), "textures/g/a.dds"),
+        "the press made over the first rows wrote nothing"
+    );
+    assert!(m.review.is_some() && !review_lists(&m, MYSTERY));
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/g/a.dds") && !exported(d.path(), MYSTERY));
+}
+
+/// Note NW8 (fast re-plan): an edit's partial plan has landed and the full plan still runs. Review offers no Export
+/// and a press writes nothing, also once the full plan lands; the next press writes.
+#[test]
+fn a_press_after_an_edits_partial_plan_writes_nothing() {
+    use sdc_gui::worker::WorkerMsg;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.open_review();
+    m.hold_plan_results = true;
+    // A partial of an edit from before the hold can land late; the model drops it, so it is not the one awaited.
+    let floor = m.applied_seq;
+    m.set_field("g/u.png", "resize", serde_json::json!("half"));
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    let mut got = vec![];
+    while !got
+        .iter()
+        .any(|x| matches!(x, WorkerMsg::Partial { seq, result: Ok(_) } if *seq > floor))
+    {
+        m.poll();
+        got.extend(m.take_held());
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (partials, rest): (Vec<_>, Vec<_>) = got
+        .into_iter()
+        .partition(|x| matches!(x, WorkerMsg::Partial { .. }));
+    for x in partials {
+        m.handle_held(x);
+    }
+    assert!(m.full_plan_pending(), "guard: the full plan still runs");
+    assert!(!m.plan_wait(), "guard: the partial plan has landed");
+    assert_eq!(
+        m.review_gate(),
+        Err(sdc_gui::model::review::REVIEW_PLANNING.to_string())
+    );
+    m.export_from_review();
+    for x in rest {
+        m.handle_held(x);
+    }
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.export.summary.is_none() && !exported(d.path(), "textures/g/u.dds"));
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/g/u.dds"));
+}
+
+/// Note NW8: only Review's Export is off while a plan runs. The header's button opens Review meanwhile, so its accent
+/// does not drop on every re-plan (ruling 3c-21).
+#[test]
+fn the_header_export_keeps_its_accent_while_a_plan_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    assert!(m.header_accent(), "guard: files to review");
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(m.full_plan_pending() && m.review_gate().is_err());
+    assert!(m.header_accent(), "the plan took the header's accent");
+}
+
+/// Note NW8, AF4: a Review press waits for a scan-finished read; a preset switch's plan starts before the read lands,
+/// so when that plan lands the press meets another generation and writes nothing. Review lists the new rows.
+#[test]
+fn a_press_waiting_for_a_scan_read_never_writes_a_later_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let dbdir = tempfile::tempdir().unwrap();
+    let mut m = with_a_mystery(d.path());
+    m.open_review();
+    let db = dbdir.path().join("scan.db");
+    drop(modscan::store::Store::open(&db).unwrap());
+    m.scan_db = Some(db);
+    m.refresh_mesh_votes(false);
+    assert!(m.votes_pending(), "guard: a read is pending");
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    m.set_preset(Some("pick".into()));
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.export.summary.is_none() && !exported(d.path(), MYSTERY),
+        "the press made before the plan wrote nothing"
+    );
+    assert!(m.review.is_some() && review_lists(&m, MYSTERY));
+    assert!(
+        m.status_line.contains("press Export again"),
+        "{}",
+        m.status_line
+    );
+}
+
+/// How Review's Export is pressed.
+#[derive(Debug, Clone, Copy)]
+enum Press {
+    Click,
+    Keyboard,
+    AccessKit,
+}
+
+fn press_reviews_export(h: &mut Harness<'static, AppModel>, how: Press) {
+    let text = h.state().review_button_text();
+    match how {
+        Press::Click => h.get_by_label(&text).click(),
+        Press::Keyboard => h.key_press(egui::Key::Space),
+        Press::AccessKit => h.get_by_label(&text).click_accesskit(),
+    }
+    h.step();
+    // While the button has the focus, the press waits a frame (Note FC8).
+    h.step();
+}
+
+/// Note NW8: each way to press Review's Export writes over rows that were on screen. A plan that lands between two
+/// frames has not been drawn when the key or the action arrives, so that press writes nothing and the next one writes.
+#[test]
+fn every_kind_of_press_writes_only_rows_that_were_drawn() {
+    for how in [Press::Click, Press::Keyboard, Press::AccessKit] {
+        for replanned in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = with_a_mystery(d.path());
+            m.open_review();
+            let mut h = harness(m);
+            settle(&mut h);
+            let text = h.state().review_button_text();
+            h.get_by_label(&text).focus();
+            h.run();
+            if replanned && !matches!(how, Press::Click) {
+                h.state_mut().set_preset(Some("pick".into()));
+                assert!(h.state_mut().wait_idle(Duration::from_secs(120)));
+                assert!(review_lists(h.state(), MYSTERY), "guard: the new rows");
+                // The tree still holds the button as last drawn, under its old text.
+                match how {
+                    Press::AccessKit => {
+                        h.get_by_label(&text).click_accesskit();
+                        h.step();
+                    }
+                    how => press_reviews_export(&mut h, how),
+                }
+                settle(&mut h);
+                assert!(
+                    h.state().export.summary.is_none() && !exported(d.path(), MYSTERY),
+                    "{how:?}: wrote rows that were never drawn"
+                );
+                assert!(h.state().status_line.contains("press Export again"));
+                // A deferred press ends the focus (`ui::after_commit`).
+                let text = h.state().review_button_text();
+                h.get_by_label(&text).focus();
+                h.run();
+            }
+            press_reviews_export(&mut h, how);
+            assert!(h.state_mut().wait_idle(Duration::from_secs(120)));
+            assert!(
+                exported(d.path(), "textures/g/a.dds"),
+                "{how:?}, replanned {replanned}: the press over drawn rows writes"
+            );
+        }
+    }
+}
+
+fn json_at(d: &std::path::Path, name: &str) -> bool {
+    d.join("export/PBRNIFPatcher")
+        .join(format!("{name}.json"))
+        .is_file()
+}
+
+/// Review and the JSON editor open on the PBR fixture, the JSON file name field focused and `name` typed into it.
+fn typing_a_json_name(d: &std::path::Path, name: &str) -> Harness<'static, AppModel> {
+    let mut m = support::pbr_opened_chosen_decided(d);
+    m.set_json_name("old");
+    m.open_review();
+    m.open_json_editor();
+    let mut h = harness_sized(m, egui::vec2(1600.0, 1000.0));
+    settle(&mut h);
+    h.get_by_label("JSON file name").click();
+    h.run();
+    if !name.is_empty() {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(name.into()));
+        h.run();
+    }
+    assert!(h.get_by_label("JSON file name").is_focused(), "guard");
+    h
+}
+
+/// A pointer click on Review's Export: press and release in one frame (a tap), or a frame apart.
+fn click_reviews_export(h: &mut Harness<'static, AppModel>, one_frame: bool) {
+    let text = h.state().review_button_text();
+    let pos = h.get_by_label(&text).rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if !one_frame {
+            h.step();
+        }
+    }
+    h.step();
+    h.step();
+    settle(h);
+}
+
+/// Note NW8: the press itself commits the JSON name being typed. That edit starts no plan, but it moves the file the
+/// export writes, so the press writes nothing and says so; the next press, over the new name, exports.
+#[test]
+fn a_press_that_commits_the_json_name_never_writes_the_new_file() {
+    for one_frame in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_json_name(d.path(), "fresh");
+        let generation = h.state().generation();
+        click_reviews_export(&mut h, one_frame);
+        let m = h.state();
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().json_name().as_deref(),
+            Some("fresh"),
+            "the press committed the name"
+        );
+        assert_eq!(m.generation(), generation, "guard: the name plans nothing");
+        assert!(
+            m.export.summary.is_none() && !json_at(d.path(), "fresh"),
+            "one frame {one_frame}: a file name that was never on screen was written"
+        );
+        assert!(
+            m.status_line.contains("press Export again"),
+            "{}",
+            m.status_line
+        );
+        click_reviews_export(&mut h, one_frame);
+        assert!(json_at(d.path(), "fresh") && !json_at(d.path(), "old"));
+    }
+}
+
+/// Note NW8 (controls): a focused name left as it was, and a name committed and drawn before the press, cost no extra
+/// press.
+#[test]
+fn a_press_over_an_unchanged_or_shown_json_name_exports_at_once() {
+    for (typed, want) in [("", "old"), ("fresh", "fresh")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_json_name(d.path(), typed);
+        if !typed.is_empty() {
+            h.key_press(egui::Key::Enter);
+            h.run();
+        }
+        click_reviews_export(&mut h, false);
+        assert!(json_at(d.path(), want), "{want}: {}", h.state().status_line);
+    }
+}
+
+/// Note NW8: a press over a landed plan waits for the mesh read that plan started. A source changed meanwhile stops it
+/// when the read lands, as one that waited for a scan-finished read; the next press exports the new source.
+#[test]
+fn a_press_waiting_for_the_plans_own_mesh_read_checks_the_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let _read = support::scan_read_pending(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.open_review();
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !m.votes_pending() {
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        if !m.votes_pending() {
+            m.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(std::time::Instant::now() < end, "the plan never landed");
+    }
+    m.hold_plan_results = false;
+    assert!(m.review_gate().is_ok(), "guard: {:?}", m.review_gate());
+    let g = m.generation();
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    support::colour(&d.path().join("textures/g/a.png"), 200);
+    land_the_read(&mut m);
+    assert!(
+        m.export.running.is_none(),
+        "the press wrote over a changed source"
+    );
+    assert_eq!(m.generation(), g + 1, "one plan for the changed source");
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.export.summary.is_none() && nothing_written(d.path()));
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/g/a.dds"));
+}
+
+/// Poll until the scan-finished read lands, which delivers the press that waits for it (AF4).
+fn land_the_read(m: &mut AppModel) {
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while m.votes_pending() {
+        assert!(std::time::Instant::now() < end, "the read never landed");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Note NW8, t9b review 3: Include in export while a press waits for a scan-finished read (AF4) adds the group's files
+/// to the run with no new plan. The press was made over rows without them: nothing is written, the next press writes.
+#[test]
+fn including_a_group_while_the_press_waits_drops_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.move_to_group(
+        &["g/a".to_string()],
+        sdc_gui::model::set_groups::GroupTarget::New("Armor".into()),
+    )
+    .unwrap();
+    m.set_group_excluded("Armor", true).unwrap();
+    m.open_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(!review_lists(&m, "textures/g/a.dds"), "guard: excluded");
+    let _read = support::scan_read_pending(&mut m);
+    let g = m.generation();
+    m.export_from_review();
+    m.set_group_excluded("Armor", false).unwrap();
+    assert!(m.export_queued() && m.generation() == g, "guard: no plan");
+    land_the_read(&mut m);
+    assert!(m.export.running.is_none(), "the press started an export");
+    assert!(
+        m.status_line.contains("press Export again"),
+        "{}",
+        m.status_line
+    );
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.export.summary.is_none() && nothing_written(d.path()));
+    m.export_from_review();
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(exported(d.path(), "textures/g/a.dds"));
+}
+
+/// Note NW8, t9b review 3: so does Re-encode every output: the press was made over rows shown as up to date.
+#[test]
+fn re_encode_all_while_the_press_waits_drops_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    export_and_compare(&mut m, d.path());
+    m.open_review();
+    idle(&mut m);
+    assert_eq!(m.written_text(), "Will be written (0) · Up to date (4)");
+    let _read = support::scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    m.set_reencode_all(true);
+    land_the_read(&mut m);
+    assert!(
+        m.export.running.is_none() && m.review.is_some(),
+        "the press started an export"
+    );
+    assert!(
+        m.status_line.contains("press Export again"),
+        "{}",
+        m.status_line
+    );
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "the next press exports");
+    idle(&mut m);
+    assert_eq!(m.export.result.as_ref().unwrap().primary.written, 4);
+}
+
+/// Note NW8 (control): the currency reply that lands during the wait moves rows to Up to date by itself; the unchanged
+/// press still exports.
+#[test]
+fn a_currency_reply_while_the_press_waits_does_not_drop_it() {
+    use sdc_gui::model::StaleKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    export_and_compare(&mut m, d.path());
+    m.hold_plan_results = true;
+    m.open_review();
+    let reply = held_currency(&mut m);
+    let _read = support::scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    assert!(m.written_text().contains("checking which changed"));
+    let drops = m.stale_replies_dropped(StaleKind::Currency);
+    m.handle_held(reply);
+    m.hold_plan_results = false;
+    assert_eq!(m.stale_replies_dropped(StaleKind::Currency), drops);
+    assert_eq!(m.written_text(), "Will be written (0) · Up to date (4)");
+    assert!(m.export_queued(), "guard: still waiting");
+    land_the_read(&mut m);
+    assert!(m.export.running.is_some(), "{}", m.status_line);
+    idle(&mut m);
+}
+
+/// Note NW8, review r2: a source renamed on disk and seen by the focus return, which leaves the old rows on screen.
+#[test]
+fn a_press_after_a_source_rename_never_writes_the_renamed_output() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let g = d.path().join("textures/g");
+    a_press_over_the_old_rows_writes_nothing(&mut m, d.path(), "textures/g/q.dds", |m| {
+        std::fs::rename(g.join("a.png"), g.join("q.png")).unwrap();
+        std::fs::rename(g.join("a_n.png"), g.join("q_n.png")).unwrap();
+        assert!(m.check_sources() > 0, "guard: the focus return sees it");
+    });
+}
+
+/// Note NW8, review r2: the external-change dialog's Reload from disk takes a hand edit that moves an output.
+#[test]
+fn a_press_after_reload_from_disk_never_writes_the_moved_output() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    taken_baseline(&mut m, &toml);
+    m.set_field("g/u.png", "resize", serde_json::json!("half"));
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    a_press_over_the_old_rows_writes_nothing(&mut m, d.path(), "textures/pbr/g/a.dds", |m| {
+        move_a_by_hand(&toml);
+        assert!(m.save().is_err(), "guard: the save meets the edit on disk");
+        assert!(
+            matches!(m.dialog, Some(Dialog::ExternalChange(_))),
+            "{:?}",
+            m.dialog
+        );
+        m.resolve_external_change(sdc_gui::model::DocKind::SdcToml, false);
+    });
+}
+
+/// Note NW8: a hand edit and a changed source seen by one Export click make one plan, not two.
+#[test]
+fn an_export_after_a_hand_edit_and_a_source_change_plans_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    edit_sdc_toml_by_hand(&toml, "# start\n");
+    assert_eq!(m.check_sources(), 1, "guard: the focus path still replans");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    edit_sdc_toml_by_hand(&toml, "# by hand\n");
+    support::colour(&d.path().join("textures/g/a.png"), 200);
+    m.hold_plan_results = true;
+    let g = m.generation();
+    m.header_export_clicked();
+    assert_eq!(m.generation(), g + 1, "one plan for the click");
+    deliver_current_plan(&mut m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(120)));
+}
+
+/// Note NW8: an Export set (a scoped click, which reaches `write_gate` with a scope set) after a hand edit waits for
+/// the plan the edit starts, so Review lands on the new plan, and offers no Export while that plan is out.
+#[test]
+fn a_scoped_export_after_a_hand_edit_reviews_the_new_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    scoped_review_with_the_opt_out(&mut m, "g/u");
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let perceptual = |m: &AppModel| {
+        m.items
+            .iter()
+            .filter_map(|i| i.job.as_ref())
+            .any(|j| j.profile.encoder.perceptual)
+    };
+    assert!(!perceptual(&m), "guard: the old plan");
+    edit_sdc_toml_by_hand(&toml, "\n[defaults.encoder]\nperceptual = true\n");
+    let g = m.generation();
+    let k = key_of(&m, "g/u");
+    m.export_sets([k].into(), "Export set g/u".into());
+    assert!(
+        m.full_plan_pending() && m.export_queued(),
+        "the click waits for the plan made after the reload"
+    );
+    assert_eq!(
+        m.review_gate(),
+        Err(sdc_gui::model::review::REVIEW_PLANNING.to_string())
+    );
+    assert_eq!(m.generation(), g + 1);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.review.is_some() && !m.export_queued() && perceptual(&m));
+    assert!(m.export_scope().is_some(), "still scoped");
 }
 
 /// A scoped Review for set `id` (the opt-out is on afterwards, so opening it did not write).
@@ -3336,6 +4164,14 @@ fn queue_delivered_under_a_dialog(queued: Queued, read: bool) -> Vec<String> {
             m.header_export_clicked();
         }
     }
+    // Note NW8: Review's Export queues only behind a scan-finished read; during a plan it is refused at once.
+    if !read && matches!(queued, Queued::Review) {
+        return if m.export_queued() || m.export.running.is_some() {
+            vec![format!("{queued:?}: Review's press queued behind a plan")]
+        } else {
+            vec![]
+        };
+    }
     assert!(m.export_queued(), "{queued:?}: guard: queued");
     let scope = m.export_scope().cloned();
     let warned = dialog_warnings(m);
@@ -3432,8 +4268,13 @@ fn pressed_then_rekeyed(button: Deferred) -> Vec<String> {
     let moved = d.path().join("export2");
     let m = h.state_mut();
     m.hold_plan_results = true;
-    m.set_export_folder(moved.clone());
-    assert!(m.full_plan_pending(), "{button:?}: guard: pending");
+    // Note NW8: Review's Export is off while a plan runs, so its press comes first and the plan starts before the
+    // deferred call runs; the header's press is made with the plan pending.
+    let review = matches!(button, Deferred::ReviewExport);
+    if !review {
+        m.set_export_folder(moved.clone());
+        assert!(m.full_plan_pending(), "{button:?}: guard: pending");
+    }
     let scope = m.export_scope().cloned();
     let label = match button {
         Deferred::ReviewExport => m.review_button_text(),
@@ -3457,6 +4298,10 @@ fn pressed_then_rekeyed(button: Deferred) -> Vec<String> {
     }
     h.step();
     let m = h.state_mut();
+    if review {
+        m.set_export_folder(moved.clone());
+        assert!(m.full_plan_pending(), "{button:?}: guard: pending");
+    }
     assert_eq!(
         m.after_commit.len(),
         1,

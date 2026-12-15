@@ -130,7 +130,8 @@ impl RenameRow {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RenamePlan {
     pub rows: Vec<RenameRow>,
-    /// The recipe itself is wrong (an invalid pattern); nothing applies.
+    /// Nothing applies: the recipe is wrong (an invalid pattern, no rows) or a file the rename writes is read-only
+    /// (rows kept; Note NW9).
     pub error: Option<String>,
 }
 
@@ -236,6 +237,9 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
             r.included = !d.exclude.contains(&r.key);
         }
     };
+    let sets_read_only = m.sets_doc.as_ref().is_some_and(|s| s.read_only());
+    let project_read_only =
+        d.mode == RenameMode::Inputs && m.project.as_ref().is_some_and(|p| p.read_only());
     let rows = match d.mode {
         RenameMode::Inputs => {
             let mut rows = input_rows(m, d, re.as_ref());
@@ -252,7 +256,14 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
             rows
         }
     };
-    RenamePlan { rows, error: None }
+    // Note NW9: the rows stay, so the user sees what would change; Apply is off and the dialog says why.
+    let error = match (project_read_only, sets_read_only) {
+        (true, true) => Some("sdc.toml and sdc-project.toml are read-only".to_string()),
+        (true, false) => Some("sdc.toml is read-only".to_string()),
+        (false, true) => Some(super::sets::READ_ONLY.to_string()),
+        (false, false) => None,
+    };
+    RenamePlan { rows, error }
 }
 
 fn row(key: &str, old: String) -> RenameRow {
@@ -821,19 +832,18 @@ impl AppModel {
         };
         self.dialog = None;
         self.clear_rename_cache();
-        self.note_kept_entries(&retargets);
+        let retargets = self.split_kept_entries(retargets);
         self.batch_edit(&label, |m| {
-            for (from, to) in &retargets {
-                m.edit_docs(&label, None, true, |_, d| d.retarget_auto(from, to));
-            }
-            // The Also opt-outs follow in one pass over the whole mapping, so a chain moves each once (Note FT1).
-            m.edit_docs(&label, None, true, |p, _| p.rename_skips_also(&retargets));
+            // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
+            m.edit_docs(&label, None, true, |p, d| {
+                p.rename_skips_also(&d.retarget_autos(&retargets));
+            });
             for r in &rows {
                 match d.mode {
                     RenameMode::Inputs => {
                         // Back to its own name: the alias goes.
                         let alias = (r.new != r.key).then_some(r.new.as_str());
-                        m.edit_docs(&label, None, true, |p, _| p.set_read_as(&r.key, alias));
+                        m.set_input_alias(&label, &r.key, alias);
                     }
                     RenameMode::Outputs => {
                         // Refused only on a read-only sdc-project.toml, which the batch then leaves as it is.
@@ -842,6 +852,25 @@ impl AppModel {
                 }
             }
         })
+    }
+
+    /// Write texture `key`'s `[inputs]` alias, or remove it, without touching one another texture uses (Note NW3).
+    pub(crate) fn set_input_alias(&mut self, label: &str, key: &str, alias: Option<&str>) {
+        let Some(p) = self.project.as_ref() else {
+            return;
+        };
+        // Most files have one key, the one in use: then no texture is compared.
+        let mut shared = p.spare_read_as_keys(key);
+        shared.retain(|k| {
+            self.items.iter().any(|i| {
+                i.kind != ItemKind::Packed
+                    && i.key != key
+                    && engine::overrides::path_key_matches(k, &i.key)
+            })
+        });
+        self.edit_docs(label, None, true, |p, _| {
+            p.set_read_as_beside(key, alias, &shared)
+        });
     }
 
     /// The selected textures that have an `[inputs]` alias.
@@ -855,19 +884,51 @@ impl AppModel {
             .collect()
     }
 
-    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan.
+    /// Why aliases cannot be cleared now: the set entries follow them, so either file read-only stops the change, and
+    /// the set keys it reads are the last plan's, so a pending plan does too (Note NW2).
+    pub(crate) fn alias_write_blocked(&self) -> Option<&'static str> {
+        if self.project.as_ref().is_some_and(|p| p.read_only())
+            || self.sets_doc.as_ref().is_some_and(|s| s.read_only())
+        {
+            return Some("sdc.toml or sdc-project.toml is read-only; the alias was not cleared.");
+        }
+        self.plan_wait()
+            .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
+    }
+
+    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose own diffuse loses its alias
+    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
+    /// original id already has an entry keeps its entry and references (`split_kept_entries`). False, with nothing
+    /// changed, while `sdc.toml` or `sdc-project.toml` is read-only or a plan is pending.
     pub fn clear_input_alias(&mut self, keys: &[String]) -> bool {
+        if self.alias_write_blocked().is_some() {
+            return false;
+        }
         let n = keys.len();
-        self.batch_edit(
-            &format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" }),
-            |m| {
-                for k in keys {
-                    m.edit_docs("Clear input alias", None, true, |p, _| {
-                        p.set_read_as(k, None)
-                    });
+        let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
+        let retargets: Vec<(String, String)> = super::sets::views(self)
+            .iter()
+            .filter_map(|v| {
+                let Some(super::sets::SlotFill::Own { item }) =
+                    v.slots.get(&super::sets::SlotKind::Diffuse)
+                else {
+                    return None;
+                };
+                if !keys.contains(item) {
+                    return None;
                 }
-            },
-        )
+                self.auto_retarget(&v.key, item, item)
+            })
+            .collect();
+        let retargets = self.split_kept_entries(retargets);
+        self.batch_edit(&label, |m| {
+            m.edit_docs(&label, None, true, |p, d| {
+                p.rename_skips_also(&d.retarget_autos(&retargets));
+            });
+            for k in keys {
+                m.set_input_alias(&label, k, None);
+            }
+        })
     }
 
     /// The name texture `key` is read as, when an `[inputs]` alias renames it.

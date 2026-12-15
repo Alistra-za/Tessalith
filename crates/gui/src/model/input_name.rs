@@ -230,29 +230,45 @@ impl AppModel {
 
     /// Review M1: tell the user about each retarget `retarget_auto` will not do because the new id already has an
     /// entry (the old entry stays where it is).
-    // shortcut: checked against the entries before the batch, so a chain (x→y while y→z) in one Apply is not
-    // reported or ordered; upgrade if recipes that map one set onto another's name turn up.
     pub(crate) fn note_kept_entries(&mut self, retargets: &[(String, String)]) {
         let Some(d) = self.sets_doc.as_ref() else {
             return;
         };
         let e = d.entries();
-        let kept: Vec<String> = retargets
+        let kept: Vec<(String, String)> = retargets
             .iter()
             .filter(|(from, to)| {
                 e.iter()
                     .any(|x| same_id(&x.id, from) && !x.created && x.renamed_from.is_none())
                     && e.iter().any(|x| same_id(&x.id, to))
             })
-            .map(|(from, to)| {
-                format!(
-                    "{from}: its sdc-project.toml entry was kept under the old id, because {to} already has one"
-                )
-            })
+            .cloned()
             .collect();
-        for k in kept {
-            self.messages.notify(super::messages::Severity::Warning, k);
+        self.warn_kept(&kept);
+    }
+
+    fn warn_kept(&mut self, kept: &[(String, String)]) {
+        for (from, to) in kept {
+            self.messages.notify(
+                super::messages::Severity::Warning,
+                format!(
+                    "{from}: its sdc-project.toml settings were kept under the old id, because {to} already has an entry"
+                ),
+            );
         }
+    }
+
+    /// Note NW2: the pairs of `retargets` that may move (`SetsDoc::split_retargets`), with a warning for each set kept.
+    pub(crate) fn split_kept_entries(
+        &mut self,
+        retargets: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        let Some(d) = self.sets_doc.as_ref() else {
+            return retargets;
+        };
+        let (moving, kept) = d.split_retargets(retargets);
+        self.warn_kept(&kept);
+        moving
     }
 
     /// The automatic set id follows the diffuse's output (when the id is that output under the export folder): the
@@ -299,13 +315,12 @@ impl AppModel {
         self.batch_edit(&label, |m| {
             for r in &plan.rows {
                 let alias = (r.new != r.key).then_some(r.new.as_str());
-                m.edit_docs(&label, None, true, |p, _| p.set_read_as(&r.key, alias));
+                m.set_input_alias(&label, &r.key, alias);
             }
             if let Some((from, to)) = &plan.retarget {
                 m.edit_docs(&label, None, true, |p, d| {
-                    d.retarget_auto(from, to);
                     // T34: the Also export opt-out follows the automatic id, as `rename_set` does.
-                    p.rename_skip_also(from, to);
+                    p.rename_skips_also(&d.retarget_auto(from, to));
                 });
             }
         });
@@ -630,5 +645,32 @@ mod tests {
         let c = closest_first(segment_choices(&list, "armor/steel/shield", 2), "shield");
         assert_eq!(c[0].value, "shield_d");
         assert_eq!(c[1].value, "apron");
+    }
+
+    /// Note NW2: two sets returning to one vacant id: the first moves, the second is kept and warned; a set whose
+    /// target already has an entry is kept too.
+    #[test]
+    fn split_kept_entries_lets_one_set_claim_an_id() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            "[[sets]]\nid = \"a/x\"\n\n[[sets]]\nid = \"b/y\"\n\n[[sets]]\nid = \"c/t\"\n\n[[sets]]\nid = \"d/z\"\n",
+        )
+        .unwrap();
+        let session =
+            std::sync::Arc::new(crate::model::Session::new().expect("an encoder session"));
+        let mut m = AppModel::new(crate::settings::GuiSettings::default(), None, session);
+        m.sets_doc = Some(crate::sets_doc::SetsDoc::open(d.path()));
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let moving = m.split_kept_entries(vec![
+            pair("a/x", "q/new"),
+            pair("b/y", "q/new"),
+            pair("d/z", "c/t"),
+        ]);
+        assert_eq!(moving, vec![pair("a/x", "q/new")]);
+        let warned: Vec<String> = m.messages.entries().map(|e| e.text.clone()).collect();
+        assert_eq!(warned.len(), 2, "{warned:?}");
+        assert!(warned.iter().any(|w| w.starts_with("b/y:")));
+        assert!(warned.iter().any(|w| w.starts_with("d/z:")));
     }
 }

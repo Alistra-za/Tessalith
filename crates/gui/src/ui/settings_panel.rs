@@ -1006,6 +1006,8 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
 /// Everything a group's rows need besides the group name.
 pub struct Ctx<'a> {
     pub key: &'a str,
+    /// `model.folder_epoch`: state kept per texture key does not carry into another folder.
+    pub epoch: u64,
     pub job: &'a ResolvedJob,
     pub target: Target,
     pub busy: bool,
@@ -2288,12 +2290,13 @@ fn subtype_decision(
     actions: &mut Vec<Action>,
 ) {
     ui.label("What kind of texture is this?");
-    let id = egui::Id::unique(("confirm-subtype", cx.key));
-    let mut chosen: Subtype = ui
-        .data(|d| d.get_temp(id))
-        .unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
+    // Only a click in the combo or on a likely type is a pick; without one the combo follows the suggestion, and a
+    // pick belongs to this folder's texture (Note NW12).
+    let id = egui::Id::unique(("confirm-subtype", cx.epoch, cx.key));
+    let mut pick: Option<Subtype> = ui.data(|d| d.get_temp(id)).flatten();
+    let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
-        chosen = st;
+        (pick, chosen) = (Some(st), st);
         actions.push(Action::DecideAndAdvance(Answer::Subtype(st)));
     }
     let mut controls = |ui: &mut egui::Ui| {
@@ -2304,8 +2307,12 @@ fn subtype_decision(
                 for (heading, members) in offered_groups(cx.target, grass) {
                     ui.label(egui::RichText::new(heading).weak());
                     for st in members {
-                        ui.selectable_value(&mut chosen, st, subtype_label(st))
+                        let r = ui
+                            .selectable_value(&mut chosen, st, subtype_label(st))
                             .on_hover_text(type_hover(st));
+                        if r.clicked() {
+                            pick = Some(st);
+                        }
                     }
                 }
             })
@@ -2337,7 +2344,7 @@ fn subtype_decision(
     if confirm {
         actions.push(Action::DecideAndAdvance(Answer::Subtype(chosen)));
     }
-    ui.data_mut(|d| d.insert_temp(id, chosen));
+    ui.data_mut(|d| d.insert_temp(id, pick));
 }
 
 /// One line per packed channel, from the job's `pack.r` … `pack.a` provenance, under the Channels header.
@@ -2744,6 +2751,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             };
             let cx = Ctx {
                 key,
+                epoch: model.folder_epoch,
                 job,
                 target,
                 busy,
@@ -2845,7 +2853,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 .any(|d| matches!(d, Decision::Subtype { .. }));
             first_screen(ui, &cx, &pc.views, tick.as_ref(), !asks_type, &mut actions);
             if let Some(size) = size {
-                size_line(ui, size);
+                size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
             }
             // Panel order is `PanelGroup::ALL`; Sources is drawn last, after this closure (a jobless texture has it too).
@@ -2943,7 +2951,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
 
 /// Item 22 (DECISIONS AG118): the DDS this texture writes: format, size after any resize, mips, bytes. A compressed
 /// size is also its video memory.
-fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>) {
+/// `pending` is asked only for an unknown size: it scans every waiting file (Note NW12).
+fn size_line(
+    ui: &mut egui::Ui,
+    size: Option<crate::model::out_size::SizeEst>,
+    pending: impl FnOnce() -> bool,
+) {
     use crate::model::{fields::format_name, out_size::human};
     match size {
         Some(e) => {
@@ -2963,7 +2976,30 @@ fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>) {
             ));
         }
         None => {
-            ui.weak("Output size unknown: the source size could not be read.");
+            ui.weak(size_unknown_text(pending()));
         }
+    }
+}
+
+/// While the source sizes are still being read the size is not unknown, only late (Note NW12).
+fn size_unknown_text(pending: bool) -> &'static str {
+    if pending {
+        "Reading the source size…"
+    } else {
+        "Output size unknown: the source size could not be read."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_line_says_reading_while_sizes_are_pending() {
+        assert_eq!(size_unknown_text(true), "Reading the source size…");
+        assert_eq!(
+            size_unknown_text(false),
+            "Output size unknown: the source size could not be read."
+        );
     }
 }

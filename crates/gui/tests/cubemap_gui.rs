@@ -192,6 +192,7 @@ fn cube_section_alone(
     let (groups, forced, problems) = Default::default();
     let cx = Ctx {
         key: CUBE,
+        epoch: m.folder_epoch,
         job,
         target: m.target,
         busy: m.edit_busy(),

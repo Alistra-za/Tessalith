@@ -565,11 +565,12 @@ fn a_dropped_review_export_leaves_no_approval() {
         previewed_written(&mut m, &a),
         "guard: Review previews the approval"
     );
-    m.replan();
+    // Note NW8: Review's Export queues only behind a scan-finished read.
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(
         m.export_queued(),
-        "guard: Review's Export waits for the plan"
+        "guard: Review's Export waits for the read"
     );
     m.dialog = Some(Dialog::Error("a question".into()));
     idle(&mut m);
@@ -593,18 +594,19 @@ fn a_dropped_review_export_leaves_no_approval() {
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
 
-/// FS-C30 (T910 review): Review's Export queued behind a plan does not survive another Export click, even with the
-/// scope unchanged: it never runs, so neither it nor its approval writes anything.
+/// FS-C30 (T910 review): Review's Export queued behind a scan-finished read (Note NW8: never behind a plan) does not
+/// survive another Export click, even with the scope unchanged: it never runs, so neither it nor its approval writes
+/// anything.
 #[test]
 fn another_export_click_cancels_a_pressed_review_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = overwrite_in_review(d.path(), &["a"]);
     let a = output(&m, "a");
-    m.replan();
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(
         m.export_queued(),
-        "guard: Review's Export waits for the plan"
+        "guard: Review's Export waits for the read"
     );
     m.header_export_clicked();
     m.export.summary = None;
@@ -1317,8 +1319,9 @@ fn review_lists_an_approved_cs_pbr_json() {
     );
 }
 
-/// FS-C30 (T910 review): a second Review Export pressed while the first waits for the plan replaces the first's
-/// continuation with one that carries no approval, and Review's cached preview is made again without it.
+/// FS-C30 (T910 review): a second Review Export pressed while the first waits for a scan-finished read (Note NW8:
+/// never for a plan) replaces the first's continuation with one that carries no approval, and Review's cached preview
+/// is made again without it.
 #[test]
 fn a_second_review_press_drops_the_first_presss_preview() {
     let d = tempfile::tempdir().unwrap();
@@ -1329,7 +1332,7 @@ fn a_second_review_press_drops_the_first_presss_preview() {
     assert!(previewed_written(&mut m, &f), "guard: Review previews it");
     let shown: PathBuf = f.components().collect();
     let listed_now = |m: &AppModel| m.review_writes().outputs.iter().any(|o| o.path == shown);
-    m.replan();
+    let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(m.export_queued(), "guard: the first press waits");
     assert!(listed_now(&m), "guard: the pressed approval is previewed");

@@ -449,7 +449,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     for f in &plan.failed {
         rep.emit_job(
             Some(&output_key(&plan.request.output_root, &f.output)),
-            None,
+            f.set.as_deref(),
             Some(&f.path),
             EventKind::FileFailed {
                 stage: f.stage,

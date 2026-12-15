@@ -559,14 +559,51 @@ impl EventSink for Recorder {
 /// never deletes) and reported.
 pub const NOT_WRITTEN: &str = "not written by this export; kept as it is";
 
-/// Every file under `folder` but `_sdc` folders and leftover `.sdc-*.tmp` files (08d-3).
-fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let (mut out, mut todo) = (vec![], vec![folder.to_path_buf()]);
+/// Every file under `folder` but `_sdc` folders and leftover `.sdc-*.tmp` files (08d-3), and the first path that could
+/// not be read, with why. Such a path is left out and the walk goes on (Note NW4); one that is gone is no failure.
+fn folder_files(folder: &Path) -> (Vec<PathBuf>, Option<(PathBuf, std::io::Error)>) {
+    let mut unread = None;
+    let mut failed = |p: &Path, e: std::io::Error| {
+        if e.kind() != std::io::ErrorKind::NotFound && unread.is_none() {
+            unread = Some((p.to_path_buf(), e));
+        }
+    };
+    let (mut out, mut todo) = (vec![], vec![]);
+    // Note NW4: a linked folder (junction or directory symlink), the root included, is neither walked nor listed: it
+    // can loop or lead outside the output folder. A file link is listed.
+    match std::fs::symlink_metadata(folder) {
+        Ok(m) if is_linked_dir(&m, folder) => {}
+        Ok(_) => todo.push(folder.to_path_buf()),
+        Err(e) => failed(folder, e),
+    }
     while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(&d)? {
-            let p = e?.path();
+        let entries = match std::fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed(&d, e);
+                continue;
+            }
+        };
+        for e in entries {
+            let p = match e {
+                Ok(e) => e.path(),
+                Err(e) => {
+                    failed(&d, e);
+                    continue;
+                }
+            };
+            let meta = match std::fs::symlink_metadata(&p) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed(&p, e);
+                    continue;
+                }
+            };
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            if p.is_dir() {
+            if is_linked_dir(&meta, &p) {
+                continue;
+            }
+            if meta.is_dir() {
                 // Note HQ1: the manifest sits in the output root, which can be below the folder.
                 if !name.eq_ignore_ascii_case("_sdc") {
                     todo.push(p);
@@ -576,7 +613,28 @@ fn folder_files(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
             }
         }
     }
-    Ok(out)
+    (out, unread)
+}
+
+/// Whether `meta` (of `path` itself, links not followed) is a junction or directory symlink. On Windows the
+/// directory attribute of the link's own metadata says so without resolving the target.
+fn is_linked_dir(meta: &std::fs::Metadata, path: &Path) -> bool {
+    // `is_symlink` is true only for name-surrogate reparse points (symlinks and junctions): a cloud placeholder or a
+    // dedup folder carries another tag and is walked as the plain folder it is.
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+        let _ = path;
+        meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::metadata(path).is_ok_and(|m| m.is_dir())
+    }
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -588,15 +646,13 @@ fn folder_name(folder: &Path) -> String {
 }
 
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
-/// and gets a `NOT_WRITTEN` note. A folder that cannot be walked gets none.
+/// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder.
 fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
     let ran: Vec<usize> = s.phases.iter().map(|(p, _)| *p as usize).collect();
     for i in ran {
         let folder = s.folders[i].clone();
         let name = folder_name(&folder);
-        let Ok(files) = folder_files(&folder) else {
-            continue;
-        };
+        let (files, unread) = folder_files(&folder);
         let mut left: Vec<_> = files
             .into_iter()
             .filter(|f| !keys[i].contains(&output_key(&folder, f)))
@@ -605,6 +661,12 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3]) {
         for f in left {
             let rel = slash(f.strip_prefix(&folder).unwrap_or(&f));
             s.notes.push(format!("{name}/{rel}: {NOT_WRITTEN}"));
+        }
+        if let Some((p, e)) = unread {
+            s.notes.push(format!(
+                "{name}: some files could not be listed ({}: {e}); they are kept as they are",
+                p.display()
+            ));
         }
     }
 }
@@ -1250,4 +1312,155 @@ fn run_phases(
         Err(e) => failed(&mut s, Phase::Cm, e, &[]),
     }
     Ok(s)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::folder_files;
+    use std::path::Path;
+
+    /// The junction, or why `mklink /J` was refused (the test prints that and returns).
+    fn junction(link: &Path, target: &Path) -> Result<(), String> {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        match made {
+            Ok(o) if o.status.success() => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    }
+
+    fn walked(folder: &Path) -> Vec<String> {
+        let (files, unread) = folder_files(folder);
+        assert!(unread.is_none(), "{unread:?}");
+        let mut v: Vec<String> = files
+            .iter()
+            .map(|p| {
+                p.strip_prefix(folder)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// A folder `top` with `a.dds` and `sub\b.dds`, and a second folder `outside` with `c.dds`.
+    fn tree(d: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let (top, outside) = (d.join("top"), d.join("outside"));
+        std::fs::create_dir_all(top.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(top.join("a.dds"), b"a").unwrap();
+        std::fs::write(top.join("sub").join("b.dds"), b"b").unwrap();
+        std::fs::write(outside.join("c.dds"), b"c").unwrap();
+        (top, outside)
+    }
+
+    /// Note NW4 (bug 22): a junction is neither walked nor listed. One loop junction only: the old walk follows it a
+    /// bounded depth and returns, so the failure is an assertion on the file set.
+    #[test]
+    fn folder_files_does_not_follow_a_junction() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, outside) = tree(d.path());
+        let made =
+            junction(&top.join("loop"), &top).and_then(|()| junction(&top.join("out"), &outside));
+        if let Err(e) = made {
+            eprintln!("skipped: no junction here ({e})");
+            return;
+        }
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+    }
+
+    #[test]
+    fn folder_files_does_not_follow_a_directory_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, outside) = tree(d.path());
+        if let Err(e) = std::os::windows::fs::symlink_dir(&outside, top.join("linked")) {
+            eprintln!("skipped: no directory symlink here ({e})");
+            return;
+        }
+        assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
+    }
+
+    /// The notes `note_unwritten_files` adds for a PBR folder `top` that this run wrote nothing in.
+    fn notes_for(top: &Path) -> Vec<String> {
+        let mut s = super::AlsoSummary {
+            phases: vec![(super::Phase::Pbr, Default::default())],
+            copied: 0,
+            sets: vec![],
+            folders: [top.to_path_buf(), Default::default(), Default::default()],
+            notes: vec![],
+            cancelled_after: None,
+            error: None,
+        };
+        super::note_unwritten_files(&mut s, &Default::default());
+        s.notes
+    }
+
+    /// Note NW4: an entry that is gone when it is looked at (here a name Windows enumerates but cannot find again: it
+    /// ends in a dot) is skipped without a word; its siblings are still listed.
+    #[test]
+    fn an_entry_that_is_gone_does_not_end_the_walk() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let odd = format!(r"\\?\{}\gone.", top.display());
+        std::fs::write(&odd, b"x").unwrap();
+        assert!(
+            std::fs::symlink_metadata(top.join("gone.")).is_err(),
+            "guard: the enumerated name is not found"
+        );
+        let notes = notes_for(&top);
+        std::fs::remove_file(&odd).unwrap();
+        let kept = super::NOT_WRITTEN;
+        assert_eq!(
+            notes,
+            [
+                format!("top/a.dds: {kept}"),
+                format!("top/sub/b.dds: {kept}")
+            ]
+        );
+    }
+
+    /// Note NW4: a folder that cannot be read is named once for the phase; the files beside it are still listed.
+    #[test]
+    fn an_unreadable_folder_does_not_end_the_walk() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let icacls = |args: &[&str]| {
+            std::process::Command::new("icacls")
+                .arg(top.join("sub"))
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        let denied = icacls(&["/deny", "*S-1-1-0:(RD)"]) && top.join("sub").read_dir().is_err();
+        let notes = denied.then(|| notes_for(&top));
+        icacls(&["/remove:d", "*S-1-1-0"]);
+        let Some(notes) = notes else {
+            eprintln!("skipped: the folder cannot be denied here");
+            return;
+        };
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[0], format!("top/a.dds: {}", super::NOT_WRITTEN));
+        assert!(
+            notes[1].starts_with("top: ") && notes[1].contains("sub"),
+            "{notes:?}"
+        );
+    }
+
+    /// Review I1: a phase root that is itself a junction is not opened.
+    #[test]
+    fn folder_files_does_not_open_a_junction_root() {
+        let d = tempfile::tempdir().unwrap();
+        let (top, _) = tree(d.path());
+        let root = d.path().join("root");
+        if let Err(e) = junction(&root, &top) {
+            eprintln!("skipped: no junction here ({e})");
+            return;
+        }
+        assert_eq!(walked(&root), Vec::<String>::new());
+    }
 }

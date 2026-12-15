@@ -409,6 +409,20 @@ fn match_prefix(n: u8, v: &str) -> String {
     under_pbr(&strip_slot_suffix(&full[..full.len() - 4], n))
 }
 
+/// The colour keys of `s` the writer leaves out because they are not three numbers (NW10); the export names them.
+pub fn malformed_colours(s: &Settings) -> impl Iterator<Item = &'static str> + '_ {
+    super::schema::KEYS
+        .iter()
+        .filter(|k| {
+            matches!(
+                k.kind,
+                super::schema::KeyKind::Rgb | super::schema::KeyKind::Rgba
+            )
+        })
+        .filter(|k| super::settings::rgb_malformed(s, k.key))
+        .map(|k| k.key)
+}
+
 /// Warnings that are never "corrected" (owner, 2026-10-09; F1 DECISIONS V4).
 pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
     let mut out = vec![];

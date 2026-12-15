@@ -1345,3 +1345,30 @@ fn a_plain_normal_in_a_pbr_set_is_silent_in_convert_and_inspect() {
         "{codes:?}"
     );
 }
+
+/// Note NW5: `inspect` reports a failed recipe's `file_failed` under its set.
+#[test]
+fn inspect_names_the_set_of_a_failed_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let pk = dir.path().join("in");
+    std::fs::create_dir_all(&pk).unwrap();
+    for name in ["boomiron.png", "boomiron_roughness.png", "boomiron_ao.png"] {
+        ImageBuffer::from_fn(16, 16, |x, _| Luma([x as u8 * 8]))
+            .save(pk.join(name))
+            .unwrap();
+    }
+    let o = sdc()
+        .env("SDC_TEST_PANIC_ON_PLAN", "boomiron_rmaos.dds@load")
+        .args(["inspect", "--json"])
+        .arg(dir.path().join("in"))
+        .output()
+        .unwrap();
+    let failed: Vec<serde_json::Value> = text(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter(|v: &serde_json::Value| v["kind"] == "file_failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "{} {}", text(&o.stdout), text(&o.stderr));
+    let set = failed[0]["set"].as_str().unwrap_or_default();
+    assert!(set.ends_with("boomiron"), "{set:?}");
+}

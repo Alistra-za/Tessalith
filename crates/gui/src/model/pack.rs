@@ -117,6 +117,10 @@ pub struct PackModel {
     close_after: bool,
     /// Moves on every fresh open, so a folder picker opened for an earlier dialog changes nothing in this one.
     generation: u64,
+    /// The app owns the Archives page, which must let go of the destination first: its frame takes `start_wanted` and
+    /// starts Pack (Note NW1). A bare model starts Pack at the click.
+    pub(crate) defer_start: bool,
+    pub(crate) start_wanted: bool,
     /// Tests: the worker blocks after sending its first progress until this receives (or its sender is dropped).
     #[cfg(feature = "test-hooks")]
     pub hold_after_first_file: Option<Receiver<()>>,
@@ -240,9 +244,25 @@ impl AppModel {
         }
     }
 
+    /// The dialog's Pack click: starts Pack, or asks the app to once the Archives page has released the destination.
+    pub fn pack_clicked(&mut self) {
+        if self.pack.defer_start {
+            self.pack.start_wanted = true;
+        } else {
+            self.start_pack();
+        }
+    }
+
+    /// Whether `start_pack` would start nothing now; the app asks before it releases anything for a click.
+    pub(crate) fn pack_refused(&self) -> bool {
+        self.pack.running()
+            || self.pack.draft.problem().is_some()
+            || parse_size(&self.pack.draft.max_size_text).is_err()
+    }
+
     /// The dialog's Pack: checks the draft, then runs `vfs::pack::pack` on a thread of its own.
     pub fn start_pack(&mut self) {
-        if self.pack.running() || self.pack.draft.problem().is_some() {
+        if self.pack_refused() {
             return;
         }
         let d = &self.pack.draft;

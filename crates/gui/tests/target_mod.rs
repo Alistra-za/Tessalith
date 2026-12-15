@@ -332,6 +332,62 @@ fn used_by_counts_meshes_and_records() {
     assert_eq!(m.used_by("textures/none.dds"), 0);
 }
 
+/// Note NW10: a slot-1 path that five nifs share is used by five, not by the one `MeshPath` that stands for them.
+/// Catches counting `MeshPath`s (1).
+#[test]
+fn used_by_counts_every_nif_sharing_a_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain(d.path());
+    let t = target_folder(d.path());
+    for n in 1..5 {
+        std::fs::write(t.join(format!("meshes/a/b{n}.nif")), nif_fixture()).unwrap();
+    }
+    m.set_target_mod(Some(t)).unwrap();
+    landed(&mut m);
+    let mesh = &m.target().unwrap().meshes[0];
+    assert_eq!(mesh.meshes, 5, "the fixture's five nifs share the path");
+    let slot1 = format!("{}.dds", mesh.base);
+    assert_eq!(m.used_by(&slot1), 5);
+}
+
+/// Note NW10: five copies of a nif use each of its paths five times (one use per nif, whatever its shape count).
+#[test]
+fn used_by_counts_each_nif_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain(d.path());
+    let t = target_folder(d.path());
+    for n in 1..5 {
+        std::fs::write(t.join(format!("meshes/a/b{n}.nif")), nif_fixture()).unwrap();
+    }
+    m.set_target_mod(Some(t)).unwrap();
+    landed(&mut m);
+    let scan = nif::scan::scan(&nif_fixture()).unwrap();
+    let paths = sdc_gui::model::target_mod::named_paths(&scan);
+    assert!(!paths.is_empty());
+    for p in paths {
+        assert_eq!(m.used_by(&p), 5, "{p}");
+    }
+}
+
+/// Note NW10: a path named by two shapes (in different slots, so in two `MeshPath` groups) or twice in one shape is
+/// one name for the nif. Pin of the dedup: the fixture has no such nif, so the shape is added to its scan; the
+/// mutation that collects the names in a list fails the length check.
+#[test]
+fn named_paths_lists_a_path_once_across_shapes_and_slots() {
+    use sdc_gui::model::target_mod::named_paths;
+    let mut scan = nif::scan::scan(&nif_fixture()).unwrap();
+    let once = named_paths(&scan);
+    let mut again = scan.shapes.iter().find_map(|s| match &s.shader {
+        nif::scan::Shader::Lighting(l, slots) => Some((s.clone(), l.clone(), slots.to_vec())),
+        _ => None,
+    });
+    let (mut shape, light, mut slots) = again.take().expect("the fixture has a lighting shape");
+    slots.rotate_left(1);
+    shape.shader = nif::scan::Shader::Lighting(light, slots.into());
+    scan.shapes.push(shape);
+    assert_eq!(named_paths(&scan), once);
+    assert!(once.len() > 1, "the shapes name more than one path");
+}
 fn blocked_row(m: &AppModel) -> bool {
     problems(m)
         .iter()

@@ -384,6 +384,56 @@ fn a_folder_at_the_output_is_exit_3_without_advice() {
     );
 }
 
+/// Note NW6: a NIF naming `textures\..\..\evil\x.dds` writes nothing outside `--out`.
+#[test]
+fn a_texture_path_that_climbs_out_is_refused() {
+    let f = Fx::new();
+    put(
+        &f.meshes(),
+        "wall.nif",
+        &nif(
+            "textures\\..\\..\\evil\\x.dds",
+            0,
+            &[texels(128, 256, 128, 256)],
+        ),
+    );
+    put(
+        &f.meshes(),
+        "good.nif",
+        &nif("textures/good.dds", 0, &[texels(128, 256, 128, 256)]),
+    );
+    // Two `..` from `deep/out` land on `<fixture>/evil`.
+    let out = f.d.path().join("deep").join("out");
+    let mut c = sdc(&f.local());
+    c.args(["uv", "textures", "--recursive", "--s", "512", "--meshes"])
+        .arg(f.meshes())
+        .arg("--out")
+        .arg(&out);
+    let (code, _, err) = run(&mut c);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("a . or .. part") && err.contains("skipped"),
+        "{err}"
+    );
+    assert!(!f.d.path().join("evil").exists());
+    assert!(out.join("good_uvmask.png").exists());
+}
+
+/// Note NW6: a `..` in the pattern's own folders is refused though the output does not mirror them.
+#[test]
+fn a_dotdot_in_the_pattern_folders_is_refused() {
+    let f = Fx::new();
+    put(
+        &f.meshes(),
+        "wall.nif",
+        &nif("textures\\..\\a\\x.dds", 0, &[texels(128, 256, 128, 256)]),
+    );
+    let (code, _, err) = f.uv("textures/../a", &["--s", "512"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("a . or .. part"), "{err}");
+    assert!(!f.out().join("x_uvmask.png").exists());
+}
+
 #[test]
 fn size_flags_are_checked() {
     let f = Fx::new();

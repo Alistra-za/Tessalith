@@ -1,5 +1,5 @@
 //! CS's specular irradiance chain (SpecularIrradianceCS.hlsl) on a [`Cube`]: a port of render3d's `hdri` chain with
-//! every f32 operation in the same order (Note NU4). render3d keeps its own copy.
+//! every f32 operation in the same order (Note NU4).
 use super::{cube_dir, dir_at, sample, Cube};
 use crate::image::Rgba32F;
 use std::f32::consts::{PI, TAU};

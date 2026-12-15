@@ -1,8 +1,8 @@
 //! The on-disk side of [`crate::session::AnalysisCache`] (DECISIONS Note DZ): each source's (or packed image's)
 //! analysis, source info and thumbnail, kept between sessions so an unchanged image is not decoded again.
 //!
-//! One file per entry, named by the sha256 of its key: a JSON header line, then the thumbnail's RGBA8 bytes,
-//! deflated when that makes them smaller (Note HV1). The
+//! One file per entry, named by the sha256 of its key: a JSON header line, then the thumbnail as BC7 ultrafast
+//! blocks (Note NW16), deflated when that makes them smaller (Note HV1). The
 //! key holds everything an entry's meaning depends on, and the header repeats it, so a lookup trusts only an entry
 //! whose stored key equals the wanted one. Every failure is a miss: the cache is an optimisation, never an error.
 use crate::analyse::{AnalyseHints, Analysis};
@@ -26,7 +26,10 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// hand (Note DZ4). 4: `Analysis::exr_stored`, so a cached entry serves both `alpha.exr_straight` settings.
 /// 5: `SourceInfo::stored_half` (Note NC3), so a cached half-float DDS entry is read again.
 /// 6: `ExrStoredStats::min` (Note NC16), the stored minima LOSS-CLAMP-HDR reads for a straight-alpha EXR.
-pub const ANALYSIS_VERSION: u32 = 6;
+/// 7: +inf alpha no longer counts as opaque (Note NW3), so a cached `Constant255` for such a source is read again.
+/// 8: the thumbnail is stored as BC7 blocks, not RGBA8 (Note NW16); a raw 2x2 RGBA8 thumbnail written under 7 has one
+/// block's length.
+pub const ANALYSIS_VERSION: u32 = 8;
 
 const EXT: &str = "ent";
 
@@ -42,12 +45,16 @@ struct Head {
     info: SourceInfo,
     #[serde(default)]
     non_gray: Vec<PathBuf>,
-    /// Width and height of the RGBA8 thumbnail after the header line (stored as `pack_thumb` leaves it).
+    /// Width and height of the thumbnail after the header line (its BC7 blocks, as `pack_thumb` leaves them).
     thumb: Option<(u32, u32)>,
+    /// Checksum of the thumbnail's size and block bytes (`thumb_crc`): raw blocks have no zlib checksum, and a size
+    /// that keeps the block count would otherwise read as a wrong picture.
+    #[serde(default)]
+    thumb_crc: u32,
 }
 
-/// A thumbnail's bytes as an entry holds them (Note HV1): zlib-deflated when that is smaller, else as they are. The
-/// two never have the same length, so a reader needs no flag.
+/// A thumbnail's block bytes as an entry holds them (Note HV1): zlib-deflated when that is smaller, else as they are.
+/// The two never have the same length, so a reader needs no flag.
 fn pack_thumb(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     use std::io::Write as _;
     // Fast: level 6 saves 2% more of the raw size for several times the work (measured on 600 real entries).
@@ -58,8 +65,58 @@ fn pack_thumb(rgba: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     }
 }
 
-/// The `len` thumbnail bytes behind `stored`: `stored` itself when it has that length (not deflated, or written
-/// before Note HV), else its inflated bytes. `None` unless `stored` is one whole zlib stream, with its checksum and
+/// Bytes of the BC7 blocks that cover a `width` x `height` thumbnail.
+fn block_len(width: u32, height: u32) -> usize {
+    width.div_ceil(4) as usize * height.div_ceil(4) as usize * 16
+}
+
+/// CRC-32 over a thumbnail's size and its block bytes.
+fn thumb_crc(width: u32, height: u32, blocks: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(&width.to_le_bytes());
+    crc.update(&height.to_le_bytes());
+    crc.update(blocks);
+    crc.sum()
+}
+
+/// A thumbnail's BC7 blocks (Note NW16), ultrafast: display only, and one encode per source file on its first plan.
+/// `None` when `rgba` is not `width * height` texels. A zero side gives no blocks (`gather_blocks` asserts on it).
+fn thumb_blocks(t: &Thumbnail) -> Option<Vec<u8>> {
+    use encoders_sys::{Bc7Level, Bc7Params};
+    let (texels, rest) = t.rgba.as_chunks::<4>();
+    if !rest.is_empty() || texels.len() != t.width as usize * t.height as usize {
+        return None;
+    }
+    if texels.is_empty() {
+        return Some(Vec::new());
+    }
+    let src = encoders_sys::gather_blocks(texels, t.width, t.height);
+    let mut out = vec![0u8; block_len(t.width, t.height)];
+    let params = Bc7Params {
+        level: Bc7Level::Ultrafast,
+        perceptual: true,
+        exact_opaque: true,
+    };
+    encoders_sys::bc7e_compress_blocks(&src, &mut out, params);
+    // Opaque alpha stays 255 without a fixup: ultrafast sends opaque non-solid blocks through mode 6 with both p-bits 1
+    // and solid ones through unrotated mode 5 (bc7e.ispc, ~5176 and ~5321).
+    Some(out)
+}
+
+/// The RGBA8 thumbnail of `width` x `height` behind BC7 `blocks` (exactly [`block_len`] bytes), or `None`.
+fn thumb_texels(blocks: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    use crate::dds::DdsPixelFormat;
+    if width == 0 || height == 0 {
+        return blocks.is_empty().then(Vec::new);
+    }
+    match crate::decode::decode_level(DdsPixelFormat::Bc7 { srgb: false }, width, height, blocks) {
+        Ok(crate::decode::Decoded::Ldr(px)) => Some(px.into_flattened()),
+        _ => None,
+    }
+}
+
+/// The `len` thumbnail bytes behind `stored`: `stored` itself when it has that length (not deflated), else its
+/// inflated bytes. `None` unless `stored` is one whole zlib stream, with its checksum and
 /// nothing after it, that inflates to exactly `len` bytes. The caller bounds `len`; no more than that is reserved.
 fn unpack_thumb(stored: &[u8], len: usize) -> Option<Vec<u8>> {
     if stored.len() == len {
@@ -124,11 +181,14 @@ impl AnalysisStore {
             // No thumbnail is larger than `THUMB_MAX` a side: a header that says so is damaged, and its size is not
             // reserved.
             Some((width, height)) if width.max(height) <= THUMB_MAX => {
-                let len = width as usize * height as usize * 4;
+                let blocks = unpack_thumb(stored, block_len(width, height))?;
+                if thumb_crc(width, height, &blocks) != head.thumb_crc {
+                    return None;
+                }
                 Some(Arc::new(Thumbnail {
                     width,
                     height,
-                    rgba: unpack_thumb(stored, len)?,
+                    rgba: thumb_texels(&blocks, width, height)?,
                 }))
             }
             None if stored.is_empty() => None,
@@ -144,7 +204,17 @@ impl AnalysisStore {
         Some((head, thumb))
     }
     /// Store an entry; errors are ignored.
-    fn put(&self, head: Head, thumb: Option<&Thumbnail>) {
+    fn put(&self, mut head: Head, thumb: Option<&Thumbnail>) {
+        let blocks = match thumb {
+            Some(t) => match thumb_blocks(t) {
+                Some(b) => Some(b),
+                None => return,
+            },
+            None => None,
+        };
+        if let (Some(t), Some(b)) = (thumb, &blocks) {
+            head.thumb_crc = thumb_crc(t.width, t.height, b);
+        }
         let Ok(mut bytes) = serde_json::to_vec(&head) else {
             return;
         };
@@ -154,8 +224,8 @@ impl AnalysisStore {
             _ => return,
         }
         bytes.push(b'\n');
-        if let Some(t) = thumb {
-            bytes.extend_from_slice(&pack_thumb(&t.rgba));
+        if let Some(blocks) = &blocks {
+            bytes.extend_from_slice(&pack_thumb(blocks));
         }
         let _ = write_atomic(&self.path_of(&head.id), &bytes);
     }
@@ -184,6 +254,7 @@ impl AnalysisStore {
             info,
             non_gray: Vec::new(),
             thumb: thumb.map(|t| (t.width, t.height)),
+            thumb_crc: 0,
         };
         self.put(head, thumb);
     }
@@ -204,6 +275,7 @@ impl AnalysisStore {
             info: e.info,
             non_gray: e.non_gray.clone(),
             thumb: e.thumb.as_ref().map(|t| (t.width, t.height)),
+            thumb_crc: 0,
         };
         self.put(head, e.thumb.as_deref());
     }
@@ -292,9 +364,22 @@ mod tests {
         let s = AnalysisStore::new(dir.path().into());
         s.put_file(p, STAMP, h, &a, info, Some(&thumb));
         let (a2, i2, t2) = s.get_file(p, STAMP, h).unwrap();
-        assert_eq!((a2, i2, t2.as_deref()), (a.clone(), info, Some(&thumb)));
+        assert_eq!((a2, i2), (a.clone(), info));
+        assert_close(&t2.unwrap(), &thumb);
         let other = AnalysisStore::new(dir.path().into()).with_version(ANALYSIS_VERSION + 1);
         assert!(other.get_file(p, STAMP, h).is_none());
+    }
+
+    #[test]
+    fn an_entry_from_before_the_inf_alpha_fix_is_not_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        AnalysisStore::new(dir.path().into())
+            .with_version(6)
+            .put_file(p, STAMP, h, &a, info, None);
+        let now = AnalysisStore::new(dir.path().into());
+        assert!(now.get_file(p, STAMP, h).is_none());
     }
 
     /// 64 x 64 texels of two ramps: bytes that repeat, as a real thumbnail's do.
@@ -306,6 +391,51 @@ mod tests {
                 .flat_map(|i| [(i % 64) as u8, (i / 64) as u8, 128, 255])
                 .collect(),
         }
+    }
+    /// Display-only tolerance (Note NW16): well above what the AVX2 ultrafast path gives (measured max 19, mean 2.4 on
+    /// `photo_tile`), because the ISPC path and CPU vendor on CI differ.
+    const MAX_ERR: u8 = 48;
+    const MEAN_ERR: f64 = 6.0;
+    /// A noisy, photo-like tile: smooth shading with grain, so deflate gains little on its RGBA8.
+    fn photo_tile(width: u32, height: u32, alpha: impl Fn(u32, u32) -> u8) -> Thumbnail {
+        let mut x = 7u32;
+        let mut rgba = Vec::new();
+        for y in 0..height {
+            for u in 0..width {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = ((x >> 24) % 13) as f32 - 6.0;
+                let (fu, fy) = (u as f32, y as f32);
+                let r = 128.0 + 90.0 * (fu / 9.0).sin() * (fy / 13.0).cos() + grain;
+                let g = 110.0 + 70.0 * ((fu + fy) / 21.0).sin() + grain;
+                let b = 60.0 + 1.2 * fy + 0.6 * fu + grain;
+                rgba.extend([r, g, b].map(|c| c.clamp(0.0, 255.0) as u8));
+                rgba.push(alpha(u, y));
+            }
+        }
+        Thumbnail {
+            width,
+            height,
+            rgba,
+        }
+    }
+    /// Largest and mean absolute per-channel error between two thumbnails of the same size.
+    fn error(got: &Thumbnail, want: &Thumbnail) -> (u8, f64) {
+        assert_eq!((got.width, got.height), (want.width, want.height));
+        assert_eq!(got.rgba.len(), want.rgba.len());
+        let d = got.rgba.iter().zip(&want.rgba).map(|(a, b)| a.abs_diff(*b));
+        (
+            d.clone().max().unwrap_or(0),
+            d.map(f64::from).sum::<f64>() / got.rgba.len().max(1) as f64,
+        )
+    }
+    fn assert_close(got: &Thumbnail, want: &Thumbnail) {
+        let (max, mean) = error(got, want);
+        assert!(
+            max <= MAX_ERR && mean <= MEAN_ERR,
+            "{}x{}: max {max}, mean {mean}",
+            want.width,
+            want.height
+        );
     }
     /// The one entry file in `dir`, and where its thumbnail bytes start.
     fn only_entry(dir: &Path) -> (PathBuf, Vec<u8>, usize) {
@@ -326,44 +456,102 @@ mod tests {
         z.finish().unwrap()
     }
 
-    /// Note HV1: the thumbnail is stored deflated and reads back byte for byte.
+    /// Note NW16: a photo-like thumbnail is stored as BC7 blocks, deflated, which is smaller than its deflated RGBA8,
+    /// and reads back at the same size within the display tolerance. Catches the old RGBA8 form (equal size).
     #[test]
-    fn a_thumbnail_is_stored_compressed_and_reads_back() {
+    fn a_thumbnail_is_stored_as_bc7_and_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let (a, info) = sample();
-        let thumb = ramp_thumb();
+        let thumb = photo_tile(128, 128, |_, _| 255);
         let (p, h) = (Path::new("a.png"), AnalyseHints::default());
         let s = AnalysisStore::new(dir.path().into());
         s.put_file(p, STAMP, h, &a, info, Some(&thumb));
         let (_, bytes, at) = only_entry(dir.path());
-        let stored = bytes.len() - at;
+        let (stored, rgba_deflated) = (bytes.len() - at, zlib(&thumb.rgba).len());
         assert!(
-            stored < thumb.rgba.len() / 2,
-            "{stored} bytes stored for a thumbnail of {}",
-            thumb.rgba.len()
+            stored < rgba_deflated && stored <= 128 * 128,
+            "{stored} bytes stored; RGBA8 deflated is {rgba_deflated}"
         );
         let (_, _, t) = s.get_file(p, STAMP, h).unwrap();
-        assert_eq!(t.as_deref(), Some(&thumb));
+        assert_close(&t.unwrap(), &thumb);
     }
 
-    /// HV1: an entry written before thumbnails were compressed holds the bytes as they are, and still reads.
+    /// Sides that are not a multiple of 4, a single texel and a thin strip read back at their real size.
     #[test]
-    fn an_entry_with_an_uncompressed_thumbnail_still_reads() {
+    fn odd_thumbnail_sizes_read_back_at_their_size() {
         let dir = tempfile::tempdir().unwrap();
         let (a, info) = sample();
-        let thumb = ramp_thumb();
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        let s = AnalysisStore::new(dir.path().into());
+        for (w, ht) in [(128, 77), (1, 1), (3, 128), (5, 2), (127, 1), (4, 4)] {
+            let thumb = photo_tile(w, ht, |_, _| 255);
+            s.put_file(p, STAMP, h, &a, info, Some(&thumb));
+            let (_, _, t) = s.get_file(p, STAMP, h).unwrap();
+            assert_close(&t.unwrap(), &thumb);
+        }
+    }
+
+    /// A thumbnail with a zero side stores no bytes and reads back empty, as before BC7 (`gather_blocks` asserts on it).
+    #[test]
+    fn an_empty_thumbnail_reads_back_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        let s = AnalysisStore::new(dir.path().into());
+        for (width, height) in [(0, 5), (7, 0), (0, 0)] {
+            let thumb = Thumbnail {
+                width,
+                height,
+                rgba: Vec::new(),
+            };
+            s.put_file(p, STAMP, h, &a, info, Some(&thumb));
+            let (_, bytes, at) = only_entry(dir.path());
+            assert_eq!(bytes.len(), at);
+            let (_, _, t) = s.get_file(p, STAMP, h).unwrap();
+            assert_eq!(t.as_deref(), Some(&thumb));
+        }
+    }
+
+    /// Straight alpha that varies across the tile survives within the tolerance. Catches a store that drops or
+    /// premultiplies alpha.
+    #[test]
+    fn varying_alpha_survives_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let thumb = photo_tile(64, 64, |x, y| ((x * 4 + y) % 256) as u8);
         let (p, h) = (Path::new("a.png"), AnalyseHints::default());
         let s = AnalysisStore::new(dir.path().into());
         s.put_file(p, STAMP, h, &a, info, Some(&thumb));
-        let (path, mut bytes, at) = only_entry(dir.path());
-        bytes.truncate(at);
-        bytes.extend_from_slice(&thumb.rgba);
-        std::fs::write(&path, bytes).unwrap();
         let (_, _, t) = s.get_file(p, STAMP, h).unwrap();
-        assert_eq!(t.as_deref(), Some(&thumb));
+        let t = t.unwrap();
+        assert_close(&t, &thumb);
+        let alphas: std::collections::HashSet<u8> = t.rgba.chunks(4).map(|px| px[3]).collect();
+        assert!(alphas.len() > 32, "{} distinct alphas", alphas.len());
     }
 
-    /// HV1: a thumbnail deflate cannot shrink is stored as it is, so the length alone says which form an entry holds.
+    /// An opaque tile decodes alpha 255 at every texel, whatever mode the encoder picked (LR6 `force_opaque_rotated`).
+    /// Run over several tiles so a rotated mode 4 or 5 winner would show.
+    #[test]
+    fn an_opaque_thumbnail_stays_opaque() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        let s = AnalysisStore::new(dir.path().into());
+        for (w, ht) in [(128, 128), (64, 37), (9, 9)] {
+            let mut thumb = photo_tile(w, ht, |_, _| 255);
+            // Make one channel carry most of the signal, so the encoder is tempted to rotate it into alpha.
+            for px in thumb.rgba.chunks_mut(4) {
+                px[1] = px[0] / 2;
+                px[2] = 255 - px[0];
+            }
+            s.put_file(p, STAMP, h, &a, info, Some(&thumb));
+            let (_, _, t) = s.get_file(p, STAMP, h).unwrap();
+            assert!(t.unwrap().rgba.chunks(4).all(|px| px[3] == 255), "{w}x{ht}");
+        }
+    }
+
+    /// HV1: block bytes deflate cannot shrink are stored as they are, so the length alone says which form an entry
+    /// holds.
     #[test]
     fn a_thumbnail_that_does_not_shrink_is_stored_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
@@ -373,11 +561,15 @@ mod tests {
             height: 2,
             rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
         };
-        assert!(zlib(&thumb.rgba).len() >= thumb.rgba.len());
+        let blocks = thumb_blocks(&thumb).unwrap();
+        assert_eq!(blocks.len(), 16, "one block");
+        assert!(zlib(&blocks).len() >= blocks.len());
         let (p, h) = (Path::new("a.png"), AnalyseHints::default());
-        AnalysisStore::new(dir.path().into()).put_file(p, STAMP, h, &a, info, Some(&thumb));
+        let s = AnalysisStore::new(dir.path().into());
+        s.put_file(p, STAMP, h, &a, info, Some(&thumb));
         let (_, bytes, at) = only_entry(dir.path());
-        assert_eq!(bytes[at..], thumb.rgba);
+        assert_eq!(bytes.len() - at, 16);
+        assert!(s.get_file(p, STAMP, h).is_some());
     }
 
     /// HV1: what `pack_thumb` returns is the input itself or strictly shorter, so no deflated thumbnail has the
@@ -411,7 +603,41 @@ mod tests {
         );
     }
 
-    /// A compressed thumbnail that is cut, changed, or longer than its header says is a miss, never a wrong picture.
+    /// A same-length change to raw block bytes (no zlib checksum there) and a stored width that keeps the block count
+    /// are both misses: the header's checksum covers the size and the blocks.
+    #[test]
+    fn a_changed_payload_or_size_with_the_same_block_count_is_a_miss() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, info) = sample();
+        let thumb = Thumbnail {
+            width: 1,
+            height: 2,
+            rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        let (p, h) = (Path::new("a.png"), AnalyseHints::default());
+        let s = AnalysisStore::new(dir.path().into());
+        s.put_file(p, STAMP, h, &a, info, Some(&thumb));
+        let (path, good, at) = only_entry(dir.path());
+        assert_eq!(good.len() - at, 16, "one raw block");
+        assert!(s.get_file(p, STAMP, h).is_some());
+
+        let mut flipped = good.clone();
+        flipped[at + 3] ^= 0x55;
+        std::fs::write(&path, flipped).unwrap();
+        assert!(s.get_file(p, STAMP, h).is_none(), "raw byte changed");
+
+        let head = std::str::from_utf8(&good[..at]).unwrap();
+        assert!(head.contains(r#""thumb":[1,2]"#), "{head}");
+        let mut wider = head
+            .replace(r#""thumb":[1,2]"#, r#""thumb":[3,2]"#)
+            .into_bytes();
+        wider.extend_from_slice(&good[at..]);
+        std::fs::write(&path, wider).unwrap();
+        assert!(s.get_file(p, STAMP, h).is_none(), "width 1 -> 3");
+    }
+
+    /// A block payload that is cut, changed, or longer or shorter than its header's size needs is a miss, never a
+    /// wrong picture. A raw (not deflated) payload of the wrong length is one too.
     #[test]
     fn a_damaged_compressed_thumbnail_is_a_miss() {
         let dir = tempfile::tempdir().unwrap();
@@ -422,6 +648,8 @@ mod tests {
         s.put_file(p, STAMP, h, &a, info, Some(&thumb));
         let (path, good, at) = only_entry(dir.path());
         assert!(s.get_file(p, STAMP, h).is_some());
+        let blocks = thumb_blocks(&thumb).unwrap();
+        assert!(good.len() - at < blocks.len(), "the ramp's blocks deflate");
 
         let mut cut = good.clone();
         cut.truncate(good.len() - 5);
@@ -429,9 +657,9 @@ mod tests {
         let mid = at + (good.len() - at) / 2;
         changed[mid] ^= 0x55;
         let mut longer = good[..at].to_vec();
-        longer.extend(zlib(&[thumb.rgba.clone(), thumb.rgba.clone()].concat()));
+        longer.extend(zlib(&[blocks.clone(), blocks.clone()].concat()));
         let mut shorter = good[..at].to_vec();
-        shorter.extend(zlib(&thumb.rgba[..thumb.rgba.len() / 2]));
+        shorter.extend(zlib(&blocks[..blocks.len() / 2]));
         // The last four bytes are the stream's checksum: every texel comes out without them.
         let mut no_checksum = good.clone();
         no_checksum.truncate(good.len() - 4);
@@ -439,7 +667,14 @@ mod tests {
         *bad_checksum.last_mut().unwrap() ^= 1;
         let mut trailing = good.clone();
         trailing.push(0);
+        let mut raw_short = good[..at].to_vec();
+        raw_short.extend(&blocks[..blocks.len() - 16]);
+        let mut raw_long = good[..at].to_vec();
+        raw_long.extend(&blocks);
+        raw_long.extend([0; 16]);
         for (name, bytes) in [
+            ("raw short", raw_short),
+            ("raw long", raw_long),
             ("cut", cut),
             ("changed", changed),
             ("longer", longer),
@@ -665,6 +900,7 @@ mod tests {
             info,
             non_gray: Vec::new(),
             thumb: Some((u32::MAX, u32::MAX)),
+            thumb_crc: 0,
         };
         s.put(head, None);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

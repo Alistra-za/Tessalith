@@ -247,7 +247,7 @@ pub static ACTIONS: &[Action] = &[
             // A failed save raises its own dialog.
             let _ = m.save();
         }),
-        |m| m.is_dirty() || m.migration_pending(),
+        AppModel::save_pending,
     ),
     when(
         a("export", "Export", Global, &[], |m, _| m.header_export_clicked()),

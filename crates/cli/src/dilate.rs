@@ -378,15 +378,16 @@ fn process(
             format!("{}: {} is a folder", dest.display(), dest.display()),
         ));
     }
-    if dest.exists() && !a.overwrite {
-        return Ok(Done::Kept(existing(&dest)));
-    }
-    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not.
+    // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
+    // exists check, so such an output is never offered `--overwrite` (Note NW6).
     if std::fs::canonicalize(&dest).is_ok_and(|d| inputs.contains(&d)) {
         return Err(skip(format!(
             "the output {} would replace an input of this run",
             dest.display()
         )));
+    }
+    if dest.exists() && !a.overwrite {
+        return Ok(Done::Kept(existing(&dest)));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
     let first = publish::observe(&dest);

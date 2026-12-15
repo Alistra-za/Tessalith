@@ -225,7 +225,12 @@ impl AppModel {
     /// Any pill, the shader or search text is on.
     pub fn sets_filter_active(&self) -> bool {
         let f = &self.sets_filter;
-        f.attention || f.ready || f.no_json || f.shader.is_some() || !f.search.trim().is_empty()
+        // Separators only fold to nothing, so they filter nothing (Note NW9); no `fold_id`, this runs every frame.
+        f.attention
+            || f.ready
+            || f.no_json
+            || f.shader.is_some()
+            || !f.search.trim().trim_matches(['/', '\\']).is_empty()
     }
 
     /// Note FC13 (CD16): remember a set created while the filter is on; it stays shown until the filter changes.

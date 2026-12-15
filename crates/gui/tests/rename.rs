@@ -285,6 +285,31 @@ fn pbr_leaf(dir: &Path) -> AppModel {
     m
 }
 
+/// Note NW8, review r2: Undo of a settled Rename outputs step under open Review restores the old DDS path. A press
+/// while the Undo's plan runs writes nothing, also once it lands; only a fresh press over the restored rows writes.
+#[test]
+fn a_review_press_during_the_undo_of_a_rename_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.click_item(ROCK, false, false);
+    m.run_menu(MenuAction::RenameOutputs);
+    dialog(&mut m).recipe.prefix = "big_".into();
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert!(output_of(&m, ROCK).ends_with("landscape/big_rock01.dds"));
+    m.open_review();
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    m.undo();
+    m.export_from_review();
+    idle(&mut m);
+    let rock = d.path().join("export/textures/pbr/landscape/rock01.dds");
+    assert!(m.export.summary.is_none() && !rock.exists());
+    assert!(m.review.is_some() && output_of(&m, ROCK).ends_with("landscape/rock01.dds"));
+    m.export_from_review();
+    idle(&mut m);
+    assert!(rock.exists());
+}
+
 #[test]
 fn outputs_mode_names_a_set_and_blocks_collisions_and_suffixes() {
     let d = tempfile::tempdir().unwrap();
@@ -471,6 +496,371 @@ fn rename_inputs_on_a_read_only_sdc_toml_moves_nothing() {
     let before = m.sets_doc.as_ref().unwrap().text();
     assert!(!m.apply_rename());
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
+/// Rename ROCK's set inputs with prefix `steel_`, then select its aliased members.
+fn alias_rock(m: &mut AppModel) {
+    select_members(m, ROCK);
+    m.open_rename(RenameMode::Inputs);
+    dialog(m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    idle(m);
+    select_members(m, ROCK);
+}
+
+/// Note NW2: clearing the alias takes the set's entry (and Also opt-out) back to the automatic id, in one step.
+#[test]
+fn clear_input_alias_moves_set_entry_back_with_automatic_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    m.set_skip_also("landscape/rock01", true);
+    idle(&mut m);
+    alias_rock(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    let steps = m.history.undo.len();
+    m.run_menu(MenuAction::ClearInputAlias);
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/rock01");
+    let s = pbr_settings_of(&m, "landscape/rock01").expect("the set under its own id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+    assert!(sdc_gui::model::sets::views(&m)
+        .iter()
+        .all(|v| v.id != "landscape/steel_rock01"));
+    assert!(m.also_skipped("landscape/rock01"));
+    assert!(!m.also_skipped("landscape/steel_rock01"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    let s = pbr_settings_of(&m, "landscape/steel_rock01").expect("the set under the alias id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+}
+
+/// Note NW2: a set the user named keeps its id and entry; `renamed_from` follows the automatic id both ways.
+#[test]
+fn clear_input_alias_keeps_a_user_chosen_set_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.rename_set("landscape/rock01", "Cliffs").unwrap();
+    idle(&mut m);
+    m.set_json_value("Cliffs", "specular_level", Some(serde_json::json!(0.5)));
+    idle(&mut m);
+    let renamed_from = |m: &AppModel| {
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .find(|e| e.id == "Cliffs")
+            .and_then(|e| e.renamed_from.clone())
+    };
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/rock01"));
+    alias_rock(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/steel_rock01"));
+    m.run_menu(MenuAction::ClearInputAlias);
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(renamed_from(&m).as_deref(), Some("landscape/rock01"));
+    let s = pbr_settings_of(&m, "cliffs").expect("the entry stays under the user's id");
+    assert_eq!(s["specular_level"], serde_json::json!(0.5));
+}
+
+/// Note NW2: with either file read-only the alias stays, and so does the set entry.
+#[test]
+fn clear_input_alias_on_a_read_only_sdc_project_moves_nothing() {
+    for (project_bad, sets_bad) in [(true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.set_json_value(
+            "landscape/rock01",
+            "specular_level",
+            Some(serde_json::json!(0.5)),
+        );
+        idle(&mut m);
+        alias_rock(&mut m);
+        let bad = d.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        let alias = m.read_as_of(ROCK);
+        assert!(alias.is_some());
+        if project_bad {
+            std::fs::write(bad.join("sdc.toml"), "this is = = not toml\n").unwrap();
+            m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
+        }
+        if sets_bad {
+            std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+        }
+        let before = m.sets_doc.as_ref().unwrap().text();
+        let read_as = m.read_as_of(ROCK);
+        assert!(!m.clear_input_alias(&[ROCK.into()]));
+        assert_eq!(m.read_as_of(ROCK), read_as);
+        assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    }
+}
+
+/// Note NW2: the menu entry is off, and a run says why.
+#[test]
+fn clear_input_alias_menu_says_when_read_only() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    alias_rock(&mut m);
+    let bad = d.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let read_as = m.read_as_of(ROCK);
+    let entry = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::ClearInputAlias)
+        .expect("the entry is listed");
+    assert!(entry.disabled.is_some(), "the entry is disabled");
+    let msg = m
+        .run_menu(MenuAction::ClearInputAlias)
+        .expect("a message, not a silent no-op");
+    assert!(msg.contains("read-only"), "{msg}");
+    assert_eq!(m.read_as_of(ROCK), read_as);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
+fn sets_text(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().text()
+}
+
+/// References to the aliased set: a borrower, a group, an intended mark.
+fn refer_to(m: &mut AppModel, set: &str, other: &str) {
+    m.edit_docs("refs", None, true, |_, d| {
+        d.create_set("landscape/borrower");
+        d.set_borrow("landscape/borrower", 1, Some(set));
+        d.move_to_group(
+            &[set.to_string(), other.to_string()],
+            &sdc_gui::model::set_groups::GroupTarget::New("G".into()),
+        );
+        d.set_intended(
+            &sdc_gui::sets_doc::IntendedKey {
+                code: "X".into(),
+                subject: format!("set:{set}"),
+                sentence: "meant".into(),
+            },
+            true,
+        );
+    });
+    idle(m);
+}
+
+fn borrow_of_borrower(m: &AppModel) -> Option<String> {
+    let doc = m.sets_doc.as_ref().unwrap();
+    doc.entries()
+        .iter()
+        .find(|e| e.id == "landscape/borrower")
+        .and_then(|e| e.borrow.get(&1).cloned())
+}
+
+fn group_sets(m: &AppModel) -> Vec<String> {
+    m.sets_doc.as_ref().unwrap().groups()[0].sets.clone()
+}
+
+fn intended_subject(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().intended()[0].subject.clone()
+}
+
+/// Note NW2: borrows, group membership and intended marks follow several sets back at once, in one step, and redo.
+#[test]
+fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle(&mut m);
+    m.set_json_value(
+        "landscape/leaf",
+        "specular_level",
+        Some(serde_json::json!(0.25)),
+    );
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    m.click_item(LEAF, true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/steel_leaf");
+    refer_to(&mut m, "landscape/steel_rock01", "landscape/steel_leaf");
+    select_members(&mut m, ROCK);
+    m.click_item(LEAF, true, false);
+    let steps = m.history.undo.len();
+    assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
+    assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+    idle(&mut m);
+    let check = |m: &AppModel| {
+        assert_eq!(set_id_of(m, ROCK), "landscape/rock01");
+        assert_eq!(set_id_of(m, LEAF), "landscape/leaf");
+        assert_eq!(
+            pbr_settings_of(m, "landscape/rock01").unwrap()["specular_level"],
+            serde_json::json!(0.5)
+        );
+        assert_eq!(
+            pbr_settings_of(m, "landscape/leaf").unwrap()["specular_level"],
+            serde_json::json!(0.25)
+        );
+        assert_eq!(borrow_of_borrower(m).as_deref(), Some("landscape/rock01"));
+        assert_eq!(group_sets(m), ["landscape/rock01", "landscape/leaf"]);
+        assert_eq!(intended_subject(m), "set:landscape/rock01");
+    };
+    check(&m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(
+        borrow_of_borrower(&m).as_deref(),
+        Some("landscape/steel_rock01")
+    );
+    m.redo();
+    idle(&mut m);
+    check(&m);
+}
+
+/// Note NW2: a set whose original id already has an entry keeps its entry and every reference; the alias still goes
+/// and the kept-entry warning names the set.
+#[test]
+fn clear_input_alias_keeps_everything_when_the_original_id_has_an_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    m.set_skip_also("landscape/rock01", true);
+    idle(&mut m);
+    alias_rock(&mut m);
+    refer_to(&mut m, "landscape/steel_rock01", "landscape/leaf");
+    m.edit_docs("squatter", None, true, |_, d| {
+        d.set_borrow("landscape/rock01", 2, Some("landscape/leaf"));
+    });
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK), None, "the alias is cleared");
+    let text = sets_text(&m);
+    assert!(text.contains("steel_rock01"), "{text}");
+    assert_eq!(
+        borrow_of_borrower(&m).as_deref(),
+        Some("landscape/steel_rock01")
+    );
+    assert_eq!(group_sets(&m)[0], "landscape/steel_rock01");
+    assert_eq!(intended_subject(&m), "set:landscape/steel_rock01");
+    assert!(
+        project_text(&m).contains("skip = [\"landscape/steel_rock01\"]"),
+        "the Also opt-out stays"
+    );
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.starts_with("landscape/steel_rock01:")
+            && e.text.contains("kept under the old id")));
+}
+
+/// Note NW2: the Clear click waits for the plan that follows an Apply, since the set keys it reads are the last
+/// plan's.
+#[test]
+fn clear_input_alias_is_refused_while_a_plan_is_pending() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    idle(&mut m);
+    select_members(&mut m, ROCK);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    select_members(&mut m, ROCK);
+    let entry = m
+        .item_menu()
+        .into_iter()
+        .find(|e| e.action == MenuAction::ClearInputAlias)
+        .expect("listed");
+    assert!(entry.disabled.is_some(), "off while the plan is out");
+    let read_as = m.read_as_of(ROCK);
+    let msg = m.run_menu(MenuAction::ClearInputAlias).expect("a message");
+    assert!(msg.contains("Planning"), "{msg}");
+    assert!(!m.clear_input_alias(&[ROCK.into()]));
+    assert_eq!(m.read_as_of(ROCK), read_as);
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
+    assert_eq!(
+        pbr_settings_of(&m, "landscape/steel_rock01").unwrap()["specular_level"],
+        serde_json::json!(0.5)
+    );
+}
+
+/// Note NW9: the dialog says why Apply is off when the file it would write is read-only.
+#[test]
+fn the_plan_names_a_read_only_file_in_both_modes() {
+    // Inputs: the message names the read-only file, or both.
+    for (project_bad, sets_bad, want) in [
+        (true, false, "sdc.toml is read-only"),
+        (false, true, "sdc-project.toml is read-only"),
+        (true, true, "sdc.toml and sdc-project.toml are read-only"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        select_members(&mut m, ROCK);
+        m.open_rename(RenameMode::Inputs);
+        dialog(&mut m).recipe.prefix = "steel_".into();
+        assert!(plan(&m).can_apply(), "premise: writable");
+        let bad = d.path().join("bad");
+        std::fs::create_dir_all(&bad).unwrap();
+        if project_bad {
+            std::fs::write(bad.join("sdc.toml"), "this is = = not toml\n").unwrap();
+            m.project = Some(sdc_gui::project::ProjectDoc::open(&bad));
+        }
+        if sets_bad {
+            std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+        }
+        let p = plan(&m);
+        assert_eq!(p.error.as_deref(), Some(want), "{:?}", p.rows);
+        assert!(!p.can_apply());
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_leaf(d.path());
+    m.click_item(LEAF, false, false);
+    m.run_menu(MenuAction::RenameOutputs);
+    dialog(&mut m).recipe.prefix = "big_".into();
+    assert!(plan(&m).can_apply(), "premise: writable");
+    let bad = d.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("sdc-project.toml"), "this is = = not toml\n").unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(&bad));
+    let p = plan(&m);
+    assert_eq!(
+        p.error.as_deref(),
+        Some("sdc-project.toml is read-only"),
+        "{:?}",
+        p.rows
+    );
+    assert!(!p.can_apply());
+    let recipe = m.last_recipe.clone();
+    assert!(!m.apply_rename());
+    assert_eq!(m.last_recipe, recipe);
 }
 
 /// Review M1: when the new id already has an entry, the old one stays where it is and the user is told.
@@ -1228,4 +1618,458 @@ fn open_rename_refuses_inputs_over_a_set_selection() {
     m.click_set(&b, true, false);
     m.open_rename(RenameMode::Inputs);
     assert!(m.dialog.is_none(), "two sets: {:?}", m.dialog);
+}
+
+/// Rock's diffuse is read as `a` and the leaf's as `b`, in the saved order [a, b].
+fn read_as_a_and_b(dir: &Path) -> AppModel {
+    let mut m = pbr_opened(dir);
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle(&mut m);
+    m.edit_docs("aliases", None, true, |p, s| {
+        p.set_read_as(ROCK, Some("landscape/a.png"));
+        p.set_read_as(LEAF, Some("landscape/b.png"));
+        s.set_order(&strs(&["landscape/a", "landscape/b"]));
+    });
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, ROCK), "landscape/a");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/b");
+    m
+}
+
+fn set_level(m: &mut AppModel, id: &str, v: f64) {
+    m.set_json_value(id, "specular_level", Some(serde_json::json!(v)));
+    idle(m);
+}
+
+/// The `specular_level` the set `id`'s own entry holds.
+fn level(m: &AppModel, id: &str) -> Option<f64> {
+    let doc = m.sets_doc.as_ref().unwrap();
+    let e = doc.entries().iter().find(|e| e.id == id)?.clone();
+    e.settings.get("specular_level")?.as_f64()
+}
+
+/// Rename rock and the leaf together, in one Apply.
+fn rename_both(m: &mut AppModel, rock: &str, leaf: &str) {
+    m.click_item(ROCK, false, false);
+    m.click_item(LEAF, true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(m).typed.insert(ROCK.into(), rock.into());
+    dialog(m).typed.insert(LEAF.into(), leaf.into());
+    assert!(plan(m).can_apply(), "{:?}", plan(m).rows);
+    assert!(m.apply_rename());
+    idle(m);
+}
+
+/// Undo takes both documents back to the exact text they had.
+fn undo_restores(m: &mut AppModel, before: (String, String)) {
+    m.undo();
+    idle(m);
+    assert_eq!((project_text(m), sets_text(m)), before);
+}
+
+/// Note NW2: `a -> b`, `b -> c` in one Apply moves both sets at once: the order keeps both places, and each set's
+/// settings and references go to its own new id, whether or not both have an entry.
+#[test]
+fn a_rename_chain_moves_the_order_settings_and_references_at_once() {
+    for leaf_entry in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        set_level(&mut m, "landscape/a", 0.5);
+        if leaf_entry {
+            set_level(&mut m, "landscape/b", 0.25);
+        }
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().order(),
+            ["landscape/b", "landscape/c"],
+            "leaf entry: {leaf_entry}"
+        );
+        assert_eq!(set_id_of(&m, ROCK), "landscape/b");
+        assert_eq!(set_id_of(&m, LEAF), "landscape/c");
+        assert_eq!(level(&m, "landscape/b"), Some(0.5));
+        assert_eq!(level(&m, "landscape/c"), leaf_entry.then_some(0.25));
+        assert_eq!(level(&m, "landscape/a"), None);
+        assert_eq!(borrow_of_borrower(&m).as_deref(), Some("landscape/b"));
+        assert_eq!(group_sets(&m), ["landscape/b", "landscape/c"]);
+        assert_eq!(intended_subject(&m), "set:landscape/b");
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: the chain the other way round (the second set takes the id the first leaves), and a swap.
+#[test]
+fn a_reverse_chain_and_a_swap_move_both_sets_at_once() {
+    for rock_to in ["c", "b"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        set_level(&mut m, "landscape/a", 0.5);
+        set_level(&mut m, "landscape/b", 0.25);
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(
+            &mut m,
+            &format!("landscape/{rock_to}.png"),
+            "landscape/a.png",
+        );
+        let rock = format!("landscape/{rock_to}");
+        assert_eq!(
+            m.sets_doc.as_ref().unwrap().order(),
+            [rock.as_str(), "landscape/a"]
+        );
+        assert_eq!(level(&m, &rock), Some(0.5));
+        assert_eq!(level(&m, "landscape/a"), Some(0.25));
+        assert_eq!(borrow_of_borrower(&m), Some(rock.clone()));
+        assert_eq!(group_sets(&m), [rock.as_str(), "landscape/a"]);
+        assert_eq!(intended_subject(&m), format!("set:{rock}"));
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: an entry already at the chain's end keeps the second set where it is, so its id stays taken and the
+/// first set stays too, each with its settings, references and opt-out, and a warning names both. With no entry of its
+/// own the first set still never mixes its references into the kept one's.
+#[test]
+fn a_chain_into_a_kept_set_keeps_every_pair() {
+    for rock_entry in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = read_as_a_and_b(d.path());
+        if rock_entry {
+            set_level(&mut m, "landscape/a", 0.5);
+        }
+        set_level(&mut m, "landscape/b", 0.25);
+        m.edit_docs("squatter", None, true, |_, s| {
+            s.set_borrow("landscape/c", 2, Some("landscape/odd"));
+        });
+        idle(&mut m);
+        m.set_skip_also("landscape/a", true);
+        idle(&mut m);
+        refer_to(&mut m, "landscape/a", "landscape/b");
+        let before = (project_text(&m), sets_text(&m));
+        rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+        assert_eq!(sets_text(&m), before.1, "nothing moved ({rock_entry})");
+        assert!(project_text(&m).contains("skip = [\"landscape/a\"]"));
+        for id in ["landscape/a:", "landscape/b:"] {
+            assert!(
+                m.messages
+                    .entries()
+                    .any(|e| e.text.starts_with(id) && e.text.contains("kept under the old id")),
+                "{id}"
+            );
+        }
+        undo_restores(&mut m, before);
+    }
+}
+
+/// Note NW2: a set the user named follows its own automatic id once, and the set after it in the chain keeps its own.
+#[test]
+fn a_rename_chain_keeps_a_user_named_sets_source() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = read_as_a_and_b(d.path());
+    m.rename_set("landscape/a", "cliffs").unwrap();
+    idle(&mut m);
+    set_level(&mut m, "cliffs", 0.5);
+    set_level(&mut m, "landscape/b", 0.25);
+    let before = (project_text(&m), sets_text(&m));
+    rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+    assert_eq!(set_id_of(&m, ROCK), "cliffs");
+    assert_eq!(set_id_of(&m, LEAF), "landscape/c");
+    assert_eq!(level(&m, "cliffs"), Some(0.5));
+    assert_eq!(level(&m, "landscape/c"), Some(0.25));
+    undo_restores(&mut m, before);
+}
+
+/// Note NW2: Clear makes the same chain: `b_albedo.png` read as `a` returns to `b` while `c.png`, read as `b`, returns
+/// to `c`.
+#[test]
+fn clearing_aliases_that_form_a_chain_moves_both_sets_at_once() {
+    const B: &str = "landscape/b_albedo.png";
+    const C: &str = "landscape/c.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    for f in [B, C] {
+        let p = m.root.clone().unwrap().join(f);
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 40u8]))
+            .save(p)
+            .unwrap();
+    }
+    m.replan();
+    idle(&mut m);
+    for f in [B, C] {
+        m.decide(f, Answer::Subtype(Subtype::PbrAlbedo));
+    }
+    idle(&mut m);
+    m.edit_docs("aliases", None, true, |p, s| {
+        p.set_read_as(B, Some("landscape/a.png"));
+        p.set_read_as(C, Some("landscape/b.png"));
+        s.set_order(&strs(&["landscape/a", "landscape/b"]));
+    });
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, B), "landscape/a");
+    assert_eq!(set_id_of(&m, C), "landscape/b");
+    set_level(&mut m, "landscape/a", 0.5);
+    let before = (project_text(&m), sets_text(&m));
+    assert!(m.clear_input_alias(&[B.into(), C.into()]));
+    idle(&mut m);
+    assert_eq!(set_id_of(&m, B), "landscape/b");
+    assert_eq!(set_id_of(&m, C), "landscape/c");
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().order(),
+        ["landscape/b", "landscape/c"]
+    );
+    assert_eq!(level(&m, "landscape/b"), Some(0.5));
+    assert_eq!(level(&m, "landscape/c"), None);
+    undo_restores(&mut m, before);
+}
+
+/// Two `[inputs]` keys on rock's diffuse, the exact one first in the file; the engine's order is the keys' own.
+fn two_keys_on_rock(dir: &Path, stem_alias: &str) -> AppModel {
+    let mut m = pbr_opened(dir);
+    let keys = format!(
+        "\n[inputs.\"landscape/rock01.png\"]\nas = \"landscape/b.png\"\n\n[inputs.\"landscape/rock01\"]\nas = \"{stem_alias}\"\n"
+    );
+    m.edit_docs("two keys", None, true, |p, _| {
+        let text = p.text() + &keys;
+        p.restore(&text);
+    });
+    idle(&mut m);
+    m
+}
+
+/// The name the engine read rock's diffuse under in the last plan.
+fn engine_reads(m: &AppModel) -> String {
+    m.item(ROCK)
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .game_path
+        .clone()
+}
+
+/// Note NW3: with two `[inputs]` keys on one file the GUI shows the alias the engine used (the first valid one in key
+/// order), Clear removes both keys, and the set's settings return to its own id from the alias in use.
+#[test]
+fn the_gui_reads_and_clears_the_alias_the_engine_chose() {
+    // The second alias changes the extension, which the engine refuses, so there the exact key's alias is in use.
+    for (stem_alias, used) in [("landscape/a.png", "a"), ("landscape/a.tga", "b")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_keys_on_rock(d.path(), stem_alias);
+        let used = format!("landscape/{used}");
+        assert!(
+            engine_reads(&m).ends_with(&format!("{used}.png")),
+            "premise: {}",
+            engine_reads(&m)
+        );
+        assert_eq!(m.read_as_of(ROCK), Some(format!("{used}.png")));
+        assert_eq!(set_id_of(&m, ROCK), used);
+        set_level(&mut m, &used, 0.5);
+        assert!(m.clear_input_alias(&[ROCK.into()]));
+        idle(&mut m);
+        assert!(
+            !project_text(&m).contains("[inputs"),
+            "{}",
+            project_text(&m)
+        );
+        assert!(engine_reads(&m).ends_with("landscape/rock01.png"));
+        assert_eq!(level(&m, "landscape/rock01"), Some(0.5));
+        assert_eq!(level(&m, &used), None);
+    }
+}
+
+/// Note NW3: a new alias is written where the engine reads it, not on the key it refuses.
+#[test]
+fn a_new_alias_on_a_file_with_two_keys_takes_effect() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_keys_on_rock(d.path(), "landscape/a.png");
+    m.edit_docs("alias", None, true, |p, _| {
+        p.set_read_as(ROCK, Some("landscape/c.png"))
+    });
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/c.png"));
+    assert!(
+        engine_reads(&m).ends_with("landscape/c.png"),
+        "{}",
+        engine_reads(&m)
+    );
+}
+
+/// Note NW2: a set with no entry of its own does not move its place in the order or its references onto an id that a
+/// set staying where it is has an entry for; the set moving onto the kept one is kept too, and both are named.
+#[test]
+fn a_chain_whose_end_has_an_entry_keeps_a_set_without_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = read_as_a_and_b(d.path());
+    set_level(&mut m, "landscape/a", 0.5);
+    m.edit_docs("stationary", None, true, |_, s| {
+        s.set_borrow("landscape/c", 2, Some("landscape/odd"));
+        s.set_order(&strs(&["landscape/a", "landscape/b", "landscape/c"]));
+    });
+    idle(&mut m);
+    refer_to(&mut m, "landscape/a", "landscape/b");
+    let before = (project_text(&m), sets_text(&m));
+    rename_both(&mut m, "landscape/b.png", "landscape/c.png");
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().order(),
+        ["landscape/a", "landscape/b", "landscape/c"]
+    );
+    assert_eq!(sets_text(&m), before.1);
+    for id in ["landscape/a:", "landscape/b:"] {
+        assert!(
+            m.messages
+                .entries()
+                .any(|e| e.text.starts_with(id) && e.text.contains("kept under the old id")),
+            "{id}"
+        );
+    }
+    undo_restores(&mut m, before);
+}
+
+/// Note NW2: a created set keeps its id when its diffuse is read under another name, so its Also opt-out stays, from
+/// the rename dialog, Clear and the input name box.
+#[test]
+fn a_created_set_keeps_its_also_opt_out() {
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.edit_docs("created", None, true, |_, s| {
+        s.create_set(SET);
+        s.add_member(SET, ROCK);
+    });
+    idle(&mut m);
+    m.set_skip_also(SET, true);
+    idle(&mut m);
+    let kept = |m: &AppModel, what: &str| {
+        assert_eq!(set_id_of(m, ROCK), SET, "{what}: the created set stays");
+        assert!(m.also_skipped(SET), "{what}: {}", project_text(m));
+    };
+    kept(&m, "premise");
+    m.click_item(ROCK, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(ROCK.into(), "landscape/b.png".into());
+    assert!(m.apply_rename());
+    idle(&mut m);
+    kept(&m, "rename");
+    assert!(m.clear_input_alias(&[ROCK.into()]));
+    idle(&mut m);
+    kept(&m, "clear");
+    m.set_input_name(SET, "textures/landscape/b").unwrap();
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/b.png"));
+    kept(&m, "input name");
+}
+
+const WALL_PNG: &str = "landscape/wall.png";
+const WALL_TGA: &str = "landscape/wall.tga";
+
+/// `wall.png` and `wall.tga` in the project, with the `[inputs]` table `inputs`.
+fn two_walls(dir: &Path, inputs: &str) -> AppModel {
+    let mut m = pbr_opened(dir);
+    for f in [WALL_PNG, WALL_TGA] {
+        let p = m.root.clone().unwrap().join(f);
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 40u8]))
+            .save(p)
+            .unwrap();
+    }
+    m.edit_docs("walls", None, true, |p, _| {
+        let text = p.text() + inputs;
+        p.restore(&text);
+    });
+    m.replan();
+    idle(&mut m);
+    m
+}
+
+/// The name the last plan read `key` under.
+fn planned_name(m: &AppModel, key: &str) -> String {
+    let i = m.item(key).unwrap_or_else(|| panic!("no item {key}"));
+    i.job.as_ref().expect("a job").game_path.clone()
+}
+
+/// Note NW3: a key without an extension names both `wall.png` and `wall.tga`. Clear and Rename on the TGA leave the
+/// PNG's alias as it is, whether or not the TGA has a key of its own, and the TGA's new name takes effect.
+#[test]
+fn clear_and_rename_leave_an_alias_another_file_uses() {
+    const SHARED: &str = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n";
+    const OWN: &str = "\n[inputs.\"landscape/wall.tga\"]\nas = \"landscape/brick.tga\"\n";
+    for own in [true, false] {
+        for clear in [true, false] {
+            let what = format!("own key {own}, clear {clear}");
+            let d = tempfile::tempdir().unwrap();
+            let inputs = format!("{SHARED}{}", if own { OWN } else { "" });
+            let mut m = two_walls(d.path(), &inputs);
+            assert!(
+                planned_name(&m, WALL_PNG).ends_with("landscape/stone.png"),
+                "premise"
+            );
+            if clear {
+                m.clear_input_alias(&[WALL_TGA.into()]);
+            } else {
+                m.click_item(WALL_TGA, false, false);
+                m.open_rename(RenameMode::Inputs);
+                dialog(&mut m)
+                    .typed
+                    .insert(WALL_TGA.into(), "landscape/slab.tga".into());
+                assert!(m.apply_rename(), "{what}");
+            }
+            idle(&mut m);
+            let text = project_text(&m);
+            assert!(text.contains(SHARED.trim()), "{what}: {text}");
+            assert!(!text.contains("brick"), "{what}: {text}");
+            assert!(
+                planned_name(&m, WALL_PNG).ends_with("landscape/stone.png"),
+                "{what}"
+            );
+            let tga = if clear {
+                WALL_TGA
+            } else {
+                "landscape/slab.tga"
+            };
+            assert!(planned_name(&m, WALL_TGA).ends_with(tga), "{what}");
+        }
+    }
+}
+
+/// Note NW3: the PNG whose alias is the shared key is renamed and cleared on that key, the one the engine reads.
+#[test]
+fn the_shared_key_in_use_is_written_and_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_walls(
+        d.path(),
+        "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n",
+    );
+    m.click_item(WALL_PNG, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(WALL_PNG.into(), "landscape/slab.png".into());
+    assert!(m.apply_rename());
+    idle(&mut m);
+    assert!(planned_name(&m, WALL_PNG).ends_with("landscape/slab.png"));
+    assert!(m.clear_input_alias(&[WALL_PNG.into()]));
+    assert!(
+        !project_text(&m).contains("[inputs"),
+        "{}",
+        project_text(&m)
+    );
+}
+
+/// Note NW3: every tile asks for its file's alias on each frame, so the keys are read once per document revision.
+#[test]
+fn asking_for_an_alias_again_reads_no_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_keys_on_rock(d.path(), "landscape/a.png");
+    m.read_as_of(ROCK);
+    let before = sdc_gui::project::alias_walks();
+    for _ in 0..10 {
+        for key in [ROCK, LEAF] {
+            m.read_as_of(key);
+        }
+    }
+    assert_eq!(sdc_gui::project::alias_walks(), before);
+    m.edit_docs("alias", None, true, |p, _| p.set_read_as(ROCK, None));
+    assert_eq!(m.read_as_of(ROCK), None, "an edit is seen at once");
 }
