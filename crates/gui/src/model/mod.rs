@@ -785,13 +785,16 @@ pub(crate) struct PickKey {
 pub type AfterCommit = Box<dyn FnOnce(&mut AppModel)>;
 
 /// Note NW8: what Review's rows describe: the plan they came from, and the project edits made so far, since an edit
-/// that starts no plan can still change what the export writes (the PGPatcher JSON's file name).
+/// that starts no plan can still change what the export writes (the PGPatcher JSON's file name). Note IV: and the NIF
+/// edit, which no plan or project edit follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowsRev {
     /// `AppModel::generation`.
     plan: u64,
     /// `AppModel::doc_edits`.
     edits: u64,
+    /// `AppModel::nif_edit_rev`.
+    nif: Option<u64>,
 }
 
 /// Ruling 3c-38: what an Export button saw when it fired (`AppModel::export_press`). A click the UI defers a frame
@@ -1062,6 +1065,8 @@ pub struct AppModel {
     /// E7 (ruling 3c-49): moves whenever `set_nif_review_rows` hands over rows that differ (a path, a block, a foreign
     /// file or an answer), so `review_writes`' key compares a number, not the rows.
     nif_rows_rev: u64,
+    /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
+    pub(crate) nif_edit_rev: Option<u64>,
     /// The rename dialog's last plan, for drawing only (Note FA).
     rename_cache: std::cell::RefCell<Option<rename::PlanCache>>,
     pub unmatched_keys: Vec<String>,
@@ -1540,6 +1545,7 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
+            nif_edit_rev: None,
             rename_cache: Default::default(),
             sets: vec![],
             producers: BTreeMap::new(),
@@ -3288,6 +3294,7 @@ impl AppModel {
         RowsRev {
             plan: self.generation,
             edits: self.doc_edits,
+            nif: self.nif_edit_rev,
         }
     }
 

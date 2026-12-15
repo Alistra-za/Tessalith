@@ -1504,6 +1504,12 @@ impl AppModel {
             .collect()
     }
 
+    /// Note IV: the NIF rows and the revision of the edit they list, always together.
+    pub(crate) fn take_nif_review(&mut self, meshes: &super::meshes::MeshesModel) {
+        self.set_nif_review_rows(meshes.nif_review_rows());
+        self.nif_edit_rev = meshes.nif_edit_rev();
+    }
+
     /// Note FC5: the NIF edits Review lists, handed over by `app.rs` each frame.
     pub fn set_nif_review_rows(&mut self, rows: Vec<super::meshes::NifReviewRow>) {
         // Ruling 3c-49: `review_writes`' key reads this revision, not the rows.

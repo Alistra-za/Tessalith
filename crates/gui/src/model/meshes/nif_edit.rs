@@ -4105,15 +4105,23 @@ impl MeshesModel {
         self.edit_changed(before);
     }
 
-    /// Note GD2: one row per NIF with pending edits (today the open edit only), for the Review. Reads the export
-    /// path's state from disk when the edit revision, ownership, expected hashes or file metadata change.
-    pub fn nif_review_rows(&self) -> Vec<NifReviewRow> {
+    /// The edit Review lists (today the open edit only).
+    fn reviewed_edit(&self) -> Option<&NifEdit> {
         // a session no save works for has its row too, with that reason, even when it equals the last export (E6-C)
-        let Some(e) = self
-            .edit
+        self.edit
             .as_ref()
             .filter(|e| e.switch_failed || e.pending())
-        else {
+    }
+
+    /// Note IV: the revision of the edit Review lists. Its row names only the files, so a changed op leaves it equal.
+    pub(crate) fn nif_edit_rev(&self) -> Option<u64> {
+        self.reviewed_edit().map(|e| e.rev)
+    }
+
+    /// Note GD2: one row per NIF with pending edits (`reviewed_edit`), for the Review. Reads the export
+    /// path's state from disk when the edit revision, ownership, expected hashes or file metadata change.
+    pub fn nif_review_rows(&self) -> Vec<NifReviewRow> {
+        let Some(e) = self.reviewed_edit() else {
             return vec![];
         };
         let mut blocked = e.blocked.clone();

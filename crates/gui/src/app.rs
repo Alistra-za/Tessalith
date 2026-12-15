@@ -508,6 +508,12 @@ impl SdcApp {
         }
         crate::ui::meshes::show(ui, &mut self.meshes);
     }
+
+    /// Note IV: the poll can run a Review Export that waited for a read, so it compares the NIF edit as it is now.
+    fn poll_model(&mut self) {
+        self.model.nif_edit_rev = self.meshes.nif_edit_rev();
+        self.model.poll();
+    }
 }
 
 impl eframe::App for SdcApp {
@@ -521,7 +527,7 @@ impl eframe::App for SdcApp {
         // next poll would replace the question it raised and swallow the close (Note IQ4). `ui` polls again on a drawn
         // frame, which takes only what arrived since.
         let running = self.jobs_running();
-        self.model.poll();
+        self.poll_model();
         self.archives.poll();
         // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
         // next drawn frame, which closes once that is done (ruling C11).
@@ -558,7 +564,7 @@ impl eframe::App for SdcApp {
         }
         self.was_typing = typing;
         self.update_surface_cap(&ctx);
-        self.model.poll();
+        self.poll_model();
         let now = std::time::Instant::now();
         self.model.tick(now);
         if let Some(left) = self.model.undo_note_left(now) {
@@ -722,8 +728,7 @@ impl eframe::App for SdcApp {
             self.model.centre_over_meshes = false;
             self.meshes.show_nif_diff(&path);
         }
-        self.model
-            .set_nif_review_rows(self.meshes.nif_review_rows());
+        self.model.take_nif_review(&self.meshes);
         self.model.set_nif_problems(self.meshes.nif_problems());
         let scanning = self.meshes.scanning();
         self.meshes.poll();

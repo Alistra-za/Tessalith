@@ -118,7 +118,7 @@ pub fn draw(
         if let Some(meshes) = scan {
             meshes.freeze_move_asides();
             review.nif_backup_names = Some(Default::default());
-            model.set_nif_review_rows(meshes.nif_review_rows());
+            model.take_nif_review(meshes);
         } else {
             // The standalone draw can receive NIF rows through AppModel without their originating MeshesModel.
             review.nif_backup_names = Some(
