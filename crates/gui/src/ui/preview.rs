@@ -736,7 +736,7 @@ fn interact(
     for r in responses {
         if r.dragged_by(egui::PointerButton::Primary) {
             let d = r.drag_delta();
-            view.pan_pixels([d.x, d.y], size, mip_size);
+            view.pan_pixels([d.x, d.y], mip_size);
         }
         if !r.hovered() {
             continue;

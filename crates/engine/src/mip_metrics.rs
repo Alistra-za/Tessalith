@@ -28,7 +28,7 @@ pub(crate) fn lanczos8(x: f64) -> f64 {
     }
 }
 
-// Normalised taps for `m` destination texels from `n` source texels, built like `filter::axis_taps` (stretch n/m,
+// Normalised taps for `m` destination texels from `n` source texels, built like `filter::axis_taps_width` (stretch n/m,
 // reach ceil(8 s) + 1, duplicates merged, rows summing to 1) but in the harness's own f64 code.
 fn lanczos8_taps(n: u32, m: u32, edge: AxisEdge) -> Vec<Vec<(u32, f64)>> {
     if n == m {

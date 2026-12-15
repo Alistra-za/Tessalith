@@ -73,7 +73,7 @@ fn fit_shows_the_whole_texture_and_pan_moves_the_picture_with_the_pointer() {
     assert!((off[1]).abs() < 1e-6 && (scale[1] - 1.0).abs() < 1e-6);
     assert!((off[0] + scale[0] / 2.0 - 0.5).abs() < 1e-6);
     // Dragging 20 px right at zoom 2 over 100 texels moves the view 0.1 uv left.
-    v.pan_pixels([20.0, 0.0], [400.0, 200.0], (100, 100));
+    v.pan_pixels([20.0, 0.0], (100, 100));
     assert!((v.center[0] - 0.4).abs() < 1e-6, "{:?}", v.center);
 }
 

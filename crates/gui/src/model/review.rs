@@ -1304,6 +1304,7 @@ impl AppModel {
 
     /// The PGPatcher JSON this export would write exists and is not Tessalith's (uncached: one read). A query only:
     /// such a file is no Review trigger (spec C9); the export keeps it and lists it as not written.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn pgp_json_edited(&self) -> bool {
         pbr_export::prepare(self)
             .filter(|p| !p.entries.is_empty())
@@ -1825,11 +1826,6 @@ impl AppModel {
             let nifs = self.nif_review_rows().len();
             (nifs > 0).then(|| format!("NIF edits ({nifs})"))
         }
-    }
-
-    /// `header_answer().now`.
-    pub fn header_writes_now(&self) -> bool {
-        self.header_answer().now
     }
 
     /// `header_answer().accent`.

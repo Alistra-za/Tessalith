@@ -50,11 +50,12 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
 }
 
 /// Kernel support in destination texels (RESULTS-2 B8, S-mips-4), Kaiser at the default width 3.
+#[cfg(test)]
 pub fn radius(f: MipFilter) -> f64 {
     radius_w(f, DEFAULT_KAISER_WIDTH)
 }
 
-/// [`radius`] with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`, Note LX8); the other filters ignore it.
+/// Kernel support with Kaiser at half-width `kaiser_width` (`mips.kaiser_width`, Note LX8); the other filters ignore it.
 pub fn radius_w(f: MipFilter, kaiser_width: u8) -> f64 {
     match f {
         MipFilter::Box => 0.5,

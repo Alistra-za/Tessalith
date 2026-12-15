@@ -1465,13 +1465,6 @@ impl SetsDoc {
         self.shas(PGP_SHA)
     }
 
-    pub fn set_pgp_json_shas(
-        &mut self,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<SideWrite> {
-        self.record_shas(HashTable::Pgp, shas)
-    }
-
     pub fn cm_json_shas(&self) -> BTreeMap<String, String> {
         self.shas(CM_SHA)
     }

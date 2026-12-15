@@ -177,7 +177,7 @@ impl ViewState {
     }
 
     /// Drag the picture by `delta` screen pixels.
-    pub fn pan_pixels(&mut self, delta: [f32; 2], _viewport: [f32; 2], mip_size: (u32, u32)) {
+    pub fn pan_pixels(&mut self, delta: [f32; 2], mip_size: (u32, u32)) {
         self.center[0] -= delta[0] / (self.zoom * mip_size.0 as f32);
         self.center[1] -= delta[1] / (self.zoom * mip_size.1 as f32);
     }

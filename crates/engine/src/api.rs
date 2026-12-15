@@ -990,7 +990,7 @@ fn weighted_bytes(p: &Profile, (w, h): (u32, u32), to: (u32, u32)) -> u64 {
 
 /// What a tent-ranked coverage fit holds at its peak (Note LX6), for a chain of `levels` levels from `l0` (each axis
 /// halved, at least 1, per level) whose level 0 is fitted too when `fit_level0` (after a resize). While resampling
-/// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps`
+/// level i: the rank arrays of levels 1 to i (4 B a texel), both tent tap tables of `filter::axis_taps_width`
 /// (`filter::tap_table_bytes`: per row a `Vec` header and 2·reach + 2 entries, reach = ceil(stretch) + 1 for tent;
 /// one entry when the axis keeps its size) and the f64 row pass (level i's width x mip 0's height). While fitting:
 /// every rank array and the selection's indices (8 B a texel) of the largest level fitted. The larger of the two.
@@ -1018,7 +1018,7 @@ fn rank_bytes(l0: (u32, u32), levels: u32, fit_level0: bool) -> u64 {
 }
 
 /// The tap tables of the largest polyphase resample of a job filtered with `f` (MQ-C17, Note LX8): both axes'
-/// `filter::axis_taps` tables (`filter::tap_table_bytes`, Kaiser at `kaiser_width`) of each level below mip 0, each
+/// `filter::axis_taps_width` tables (`filter::tap_table_bytes`, Kaiser at `kaiser_width`) of each level below mip 0, each
 /// resampled from mip 0 at `to` (each axis halved, at least 1, per level), and of a down resize from the grown image.
 /// One resample's tables are live at a time, so the largest counts. Each resample also carries, for Kaiser at an
 /// integer stretch, the raw-weight vector a table holds while it builds (`filter::kaiser_raw_bytes`): the larger of its

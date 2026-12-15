@@ -300,14 +300,14 @@ fn the_cursor_maps_to_a_texel_under_zoom_and_pan() {
         v.texel_at([100.0, 100.0], (10, 10), [0.0, 0.5]),
         Some((2, 5))
     );
-    v.pan_pixels([40.0, 0.0], [100.0, 100.0], (10, 10));
+    v.pan_pixels([40.0, 0.0], (10, 10));
     // Dragging 40 px right moves the picture two texels right.
     assert_eq!(
         v.texel_at([100.0, 100.0], (10, 10), [0.0, 0.5]),
         Some((0, 5))
     );
     // Off the picture: no texel.
-    v.pan_pixels([200.0, 0.0], [100.0, 100.0], (10, 10));
+    v.pan_pixels([200.0, 0.0], (10, 10));
     assert_eq!(v.texel_at([100.0, 100.0], (10, 10), [0.0, 0.5]), None);
 }
 
