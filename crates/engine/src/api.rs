@@ -635,6 +635,9 @@ pub struct Plan {
     /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
     /// run's own `skipped` leaves them out. `plan` leaves it empty.
     pub carried_not_written: Vec<NotWritten>,
+    /// Note NS20: Vanilla outputs that are copies of a PBR twin `if-changed` kept as an older encode; `run` keeps them
+    /// the same way. The Also export fills it; `plan` leaves it empty.
+    pub kept_copies: BTreeSet<PathBuf>,
 }
 
 impl Plan {
@@ -4539,6 +4542,7 @@ impl Engine {
             no_set,
             no_set_sets,
             carried_not_written: Vec::new(),
+            kept_copies: BTreeSet::new(),
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -4886,6 +4890,19 @@ impl Engine {
                 presence,
                 ownership.as_ref(),
             );
+            // Note NS20: the copy's record names the twin's profile, so its own verdict is `WillWrite`; the twin's
+            // kept verdict, checked in the Also export, decides instead.
+            let verdict = if exists
+                && verdict == PreviewVerdict::WillWrite
+                && plan.kept_copies.contains(&job.output)
+            {
+                PreviewVerdict::Kept {
+                    older_encode: true,
+                    lower_target: false,
+                }
+            } else {
+                verdict
+            };
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
                     skip(

@@ -419,8 +419,105 @@ fn a_1x_twin_without_encode_version_is_re_encoded_and_the_copy_records_the_curre
     );
 }
 
+const CUP: &str = "textures/clutter/cup.dds";
+
+/// Appends `folder`'s record of `key` again with an encode version no engine has, so `if-changed` reads it as an
+/// older encode.
+fn age(folder: &Path, key: &str) {
+    let mut rec: ManifestRecord = serde_json::from_value(record(folder, key).raw).unwrap();
+    rec.encode_version = Some("0.9.0".into());
+    Manifest::at(folder).append(&rec).unwrap();
+}
+
+/// Both folders hold `cup` and `cup_n` after one export, then `cup`'s two records are aged.
+fn an_export_with_aged_cup_records() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)
+{
+    let (d, m, loc) = project(cup);
+    also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]))
+        .0
+        .unwrap();
+    age(&loc.join("Mod PBR"), CUP);
+    age(&loc.join("Mod Vanilla"), CUP);
+    (d, m, loc)
+}
+
+/// Note NS20 (JA7): a Vanilla copy of a twin that `if-changed` keeps as an older encode is kept with it, with the same
+/// code, instead of being encoded again.
+#[test]
+fn a_vanilla_copy_of_a_kept_older_twin_is_kept() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+    let stamps = || {
+        [pbr.join(CUP), van.join(CUP)].map(|p| {
+            (
+                std::fs::read(&p).unwrap(),
+                std::fs::metadata(&p).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = stamps();
+    let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]));
+    let s = s.unwrap();
+    assert!(stamps() == before, "neither file is rewritten");
+    let (p, v) = (phase(&s, Phase::Pbr), phase(&s, Phase::Vanilla));
+    assert_eq!((p.converted, p.kept_older_encode), (0, 1), "{s:#?}");
+    assert_eq!((v.converted, v.kept_older_encode), (0, 1), "{s:#?}");
+    assert_eq!(s.copied, 0, "{s:#?}");
+    assert_eq!(s.combined().kept_older_encode, 2);
+    let kept = keys_of(
+        &ev,
+        |k| matches!(k, EventKind::FileSkipped { kind: SkipKind::UpToDate, reason, .. } if reason.starts_with("kept: written by an older encode version")),
+    );
+    // The PBR phase's keys carry no folder prefix.
+    for key in [CUP.to_string(), format!("Mod Vanilla/{CUP}")] {
+        assert!(kept.contains(&key), "{key}: {kept:?}");
+    }
+    assert_eq!(s.exit_code(), 0);
+}
+
+/// Note NS20: a Vanilla file edited by hand is not the bytes its record names, so the copy is not kept for it: the
+/// run lists it as changed, as before.
+#[test]
+fn a_hand_edited_vanilla_copy_of_a_kept_older_twin_is_listed_not_kept() {
+    let (_d, m, loc) = an_export_with_aged_cup_records();
+    let van = loc.join("Mod Vanilla");
+    let edited = edit_in_place(&van.join(CUP));
+    let s = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Vanilla]))
+        .0
+        .unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!(v.kept_older_encode, 0, "{s:#?}");
+    assert_eq!(v.not_written.len(), 1, "{s:#?}");
+    assert_eq!(std::fs::read(van.join(CUP)).unwrap(), edited);
+}
+
+/// Note NS20: `--ev` re-encodes the older twin, and its Vanilla copy follows it as before.
+#[test]
+fn an_ev_run_copies_the_re_encoded_twin_as_before() {
+    for ev in [
+        engine::ev_scope::EvScope::All,
+        // Outside the scope: the twin is kept, and the Vanilla job is encoded as before.
+        engine::ev_scope::EvScope::matching(vec!["rdo".parse().unwrap()]).unwrap(),
+    ] {
+        let (_d, m, loc) = an_export_with_aged_cup_records();
+        let mut req = request(&m, &loc);
+        req.ev = ev.clone();
+        let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        let (p, v) = (phase(&s, Phase::Pbr), phase(&s, Phase::Vanilla));
+        if ev == engine::ev_scope::EvScope::All {
+            // The twin is encoded again to the same bytes, so its copy is still the file it was.
+            assert_eq!((p.converted, p.kept_older_encode), (1, 0), "{s:#?}");
+            assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
+        } else {
+            assert_eq!((p.kept_older_encode, v.kept_older_encode), (1, 0), "{s:#?}");
+            assert_eq!(v.converted, 1, "{s:#?}");
+        }
+    }
+}
+
 /// Note JA (TA25 kept): a PBR twin if-changed keeps, because an older encode version wrote it and the run has no
-/// `--ev`, is not copied; the Vanilla job goes through the run's verdict on its own record instead.
+/// `--ev`, is not copied; a Vanilla record that is not a copy of it (another hash, Note NS20) goes through the run's
+/// verdict on its own record instead.
 #[test]
 fn a_twin_kept_for_an_older_encode_is_not_copied() {
     let (_d, m, loc) = project(cup);
@@ -432,6 +529,12 @@ fn a_twin_kept_for_an_older_encode_is_not_copied() {
     assert!(copy.raw.get("copied_from").is_some());
     // The copy's record is the twin's (Note CN33): it holds the PBR job's profile hash.
     assert_eq!(copy.profile_sha256, record(&pbr, f).profile_sha256);
+    // The Vanilla file was written by another encode: its own bytes, its own record's hash.
+    let other = edit_in_place(&van.join(f));
+    let mut vrec: ManifestRecord = serde_json::from_value(copy.raw.clone()).unwrap();
+    vrec.output_sha256 = Some(engine::publish::sha256_hex(&other));
+    vrec.output_stamp = engine::policy::SourceStamp::of(&van.join(f));
+    Manifest::at(&van).append(&vrec).unwrap();
     let mut rec: ManifestRecord = serde_json::from_value(record(&pbr, f).raw).unwrap();
     rec.encode_version = Some("0.9.0".into());
     Manifest::at(&pbr).append(&rec).unwrap();
