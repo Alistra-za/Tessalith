@@ -859,7 +859,8 @@ impl eframe::App for SdcApp {
             crate::ui::draw_with_scan(ui, &mut self.model, &mut self.state, Some(&mut self.meshes));
         }
         // The dialog draws in each view branch above; one take here covers all of them (Note NW1).
-        if std::mem::take(&mut self.model.pack.start_wanted) {
+        // A click the edited draft refuses releases nothing and leaves no request behind.
+        if std::mem::take(&mut self.model.pack.start_wanted) && !self.model.pack_refused() {
             self.archives.release_folder(&self.model.pack.draft.dest);
             self.model.start_pack();
         }

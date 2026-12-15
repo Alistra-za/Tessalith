@@ -3284,6 +3284,11 @@ impl ArchivesModel {
     /// dismissed. A publish exclusively opens the copy it displaces, which fails while this app holds a handle (Note
     /// NW1). A running Extract is not cancelled: Pack and Create then end with their own message.
     pub fn release_folder(&mut self, dest: &Path) {
+        // A folder that is not there holds no archive. One that is there but cannot be compared counts as the open
+        // archive's (`lies_in`).
+        if matches!(dest.try_exists(), Ok(false)) {
+            return;
+        }
         let shown = match &self.browse {
             Browse::Open(o) => Some(o.archive.path()),
             Browse::Opening(p) => Some(p.as_path()),

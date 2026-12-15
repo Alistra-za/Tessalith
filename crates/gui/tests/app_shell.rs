@@ -2738,8 +2738,6 @@ fn pack_leaves_an_archive_open_in_another_folder() {
     click_pack(&mut h, &other, "Mod").unwrap();
     let kept = only_bsa(&other);
     open_in_browse(&mut h, kept.clone());
-    // A folder that does not exist yet cannot be compared, and counts as the archive's (as for Create).
-    std::fs::create_dir_all(&dest).unwrap();
     click_pack(&mut h, &dest, "Mod").unwrap();
     assert!(
         matches!(&h.state().archives.browse, Browse::Open(o) if o.archive.path() == kept.as_path()),
@@ -2747,7 +2745,66 @@ fn pack_leaves_an_archive_open_in_another_folder() {
     );
 }
 
-/// Guard: each view draws the dialog, and the click starts Pack from any of them.
+/// An archive still opening when Pack is clicked is stopped and joined before the swap.
+#[cfg(windows)]
+#[test]
+fn pack_releases_an_archive_still_opening() {
+    use sdc_gui::model::archives::Browse;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    h.state_mut().archives.open(bsa.clone());
+    assert!(!matches!(h.state().archives.browse, Browse::Empty));
+    pack_input(d.path(), 2);
+    pack_again_replaces(&mut h, &dest, &bsa);
+    assert!(matches!(h.state().archives.browse, Browse::Empty));
+}
+
+/// A click the edited draft refuses releases nothing, and a later valid draft does not start by itself.
+#[cfg(windows)]
+#[test]
+fn a_refused_pack_click_releases_nothing_and_leaves_no_request() {
+    use sdc_gui::model::archives::{Browse, Job};
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    let a = &mut h.state_mut().archives;
+    a.extract_dest = Some(d.path().join("extracted"));
+    a.request_extract(vfs::archive::Scope::All);
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    {
+        let m = &mut h.state_mut().model;
+        m.close_pack_result();
+        m.open_pack_dialog();
+        m.pack.draft.dest = dest.clone();
+        m.pack.draft.name.clear();
+        assert!(m.pack.draft.problem().is_some(), "premise: refused");
+        m.pack_clicked();
+    }
+    h.run_steps(4);
+    let kept = |h: &app_harness::H| {
+        matches!(&h.state().archives.browse, Browse::Open(o) if o.archive.path() == bsa.as_path())
+            && matches!(h.state().archives.job, Job::Extracted { .. })
+    };
+    assert!(kept(&h), "a refused click released the page");
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    h.state_mut().model.pack.draft.name = "Mod".into();
+    h.run_steps(4);
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    assert!(kept(&h), "a later valid draft started by itself");
+}
+
+/// Guard: each view draws the dialog, and the click starts Pack from any of them, in the click's own frame.
 #[test]
 fn pack_click_starts_pack_from_each_view() {
     for view in ["textures", "archives", "meshes"] {
@@ -2762,7 +2819,26 @@ fn pack_click_starts_pack_from_each_view() {
             }
             _ => {}
         }
-        click_pack(&mut h, &d.path().join("out"), "Mod").unwrap_or_else(|e| panic!("{view}: {e}"));
+        {
+            let m = &mut h.state_mut().model;
+            m.open_pack_dialog();
+            m.pack.draft.dest = d.path().join("out");
+            m.pack.draft.name = "Mod".into();
+        }
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Pack")
+            .click();
+        h.run_steps(1);
+        assert!(
+            !matches!(
+                h.state().model.pack_state(),
+                sdc_gui::model::PackState::Editing
+            ),
+            "{view}: Pack did not start in the click's frame"
+        );
+        step_until(&mut h, "the pack", |a| {
+            matches!(a.model.pack_state(), sdc_gui::model::PackState::Done(_))
+        });
     }
 }
 

@@ -253,9 +253,16 @@ impl AppModel {
         }
     }
 
+    /// Whether `start_pack` would start nothing now; the app asks before it releases anything for a click.
+    pub(crate) fn pack_refused(&self) -> bool {
+        self.pack.running()
+            || self.pack.draft.problem().is_some()
+            || parse_size(&self.pack.draft.max_size_text).is_err()
+    }
+
     /// The dialog's Pack: checks the draft, then runs `vfs::pack::pack` on a thread of its own.
     pub fn start_pack(&mut self) {
-        if self.pack.running() || self.pack.draft.problem().is_some() {
+        if self.pack_refused() {
             return;
         }
         let d = &self.pack.draft;
