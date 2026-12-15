@@ -30,7 +30,7 @@ use eframe::egui;
 use engine::codes::{Code, Warning};
 use engine::config::{
     AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format, GreenConvention, MipFilter,
-    Profile, Subtype, Target, ALPHA_THRESHOLD,
+    Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
 use engine::policy::{offered, Provenance, ResolvedJob};
@@ -305,6 +305,14 @@ pub fn alpha_hint(policy: AlphaPolicy) -> &'static str {
     }
 }
 
+/// The Resize row's values, which the set editor's Size combo lists too (Note NZ4).
+pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
+    (ResizeMode::None, "None"),
+    (ResizeMode::Half, "Half"),
+    (ResizeMode::Quarter, "Quarter"),
+    (ResizeMode::Eighth, "Eighth"),
+];
+
 /// Options for the fields that pick from a list; `None` for the checkboxes and the slider.
 pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Options> {
     picker_options(field, target, p).map(Cow::into_owned)
@@ -382,12 +390,10 @@ pub(super) fn picker_options(
             opt(json!("keep"), "Keep as authored"),
         ],
         "mips.edge" => vec![opt(json!("wrap"), "Wrap"), opt(json!("clamp"), "Clamp")],
-        "resize" => vec![
-            opt(json!("none"), "None"),
-            opt(json!("half"), "Half"),
-            opt(json!("quarter"), "Quarter"),
-            opt(json!("eighth"), "Eighth"),
-        ],
+        "resize" => RESIZE_OPTIONS
+            .into_iter()
+            .map(|(mode, name)| opt(json!(mode), name))
+            .collect(),
         // Note FM44: own size, or a texture-set slot by the set editor's name for it (PBR names for a PBR map).
         "resize_relative_to" => {
             let pbr = target == Target::Cs
@@ -2988,7 +2994,7 @@ fn size_line(
 }
 
 /// While the source sizes are still being read the size is not unknown, only late (Note NW12).
-fn size_unknown_text(pending: bool) -> &'static str {
+pub(super) fn size_unknown_text(pending: bool) -> &'static str {
     if pending {
         "Reading the source size…"
     } else {

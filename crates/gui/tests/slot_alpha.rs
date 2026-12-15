@@ -220,9 +220,9 @@ fn the_slot_alpha_waits_for_the_plan() {
     h.get_by_label("Wait for the plan to finish");
 }
 
-/// Natural widths of the dropdown showing the longest label and of Confirm, measured in a bare ui with the app's fonts.
-fn natural_widths() -> (f32, f32) {
-    let out = std::cell::Cell::new((0.0, 0.0));
+/// The natural width of the dropdown showing the longest label, in a bare ui with the app's fonts.
+fn natural_width() -> f32 {
+    let out = std::cell::Cell::new(0.0);
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -230,15 +230,12 @@ fn natural_widths() -> (f32, f32) {
         .with_size(egui::vec2(600.0, 200.0))
         .build_ui(|ui| {
             ui.spacing_mut().combo_width = 0.0;
-            ui.horizontal(|ui| {
-                let combo = egui::ComboBox::from_id_salt("measure")
-                    .selected_text(alpha_label(engine::config::AlphaPolicy::CutoutBlend))
-                    .show_ui_036(ui, |_| {})
-                    .response
-                    .accessible_name("measure");
-                let confirm = ui.button("Confirm");
-                out.set((combo.rect.width(), confirm.rect.width()));
-            });
+            let combo = egui::ComboBox::from_id_salt("measure")
+                .selected_text(alpha_label(engine::config::AlphaPolicy::CutoutBlend))
+                .show_ui_036(ui, |_| {})
+                .response
+                .accessible_name("measure");
+            out.set(combo.rect.width());
         });
     h.run_steps(3);
     out.get()
@@ -246,7 +243,7 @@ fn natural_widths() -> (f32, f32) {
 
 #[test]
 fn alpha_w_fits_the_longest_label() {
-    let (combo, _) = natural_widths();
+    let combo = natural_width();
     let w = sdc_gui::ui::set_editor::ALPHA_W;
     assert!(
         combo <= w && w <= combo + 2.0,
@@ -254,27 +251,32 @@ fn alpha_w_fits_the_longest_label() {
     );
 }
 
+/// Note NZ3: Confirm and the ↺ stand under the dropdown, inside its width and the row, so neither widens the column.
 #[test]
-fn rows_min_makes_room_for_the_alpha_cells() {
-    // Measured in the real row (a set that asks, so Confirm shows): Confirm's width and the gap the row draws with.
-    let d = tempfile::tempdir().unwrap();
-    let mut h = harness(leaf(d.path()));
-    h.run_steps(4);
-    let combo = slot_combo(&h).rect();
-    let confirm = h.get_by_label("Slot confirm alpha").rect();
-    let gap = confirm.min.x - combo.max.x;
-    let grown = sdc_gui::ui::set_editor::ALPHA_W + confirm.width() + 2.0 * gap;
-    // Before this change the floor was 540 (Note FB2); it grows by the combo, Confirm and the two gaps, rounded up.
-    assert_eq!(
-        sdc_gui::ui::set_editor::ROWS_MIN,
-        (540.0 + grown).ceil(),
-        "ROWS_MIN, Confirm {}, gap {gap}, grown {grown}",
-        confirm.width()
-    );
+fn the_alpha_cell_is_as_wide_as_its_dropdown() {
+    for (name, asks) in [("Slot confirm alpha", true), ("Reset slot alpha", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = if asks { leaf(d.path()) } else { rock(d.path()) };
+        if !asks {
+            m.set_alpha(ROCK, engine::config::AlphaPolicy::Blend);
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        let mut h = harness(m);
+        h.run_steps(4);
+        let combo = slot_combo(&h).rect();
+        let under = h.get_by_label(name).rect();
+        let thumb = h
+            .get_by_role_and_label(Role::Image, "Diffuse thumbnail")
+            .rect();
+        assert!(
+            under.min.y >= combo.max.y && under.max.y <= thumb.max.y,
+            "{name}: {under:?} under {combo:?}, in the row {thumb:?}"
+        );
+        assert!(under.min.x >= combo.min.x && under.max.x <= combo.max.x);
+    }
 }
 
-/// The Flags cell's controls share the diffuse row's line with its Format combo (they sat about 18 px lower when the
-/// cell centred them in the row's whole height).
+/// The alpha combo shares the diffuse row's line with its Format combo.
 #[test]
 fn the_slot_alpha_sits_on_the_formats_line() {
     for asks in [true, false] {
@@ -305,7 +307,7 @@ fn the_slot_alpha_sits_on_the_formats_line() {
 }
 
 /// The alpha value reads in full under its heading: `m`'s diffuse row at window width `w` (the heading starts at the
-/// combo's left edge, and over no Match toggle), on two frames.
+/// combo's left edge), on two frames.
 fn alpha_reads_in_full(set: &str, m: AppModel, want: &str, w: f32) {
     let mut h = harness_at(m, w);
     h.run_steps(4);
@@ -332,12 +334,6 @@ fn alpha_reads_in_full(set: &str, m: AppModel, want: &str, w: f32) {
         // the heading over this combo: the nearest "Alpha" label above it that overlaps it across
         // (the PGPatcher panel's alpha group has a title of its own elsewhere)
         let c = combo.rect();
-        // the Flags cell reaches back to the Match toggle on its row (a JSON set)
-        let cell_left = h
-            .query_all_by_label_contains("Match on this")
-            .map(|n| n.rect())
-            .filter(|t| (t.center().y - c.center().y).abs() <= 2.0)
-            .fold(c.min.x, |a, t| a.min(t.min.x));
         let head = h
             .query_all_by_role(Role::Label)
             .filter(|n| {
@@ -345,22 +341,21 @@ fn alpha_reads_in_full(set: &str, m: AppModel, want: &str, w: f32) {
                 a.label().as_deref() == Some("Alpha") || a.value().as_deref() == Some("Alpha")
             })
             .map(|n| n.rect())
-            .filter(|r| r.max.y <= c.min.y && r.min.x < c.max.x && r.max.x > cell_left)
+            .filter(|r| r.max.y <= c.min.y && r.min.x < c.max.x && r.max.x > c.min.x)
             .min_by(|a, b| (c.min.y - a.max.y).total_cmp(&(c.min.y - b.max.y)))
             .unwrap_or_else(|| panic!("{set} {w}: an Alpha heading above the alpha combo"));
         assert!(
             (head.min.x - c.min.x).abs() <= 1.0,
             "{set} {w} frame {frame}: the heading {head:?} starts at the combo {c:?}"
         );
-        // the Match toggle on this row (a JSON set) is not under the heading
+        // Note NZ3: the Match toggles (a JSON set) are in the Slot column, left of the thumbnail.
+        let thumb = h.get_by_role_and_label(Role::Image, "Diffuse thumbnail");
         for t in h.query_all_by_label_contains("Match on this") {
             let t = t.rect();
-            if (t.center().y - c.center().y).abs() <= 2.0 {
-                assert!(
-                    t.max.x <= head.min.x + 0.5,
-                    "{set} {w}: the heading {head:?} stands over the Match toggle {t:?}"
-                );
-            }
+            assert!(
+                t.max.x <= thumb.rect().min.x,
+                "{set} {w}: the Match toggle {t:?} is in the Slot column"
+            );
         }
         h.step();
     }
@@ -378,7 +373,7 @@ fn the_alpha_value_reads_in_full_at_1280_and_1600() {
     }
 }
 
-/// The same on a JSON set, whose diffuse row draws the Match toggle before the combo: the heading is over the combo.
+/// The same on a JSON set, whose diffuse row has a Match toggle.
 #[test]
 fn the_alpha_value_reads_in_full_on_a_json_set() {
     for w in [1280.0, 1600.0] {

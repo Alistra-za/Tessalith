@@ -213,10 +213,9 @@ fn the_set_editors_long_format_combo_is_one_line() {
 }
 
 /// S1 at the app level (the `pgp-material` shot): every slot row's format combo and every Assign… button start at the
-/// Format column's left edge, x 1237.6, where egui 0.36.2 put it in this state (measured on the 0.36.2 base commit
-/// 40589a43 with this fixture). With the long BC4 value wrapped the column started at 1313.
+/// Format column's left edge, x 1384.6: the last control column (Note NZ3), as wide as the long BC4 value on one line.
 #[test]
-fn the_set_editors_format_column_starts_where_036_put_it() {
+fn the_set_editors_format_column_holds_the_long_value() {
     let d = tempfile::tempdir().unwrap();
     let h = cobble_set_editor(d.path());
     let combos: Vec<(String, egui::Rect)> = h
@@ -238,10 +237,10 @@ fn the_set_editors_format_column_starts_where_036_put_it() {
         "{combos:?} {assign:?}"
     );
     for (name, r) in &combos {
-        assert!(near(r.min.x, 1237.6), "{name}: {r:?}");
+        assert!(near(r.min.x, 1384.6), "{name}: {r:?}");
     }
     for r in &assign {
-        assert!(near(r.min.x, 1237.6), "Assign…: {r:?}");
+        assert!(near(r.min.x, 1384.6), "Assign…: {r:?}");
     }
 }
 

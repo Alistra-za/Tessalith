@@ -2,8 +2,9 @@
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
 use crate::model::AppModel;
-use engine::config::{Format, Profile};
+use engine::config::{Format, Profile, ResizeMode};
 use engine::dds::{resolve_header, ResolvedHeader};
+use engine::policy::ResolvedJob;
 use std::collections::HashMap;
 
 /// Magic, the 124-byte header, and the 20-byte DX10 block when the header has one.
@@ -230,6 +231,43 @@ impl SizeCache {
 }
 
 impl AppModel {
+    /// Note NZ4: the size item `key` would be written at with `resize = mode` and the rest of its settings as planned;
+    /// `None` while a source size it needs is unread. It reads no file and clones the profile: for an open list, not
+    /// for a row.
+    pub fn resized_to(&self, key: &str, mode: ResizeMode) -> Option<(u32, u32)> {
+        let dims = |j: &ResolvedJob| {
+            let k = (j.input.clone(), j.source.map(|s| (s.size, s.mtime_ns)));
+            self.sizes.dims.get(&k).copied().flatten()
+        };
+        let job = self.item(key)?.job.as_ref()?;
+        let mut p = job.profile.clone();
+        // The plan resolves `resize_reference` only for a texture that has a `resize` (`resize::plan_references`).
+        if mode.is_none() {
+            p.resize_reference = None;
+        } else if p.resize.is_none() {
+            let slot = p.resize_relative_to.slot();
+            if let Some(n) = slot.filter(|n| p.subtype.txst_slot() != Some(*n)) {
+                let mut maps = self
+                    .items
+                    .iter()
+                    .filter_map(|i| i.job.as_ref())
+                    .filter(|j| {
+                        j.set_key == job.set_key && j.profile.subtype.txst_slot() == Some(n)
+                    });
+                p.resize_reference = match (maps.next(), maps.next()) {
+                    (Some(one), None) => Some(dims(one)?),
+                    (Some(_), Some(_)) => Some((0, 0)),
+                    // A kept `.dds` can stand for slot 1 (Note NS19), and only the plan knows its size.
+                    (None, _) if n == 1 => return None,
+                    (None, _) => Some((0, 0)),
+                };
+            }
+        }
+        p.resize = mode;
+        let e = estimate_job(dims(job)?, &p, job.cube.as_ref());
+        Some((e.width, e.height))
+    }
+
     /// The estimate of item `key`, cached by plan revision.
     pub fn size_of(&mut self, key: &str) -> Option<SizeEst> {
         let mut c = std::mem::take(&mut self.sizes);

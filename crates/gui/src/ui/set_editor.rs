@@ -2,7 +2,7 @@
 //! width, then the Material / Also export tabs and groups. Drawing only: every change is a model call, made after drawing.
 use super::columns::{border_of, bulk_menu, status_text, AMBER, RED};
 use super::sets_column::{DropState, Pending, SlotNote};
-use super::settings_panel::alpha_choice;
+use super::settings_panel::{alpha_choice, RESIZE_OPTIONS};
 use super::slot_commands::SlotCmdState;
 use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
@@ -14,7 +14,8 @@ use crate::model::bottom::{
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
-    landscape_bc1_lock, requested_pair, texture_encodings, BC3_STORAGE_LABEL, PARALLAX_HOVER,
+    landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
+    PARALLAX_HOVER,
 };
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
@@ -33,6 +34,7 @@ use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
+use engine::policy::ResolvedJob;
 use engine::shader::Shader;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -42,16 +44,25 @@ use std::sync::Arc;
 /// Review M2: a lock key on a set that writes no JSON.
 pub const PGP_LOCK_UNWRITTEN: &str = "lock stored, not written (no PGPatcher entry)";
 
-/// Note FB2: the centre's floor while the 2D set editor is shown, so its slot rows fit without clipping. Measured at
-/// 1280 px on the fixture's PBR set (system fonts): Slot 151 ("Coat normal / Fuzz (slot 7)"), thumbnail 56, Format 185
-/// (an RMAOS row's fill rows), Flags 21, Status 8, File at `FILE_MIN`, five gaps and the scroll bar reserve make 511;
-/// plus the centre panel's 16 px of margin and a little slack make 540. Note JI5 adds the diffuse row's alpha dropdown
-/// (`ALPHA_W`), Confirm and their two gaps (about 184 px), rounded up: 724.
+/// Notes FB2, NZ3: the centre's floor while the 2D set editor is shown, so its slot rows fit without clipping: Slot
+/// `SLOT_W`, thumbnail 56, File at `FILE_MIN`, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 245 (an RMAOS row's fill
+/// rows with a ↺), Status 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin, with a few pixels to
+/// spare (`slot_size::rows_min_is_what_the_fullest_rows_need`). A 1024 px window gives the centre no more than this.
 pub const ROWS_MIN: f32 = 724.0;
 
 /// Note JI5: the slot row's alpha dropdown, wide enough for `Cutout + Blend` (the longest `alpha_label`) uncut plus
 /// the combo's arrow. Measured by `slot_alpha::alpha_w_fits_the_longest_label`, which fails when the fonts say otherwise.
 pub const ALPHA_W: f32 = 114.0;
+
+/// Note NZ4: the slot row's size combo, wide enough for the largest DDS side ("16384×16384") uncut, and in narrow rows
+/// (`WIDE_ROWS`) for "8192×8192". Measured by `slot_size::the_size_widths_fit_their_values`.
+pub const SIZE_W: f32 = 106.0;
+pub const SIZE_MIN: f32 = 92.0;
+
+/// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line.
+const SLOT_W: f32 = 108.0;
+/// The width of the rows from which no title wraps and the size combo has its full width.
+const WIDE_ROWS: f32 = 800.0;
 
 const THUMB: f32 = 56.0;
 /// Owner A1-5 (Note DQ2): the hover of the packed row's title on an Advanced Skin set that keeps `_rmaos` because
@@ -76,6 +87,9 @@ enum Act {
     /// Note JI5: the diffuse slot row's alpha type (item key, type), and its reset.
     Alpha(String, AlphaPolicy),
     ClearAlpha(String),
+    /// Note NZ4: the slot row's size (item key, `resize` value), and its reset.
+    Resize(String, Value),
+    ClearResize(String),
     /// "Enable parallax" on a complex `_m` (DECISIONS AH2).
     Parallax(String, bool),
     /// Clear the `_m`'s own `alpha.parallax` (the reset next to a locked box).
@@ -362,6 +376,8 @@ pub fn draw(
             Act::Format(k, f, t) => model.set_format(&k, f, t),
             Act::Alpha(k, p) => model.set_alpha(&k, p),
             Act::ClearAlpha(k) => model.clear_alpha(&k),
+            Act::Resize(k, v) => model.set_field(&k, "resize", v),
+            Act::ClearResize(k) => model.clear_field(&k, "resize"),
             Act::Parallax(k, on) => model.set_field(&k, "alpha.parallax", serde_json::json!(on)),
             Act::ParallaxReset(k) => model.clear_field(&k, "alpha.parallax"),
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
@@ -795,7 +811,8 @@ fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
     }
 }
 
-/// Layout v2 A2: one row per slot, in PGPatcher slot order: Slot · thumbnail · File · Format · Flags · Status.
+/// Layout v2 A2, Note NZ3: one row per slot, in PGPatcher slot order: Slot (with its Match toggle) · thumbnail · File ·
+/// Size · Alpha · Format · Status.
 fn rows(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -807,27 +824,33 @@ fn rows(
 ) {
     // The File cell takes what the other columns leave: their widest content last frame, plus the spacing.
     let others_id = egui::Id::unique(("slot-rows-others", &v.id));
-    let others = ui.data(|d| d.get_temp::<[f32; 5]>(others_id));
+    let others = ui.data(|d| d.get_temp::<[f32; 6]>(others_id));
     // The column's floating scroll bar senses its full width over the content's right edge: the Status dot keeps
     // clear of it, or its hover would go to the bar.
     let bar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_outer_margin;
     let file_w = others.map_or(FILE_MIN, |w| {
-        (ui.available_width() - w.iter().sum::<f32>() - 5.0 * SPACING - bar).max(FILE_MIN)
+        (ui.available_width() - w.iter().sum::<f32>() - 6.0 * SPACING - bar).max(FILE_MIN)
     });
     // The format cells' base widths (the combo at `COMBO_W`) of last frame: what a combo may widen into never reads
     // the widths a widened combo made, so a frame's widths do not feed back into themselves.
     let base_id = egui::Id::unique(("slot-rows-base", &v.id));
-    let base = ui.data(|d| d.get_temp::<[f32; 5]>(base_id));
+    let base = ui.data(|d| d.get_temp::<[f32; 6]>(base_id));
     let free = base.map_or(0.0, |b| {
-        (ui.available_width() - b.iter().sum::<f32>() - 5.0 * SPACING - bar - FILE_MIN).max(0.0)
+        (ui.available_width() - b.iter().sum::<f32>() - 6.0 * SPACING - bar - FILE_MIN).max(0.0)
     });
-    let format_base = base.map_or(0.0, |b| b[2]);
-    let mut widths = [0.0f32; 5];
-    let mut base_widths = [0.0f32; 5];
+    let room = RowRoom {
+        file_w,
+        free,
+        format_base: base.map_or(0.0, |b| b[4]),
+        slot_w: others.map_or(0.0, |w| w[0]),
+        wide: ui.available_width() >= WIDE_ROWS,
+    };
+    let mut widths = [0.0f32; 6];
+    let mut base_widths = [0.0f32; 6];
     // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only (`editor_cells`).
     let cells = editor_cells(v);
     egui::Grid::new(("slot-rows", &v.id))
-        .num_columns(6)
+        .num_columns(7)
         .striped(true)
         .spacing([SPACING, 4.0])
         .min_col_width(0.0)
@@ -847,43 +870,19 @@ fn rows(
                 head(ui, "Slot");
                 head(ui, "");
                 head(ui, "File");
-                head(ui, "Format");
-                // The Flags cell's alpha combo is the Diffuse row's (`row`).
+                head(ui, "Size");
+                // Only the Diffuse row has an alpha combo (`row`).
                 let alpha = cells
                     .iter()
                     .any(|c| c.kind == SlotKind::Diffuse && has_job(c));
-                if alpha && shows_json_panel(v, model.target) {
-                    // The diffuse row draws the Match toggle before its alpha combo: "Alpha" starts at the combo.
-                    let span = match_button_width(ui) + ui.spacing().item_spacing.x;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(span);
-                        head(ui, "Alpha");
-                    });
-                } else {
-                    head(ui, if alpha { "Alpha" } else { "" });
-                }
+                head(ui, if alpha { "Alpha" } else { "" });
+                head(ui, "Format");
                 head(ui, "");
                 ui.end_row();
             }
             for cell in &cells {
                 let size = cell.fill.item().and_then(|i| sizes.get(i));
-                let w = row(
-                    ui,
-                    model,
-                    v,
-                    cell,
-                    thumbs,
-                    acts,
-                    drop_at,
-                    size,
-                    RowRoom {
-                        file_w,
-                        free,
-                        format_base,
-                        flags_w: others.map_or(0.0, |w| w[3]),
-                    },
-                );
+                let w = row(ui, model, v, cell, thumbs, acts, drop_at, size, room);
                 for (a, b) in widths.iter_mut().zip(w.widths) {
                     *a = a.max(b);
                 }
@@ -997,14 +996,17 @@ struct RowRoom {
     free: f32,
     /// The Format column's base width.
     format_base: f32,
-    flags_w: f32,
+    /// The Slot column's width, whose right end holds the Match toggle.
+    slot_w: f32,
+    /// The rows are `WIDE_ROWS` wide.
+    wide: bool,
 }
 
 /// The widths a row drew: its cells' (`widths`, the Format cell with its combo as drawn) and the same with every
 /// format combo at `COMBO_W` (`base_widths`).
 struct RowWidths {
-    widths: [f32; 5],
-    base_widths: [f32; 5],
+    widths: [f32; 6],
+    base_widths: [f32; 6],
 }
 
 /// The slot's own item when its row draws that item's controls: not a link, not a borrowed file (the one rule for the
@@ -1022,12 +1024,11 @@ fn own_item<'a>(model: &'a AppModel, v: &SetView, cell: &SlotCell) -> Option<&'a
 /// The link mark's square: the toggle is as wide as the glyph button it replaces (`look_036`'s pin on the Format column).
 const MARK_W: f32 = 13.0;
 
-/// Width reserved for the Match button on its row and before the Alpha heading.
 fn match_button_width(ui: &egui::Ui) -> f32 {
     MARK_W + 2.0 * ui.spacing().button_padding.x
 }
 
-/// A Flags toggle painted as the link mark (two rings, no emoji glyph): its accessible name is the full `label`, which
+/// A toggle painted as the link mark (two rings, no emoji glyph): its accessible name is the full `label`, which
 /// also leads its hover. True when clicked.
 fn flag(
     ui: &mut egui::Ui,
@@ -1113,12 +1114,44 @@ fn row(
         title.to_string()
     };
     let text = egui::RichText::new(text);
-    let t = ui.label(if shown.is_filled() {
+    let text = if shown.is_filled() {
         text.strong()
     } else {
         text.weak()
-    });
-    let slot_w = t.rect.width();
+    };
+    // Match on this: slots 1 and 2 of a JSON set.
+    let match_slot = match slot {
+        _ if item.is_none() || !shows_json_panel(v, model.target) => None,
+        SlotKind::Diffuse => Some(1),
+        SlotKind::Normal => Some(2),
+        _ => None,
+    };
+    // Laid out first: the cell is as tall as the title, or the Grid would centre a wrapped one by its first line.
+    let (wrap, max) = if room.wide {
+        (egui::TextWrapMode::Extend, f32::INFINITY)
+    } else {
+        (egui::TextWrapMode::Wrap, SLOT_W)
+    };
+    let text = egui::WidgetText::from(text).into_galley(ui, Some(wrap), max, egui::TextStyle::Body);
+    let title_size = egui::vec2(
+        text.size().x,
+        text.size().y.max(ui.spacing().interact_size.y),
+    );
+    let row_layout = egui::Layout::left_to_right(egui::Align::Center);
+    let (t, slot_w) = ui
+        .allocate_ui_with_layout(title_size, row_layout, |ui| {
+            ui.spacing_mut().item_spacing.x = SPACING;
+            let t = ui.add(egui::Label::new(text).extend());
+            let Some(n) = match_slot else {
+                let w = t.rect.width();
+                return (t, w);
+            };
+            let used = t.rect.width() + SPACING + match_button_width(ui);
+            ui.add_space((room.slot_w - used).max(0.0));
+            match_flag(ui, model, v, slot, n, acts);
+            (t, used)
+        })
+        .inner;
     let t = if locked {
         t.on_hover_text("Slot pinned (sdc): right-click to unpin")
     } else {
@@ -1213,13 +1246,16 @@ fn row(
         }
     }
 
-    // File: the name (truncated; full name and size on hover) and a weak size line, or "empty"; a clashing slot lists
-    // both members under it.
+    let own = own_item(model, v, cell);
+    let own_job = own.and_then(|i| i.job.as_ref().map(|j| (i, j)));
+    // File: the name (truncated; full name and size on hover) and a weak line of its weight, or "empty"; a clashing slot
+    // lists both members under it.
     ui.vertical(|ui| {
         ui.set_width(file_w);
         match (&shown, item) {
             (SlotShown::Linked(link), _) => linked_cell(ui, model, v, slot, link, acts),
             (_, Some(i)) => {
+                let estimate = size;
                 let size =
                     size.map(|e| format!("{}×{} · {}", e.width, e.height, human(e.file_bytes())));
                 let hover = match &size {
@@ -1228,7 +1264,12 @@ fn row(
                 };
                 ui.add(egui::Label::new(egui::RichText::new(&i.name).small()).truncate())
                     .on_hover_text(hover);
-                if let Some(s) = size {
+                // The Size column holds an own file's dimensions.
+                let line = match (size, estimate) {
+                    (Some(_), Some(e)) if own_job.is_some() => Some(human(e.file_bytes())),
+                    (s, _) => s,
+                };
+                if let Some(s) = line {
                     ui.add(egui::Label::new(egui::RichText::new(s).small().weak()).truncate());
                 }
                 if matches!(shown, SlotShown::Cleared { .. }) {
@@ -1260,10 +1301,29 @@ fn row(
         }
     });
 
-    // Format, or Assign… on an empty slot (R13: the slot's own menu); a packed output's recipe and fills under it.
+    let size_w = ui
+        .vertical(|ui| {
+            if let Some((i, job)) = own_job {
+                ui.spacing_mut().combo_width = if room.wide { SIZE_W } else { SIZE_MIN };
+                size_cell(ui, model, v, slot, (i, job), size, acts);
+            }
+        })
+        .response
+        .rect
+        .width();
+
+    let alpha_w = ui
+        .vertical(|ui| {
+            if let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) {
+                alpha_cell(ui, model, v, (i, job), acts);
+            }
+        })
+        .response
+        .rect
+        .width();
+
+    // Format, or Assign… on an empty slot (R13: the slot's own menu); a packed output's fills under it.
     let toml_read_only = model.toml_read_only_reason();
-    let own = own_item(model, v, cell);
-    let own_job = own.and_then(|i| i.job.as_ref().map(|j| (i, j)));
     // The widest thing in the Format cell that is not the format combo (`RowRoom::format_base`).
     let mut other_w = 0.0f32;
     let mut combo_drawn = false;
@@ -1405,9 +1465,7 @@ fn row(
                 acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
             }
             if i.kind == ItemKind::Packed {
-                // Last frame's Flags column: the lines run on across it (ruling A2-7: `rows` stores it).
-                let used =
-                    packed_controls(ui, model, i, toml_read_only.as_deref(), room.flags_w, acts);
+                let used = packed_controls(ui, model, i, toml_read_only.as_deref(), acts);
                 other_w = other_w.max(used);
             }
         })
@@ -1420,87 +1478,6 @@ fn row(
     } else {
         format_w
     };
-
-    // Flags: Match on this (slots 1/2 of a JSON set), an icon toggle that keeps its full label as its accessible
-    // name and leads its hover with it, and the diffuse's alpha type (Note JI5), on one line.
-    let flags_w = ui
-        .horizontal_top(|ui| {
-            if let (Some(n), Some(_)) = (
-                match slot {
-                    _ if !shows_json_panel(v, model.target) => None,
-                    SlotKind::Diffuse => Some(1),
-                    SlotKind::Normal => Some(2),
-                    _ => None,
-                },
-                item,
-            ) {
-                // F1 spec §3.2: the row's switch is the Matching header's slot 1/2 row.
-                let derived = v.derived_match.as_deref().unwrap_or("");
-                let on = active_matches(&v.settings, derived)
-                    .iter()
-                    .any(|(m, _)| *m == n);
-                let path = slot_match_path(derived, slot.suffix());
-                // Audit lead 17: a read-only sdc-project.toml is the reason.
-                let refused = model.sets_read_only_reason();
-                // The Diffuse and Normal toggles are told apart by the slot (egui-ui-rules 8.4).
-                let name = || format!("{MATCH_ON_THIS} ({})", v.slot_label(slot, ""));
-                if flag(
-                    ui,
-                    refused.is_none(),
-                    on,
-                    (MATCH_ON_THIS, &name),
-                    "PGPatcher applies the entry to meshes with this exact texture in this slot",
-                    refused.as_deref().unwrap_or_default(),
-                ) {
-                    let (k, val) = match_toggle(n, !on, &path);
-                    acts.push(Act::Match(v.id.clone(), k, val));
-                }
-            }
-            let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) else {
-                return;
-            };
-            // Note JI5: the proposal while it asks, else the resolved type (a preset's shows too). An edit waits for
-            // the plan, as the texture panel's rows do (Note FS1); read-only `sdc.toml` is the same reason.
-            let proposal = items::alpha_asked(i);
-            let shown = proposal.unwrap_or(job.profile.alpha.policy);
-            let off = model.fix_off();
-            let why = off.as_deref().unwrap_or_default();
-            let mut picked = None;
-            ui.add_enabled_ui(off.is_none(), |ui| {
-                // The dropdown is as wide as its longest label.
-                ui.spacing_mut().combo_width = ALPHA_W;
-                picked = alpha_choice(
-                    ui,
-                    egui::Id::unique(("slot-alpha", &v.id)),
-                    shown,
-                    proposal.is_some(),
-                    why,
-                    "Slot",
-                );
-            });
-            if let Some(p) = picked {
-                acts.push(Act::Alpha(i.key.clone(), p));
-            }
-            let own_alpha = model
-                .project
-                .as_ref()
-                .is_some_and(|p| p.file_value(&i.key, "alpha.policy").is_some());
-            if own_alpha {
-                let r = ui.add_enabled(off.is_none(), egui::Button::new("↺").small());
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), "Reset slot alpha")
-                });
-                if r.on_hover_text("Go back to the inherited alpha")
-                    .on_disabled_hover_text(why)
-                    .clicked()
-                {
-                    acts.push(Act::ClearAlpha(i.key.clone()));
-                }
-            }
-        })
-        .response
-        .rect
-        .width();
 
     // Status: the texture's dot (K3), with the short lines (K4: the title's hovers keep the long forms) on its hover.
     let status_w = ui
@@ -1552,8 +1529,223 @@ fn row(
     }
     super::row_reveal::on_row(ui, &v.id, slot, item_key.as_deref(), rect);
     RowWidths {
-        widths: [slot_w, THUMB, format_w, flags_w, status_w],
-        base_widths: [slot_w, THUMB, format_base_w, flags_w, status_w],
+        widths: [slot_w, THUMB, size_w, alpha_w, format_w, status_w],
+        base_widths: [slot_w, THUMB, size_w, alpha_w, format_base_w, status_w],
+    }
+}
+
+/// The Match on this toggle of slot `n` (1 or 2): an icon that keeps its full label as its accessible name and leads its
+/// hover with it.
+fn match_flag(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    slot: SlotKind,
+    n: u8,
+    acts: &mut Vec<Act>,
+) {
+    // F1 spec §3.2: the row's switch is the Matching header's slot 1/2 row.
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let on = active_matches(&v.settings, derived)
+        .iter()
+        .any(|(m, _)| *m == n);
+    let path = slot_match_path(derived, slot.suffix());
+    // Audit lead 17: a read-only sdc-project.toml is the reason.
+    let refused = model.sets_read_only_reason();
+    // The Diffuse and Normal toggles are told apart by the slot (egui-ui-rules 8.4).
+    let name = || format!("{MATCH_ON_THIS} ({})", v.slot_label(slot, ""));
+    if flag(
+        ui,
+        refused.is_none(),
+        on,
+        (MATCH_ON_THIS, &name),
+        "PGPatcher applies the entry to meshes with this exact texture in this slot",
+        refused.as_deref().unwrap_or_default(),
+    ) {
+        let (k, val) = match_toggle(n, !on, &path);
+        acts.push(Act::Match(v.id.clone(), k, val));
+    }
+}
+
+/// The ↺ of a slot row's own value: under its combo, so it takes no width. True when clicked.
+fn cell_reset(
+    ui: &mut egui::Ui,
+    off: Option<&str>,
+    name: impl Fn() -> String,
+    hover: &str,
+) -> bool {
+    let r = ui.add_enabled(off.is_none(), egui::Button::new("↺").small());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name()));
+    r.on_hover_text(hover)
+        .on_disabled_hover_text(off.unwrap_or_default())
+        .clicked()
+}
+
+/// Whether the texture's own `[files]` entry holds `field`, which its ↺ removes.
+fn has_own(model: &AppModel, key: &str, field: &str) -> bool {
+    model
+        .project
+        .as_ref()
+        .is_some_and(|p| p.file_value(key, field).is_some())
+}
+
+/// Note NZ4: the size the texture is written at, as a combo of the `resize` values, each with the size it gives. It
+/// writes what the texture panel's Resize row writes, and waits and locks for the same reasons. The caller sets its width
+/// (`spacing.combo_width`).
+fn size_cell(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    slot: SlotKind,
+    (i, job): (&TextureItem, &ResolvedJob),
+    size: Option<&SizeEst>,
+    acts: &mut Vec<Act>,
+) {
+    let p = &job.profile;
+    let off = no_effect_reason(p, "resize")
+        .map(String::from)
+        .or_else(|| model.fix_off());
+    let dims = size.map(|e| (e.width, e.height));
+    let key = button_fit_key(ui).with(("slot-size", dims));
+    let (text, want) = match dims {
+        Some(d) => super::paint_cached(ui.ctx(), key, || {
+            let text = size_text(d);
+            let want = combo_want(ui, &text);
+            (Arc::new(egui::RichText::new(text)), want)
+        }),
+        None => {
+            let t = super::settings_panel::size_unknown_text(model.dims_pending_for(&i.key));
+            (Arc::new(egui::RichText::new(t)), f32::INFINITY)
+        }
+    };
+    let w = ui.spacing().combo_width;
+    // A cut value is whole on the hover.
+    let cut = (w + 0.01 < want).then(|| text.clone());
+    let mut picked = None;
+    ui.add_enabled_ui(off.is_none(), |ui| {
+        let h = ui.spacing().interact_size.y;
+        let r = ui
+            .allocate_ui(egui::vec2(w, h), |ui| {
+                egui::ComboBox::from_id_salt(("slot-size", &v.id, slot.label()))
+                    .selected_text(text)
+                    .width(w)
+                    .truncate()
+                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job))
+                    .response
+            })
+            .inner;
+        let r = super::name_input(r, &format!("{} size", slot.label()));
+        let why = off.as_deref().unwrap_or_default();
+        match cut {
+            Some(t) => {
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |b| b.set_description(t.text()));
+                r.on_hover_ui(|ui| {
+                    ui.label(t.clone());
+                })
+                .on_disabled_hover_ui(|ui| {
+                    ui.label(format!("{}\n{why}", t.text()));
+                });
+            }
+            None => {
+                r.on_disabled_hover_text(why);
+            }
+        }
+    });
+    if let Some(value) = picked {
+        acts.push(Act::Resize(i.key.clone(), value));
+    }
+    if has_own(model, &i.key, "resize")
+        && cell_reset(
+            ui,
+            off.as_deref(),
+            || format!("Reset {} size", slot.label()),
+            "Go back to the inherited size",
+        )
+    {
+        acts.push(Act::ClearResize(i.key.clone()));
+    }
+}
+
+fn size_text((w, h): (u32, u32)) -> String {
+    format!("{w}×{h}")
+}
+
+/// The open size list: every `resize` value with the size it gives here. A value that gives the same size as one above
+/// it stays a choice and says so: the two part again when the source or the size floor changes. The pick, when it is not
+/// the current value.
+fn size_options(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    key: &str,
+    job: &ResolvedJob,
+) -> Option<Value> {
+    let mut picked = None;
+    let mut above: Vec<((u32, u32), &str)> = vec![];
+    for (mode, name) in RESIZE_OPTIONS {
+        let dims = model.resized_to(key, mode);
+        let text = dims.map_or_else(
+            || name.to_string(),
+            |d| format!("{name} · {}", size_text(d)),
+        );
+        let on = job.profile.resize == mode;
+        let r = ui.selectable_label(on, text);
+        let twin = dims.and_then(|d| above.iter().find(|(o, _)| *o == d));
+        let r = match twin {
+            Some((_, other)) => r.on_hover_text(format!(
+                "Gives the same size as {other} here. The longer side does not go under {} px.",
+                job.profile.resize_floor
+            )),
+            None => r,
+        };
+        if r.clicked() && !on {
+            picked = Some(serde_json::json!(mode));
+        }
+        if let (None, Some(d)) = (twin, dims) {
+            above.push((d, name));
+        }
+    }
+    picked
+}
+
+/// Note JI5: the diffuse's alpha type: the proposal while it asks, with Confirm under it, else the resolved type (a
+/// preset's shows too) and its ↺. An edit waits for the plan, as the texture panel's rows do (Note FS1).
+fn alpha_cell(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    v: &SetView,
+    (i, job): (&TextureItem, &ResolvedJob),
+    acts: &mut Vec<Act>,
+) {
+    let proposal = items::alpha_asked(i);
+    let shown = proposal.unwrap_or(job.profile.alpha.policy);
+    let off = model.fix_off();
+    let why = off.as_deref().unwrap_or_default();
+    let mut picked = None;
+    ui.add_enabled_ui(off.is_none(), |ui| {
+        // The dropdown is as wide as its longest label.
+        ui.spacing_mut().combo_width = ALPHA_W;
+        picked = alpha_choice(
+            ui,
+            egui::Id::unique(("slot-alpha", &v.id)),
+            shown,
+            proposal.is_some(),
+            why,
+            "Slot",
+        );
+    });
+    if let Some(p) = picked {
+        acts.push(Act::Alpha(i.key.clone(), p));
+    }
+    if has_own(model, &i.key, "alpha.policy")
+        && cell_reset(
+            ui,
+            off.as_deref(),
+            || "Reset slot alpha".into(),
+            "Go back to the inherited alpha",
+        )
+    {
+        acts.push(Act::ClearAlpha(i.key.clone()));
     }
 }
 
@@ -1912,6 +2104,7 @@ struct RoleLabel {
     width: f32,
     source: String,
     fill: String,
+    reset: String,
 }
 
 fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
@@ -1931,6 +2124,7 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
             text: Arc::new(egui::RichText::new(text).small()),
             source: format!("{text} channel source"),
             fill: format!("{text} fill"),
+            reset: format!("Reset {text} fill"),
             id: id.to_owned(),
         })
     })
@@ -1940,16 +2134,14 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
 /// read-only. The recipe has no control of its own (owner A1-1): the shader and the maps decide it, and a written
 /// `packing.recipe` is cleared by its Problems row.
 ///
-/// Ruling A2-3 (probe P2d): the channel lines are drawn in a child that is not bounded by the Format column, and the
-/// cell takes only what the lines need beyond the Flags cell that follows (`flags_w`, last frame's Flags column,
-/// which a packed row leaves empty): the lines run on across it, so the pickers keep their width at the floor. The
-/// first frame has no `flags_w` (0.0): the cell takes the whole width for one frame. Returns the cell's width.
+/// Ruling A2-3 (probe P2d): the channel lines are drawn in a child that is not bounded by the Format column, so the
+/// pickers keep their width at the floor. Format is the last control column (Note NZ3): the cell takes the lines' whole
+/// width, which keeps them clear of the Status dot. Returns that width.
 fn packed_controls(
     ui: &mut egui::Ui,
     model: &AppModel,
     item: &TextureItem,
     why: Option<&str>,
-    flags_w: f32,
     acts: &mut Vec<Act>,
 ) -> f32 {
     let mut cell_w = 0.0;
@@ -1963,8 +2155,8 @@ fn packed_controls(
         );
         fill_controls(&mut lines, model, &item.key, why, acts);
         let used = lines.min_rect();
-        cell_w = (used.width() - SPACING - flags_w).max(0.0);
-        ui.allocate_space(egui::vec2(cell_w, used.height()));
+        cell_w = used.width();
+        ui.allocate_space(used.size());
     })
     .response
     .on_disabled_hover_text(why.unwrap_or_default());
@@ -2111,6 +2303,7 @@ fn fill_controls(
     acts: &mut Vec<Act>,
 ) {
     let rows = fill_rows(model, key);
+    ui.spacing_mut().item_spacing.x = SPACING;
     // Ruling A2-3: every line starts with a role label of the width of the output's widest, so its pickers share an x.
     let lab_w = rows
         .iter()
@@ -2178,13 +2371,7 @@ fn fill_controls(
                     if drag.inner {
                         acts.push(Act::Fill(key.to_string(), role, Some(v)));
                     }
-                    if own_key
-                        && ui
-                            .small_button("Reset")
-                            .on_hover_text("Remove this fill")
-                            .on_disabled_hover_text(why.unwrap_or_default())
-                            .clicked()
-                    {
+                    if own_key && cell_reset(ui, why, || label.reset.clone(), "Remove this fill") {
                         acts.push(Act::Fill(key.to_string(), role, None));
                     }
                 });
@@ -2412,7 +2599,6 @@ mod tests {
                     &m,
                     m.item(key).unwrap(),
                     Some("read-only fill"),
-                    super::ALPHA_W,
                     &mut vec![],
                 );
             });
@@ -2421,7 +2607,7 @@ mod tests {
             s.interaction.show_tooltips_only_when_still = false;
         });
         h.run();
-        let reset = h.get_by_label("Reset");
+        let reset = h.get_by_label("Reset AO fill");
         assert!(reset.accesskit_node().is_disabled());
         reset.hover();
         h.run_steps(4);

@@ -346,6 +346,8 @@ mod slot_lock;
 mod slot_menu;
 #[path = "../slot_menu_ui.rs"]
 mod slot_menu_ui;
+#[path = "../slot_size.rs"]
+mod slot_size;
 #[path = "../start_shell.rs"]
 mod start_shell;
 #[path = "../subsurface_mode.rs"]

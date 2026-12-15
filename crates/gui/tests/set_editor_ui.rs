@@ -1804,7 +1804,16 @@ fn a_row_shows_the_size_of_its_texture() {
         h.run();
     }
     h.run();
-    assert!(h.query_all_by_label_contains("64×64 · ").count() >= 1);
+    let size = h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Diffuse size");
+    assert_eq!(size.value().as_deref(), Some("64×64"));
+    // The File cell's weak line is the weight alone (Note NZ4).
+    let weight = sdc_gui::model::out_size::human(
+        h.state_mut()
+            .size_of("landscape/rock01.png")
+            .expect("a size")
+            .file_bytes(),
+    );
+    assert!(h.query_all_by_label(&weight).count() >= 1, "{weight}");
 }
 
 /// K8: a regression pin (Slot commands… is already a plain button): it stays one, after the last row.

@@ -241,9 +241,9 @@ fn an_rmaos_card_without_an_ao_source_has_an_ao_row_and_a_set_value_becomes_the_
     assert!(!text.contains("[defaults"), "{text}");
     assert_eq!(channel(m, RMAOS, "pack.b"), "fill:200");
     // The reset removes the key again (bring it into view: the set editor scrolls).
-    h.get_by_label("Reset").scroll_to_me();
+    h.get_by_label("Reset AO fill").scroll_to_me();
     h.run();
-    h.get_by_label("Reset").click();
+    h.get_by_label("Reset AO fill").click();
     settle(&mut h);
     let m = h.state();
     assert_eq!(
@@ -1639,10 +1639,10 @@ fn slot_row_values_read_in_full_under_a_heading() {
                 }),
                 "{w}: empty heading cells have no label"
             );
-            let (slot, file) = (on_line("Slot"), on_line("File"));
+            let (slot, file, size) = (on_line("Slot"), on_line("File"), on_line("Size"));
             assert!(
-                slot.max.x <= file.min.x && file.max.x <= head.min.x,
-                "{w}: Slot {slot:?}, File {file:?}, Format {head:?} in order"
+                slot.max.x <= file.min.x && file.max.x <= size.min.x && size.max.x <= head.min.x,
+                "{w}: Slot {slot:?}, File {file:?}, Size {size:?}, Format {head:?} in order"
             );
         }
     }
@@ -1794,7 +1794,7 @@ fn source_pickers_line_up_and_show_the_suffix() {
         settle(&mut h);
         h.get_by_label("Slot confirm alpha");
         pickers_line_up(&format!("{w} Confirm + 3 Reset"), &h);
-        // The lines read last frame's Flags width: one more frame moves nothing (Review Focus 5).
+        // One more frame moves nothing (Review Focus 5).
         let rects = |h: &Harness<'static, AppModel>| -> Vec<egui::Rect> {
             h.query_all_by_role(Role::ComboBox)
                 .filter(|n| {
