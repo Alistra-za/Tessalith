@@ -3368,7 +3368,7 @@ mod tests {
         assert!(!s.text().contains("auto_skin"), "{}", s.text());
     }
 
-    /// Note DU1: a set with `x.png` and `k.png` in each of `add`, `remove` and `share`.
+    /// Note DU1: a set with `x.png`, and with `with_key` also `k.png`, in each of `add`, `remove` and `share`.
     fn set_with_key(dir: &Path, with_key: bool) -> SetsDoc {
         let mut s = SetsDoc::open(dir);
         s.create_set("a/s");
@@ -3407,8 +3407,11 @@ mod tests {
     #[test]
     fn drop_entry_on_a_read_only_doc_reports_no_change() {
         let d = tempfile::tempdir().unwrap();
-        let mut s = read_only_doc(d.path());
+        let mut s = set_with_key(d.path(), true);
+        s.f.error = Some("broken".into());
+        let (text, rev) = (s.text(), s.rev());
         assert!(!s.drop_entry("a/s", "k.png"));
+        assert_eq!((s.text(), s.rev()), (text, rev));
     }
 
     /// Note DU1: an id with no `[[sets]]` table gets none made, so no entry appears and the cache key holds.

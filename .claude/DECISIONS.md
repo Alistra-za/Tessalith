@@ -10,7 +10,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 ## Index
 
 - Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, NF, NC, NE, LY, NH, LP, NG, NK, NM, NN, IP, NP, IR, NQ, NR, NS, NU, NW, NX
-- Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW
+- Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW, NX
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, NF, NC, NE, NH, LP, LY, NG, NK, NM, NL, NN, NR, NS
 - Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW
@@ -3307,11 +3307,13 @@ NS10 is not used: the Copy settings follow-up was taken out, so NF4, NH7 and NP5
 
 ## Note NX — code clean-up and the system clipboard (main team, 2026-12-15)
 
-- **NX1 Every published file goes through `engine::publish` (Note LY4).** `texcore::dds::write_atomic_held`, which returned a read handle on the file it wrote, is removed: nothing called it. `write_atomic` stays, for the analysis cache only.
-- **NX2 The GUI uses the system clipboard through eframe (owner, 2026-12-12).** The `clipboard` feature of eframe is on, so egui-winit applies every copy command; `sdc-gui` has no `arboard` dependency of its own. It adds six packages to Cargo.lock that only Linux builds. 3D **Copy image** goes through `ctx.copy_image`.
+- **NX1 One writer for exports and the files the user edits: `engine::publish` (Note LY4).** `texcore::dds::write_atomic_held`, which returned a read handle on the file it wrote, is removed: nothing called it. `write_atomic` stays, for the analysis cache only.
+- **NX2 The GUI uses the system clipboard through eframe (owner, 2026-12-12).** The `clipboard` feature of eframe is on, so egui-winit applies every copy command; `sdc-gui` has no `arboard` dependency of its own. It adds six packages to Cargo.lock that only Linux and the BSDs build. 3D **Copy image** goes through `ctx.copy_image`.
   - **A refused copy is silent.** egui-winit passes the error to the `log` crate and no logger is installed, so **Copy image** still says it copied. A refused Ctrl+X removes the text all the same; Ctrl+Z brings it back.
   - **One copy, one text.** egui copies a selected label after the focused text field, which would replace the field's text, so `SdcApp` clears the label selection when a text field takes the keyboard. With no field focused, Ctrl+C copies the selected label.
 - **NX3 `filter::{radius, axis_taps, resample_rgb_weighted}` are test-only.** Production code uses the forms that take the Kaiser width (`radius_w`, `axis_taps_width`).
 - **NX4 Three rules have one spelling each.** `texcore::image::luma_rgb` is the luma; `Profile::alpha_tested` says whether the game tests the alpha; `ResolvedJob::from_input` is the base every construction path of a job starts from. A path that does not name a field takes the empty value there, so a new field needs each path checked.
-- **NX5 The Features group, its header and the writer agree on which exclusive feature is live (amends FC9).** A hand-edited JSON can turn on two features that exclude each other. The group of the one `pgp::writer::live` names opens and its header does not say blocked; the other stays closed and reads "on, blocked by {feature}".
+- **NX5 The Features group, its header and the writer agree on which exclusive feature is live (amends FC9).** A hand-edited JSON can turn on two features that exclude each other. The group of the one `pgp::writer::live` names opens and its header does not say blocked; the other reads "on, blocked by {feature}" and opens only for values it still holds (FM33).
 - **NX6 `SetsDoc::drop_entry` never creates a set table (amends DU1).** It returns whether a list lost the key; an id with no `[[sets]]` table changes neither the text nor the revision.
+- **NX7 An `allow` code in `[files]` that is not a string is named in the error.** The message says "allow codes must be strings, found {value}"; it read as an unknown empty code before.
+- **NX8 A greyed control of the texture panel's settings and Export without review carry their reason as the AccessKit description.** They go through `ui::disabled_reason`, which shows the same hover text. Many controls in other views still set the hover alone.

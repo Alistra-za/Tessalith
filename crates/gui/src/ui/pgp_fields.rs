@@ -73,8 +73,8 @@ fn group_feature(g: Group) -> Option<Feature> {
 }
 
 /// Note FC9 (CC9/CC10): a feature that is on but blocked reads `{state}, blocked by {x}` in amber in its header, not
-/// "off". The group stays closed (`group_open`) for a feature the writer drops; of two exclusive features switched on
-/// by hand, the one the writer writes (`live`) reads as plain on and open.
+/// "off". Of two exclusive features switched on by hand, the one the writer writes (`live`) reads as plain on and open;
+/// the group of the other opens only for values it still holds (`kept_unused`).
 fn blocked_head(f: Feature, s: &Settings, state: &str) -> Option<egui::RichText> {
     if live(s, f) {
         return None;
@@ -1219,7 +1219,6 @@ mod tests {
         assert!(!group_open(Group::Fuzz, &both), "and drops fuzz");
         assert!(blocked_head(Feature::Glint, &both, "on").is_none());
         assert!(blocked_head(Feature::Fuzz, &both, "on").is_some());
-        // Guards: one feature on opens; one the writer drops for hair stays closed; none on closes every group.
         assert!(group_open(Group::Glint, &on(&["glint_on"])));
         assert!(!group_open(Group::Emissive, &on(&["hair", "emissive"])));
         for g in [

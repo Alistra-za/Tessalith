@@ -60,7 +60,7 @@ fn opening_a_folder_lists_items_sets_and_decisions() {
     assert_eq!(m.target, Target::Cs);
 }
 
-/// The five item kinds `PlanView::build` makes, each with the fields it leaves at their inert value.
+/// Every way `PlanView::build` makes an item, each with the fields it leaves at their inert value.
 #[test]
 fn items_of_every_kind_keep_their_inert_fields() {
     use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};

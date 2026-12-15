@@ -60,7 +60,8 @@
 - A texture's size line says "Reading the source size…" while it reads. An undecided card's type list follows the latest suggestion until you pick.
 - A cube-map DDS that is not square is refused in the preview with its size. The expanded preview fits a cube's cross when it arrives and keeps your zoom and pan, and **Encode now** brings back the "Preview of the suggested settings" notice.
 - Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard, so text moves between Tessalith and other programs. If Windows refuses a copy, nothing says so.
-- When a PGPatcher JSON edited by hand turns on two features that exclude each other, such as glint and fuzz, **Features** opens the group of the one Tessalith writes; before, both stayed closed and both read as blocked.
+- When a PGPatcher JSON edited by hand turns on two features that exclude each other, such as glint and fuzz, **Features** opens the group of the one Tessalith writes; before, both read as blocked.
+- An `allow` entry in `[files]` that is not a string now gives an error that says so and shows the value.
 - A screen reader now gets the reason a button is greyed out in the texture panel's settings and for **Export without review**.
 
 ## 3.4.1
