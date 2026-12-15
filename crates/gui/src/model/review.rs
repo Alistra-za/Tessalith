@@ -97,11 +97,10 @@ pub struct JsonLine {
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
 pub fn disk_state(path: &Path, recorded: Option<&str>) -> DiskState {
-    use sha2::{Digest, Sha256};
     match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskState::New,
         Err(_) => DiskState::Unreadable,
-        Ok(b) if recorded == Some(hex::encode(Sha256::digest(&b)).as_str()) => DiskState::Ours,
+        Ok(b) if recorded == Some(engine::publish::sha256_hex(&b).as_str()) => DiskState::Ours,
         Ok(_) => DiskState::Edited,
     }
 }
@@ -890,8 +889,7 @@ impl AppModel {
                     }
                     // `record_json_sha`'s delta, which always ends in a record save.
                     if let (Some(r), Some(d)) = (preview.as_mut(), doc) {
-                        use sha2::{Digest, Sha256};
-                        let sha = hex::encode(Sha256::digest(text.as_bytes()));
+                        let sha = engine::publish::sha256_hex(text.as_bytes());
                         let mut shas = normalized_records(&d.pgp_json_shas());
                         put_record(&mut shas, &p.path, sha.clone());
                         let touched = recorded_keys(&shas, [&p.path]);

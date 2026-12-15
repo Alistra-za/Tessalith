@@ -121,7 +121,6 @@ pub(super) fn guarded_plan(
     link: bool,
 ) -> (Option<bool>, bool, bool) {
     use super::history::{put_record, record_for, recorded, renamed_twin};
-    use sha2::{Digest, Sha256};
     let last = record_for(out, path).map(str::to_owned);
     let claim = approved.or(last.as_deref());
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
@@ -136,7 +135,7 @@ pub(super) fn guarded_plan(
     if !preview_writes(path, text.as_bytes(), link, recorded(claim)) {
         return (None, false, false);
     }
-    put_record(out, path, hex::encode(Sha256::digest(text.as_bytes())));
+    put_record(out, path, engine::publish::sha256_hex(text.as_bytes()));
     let changes = renamed || std::fs::read(path).map_or(true, |b| b != text.as_bytes());
     (changes.then_some(false), false, true)
 }

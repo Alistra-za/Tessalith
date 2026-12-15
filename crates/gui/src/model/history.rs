@@ -232,8 +232,7 @@ impl History {
 }
 
 pub fn sha256_of(p: &std::path::Path) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    Some(hex::encode(Sha256::digest(std::fs::read(p).ok()?)))
+    Some(engine::publish::sha256_hex(&std::fs::read(p).ok()?))
 }
 
 /// The key a hash record for an exported file is stored under: its absolute path exactly as written, `/`-separated
@@ -482,8 +481,7 @@ fn disk_spelling(p: &std::path::Path) -> Option<std::path::PathBuf> {
 
 /// `ours` for `engine::dds::may_replace`: the bytes on disk are the ones whose hash is recorded (`last`).
 pub fn recorded(last: Option<&str>) -> impl FnOnce(&[u8]) -> bool + '_ {
-    use sha2::{Digest, Sha256};
-    move |b| last == Some(hex::encode(Sha256::digest(b)).as_str())
+    move |b| last == Some(engine::publish::sha256_hex(b).as_str())
 }
 
 #[cfg(test)]
@@ -491,6 +489,24 @@ mod tests {
     use super::*;
     use crate::project::AutoWrite;
     use serde_json::json;
+
+    #[test]
+    fn sha256_of_matches_a_known_digest() {
+        use crate::model::review::{disk_state, DiskState};
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("abc.json");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(sha256_of(&file).as_deref(), Some(ABC));
+        assert!(recorded(Some(ABC))(b"abc"));
+        assert!(!recorded(Some("00"))(b"abc"));
+        assert_eq!(disk_state(&file, Some(ABC)), DiskState::Ours);
+        assert_eq!(disk_state(&file, Some("00")), DiskState::Edited);
+        assert_eq!(
+            disk_state(&dir.path().join("missing.json"), Some(ABC)),
+            DiskState::New
+        );
+    }
 
     #[test]
     fn automatic_values_patch_both_sides_of_undo_and_redo_without_overriding_a_choice() {
