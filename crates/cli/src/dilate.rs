@@ -1,6 +1,6 @@
 //! `sdc dilate`: fills the texels outside a `_matid` or `_uvmask` mask by push-pull, keeping the masked texels as
 //! they are (Note IB).
-use crate::args::DilateArgs;
+use crate::args::{DilateArgs, DilateKind};
 use crate::not_written::{existing, Claims, OVERWRITE_HINT};
 use crate::uv::glob;
 use engine::api::EngineError;
@@ -159,8 +159,18 @@ fn find_mask(src: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The fill kind of a file stem, and what to call it in the output. A name with no sub-type is filled as stored.
-fn kind_of(stem: &str, reg: &PresetRegistry) -> (Kind, String) {
+/// The fill kind of a file stem, and what to call it in the output. `--kind` decides for every input (Note NS21);
+/// otherwise a stem with no known suffix is read as a lone file, a colour map, and one the engine gives no sub-type is
+/// filled as stored.
+fn kind_of(stem: &str, reg: &PresetRegistry, forced: Option<DilateKind>) -> (Kind, String) {
+    if let Some(k) = forced {
+        let kind = match k {
+            DilateKind::Colour => Kind::Srgb,
+            DilateKind::Normal => Kind::Normal,
+            DilateKind::Data => Kind::Data,
+        };
+        return (kind, "kind from --kind".into());
+    }
     let suffix = engine::group::split_vocab(stem)
         .and_then(|(_, v)| v.canonical())
         .or_else(|| engine::group::split_suffix(stem).1);
@@ -173,7 +183,7 @@ fn kind_of(stem: &str, reg: &PresetRegistry) -> (Kind, String) {
         alpha: AlphaContent::None,
         is_float: false,
         advanced_skin: false,
-        may_wait: true,
+        may_wait: false,
     });
     let Some(st) = sug.first().map(|s| s.subtype) else {
         return (Kind::Data, "no type from the name, filled as stored".into());
@@ -381,7 +391,7 @@ fn process(
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
     let first = publish::observe(&dest);
     encode_start();
-    let (kind, what) = kind_of(&stem, reg);
+    let (kind, what) = kind_of(&stem, reg, a.kind);
 
     let orig = img.px.clone();
     let mut work = img;
@@ -449,8 +459,13 @@ fn process(
         return Ok(Done::Kept(nw));
     }
     let filled = valid.iter().filter(|v| !**v).count();
+    let used = match kind {
+        Kind::Srgb => "colour",
+        Kind::Normal => "normal",
+        Kind::Data => "data",
+    };
     Ok(Done::Wrote(format!(
-        "wrote {}: {what}, mask {}, filled {filled} of {} texels",
+        "wrote {}: {what}, filled as {used}, mask {}, filled {filled} of {} texels",
         dest.display(),
         mask_path.display(),
         valid.len()
@@ -536,6 +551,7 @@ mod tests {
             mask: None,
             out: Some(root.join("out")),
             overwrite,
+            kind: None,
         }
     }
 
@@ -644,6 +660,7 @@ mod tests {
             mask: None,
             out: Some(out.clone()),
             overwrite: true,
+            kind: None,
         })
         .unwrap();
         assert_eq!(code, 1);
@@ -679,6 +696,7 @@ mod tests {
             mask: None,
             out,
             overwrite: true,
+            kind: None,
         })
         .unwrap();
         assert_eq!(std::fs::read(foreign).unwrap(), b"foreign");
@@ -807,6 +825,7 @@ mod tests {
             mask: None,
             out: Some(out.clone()),
             overwrite: false,
+            kind: None,
         })
         .unwrap();
         assert_eq!(code, 1);
@@ -844,6 +863,7 @@ mod tests {
             mask: None,
             out: Some(out.clone()),
             overwrite: false,
+            kind: None,
         })
         .unwrap();
         assert_eq!(code, 1, "the alias wrote nothing");
@@ -882,6 +902,7 @@ mod tests {
             mask: None,
             out: Some(out.to_path_buf()),
             overwrite: false,
+            kind: None,
         })
         .unwrap()
     }

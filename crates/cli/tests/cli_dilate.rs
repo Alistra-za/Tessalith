@@ -300,6 +300,92 @@ fn a_colour_map_fills_in_linear_light() {
     }
 }
 
+/// A 8x1 grey image, black at x = 0 and white at x = 7, both masked in; the other texels are filled.
+fn ends_image(d: &Path, name: &str) -> PathBuf {
+    let mut codes = vec![0u16; 8];
+    codes[7] = 255;
+    let src = d.join(name);
+    write_png(&src, 8, 1, 1, 8, &codes);
+    write_mask(&d.join("rock_matid.png"), 8, 1, |x, _| x == 0 || x == 7);
+    src
+}
+
+/// Note NS21: a name with no known suffix is read as a colour map, as a lone file is everywhere else. Its filled texels
+/// are the linear-light mean of the two ends, not the mean of their codes.
+#[test]
+fn a_lone_name_is_filled_as_colour() {
+    // Step 1: the fixture really is a lone name, which `suggest` leaves without a type when it may wait.
+    let none = std::collections::BTreeSet::new();
+    let waiting = engine::suggest::suggest(&engine::suggest::SuggestContext {
+        target: engine::config::Target::Vanilla,
+        suffix: None,
+        game_path: "rock_face",
+        set_suffixes: &none,
+        alpha: engine::presets::AlphaContent::None,
+        is_float: false,
+        advanced_skin: false,
+        may_wait: true,
+    });
+    assert!(waiting.is_empty(), "{waiting:?}");
+    let d = dir();
+    let src = ends_image(d.path(), "rock_face.png");
+    // The as-stored fill of the same pixels, from a name that says data: w * 255 for the weight w of the white end.
+    let stored = d.path().join("rock_p.png");
+    std::fs::copy(&src, &stored).unwrap();
+    let (code, out, err) = run(&[
+        &s(&src),
+        &s(&stored),
+        "--mask",
+        &s(&d.path().join("rock_matid.png")),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let got = read_png(&d.path().join("dilated").join("rock_face.png")).2;
+    let data = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    for x in [3usize, 4] {
+        // sRGB encode of the linear weight, by the standard formula and not by the engine's function.
+        let w = f64::from(data[x]) / 255.0;
+        let want = 255.0 * (1.055 * w.powf(1.0 / 2.4) - 0.055);
+        assert!(
+            (f64::from(got[x]) - want).abs() <= 2.0,
+            "texel {x}: got {} want {want:.1} (as stored {})",
+            got[x],
+            data[x]
+        );
+        assert!(got[x] > data[x] + 20, "texel {x}: {got:?} {data:?}");
+    }
+    let line = out.lines().find(|l| l.contains("rock_face.png")).unwrap();
+    assert!(line.contains("filled as colour"), "{line}");
+}
+
+/// Note NS21: `--kind` decides for every input, and the output line says it did.
+#[test]
+fn kind_data_overrides_the_name() {
+    let d = dir();
+    let known = ends_image(d.path(), "rock_d.png");
+    let lone = d.path().join("rock_face.png");
+    let stored = d.path().join("rock_p.png");
+    std::fs::copy(&known, &lone).unwrap();
+    std::fs::copy(&known, &stored).unwrap();
+    let mask = s(&d.path().join("rock_matid.png"));
+    let (code, out, err) = run(&[&s(&known), &s(&lone), "--kind", "data", "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&[&s(&stored), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let data = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    for name in ["rock_d.png", "rock_face.png"] {
+        assert_eq!(
+            read_png(&d.path().join("dilated").join(name)).2,
+            data,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        out.matches("kind from --kind, filled as data").count(),
+        2,
+        "{out}"
+    );
+}
+
 #[test]
 fn the_filled_texels_of_a_normal_map_have_unit_length() {
     let d = dir();
