@@ -502,7 +502,7 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
     if clicked == Some(0) {
         model.dialog = None;
         // A failed save raises its own dialog (changed on disk, or an error) and the window stays open.
-        if model.save_for_exit() {
+        if model.save().is_ok() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     } else if clicked == Some(1) {

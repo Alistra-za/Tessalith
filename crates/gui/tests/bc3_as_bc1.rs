@@ -321,19 +321,17 @@ alpha.policy = "remove"
         None,
         "Copy must leave the 1-bit alpha pin unset. Report: {report}"
     );
-    assert!(
-        report.contains("1-bit alpha: written to 1 of 1 once the plan finished")
-            && report.contains("1-bit alpha: not written to dest_g.png: alpha is removed"),
-        "{report}"
-    );
+    assert!(report.contains("1-bit alpha: written to 0 of 1; locked on 1 of 1: Texture type is copied too; copy the 1-bit alpha setting again once the new type is applied"), "{report}");
 }
 
-/// Note NS10: a rule keyed on the source's alpha sees only a real alpha, so on an `_rmaos` a policy move across
-/// `remove` never makes it stop matching (HR1 reaches colour types only). A Copy of the alpha policy and Channel
-/// weighted onto it (`DEST`) is skipped with the 1-bit lock, and no inert pick lands. The controls keep the lock: a
-/// destination's own 1-bit alpha (`OWN`), and a Copy that keeps the alpha policy (`TWIN`, from `SAME`).
+/// Note NP5, on packed maps: a rule keyed on the source's alpha sees only a real alpha, so on an `_rmaos` a policy
+/// move across `remove` never makes it stop matching (HR1 reaches colour types only). `projected` still takes the
+/// rule's 1-bit alpha as dropped for the Channel verdict, so a Copy of the alpha policy and Channel weighted onto it is
+/// written (`DEST`), and the settled plan keeps the rule's 1-bit alpha, so the pick lands inert with
+/// ENC-BC1-WEIGHTS-IGNORED (the shortcut on `projected`). The controls keep the lock: a destination's own 1-bit
+/// alpha (`OWN`), and a Copy that keeps the alpha policy (`TWIN`, from `SAME`).
 #[test]
-fn copy_never_lands_an_inert_channel() {
+fn copying_alpha_and_channel_onto_a_rule_layered_one_bit_packed_map_lands_inert() {
     use engine::codes::Code;
     use engine::presets::Provenance;
     use sdc_gui::model::fields::{BC1_CHANNEL_LOCK, BC1_WEIGHTING};
@@ -391,10 +389,10 @@ fn copy_never_lands_an_inert_channel() {
         idle(m);
         (m.bulk.report.clone().unwrap(), own(m, to, BC1_WEIGHTING))
     };
-    // The policy crosses `remove`, and the rule still matches: the pick would land inert, so it is skipped.
+    // The policy crosses `remove`: the verdict takes the rule's 1-bit alpha as dropped and writes the pick.
     let (report, weights) = copy(&mut m, SRC, DEST, &["alpha.policy", BC1_WEIGHTING]);
     assert!(
-        report.contains(BC1_CHANNEL_LOCK) && weights.is_none(),
+        !report.contains(BC1_CHANNEL_LOCK) && weights == Some(json!("channel")),
         "DEST: {weights:?}; {report}"
     );
     let j = job(&m, DEST);
@@ -404,8 +402,8 @@ fn copy_never_lands_an_inert_channel() {
             .iter()
             .filter(|w| w.code == Code::EncBc1WeightsIgnored)
             .count(),
-        0,
-        "no inert pick: {:?}",
+        1,
+        "the pick is inert: {:?}",
         j.warnings
     );
     // Controls: the lock stands.
