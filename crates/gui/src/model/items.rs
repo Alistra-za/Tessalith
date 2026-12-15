@@ -458,7 +458,11 @@ impl PlanView {
             .helpers
             .iter()
             .map(|h| {
-                let failed = plan.failed.iter().find(|f| f.path == h.path);
+                // Another set's recipe can name this helper as its first source: that failure is not the helper's
+                // (Note NW5).
+                let failed = plan.failed.iter().find(|f| {
+                    f.path == h.path && f.set.as_ref().is_none_or(|set| *set == h.set_key)
+                });
                 let status = match (failed, h.outputs.first()) {
                     (Some(f), _) => ItemStatus::Failed(f.error.clone()),
                     (None, Some(o)) => ItemStatus::PackedInto(output_key(out_root, o)),

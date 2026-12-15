@@ -2765,7 +2765,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 .any(|d| matches!(d, Decision::Subtype { .. }));
             first_screen(ui, &cx, &pc.views, tick.as_ref(), !asks_type, &mut actions);
             if let Some(size) = size {
-                size_line(ui, size, model.dims_pending_for(key));
+                size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
             }
             // Panel order is `PanelGroup::ALL`; Sources is drawn last, after this closure (a jobless texture has it too).
@@ -2862,7 +2862,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
 
 /// Item 22 (DECISIONS AG118): the DDS this texture writes: format, size after any resize, mips, bytes. A compressed
 /// size is also its video memory.
-fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>, pending: bool) {
+/// `pending` is asked only for an unknown size: it scans every waiting file (Note NW12).
+fn size_line(
+    ui: &mut egui::Ui,
+    size: Option<crate::model::out_size::SizeEst>,
+    pending: impl FnOnce() -> bool,
+) {
     use crate::model::{fields::format_name, out_size::human};
     match size {
         Some(e) => {
@@ -2882,7 +2887,7 @@ fn size_line(ui: &mut egui::Ui, size: Option<crate::model::out_size::SizeEst>, p
             ));
         }
         None => {
-            ui.weak(size_unknown_text(pending));
+            ui.weak(size_unknown_text(pending()));
         }
     }
 }

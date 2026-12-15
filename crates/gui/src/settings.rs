@@ -189,9 +189,10 @@ impl GuiSettings {
         s
     }
 
-    /// [`Self::representable`] with the archive list cut to its own limit.
+    /// [`Self::representable`] with the recent folders and archives cut to their own limits (Note NW7).
     fn publishable(&self) -> GuiSettings {
         let mut s = self.representable();
+        s.recent.truncate(RECENT_FOLDERS);
         s.archives.normalize_recent();
         s
     }

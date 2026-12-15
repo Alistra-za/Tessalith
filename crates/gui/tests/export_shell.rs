@@ -2607,6 +2607,40 @@ fn a_queued_scoped_review_export_never_widens_to_the_whole_project() {
     assert!(!m.export_queued(), "nothing waits");
 }
 
+/// FS-C30: Review's Export pressed for one scope still waits for a scan-finished read when the header's "Review…" is
+/// clicked. The newer click cancels the continuation at once, before the read lands, and clears the scope; nothing
+/// runs for the whole project.
+#[test]
+fn the_header_click_cancels_a_live_scoped_review_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    let k = key_of(&m, "g/u");
+    m.export_sets([k].into(), "Export set g/u".into());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let _read = support::scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(
+        m.export_queued() && m.export_scope().is_some(),
+        "guard: the scoped press waits for the read"
+    );
+    m.header_export_clicked();
+    assert!(m.votes_pending(), "guard: the read is still out");
+    assert!(
+        m.review.is_some() && m.export_scope().is_none(),
+        "guard: the header's Review made the open Review the whole project's"
+    );
+    assert!(
+        !m.export_queued(),
+        "the newer click cancels the continuation"
+    );
+    land_the_read(&mut m);
+    assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(
+        m.export.running.is_none() && m.export.summary.is_none() && nothing_written(d.path()),
+        "the export confirmed for set g/u ran for the whole project"
+    );
+}
+
 /// Round 4, ruling 3c-34 (re-review B1): a fresh blocker read drops what was derived from the old one. The export
 /// folder junction overlaps the target mod while Problems is built (its overlap blocker is a counted row); then the
 /// junction is retargeted to a safe folder with no key moving. The click reads the blockers fresh, and must not answer

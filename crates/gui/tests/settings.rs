@@ -585,6 +585,29 @@ fn gui_toml_retry_merges_from_the_apps_own_settings() {
     assert_eq!(s, back, "the app now holds what it wrote");
 }
 
+/// Note NW7: a file that lists more than ten recent folders is cut by the next save, also when nothing else changed
+/// the file and no merge runs.
+#[test]
+fn an_ordinary_save_cuts_an_over_long_recent_list() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("gui.toml");
+    let folders: Vec<String> = (1..=11).map(|i| format!("\"C:/mods/f{i}\"")).collect();
+    std::fs::write(&p, format!("recent = [{}]\n", folders.join(", "))).unwrap();
+    let (mut s, err, sha) = GuiSettings::load_hashed(&p);
+    assert_eq!((err, s.recent.len()), (None, 11), "guard");
+    let mut base = Some((s.clone(), sha));
+    s.live_encode = true;
+    s.save_merged(&p, &mut base).unwrap();
+    let (merged, _) = GuiSettings::load(&p);
+    assert!(merged.live_encode);
+    assert_eq!(merged.recent.len(), 10);
+    assert_eq!(merged.recent[0], std::path::PathBuf::from("C:/mods/f1"));
+    std::fs::write(&p, "").unwrap();
+    s.recent = (1..=11).map(|i| format!("C:/mods/f{i}").into()).collect();
+    s.save(&p).unwrap();
+    assert_eq!(GuiSettings::load(&p).0.recent.len(), 10);
+}
+
 /// FS-C97: the merge base is the read that supplied the settings. An edit made between that load and the model's
 /// start is merged by the first save, not overwritten with the value loaded at startup. Catches a base hash taken by
 /// a second read when the model starts.

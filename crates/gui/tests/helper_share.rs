@@ -1145,16 +1145,25 @@ fn a_failed_recipe_with_a_shared_first_source_shows_under_its_own_set() {
         error: "boom".into(),
         set: Some(target.clone()),
     });
-    let view = sdc_gui::model::items::PlanView::build(&plan, &[], &session, &root);
-    assert!(
-        view.items.iter().any(|i| {
-            matches!(i.status, ItemStatus::Failed(_))
-                && i.set_key.as_deref() == Some(target.as_str())
-        }),
-        "{:#?}",
+    let failed = |plan: &engine::api::Plan| {
+        let view = sdc_gui::model::items::PlanView::build(plan, &[], &session, &root);
         view.items
             .iter()
-            .map(|i| (&i.key, &i.set_key, &i.status))
+            .filter(|i| matches!(i.status, ItemStatus::Failed(_)))
+            .map(|i| (i.key.clone(), i.kind, i.set_key.clone()))
             .collect::<Vec<_>>()
+    };
+    // One row, under the failed recipe's set: the helper's own recipe did not fail.
+    assert_eq!(
+        failed(&plan),
+        [(AO.to_string(), ItemKind::Image, Some(target))]
+    );
+    // Control: a failure of the helper's own set is the helper's, once.
+    let own = plan.helpers.iter().find(|h| h.path == helper).unwrap();
+    let own = own.set_key.clone();
+    plan.failed[0].set = Some(own.clone());
+    assert_eq!(
+        failed(&plan),
+        [(AO.to_string(), ItemKind::Helper, Some(own))]
     );
 }

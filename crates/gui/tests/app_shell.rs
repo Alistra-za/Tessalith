@@ -2632,7 +2632,12 @@ fn pack_harness(input: std::path::PathBuf) -> app_harness::H {
 
 /// The dialog's Pack click, as a user makes it, to `dest` under `name`; returns the finished state.
 fn click_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) -> Result<(), String> {
-    use sdc_gui::model::PackState;
+    press_pack(h, dest, name);
+    pack_done(h)
+}
+
+/// The click of `click_pack`, queued for the next frame.
+fn press_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) {
     {
         let m = &mut h.state_mut().model;
         m.close_pack_result();
@@ -2643,6 +2648,11 @@ fn click_pack(h: &mut app_harness::H, dest: &std::path::Path, name: &str) -> Res
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Pack")
         .click();
+}
+
+/// The state of a clicked pack once it has finished.
+fn pack_done(h: &mut app_harness::H) -> Result<(), String> {
+    use sdc_gui::model::PackState;
     step_until(h, "the pack", |a| {
         matches!(a.model.pack_state(), PackState::Done(_))
     });
@@ -2745,7 +2755,8 @@ fn pack_leaves_an_archive_open_in_another_folder() {
     );
 }
 
-/// An archive still opening when Pack is clicked is stopped and joined before the swap.
+/// An archive still opening when Pack is clicked is stopped and joined before the swap. Its worker is held, with the
+/// archive open, until after the click, so Browse never gets past Opening.
 #[cfg(windows)]
 #[test]
 fn pack_releases_an_archive_still_opening() {
@@ -2756,11 +2767,33 @@ fn pack_releases_an_archive_still_opening() {
     let mut h = pack_harness(input);
     click_pack(&mut h, &dest, "Mod").unwrap();
     let bsa = only_bsa(&dest);
+    let (hold, held) = std::sync::mpsc::channel();
+    h.state_mut().archives.hold_messages.push_back(held);
     h.state_mut().archives.open(bsa.clone());
-    assert!(!matches!(h.state().archives.browse, Browse::Empty));
     pack_input(d.path(), 2);
-    pack_again_replaces(&mut h, &dest, &bsa);
-    assert!(matches!(h.state().archives.browse, Browse::Empty));
+    let before = std::fs::read(&bsa).unwrap();
+    press_pack(&mut h, &dest, "Mod");
+    assert!(
+        matches!(h.state().archives.browse, Browse::Opening(_)),
+        "guard: still opening at the click"
+    );
+    // The click joins the worker, so only another thread can end the hold.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(hold);
+    });
+    h.run_steps(1);
+    assert!(
+        matches!(h.state().archives.browse, Browse::Empty),
+        "the click released the opening archive"
+    );
+    release.join().unwrap();
+    pack_done(&mut h).unwrap();
+    assert_ne!(
+        std::fs::read(&bsa).unwrap(),
+        before,
+        "the archive was replaced"
+    );
 }
 
 /// A click the edited draft refuses releases nothing, and a later valid draft does not start by itself.
