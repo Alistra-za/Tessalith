@@ -407,7 +407,7 @@ mod tests {
         );
     }
 
-    /// The jump a narrow-lobe cutoff made at face borders: one white corner texel, blur either side of 0.4, where a
+    /// The jump a narrow-lobe cutoff made at face borders: one white corner texel, blur either side of 0.636, where a
     /// quarter-texel cutoff on a 4 px face fell.
     #[test]
     fn a_small_blur_changes_the_result_continuously() {
@@ -418,7 +418,7 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0]
             }
         });
-        let (a, b) = (blur(&c, 0.40), blur(&c, 0.41));
+        let (a, b) = (blur(&c, 0.63), blur(&c, 0.64));
         let (pa, pb) = (a.faces[0].at(0, 0)[0], b.faces[0].at(0, 0)[0]);
         assert!((pa - pb).abs() < 0.05, "{pa} vs {pb}");
     }

@@ -905,7 +905,7 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 
 `cubemap.blur` is a GGX lobe at roughness `sqrt(0.12 x amount)`. The constant was fitted so that a blurred cubemap keeps about the contrast and highlights it kept under the Gaussian cone Tessalith used up to 3.4.
 
-**Method.** Twelve vanilla-path cubemaps from a 1024 px pack, scaled to each style's face size and blurred in linear light by both. Every number compares sRGB luma over all six faces, GGX against the Gaussian: contrast is the ratio of standard deviations, highlights the ratio of the 99.9th percentiles, and the difference is RMS in 8-bit codes.
+**Method.** Twelve vanilla-path cubemaps from a 1024 px pack, scaled to each style's face size and blurred in linear light by both. The first table compares sRGB luma over all six faces, GGX against the Gaussian: contrast is the ratio of standard deviations, highlights the ratio of the 99.9th percentiles, and the difference is RMS in 8-bit codes.
 
 | Constant | Contrast | Highlights | Difference |
 |---|---|---|---|
@@ -919,7 +919,7 @@ Tessalith 3.5.0 (Note NQ) allows `kaiser` beside `box` and `tent` on `cutout`, `
 
 **Why not the width.** Matching the half-width of one bright texel gave 0.22. That number ignores the tails, which hold much of a GGX lobe's light, so whole cubemaps came out flat. The lobe also takes 16 importance samples a texel, and the far ones read coarser source mips, which widens it further.
 
-On a cube of small lights over a dark gradient, the contrast kept against the unblurred cube is:
+On a cube of small lights over a dark gradient, the contrast kept against the unblurred cube is below. Contrast here is the sum over the faces of the linear RGB standard deviation, so these numbers do not compare with the first table's:
 
 | Style | Amount | Face | Old Gaussian | GGX at 0.12 | GGX at 0.22 |
 |---|---|---|---|---|---|
@@ -928,7 +928,7 @@ On a cube of small lights over a dark gradient, the contrast kept against the un
 | `eye` | 0.35 | 256 | 0.434 | 0.408 | 0.281 |
 | `hd` | 0.1 | 512 | 0.785 | 0.698 | 0.563 |
 
-The test `the_blur_keeps_the_contrast_of_the_old_gaussian` pins these within 12 %.
+The test `the_blur_keeps_the_contrast_of_the_old_gaussian` pins the GGX values within 12 % of the Gaussian ones.
 
 ## Next step
 
