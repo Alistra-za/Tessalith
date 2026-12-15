@@ -6,8 +6,8 @@ use super::settings_panel::{
 };
 use crate::look::Combo036 as _;
 use crate::model::fields::{
-    encoding_options, field_hidden, field_lock, filter_option_lock, format_label, format_name,
-    is_cutout, weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
+    field_hidden, field_lock, filter_option_lock, format_label, format_name, is_cutout,
+    weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
     BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, NOT_VALID, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
@@ -653,8 +653,12 @@ pub fn value_of(p: &Profile, field: &str) -> Value {
 pub fn field_options(field: &str, t: Target, p: &Profile) -> Options {
     match field {
         "format" => {
-            let all = encoding_options(t, p);
-            let pairs: Vec<_> = all.iter().map(|(e, _)| *e).collect();
+            let cur = crate::model::fields::requested_pair(p);
+            let mut pairs = crate::model::format_rule::allowed(p.subtype, t);
+            let stray = !pairs.contains(&cur);
+            if stray {
+                pairs.push(cur);
+            }
             let mut seen: Vec<Format> = vec![];
             let mut out = Options::new();
             for &(f, _) in &pairs {
@@ -664,8 +668,7 @@ pub fn field_options(field: &str, t: Target, p: &Profile) -> Options {
                 seen.push(f);
                 let e = crate::model::format_rule::pair_for(&pairs, f, p.color.tag)
                     .unwrap_or((f, p.color.tag));
-                let stray = all.iter().any(|(x, l)| *x == e && l.ends_with(NOT_VALID));
-                let mark = if stray { NOT_VALID } else { "" };
+                let mark = if stray && e == cur { NOT_VALID } else { "" };
                 out.push((json!([e.0, e.1]), format!("{}{mark}", format_name(f))));
             }
             out
@@ -802,7 +805,10 @@ fn field_row(
                 _ => label_of(&opts, &value_of(base, field)),
             }),
         );
+        // Note NS11: a scope that owns the format owns its tag with it; the Format reset drops both, so the tag has no
+        // reset of its own to leave the base's tag (a BC6H base's `n/a`) on another format.
         own_value(pm, st, scope, field)
+            && !(field == "color.tag" && own_value(pm, st, scope, "format"))
     };
     reset(ui, edited, || acts.push(clear(st, scope, field)));
     ui.end_row();
