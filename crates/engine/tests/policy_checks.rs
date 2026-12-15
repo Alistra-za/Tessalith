@@ -207,10 +207,10 @@ fn bc5_on_normal_blocks_unless_allowed() {
     assert!(codes(&j).contains(&Code::FmtBc5Normal));
 }
 
-/// Note IP1: Community Shaders rebuilds a `pbr_normal`'s Z when it samples blue 0, so BC5 passes there (the RED is the
-/// first assertion). Every other XY-only pair on a `pbr_normal`, and BC5 on any other normal type, still blocks.
+/// Notes IP1, NZ: Community Shaders rebuilds a `pbr_normal`'s Z when it samples blue 0, so BC5 and RG8 pass there. A
+/// one-channel pair on a `pbr_normal`, and BC5 or RG8 on any other normal type, still blocks.
 #[test]
-fn bc5_on_a_pbr_normal_passes_and_every_other_xy_only_pair_still_blocks() {
+fn bc5_and_rg8_on_a_pbr_normal_pass_and_every_other_xy_only_pair_still_blocks() {
     use engine::shader::Shader::Pbr;
     let fmt = |st: &str, format: &str| {
         run_picked(
@@ -225,17 +225,21 @@ fn bc5_on_a_pbr_normal_passes_and_every_other_xy_only_pair_still_blocks() {
             &[],
         )
     };
-    let j = fmt("pbr_normal", "bc5");
-    assert_eq!(j.profile.format, Format::Bc5);
-    assert!(!codes(&j).contains(&Code::FmtBc5Normal), "{:?}", j.warnings);
-    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    for format in [Format::Bc5, Format::Rg8] {
+        let j = fmt("pbr_normal", format.id());
+        assert_eq!(j.profile.format, format);
+        assert!(!codes(&j).contains(&Code::FmtBc5Normal), "{:?}", j.warnings);
+        assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    }
     for (st, format) in [
         ("pbr_normal", "bc4"),
         ("pbr_normal", "r8"),
-        ("pbr_normal", "rg8"),
         ("normal", "bc5"),
+        ("normal", "rg8"),
         ("landscape_normal", "bc5"),
+        ("landscape_normal", "rg8"),
         ("coat_normal", "bc5"),
+        ("coat_normal", "rg8"),
     ] {
         let j = fmt(st, format);
         assert_eq!(j.profile.format.id(), format, "{st}");
@@ -251,10 +255,10 @@ fn bc5_on_a_pbr_normal_passes_and_every_other_xy_only_pair_still_blocks() {
 }
 
 /// Notes IP1, IR: CS rebuilds a two-channel normal's Z under TruePBR and, since PR 3404, Advanced Skin; every other
-/// pick reads Z directly, so BC5 blocks there. Without a shader pick (nothing known) the type's own rule holds. The
-/// Advanced Skin row is the RED (it blocked before Note IR); `Default` pins the block.
+/// pick reads Z directly, so BC5 and RG8 (Note NZ) block there, named in the message. Without a shader pick (nothing
+/// known) the type's own rule holds.
 #[test]
-fn bc5_on_a_pbr_normal_blocks_unless_the_shader_rebuilds_z() {
+fn bc5_and_rg8_on_a_pbr_normal_block_unless_the_shader_rebuilds_z() {
     use engine::shader::Shader;
     for (shader, blocked) in [
         (Shader::AdvancedSkin, false),
@@ -263,19 +267,36 @@ fn bc5_on_a_pbr_normal_blocks_unless_the_shader_rebuilds_z() {
         (Shader::PbrGrass, false),
         (Shader::PbrLandscape, false),
     ] {
-        let j = run_picked(
-            shader,
-            "textures/a/x_n.png",
-            opaque(),
-            &["subtype=pbr_normal", "format=bc5", "color.tag=unorm"],
-            &[],
-        );
-        assert_eq!(
-            codes(&j).contains(&Code::FmtBc5Normal),
-            blocked,
-            "{shader:?}: {:?}",
-            j.warnings
-        );
+        for format in ["bc5", "rg8"] {
+            let j = run_picked(
+                shader,
+                "textures/a/x_n.png",
+                opaque(),
+                &[
+                    "subtype=pbr_normal",
+                    &format!("format={format}"),
+                    "color.tag=unorm",
+                ],
+                &[],
+            );
+            let said: Vec<_> = j
+                .warnings
+                .iter()
+                .filter(|w| w.code == Code::FmtBc5Normal)
+                .map(|w| w.message.as_str())
+                .collect();
+            assert_eq!(
+                !said.is_empty(),
+                blocked,
+                "{shader:?} {format}: {:?}",
+                j.warnings
+            );
+            let name = format!("{} on a pbr_normal", format.to_uppercase());
+            assert!(
+                said.iter().all(|m| m.starts_with(&name)),
+                "{format}: {said:?}"
+            );
+        }
     }
     let j = run(
         Target::Cs,
@@ -289,13 +310,19 @@ fn bc5_on_a_pbr_normal_blocks_unless_the_shader_rebuilds_z() {
     assert!(!codes(&j).contains(&Code::FmtBc5Normal), "{:?}", j.warnings);
 }
 
-/// Note IP4: BC5 stores no alpha. A `pbr_normal`'s dropped alpha is silent (P25), so an inferred or explicit `remove`
-/// raises nothing; an explicit `data` the format cannot keep is LOSS-ALPHA-DATA (the RED is the second assertion).
+/// Notes IP4, NZ: BC5 and RG8 store no alpha. A `pbr_normal`'s dropped alpha is silent (P25), so an inferred or explicit
+/// `remove` raises nothing; an explicit `data` the format cannot keep is LOSS-ALPHA-DATA.
 #[test]
-fn a_bc5_pbr_normal_loses_an_explicit_data_alpha_with_a_code() {
+fn a_two_channel_pbr_normal_loses_an_explicit_data_alpha_with_a_code() {
+    for format in ["format=bc5", "format=rg8"] {
+        two_channel_alpha(format);
+    }
+}
+
+fn two_channel_alpha(format: &str) {
     use engine::shader::Shader::Pbr;
     let alpha = |sets: &[&str]| {
-        let mut all = vec!["subtype=pbr_normal", "format=bc5", "color.tag=unorm"];
+        let mut all = vec!["subtype=pbr_normal", format, "color.tag=unorm"];
         all.extend_from_slice(sets);
         run_picked(
             Pbr,

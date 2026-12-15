@@ -577,8 +577,13 @@ pub const NOT_VALID: &str = " (not valid for this map)";
 /// pair, marked `NOT_VALID`, when it is not one of them (only until the settled plan fixes it, or in a read-only
 /// project, Note JG3).
 pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
+    options_as(p.subtype, target, p)
+}
+
+/// [`encoding_options`] with the list of sub-type `st` in place of `p`'s own.
+fn options_as(st: Subtype, target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
     let cur = requested_pair(p);
-    let allowed = super::format_rule::allowed(p.subtype, target);
+    let allowed = super::format_rule::allowed(st, target);
     let stray = (!allowed.contains(&cur))
         .then(|| (cur, format!("{}{NOT_VALID}", format_label(cur.0, cur.1))));
     allowed
@@ -594,8 +599,44 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
     p.mips.normal_base == NormalBase::Keep && p.subtype.needs_unit_base(format)
 }
 
-/// Notes IP2, IR: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or
-/// BC5 on a `pbr_normal` read by a shader that does not rebuild Z from it (`Shader::rebuilds_bc5_normal_z`): its
+/// Note NZ1: whether BC5 and RG8 are offered on the plain `normal` `job`, a pick of which makes it a `pbr_normal`: its
+/// set's shader rebuilds Z, no set whose shader does not reads it (`read_by_non_pbr`, set on every sub-type), and no
+/// alpha is lost. No shader pick or an unread source is no offer.
+pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) -> bool {
+    let p = &job.profile;
+    p.subtype == Subtype::Normal
+        && p.target == Target::Cs
+        && !job.read_by_non_pbr
+        && job
+            .shader
+            .as_ref()
+            .is_some_and(|s| s.shader.rebuilds_bc5_normal_z())
+        && (p.alpha.policy == AlphaPolicy::Remove
+            || alpha.is_some_and(|a| a != AlphaContent::Varying))
+}
+
+/// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
+/// two-channel pairs of `retypes_for_two_channels`, less what `hides_format` leaves out. The current format stays
+/// listed. Built only while a picker needs its list.
+pub fn texture_encodings(
+    target: Target,
+    job: &ResolvedJob,
+    analysis: Option<&engine::analyse::Analysis>,
+) -> Vec<((Format, ColorTag), String)> {
+    let p = &job.profile;
+    let cur = requested_pair(p).0;
+    let st = if retypes_for_two_channels(job, analysis.map(|a| a.alpha)) {
+        Subtype::PbrNormal
+    } else {
+        p.subtype
+    };
+    let mut all = options_as(st, target, p);
+    all.retain(|((f, _), _)| *f == cur || !hides_format(job, *f));
+    all
+}
+
+/// Notes IP2, IR, NZ: whether `job`'s own pickers and write guard leave `format` out: a Keep normal (`keeps_length`), or
+/// BC5 or RG8 on a `pbr_normal` read by a shader that does not rebuild Z from it (`Shader::rebuilds_bc5_normal_z`): its
 /// own set's, or a borrower's through a shared Normal slot (`read_by_non_pbr`, Note NP3). Runs per Format
 /// option on every frame, so it reads flags on the job only. The Presets editor has no set, so it uses the
 /// profile-only rule.
@@ -603,7 +644,7 @@ pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
     let p = &job.profile;
     keeps_length(p, format)
         || (p.subtype == Subtype::PbrNormal
-            && format == Format::Bc5
+            && stores_two_channels(format)
             && p.target == Target::Cs
             && (job.read_by_non_pbr
                 || job
@@ -612,7 +653,7 @@ pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
                     .is_some_and(|s| !s.shader.rebuilds_bc5_normal_z())))
 }
 
-/// The texture panel's Format choices (Note HI11, HI12): one per format in `encoding_options`' order, labelled by its
+/// The Format choices of a profile alone, with no texture: one per format in `encoding_options`' order, labelled by its
 /// name alone. Its value keeps the current tag when the format allows it, else takes the format's first allowed pair;
 /// the current format's value is the current pair, marked `NOT_VALID` when it is a stray, so the combo still shows it.
 pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
@@ -622,6 +663,25 @@ pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), S
         .into_iter()
         .filter(|((f, _), _)| *f == cur.0 || !keeps_length(p, *f))
         .collect();
+    one_per_format(cur, &all)
+}
+
+/// The texture panel's Format choices (Notes HI11, HI12): `texture_encodings` as `format_choices` lists them.
+pub fn texture_format_choices(
+    target: Target,
+    job: &ResolvedJob,
+    analysis: Option<&engine::analyse::Analysis>,
+) -> Vec<((Format, ColorTag), String)> {
+    one_per_format(
+        requested_pair(&job.profile),
+        &texture_encodings(target, job, analysis),
+    )
+}
+
+fn one_per_format(
+    cur: (Format, ColorTag),
+    all: &[((Format, ColorTag), String)],
+) -> Vec<((Format, ColorTag), String)> {
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
     let pairs: Vec<_> = all.iter().map(|(e, _)| *e).collect();
     let mut out: Vec<((Format, ColorTag), String)> = vec![];

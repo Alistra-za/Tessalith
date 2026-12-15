@@ -6291,6 +6291,14 @@ impl AppModel {
             self.note_refused(item, "format");
             return;
         }
+        if self.format_retypes(item, f) {
+            // Note NZ1: the type first, so the guard of the write after it reads `pbr_normal`; one undo step.
+            self.batch_edit("Format", |m| {
+                m.edit_subtype("Format", item, Some(Subtype::PbrNormal));
+                m.set_format(item, f, tag);
+            });
+            return;
+        }
         let k = item.to_string();
         self.edit("Format", move |p| {
             p.set_file_value(&k, "format", &json!(f));
@@ -6330,6 +6338,12 @@ impl AppModel {
         if !self.format_write_ok(item_key, field, &value) {
             self.note_refused(item_key, field);
             return;
+        }
+        if field == "format" {
+            let pick = serde_json::from_value::<engine::config::Format>(value.clone());
+            if let Some(f) = pick.ok().filter(|f| self.format_retypes(item_key, *f)) {
+                return self.set_format(item_key, f, engine::config::ColorTag::Unorm);
+            }
         }
         // Note JI4: the BC3 Effort row writes both search fields, as one step; Custom (or anything else) writes nothing.
         if field == fields::BC3_SEARCH {

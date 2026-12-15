@@ -2051,11 +2051,11 @@ fn encoding_warnings(
         );
     }
     // CS rebuilds Z from a BC5 detail map (loader contract), so `skin_detail` is exempt. Note IP: CS PR 3385 also
-    // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5. It does not cover coat,
-    // projected-material or model-space normals; `resolve_decided_inheriting` keeps BC5 blocked where the set's
-    // shader does not rebuild Z (`Shader::rebuilds_bc5_normal_z`, Note IR).
-    let pbr_bc5 = st == Subtype::PbrNormal && format == Format::Bc5 && target == Target::Cs;
-    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !pbr_bc5
+    // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5 or RG8 (Note NZ1). It does
+    // not cover coat, projected-material or model-space normals; `resolve_decided_inheriting` keeps the pair blocked
+    // where the set's shader does not rebuild Z (`Shader::rebuilds_bc5_normal_z`, Note IR).
+    let rebuilt = st == Subtype::PbrNormal && stores_two_channels(format) && target == Target::Cs;
+    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !rebuilt
     {
         add(
             FmtBc5Normal,
@@ -2595,9 +2595,9 @@ fn check_profile_with(
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
         // A PBR normal's vanilla specular alpha is dropped silently (no code), except an explicit `data` that BC5
-        // cannot keep (Note IP4); anything else blocks.
-        let bc5_data = p.format == Format::Bc5 && p.alpha.policy == AlphaPolicy::Data;
-        if st != Subtype::PbrNormal || bc5_data {
+        // or RG8 cannot keep (Notes IP4, NZ1); anything else blocks.
+        let lost_data = stores_two_channels(p.format) && p.alpha.policy == AlphaPolicy::Data;
+        if st != Subtype::PbrNormal || lost_data {
             add(
                 LossAlphaData,
                 "non-constant alpha would be discarded".into(),
@@ -3222,7 +3222,7 @@ fn resolve_unhinted(
     // Notes IP1, IR: CS rebuilds a two-channel normal's Z only under a shader for which `rebuilds_bc5_normal_z` holds,
     // so a `pbr_normal` of any other pick keeps the block. No pick is no evidence: the type's own rule holds.
     if profile.subtype == Subtype::PbrNormal
-        && profile.format == Format::Bc5
+        && stores_two_channels(profile.format)
         && profile.target == Target::Cs
         && ctx
             .shaders
@@ -3231,7 +3231,10 @@ fn resolve_unhinted(
     {
         warnings.push(Warning::new(
             Code::FmtBc5Normal,
-            "BC5 on a pbr_normal is read only by a shader that rebuilds Z, and the set's shader does not: Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+            format!(
+                "{} on a pbr_normal is read only by a shader that rebuilds Z, and the set's shader does not: Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+                profile.format.id().to_uppercase()
+            ),
         ));
     }
     warnings.extend(green_conflict(ctx, &profile, &provenance));
@@ -3285,23 +3288,29 @@ fn resolve_unhinted(
 }
 
 /// Notes IP2, IR: a file that a set whose shader does not rebuild Z also reads through a shared Normal slot gets
-/// `read_by_non_pbr`, in any format. A BC5 `pbr_normal` among them raises `FMT-BC5-NORMAL`, as one whose own set's
+/// `read_by_non_pbr`, in any format. A BC5 or RG8 `pbr_normal` among them raises `FMT-BC5-NORMAL`, as one whose own set's
 /// shader does not rebuild Z does, in every status but a packing input's. The job was resolved under its own set's
 /// pick, so the borrower changes nothing else; the acknowledgement and a Ready or Blocked status are settled again
 /// here.
 pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
-    // Before the guards: the pickers hide BC5 on a BC7 lender too (`hides_format`).
+    // Before the guards: the pickers hide BC5 and RG8 on a BC7 lender too (`hides_format`).
     job.read_by_non_pbr = true;
     let p = &job.profile;
     if p.subtype != Subtype::PbrNormal
-        || p.format != Format::Bc5
+        || !stores_two_channels(p.format)
         || p.target != Target::Cs
         || job.warnings.iter().any(|w| w.code == Code::FmtBc5Normal)
         || matches!(job.status, JobStatus::PackingInput { .. })
     {
         return;
     }
-    let mut w = Warning::new(Code::FmtBc5Normal, BC5_SHARED_READ);
+    let mut w = Warning::new(
+        Code::FmtBc5Normal,
+        format!(
+            "{} on a pbr_normal is read only by a shader that rebuilds Z, and a set whose shader does not shares this normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+            p.format.id().to_uppercase()
+        ),
+    );
     if allowed(ctx, f, Code::FmtBc5Normal) {
         w.severity = Severity::Warning;
     }
@@ -3317,8 +3326,6 @@ pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut Re
         JobStatus::Blocked { codes: blocking }
     };
 }
-
-const BC5_SHARED_READ: &str = "BC5 on a pbr_normal is read only by a shader that rebuilds Z, and a set whose shader does not shares this normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost";
 
 #[cfg(test)]
 mod tests {

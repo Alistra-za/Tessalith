@@ -373,9 +373,9 @@ impl Shader {
         self.is_pbr_family() || self == Shader::AdvancedSkin
     }
 
-    /// Note IR: true when Community Shaders rebuilds a two-channel normal's blue (Z) under this shader, so BC5 is a
-    /// valid `pbr_normal` format there: the PBR family (CS PR 3385) and Advanced Skin (CS PR 3404). Every other shader
-    /// reads Z directly. Not `is_pbr_or_advanced_skin` (Note JS1): that rule is about alpha and baking and may diverge.
+    /// Note IR: true when Community Shaders rebuilds a two-channel normal's blue (Z) under this shader, so BC5 and
+    /// RG8 (Note NZ1) are valid `pbr_normal` formats there: the PBR family (CS PR 3385) and Advanced Skin (CS PR 3404).
+    /// Every other shader reads Z directly. Not `is_pbr_or_advanced_skin` (Note JS1): that rule is about alpha and baking and may diverge.
     pub fn rebuilds_bc5_normal_z(self) -> bool {
         self.is_pbr_family() || self == Shader::AdvancedSkin
     }

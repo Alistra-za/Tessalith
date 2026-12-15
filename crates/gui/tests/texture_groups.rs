@@ -1960,6 +1960,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         summaries: &[],
                         reveal: None,
                         facts: None,
+                        analysis: None,
                     };
                     let mut acts = vec![];
                     group_section(ui, &cx, PanelGroup::Mipmaps, views, &mut acts);

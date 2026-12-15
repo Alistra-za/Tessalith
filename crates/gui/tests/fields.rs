@@ -1204,8 +1204,8 @@ fn a_pbr_normal_is_offered_bc5_and_a_coat_normal_is_not() {
     assert!(has_bc5(&keep), "the current format stays listed");
 }
 
-/// Note IP: a BC5 write is kept on a `pbr_normal` and refused on a plain normal; a `pbr_normal` that keeps its normal
-/// length refuses it too (Note IP3). The RED is the first read-back.
+/// Notes IP, NZ1: a BC5 write is kept on a `pbr_normal`, refused on one that keeps its normal length (Note IP3) and on
+/// a plain normal read by a shader that does not rebuild Z.
 #[test]
 fn a_bc5_format_write_is_kept_on_a_pbr_normal_only() {
     use sdc_gui::model::Answer;
@@ -1243,6 +1243,8 @@ fn a_bc5_format_write_is_kept_on_a_pbr_normal_only() {
 
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Default));
+    wait(&mut m);
     m.decide(N, Answer::Subtype(Subtype::Normal));
     wait(&mut m);
     m.set_format(N, Format::Bc5, ColorTag::Unorm);

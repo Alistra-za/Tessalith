@@ -2684,11 +2684,21 @@ fn either_plan_keeps_a_lent_normal_out_of_bc5() {
     use super::pbr_bc5_pickers::{lend_to, model, N};
     use engine::config::Format;
     use engine::shader::Shader;
-    use sdc_gui::model::fields::hides_format;
+    use sdc_gui::model::fields::{hides_format, retypes_for_two_channels};
 
-    for partial_first in [true, false] {
+    // Note NZ1: a lent plain `normal` carries `read_by_non_pbr` through either plan too.
+    for (partial_first, plain) in [(true, false), (false, false), (true, true), (false, true)] {
         let d = tempfile::tempdir().unwrap();
         let mut m = model(d.path(), None, false);
+        if plain {
+            m.decide(N, Answer::Subtype(engine::config::Subtype::Normal));
+            assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+            let j = m.item(N).unwrap().job.as_ref().unwrap();
+            assert!(
+                retypes_for_two_channels(j, Some(engine::presets::AlphaContent::None)),
+                "offered until it is lent"
+            );
+        }
         lend_to(&mut m, Shader::Default, true);
         let job = |m: &AppModel| m.item(N).unwrap().job.clone().unwrap();
         assert_eq!(job(&m).profile.mips.kaiser_width, 3, "the starting value");
@@ -2713,9 +2723,14 @@ fn either_plan_keeps_a_lent_normal_out_of_bc5() {
                 j.profile.mips.kaiser_width, 6,
                 "{when}, partial first {partial_first}"
             );
+            let hidden = if plain {
+                !retypes_for_two_channels(&j, Some(engine::presets::AlphaContent::None))
+            } else {
+                hides_format(&j, Format::Bc5)
+            };
             assert!(
-                hides_format(&j, Format::Bc5),
-                "{when}, partial first {partial_first}"
+                hidden,
+                "{when}, partial first {partial_first}, plain {plain}"
             );
         };
         hidden(&m, "first delivery");

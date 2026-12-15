@@ -3549,13 +3549,13 @@ impl Engine {
             // Fuzz-1a: the other members of a set read with `f` are resolved against the copy.
             let read = member_set(set, f, &f_sets);
             let with_f = matches!(read, std::borrow::Cow::Owned(_));
-            // Notes IP1, IP2, IR: pass 1 had no pick, and BC5 on a `pbr_normal` passes only where every set that reads
+            // Notes IP1, IP2, IR, NZ: pass 1 had no pick, and BC5 or RG8 on a `pbr_normal` passes only where every set that reads
             // the finished `_n` rebuilds Z. The owner's own pick that does not changes the resolve; a borrower's only
             // adds the block afterwards (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
-                && old.profile.format == Format::Bc5
+                && stores_two_channels(old.profile.format)
                 && picks
                     .get(&old.set_key)
                     .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());

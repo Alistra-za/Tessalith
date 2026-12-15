@@ -177,6 +177,37 @@ fn a_bc6h_preview_from_a_smaller_mip_measures_the_peak_of_that_mip() {
     );
 }
 
+/// Note NZ: RG8 decodes with blue 0 as BC5 does, so its length check reads X and Y alone; read as RGB (z = -1), this
+/// tilted unit normal would be 0.31 too long.
+#[test]
+fn the_length_of_a_two_channel_normal_leaves_the_missing_blue_out() {
+    for format in ["bc5", "rg8", "rgb8"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut sets = fixture(d.path());
+        ImageBuffer::from_pixel(64, 64, Rgb([204u8, 204, 195]))
+            .save(d.path().join("in/rock_n.png"))
+            .unwrap();
+        let format = format!("file:rock_n.png.format={format}");
+        sets.extend(["file:rock_n.png.subtype=pbr_normal", format.as_str()]);
+        let s = Session::new().unwrap();
+        let rep = Reporter::new(Arc::new(NullSink), "t");
+        let plan = s
+            .plan(request(d.path(), &sets), &rep, &CancelToken::default())
+            .unwrap();
+        let job = plan
+            .jobs
+            .iter()
+            .find(|j| j.input.ends_with("rock_n.png"))
+            .unwrap();
+        let p = s.preview(job, 4096, &CancelToken::default()).unwrap();
+        assert!(
+            p.normal_len[0].mean_err < 0.05,
+            "{format}: {:?}",
+            p.normal_len
+        );
+    }
+}
+
 #[test]
 fn normal_len_has_one_entry_per_encoded_level() {
     let d = tempfile::tempdir().unwrap();

@@ -184,6 +184,12 @@ pub(crate) fn stores_xyz(format: Format) -> bool {
         | Format::Rgba16f => true,
     }
 }
+
+/// Note NZ1: a format that stores red and green and samples blue 0 (BC5, RG8): what Community Shaders' rebuilt normal Z
+/// reads (`Shader::rebuilds_bc5_normal_z`).
+pub fn stores_two_channels(format: Format) -> bool {
+    matches!(format, Format::Bc5 | Format::Rg8)
+}
 cfg_enum!(
     /// BC7 and BC6H effort. Legacy values veryfast and basic read as fast.
     /// Veryslow, slowest and slow read as default.

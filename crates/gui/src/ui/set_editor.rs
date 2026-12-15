@@ -13,8 +13,8 @@ use crate::model::bottom::{
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
-    channel_text, encoding_options, field_hidden, field_lock, field_view, format_label,
-    format_option_lock, landscape_bc1_lock, requested_pair, BC3_STORAGE_LABEL, PARALLAX_HOVER,
+    channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
+    landscape_bc1_lock, requested_pair, texture_encodings, BC3_STORAGE_LABEL, PARALLAX_HOVER,
 };
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
@@ -1351,13 +1351,9 @@ fn row(
                             .show_ui_036(ui, |ui| {
                                 // Note NC5: a format the source cannot take is shown off, with its reason.
                                 let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                                for (e, label) in encoding_options(model.target, &job.profile) {
-                                    // Note IP3: this texture's Keep base and set shader leave a format out.
-                                    if e.0 != current.0
-                                        && crate::model::fields::hides_format(job, e.0)
-                                    {
-                                        continue;
-                                    }
+                                for (e, label) in
+                                    texture_encodings(model.target, job, i.analysis.as_deref())
+                                {
                                     let st = job.profile.subtype;
                                     match format_option_lock(
                                         model.target,

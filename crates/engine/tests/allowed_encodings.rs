@@ -114,26 +114,29 @@ fn owner_rules_hold() {
     }
 }
 
-/// Note IP: CS rebuilds a PBR normal's Z from a two-channel map, so a `pbr_normal` is offered BC5 (UNORM only: BC5 has
-/// no _SRGB form). The other normal types, and BC4, R8 and RG8 on a `pbr_normal`, stay refused.
+/// Notes IP, NZ: CS rebuilds a PBR normal's Z from a two-channel map, so a `pbr_normal` is offered BC5 and RG8 (UNORM
+/// only: they have no _SRGB form). The other normal types, and BC4 and R8 on a `pbr_normal`, stay refused.
 #[test]
-fn a_pbr_normal_is_offered_bc5_and_no_other_xy_format() {
+fn a_pbr_normal_is_offered_bc5_and_rg8_and_no_other_xy_format() {
     use Subtype::*;
     let pbr = allowed_encodings(PbrNormal, Target::Cs);
-    assert!(
-        pbr.contains(&(Format::Bc5, ColorTag::Unorm)),
-        "pbr_normal: {}",
-        pairs(&pbr)
-    );
-    assert!(!pbr.contains(&(Format::Bc5, ColorTag::Srgb)));
-    for f in [Format::Bc4, Format::R8, Format::Rg8] {
+    for f in [Format::Bc5, Format::Rg8] {
+        assert!(
+            pbr.contains(&(f, ColorTag::Unorm)),
+            "pbr_normal: {}",
+            pairs(&pbr)
+        );
+        assert!(!pbr.contains(&(f, ColorTag::Srgb)));
+    }
+    for f in [Format::Bc4, Format::R8] {
         assert!(!pbr.iter().any(|(x, _)| *x == f), "{f:?}: {}", pairs(&pbr));
     }
     for st in [CoatNormal, Normal, LandscapeNormal, DetailNormal, Msn] {
         for t in [Target::Cs, Target::Vanilla] {
             let a = allowed_encodings(st, t);
             assert!(
-                !a.iter().any(|(f, _)| *f == Format::Bc5),
+                !a.iter()
+                    .any(|(f, _)| matches!(f, Format::Bc5 | Format::Rg8)),
                 "{st:?} {t:?}: {}",
                 pairs(&a)
             );

@@ -1432,16 +1432,27 @@ fn a_pbr_normals_varying_alpha_is_dropped_without_a_message() {
     assert!(written("iron_n.dds").iter().all(|p| p[3] >= 254));
 }
 
-/// A PBR lender `02/cloak` with an opaque BC5 normal `02/<name>`, and a borrower `07/cloak` read under `shader`;
-/// `extra` overrides follow the lender's format. The lender normal's job.
+/// [`lent_to`] with a BC5 normal.
 fn bc5_lent_to(
     shader: engine::shader::Shader,
     extra: &[&str],
     accept: AcceptSuggestions,
     name: &str,
 ) -> ResolvedJob {
+    lent_to(Format::Bc5, shader, extra, accept, name)
+}
+
+/// A PBR lender `02/cloak` with an opaque `format` normal `02/<name>`, and a borrower `07/cloak` read under `shader`;
+/// `extra` overrides follow the lender's format. The lender normal's job.
+fn lent_to(
+    format: Format,
+    shader: engine::shader::Shader,
+    extra: &[&str],
+    accept: AcceptSuggestions,
+    name: &str,
+) -> ResolvedJob {
     let d = tempfile::tempdir().unwrap();
-    let own = format!("file:**/02/{name}.format=bc5");
+    let own = format!("file:**/02/{name}.format={}", format.id());
     let sets: Vec<&str> = std::iter::once(own.as_str())
         .chain(extra.iter().copied())
         .collect();
@@ -1458,8 +1469,40 @@ fn bc5_lent_to(
     let (p, _) = plan(r);
     let n = job(&p, &format!("02/{name}"));
     assert_eq!(n.profile.subtype, Subtype::PbrNormal, "{:?}", n.warnings);
-    assert_eq!(n.profile.format, Format::Bc5);
+    assert_eq!(n.profile.format, format);
     n.clone()
+}
+
+/// Note NZ: RG8 samples blue 0 as BC5 does, so a lent RG8 `pbr_normal` is judged by its borrower's shader too, and the
+/// message names RG8.
+#[test]
+fn an_rg8_pbr_n_is_judged_by_its_borrower_as_bc5_is() {
+    use engine::shader::Shader;
+    for (shader, blocked) in [
+        (Shader::Default, true),
+        (Shader::Pbr, false),
+        (Shader::AdvancedSkin, false),
+    ] {
+        let n = lent_to(
+            Format::Rg8,
+            shader,
+            &[],
+            AcceptSuggestions::High,
+            "cloak_n.png",
+        );
+        let said: Vec<_> = n
+            .warnings
+            .iter()
+            .filter(|w| w.code == Code::FmtBc5Normal)
+            .map(|w| w.message.as_str())
+            .collect();
+        assert_eq!(!said.is_empty(), blocked, "{shader:?}: {:?}", n.warnings);
+        assert!(
+            said.iter().all(|m| m.starts_with("RG8 on a pbr_normal")),
+            "{said:?}"
+        );
+        assert_eq!(n.status == JobStatus::Ready, !blocked, "{shader:?}");
+    }
 }
 
 /// Note IP2 (T1-01): a borrower reads the lender's finished `_n` under its own shader, so BC5 needs every reader to

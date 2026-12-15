@@ -12,10 +12,10 @@ use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, field_help, filter_option_lock,
     filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
     is_weighting, landscape_bc1_lock, mips_on, provenance_text, requested_pair,
-    weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM,
-    BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD,
-    FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP,
-    LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
+    texture_format_choices, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
+    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD,
+    EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
+    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
@@ -983,16 +983,11 @@ pub(super) fn editor(
 fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
     use serde::Deserialize as _;
     let p = &cx.job.profile;
-    let mut options = options_of(f.field, cx.target, p).unwrap_or_default();
+    let options: Options = texture_format_choices(cx.target, cx.job, cx.analysis)
+        .into_iter()
+        .map(|(e, label)| (json!(e), label))
+        .collect();
     let current = json!(requested_pair(p));
-    // Note IP3: this texture's own Keep base and set shader leave a format out (the current one stays listed).
-    options.retain(|(v, _)| {
-        Format::deserialize(&v[0]).is_ok_and(|fmt| {
-            v == &current
-                || Some(fmt) == Format::deserialize(&current[0]).ok()
-                || !crate::model::fields::hides_format(cx.job, fmt)
-        })
-    });
     let marked = p.stores_bc3_colour_as_bc1();
     let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
     let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
@@ -1046,6 +1041,8 @@ pub struct Ctx<'a> {
     /// Note NC5: the item's source facts and alpha content, which the Format row's BC6H lock reads; `None` until a
     /// plan has read the source.
     pub facts: Option<(engine::image::SourceInfo, engine::presets::AlphaContent)>,
+    /// The item's analysis, which the Format row's offer reads (Note NZ).
+    pub analysis: Option<&'a engine::analyse::Analysis>,
 }
 
 /// What a field row asks of the model.
@@ -2779,6 +2776,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 facts: model
                     .item(key)
                     .and_then(|i| Some((i.source?, i.analysis.as_ref()?.alpha))),
+                analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
             };
             match &status {
                 ItemStatus::Skipped(r) => {

@@ -103,7 +103,8 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // gains an RDO level (Note NR2).
         Subtype::CoatNormal | Subtype::Rmaos => ENGINE_VERSION,
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
-        // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b).
+        // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
+        // (Note NZ1).
         Subtype::PbrNormal => ENGINE_VERSION,
     }
 }

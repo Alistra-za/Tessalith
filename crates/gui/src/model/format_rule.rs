@@ -3,7 +3,7 @@
 //! in the GUI, not in the engine (which still accepts what `policy::allowed_encodings_for` lists). Every format
 //! picker, the bulk and Copy settings check, the write guards and the settle cleanup (`encoding_follow`) read this
 //! list, so a pair outside it is never offered, written or kept.
-use engine::config::{Category, ColorTag, Format, Subtype, Target};
+use engine::config::{stores_two_channels, Category, ColorTag, Format, Subtype, Target};
 
 /// The (format, tag) pairs the GUI offers and keeps for `st` under `target`: the engine's list, narrowed to BC4 and
 /// R8 UNORM for a grey map. Empty where the sub-type is unavailable (nothing is written).
@@ -55,6 +55,26 @@ pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(For
 }
 
 impl super::AppModel {
+    /// Note NZ1: whether writing format `f` on `item` alone also makes it a `pbr_normal`: its picker offers the
+    /// two-channel formats only with that type. Never in a batch (bulk, Copy settings, the settle cleanup).
+    pub(super) fn format_retypes(&self, item: &str, f: Format) -> bool {
+        if self.batch || !stores_two_channels(f) {
+            return false;
+        }
+        // A type the document took since the last plan is not the job's, which the rule reads.
+        let retyped = self
+            .project
+            .as_ref()
+            .and_then(|d| d.file_value(item, "subtype"))
+            .is_some_and(|v| v != serde_json::json!(Subtype::Normal));
+        !retyped
+            && self.item(item).is_some_and(|i| {
+                i.job.as_ref().is_some_and(|j| {
+                    super::fields::retypes_for_two_channels(j, i.analysis.as_ref().map(|a| a.alpha))
+                })
+            })
+    }
+
     /// The write guard (Note JG2): false when writing `field` = `value` on `item` would leave a (format, tag) pair its
     /// sub-type does not allow. A bare format pairs with the texture's current tag and a lone tag with its current
     /// format (DECISIONS AF5); the bulk check resolves a bare format per texture with `pair_for` (Note NS11), which can pick another tag than this guard's pairing. The sub-type is the document's when it names one, so a sub-type
@@ -90,7 +110,6 @@ impl super::AppModel {
             };
         };
         let p = &job.profile;
-        let st = own.unwrap_or(p.subtype);
         let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {
             "format" => serde_json::from_value::<(Format, ColorTag)>(value.clone())
@@ -103,6 +122,11 @@ impl super::AppModel {
             _ => serde_json::from_value::<ColorTag>(value.clone())
                 .ok()
                 .map(|t| (requested, t)),
+        };
+        let st = if field == "format" && pair.is_some_and(|e| self.format_retypes(item, e.0)) {
+            Subtype::PbrNormal
+        } else {
+            own.unwrap_or(p.subtype)
         };
         // Note IP3: the picker's rule, for this one texture (its Keep base, its set's shader). A batch (bulk, Copy
         // settings) and the presets leave both to validation.

@@ -812,8 +812,8 @@ pub struct PreviewResult {
     pub normal_len: Vec<NormalLenStats>,
 }
 
-/// Per mip: decode with the engine's decoder and measure |length - 1| of RGB read as `2v - 1` (for BC5, whose blue
-/// is reconstructed, the excess `max(0, x^2 + y^2 - 1)`).
+/// Per mip: decode with the engine's decoder and measure |length - 1| of RGB read as `2v - 1` (for BC5 and RG8, whose
+/// blue is reconstructed, the excess `max(0, x^2 + y^2 - 1)`).
 fn normal_lengths(dds_bytes: &[u8], levels: usize) -> Vec<NormalLenStats> {
     let unmeasured = NormalLenStats {
         mean_err: f64::NAN,
@@ -822,7 +822,10 @@ fn normal_lengths(dds_bytes: &[u8], levels: usize) -> Vec<NormalLenStats> {
     let Ok(f) = read_dds(dds_bytes) else {
         return vec![unmeasured; levels];
     };
-    let bc5 = matches!(f.format.as_format(), Some((Format::Bc5, _)));
+    let two_channel = f
+        .format
+        .as_format()
+        .is_some_and(|(x, _)| crate::config::stores_two_channels(x));
     f.levels
         .iter()
         .map(|(w, h, r)| decode_level(f.format, *w, *h, &f.data[r.clone()]))
@@ -833,7 +836,7 @@ fn normal_lengths(dds_bytes: &[u8], levels: usize) -> Vec<NormalLenStats> {
             let (mut sum, mut max) = (0f64, 0f64);
             for q in &px {
                 let v = |i: usize| q[i] as f64 / 255.0 * 2.0 - 1.0;
-                let e = if bc5 {
+                let e = if two_channel {
                     (v(0) * v(0) + v(1) * v(1) - 1.0).max(0.0)
                 } else {
                     ((v(0) * v(0) + v(1) * v(1) + v(2) * v(2)).sqrt() - 1.0).abs()
