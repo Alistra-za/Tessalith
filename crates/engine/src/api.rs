@@ -5173,40 +5173,44 @@ fn kept_warnings(
 /// the recorded one. Pass two can select the same profile after pass one's source-channel choice changed, so the
 /// profile hash alone does not identify the pack. A job without `pack`, and a record that holds no `pack.*` key
 /// (written before the labels existed), have nothing to compare and return true (Note NW5).
+///
+/// A label is never parsed: `source:1-a.png:R` is an inverted `a.png` or a plain `1-a.png`. The job's labels are made
+/// again with the names the record has for the same sources, which `currency_with` has matched one to one in order.
 pub(crate) fn pack_identity_matches(entry: &ManifestEntry, job: &ResolvedJob) -> bool {
-    if job.pack.is_none() {
+    let Some(pk) = &job.pack else {
         return true;
-    }
+    };
     let Some(recorded) = entry.raw["provenance"].as_object() else {
         return true;
     };
-    let mut expected = job
-        .provenance
-        .iter()
-        .filter(|(k, _)| k.starts_with("pack."));
     let count = recorded.keys().filter(|k| k.starts_with("pack.")).count();
-    count == 0
-        || expected.clone().count() == count
-            && expected.all(|(key, label)| {
-                recorded
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .is_some_and(|rec| same_pick(rec, &label.to_string()))
-            })
-}
-
-/// Two `source:[1-]<file>:<channel>` labels name the same pick when their inversion and channel agree; any other
-/// label (a fill or default) must be equal.
-fn same_pick(a: &str, b: &str) -> bool {
-    fn pick(l: &str) -> Option<(bool, Option<&str>)> {
-        l.strip_prefix("source:")
-            .map(|r| (r.starts_with("1-"), r.rsplit(':').next()))
+    if count == 0 {
+        return true;
     }
-    match (pick(a), pick(b)) {
-        (Some(x), Some(y)) => x == y,
-        (None, None) => a == b,
-        _ => false,
-    }
+    let recorded_path = |path: &Path| {
+        let i = pk.sources.iter().position(|s| s.path == path)?;
+        let mut sources = entry.sources.iter().filter(|r| r.bake.is_none());
+        sources.nth(i).map(|r| PathBuf::from(&r.path))
+    };
+    let mut expected = 0;
+    let same = ["r", "g", "b", "a"]
+        .iter()
+        .zip(&pk.channels)
+        .all(|(ch, c)| {
+            let mut c = c.clone();
+            if let pack::ChannelSource::Source { path, .. } = &mut c {
+                if let Some(p) = recorded_path(path) {
+                    *path = p;
+                }
+            }
+            let Some(label) = c.provenance(pk.gray) else {
+                return true;
+            };
+            expected += 1;
+            recorded.get(&format!("pack.{ch}")).and_then(Value::as_str)
+                == Some(label.to_string().as_str())
+        });
+    same && expected == count
 }
 
 /// The listed form of a kept output: why, and the hash seen there when it could be read.

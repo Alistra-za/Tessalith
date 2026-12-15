@@ -545,3 +545,67 @@ fn renaming_a_packed_source_keeps_its_output_current() {
     let (s, _) = convert(d.path(), "out", false, OnExisting::IfChanged);
     assert_eq!((s.up_to_date, s.converted), (1, 0), "{s:?}");
 }
+
+/// The label of the packed output's channel `ch` in its manifest record, rewritten by `edit`.
+fn edit_pack_label(d: &Path, ch: &str, edit: impl Fn(&str) -> String) {
+    let manifest = Manifest::at(&d.join("out"));
+    let mut rec = records(&d.join("out"))[PACKED].clone();
+    let label = rec["provenance"][ch]
+        .as_str()
+        .expect("the label")
+        .to_string();
+    rec["provenance"][ch] = edit(&label).into();
+    let mut lines = std::fs::read_to_string(manifest.path()).unwrap();
+    lines.push_str(&rec.to_string());
+    lines.push('\n');
+    std::fs::write(manifest.path(), lines).unwrap();
+}
+
+/// Note NW5: a source whose own name begins with `1-` is not an inversion, in the record or in the job, with and
+/// without validation. A recorded inversion that the job does not make, or the other way round, is still a changed
+/// pick, also under such a name.
+#[test]
+fn a_pack_source_named_like_an_inversion_is_read_by_its_name() {
+    // A roughness feeds R as it is, a glossiness inverted.
+    for (role, inverted) in [("roughness", false), ("glossiness", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let plain = format!("iron_{role}.png");
+        let odd = format!("1-{plain}");
+        put(d.path(), &plain, rgb64());
+        let convert = |validate| run(request(d.path(), "out", validate, OnExisting::IfChanged)).0;
+        assert_eq!(convert(false).converted, 1, "{role}");
+        let label = |name: &str| {
+            let rec = &records(&d.path().join("out"))[PACKED];
+            let l = rec["provenance"]["pack.r"].as_str().unwrap().to_string();
+            let want = format!("source:{}{name}:", if inverted { "1-" } else { "" });
+            assert!(l.starts_with(&want), "premise: {l}");
+        };
+        label(&plain);
+        // The alias keeps the set's and the output's name.
+        let from = d.path().join("in/textures/a");
+        std::fs::rename(from.join(&plain), from.join(&odd)).unwrap();
+        std::fs::write(
+            d.path().join("in/sdc.toml"),
+            format!("[inputs.\"textures/a/{odd}\"]\nas = \"textures/a/{plain}\"\n"),
+        )
+        .unwrap();
+        for validate in [false, true] {
+            let s = convert(validate);
+            assert_eq!(
+                (s.up_to_date, s.converted, s.checked),
+                (1, 0, u32::from(validate)),
+                "{role}, renamed, validate {validate}: {s:?}"
+            );
+        }
+        // Written again under the new name, the record's own label holds it.
+        let s = run(request(d.path(), "out", false, OnExisting::Reencode)).0;
+        assert_eq!(s.converted, 1);
+        label(&odd);
+        assert_eq!(convert(false).up_to_date, 1, "{role}, recorded");
+        edit_pack_label(d.path(), "pack.r", |l| match inverted {
+            true => l.replacen("source:1-", "source:", 1),
+            false => l.replacen("source:", "source:1-", 1),
+        });
+        assert_eq!(convert(false).converted, 1, "{role}: a changed inversion");
+    }
+}
