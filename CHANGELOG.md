@@ -23,6 +23,26 @@
 - A complex material `_m` with parallax set on but no alpha in its source now keeps alpha exactly 0 at every mip.
 - Cubemap mirror and 90-degree turns now move every texel exactly, so a thin bright line or a single hot pixel no longer softens. A cubemap that sets mirror or a turn of 90, 180 or 270 degrees counts as an older encode, like every cubemap (see the cubemap blur entry), and is kept until you run `sdc convert <project> --recursive --on-existing if-changed --ev --property cubemap`.
 - The inspector's line for a skipped preset file, and the hover that names it, no longer start with "preset parse error".
+- When two sets share a slot through a third that also has its own file there, all of them now read the file the middle set shares, as its own JSON entry says; before, the far set got the middle set's own file. A project that already has such a chain can change on its next export without any edit: the PGPatcher JSON, skin and XPMF files can name the other texture, the shared texture can move to another PBR folder, and a roughness map can be baked again from the other normal. The middle set's own file is still exported, and old files stay on disk.
+- Moving, sharing, removing or clearing a texture that belongs to such a chain of shares now waits for the running plan and says so. After a failed plan you can still clear a share. Simple sharing between two sets doesn't wait for this.
+- If you undo a format fix that Tessalith made as its own undo step, it now stays undone, and Redo still works. Tessalith checks the texture again when you change its type, format or DDS tag, or reopen the project.
+- **Problems** has a **Mark n shown as intended** button that marks every markable row in the filtered list as one undo step. Rows of a hidden kind are left out. It takes a mouse click, never a key.
+- When a blocking warning is fixed by a setting, such as the channel guard's **A** on an `_m`, the texture's *Undecided* box has a **Go to** button for that setting, and the group it sits in gets a red dot.
+- **Treat as DirectX** on a single texture now writes DirectX, so it also wins over a preset or rule that says OpenGL. Before, it only cleared the texture's own setting. A DirectX you set shows as "Green: DirectX (set here)" with **Clear**.
+- **Copy settings** can copy the green convention (**Green**) when the source texture sets its own.
+- The bulk **Effort** row works on mixed formats: **Fast**, **Default** and **Max** write each texture's own setting in one undo step. BC1 has no Max and is skipped there.
+- The bulk and Presets **Format** lists show the plain format name, the Presets window has a **DDS tag** row, and every cubemap setting has its **?** help.
+- Ticking **Multilayer** now replaces a black coat colour and a coat strength of 0, and fills an unset coat roughness and specular level, so the coat shows. A roughness or specular level of 0 that you set stays. Ticking a feature never overwrites a stored value it can't read.
+- A slot link or a cleared slot with no row in the set editor, such as the cubemap's slot 5, now has its own line with **Unlink** or **Restore**.
+- **Copy JSON settings** no longer copies PGPatcher's disabled switch.
+- Dropping a texture on a caption of the empty-slot strip now puts it in the strip's card, not in the card underneath.
+- Dragging files from Explorer over a set card no longer shows the empty-slot strip, because a set card can't take them. A drop there still opens the files' folder.
+- Pressing Enter or Space on a menu entry now closes the menu, as a click does.
+- In the light theme, disabled text is easier to read and text boxes have a visible edge in every view. Text boxes in Meshes keep their old look.
+- Review now lists a JSON path that is a link as a link even when the file behind it already has the right content, because the export never writes through a link.
+- When a helper you assigned is larger than its colour map, the colour map is enlarged to match, and that is now a warning (`FILL-COLOUR-UPSCALED`) instead of a quiet note. The file itself is the same.
+- With Also export, a run without `--ev` now keeps a Vanilla copy when it keeps the older PBR file it was copied from; before, it encoded the Vanilla file again. A Vanilla file you changed by hand is still listed as not written.
+- `sdc dilate` now fills a file with no known suffix, such as `rock.png` or `rock_x.png`, as colour instead of raw data. The new `--kind colour|normal|data` sets the kind for every input, and the output line says how each file was filled.
 
 ## 3.4.1
 

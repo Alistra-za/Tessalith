@@ -5188,7 +5188,7 @@ mod tests {
     }
 
     /// The real pin of Task 7 (the kittest's OS position is egui's pointer): with files from Explorer, the card under the
-    /// OS cursor shows the strip, and the card under egui's stale pointer does not.
+    /// OS cursor takes the drag (its outline; no strip, Note NS5), and the card under egui's stale pointer does not.
     #[test]
     fn files_from_explorer_place_the_strip_by_the_os_cursor() {
         // Two cards, A above B, as `draw` stacks them.
