@@ -42,6 +42,8 @@ pub struct BulkState {
     pub kind: Option<SlotKind>,
     /// The last apply's result line (F3a D2: skips are reported).
     pub report: Option<String>,
+    /// Note NS10: the Copy step whose queued rows still owe `report` a line, and `report` as the Copy left it.
+    pub(super) copy_report: Option<(String, String)>,
     cache: Option<BulkCache>,
 }
 
@@ -1245,12 +1247,15 @@ fn verdict_beside(
 
 /// Note NS10: the value the deferred Copy row `field` writes on `dest`, read when both plans have landed: the source's
 /// landed profile gives the value (`copy_value`), the destination's landed plan judges it (`verdict_beside`). `Err` is
-/// the reason it is skipped.
+/// the reason it is skipped. `accepted` are the values this drain already wrote to `dest`, which the verdict reads as
+/// landed (a 1-bit alpha write beside the weighting); `locked` is `locked_items`, built once per drain.
 pub(super) fn deferred_value(
     m: &AppModel,
     from: &str,
     dest: &str,
     field: &'static str,
+    accepted: &[(&str, &Value)],
+    locked: &std::collections::BTreeMap<String, String>,
 ) -> Result<Value, String> {
     let p = m.project.as_ref().ok_or(NO_SETTINGS)?;
     let source = m.item(from).and_then(|i| i.job.as_ref());
@@ -1258,24 +1263,30 @@ pub(super) fn deferred_value(
     let job = m
         .item(dest)
         .and_then(|i| i.job.as_ref())
-        .filter(|_| !locked_items(m).contains_key(dest))
+        .filter(|_| !locked.contains_key(dest))
         .ok_or(NO_SETTINGS)?;
-    let one = [(
-        field.to_string(),
-        v,
-        vec![(dest.to_string(), Change::Write)],
-    )];
-    match verdict_beside(m.target, &one, 0, 0, job, facts_of(m, dest)) {
+    let write = |f: &str, v: Value| (f.to_string(), v, vec![(dest.to_string(), Change::Write)]);
+    let mut writes: Vec<CopyWrite> = accepted.iter().map(|&(f, v)| write(f, v.clone())).collect();
+    let i = writes.len();
+    writes.push(write(field, v));
+    match verdict_beside(m.target, &writes, i, 0, job, facts_of(m, dest)) {
         Some(why) => Err(why),
-        None => Ok(one[0].1.clone()),
+        None => Ok(writes.swap_remove(i).1),
     }
 }
 
-/// Note HS8: `job` as the copy's `landed` writes leave it, for judging the field `judged`. Each value is set at its
-/// field's path in the serialised profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is
-/// left out.
-// A copied sub-type projects only `subtype`, not the preset values it brings, so Copy queues BC1/BC3 weighting and
-// 1-bit alpha for the settled plan instead (`Follow::CopyDeferred`, Notes NF4, NS10).
+/// Note NS10: `k`'s own value of the row `f` as Copy settings reads it, to tell a row the user changed since the Copy.
+pub(super) fn own_snapshot(p: &crate::project::ProjectDoc, k: &str, f: &str) -> Value {
+    if is_weighting(f) {
+        return serde_json::json!([p.file_value(k, "encoder.perceptual"), p.file_value(k, f)]);
+    }
+    p.file_value(k, f).unwrap_or(Value::Null)
+}
+
+/// Note HS8: `job` as the copy's `landed` writes leave it. Each value is set at its field's path in the serialised
+/// profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is left out. A copied sub-type
+/// projects only `subtype`, not the preset values it brings, so Copy queues BC1/BC3 weighting and 1-bit alpha for the
+/// settled plan instead (`Follow::CopyDeferred`, Notes NF4, NS10).
 fn projected(job: &ResolvedJob, target: Target, landed: &[(&str, &Value)]) -> ResolvedJob {
     let mut pj = job.clone();
     // Note NH6: project the authored values so an explicit 1-bit-alpha write can replace the layered value.
@@ -1696,10 +1707,12 @@ impl AppModel {
         let queueable =
             |k: &str| self.item(k).is_some_and(|i| i.job.is_some()) && !locked.contains_key(k);
         let mut deferred: Vec<(String, &'static str)> = vec![];
+        let mut queued_rows = std::collections::HashSet::new();
         for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
             for (k, c) in w.2.iter_mut() {
                 if (source_behind || self.plan_behind(k)) && queueable(k) {
                     *c = Change::Skip(QUEUED.to_string());
+                    queued_rows.insert((k.clone(), BC1_WEIGHTING));
                     deferred.push((k.clone(), BC1_WEIGHTING));
                 }
             }
@@ -1731,7 +1744,7 @@ impl AppModel {
             for ((k, c), _) in plan.iter_mut().zip(&typed).filter(|(_, t)| **t) {
                 if queueable(k) {
                     *c = Change::Skip(QUEUED.to_string());
-                    if !deferred.iter().any(|(d, f)| d == k && *f == field) {
+                    if queued_rows.insert((k.clone(), field)) {
                         deferred.push((k.clone(), field));
                     }
                 }
@@ -1763,6 +1776,7 @@ impl AppModel {
                 (g, plan)
             });
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
+        let mut queued_step = None;
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             for (f, v, plan) in &writes {
                 for (k, c) in plan {
@@ -1782,12 +1796,24 @@ impl AppModel {
             if !deferred.is_empty() {
                 let own = m.follow_id("copy");
                 let step = m.follow_key(own);
+                // The rows' own values after the click's writes, so only a later change of the user's is seen.
+                let writes = deferred
+                    .into_iter()
+                    .map(|(k, f)| {
+                        let was = m
+                            .project
+                            .as_ref()
+                            .map_or(Value::Null, |p| own_snapshot(p, &k, f));
+                        (k, f, was)
+                    })
+                    .collect();
                 let queued = super::history::Follow::CopyDeferred {
                     step: step.clone(),
                     source: from.to_string(),
-                    writes: deferred,
+                    writes,
                 };
-                m.follow.push((queued, step));
+                m.follow.push((queued, step.clone()));
+                queued_step = Some(step);
             }
         });
         let refused = std::mem::take(&mut self.batch_refused);
@@ -1799,7 +1825,10 @@ impl AppModel {
             .map(|(f, _, plan)| report(field_label(f), plan))
             .collect();
         lines.extend(green_plan.map(|(_, plan)| report("Green", &plan)));
-        self.bulk.report = Some(lines.join("\n"));
+        let text = lines.join("\n");
+        // Note NS10: the drain adds its refusals to this report only while it is still the one on show.
+        self.bulk.copy_report = queued_step.map(|s| (s, text.clone()));
+        self.bulk.report = Some(text);
     }
 
     /// What Reset all clears: the selected textures, or every member of the selected sets.

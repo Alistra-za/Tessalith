@@ -3799,6 +3799,21 @@ impl AppModel {
                 self.follow.retain(|(f, k)| {
                     *k != merge || matches!(f, history::Follow::CopyDeferred { .. })
                 });
+                // The Copy still has its undo step, so an Undo before the plan lands cancels it, not an older edit.
+                let follow = self.follows_of(Some(&merge));
+                if !follow.is_empty() {
+                    let snapshot = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+                    self.history.push(history::Command {
+                        label: label.into(),
+                        before: snapshot.clone(),
+                        after: snapshot,
+                        merge: Some(merge),
+                        created_file: None,
+                        type_alpha: false,
+                        normal_prunes: Default::default(),
+                        follow,
+                    });
+                }
             }
             return false;
         };
@@ -5557,22 +5572,20 @@ impl AppModel {
             let group = queued.iter().filter(|(_, k)| k == key).map(|(f, _)| f);
             wrote |= self.follow_step(key, group);
         }
-        // Note NS10: like a pin, a Copy's queued rows are written only with the Redo stack empty. They read the landed
-        // plans, so they wait (the next settled plan) while another follow-up wrote, or a plan is still behind a
-        // source or destination.
-        if self.history.redo.is_empty() {
-            for (f, key) in copies {
-                let history::Follow::CopyDeferred { source, writes, .. } = &f else {
-                    continue;
-                };
-                let ready = !wrote
-                    && !self.plan_behind(source)
-                    && !writes.iter().any(|(k, _)| self.plan_behind(k));
-                if ready {
-                    wrote |= self.follow_step(&key, std::iter::once(&f));
-                } else {
-                    self.follow.push((f, key));
-                }
+        // Note NS10: like a pin, a Copy's queued rows are written only with the Redo stack empty (above, they wait in
+        // `held_pins`). They read the landed plans, so they wait for the next settled plan while another follow-up
+        // wrote, or a plan is still behind a source or destination.
+        for (f, key) in copies {
+            let history::Follow::CopyDeferred { source, writes, .. } = &f else {
+                continue;
+            };
+            let ready = !wrote
+                && !self.plan_behind(source)
+                && !writes.iter().any(|(k, ..)| self.plan_behind(k));
+            if ready {
+                wrote |= self.follow_step(&key, std::iter::once(&f));
+            } else {
+                self.follow.push((f, key));
             }
         }
         // Note FO4: one plan for all the writes, not one per texture. Not `replan_after_edit`: the follow-ups finish
@@ -5631,17 +5644,35 @@ impl AppModel {
                     }
                 }
                 history::Follow::CopyDeferred { source, writes, .. } => {
-                    for (dest, field) in writes {
-                        let name = |m: &Self| m.item(dest).map_or(dest.clone(), |i| i.name.clone());
-                        match bulk::deferred_value(self, source, dest, field) {
-                            Err(why) => skips.push(format!(
-                                "{}: not written to {}: {why}",
-                                bulk::field_label(field),
-                                name(self)
-                            )),
+                    let locked = sets::locked_items(self);
+                    // 1-bit alpha first: the weighting is judged with the alpha this drain wrote.
+                    let mut rows: Vec<_> = writes.iter().collect();
+                    rows.sort_by_key(|(_, field, _)| *field != "encoder.bc1_alpha");
+                    let mut accepted: Vec<(&str, &'static str, serde_json::Value)> = vec![];
+                    for (dest, field, was) in rows {
+                        let skip = |m: &Self, why: &str| {
+                            let name = m.item(dest).map_or(dest.clone(), |i| i.name.clone());
+                            format!("{}: not written to {name}: {why}", bulk::field_label(field))
+                        };
+                        let changed = self
+                            .project
+                            .as_ref()
+                            .is_some_and(|p| bulk::own_snapshot(p, dest, field) != *was);
+                        if changed {
+                            skips.push(skip(self, "skipped, changed since Copy"));
+                            continue;
+                        }
+                        let landed: Vec<(&str, &serde_json::Value)> = accepted
+                            .iter()
+                            .filter(|a| a.0 == dest)
+                            .map(|a| (a.1, &a.2))
+                            .collect();
+                        match bulk::deferred_value(self, source, dest, field, &landed, &locked) {
+                            Err(why) => skips.push(skip(self, &why)),
                             Ok(v) => {
                                 label.get_or_insert_with(|| "Copy settings".to_string());
                                 self.write_deferred(dest, field, &v, key);
+                                accepted.push((dest, field, v));
                             }
                         }
                     }
@@ -5668,13 +5699,15 @@ impl AppModel {
             }
         }
         self.batch = false;
-        if !skips.is_empty() {
-            let report = self.bulk.report.get_or_insert_with(String::new);
-            for line in skips {
-                if !report.is_empty() {
-                    report.push('\n');
+        // Note NS10: the refusals go to the Copy's report while it is still the one shown, never into a newer one.
+        for line in skips {
+            self.messages.log(messages::Severity::Info, line.clone());
+            if let Some((step, text)) = self.bulk.copy_report.as_mut() {
+                if step == key && self.bulk.report.as_deref() == Some(text.as_str()) {
+                    text.push('\n');
+                    text.push_str(&line);
+                    self.bulk.report = Some(text.clone());
                 }
-                report.push_str(&line);
             }
         }
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
@@ -5730,7 +5763,21 @@ impl AppModel {
                 return;
             };
             let pick = v.as_str().unwrap_or("");
+            // Note FC8 (CP10): as a click's pick, the settled plan completes it when an own value hid an inherited one.
+            let hides = self.project.as_ref().is_some_and(|p| {
+                p.file_value(dest, "encoder.perceptual") == Some(json!(true))
+                    || p.file_value(dest, field)
+                        .is_some_and(|v| v != json!("linear"))
+            });
             self.write_weighting(dest, (field, pick), &profile, merge.to_string(), false);
+            if hides {
+                let pick = history::Follow::Weighting {
+                    key: dest.to_string(),
+                    row: field,
+                    pick: pick.to_string(),
+                };
+                self.follow.push((pick, merge.to_string()));
+            }
         } else {
             let (k, f, v) = (dest.to_string(), field, v.clone());
             self.edit_docs("Copy settings", None, false, move |p, _| {
@@ -5772,7 +5819,12 @@ impl AppModel {
     fn take_pins(&mut self) -> Vec<(history::Follow, String)> {
         let (pins, rest) = std::mem::take(&mut self.follow)
             .into_iter()
-            .partition(|(f, _)| matches!(f, history::Follow::PresetPin { .. }));
+            .partition(|(f, _)| {
+                matches!(
+                    f,
+                    history::Follow::PresetPin { .. } | history::Follow::CopyDeferred { .. }
+                )
+            });
         self.follow = rest;
         pins
     }
@@ -5800,6 +5852,15 @@ impl AppModel {
             .cloned()
             .or_else(|| self.history.evicted_switch.clone());
         for (f, key) in pins {
+            // Note NS10: a Copy's queued rows go on while the Copy is on the undo stack, and are held with the Redo
+            // stack non-empty; an undone Copy drops them.
+            if matches!(f, history::Follow::CopyDeferred { .. }) {
+                let on_stack = self.history.undo.iter().any(|c| c.follow.contains(&f));
+                if on_stack && !self.follow.iter().any(|(g, _)| *g == f) {
+                    self.follow.push((f, key));
+                }
+                continue;
+            }
             let history::Follow::PresetPin { step, .. } = &f else {
                 continue;
             };
@@ -7269,7 +7330,7 @@ impl AppModel {
             return;
         }
         if save {
-            if self.save().is_err() {
+            if !self.save_for_exit() {
                 return;
             }
         } else {
@@ -7285,6 +7346,21 @@ impl AppModel {
             }
         }
         self.open_folder(root);
+    }
+
+    /// The Save of a close or open question: true when it wrote and the window may go on.
+    /// Note NS10: refused while a Copy's rows wait for the plan, so the window never closes on a document that holds
+    /// the copied type and lacks the weighting.
+    pub fn save_for_exit(&mut self) -> bool {
+        if self
+            .follow
+            .iter()
+            .any(|(f, _)| matches!(f, history::Follow::CopyDeferred { .. }))
+        {
+            self.status_line = "Copy settings is still finishing; save again once it has".into();
+            return false;
+        }
+        self.save().is_ok()
     }
 
     pub fn request_close(&mut self) -> bool {

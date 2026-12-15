@@ -1311,6 +1311,136 @@ fn undo_before_the_plan_settles_drops_the_queued_write() {
     );
 }
 
+const COPY_ROWS: [&str; 3] = ["subtype", "format", BC1_WEIGHTING];
+
+fn copy_rows() -> Vec<String> {
+    COPY_ROWS.iter().map(|f| f.to_string()).collect()
+}
+
+/// Fix round 1 (C1): Save from the close or open question is refused while a Copy's rows are queued, so the window
+/// never closes on a document that holds the copied type and lacks the weighting.
+#[test]
+fn save_waits_for_a_queued_copy() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &copy_rows());
+    assert!(m.busy(), "premise: the plan is out");
+    assert!(!m.save_for_exit(), "refused while the rows are queued");
+    assert!(
+        m.status_line.contains("Copy settings is still finishing"),
+        "{}",
+        m.status_line
+    );
+    idle(&mut m);
+    assert!(m.save_for_exit());
+    let doc: toml::Value =
+        toml::from_str(&std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap())
+            .unwrap();
+    assert_eq!(
+        doc["files"][ODD]["encoder"]["bc1_weights"].as_str(),
+        Some("channel")
+    );
+}
+
+/// Fix round 1 (I1): undoing a later edit leaves the Copy on the undo stack, so its queued rows stay queued.
+#[test]
+fn undoing_a_later_edit_keeps_the_queued_copy() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &copy_rows());
+    m.set_field(LEAF, "alpha.policy", json!("data"));
+    assert_eq!(m.history.undo.len(), steps + 2, "premise: a later step");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(profile(&m, ODD).subtype, Subtype::Rmaos);
+    assert_eq!(own(&m, ODD), (None, None), "held while Redo is not empty");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(own(&m, ODD), (None, Some(json!("channel"))));
+}
+
+/// Fix round 1 (I1): a Copy that writes nothing at the click still has its undo step, so an Undo before the plan lands
+/// cancels the queued Copy and never the older edit.
+#[test]
+fn undo_cancels_a_weighting_only_copy_not_the_older_edit() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    as_packed(&mut m, ODD, Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.busy(), "premise: the source's plan is out");
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.to_string()]);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(
+        own(&m, ROCK).1,
+        Some(json!("channel")),
+        "the older edit stays"
+    );
+    assert_eq!(own(&m, ODD), (None, None), "the Copy is cancelled");
+}
+
+/// Fix round 1 (I2): the weighting is judged with the 1-bit alpha write the same drain accepted. A BC1 `_rmaos` with
+/// 1-bit alpha off, copied onto a BC1 destination whose own flag is on, takes Channel with the alpha turned off.
+#[test]
+fn the_drain_judges_weighting_with_the_alpha_it_writes() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, "encoder.bc1_alpha", json!(false));
+    idle(&mut m);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    as_format(&mut m, ODD, Format::Bc1);
+    m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    assert!(
+        profile(&m, ODD).bc1_one_bit_alpha(),
+        "premise: 1-bit alpha on"
+    );
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string()],
+        &[
+            "subtype".to_string(),
+            "format".to_string(),
+            "encoder.bc1_alpha".to_string(),
+            BC1_WEIGHTING.to_string(),
+        ],
+    );
+    idle(&mut m);
+    let p = profile(&m, ODD);
+    assert!(!p.bc1_one_bit_alpha(), "the alpha write landed");
+    assert_eq!(own(&m, ODD).1, Some(json!("channel")));
+    assert_eq!(ignored(&m, ODD), Vec::<String>::new());
+}
+
+/// Fix round 1 (I4): a destination row the user changed after Apply is not overwritten by the queued Copy.
+#[test]
+fn a_queued_row_the_user_changed_since_is_skipped() {
+    assert_rmaos_takes_bc1();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    as_packed(&mut m, ODD, Format::Bc1);
+    m.set_field(ODD, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    assert!(m.busy(), "premise: the source's plan is out");
+    m.apply_copy_settings(ROCK, &[ODD.to_string()], &[BC1_WEIGHTING.to_string()]);
+    m.set_field(ODD, BC1_WEIGHTING, json!("linear"));
+    idle(&mut m);
+    assert_eq!(encode_params(&m, ODD), (false, false), "{:?}", own(&m, ODD));
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(report.contains("changed since Copy"), "{report}");
+}
+
 /// Review minor: the Copy menu and its checklist offer the same rows. A weighting row needs the source's resolved
 /// format, so a texture with no job whose only own value is `perceptual = true` offers nothing to copy.
 #[test]

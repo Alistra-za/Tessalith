@@ -1545,6 +1545,52 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
     }
 }
 
+/// Fix round 1 (I3): a queued Channel pick onto a destination whose own `perceptual = true` sits over the inherited
+/// `true` gets CP10's second pass in the drain: the own flag is written `false`, so the pick encodes.
+#[test]
+fn a_queued_channel_pick_gets_the_second_pass() {
+    use engine::config::{Bc1Weights, ColorTag, Format};
+    use sdc_gui::model::fields::BC1_WEIGHTING;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[defaults.encoder]\nperceptual = true\n",
+        )
+        .unwrap();
+    });
+    decided(&mut m, ROCK, Subtype::Rmaos);
+    decided(&mut m, LEAF, Subtype::Rmaos);
+    m.hold_plan_results = false;
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Remove));
+    for k in [ROCK, LEAF] {
+        m.set_format(k, Format::Bc1, ColorTag::Unorm);
+        assert!(m.wait_idle(Duration::from_secs(60)));
+    }
+    m.project
+        .as_mut()
+        .unwrap()
+        .set_file_value(LEAF, "encoder.perceptual", &json!(true));
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    m.apply_copy_settings(ROCK, &[LEAF.to_string()], &[BC1_WEIGHTING.to_string()]);
+    assert_eq!(weighting_line(&m), queued_line(), "premise: queued");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        (
+            own_of(&m, LEAF, "encoder.perceptual"),
+            own_of(&m, LEAF, BC1_WEIGHTING)
+        ),
+        (Some(json!(false)), Some(json!("channel")))
+    );
+    let p = job_of(&m, LEAF).profile;
+    assert_eq!(
+        (p.encoder.perceptual, p.encoder.bc1_weights),
+        (false, Some(Bc1Weights::Channel))
+    );
+}
+
 /// Note NS10 (NF4, final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
 /// Channel weighted. Its partial has landed, but the follow-up that writes `perceptual = false` waits for the full
 /// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is queued, and writes nothing at the
@@ -1610,13 +1656,21 @@ fn a_copy_from_a_texture_whose_follow_up_waits_is_queued() {
     );
     let (_, full) = collect(&mut m, 0, 1);
     finish(&mut m, full);
-    copy(&mut m);
     assert!(m.wait_idle(Duration::from_secs(60)));
     let p = job_of(&m, ROCK).profile;
     assert_eq!(
         (p.encoder.perceptual, p.encoder.bc1_weights),
         (false, Some(Bc1Weights::Channel)),
-        "the second Copy"
+        "the queued Copies, with no second click"
+    );
+}
+
+/// Note NS10: the drain's refusal of a Channel pick on a 1-bit alpha destination is in the Copy's report.
+fn assert_one_bit_lock_reported(m: &AppModel, when: &str) {
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert!(
+        report.contains("1-bit alpha BC1 keeps the plain or perceptual weights"),
+        "{when}: {report}"
     );
 }
 
@@ -1855,7 +1909,7 @@ fn weighting_line(m: &AppModel) -> String {
 }
 
 /// Note NF4 (re-review item 2): a project on `target` whose user preset `mine` sets `diffuse_encoder` under
-/// `[subtypes.rmaos.encoder]`. rock01 is a BC3 diffuse with its own Channel weighted pick, leaf its own BC1 of
+/// `[subtypes.rmaos.encoder]`. rock01 is a BC3 rmaos map with its own Channel weighted pick, leaf its own BC1 of
 /// another colour type that takes BC1 (returned). `extra` adds files first. Plans run through, then results are held.
 fn copy_type_fixture(
     dir: &Path,
@@ -1907,7 +1961,7 @@ fn copy_type_fixture(
     assert!(
         allowed(Subtype::Rmaos).contains(&(Format::Bc1, ColorTag::Unorm))
             && allowed(Subtype::Rmaos).contains(&(Format::Bc3, ColorTag::Unorm)),
-        "premise: diffuse takes BC1 and BC3"
+        "premise: rmaos map takes BC1 and BC3"
     );
     let other = OTHER_TYPES
         .into_iter()
@@ -1968,11 +2022,11 @@ fn queued_line() -> String {
     "BC1/BC3 weighting: written to 1 of 1 once the plan finished".to_string()
 }
 
-/// Note NS10 (NF4, CODING_STANDARDS B3b): Copying Texture type (diffuse, from a BC3 source) and Channel weighted onto
+/// Note NS10 (NF4, CODING_STANDARDS B3b): Copying Texture type (rmaos map, from a BC3 source) and Channel weighted onto
 /// a BC1 texture of another type writes the type at the click and queues the weighting. The partial shows the
-/// destination as a diffuse with neither weighting key. The full plan then writes Channel weighted when the new type's
+/// destination as an rmaos map with neither weighting key. The full plan then writes Channel weighted when the new type's
 /// preset takes it (no preset change), and skips it when the preset turns on 1-bit alpha (`bc1_alpha = true` for
-/// diffuses), with the lock in the report; no ignored-setting Note either way.
+/// rmaos maps), with the lock in the report; no ignored-setting Note either way.
 #[test]
 fn a_copied_type_writes_the_weighting_once_the_plan_lands() {
     use engine::config::{Format, Target};
@@ -2022,7 +2076,7 @@ fn a_copied_type_writes_the_weighting_once_the_plan_lands() {
 
 /// Note NS10 (NF4, CODING_STANDARDS B3b): on Community Shaders, leaf sits in a set with a fuzz map, so its type change
 /// makes the fast re-plan ask for a full plan (Fuzz-19). The queue does not depend on that: the full plan alone shows
-/// leaf a 1-bit-alpha diffuse, where the queued Channel pick is skipped, with no own pick and no ignored-setting Note.
+/// leaf a 1-bit-alphan rmaos map, where the queued Channel pick is skipped, with no own pick and no ignored-setting Note.
 #[test]
 fn a_copied_type_waits_for_the_full_plan_when_only_it_lands() {
     use engine::config::{Format, Target};
@@ -2050,9 +2104,10 @@ fn a_copied_type_waits_for_the_full_plan_when_only_it_lands() {
         "the full plan"
     );
     assert_eq!(weighting_line(&m), queued_line(), "the full plan");
+    assert_one_bit_lock_reported(&m, "the full plan");
 }
 
-/// Note NS10 (NF4, the Perceptual case): the user preset turns on Perceptual for diffuses, and rock01's Channel
+/// Note NS10 (NF4, the Perceptual case): the user preset turns on Perceptual for rmaos maps, and rock01's Channel
 /// weighted pick carries its own `perceptual = false`. Copying Texture type, Format (BC3) and Channel weighted onto
 /// leaf writes the type and the format at the click, so leaf has neither weighting key (no `perceptual = false`
 /// either) on the fast re-plan; the full plan then writes the pick with its `perceptual = false`. The copy is one
@@ -2138,12 +2193,13 @@ fn a_copied_type_queues_instead_of_an_earlier_lock_reason() {
         (Format::Bc1, None, false),
         "the full plan"
     );
+    assert_one_bit_lock_reported(&m, "the full plan");
 }
 
 const STONE: &str = "landscape/stone.png";
 const BC1_WEIGHTING_FIELD: &str = sdc_gui::model::fields::BC1_WEIGHTING;
 
-/// `copy_type_fixture` (no preset change) plus stone, its own opaque BC1 diffuse (the source's type) with no
+/// `copy_type_fixture` (no preset change) plus stone, its own opaque BC1 rmaos map (the source's type) with no
 /// weighting pick, and leaf's other type (returned). Plans run through; results are not held.
 fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
     use engine::config::{ColorTag, Format, Target};
@@ -2173,8 +2229,8 @@ fn copy_type_fixture_with_stone(dir: &Path) -> (AppModel, Subtype) {
 }
 
 /// Note NS10 (NF4, round 5): stone's type change to leaf's other type is still planning (its results held, so stone's
-/// landed profile still says diffuse) when rock01's diffuse and Channel weighted are copied onto it. The copy changes
-/// stone's document type back, so the weighting is queued; once the plans land stone is a diffuse with Channel
+/// landed profile still says rmaos map) when rock01's rmaos map and Channel weighted are copied onto it. The copy changes
+/// stone's document type back, so the weighting is queued; once the plans land stone is an rmaos map with Channel
 /// weighted written.
 #[test]
 fn a_copy_over_a_pending_type_edit_queues_by_the_document() {
@@ -2232,11 +2288,11 @@ fn a_copy_of_a_pending_type_edit_writes_the_weighting_when_it_lands() {
     assert!(encodes_channel(&m, STONE), "written once the plans landed");
 }
 
-/// Note NS10 (NF4, final review 1, the reviewer's case): leaf's change to diffuse, whose preset turns on 1-bit alpha,
-/// is still planning when rock01's diffuse and Channel weighted are copied onto it. The type is no change for leaf's
+/// Note NS10 (NF4, final review 1, the reviewer's case): leaf's change to rmaos map, whose preset turns on 1-bit alpha,
+/// is still planning when rock01's rmaos map and Channel weighted are copied onto it. The type is no change for leaf's
 /// document, so only the plan's state decides: with both results out, or with the fast re-plan asking for a full plan
 /// (Community Shaders, a fuzz map in leaf's set), leaf's landed plan is the old type's, so the weighting is queued;
-/// once the plans land the 1-bit lock skips it. Every way, the settled plan shows leaf a 1-bit diffuse with no own
+/// once the plans land the 1-bit lock skips it. Every way, the settled plan shows leaf a 1-bit rmaos map with no own
 /// pick and no ignored-setting Note.
 #[test]
 fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
@@ -2277,6 +2333,7 @@ fn a_copy_onto_a_pending_type_edit_decides_from_a_current_plan_only() {
             (Format::Bc1, None, false),
             "{window}: the settled plan"
         );
+        assert_one_bit_lock_reported(&m, window);
     }
 }
 
@@ -2319,7 +2376,7 @@ fn a_copy_from_a_pending_weighting_pick_waits_for_its_plan() {
     }
 }
 
-/// `copy_type_fixture` (rock01 a BC3 diffuse owning Channel weighted) plus stone and wall, opaque BC1 diffuses; stone
+/// `copy_type_fixture` (rock01 a BC3 rmaos map owning Channel weighted) plus stone and wall, opaque BC1 rmaos maps; stone
 /// owns Channel weighted too, wall has no pick. Plans run through, then results are held.
 fn channel_trio(dir: &Path) -> AppModel {
     use engine::config::{ColorTag, Format, Target};
@@ -2406,7 +2463,7 @@ fn encodes_channel(m: &AppModel, k: &str) -> bool {
 }
 
 /// Note NS10 (NF4, follow-up): one Copy of Texture type and Channel weighted onto leaf (another type) and stone
-/// (already a diffuse): only leaf's type changes, so only leaf's weighting is queued; stone's is written at the click.
+/// (already an rmaos map): only leaf's type changes, so only leaf's weighting is queued; stone's is written at the click.
 #[test]
 fn a_copy_queues_the_weighting_only_where_the_type_changes() {
     let d = tempfile::tempdir().unwrap();
