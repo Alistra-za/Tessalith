@@ -402,12 +402,15 @@ struct ReadAsTarget {
     output: PathBuf,
 }
 
-fn read_as_target(
-    f: &InputFile,
-    root: &Path,
-    output_root: &Path,
-    alias: &str,
-) -> Result<ReadAsTarget, String> {
+/// Whether the engine refuses `alias` for the file at project-relative path `rel` whatever the other files are named:
+/// the part of `read_as_target` that needs no folder. The GUI uses it to find the alias in use (Note NW3).
+pub fn read_as_refused(alias: &str, rel: &str) -> bool {
+    let ext = Path::new(rel).extension().unwrap_or_default();
+    read_as_path(alias, &ext.to_string_lossy()).is_err()
+}
+
+/// `alias` as a '/'-separated path with the file's own extension `real_ext`, or why it names no place for the file.
+fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
     use std::path::Component;
     let alias = alias.trim().replace('\\', "/");
     let alias = alias.trim_start_matches("./");
@@ -424,21 +427,26 @@ fn read_as_target(
     {
         return Err("an alias cannot leave the folder holding sdc.toml (..)".into());
     }
-    let real_ext = f
-        .path
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let typed_ext = ext_lower(as_path);
-    let with_ext = if typed_ext == real_ext.to_ascii_lowercase() {
-        alias.to_string()
+    if typed_ext == real_ext.to_ascii_lowercase() {
+        Ok(alias.to_string())
     } else if typed_ext == "dds" || IMAGE_EXTS.contains(&typed_ext.as_str()) {
-        return Err(format!(
+        Err(format!(
             "an alias keeps the file's own extension (.{real_ext}, not .{typed_ext})"
-        ));
+        ))
     } else {
-        format!("{alias}.{real_ext}")
-    };
+        Ok(format!("{alias}.{real_ext}"))
+    }
+}
+
+fn read_as_target(
+    f: &InputFile,
+    root: &Path,
+    output_root: &Path,
+    alias: &str,
+) -> Result<ReadAsTarget, String> {
+    let real_ext = f.path.extension().unwrap_or_default();
+    let with_ext = read_as_path(alias, &real_ext.to_string_lossy())?;
     // The folder the file was found in: its path less the components of its rel.
     let mut found_in = crate::overrides::absolute_or_same(&f.path);
     for _ in f.rel.components() {

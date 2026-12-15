@@ -1822,3 +1822,75 @@ fn clearing_aliases_that_form_a_chain_moves_both_sets_at_once() {
     assert_eq!(level(&m, "landscape/c"), None);
     undo_restores(&mut m, before);
 }
+
+/// Two `[inputs]` keys on rock's diffuse, the exact one first in the file; the engine's order is the keys' own.
+fn two_keys_on_rock(dir: &Path, stem_alias: &str) -> AppModel {
+    let mut m = pbr_opened(dir);
+    let keys = format!(
+        "\n[inputs.\"landscape/rock01.png\"]\nas = \"landscape/b.png\"\n\n[inputs.\"landscape/rock01\"]\nas = \"{stem_alias}\"\n"
+    );
+    m.edit_docs("two keys", None, true, |p, _| {
+        let text = p.text() + &keys;
+        p.restore(&text);
+    });
+    idle(&mut m);
+    m
+}
+
+/// The name the engine read rock's diffuse under in the last plan.
+fn engine_reads(m: &AppModel) -> String {
+    m.item(ROCK)
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .game_path
+        .clone()
+}
+
+/// Note NW3: with two `[inputs]` keys on one file the GUI shows the alias the engine used (the first valid one in key
+/// order), Clear removes both keys, and the set's settings return to its own id from the alias in use.
+#[test]
+fn the_gui_reads_and_clears_the_alias_the_engine_chose() {
+    // The second alias changes the extension, which the engine refuses, so there the exact key's alias is in use.
+    for (stem_alias, used) in [("landscape/a.png", "a"), ("landscape/a.tga", "b")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_keys_on_rock(d.path(), stem_alias);
+        let used = format!("landscape/{used}");
+        assert!(
+            engine_reads(&m).ends_with(&format!("{used}.png")),
+            "premise: {}",
+            engine_reads(&m)
+        );
+        assert_eq!(m.read_as_of(ROCK), Some(format!("{used}.png")));
+        assert_eq!(set_id_of(&m, ROCK), used);
+        set_level(&mut m, &used, 0.5);
+        assert!(m.clear_input_alias(&[ROCK.into()]));
+        idle(&mut m);
+        assert!(
+            !project_text(&m).contains("[inputs"),
+            "{}",
+            project_text(&m)
+        );
+        assert!(engine_reads(&m).ends_with("landscape/rock01.png"));
+        assert_eq!(level(&m, "landscape/rock01"), Some(0.5));
+        assert_eq!(level(&m, &used), None);
+    }
+}
+
+/// Note NW3: a new alias is written where the engine reads it, not on the key it refuses.
+#[test]
+fn a_new_alias_on_a_file_with_two_keys_takes_effect() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_keys_on_rock(d.path(), "landscape/a.png");
+    m.edit_docs("alias", None, true, |p, _| {
+        p.set_read_as(ROCK, Some("landscape/c.png"))
+    });
+    idle(&mut m);
+    assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/c.png"));
+    assert!(
+        engine_reads(&m).ends_with("landscape/c.png"),
+        "{}",
+        engine_reads(&m)
+    );
+}

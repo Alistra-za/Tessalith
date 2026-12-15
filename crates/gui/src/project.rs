@@ -427,27 +427,19 @@ pub(crate) fn set_value(t: &mut dyn TableLike, key: &str, mut v: Value) {
     }
 }
 
-/// The spelling `key` has in `t`: an exact match, else a case-insensitive one, else one without the extension (the
-/// engine matches `[files]` keys that way, so a GUI write must reuse a hand-written `Landscape/Rock01_N.png` or
-/// `Landscape/Rock01_N` rather than add a twin).
-pub(crate) fn find_key(t: &dyn TableLike, key: &str) -> Option<String> {
-    find_key_walking(t, key, || {})
-}
-
-/// `find_key` over `[files]`: each pass that compares every key counts as a walk (tests, Note JS7 N8-s).
+/// The spelling `key` has in `[files]`: an exact match, else a case-insensitive one, else one without the extension
+/// (the engine matches `[files]` keys that way, so a GUI write must reuse a hand-written `Landscape/Rock01_N.png` or
+/// `Landscape/Rock01_N` rather than add a twin). Each pass that compares every key counts as a walk (tests, Note JS7
+/// N8-s).
 fn find_file_key(files: &dyn TableLike, key: &str) -> Option<String> {
-    find_key_walking(files, key, walked)
-}
-
-/// `find_key`, calling `walk` before each pass over every key of `t`.
-fn find_key_walking(t: &dyn TableLike, key: &str, walk: fn()) -> Option<String> {
-    if t.contains_key(key) {
+    if files.contains_key(key) {
         return Some(key.to_owned());
     }
     let lower = key.to_lowercase();
     let by = |want: &str| {
-        walk();
-        t.iter()
+        walked();
+        files
+            .iter()
             .map(|(k, _)| k)
             .find(|k| k.to_lowercase() == want)
             .map(str::to_owned)
@@ -1103,22 +1095,32 @@ impl ProjectDoc {
         }
     }
 
-    /// The spelling of file `key`'s entry in `[inputs]`: `key` in any case, or without its extension.
-    fn read_as_key(&self, key: &str) -> Option<String> {
-        let t = self.f.doc.get("inputs")?.as_table_like()?;
-        find_key(t, key)
+    /// The `[inputs]` entries that name file `key`, matched as the engine matches them and in the order it tries them
+    /// (`discover::apply_read_as`, Note NW3), each with its alias.
+    fn read_as_entries(&self, key: &str) -> Vec<(&str, Option<&str>)> {
+        let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
+            return vec![];
+        };
+        let forms = engine::overrides::KeyForms::of(key);
+        let mut found: Vec<_> = t
+            .iter()
+            .filter(|(k, _)| forms.matches(k))
+            .map(|(k, v)| (k, v.get("as").and_then(Item::as_str)))
+            .collect();
+        found.sort_unstable();
+        found
     }
 
-    /// F3b: the path file `key` is read as (its `[inputs]` alias), if it has one.
+    /// F3b: the path file `key` is read as: the first of its `[inputs]` aliases the engine takes (Note NW3), or the
+    /// first one when it takes none, so a refused alias still shows.
+    // shortcut: an alias refused because another file has that name counts as taken here; upgrade to
+    // `apply_read_as` over the project's files if a file with two keys and such a first alias turns up.
     pub fn read_as(&self, key: &str) -> Option<String> {
-        let name = self.read_as_key(key)?;
-        self.f
-            .doc
-            .get("inputs")?
-            .get(&name)?
-            .get("as")?
-            .as_str()
-            .map(str::to_string)
+        let found = self.read_as_entries(key);
+        let mut aliases = found.iter().filter_map(|(_, a)| *a);
+        let first = aliases.clone().next()?;
+        let used = aliases.find(|a| !engine::discover::read_as_refused(a, key));
+        Some(used.unwrap_or(first).to_string())
     }
 
     /// Every `[inputs]` alias, by the key as written: the table the engine validates all at once.
@@ -1134,12 +1136,17 @@ impl ProjectDoc {
             .collect()
     }
 
-    /// F3b: set file `key`'s alias to `alias`, or with `None` remove its entry (an empty `[inputs]` goes too).
+    /// F3b: set file `key`'s alias to `alias`, on the entry the engine tries first, or with `None` remove every entry
+    /// that names the file (an empty `[inputs]` goes too).
     pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
         if self.read_only() {
             return;
         }
-        let existing = self.read_as_key(key);
+        let existing: Vec<String> = self
+            .read_as_entries(key)
+            .into_iter()
+            .map(|(k, _)| k.to_owned())
+            .collect();
         match alias {
             Some(a) => {
                 let Some(inputs) = sub_table(self.f.doc.as_table_mut(), "inputs", || {
@@ -1149,14 +1156,16 @@ impl ProjectDoc {
                 }) else {
                     return;
                 };
-                let name = existing.unwrap_or_else(|| key.to_owned());
-                let Some(entry) = sub_table(inputs, &name, || Item::Table(Table::new())) else {
+                let name = existing.first().map_or(key, String::as_str);
+                let Some(entry) = sub_table(inputs, name, || Item::Table(Table::new())) else {
                     return;
                 };
                 set_value(entry, "as", Value::from(a));
             }
             None => {
-                let Some(name) = existing else { return };
+                if existing.is_empty() {
+                    return;
+                }
                 let Some(inputs) = self
                     .f
                     .doc
@@ -1165,7 +1174,9 @@ impl ProjectDoc {
                 else {
                     return;
                 };
-                inputs.remove(&name);
+                for name in &existing {
+                    inputs.remove(name);
+                }
                 if inputs.is_empty() {
                     self.f.doc.as_table_mut().remove("inputs");
                 }
