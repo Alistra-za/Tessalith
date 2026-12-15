@@ -3922,7 +3922,8 @@ impl Engine {
                 };
                 drop(admitted);
                 job.source = old.source;
-                job.warnings.extend(c.resized.clone());
+                job.warnings
+                    .extend(c.size_warning(job.profile.subtype).cloned());
                 job.warnings.extend(picks.get(&job.set_key).and_then(|p| {
                     crate::shader::pbr_grass_albedo_note(p, job.profile.subtype, a.corner_err)
                 }));

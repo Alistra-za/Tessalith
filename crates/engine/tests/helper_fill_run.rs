@@ -661,10 +661,85 @@ fn a_larger_helper_raises_fill_colour_upscaled() {
         "{}",
         up[0].message
     );
+    assert!(
+        up[0].message.contains("its helper x_opacity.png"),
+        "{}",
+        up[0].message
+    );
     assert!(j
         .warnings
         .iter()
         .all(|w| w.code != engine::codes::Code::PackSourceResized));
+}
+
+/// Note NS18: the Warning is for the alpha of a colour map, by the sub-type the job has once its filled alpha is
+/// resolved. A `_n` or `_f` enlarged to its helper keeps the Info, and so does a diffuse that a rule on its filled alpha
+/// turns into a `normal`; one turned into another colour type keeps the Warning. Catches a diagnostic chosen before the
+/// filled image is resolved, and one raised for every enlarged target.
+#[test]
+fn an_enlarged_target_that_is_no_colour_map_keeps_the_info() {
+    use engine::codes::Code::{FillColourUpscaled, PackSourceResized};
+    let fills = |helper: &str, t: &str| {
+        format!("[files.\"textures/a/{helper}\"]\nhelper.fills = [\"{t}.a\"]\n")
+    };
+    let ruled = |st: &str| {
+        format!("{OPACITY_ASSIGNED}[[rules]]\nmatch = {{ glob = \"**/x.png\", alpha = \"varying\" }}\nsubtype = \"{st}\"\n")
+    };
+    for (target, helper, text, st, want) in [
+        (
+            "x_n.png",
+            "x_spec",
+            fills("x_spec", "n"),
+            Subtype::Normal,
+            PackSourceResized,
+        ),
+        (
+            "x_f.png",
+            "x_w",
+            fills("x_w", "f"),
+            Subtype::PbrFuzz,
+            PackSourceResized,
+        ),
+        (
+            "x.png",
+            "x_opacity",
+            ruled("normal"),
+            Subtype::Normal,
+            PackSourceResized,
+        ),
+        (
+            "x.png",
+            "x_opacity",
+            ruled("landscape_diffuse"),
+            Subtype::LandscapeDiffuse,
+            FillColourUpscaled,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        rgb(d.path(), target);
+        ImageBuffer::from_fn(128, 128, |x, _| Luma([(x * 2) as u8]))
+            .save(at(d.path(), &format!("{helper}.png")))
+            .unwrap();
+        toml(d.path(), &text);
+        let p = plan(
+            d.path(),
+            Target::Cs,
+            &[
+                "file:**/x_f.png.subtype=pbr_fuzz",
+                "file:**/x_w.png.helper.role=fuzzweight",
+            ],
+        );
+        let j = job(&p, target);
+        assert_eq!(j.profile.subtype, st, "{target}");
+        assert!(j.fill.is_some(), "{target}");
+        let codes: Vec<_> = j
+            .warnings
+            .iter()
+            .map(|w| w.code)
+            .filter(|c| matches!(c, FillColourUpscaled | PackSourceResized))
+            .collect();
+        assert_eq!(codes, [want], "{target} {st:?}");
+    }
 }
 
 /// Smallest red code of mip 0 of a written DDS.

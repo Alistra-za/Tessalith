@@ -2,7 +2,7 @@
 //! decides only from the plain file jobs, the [`AlphaFacts`] and the `helper.*` selectors; packed targets belong to
 //! packing (`pack::recipes_for_sel`).
 use super::{AlphaTarget, FillJob, FillTarget, HelperRole, HelperSel};
-use crate::config::{RawMap, Subtype, Target};
+use crate::config::{Category, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind};
 use crate::group::TextureSet;
 use crate::pack::common_size;
@@ -26,9 +26,21 @@ pub struct FillCandidate {
     pub set_key: String,
     pub target: PathBuf,
     pub fill: FillJob,
-    /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30), or
-    /// `FILL-COLOUR-UPSCALED` when that enlarges the colour target (Note NS18).
+    /// `PACK-SOURCE-RESIZED` when the helper and the target differ in size (an assigned fill; Note FM30).
     pub resized: Option<crate::codes::Warning>,
+    /// `FILL-COLOUR-UPSCALED` when a colour target is the enlarged one (Note NS18).
+    pub upscaled: Option<crate::codes::Warning>,
+}
+
+impl FillCandidate {
+    /// Note NS18: the one size diagnostic of the filled job, by the sub-type `st` it has once its filled image is
+    /// resolved (a rule on the filled alpha can change it).
+    pub fn size_warning(&self, st: Subtype) -> Option<&crate::codes::Warning> {
+        self.upscaled
+            .as_ref()
+            .filter(|_| st.category() == Category::Color)
+            .or(self.resized.as_ref())
+    }
 }
 
 /// The alpha fills of a batch. `used` and `not_used` cover only helpers that had an alpha target: a helper may miss
@@ -103,26 +115,29 @@ struct Helper<'a> {
     targets: Vec<AlphaTarget>,
 }
 
-/// Note NS18: the colour target `output` is enlarged from `from` to `to` to match its helper. It has no Go to: the
+/// Note NS18: the colour target `output` is enlarged from `from` to `to` to match `helper`. It has no Go to: the
 /// helper is chosen in the Helpers dialog, not in a panel field.
 fn colour_upscaled_warning(
     output: &Path,
+    helper: &Path,
     from: (u32, u32),
     to: (u32, u32),
 ) -> crate::codes::Warning {
     crate::codes::Warning::new(
         crate::codes::Code::FillColourUpscaled,
         format!(
-            "{}: the colour map is enlarged from {}x{} to {}x{} to match its helper; use a helper of the colour map's size to keep it sharp.",
+            "{}: the colour map is enlarged from {}x{} to {}x{} to match its helper {}; use a helper of the colour map's size to keep it sharp.",
             name(output),
             from.0,
             from.1,
             to.0,
-            to.1
+            to.1,
+            name(helper)
         ),
     )
     .with_data(serde_json::json!({
         "output": output.to_string_lossy().replace('\\', "/"),
+        "helper": helper.to_string_lossy().replace('\\', "/"),
         "from": [from.0, from.1],
         "to": [to.0, to.1],
     }))
@@ -251,7 +266,7 @@ pub fn plan_fills(
                     invert: h.sel.invert,
                     assigned,
                 };
-                let mut resized = None;
+                let (mut resized, mut upscaled) = (None, None);
                 if hf.size != tf.size {
                     let ((hw, hh), (tw, th)) = (hf.size, tf.size);
                     if !assigned {
@@ -263,11 +278,13 @@ pub fn plan_fills(
                     let j = &mut jobs[ji];
                     match common_size(&[hf.size, tf.size]) {
                         // Note FM30: the smaller of the two is enlarged to the other's size when the load applies
-                        // the fill. Note NS18: an enlarged colour target gets one Warning in place of the Info.
-                        Some(to) if t == AlphaTarget::Diffuse && tf.size != to => {
-                            resized = Some(colour_upscaled_warning(&j.output, tf.size, to));
+                        // the fill.
+                        Some(to) => {
+                            resized = resized_warning(&j.output, &found, to);
+                            upscaled = (t == AlphaTarget::Diffuse && tf.size != to).then(|| {
+                                colour_upscaled_warning(&j.output, &h.f.path, tf.size, to)
+                            });
                         }
-                        Some(to) => resized = resized_warning(&j.output, &found, to),
                         None => {
                             // Ruling 7: the user asked; never silently drop it.
                             j.status = JobStatus::Error {
@@ -292,6 +309,7 @@ pub fn plan_fills(
                     target,
                     fill,
                     resized,
+                    upscaled,
                 });
                 winner.insert(id, h.f.path.clone());
                 landed = true;

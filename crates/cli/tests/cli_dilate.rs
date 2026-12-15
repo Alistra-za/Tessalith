@@ -316,9 +316,12 @@ fn ends_image(d: &Path, name: &str) -> PathBuf {
 fn a_lone_name_is_filled_as_colour() {
     // Step 1: the fixture really is a lone name, which `suggest` leaves without a type when it may wait.
     let none = std::collections::BTreeSet::new();
+    let suffix = engine::group::split_vocab("rock_face")
+        .and_then(|(_, v)| v.canonical())
+        .or_else(|| engine::group::split_suffix("rock_face").1);
     let waiting = engine::suggest::suggest(&engine::suggest::SuggestContext {
         target: engine::config::Target::Vanilla,
-        suffix: None,
+        suffix: suffix.as_deref(),
         game_path: "rock_face",
         set_suffixes: &none,
         alpha: engine::presets::AlphaContent::None,
@@ -384,6 +387,73 @@ fn kind_data_overrides_the_name() {
         2,
         "{out}"
     );
+}
+
+/// Note NS21: a colour fill decodes before it fills. With a mid-grey end (128) beside the white one, a fill that only
+/// encodes gives another value; black and white decode to themselves and cannot show it. `--kind colour` fills a data
+/// name the same way.
+#[test]
+fn a_colour_fill_decodes_the_masked_texels_first() {
+    let d = dir();
+    // The weight of the x = 7 end at each texel, as 0..255 codes.
+    let weights = ends_image(d.path(), "rock_p.png");
+    let mask = s(&d.path().join("rock_matid.png"));
+    let (code, _, err) = run(&[&s(&weights), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let w = read_png(&d.path().join("dilated").join("rock_p.png")).2;
+    let mut codes = [0u16; 8];
+    (codes[0], codes[7]) = (128, 255);
+    let named = d.path().join("rock_face.png");
+    let forced = d.path().join("grey_p.png");
+    write_png(&named, 8, 1, 1, 8, &codes);
+    write_png(&forced, 8, 1, 1, 8, &codes);
+    let (code, _, err) = run(&[&s(&named), "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&[&s(&forced), "--kind", "colour", "--mask", &mask]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("kind from --kind, filled as colour"), "{out}");
+    for name in ["rock_face.png", "grey_p.png"] {
+        let got = read_png(&d.path().join("dilated").join(name)).2;
+        for x in [3usize, 4] {
+            let w = f64::from(w[x]) / 255.0;
+            // The sRGB decode of code 128 is 0.2159, by the standard formula.
+            let linear = (1.0 - w) * 0.2159 + w;
+            let want = 255.0 * (1.055 * linear.powf(1.0 / 2.4) - 0.055);
+            assert!(
+                (f64::from(got[x]) - want).abs() <= 2.0,
+                "{name} texel {x}: got {} want {want:.1}",
+                got[x]
+            );
+        }
+    }
+}
+
+/// Note NS21: the line says what was done. A normal map with one or two channels has no Z to renormalise, so it is
+/// filled as stored and the line says data, with `--kind normal` too; three channels are renormalised.
+#[test]
+fn a_normal_fill_below_three_channels_says_data() {
+    for (channels, want) in [
+        (1u8, "filled as data"),
+        (2, "filled as data"),
+        (3, "filled as normal"),
+    ] {
+        for (name, kind) in [("rock_n.png", None), ("rock_p.png", Some("normal"))] {
+            let d = dir();
+            let src = d.path().join(name);
+            let mut codes = vec![128u16; 8 * usize::from(channels)];
+            codes[0] = 230;
+            write_png(&src, 8, 1, channels, 8, &codes);
+            write_mask(&d.path().join("rock_matid.png"), 8, 1, |x, _| {
+                x == 0 || x == 7
+            });
+            let src = s(&src);
+            let mut args = vec![src.as_str()];
+            args.extend(kind.iter().flat_map(|k| ["--kind", *k]));
+            let (code, out, err) = run(&args);
+            assert_eq!(code, 0, "{err}");
+            assert!(out.contains(want), "{name}, {channels} channels: {out}");
+        }
+    }
 }
 
 #[test]

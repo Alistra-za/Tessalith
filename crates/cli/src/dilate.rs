@@ -461,8 +461,9 @@ fn process(
     let filled = valid.iter().filter(|v| !**v).count();
     let used = match kind {
         Kind::Srgb => "colour",
-        Kind::Normal => "normal",
-        Kind::Data => "data",
+        // Below three channels nothing was renormalised (Note NS21).
+        Kind::Normal if info.channels >= 3 => "normal",
+        _ => "data",
     };
     Ok(Done::Wrote(format!(
         "wrote {}: {what}, filled as {used}, mask {}, filled {filled} of {} texels",

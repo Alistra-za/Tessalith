@@ -786,10 +786,21 @@ fn an_ev_run_copies_the_re_encoded_twin_as_before() {
         let (_d, m, loc) = an_export_with_aged_cup_records();
         let mut req = request(&m, &loc);
         req.ev = ev.clone();
-        let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        let (s, events) = also(req, &spec(&loc, &[AlsoTarget::Vanilla]));
+        let s = s.unwrap();
         let (p, v) = (phase(&s, Phase::Pbr), phase(&s, Phase::Vanilla));
         if ev == engine::ev_scope::EvScope::All {
-            // The twin is encoded again to the same bytes, so its copy is still the file it was.
+            // The twin is encoded again to the same bytes, so its copy is still the file it was: the copy step says so.
+            let copy = format!("Mod Vanilla/{CUP}");
+            let reasons: Vec<_> = events
+                .iter()
+                .filter(|e| e.job.as_deref() == Some(&copy))
+                .filter_map(|e| match &e.kind {
+                    EventKind::FileSkipped { reason, .. } => Some(reason.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasons, ["up to date"], "{s:#?}");
             assert_eq!((p.converted, p.kept_older_encode), (1, 0), "{s:#?}");
             assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
         } else {
@@ -813,14 +824,11 @@ fn a_twin_kept_for_an_older_encode_is_not_copied() {
     assert!(copy.raw.get("copied_from").is_some());
     // The copy's record is the twin's (Note CN33): it holds the PBR job's profile hash.
     assert_eq!(copy.profile_sha256, record(&pbr, f).profile_sha256);
-    // The Vanilla file was written by another encode: its own bytes, its own record's hash.
-    let other = edit_in_place(&van.join(f));
-    let mut vrec: ManifestRecord = serde_json::from_value(copy.raw.clone()).unwrap();
-    vrec.output_sha256 = Some(engine::publish::sha256_hex(&other));
-    vrec.output_stamp = engine::policy::SourceStamp::of(&van.join(f));
-    Manifest::at(&van).append(&vrec).unwrap();
+    age(&van, f);
+    // The twin's record names another encode's hash. Nothing else differs: both files are as they were.
     let mut rec: ManifestRecord = serde_json::from_value(record(&pbr, f).raw).unwrap();
     rec.encode_version = Some("0.9.0".into());
+    rec.output_sha256 = Some(engine::publish::sha256_hex(b"another encode"));
     Manifest::at(&pbr).append(&rec).unwrap();
     let twin = std::fs::read(pbr.join(f)).unwrap();
     let (s, ev) = also(request(&m, &loc), &sp);
