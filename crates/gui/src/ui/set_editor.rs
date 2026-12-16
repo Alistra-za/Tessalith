@@ -1698,8 +1698,9 @@ fn size_text((w, h): (u32, u32)) -> String {
 /// The open size list (Note PA4): the steps of the texture's own size, each size once, by the smallest reduction that
 /// gives it. `now`, the size the plan writes, is the selected one; measured from another slot it can lie below Eighth,
 /// and then it gets an entry of its own. With `now` unknown every step is listed by name, and one is selected only where
-/// `resize` is measured from the texture itself. A value the engine refuses is off with its reason. The pick, when it is
-/// not the current size.
+/// `resize` is measured from the texture itself. A value the engine refuses is off with its reason; while it is the
+/// current one, it is the selected entry, so that None can be picked to end the refusal. The pick, when it is not the
+/// current size.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -1710,10 +1711,12 @@ fn size_options(
     let p = &job.profile;
     let mut picked = None;
     let mut sizes: Vec<(u32, u32)> = vec![];
+    let refused = model.resize_refused(key, p.resize).is_some();
     for (mode, name) in RESIZE_OPTIONS {
         let dims = model.resized_to(key, mode);
         let twin = dims.is_some_and(|d| sizes.contains(&d));
         let on = match (now, dims) {
+            _ if refused => p.resize == mode,
             (Some(now), Some(d)) => d == now && !twin,
             _ => p.resize == mode && p.resize_relative_to == ResizeRelativeTo::Own,
         };

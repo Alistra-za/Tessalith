@@ -659,6 +659,63 @@ fn complex_grass_lists_only_the_sizes_the_engine_takes() {
     assert_eq!(on.as_deref(), Some("None · 64×128"));
 }
 
+/// A refused Half measured from a larger map leaves the grass at its own size, the size None gives: None can still be
+/// picked, which ends the refusal.
+#[test]
+fn a_refused_size_leaves_none_to_be_picked() {
+    use sdc_gui::model::Answer;
+    const GRASS: &str = "plants/g.png";
+    const NEAR: &str = "plants/g_n.png";
+    let d = tempfile::tempdir().unwrap();
+    crate::complex_grass::grass_png(&d.path().join("textures").join(GRASS), 64);
+    image::RgbImage::from_pixel(512, 512, image::Rgb([128, 128, 255]))
+        .save(d.path().join("textures").join(NEAR))
+        .unwrap();
+    let mut m = opened(d.path());
+    m.decide(NEAR, Answer::Subtype(engine::config::Subtype::Normal));
+    idle(&mut m);
+    let set = sdc_gui::model::sets::views(&m)
+        .iter()
+        .find(|v| v.members.iter().any(|k| k == GRASS))
+        .expect("the set")
+        .clone();
+    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass));
+    idle(&mut m);
+    for (f, v) in [
+        ("resize_floor", json!(64)),
+        ("resize_relative_to", json!("slot2")),
+        ("resize", json!("half")),
+    ] {
+        m.set_field(GRASS, f, v);
+        idle(&mut m);
+    }
+    let refused = |m: &AppModel| {
+        let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
+        job.warnings
+            .iter()
+            .any(|w| w.message.contains("at its own size"))
+    };
+    let p = &m.item(GRASS).unwrap().job.as_ref().unwrap().profile;
+    assert_eq!(p.resize_reference, Some((512, 512)), "premise");
+    let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
+    assert!(
+        refused(&m),
+        "premise: {:?} {:?}",
+        job.warnings,
+        job.profile.resize
+    );
+    assert_eq!(planned(&mut m, GRASS), "64×128", "premise");
+    m.select_set(&set.key);
+    let mut h = harness_at(m, 1600.0);
+    assert_eq!(pick(&mut h, "Diffuse size", "None · 64×128"), 1);
+    assert_eq!(own(h.state(), GRASS), Some(json!("none")));
+    assert!(!refused(h.state()));
+    assert_eq!(
+        listed(&mut h, "Diffuse size").1.as_deref(),
+        Some("None · 64×128")
+    );
+}
+
 /// The rows ask the document nothing on a frame where nothing changed: a packed output with no `[files]` entry made each
 /// frame walk every key twice. The reset still follows an edit at once.
 #[test]
