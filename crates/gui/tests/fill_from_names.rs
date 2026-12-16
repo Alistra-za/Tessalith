@@ -203,3 +203,50 @@ fn the_dialog_lists_rows_esc_cancels_and_enter_applies() {
     assert!(mem.contains(&"a/wall_n.png".to_string()));
     assert!(!mem.contains(&"a/wall_g.png".to_string()));
 }
+
+/// Note PB9: a/wall shares its normal from a/brick, whose file is on its way there. Filling a/wall before that plan
+/// lands would leave the line beside the new file, so it waits; then the line fills the slot, and the fill replaces it.
+#[test]
+fn fill_from_names_waits_while_the_lender_gains_a_file() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome, SlotFill};
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("textures/a");
+    for n in ["wall", "brick"] {
+        colour(&a.join(format!("{n}.png")), 90);
+        flat(&a.join(format!("{n}_n.png")));
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.remove_member(SET, "a/wall_n.png").unwrap();
+    idle(&mut m);
+    m.remove_member("a/brick", "a/brick_n.png").unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow(SET, 2, Some("a/brick"))
+    });
+    idle(&mut m);
+    let normal = |m: &AppModel| {
+        let views = set_views(m);
+        let v = views.iter().find(|v| v.id == SET).unwrap();
+        v.slots
+            .get(&SlotKind::Normal)
+            .and_then(SlotFill::item)
+            .map(str::to_string)
+    };
+    assert_eq!(normal(&m), None, "premise: the lender has no normal");
+    assert_eq!(
+        m.drop_choice("a/brick_n.png", "a/brick", DropChoice::Move),
+        DropOutcome::Joined
+    );
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let fill = |m: &mut AppModel| m.fill_from_names(SET, &["a/wall_n.png".into()]);
+    assert_eq!(
+        fill(&mut m),
+        Err("Tessalith is still planning. Try again in a moment.".into())
+    );
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    idle(&mut m);
+    assert_eq!(normal(&m).as_deref(), Some("a/brick_n.png"));
+    assert_eq!(fill(&mut m), Ok(1));
+    idle(&mut m);
+    assert_eq!(normal(&m).as_deref(), Some("a/wall_n.png"));
+}

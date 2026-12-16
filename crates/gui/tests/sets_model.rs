@@ -2378,6 +2378,7 @@ fn moving_a_lent_normal_into_its_borrower_leaves_no_self_borrow() {
     m.edit_docs("t", None, true, |_, s| {
         s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"))
     });
+    idle(&mut m);
     assert_eq!(
         m.drop_choice(&normal, id, DropChoice::Share),
         DropOutcome::Joined
@@ -3680,9 +3681,10 @@ fn every_edit_on_a_borrow_chain_waits_for_the_plan() {
     reads_rock02(&m, "landscape/leaf");
 }
 
-/// Note NS15: rock02 lends to leaf and neither is on a chain, so no take-out waits for a plan.
+/// Note PB9: rock02 lends to leaf and neither is on a chain; a take-out waits for the plan all the same, and leaf
+/// follows the file after it.
 #[test]
-fn a_one_hop_lender_never_waits_for_the_plan() {
+fn a_one_hop_lender_waits_for_the_plan() {
     for (what, edit) in TAKE_OUTS {
         let d = tempfile::tempdir().unwrap();
         let mut m = rock02_opened(d.path(), false, true);
@@ -3695,8 +3697,10 @@ fn a_one_hop_lender_never_waits_for_the_plan() {
             p.set_file_value(&normal, "subtype", &json!("normal"))
         });
         assert!(m.full_plan_pending(), "premise: no plan in between");
-        assert_eq!(edit(&mut m, "landscape/rock02", &n02), None, "{what}");
-        idle(&mut m);
+        assert!(
+            waits_then_runs(&mut m, |m| edit(m, "landscape/rock02", &n02)),
+            "{what}"
+        );
         assert_eq!(normal_of(&m, "landscape/leaf"), Some(n02), "{what}");
     }
 }
@@ -3824,8 +3828,7 @@ fn every_edit_of_a_chains_borrow_lines_waits_for_the_plan() {
 
 /// Note NS15: rock01 owns a normal and has a share line to rock02, which has none, so rock01 lends its own. rock02 gains
 /// a normal, and before that plan lands rock01's normal is shared into leaf. No set shares from rock01 yet, so this Share
-/// is what starts the chain: it waits, and the landed plan refuses it. A share of rock01's diffuse, a slot rock01 has no
-/// line for, does not wait.
+/// is what starts the chain: it waits, and the landed plan refuses it. Every other Share waits too (Note PB9).
 #[test]
 fn a_share_that_would_start_a_chain_waits_for_the_plan() {
     let d = tempfile::tempdir().unwrap();
@@ -3856,13 +3859,15 @@ fn a_share_that_would_start_a_chain_waits_for_the_plan() {
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
     let albedo = key_of(&m, "rock01.png");
     assert_eq!(
-        m.choice_refused(&albedo, "landscape/empty", DropChoice::Share),
-        None,
+        m.choice_refused(&albedo, "landscape/empty", DropChoice::Share)
+            .as_deref(),
+        Some(STILL_PLANNING),
         "rock01 has no line for slot 1"
     );
     assert_eq!(
-        m.choice_refused(&normal, "landscape/rock02", DropChoice::Share),
-        None,
+        m.choice_refused(&normal, "landscape/rock02", DropChoice::Share)
+            .as_deref(),
+        Some(STILL_PLANNING),
         "the edit drops a line that names the target"
     );
     idle(&mut m);
@@ -3908,9 +3913,9 @@ fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
     assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
 }
 
-/// Note NS15: leaf shares from rock02 and no set shares from leaf, so its Clear never waits for a plan.
+/// Note PB9: leaf shares from rock02 and no set shares from leaf; its Clear waits for the plan all the same.
 #[test]
-fn a_one_hop_clear_never_waits_for_the_plan() {
+fn a_one_hop_clear_waits_for_the_plan() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock02_opened(d.path(), false, true);
     let normal = key_of(&m, "rock01_normal.png");
@@ -3922,10 +3927,9 @@ fn a_one_hop_clear_never_waits_for_the_plan() {
         p.set_file_value(&normal, "subtype", &json!("normal"))
     });
     assert!(m.full_plan_pending(), "premise: no plan in between");
-    assert_eq!(
-        m.set_slot_command("landscape/leaf", 2, SlotCommand::Clear),
-        Ok(())
-    );
+    assert!(waits_then_runs(&mut m, |m| m
+        .set_slot_command("landscape/leaf", 2, SlotCommand::Clear)
+        .err()));
     assert_eq!(borrow_of(&m, "landscape/leaf", 2), None);
 }
 
@@ -5834,4 +5838,305 @@ fn clear_deleted_lines_logs_one_line_per_missing_pair() {
     );
     let text = m.sets_doc.as_ref().unwrap().text();
     assert!(text.contains("kept.txt") && !text.contains("a.png") && !text.contains("b.png"));
+}
+
+/// Note PB9: a rename writes the lines under the new id while the cards still show the old one, so a New set from the
+/// old card waits: the sets sharing the file follow it once the plan has landed.
+#[test]
+fn a_new_set_from_a_renamed_lender_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let normal = key_of(&m, "rock01_normal.png");
+    m.edit_docs("t", None, true, |_, s| {
+        for id in ["landscape/leaf", "landscape/odd"] {
+            s.set_borrow(id, 2, Some("landscape/rock01"));
+        }
+    });
+    idle(&mut m);
+    m.rename_set("landscape/rock01", "landscape/lender")
+        .unwrap();
+    let waited = waits_then_runs(&mut m, |m| m.drop_new_set(&normal).err());
+    for id in ["landscape/leaf", "landscape/odd"] {
+        assert_eq!(normal_of(&m, id).as_ref(), Some(&normal), "{id}");
+    }
+    assert!(waited, "not refused");
+}
+
+/// Note PB9: three edits that put a file in a set the last plan does not show it in. The Move after each waits; on the
+/// landed plan the sets sharing the file read what they should.
+#[test]
+fn a_returned_member_a_handed_file_and_a_cleared_alias_wait() {
+    use sdc_gui::model::rename::RenameMode;
+    let mut early = vec![];
+    let (_, to_odd) = TAKE_OUTS[0];
+
+    // The displaced normal comes back from no set.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.remove_member("landscape/rock01", &normal).unwrap();
+    idle(&mut m);
+    m.back_to_automatic_set(std::slice::from_ref(&normal))
+        .unwrap();
+    if waits_then_runs(&mut m, |m| to_odd(m, "", &normal)) {
+        reads_rock02(&m, "landscape/leaf");
+    } else {
+        early.push("returned");
+    }
+
+    // rock02's normal lives in a set of its own; that set is deleted, so rock02, sharing it, is handed the file.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let n02 = key_of(&m, "rock02_n.png");
+    let lender = m.drop_new_set(&n02).unwrap();
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/rock02", 2, Some(&lender));
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    assert!(m.delete_set(&lender));
+    if waits_then_runs(&mut m, |m| to_odd(m, "", &n02)) {
+        assert_eq!(normal_of(&m, "landscape/leaf"), Some(n02), "handed");
+    } else {
+        early.push("handed");
+    }
+
+    // Clearing the aliases takes the lender back to its automatic id.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let normal = key_of(&m, "rock01_normal.png");
+    let members = view(&set_views(&m), "landscape/rock01").members.clone();
+    let select = |m: &mut sdc_gui::model::AppModel| {
+        for (i, k) in members.iter().enumerate() {
+            m.click_item(k, i > 0, false);
+        }
+    };
+    select(&mut m);
+    m.open_rename(RenameMode::Inputs);
+    let Some(sdc_gui::model::Dialog::Rename(r)) = m.dialog.as_mut() else {
+        panic!("the rename dialog is open");
+    };
+    r.recipe.prefix = "steel_".into();
+    assert!(m.apply_rename());
+    idle(&mut m);
+    let lender = m.set_of_item_probe(&normal).unwrap().id;
+    assert_ne!(
+        lender, "landscape/rock01",
+        "premise: the id follows the alias"
+    );
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some(&lender));
+    });
+    idle(&mut m);
+    select(&mut m);
+    let aliased = m.aliased_selection();
+    assert!(m.clear_input_alias(&aliased));
+    if waits_then_runs(&mut m, |m| to_odd(m, "", &normal)) {
+        assert_eq!(
+            normal_of(&m, "landscape/leaf"),
+            Some(normal),
+            "cleared alias"
+        );
+    } else {
+        early.push("cleared alias");
+    }
+    assert!(early.is_empty(), "not refused: {early:?}");
+}
+
+/// Note PB9: rock01 owns two normals. Its first moves to a new set, and before that plan lands that file is shared into
+/// leaf: the line would name rock01, whose other normal leaf would read. It waits, with or without a line in the
+/// project (the dead one here leads rock01 to leaf).
+#[test]
+fn a_share_of_a_file_that_just_moved_waits() {
+    let mut early = vec![];
+    for line in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock02_opened(d.path(), false, true);
+        let n02 = key_of(&m, "rock02_n.png");
+        m.edit_docs("t", None, true, |_, s| {
+            s.add_member("landscape/rock01", &n02);
+            if line {
+                s.set_borrow("landscape/rock01", 2, Some("landscape/leaf"));
+            }
+        });
+        idle(&mut m);
+        let first = normal_of(&m, "landscape/rock01").expect("premise: rock01 shows its own");
+        m.drop_new_set(&first).unwrap();
+        if waits_then_runs(&mut m, |m| {
+            match m.drop_choice(&first, "landscape/leaf", DropChoice::Share) {
+                DropOutcome::Joined => None,
+                DropOutcome::Refused(why) => Some(why),
+                other => panic!("{other:?}"),
+            }
+        }) {
+            assert_eq!(normal_of(&m, "landscape/leaf"), Some(first), "line: {line}");
+        } else {
+            early.push(line);
+        }
+    }
+    assert!(early.is_empty(), "not refused, with a line: {early:?}");
+}
+
+/// Note PB9: without a share line in the document no edit can write a wrong one, so nothing waits.
+#[test]
+fn moves_in_a_project_without_shared_slots_do_not_wait() {
+    for (what, edit) in TAKE_OUTS {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock02_opened(d.path(), false, true);
+        let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+        m.edit_docs("t", None, true, |p, _| {
+            p.set_file_value(&normal, "subtype", &json!("normal"))
+        });
+        assert!(m.full_plan_pending(), "premise: no plan in between");
+        assert_eq!(edit(&mut m, "landscape/rock02", &n02), None, "{what}");
+        idle(&mut m);
+        let owner = m.set_of_item_probe(&n02).map(|v| v.id);
+        assert_ne!(owner.as_deref(), Some("landscape/rock02"), "{what}");
+    }
+}
+
+/// Note PB9: no plan is out and none is coming, although the inputs differ from the last plan's. Every edit of a shared
+/// slot goes through: a wait would never end.
+#[test]
+fn an_idle_project_never_waits() {
+    // rock01 shares from rock02, which has no normal (`dead`) or has one.
+    let idle_unsettled = |dir: &std::path::Path, dead: bool| {
+        let mut m = rock02_opened(dir, false, true);
+        let (normal, n02) = (key_of(&m, "rock01_normal.png"), key_of(&m, "rock02_n.png"));
+        if dead {
+            m.drop_new_set(&n02).unwrap();
+        }
+        m.edit_docs("t", None, true, |_, s| {
+            s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
+            if !dead {
+                s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+            }
+        });
+        idle(&mut m);
+        m.edit_docs("t", None, false, |_, s| {
+            s.set_shader("landscape/odd", Some(engine::shader::Shader::Envmap))
+        });
+        assert!(!m.full_plan_pending(), "premise: no plan is out");
+        assert!(
+            m.pick_waits().is_some(),
+            "premise: the inputs are unsettled"
+        );
+        (m, normal, n02)
+    };
+    let mut refused = vec![];
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, normal, _) = idle_unsettled(d.path(), false);
+    let (_, to_odd) = TAKE_OUTS[0];
+    refused.extend(to_odd(&mut m, "", &normal).map(|why| ("move", why)));
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, normal, _) = idle_unsettled(d.path(), true);
+    if let DropOutcome::Refused(why) = m.drop_choice(&normal, "landscape/leaf", DropChoice::Share) {
+        refused.push(("share", why));
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, normal, n02) = idle_unsettled(d.path(), false);
+    let own = SlotFill::Own { item: n02.clone() };
+    match m.drop_choice(&normal, "landscape/rock02", DropChoice::Move) {
+        DropOutcome::AskReplace { kind, existing } => assert_eq!(existing, own, "{kind:?}"),
+        DropOutcome::Refused(why) => refused.push(("ask replace", why)),
+        other => panic!("{other:?}"),
+    }
+    let done = m.drop_replace(
+        &normal,
+        "landscape/rock02",
+        DropChoice::Move,
+        SlotKind::Normal,
+        &own,
+    );
+    refused.extend(done.err().map(|why| ("replace", why)));
+
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, n02) = idle_unsettled(d.path(), false);
+    let drag =
+        |m: &mut sdc_gui::model::AppModel| m.drop_borrow(&n02, "landscape/rock02", "landscape/odd");
+    match drag(&mut m) {
+        Ok(out) => assert_eq!(out, sdc_gui::model::sets::BorrowOutcome::Joined),
+        Err(why) => refused.push(("drag", why)),
+    }
+    assert!(refused.is_empty(), "{refused:?}");
+
+    // The sets themselves changed since the last plan: the drag plans first, and works after it.
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = idle_unsettled(d.path(), false);
+    m.edit_docs("t", None, false, |_, s| s.create_set("landscape/extra"));
+    assert!(!m.full_plan_pending(), "premise: no plan is out");
+    assert_eq!(drag(&mut m), Err(STILL_PLANNING.into()));
+    assert!(m.full_plan_pending(), "the drag started it");
+    idle(&mut m);
+    assert_eq!(
+        drag(&mut m),
+        Ok(sdc_gui::model::sets::BorrowOutcome::Joined)
+    );
+    idle(&mut m);
+    reads_rock02(&m, "landscape/odd");
+}
+
+/// Note PB9: after a failed plan nothing is coming to wait for. Clear is the way out, so it goes ahead; a move needs a
+/// plan and says so, on a lender that is on no chain too.
+#[test]
+fn after_a_failed_plan_clear_still_works() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let n02 = key_of(&m, "rock02_n.png");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.replan();
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    m.dialog = None;
+    assert!(!m.full_plan_pending(), "premise: no plan is out");
+    let (_, to_odd) = TAKE_OUTS[0];
+    assert_eq!(
+        to_odd(&mut m, "", &n02).as_deref(),
+        Some("The plan must run again first.")
+    );
+    assert_eq!(
+        m.set_slot_command("landscape/leaf", 2, SlotCommand::Clear),
+        Ok(())
+    );
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2), None);
+}
+
+/// Note PB9: deleting an entry with no files left is refused while a plan runs, and the caller is told why.
+#[test]
+fn a_refused_delete_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let gone = "landscape/gone";
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow(gone, 2, Some("landscape/rock02"));
+        s.set_borrow("landscape/leaf", 2, Some(gone));
+    });
+    idle(&mut m);
+    assert!(view(&set_views(&m), gone)
+        .missing
+        .contains(&Missing::NoFilesLeft));
+    m.replan();
+    let before = m.sets_doc.as_ref().unwrap().text();
+    assert_eq!(
+        m.remove_missing(gone, &Missing::NoFilesLeft),
+        Err(STILL_PLANNING.into())
+    );
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    idle(&mut m);
+    assert_eq!(m.remove_missing(gone, &Missing::NoFilesLeft), Ok(()));
+    idle(&mut m);
+    assert!(set_views(&m).iter().all(|v| v.id != gone));
 }

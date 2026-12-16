@@ -2987,17 +2987,10 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
     }
 }
 
-/// Why an edit that reads the plan is off when no plan runs but the plan on screen is out of date or failed.
+/// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
-
-/// The reason `wait` (`AppModel::pick_waits`) gives an edit that is no file pick.
-fn wait_text(wait: &str) -> &'static str {
-    if wait == PICK_PLANNING {
-        "Tessalith is still planning. Try again in a moment."
-    } else {
-        PLAN_AGAIN
-    }
-}
+/// Why an edit that reads the plan is off while a plan or a scan-database read is out.
+const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
 /// The view whose members list `item` (`AppModel::set_of_item`'s lookup, borrowed).
 fn view_with_member<'a>(views: &'a [SetView], item: &str) -> Option<&'a SetView> {
@@ -3412,7 +3405,7 @@ impl AppModel {
         }
         // Before `borrows_slot`: a line can look dead until the plan lands.
         if self.borrow_line(&v.id, n).is_some() {
-            self.line_wait(&v.id)?;
+            self.line_wait()?;
         }
         if !v.borrows_slot(n) {
             return Err(format!("slot {n} of {} borrows nothing", v.id));
@@ -3498,7 +3491,7 @@ impl AppModel {
     /// the same rule as `entry_view`'s hit. `None` for a no-set texture, a second file of a kind, the second kind of
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
     /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
-    /// Reads the last plan, so the edit asks `chain_wait` first.
+    /// Reads the last plan, so the edit asks `share_wait` first.
     // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
     // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
     // - a type change that moves the file to another slot number, or makes it a helper;
@@ -3512,57 +3505,43 @@ impl AppModel {
             .map(|(v, n)| (v.id, n))
     }
 
-    /// Note NS15: while the last plan is behind the documents, what a set on a borrow chain lends and who can take it
-    /// is not known, so an edit that takes `files` out of their sets (or out of `set`), or shares one from there, waits
-    /// for the plan. Each such edit asks this before it reads `lent_slot` or `handoff`. A file's sets are the one the
-    /// last plan has it in and the one an `add` line puts it in now. A set is on a chain when, for one slot number, it
-    /// borrows and lends, or a set that borrows from it lends; only the documents' borrow lines count.
-    fn chain_wait(&self, set: Option<&str>, files: &[&str]) -> Result<(), String> {
-        let Some(wait) = self.pick_waits_cached() else {
-            return Ok(());
-        };
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
-        let views = views(self);
-        let planned = files.iter().filter_map(|f| view_with_member(&views, f));
-        let added = entries.iter().filter(|e| {
-            e.add
-                .iter()
-                .any(|a| files.iter().any(|f| path_key_matches(a, f)))
-        });
-        let lends = |id: &str, n: u8| {
-            entries
-                .iter()
-                .any(|e| e.borrow.get(&n).is_some_and(|from| same_id(from, id)))
-        };
-        let chained = |id: &str| {
-            entries.iter().any(|e| {
-                e.borrow.iter().any(|(n, from)| {
-                    same_id(from, id) && (self.borrow_line(id, *n).is_some() || lends(&e.id, *n))
-                })
-            })
-        };
-        if set
-            .into_iter()
-            .chain(planned.map(|v| v.id.as_str()))
-            .chain(added.map(|e| e.id.as_str()))
-            .any(chained)
-        {
-            return Err(wait_text(wait).into());
+    /// Note PB9: why an edit that decides from the last plan waits: a full plan or a scan-database read is out, or the
+    /// last plan failed. An idle project never waits, even with inputs the plan has not settled: no plan is coming.
+    fn landed_wait(&self) -> Result<(), String> {
+        if self.full_plan_pending() {
+            return Err(STILL_PLANNING.into());
+        }
+        if self.plan_failed {
+            return Err(PLAN_AGAIN.into());
         }
         Ok(())
     }
 
-    /// `chain_wait` for an edit that drops set `set`'s own borrow line. After a failed plan, with none running, it goes
-    /// ahead: dropping the line is how the user breaks the chain.
-    fn line_wait(&self, set: &str) -> Result<(), String> {
+    /// Notes NS15, PB9: `landed_wait` for an edit that takes a file out of its set, which rewrites the lines of the sets
+    /// sharing it. Which lines those are is known only on a plan of these documents, whatever set the old plan shows the
+    /// file in, so every such edit waits while any set in the document has a borrow line; without one there is nothing
+    /// to rewrite. The edit asks this before it reads `lent_slot` or `handoff`.
+    fn share_wait(&self) -> Result<(), String> {
+        self.landed_wait().or_else(|why| {
+            let shares = self
+                .sets_doc
+                .as_ref()
+                .is_some_and(|d| d.entries().iter().any(|e| !e.borrow.is_empty()));
+            if shares {
+                Err(why)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// `share_wait` for an edit that drops a set's own borrow line. After a failed plan, with none running, it goes
+    /// ahead: dropping the line is how the user gets out.
+    fn line_wait(&self) -> Result<(), String> {
         if self.plan_failed && !self.full_plan_pending() {
             return Ok(());
         }
-        self.chain_wait(Some(set), &[])
+        self.share_wait()
     }
 
     /// `item`'s set and slot number when `item` is the set's first own file there (`own_in_slot`), lent or displaced by
@@ -3922,7 +3901,7 @@ impl AppModel {
         if self.occupant(&target, Some(kind), None)?.is_some() {
             return Err("the slot is filled; clear it first".into());
         }
-        self.chain_wait(None, &[item])?;
+        self.share_wait()?;
         self.choice_allowed(item, &target, Some(kind), DropChoice::Move)?;
         let undecided = self.item(item).is_some_and(|i| i.waiting);
         if undecided {
@@ -3997,7 +3976,11 @@ impl AppModel {
         if !self.sets_editable() {
             return Ok(BorrowOutcome::Refused(READ_ONLY.into()));
         }
-        if self.pick_waits().is_some() || membership_edits(self) != self.landed_membership {
+        self.landed_wait()?;
+        if membership_edits(self) != self.landed_membership {
+            // No plan of these sets is out, so the next try needs this one.
+            self.replan();
+            self.landed_wait()?;
             return Err(SHARED_SOURCE_CHANGED.into());
         }
         let target = match self.drop_target(set) {
@@ -4160,10 +4143,11 @@ impl AppModel {
             self.share_helper_check(item, &target)?;
             return Ok(DropPlan::ShareHelper(target));
         }
-        if choice != DropChoice::Duplicate {
-            // A Share also rewrites the lines that name its target (Note JN3).
-            let rewritten = (choice == DropChoice::Share).then_some(target.id.as_str());
-            self.chain_wait(rewritten, &[item])?;
+        match choice {
+            DropChoice::Move => self.share_wait()?,
+            // The line it writes names the file's set, and the last plan says which that is.
+            DropChoice::Share => self.landed_wait()?,
+            DropChoice::Duplicate => {}
         }
         let from = self.set_of_item(item).map(|f| f.id);
         let share_from = (choice == DropChoice::Share)
@@ -4191,10 +4175,8 @@ impl AppModel {
         kind: SlotKind,
         approved: &SlotFill,
     ) -> Result<(), String> {
-        if let Some(wait) = self.pick_waits() {
-            self.status_line = wait_text(wait).into();
-            return Err(self.status_line.clone());
-        }
+        self.landed_wait()
+            .inspect_err(|why| self.status_line.clone_from(why))?;
         if !approved.is_filled() {
             return Err(self
                 .choice_refused(item, set, choice)
@@ -4305,14 +4287,11 @@ impl AppModel {
                 let (v, n) = self.first_own(item).ok_or(SHARED_SOURCE_CHANGED)?;
                 // Note NS15: the share would give the file the source set borrows. Not when its line names `target`:
                 // the edit drops that line (Note JN3), so the set lends its own file again.
-                let line = self.borrow_line(&v.id, n);
-                if line.as_ref().is_some_and(|f| same_id(f, &target.id)) {
+                if self
+                    .borrow_line(&v.id, n)
+                    .is_some_and(|f| same_id(&f, &target.id))
+                {
                     return Ok(());
-                }
-                // This share makes the source a lender, so `chain_wait` finds no chain yet. What the source's line
-                // leads to is known only on a plan of these documents.
-                if let Some(wait) = line.and_then(|_| self.pick_waits_cached()) {
-                    return Err(wait_text(wait).into());
                 }
                 if !v.borrows_slot(n) {
                     return Ok(());
@@ -4386,7 +4365,7 @@ impl AppModel {
             return Err(PACKED_MOVE.into());
         }
         self.leaves_locked(item)?;
-        self.chain_wait(None, &[item])?;
+        self.share_wait()?;
         let first = auto_id(item);
         let taken = self.taken_ids();
         let mut id = first.clone();
@@ -4591,15 +4570,14 @@ impl AppModel {
     /// the automatic set does not come back; an entry with no files just goes. A file other sets share goes to the
     /// first of them that can take it instead (Note JN5). Returns what it did (how many textures went to no set, the
     /// files handed to a sharing set, and the sets left with an empty shared slot), or `None` (nothing done) when
-    /// there is no such set, the project file takes no edit, or the set is on a borrow chain and must wait for the plan
-    /// (a toast says so).
+    /// there is no such set, the project file takes no edit, or the edit must wait for the plan (`share_wait`; a toast
+    /// says so).
     fn delete_counted(&mut self, id: &str) -> Option<Deleted> {
         if !self.sets_editable() {
             return None;
         }
         let v = self.view_of(id)?;
-        let members: Vec<&str> = v.members.iter().map(String::as_str).collect();
-        if let Err(why) = self.chain_wait(Some(&v.id), &members) {
+        if let Err(why) = self.share_wait() {
             self.messages.notify(super::messages::Severity::Info, why);
             return None;
         }
@@ -4714,7 +4692,7 @@ impl AppModel {
     /// names them (Note JN4).
     pub fn remove_member(&mut self, id: &str, item: &str) -> Result<(), String> {
         let v = self.remove_member_check(id, item)?;
-        self.chain_wait(Some(&v.id), &[item])?;
+        self.share_wait()?;
         let (i, it) = (v.id.clone(), item.to_string());
         // A packed output of the set leaves it with the last of its raw maps (Note HF1).
         let mut gone = vec![item.to_string()];
@@ -4871,7 +4849,11 @@ impl AppModel {
         let id = self.view_of(id).ok_or_else(|| format!("no set {id}"))?.id;
         match m.clone() {
             Missing::NoFilesLeft => {
-                self.delete_set(&id);
+                // Asked here too: `delete_set` gives its reason as a toast only.
+                self.share_wait()?;
+                if !self.delete_set(&id) {
+                    return Err(format!("{id} could not be deleted"));
+                }
             }
             Missing::File(f) => self.edit_docs("Remove from set", None, true, move |_, s| {
                 s.drop_entry(&id, &f);
@@ -4883,7 +4865,7 @@ impl AppModel {
             // Note JN6: unlike clearing a share that fills its slot (B2-12, `passed_on`), this passes nothing on: the
             // line filled nothing, so the sets sharing through it showed nothing before and still show nothing.
             Missing::Borrow { slot, .. } => {
-                self.line_wait(&id)?;
+                self.line_wait()?;
                 self.edit_docs("Remove from set", None, true, move |_, s| {
                     s.set_borrow(&id, slot, None)
                 })
@@ -5447,7 +5429,7 @@ impl AppModel {
         if matches!(cmd, SlotCommand::FromSet | SlotCommand::Clear)
             && self.borrow_line(set, slot).is_some()
         {
-            self.line_wait(set)?;
+            self.line_wait()?;
         }
         let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.
@@ -5584,16 +5566,16 @@ impl AppModel {
             return Err(READ_ONLY.into());
         }
         let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        self.share_wait()?;
         // (item, slot, what fills that slot now, the slot the item lends).
         let moves: Vec<_> = fill_proposals(self, set)
             .into_iter()
             .filter(|r| r.blocked.is_none() && ticked.contains(&r.item))
             .map(|r| {
-                self.chain_wait(None, &[&r.item])?;
                 let lent = self.lent_slot(&r.item);
-                Ok((r.item, r.slot, v.slots.get(&r.slot).cloned(), lent))
+                (r.item, r.slot, v.slots.get(&r.slot).cloned(), lent)
             })
-            .collect::<Result<_, String>>()?;
+            .collect();
         if moves.is_empty() {
             return Err("nothing to fill".into());
         }

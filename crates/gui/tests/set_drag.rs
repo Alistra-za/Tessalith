@@ -1445,13 +1445,13 @@ fn replacing_before_the_source_move_lands_keeps_both_documents_and_undo() {
     assert_eq!(
         (m.status_line.as_str(), documents(m)),
         (
-            "The shared source changed. Drag the chip again.",
+            "Tessalith is still planning. Try again in a moment.",
             before.clone()
         )
     );
     assert_eq!(
         m.drop_borrow(&normal, ROCK, &other),
-        Err("The shared source changed. Drag the chip again.".into())
+        Err("Tessalith is still planning. Try again in a moment.".into())
     );
     assert_eq!(documents(m), before);
 }
@@ -1526,7 +1526,7 @@ fn pending_subtype_edit_refuses_replace_and_chip_release() {
     m.set_field(&normal, "subtype", serde_json::json!("height"));
     assert!(m.full_plan_pending());
     let before = documents(&m);
-    let why = "The shared source changed. Drag the chip again.";
+    let why = "Tessalith is still planning. Try again in a moment.";
     assert_eq!(
         m.replace_borrow(&normal, ROCK, &dest, borrowed_kind, &borrowed),
         Err(why.into())
@@ -1588,7 +1588,7 @@ fn a_failed_subtype_replan_refuses_replace_and_chip_release() {
     );
     assert_eq!(m.status_line, "The plan must run again first.");
     assert_eq!(documents(&m), before);
-    let why = "The shared source changed. Drag the chip again.";
+    let why = "The plan must run again first.";
     assert_eq!(m.drop_borrow(&normal, ROCK, &dest), Err(why.into()));
     assert_eq!(documents(&m), before);
     assert_eq!(
