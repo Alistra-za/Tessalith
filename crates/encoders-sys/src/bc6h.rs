@@ -258,6 +258,16 @@ pub fn bc6h_metric_probe_on(
 /// `kernel.ispc`.
 const BC6H_SCRATCH_WORDS: usize = 80;
 
+/// The item bits the kernel reads on a route: the sweeps and the re-pick (0x18 on the value route, 0x1A on the peak route).
+/// A call whose items hold none of them gets no scratch and only probes its blocks.
+fn scratch_items(peak: bool) -> u32 {
+    if peak {
+        0x1a
+    } else {
+        0x18
+    }
+}
+
 /// What the BC6H Max refine scores a band against (`bc6h_refine_band`). Every slice but `tones` holds one entry per
 /// block of the band.
 #[derive(Clone, Copy, Debug)]
@@ -402,6 +412,71 @@ pub fn bc6h_refine_band_probe_order_on(
     probe
 }
 
+/// Test only. The kernel's block order of a band and the scratch it left (empty when it got none).
+#[cfg(feature = "test-hooks")]
+fn recorded_scratch(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    refine: Bc6hRefine<'_>,
+    items: u32,
+    target: IspcTarget,
+) -> (Vec<u32>, Vec<u64>) {
+    let flags = match refine {
+        Bc6hRefine::Value {
+            keep, no_repick, ..
+        } => raster_flags(Some(keep), no_repick),
+        Bc6hRefine::Peak { no_repick, .. } => raster_flags(None, no_repick),
+    };
+    let order = band_order(out, &flags);
+    let mut calls = bc6h_record_kernel_calls(|| {
+        bc6h_refine_band_probe_on(rgba_f16, width, out, refine, items, target);
+    });
+    (order, calls.swap_remove(0).scratch)
+}
+
+/// Test only. One entry of the final pool's first list: a block that is live, with the shape of its state after the pick.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bc6hFinalJob {
+    /// The block's raster index in the band.
+    pub block: u32,
+    pub regions: u8,
+    pub part: u8,
+}
+
+/// Test only. `bc6h_refine_band_probe_on`, returning the final pool's jobs in the order the kernel takes them in its first
+/// sweep; empty where the call runs no pool.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_refine_band_final_jobs_on(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    refine: Bc6hRefine<'_>,
+    items: u32,
+    target: IspcTarget,
+) -> Vec<Bc6hFinalJob> {
+    let (order, scratch) = recorded_scratch(rgba_f16, width, out, refine, items, target);
+    let n = order.len();
+    // kernel.ispc: 63 + 4 + 4 words a block of records and lists, 17 f32 a block of floors, then one u32 a block.
+    let at = (63 + 4 + 4) * 2 * n + 17 * n;
+    let list = scratch
+        .iter()
+        .flat_map(|&w| [w as u32, (w >> 32) as u32])
+        .skip(at)
+        .take(n);
+    list.take_while(|&job| job != u32::MAX)
+        .map(|block| {
+            let head = scratch[7 * (9 * block as usize + 8)];
+            Bc6hFinalJob {
+                block: order[block as usize],
+                regions: if head as u8 >= 10 { 1 } else { 2 },
+                part: (head >> 8) as u8,
+            }
+        })
+        .collect()
+}
+
 /// Test only. One entry of the polish pool's first job list: a chosen seed of a block that re-picks.
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,17 +502,7 @@ pub fn bc6h_refine_band_jobs_on(
     items: u32,
     target: IspcTarget,
 ) -> Vec<Bc6hPolishJob> {
-    let flags = match refine {
-        Bc6hRefine::Value {
-            keep, no_repick, ..
-        } => raster_flags(Some(keep), no_repick),
-        Bc6hRefine::Peak { no_repick, .. } => raster_flags(None, no_repick),
-    };
-    let order = band_order(out, &flags);
-    let calls = bc6h_record_kernel_calls(|| {
-        bc6h_refine_band_probe_on(rgba_f16, width, out, refine, items, target);
-    });
-    let scratch = &calls[0].scratch;
+    let (order, scratch) = recorded_scratch(rgba_f16, width, out, refine, items, target);
     // kernel.ispc BC6R_REC: 9 records of 7 words per block, then the first list, 8 u32 per block.
     let list = scratch.iter().skip(63 * order.len()).take(4 * order.len());
     list.flat_map(|&w| [w as u32, (w >> 32) as u32])
@@ -801,7 +866,8 @@ fn call_kernel(
     });
     // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` finds the end of the job list by them; the
     // kernel does not need it, only that hook.
-    let mut scratch = (run.items & 0x10 != 0).then(|| vec![u64::MAX; BC6H_SCRATCH_WORDS * blocks]);
+    let mut scratch =
+        (run.items & scratch_items(peak) != 0).then(|| vec![u64::MAX; BC6H_SCRATCH_WORDS * blocks]);
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
     // `out` holds 16 bytes per block, which the kernel reads and rewrites; `flags` one byte per block; on the value
     // route `value_src` holds 48 floats per block and `tones` and `qmask` are null, which the kernel does not read

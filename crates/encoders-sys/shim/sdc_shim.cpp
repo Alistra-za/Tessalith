@@ -306,7 +306,7 @@ void sdc_bc6h_probe_metric(const uint16_t* rgba16f, int32_t width, int32_t strid
 
 // The BC6H Max refine over one 4-row band (`target` as above), `blocks` rewritten in place. `flags` holds one byte per
 // block; the value route (`peak` 0) reads `value_src`, the peak route `tones` and `qmask`; the others may be null, and so
-// may `probe`. `scratch`: 80 words per block with item 0x10, else null.
+// may `probe`. `scratch`: 80 words per block when `items` has a bit the route reads (0x18 value, 0x1A peak), else null.
 void sdc_bc6h_refine(const uint16_t* rgba16f, int32_t width, int32_t stride_bytes, uint8_t* blocks, const uint8_t* flags,
                      int peak, const float* value_src, const double* tones, const uint16_t* qmask, float mip_peak,
                      int items, int64_t fp_barrier, ispc::bc6h_refine_probe* probe, uint64_t* scratch,

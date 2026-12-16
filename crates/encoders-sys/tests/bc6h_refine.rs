@@ -12,10 +12,11 @@
 
 use encoders_sys::{
     bc6h_band_key, bc6h_band_order, bc6h_band_permuted_flags, bc6h_compress_rows_on,
-    bc6h_metric_probe_on, bc6h_record_kernel_calls, bc6h_refine_band, bc6h_refine_band_jobs_on,
-    bc6h_refine_band_on, bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, ispc_target,
-    Bc6hBandOrder, Bc6hLevel, Bc6hMetricProbeInputs, Bc6hPolishJob, Bc6hRefine, Bc6hRefineItems,
-    Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
+    bc6h_metric_probe_on, bc6h_record_kernel_calls, bc6h_refine_band,
+    bc6h_refine_band_final_jobs_on, bc6h_refine_band_jobs_on, bc6h_refine_band_on,
+    bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, ispc_target, Bc6hBandOrder,
+    Bc6hLevel, Bc6hMetricProbeInputs, Bc6hPolishJob, Bc6hRefine, Bc6hRefineItems, Bc6hRefineProbe,
+    IspcTarget, BC6H_TONE_ROWS,
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
@@ -2602,6 +2603,93 @@ fn the_peak_polish_jobs_are_grouped_by_shape() {
     check_grouped(Route::Peak);
 }
 
+/// The final pool's first list (Note PC2): every live block once, sorted by region count, partition and kernel block of
+/// the shape of its state after the pick, which is the re-pick winner's where one wins and the base's otherwise.
+fn check_final_grouped(route: Route) {
+    let mut blocks: Vec<_> = (0..64u64)
+        .map(|i| match i % 4 {
+            0 | 1 => mover(i as u32),
+            _ => block(random_block(i + 300, (i % 14) as u8), i + 300),
+        })
+        .collect();
+    blocks[4].keep = true;
+    blocks[8].base[0] = (blocks[8].base[0] & !0x1f) | RESERVED_FIELDS[0];
+    let no_repick = alternate(64);
+    let srcs: Vec<_> = blocks.iter().map(|b| b.src).collect();
+    let (rgba, width) = band_of(&srcs);
+    let peak = mip_peak(&rgba, width);
+    let bases: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    // The peak route has no keep flag, so it does not order by it.
+    let kept = |b: &Block| b.keep && matches!(route, Route::Value);
+    let keep: Vec<_> = blocks.iter().map(kept).collect();
+    let order = bc6h_band_order(&bases, &keep, &no_repick);
+    let kernel_block = |b: u32| order.iter().position(|&o| o == b).unwrap();
+    // The state's shape: the winner's, from the re-pick alone (item 0x10), else the base's.
+    let shapes: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| {
+            if kept(b) || reserved(&b.base) {
+                return None;
+            }
+            let (state, _) = expected_block(b, route, peak, ITEM_REPICK, no_repick[k]);
+            regions_and_part(&state)
+        })
+        .collect();
+    let moved = blocks
+        .iter()
+        .zip(&shapes)
+        .filter(|(b, s)| s.is_some() && **s != regions_and_part(&b.base))
+        .count();
+    assert!(moved >= 6, "{moved} blocks change shape");
+    let live: Vec<u32> = (0..64).filter(|&k| shapes[k as usize].is_some()).collect();
+    let items = match route {
+        Route::Value => 0x18,
+        Route::Peak => 0x1a,
+    };
+    let value_src: Vec<_> = srcs.iter().map(widened).collect();
+    let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
+    for target in paths() {
+        let refine = match route {
+            Route::Value => Bc6hRefine::Value {
+                src: &value_src,
+                keep: &keep,
+                no_repick: &no_repick,
+            },
+            Route::Peak => Bc6hRefine::Peak {
+                tones: tone_table(),
+                mip_peak: peak,
+                qmask: &qmask,
+                no_repick: &no_repick,
+            },
+        };
+        let mut out = bases.clone();
+        let jobs = bc6h_refine_band_final_jobs_on(&rgba, width, &mut out, refine, items, target);
+        let mut entered: Vec<u32> = jobs.iter().map(|j| j.block).collect();
+        entered.sort_unstable();
+        assert_eq!(entered, live, "{target:?}: the blocks of the final list");
+        for j in &jobs {
+            let want = shapes[j.block as usize].unwrap();
+            assert_eq!((j.regions, j.part), want, "{target:?}: block {}", j.block);
+        }
+        let keys: Vec<_> = jobs
+            .iter()
+            .map(|j| (j.regions, j.part, kernel_block(j.block)))
+            .collect();
+        assert!(
+            keys.is_sorted(),
+            "{target:?}: the final jobs are not grouped by the winner's shape: {:?}",
+            &keys[..16.min(keys.len())]
+        );
+    }
+}
+
+#[test]
+fn the_final_sweeps_are_grouped_by_the_winner() {
+    check_final_grouped(Route::Value);
+    check_final_grouped(Route::Peak);
+}
+
 /// Among re-pick seeds of equal error the lowest slot wins, not the first in rank order: seed 83 (the 16-bit one-region
 /// mode) is exact from the start and ranks first, seed 2 becomes exact in the polish, and mode 2 is written.
 #[test]
@@ -2930,6 +3018,108 @@ fn a_reserved_mode_and_a_skipped_block_keep_their_peak_bytes() {
             entered.into_iter().eq(re_picked),
             "{target:?}: a left block is polished"
         );
+    }
+}
+
+/// The scratch is given exactly where the item bits say (Note PC2): on the value route when items has 0x08 or 0x10, on the
+/// peak route when it has 0x02, 0x08 or 0x10; every other mask only probes.
+#[test]
+fn the_scratch_is_given_where_the_items_read_it() {
+    let blocks = [mover(0)];
+    let srcs = [blocks[0].src];
+    let (rgba, width) = band_of(&srcs);
+    let peak = mip_peak(&rgba, width);
+    let value_src = [widened(&srcs[0])];
+    let qmask = [blocks[0].qmask];
+    let target = paths().next().expect("a path");
+    for route in [Route::Value, Route::Peak] {
+        let read = match route {
+            Route::Value => 0x18,
+            Route::Peak => 0x1a,
+        };
+        for items in 0..=0xffu32 {
+            let refine = match route {
+                Route::Value => Bc6hRefine::Value {
+                    src: &value_src,
+                    keep: &[false],
+                    no_repick: &[false],
+                },
+                Route::Peak => Bc6hRefine::Peak {
+                    tones: tone_table(),
+                    mip_peak: peak,
+                    qmask: &qmask,
+                    no_repick: &[false],
+                },
+            };
+            let mut out = blocks[0].base.to_vec();
+            let calls = bc6h_record_kernel_calls(|| {
+                bc6h_refine_band_probe_on(&rgba, width, &mut out, refine, items, target);
+            });
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                !calls[0].scratch.is_empty(),
+                items & read != 0,
+                "{route:?} items {items:#x}"
+            );
+        }
+    }
+}
+
+/// A winner the re-pick installs and no sweep moves is written (item 0x10 alone runs no sweep, and the movers include
+/// blocks whose full search writes the winner as it is): the state is changed by the pick, not by a sweep.
+#[test]
+fn a_winner_that_never_moves_is_written() {
+    let blocks: Vec<_> = (0..8).map(mover).collect();
+    let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+    let peak = mip_peak(&rgba, width);
+    for (route, full) in [(Route::Value, 0x18), (Route::Peak, 0x1a)] {
+        let mut written = 0;
+        let mut unmoved = 0;
+        for b in &blocks {
+            let winner = expected_block(b, route, peak, 0x10, false).0;
+            written += usize::from(winner != b.base);
+            unmoved += usize::from(
+                winner != b.base && expected_block(b, route, peak, full, false).0 == winner,
+            );
+        }
+        assert!(written >= 3, "{route:?}: {written} blocks re-picked");
+        assert!(unmoved >= 1, "{route:?}: no winner the sweeps leave alone");
+        check_one_band("winner-alone", &blocks, &every(8), route, 0x10);
+        check_one_band("winner-swept", &blocks, &every(8), route, full);
+    }
+}
+
+/// A block whose base already decodes to its source changes in no sweep, and a reserved mode between swept neighbours is
+/// left: both keep their exact bytes (writing an unchanged valid base back gives the same bytes, so no mutation is claimed).
+#[test]
+fn a_block_that_never_changes_keeps_its_base() {
+    let exact = |seed: u64, mode: u8| {
+        let base = random_block(seed, mode);
+        Block {
+            base,
+            src: bcdec(&base),
+            qmask: peak_qmask(&bcdec(&base)),
+            keep: false,
+        }
+    };
+    let mut blocks = vec![
+        exact(1, 3),
+        exact(2, 11),
+        exact(3, 0),
+        exact(4, 7),
+        exact(5, 12),
+    ];
+    blocks[2].base[0] = (blocks[2].base[0] & !0x1f) | RESERVED_FIELDS[2];
+    for route in [Route::Value, Route::Peak] {
+        for items in [0x08, 0x0a, 0x18, 0x1a, 0xff] {
+            let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+            let peak = mip_peak(&rgba, width);
+            for b in &blocks {
+                assert_eq!(expected_block(b, route, peak, items, false).0, b.base);
+            }
+            check_one_band("unchanged", &blocks, &every(5), route, items);
+            check_one_band("unchanged-skipped", &blocks, &[true; 5], route, items);
+        }
     }
 }
 
