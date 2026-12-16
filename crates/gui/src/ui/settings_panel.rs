@@ -590,7 +590,11 @@ pub(super) fn combo_for(
 /// An entry of an open Format list: `bpp` (`fields::bpp`) at its right edge, weak unless it is the selected one, and in
 /// its accessible name. Every such list is drawn lowest `bpp` first (Note PA3), by a stable sort where it is drawn: a
 /// list's own order chooses formats (`format_rule::pair_for`, `best`).
-pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> egui::Button<'a> {
+pub(super) fn format_button<'a>(
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+    bpp: usize,
+) -> egui::Button<'a> {
     let b = egui::Button::selectable(selected, label);
     let bpp = format!("{bpp} bpp");
     // Weak text is unreadable on the selection colour.
@@ -602,7 +606,11 @@ pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> eg
 }
 
 /// A list option: with its bits per pixel for a format, plain otherwise.
-fn option_button<'a>(selected: bool, label: String, bpp: Option<usize>) -> egui::Button<'a> {
+fn option_button<'a>(
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+    bpp: Option<usize>,
+) -> egui::Button<'a> {
     match bpp {
         Some(bpp) => format_button(selected, label, bpp),
         None => egui::Button::selectable(selected, label),
@@ -658,7 +666,7 @@ pub(super) fn combo_locked(
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
             let mut row = |(v, label): &(Value, String), OptionExtra { off, bpp }: OptionExtra| {
-                let button = |on: bool| option_button(on, label.clone(), bpp);
+                let button = |on: bool| option_button(on, label, bpp);
                 // A null value is a non-selectable group heading.
                 if v.is_null() {
                     ui.label(egui::RichText::new(label).weak());
