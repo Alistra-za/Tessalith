@@ -3934,6 +3934,14 @@ impl Engine {
                     tries += 1;
                 };
                 drop(admitted);
+                // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
+                if job.profile.subtype == Subtype::Cubemap {
+                    let helper = c.fill.source.path.file_name().unwrap_or_default();
+                    return Err(PlanFailure::Pack(format!(
+                        "with its helper {} applied it becomes a cubemap, and a helper cannot fill a cubemap: set its sub-type, or remove the helper",
+                        helper.to_string_lossy()
+                    )));
+                }
                 job.source = old.source;
                 // Judged above, on the file and its readers; the fill changes neither.
                 job.read_by_non_pbr = old.read_by_non_pbr;
