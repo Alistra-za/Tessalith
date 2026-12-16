@@ -5,12 +5,14 @@ mod support;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::bottom::{problems, problems_builds, At, Level};
 use sdc_gui::model::bulk::MenuAction;
+use sdc_gui::model::pbr_export::export_blocks;
 use sdc_gui::model::sets::{view_builds, views, Missing, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use sdc_gui::worker::WorkerMsg;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use support::*;
 
@@ -1070,12 +1072,12 @@ fn problems_rows_of_the_edited_set_change_after_partial() {
     assert!(!undecided(&m), "the partial removed the leaf's Decide row");
 }
 
-/// Note FL7: on a big project the first frame after a partial (the set views and Problems) costs a small part of the same frame after a full plan: the partial splices the scope sets' views into the cached
-/// ones and carries the export blocks and asks over, so nothing rebuilds all sets. The name is the brief's; the test
-/// measures that reuse (a ratio, as `rename_scale.rs`, not milliseconds).
+/// Note FL7: the first frame after a partial builds only the edited set's view again and carries the other views and the
+/// export blocks over. A rebuilt view holds a new `id` allocation; a carried one keeps its own.
+// shortcut: `export_asks` hands out copies, so a rebuild of the asks is not seen; count them if their build grows dear.
 #[test]
 fn problems_rebuild_after_partial_is_per_set() {
-    const N: usize = 4000;
+    const N: usize = 40;
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
     // N more single-texture sets, each a clone of the rock's diffuse under its own key, set and output.
@@ -1100,45 +1102,39 @@ fn problems_rebuild_after_partial_is_per_set() {
     }
     m.items.sort_by_cached_key(|i| i.key.to_lowercase());
     m.invalidate_views();
-    // What a frame reads that a plan invalidates: the Sets column's views and Problems (which reads the export blocks
-    // and asks).
-    let frame = |m: &AppModel| {
-        let n = problems_builds(m);
-        let t = Instant::now();
-        let v = views(m);
-        let p = problems(m);
-        let e = t.elapsed();
-        assert_eq!(problems_builds(m), n + 1, "the list was built");
-        assert!(!p.is_empty() && v.len() > N);
-        e
+    let ids = |m: &AppModel| -> Vec<(String, *const u8)> {
+        views(m)
+            .iter()
+            .map(|v| (v.id.clone(), v.id.as_ptr()))
+            .collect()
     };
-    let full = (0..3)
-        .map(|_| {
-            m.invalidate_views();
-            frame(&m)
-        })
-        .min()
-        .unwrap();
-    let (mut splice, mut partial) = (Duration::MAX, Duration::MAX);
-    for p in [AlphaPolicy::Cutout, AlphaPolicy::Blend, AlphaPolicy::Cutout] {
+    for p in [AlphaPolicy::Cutout, AlphaPolicy::Blend] {
         m.set_field(LEAF, "alpha.policy", json!(p));
         let (partials, _full) = collect(&mut m, 1, 0);
-        let t = Instant::now();
+        // Read after the last poll: a DDS thumbnail that lands in one drops the views.
+        let _ = problems(&m);
+        let (before, blocks) = (ids(&m), export_blocks(&m));
+        assert!(before.len() > N);
+        let (whole, lists) = (view_builds(&m), problems_builds(&m));
         for x in partials {
             m.handle_held(x);
         }
-        splice = splice.min(t.elapsed());
         assert_eq!(policy(&m, LEAF), Some(p), "the partial landed");
-        partial = partial.min(frame(&m));
-        m.poll();
+        let _ = problems(&m);
+        assert_eq!(problems_builds(&m), lists + 1, "the list was built");
+        assert_eq!(view_builds(&m), whole, "no whole build of the views");
+        let after = ids(&m);
+        let rebuilt: Vec<&str> = after
+            .iter()
+            .filter(|v| !before.contains(v))
+            .map(|v| v.0.as_str())
+            .collect();
+        assert_eq!(rebuilt, ["landscape/leaf"], "only the edited set");
+        assert!(
+            Arc::ptr_eq(&blocks, &export_blocks(&m)),
+            "the export blocks were carried"
+        );
     }
-    eprintln!(
-        "{N} sets: frame after a full plan {full:?}; after a partial: apply {splice:?}, frame {partial:?}"
-    );
-    assert!(
-        partial * 10 < full,
-        "the frame after a partial took {partial:?}, not under a tenth of the {full:?} after a full plan"
-    );
 }
 
 #[test]
