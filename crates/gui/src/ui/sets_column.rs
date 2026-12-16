@@ -3954,8 +3954,13 @@ fn entry_button(
         Some(why) if own_reason => r.on_disabled_hover_text(why),
         _ => tip(r),
     };
-    if r.clicked() {
-        acts.push(Act::Bulk(entry.action.clone()));
+    click_act(ui, r.clicked(), acts, || Act::Bulk(entry.action.clone()));
+}
+
+/// A card-menu entry's click: push its act and close the menu. `act` runs on a click only: a menu draws every frame.
+fn click_act(ui: &mut egui::Ui, clicked: bool, acts: &mut Vec<Act>, act: impl FnOnce() -> Act) {
+    if clicked {
+        acts.push(act());
         ui.close();
     }
 }
@@ -3975,10 +3980,9 @@ fn menu(
             let off = model.reveal_problem(mk);
             let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
             let r = super::off_hover(r, off.as_deref());
-            if r.clicked() {
-                acts.push(Act::Bulk(MenuAction::ShowInExplorer(mk.clone())));
-                ui.close();
-            }
+            click_act(ui, r.clicked(), acts, || {
+                Act::Bulk(MenuAction::ShowInExplorer(mk.clone()))
+            });
         }
     });
     // Note HF9: an export, not a set edit, so it works while sets are not editable.
@@ -3990,17 +3994,15 @@ fn menu(
             .exporting
             .then_some(crate::model::also::EXPORT_RUNNING)
     };
-    if export_button(
+    let export = export_button(
         ui,
         off,
         "Export set",
         "Export only this set (and any set it borrows from); the rest of the export folder stays as it is",
-    )
-    .clicked()
-    {
-        acts.push(Act::ExportSet(v.key.clone(), v.id.clone()));
-        ui.close();
-    }
+    );
+    click_act(ui, export.clicked(), acts, || {
+        Act::ExportSet(v.key.clone(), v.id.clone())
+    });
     // It only reads (the clipboard is not the document), so it sits above the disable and shows its own reason.
     entry_button(ui, &model.copy_clip_entry(), true, |r| r, acts);
     if !editing.on {
@@ -4016,10 +4018,8 @@ fn menu(
     // Item 23: one "Rename" submenu; each entry says what it renames. F2 stays on Rename outputs.
     let rename = crate::look::menu_button_036(ui, "Rename", |ui| {
         for (label, hover, act) in rename_entries(&v.id, model.renames_outputs(v)) {
-            if tip(ui.button(label).on_hover_text(hover)).clicked() {
-                acts.push(act);
-                ui.close();
-            }
+            let clicked = tip(ui.button(label).on_hover_text(hover)).clicked();
+            click_act(ui, clicked, acts, || act);
         }
     });
     tip(rename.response);
@@ -4031,20 +4031,17 @@ fn menu(
     } else {
         r.on_disabled_hover_text(EDIT_MATCH_OFF)
     };
-    if r.clicked() {
-        acts.push(Act::EditMatch(v.id.clone()));
-        ui.close();
-    }
+    click_act(ui, r.clicked(), acts, || Act::EditMatch(v.id.clone()));
     // The same entry as the sets menu: with one set selected it reads "to 0 selected…" and says why it is off.
     entry_button(ui, &model.copy_json_entry(), editing.on, tip, acts);
     entry_button(ui, &model.paste_clip_entry(), editing.on, tip, acts);
     let remove = crate::look::menu_button_036(ui, "Remove member", |ui| {
         for mk in &v.members {
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
-            if ui.button(name).clicked() {
-                acts.push(Act::RemoveMember(v.id.clone(), mk.clone()));
-                ui.close();
-            }
+            let clicked = ui.button(name).clicked();
+            click_act(ui, clicked, acts, || {
+                Act::RemoveMember(v.id.clone(), mk.clone())
+            });
         }
     });
     tip(remove.response);
@@ -4061,10 +4058,8 @@ fn menu(
     }
     tip(to_group);
     // Note HF1: any set; its textures go to no set.
-    if tip(ui.button("Delete set")).clicked() {
-        acts.push(Act::Delete(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(ui.button("Delete set")).clicked();
+    click_act(ui, clicked, acts, || Act::Delete(v.id.clone()));
     // K19: `index` is among all sets; while a filter is on neither moves.
     let move_button = |ui: &mut egui::Ui, label: &str| {
         let r = ui.add_enabled(editing.reorder || !editing.on, egui::Button::new(label));
@@ -4074,29 +4069,21 @@ fn menu(
             tip(r)
         }
     };
-    if move_button(ui, "Move up").clicked() && index > 0 {
-        acts.push(Act::Reorder(v.id.clone(), index - 1));
-        ui.close();
-    }
-    if move_button(ui, "Move down").clicked() {
-        acts.push(Act::Reorder(v.id.clone(), index + 1));
-        ui.close();
-    }
+    let up = move_button(ui, "Move up").clicked() && index > 0;
+    click_act(ui, up, acts, || Act::Reorder(v.id.clone(), index - 1));
+    let down = move_button(ui, "Move down").clicked();
+    click_act(ui, down, acts, || Act::Reorder(v.id.clone(), index + 1));
     // R2: it moves by the full order and names the target, so it stays on while a filter is on.
     let move_to = ui
         .button("Move to…")
         .on_hover_text("Move the set to a position you type, by number or by name");
-    if tip(move_to).clicked() {
-        acts.push(Act::OpenMoveTo(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(move_to).clicked();
+    click_act(ui, clicked, acts, || Act::OpenMoveTo(v.id.clone()));
     let fill = ui.button("Fill from names…").on_hover_text(
         "Move in the files of this folder named like the set with a known suffix (_n, _p, _rmaos, …)",
     );
-    if tip(fill).clicked() {
-        acts.push(Act::FillNames(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(fill).clicked();
+    click_act(ui, clicked, acts, || Act::FillNames(v.id.clone()));
     // Note HL4: a scan or a target mod gives the dialog something to list. A PGPatcher PBR set's record rows are
     // refused in the dialog; with a target mod its mesh and file rows still map, without one nothing could. The scan
     // reason comes first (HG8c, HL4).
@@ -4121,14 +4108,10 @@ fn menu(
         Some(why) if editing.on => map.on_disabled_hover_text(why),
         _ => tip(map),
     };
-    if map.clicked() {
-        acts.push(Act::MapTarget(v.id.clone()));
-        ui.close();
-    }
-    if v.txst.is_some() && tip(ui.button("Remove mapping")).clicked() {
-        acts.push(Act::UnmapRecord(v.id.clone()));
-        ui.close();
-    }
+    click_act(ui, map.clicked(), acts, || Act::MapTarget(v.id.clone()));
+    // The `&&` keeps the button undrawn on a set with no mapping.
+    let unmap = v.txst.is_some() && tip(ui.button("Remove mapping")).clicked();
+    click_act(ui, unmap, acts, || Act::UnmapRecord(v.id.clone()));
 }
 
 /// What a button in the drop modal asked for; applied after the modal is drawn (the modal only reads the model).
