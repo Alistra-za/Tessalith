@@ -1538,7 +1538,8 @@ fn linked_and_cleared_rows_show_no_slot_number() {
 #[test]
 fn a_linked_slot_6_row_is_named_by_its_source() {
     for (set, shader, item, title, own) in [
-        (LEAF, Shader::Pbr, "arch/hide_rfaos.png", "RFAOS", "RMAOS"),
+        // No file ending says RFAOS: the type does.
+        (LEAF, Shader::Pbr, "arch/hide.png", "RFAOS", "RMAOS"),
         (
             "arch/pelt",
             Shader::AdvancedSkin,
@@ -1551,7 +1552,7 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
         let mut m = no_albedo_pair_with(
             d.path(),
             &[
-                ("hide_rfaos.png", [90, 60, 30], Subtype::SkinRfaos),
+                ("hide.png", [90, 60, 30], Subtype::SkinRfaos),
                 ("pelt.png", [90, 60, 30], Subtype::PbrAlbedo),
             ],
         );
@@ -1572,8 +1573,7 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
         assert_eq!(v.outputs, before.outputs, "{set}");
         select_set(&mut m, set);
         let h = harness(m);
-        h.get_by_label(&format!("{title} thumbnail"));
-        slot_rect(&h, title);
+        titled_row(&h, title);
         assert!(h.query_by_label(&format!("{own} thumbnail")).is_none());
         h.get_by_label(&format!("Unlink {own}"));
     }
@@ -5281,4 +5281,26 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
     let h = harness(m);
     titled_row(&h, "Complex grass");
     h.get_by_label("Unlink Diffuse");
+}
+
+/// Review SN8 (Note PA7): a path no set writes is named by the set. Slot 3 of an Advanced Skin set is "Skin", where the
+/// row's own kind can be Emissive.
+#[test]
+fn a_typed_slot_3_path_in_a_skin_set_is_named_skin() {
+    const PELT: &str = "arch/pelt";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[("pelt.png", [90, 60, 30], Subtype::PbrAlbedo)]);
+    m.set_shader(PELT, Some(Shader::AdvancedSkin));
+    settle(&mut m);
+    m.set_slot_command(
+        PELT,
+        3,
+        SlotCommand::Path(r"textures\other\x_sk.dds".into()),
+    )
+    .unwrap();
+    settle(&mut m);
+    let v = views(&m).iter().find(|v| v.id == PELT).unwrap().clone();
+    assert_eq!(v.linked[&3].item, None, "premise: no set writes it");
+    select_set(&mut m, PELT);
+    titled_row(&harness(m), "Skin");
 }
