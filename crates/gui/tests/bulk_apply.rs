@@ -1476,6 +1476,43 @@ fn a_bulk_type_change_reads_the_recorded_lists_once() {
     }
 }
 
+/// Notes E8, PB5: the note of the sets a bulk decision made looks up each texture and each earlier card once, not each
+/// pair of them, and still names the new sets in plan order.
+#[test]
+fn the_note_of_new_sets_does_not_compare_every_pair() {
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        for f in ["new", "old"] {
+            std::fs::create_dir_all(root.join(f)).unwrap();
+        }
+        let mut keys = vec![];
+        for i in 0..n {
+            keys.push(format!("new/t{i:03}_albedo2.png"));
+            for k in [&keys[i], &format!("old/t{i:03}_d.png")] {
+                image::RgbImage::from_pixel(8, 8, Rgb([i as u8, 90, 40]))
+                    .save(root.join(k))
+                    .unwrap();
+            }
+        }
+        let mut m = opened_as_the_app(root, d.path().join("export"));
+        // The order of the choices is not the plan's.
+        keys.reverse();
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("diffuse")));
+        let start = sdc_gui::model::new_set_note::note_probes();
+        idle(&mut m);
+        let last = m.messages.entries().last().unwrap().text.clone();
+        let want = format!(
+            "{n} new sets: new/t000_albedo2, new/t001_albedo2, new/t002_albedo2 and {} more.",
+            n - 3
+        );
+        assert_eq!(last, want);
+        sdc_gui::model::new_set_note::note_probes() - start
+    };
+    let (few, many) = (run(40), run(400));
+    assert!(many <= 11 * few, "{few} for 40, {many} for 400");
+}
+
 /// Note PB5: a batch that leaves the text as it was compares it with the saved one once, like any other. Catches the flag
 /// put back through a second whole text.
 #[test]

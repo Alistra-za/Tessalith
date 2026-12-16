@@ -32,7 +32,7 @@ pub mod marker;
 pub mod meshes;
 pub mod messages;
 pub mod nav;
-mod new_set_note;
+pub mod new_set_note;
 mod normal_follow;
 pub mod out_size;
 mod pack;
