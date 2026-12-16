@@ -1463,12 +1463,11 @@ fn a_redo_after_an_early_undo_completes_the_format_reset() {
     );
 }
 
-/// Note NF4 (final review 4, CODING_STANDARDS B3b): leaf owns `perceptual = true` over the project's inherited `true`.
-/// A Channel weighted pick by Copy settings or by a bulk edit clears the own flag (CP10), so the inherited Perceptual
-/// still wins on the fast re-plan, and the full plan's follow-up (FC8) writes `perceptual = false`. The follow-up
-/// joins the Copy's or the bulk edit's step: one Undo brings back leaf's own `perceptual = true` and no pick.
+/// Notes NF4, PB6 (CODING_STANDARDS B3b): leaf owns `perceptual = true` over the project's inherited `true`. A Channel
+/// weighted pick by Copy settings or by a bulk edit writes `perceptual = false` with it at once, so the fast re-plan
+/// alone and the full plan both encode it. One step: one Undo brings back leaf's own `perceptual = true` and no pick.
 #[test]
-fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
+fn a_copied_or_bulk_channel_pick_overrides_an_inherited_perceptual_at_once() {
     use engine::config::{Bc1Weights, ColorTag, Format};
     use sdc_gui::model::bulk::BulkOp;
     use sdc_gui::model::fields::BC1_WEIGHTING;
@@ -1525,102 +1524,24 @@ fn a_copied_or_bulk_channel_pick_and_its_follow_up_are_one_step() {
             "{how}: the fast path ran"
         );
         deliver(&mut m, partials);
+        let picked = (Some(json!(false)), Some(json!("channel")));
+        let encoded = (false, Some(Bc1Weights::Channel));
         assert_eq!(
-            own(&m),
-            (None, Some(json!("channel"))),
+            (own(&m), encodes(&m)),
+            (picked.clone(), encoded),
             "{how}: the partial"
-        );
-        assert!(
-            encodes(&m).0,
-            "{how}: on the partial the inherited Perceptual still wins"
         );
         finish(&mut m, full);
         assert_eq!(
-            own(&m),
-            (Some(json!(false)), Some(json!("channel"))),
-            "{how}: the full plan's follow-up"
+            (own(&m), encodes(&m)),
+            (picked, encoded),
+            "{how}: the full plan"
         );
-        assert_eq!(encodes(&m), (false, Some(Bc1Weights::Channel)), "{how}");
         assert_eq!(m.history.undo.len(), steps + 1, "{how}: one step");
         m.undo();
         assert!(m.wait_idle(Duration::from_secs(60)));
         assert_eq!(own(&m), (Some(json!(true)), None), "{how}: one Undo");
     }
-}
-
-/// Note NF4 (final review 1 and 4): leaf owns `perceptual = true` over the project's inherited `true` and picks
-/// Channel weighted. Its partial has landed, but the follow-up that writes `perceptual = false` waits for the full
-/// plan, so leaf's row still reads Perceptual: Copy of its weighting onto rock01 is skipped with the running plan's
-/// reason, not written as Perceptual. So is a Copy after the follow-up is written while its own plan runs. Once that
-/// plan has landed, a Copy writes Channel weighted.
-#[test]
-fn a_copy_from_a_texture_whose_follow_up_waits_is_skipped() {
-    use engine::config::{Bc1Weights, ColorTag, Format};
-    use sdc_gui::model::fields::BC1_WEIGHTING;
-    let d = tempfile::tempdir().unwrap();
-    let mut m = open(d.path(), |root| {
-        std::fs::write(
-            root.join("sdc.toml"),
-            "[defaults.encoder]\nperceptual = true\n",
-        )
-        .unwrap();
-    });
-    decided(&mut m, ROCK, Subtype::Rmaos);
-    decided(&mut m, LEAF, Subtype::Rmaos);
-    m.hold_plan_results = false;
-    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Remove));
-    for k in [ROCK, LEAF] {
-        m.set_format(k, Format::Bc1, ColorTag::Unorm);
-        assert!(m.wait_idle(Duration::from_secs(60)));
-    }
-    m.project
-        .as_mut()
-        .unwrap()
-        .set_file_value(LEAF, "encoder.perceptual", &json!(true));
-    m.replan();
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    m.hold_plan_results = true;
-    m.set_field(LEAF, BC1_WEIGHTING, json!("channel"));
-    let (partials, full) = collect(&mut m, 1, 1);
-    deliver(&mut m, partials);
-    assert!(
-        job_of(&m, LEAF).profile.encoder.perceptual,
-        "premise: on the partial leaf's row still reads Perceptual"
-    );
-    let copy = |m: &mut AppModel| {
-        m.apply_copy_settings(LEAF, &[ROCK.to_string()], &[BC1_WEIGHTING.to_string()])
-    };
-    copy(&mut m);
-    assert_eq!(weighting_line(&m), plan_running_line(), "at the click");
-    assert_eq!(own_of(&m, ROCK, "encoder.perceptual"), None, "no write");
-    // The full plan settles leaf and writes the follow-up; the follow-up's own plan is still out.
-    deliver(&mut m, full);
-    assert_eq!(
-        own_of(&m, LEAF, "encoder.perceptual"),
-        Some(json!(false)),
-        "premise: the follow-up is written"
-    );
-    copy(&mut m);
-    assert_eq!(
-        weighting_line(&m),
-        plan_running_line(),
-        "while the follow-up's plan runs"
-    );
-    assert_eq!(
-        own_of(&m, ROCK, "encoder.perceptual"),
-        None,
-        "still no write"
-    );
-    let (_, full) = collect(&mut m, 0, 1);
-    finish(&mut m, full);
-    copy(&mut m);
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    let p = job_of(&m, ROCK).profile;
-    assert_eq!(
-        (p.encoder.perceptual, p.encoder.bc1_weights),
-        (false, Some(Bc1Weights::Channel)),
-        "the second Copy"
-    );
 }
 
 /// Note NF4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
@@ -2364,13 +2285,11 @@ fn channel_trio(dir: &Path) -> AppModel {
     m
 }
 
-/// Final re-review R3: rock01's Channel weighted copied onto stone, which owns Channel weighted already, changes
-/// nothing: no step, no plan. The follow-up the pick queues (stone's own value is not Linear) must not stay queued
-/// for a plan that never comes, or every later Copy from stone says a plan is still running. A Copy from stone to wall
-/// writes Channel weighted at once, and wall encodes it whether the fast re-plan lands first or the full plan alone
-/// (the partial behind it dropped).
+/// Note PB6: rock01's Channel weighted copied onto stone, which owns Channel weighted already, changes nothing: no step,
+/// no plan. A Copy from stone to wall then writes Channel weighted at once, and wall encodes it whether the fast re-plan
+/// lands first or the full plan alone (the partial behind it dropped).
 #[test]
-fn an_equal_channel_copy_leaves_no_follow_up_behind() {
+fn an_equal_channel_copy_is_no_edit() {
     for window in ["fast re-plan", "full plan"] {
         let d = tempfile::tempdir().unwrap();
         let mut m = channel_trio(d.path());
@@ -2507,7 +2426,7 @@ fn copying_only_the_weighting_onto_one_bit_alpha_keeps_the_lock() {
 }
 
 /// Note NF4 (review A2, CODING_STANDARDS B3b): Copy settings of Format (BC1) and Channel weighted onto a BC3 with its
-/// own 1-bit alpha skips the weighting, so the fast re-plan and the full plan both show BC1 with no own pick and no
+/// own 1-bit alpha skips the weighting, so the fast re-plan and the full plan both show BC1 with its own Linear and no
 /// ignored-setting Note.
 #[test]
 fn a_copy_onto_one_bit_alpha_leaves_no_ignored_channel_pick() {
@@ -2538,18 +2457,11 @@ fn a_copy_onto_one_bit_alpha_leaves_no_ignored_channel_pick() {
         "the fast path ran"
     );
     deliver(&mut m, partials);
-    assert_eq!(bc1_state(&m, LEAF).1, None, "the copy wrote no pick");
-    assert_eq!(
-        bc1_state(&m, LEAF),
-        (Format::Bc1, None, false),
-        "the partial"
-    );
+    // Leaf's own Linear, picked over its Channel weighted above, stays.
+    let kept = (Format::Bc1, Some(json!("linear")), false);
+    assert_eq!(bc1_state(&m, LEAF), kept, "the partial: no copied pick");
     finish(&mut m, full);
-    assert_eq!(
-        bc1_state(&m, LEAF),
-        (Format::Bc1, None, false),
-        "the full plan"
-    );
+    assert_eq!(bc1_state(&m, LEAF), kept, "the full plan");
 }
 
 /// The bulk BC7 weighting row's reach of (Linear, Perceptual) over the diffuse and the normal, checked against what

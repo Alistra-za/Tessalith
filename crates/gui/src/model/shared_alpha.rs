@@ -20,6 +20,7 @@ use engine::sets::fold_id;
 use engine::shader::{Shader, ShaderOrigin};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 /// From the views (rebuilt when the sets document changed) and the last plan, by folded set id: the sets shown
 /// (`known`), each set's automatic shader (a chosen one is read from the documents), its own Normal-slot file before
@@ -308,14 +309,72 @@ pub(super) fn input_matches(
     matches
 }
 
+/// What `safe_subtype_write` reads of the landed plan, which no write of a batch changes (Note PB5).
+pub(super) struct Landed {
+    inputs: HashMap<String, InputMatch>,
+    /// A six-file cube's item and its other five faces.
+    faces: HashMap<String, Vec<String>>,
+}
+
+fn landed(m: &AppModel) -> Arc<Landed> {
+    let read = || {
+        let cubes = m.cube_face_keys();
+        Arc::new(Landed {
+            inputs: input_matches(m, &cubes),
+            faces: cubes.into_iter().collect(),
+        })
+    };
+    match &m.batch_once {
+        Some(once) => once.landed.get_or_init(read).clone(),
+        None => read(),
+    }
+}
+
 /// An automatic subtype edit uses the same one-input destination as Keep alpha.
 pub(super) fn safe_subtype_write(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
-    let guard = std::cell::LazyCell::new(|| {
-        m.project
-            .as_ref()
-            .map(|p| subtype_write_guard(m, Tables::of(p)))
-    });
-    move |key| guard.as_ref().is_some_and(|safe| safe(key))
+    let landed = std::cell::LazyCell::new(|| landed(m));
+    move |key| {
+        let Some(p) = &m.project else {
+            return false;
+        };
+        let alone = |k: &str| single_input(k, &landed.inputs, |f| p.spellings(f)).is_ok();
+        // The primary face's edit is copied to the other five tables in the same step.
+        let faces = landed.faces.get(key);
+        faces.is_none_or(|f| f.iter().all(|f| alone(f))) && alone(key)
+    }
+}
+
+/// Keep alpha and Share must both resolve the literal table to one landed input. `spelled` gives the `[files]` tables of
+/// a lower-cased name, in document order.
+fn single_input(
+    key: &str,
+    inputs: &HashMap<String, InputMatch>,
+    spelled: impl Fn(&str) -> Vec<String>,
+) -> Result<(String, InputMatch), String> {
+    let table = keep_table(key, spelled)?;
+    match inputs.get(&table.to_lowercase()) {
+        Some(kind @ (InputMatch::Full(_) | InputMatch::Stem)) => Ok((table, *kind)),
+        _ => Err(format!(
+            "The [files] key {table} in sdc.toml also matches another texture."
+        )),
+    }
+}
+
+/// Use the existing table Reset reads, including its stem fallback. Create a full key only for an unconfigured file.
+fn keep_table(key: &str, spelled: impl Fn(&str) -> Vec<String>) -> Result<String, String> {
+    let (full, stem) = forms(key);
+    let at = spelled(&full);
+    match at.as_slice() {
+        [] => {
+            let existing = stem.and_then(|s| spelled(&s).into_iter().next());
+            Ok(existing.unwrap_or_else(|| key.to_string()))
+        }
+        [one] => Ok(one.clone()),
+        _ if at.iter().any(|t| t == key) => Ok(key.to_string()),
+        _ => Err(format!(
+            "More than one [files] table in sdc.toml matches {key}. Use the file's exact spelling."
+        )),
+    }
 }
 
 /// The recorder also uses these tables to read the held subtype and alpha of each normal.
@@ -642,40 +701,18 @@ impl Tables {
         })
     }
 
-    /// Keep alpha and Share must both resolve the literal table to one landed input.
     fn single_input_table(
         &self,
         key: &str,
         inputs: &HashMap<String, InputMatch>,
     ) -> Result<(String, InputMatch), String> {
-        let table = self.keep_table(key)?;
-        match inputs.get(&table.to_lowercase()) {
-            Some(kind @ (InputMatch::Full(_) | InputMatch::Stem)) => Ok((table, *kind)),
-            _ => Err(format!(
-                "The [files] key {table} in sdc.toml also matches another texture."
-            )),
-        }
+        single_input(key, inputs, |f| self.spelled(f))
     }
 
-    /// Use the existing table Reset reads, including its stem fallback. Create a full key only for an unconfigured file.
-    fn keep_table(&self, key: &str) -> Result<String, String> {
-        let (full, stem) = forms(key);
-        let Some(at) = self.by_lower.get(&full) else {
-            let existing = stem
-                .as_ref()
-                .and_then(|s| self.by_lower.get(s))
-                .and_then(|at| at.first());
-            return Ok(existing.map_or_else(|| key.to_string(), |i| self.rows.get(*i).0.clone()));
-        };
-        if let [i] = at.as_slice() {
-            return Ok(self.rows.get(*i).0.clone());
-        }
-        if at.iter().any(|i| self.rows.get(*i).0 == key) {
-            return Ok(key.to_string());
-        }
-        Err(format!(
-            "More than one [files] table in sdc.toml matches {key}. Use the file's exact spelling."
-        ))
+    /// The tables whose lower-cased spelling is `lower`, in `[files]` order.
+    fn spelled(&self, lower: &str) -> Vec<String> {
+        let at = self.by_lower.get(lower).into_iter().flatten();
+        at.map(|i| self.rows.get(*i).0.clone()).collect()
     }
 
     /// N8-e: the `alpha.policy` of the table spelled byte for byte `entry` (a list entry): no case or Unicode twin,
@@ -855,11 +892,24 @@ pub(super) fn listed_without_data(pre: &Tables, s: &SetsDoc) -> Vec<String> {
         .collect()
 }
 
-/// A user's write claims only the exact table that gained Data. A same-value pick is handled by `data_pick_unlists`.
-pub(super) fn unlist_user_data(without_data: &[String], post: &Tables, s: &mut SetsDoc) {
+/// The Data picks of one batch (Note PB5): `auto_data` as the first pick found it, and the listed tables picked since.
+pub(super) struct DataClaims {
+    listed: HashSet<String>,
+    pub(super) picked: HashSet<String>,
+}
+
+/// A user's write claims only the exact table that gained Data, and each one in `picked` that holds it: a same-value pick
+/// claims too (`data_pick_unlists`).
+pub(super) fn unlist_user_data(
+    without_data: &[String],
+    picked: &HashSet<String>,
+    post: &Tables,
+    s: &mut SetsDoc,
+) {
     let data = Some(json!("data"));
     let mine: HashSet<&String> = without_data
         .iter()
+        .chain(picked)
         .filter(|e| post.exact_alpha(e) == data)
         .collect();
     if mine.is_empty() {
@@ -961,13 +1011,34 @@ impl AppModel {
         }
     }
 
-    /// Claim the listed table the picker writes, including when it already holds Data.
+    /// Claim the listed table the picker writes, including when it already holds Data. In a batch the list is rewritten once,
+    /// at its end (`end_writes`).
     pub(super) fn data_pick_unlists(&mut self, label: &str, key: &str) -> bool {
         let (Some(p), Some(s)) = (&self.project, &self.sets_doc) else {
             return false;
         };
+        if p.read_only() || s.read_only() {
+            return false;
+        }
+        if let Some(batch) = self.batch_once.as_mut() {
+            let claims = batch.claims.get_or_insert_with(|| DataClaims {
+                listed: s.auto_data().into_iter().collect(),
+                picked: HashSet::new(),
+            });
+            if claims.listed.is_empty() {
+                return false;
+            }
+            let Some(table) = p.file_table_key(key).filter(|t| claims.listed.contains(t)) else {
+                return false;
+            };
+            claims.picked.insert(table.clone());
+            self.edit_docs(label, None, true, |p, _| {
+                p.set_exact_file_value(&table, "alpha.policy", &json!("data"));
+            });
+            return true;
+        }
         let mut list = s.auto_data();
-        if list.is_empty() || p.read_only() || s.read_only() {
+        if list.is_empty() {
             return false;
         }
         let Some(table) = p.file_table_key(key).filter(|t| list.contains(t)) else {
@@ -994,7 +1065,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("sdc.toml"), "[files.\"PBR/Ärz_N.PNG\"]\n").unwrap();
         let tables = Tables::of(&ProjectDoc::open(d.path()));
-        assert_eq!(tables.keep_table("pbr/ärz_n.png").unwrap(), "PBR/Ärz_N.PNG");
+        assert_eq!(
+            keep_table("pbr/ärz_n.png", |f| tables.spelled(f)).unwrap(),
+            "PBR/Ärz_N.PNG"
+        );
     }
 
     /// `forms` gives exactly the keys `engine::overrides::path_key_matches` accepts.

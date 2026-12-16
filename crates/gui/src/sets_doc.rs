@@ -665,6 +665,69 @@ pub struct SetsDoc {
     dropped_keys: Vec<&'static str>,
     /// The load dropped keys and no Save has written the file since (`migration_pending`).
     keys_unsaved: bool,
+    /// The lists of what Tessalith wrote, from a batch's first edit of one to its `flush_lists`.
+    lists: Option<HeldLists>,
+}
+
+/// `auto_normal`, `auto_skin`, `auto_pbr` and `auto_data` while a batch edits them (Note PB5): each edit is a lookup, and
+/// the document gets the result once. The readers of the four lists answer from here meanwhile.
+pub(crate) struct HeldLists {
+    normal: BTreeMap<String, String>,
+    skin: BTreeMap<String, String>,
+    /// The files of `auto_pbr` by their place in it.
+    pbr: BTreeMap<usize, String>,
+    pbr_at: HashMap<String, usize>,
+    data: HashSet<String>,
+    normal_changed: bool,
+    skin_changed: bool,
+    pbr_changed: bool,
+    /// `flush_lists` drops the normals whose `[files]` value is no longer the listed word.
+    prune: bool,
+}
+
+impl HeldLists {
+    fn changed(&self) -> bool {
+        self.normal_changed || self.skin_changed || self.pbr_changed
+    }
+
+    fn fill_pbr(&mut self, keys: &[String]) {
+        self.pbr.clear();
+        self.pbr_at.clear();
+        for k in keys {
+            self.put_pbr(k, true);
+        }
+    }
+
+    /// `key` on `auto_pbr`, at its end when new, or off it.
+    pub(crate) fn put_pbr(&mut self, key: &str, on: bool) {
+        if !on {
+            if let Some(at) = self.pbr_at.remove(key) {
+                self.pbr.remove(&at);
+                self.pbr_changed = true;
+            }
+        } else if !self.pbr_at.contains_key(key) {
+            let at = self.pbr.last_key_value().map_or(0, |(at, _)| at + 1);
+            self.pbr.insert(at, key.to_string());
+            self.pbr_at.insert(key.to_string(), at);
+            self.pbr_changed = true;
+        }
+    }
+
+    pub(crate) fn unlist_skin(&mut self, key: &str) {
+        self.skin_changed |= self.skin.remove(key).is_some();
+    }
+
+    /// `key` on `auto_normal` with `word`, or off it.
+    pub(crate) fn put_normal(&mut self, key: &str, word: Option<String>) {
+        self.normal_changed |= match word {
+            Some(w) => self.normal.insert(key.to_string(), w.clone()) != Some(w),
+            None => self.normal.remove(key).is_some(),
+        };
+    }
+
+    pub(crate) fn prune_normals(&mut self) {
+        self.prune = true;
+    }
 }
 
 /// Entry keys PGPatcher 2.5.0 removed; a project holding one loses it on open and reload (Note IO1).
@@ -842,6 +905,23 @@ thread_local! {
     pub(crate) static AUTO_NORMAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
+/// `auto_skin`, `auto_normal`, `auto_data`).
+#[cfg(feature = "test-hooks")]
+pub fn list_reads() -> usize {
+    LIST_READS.with(std::cell::Cell::get)
+}
+
+fn list_read() {
+    #[cfg(feature = "test-hooks")]
+    LIST_READS.with(|c| c.set(c.get() + 1));
+}
+
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
         let mut d = SetsDoc {
@@ -855,6 +935,7 @@ impl SetsDoc {
             side_refused: false,
             dropped_keys: Vec::new(),
             keys_unsaved: false,
+            lists: None,
         };
         d.load_sidecar();
         d.drop_removed_keys();
@@ -862,6 +943,7 @@ impl SetsDoc {
     }
 
     pub fn reload(&mut self) {
+        self.lists = None;
         self.f.reload();
         self.load_sidecar();
         self.drop_removed_keys();
@@ -1180,8 +1262,7 @@ impl SetsDoc {
     }
     /// Put the flag back after a write that left the text as it was.
     pub fn set_dirty(&mut self, dirty: bool) {
-        self.f.dirty = dirty;
-        self.f.update_user_dirty(&self.text());
+        self.f.set_dirty(dirty);
     }
     pub fn read_only(&self) -> bool {
         self.f.read_only()
@@ -1194,11 +1275,89 @@ impl SetsDoc {
     }
 
     pub fn text(&self) -> String {
+        debug_assert!(
+            !self.lists.as_ref().is_some_and(HeldLists::changed),
+            "a list edit not in the text"
+        );
         self.f.text()
+    }
+
+    /// `TomlFile::hold`, around a batch's writes.
+    pub(crate) fn hold(&mut self) {
+        self.f.hold();
+    }
+    pub(crate) fn release(&mut self) {
+        self.lists = None;
+        self.f.release();
+    }
+    pub(crate) fn is_held(&self) -> bool {
+        self.f.is_held()
+    }
+
+    /// Edit the lists of what Tessalith wrote: at once, or, in a batch, at its `flush_lists`.
+    pub(crate) fn edit_lists(&mut self, edit: impl FnOnce(&mut HeldLists)) {
+        if self.read_only() {
+            return;
+        }
+        let mut lists = self.lists.take().unwrap_or_else(|| {
+            let mut l = HeldLists {
+                normal: self.auto_normal(),
+                skin: self.auto_skin(),
+                pbr: BTreeMap::new(),
+                pbr_at: HashMap::new(),
+                data: self.auto_data().into_iter().collect(),
+                normal_changed: false,
+                skin_changed: false,
+                pbr_changed: false,
+                prune: false,
+            };
+            l.fill_pbr(&self.auto_pbr());
+            l.pbr_changed = false;
+            l
+        });
+        edit(&mut lists);
+        if self.is_held() {
+            self.lists = Some(lists);
+        } else {
+            self.write_lists(lists);
+        }
+    }
+
+    /// Write a batch's list edits into the document; `files` is the batch's project document after its writes.
+    pub(crate) fn flush_lists(&mut self, files: &crate::project::ProjectDoc) {
+        let Some(mut l) = self.lists.take() else {
+            return;
+        };
+        if l.prune {
+            let n = l.normal.len();
+            l.normal.retain(|k, w| {
+                files
+                    .file_value(k, "subtype")
+                    .as_ref()
+                    .and_then(Json::as_str)
+                    == Some(w.as_str())
+            });
+            l.normal_changed |= l.normal.len() != n;
+        }
+        self.write_lists(l);
+    }
+
+    fn write_lists(&mut self, l: HeldLists) {
+        if l.skin_changed {
+            self.set_project("auto_skin", shas_value(&l.skin));
+        }
+        if l.pbr_changed {
+            let arr: Array = l.pbr.values().map(String::as_str).collect();
+            self.set_project("auto_pbr", (!arr.is_empty()).then_some(Value::Array(arr)));
+        }
+        if l.normal_changed {
+            self.set_project("auto_normal", shas_value(&l.normal));
+        }
     }
 
     /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only.
     pub fn restore(&mut self, text: &str) {
+        self.lists = None;
         self.f.restore(text);
     }
 
@@ -1789,9 +1948,30 @@ impl SetsDoc {
     /// Files whose sub-type was switched to its PBR counterpart because their set's diffuse became `pbr_albedo`
     /// (so a revert finds them). GUI bookkeeping in `[project]`: `sdc.toml` rejects unknown keys.
     pub fn auto_pbr(&self) -> Vec<String> {
+        list_read();
+        if let Some(l) = &self.lists {
+            return l.pbr.values().cloned().collect();
+        }
         strings(self.f.doc.get("project").and_then(|p| p.get("auto_pbr")))
     }
+    /// Whether `auto_pbr` holds `key`.
+    pub(crate) fn auto_pbr_has(&self, key: &str) -> bool {
+        match &self.lists {
+            Some(l) => l.pbr_at.contains_key(key),
+            None => self.listed("auto_pbr", key),
+        }
+    }
+    fn listed(&self, list: &str, key: &str) -> bool {
+        let l = self.f.doc.get("project").and_then(|p| p.get(list));
+        l.and_then(Item::as_array)
+            .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))
+    }
     pub fn set_auto_pbr(&mut self, keys: &[String]) {
+        if let Some(l) = &mut self.lists {
+            l.fill_pbr(keys);
+            l.pbr_changed = true;
+            return;
+        }
         let mut arr = Array::new();
         for k in keys {
             arr.push(k.as_str());
@@ -1802,6 +1982,10 @@ impl SetsDoc {
     /// Note DU7: diffuses Tessalith made `skin_albedo` when their set's shader became Advanced Skin, each with its own
     /// `[files]` sub-type from before ("" for none), so leaving the shader restores it. `[project] auto_skin`.
     pub fn auto_skin(&self) -> BTreeMap<String, String> {
+        list_read();
+        if let Some(l) = &self.lists {
+            return l.skin.clone();
+        }
         let t = self.f.doc.get("project").and_then(|p| p.get("auto_skin"));
         t.and_then(Item::as_table_like)
             .map(|t| {
@@ -1812,6 +1996,11 @@ impl SetsDoc {
             .unwrap_or_default()
     }
     pub fn set_auto_skin(&mut self, keys: &BTreeMap<String, String>) {
+        if let Some(l) = &mut self.lists {
+            l.skin.clone_from(keys);
+            l.skin_changed = true;
+            return;
+        }
         self.set_project("auto_skin", shas_value(keys));
     }
 
@@ -1821,6 +2010,10 @@ impl SetsDoc {
     pub fn auto_normal(&self) -> BTreeMap<String, String> {
         #[cfg(test)]
         AUTO_NORMAL_READS.set(AUTO_NORMAL_READS.get() + 1);
+        list_read();
+        if let Some(l) = &self.lists {
+            return l.normal.clone();
+        }
         Self::normal_listing(&self.f.doc)
     }
 
@@ -1841,6 +2034,9 @@ impl SetsDoc {
 
     /// The word listed under this exact key, including after a recorder write.
     pub(crate) fn auto_normal_word(&self, key: &str) -> Option<&str> {
+        if let Some(l) = &self.lists {
+            return l.normal.get(key).map(String::as_str);
+        }
         self.f
             .doc
             .get("project")?
@@ -1850,6 +2046,11 @@ impl SetsDoc {
     }
 
     pub fn set_auto_normal(&mut self, keys: &BTreeMap<String, String>) {
+        if let Some(l) = &mut self.lists {
+            l.normal.clone_from(keys);
+            l.normal_changed = true;
+            return;
+        }
         self.set_project("auto_normal", shas_value(keys));
     }
 
@@ -1940,9 +2141,20 @@ impl SetsDoc {
     /// Note JS7 (N-10, N-27): the owner normals the share step wrote `alpha.policy = "data"` on; one that no longer
     /// holds `data` is the user's. `[project] auto_data`.
     pub fn auto_data(&self) -> Vec<String> {
+        list_read();
         strings(self.f.doc.get("project").and_then(|p| p.get("auto_data")))
     }
+    /// Whether `auto_data` holds `key`.
+    pub(crate) fn auto_data_has(&self, key: &str) -> bool {
+        match &self.lists {
+            Some(l) => l.data.contains(key),
+            None => self.listed("auto_data", key),
+        }
+    }
     pub fn set_auto_data(&mut self, keys: &[String]) {
+        if let Some(l) = &mut self.lists {
+            l.data = keys.iter().cloned().collect();
+        }
         let mut arr = Array::new();
         for k in keys {
             arr.push(k.as_str());

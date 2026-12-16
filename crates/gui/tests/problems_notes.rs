@@ -3924,7 +3924,7 @@ fn a_missing_map_reason_focuses_the_slot_assign_button() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     inject_set(&mut m, &[missing()]);
     let v = rock01(&m);
-    let text = format!("no {} (Assign…)", v.slot_label(SlotKind::Normal, ""));
+    let text = format!("no {} (Assign…)", v.slot_label(SlotKind::Normal));
     m.select_set(&v.key);
     let mut h = harness(m);
     h.run();
@@ -3936,7 +3936,7 @@ fn a_missing_map_reason_focuses_the_slot_assign_button() {
 /// fails. The row's cells are top-aligned with its thumbnail (the slot title is centred, 19 px lower).
 fn assign_on_normal_row<S>(h: &Harness<'_, S>) {
     let assign = focused_assign(h);
-    let normal = h.get_by_label("Normal _n thumbnail").rect();
+    let normal = h.get_by_label("Normal (slot 2) thumbnail").rect();
     assert!(
         (assign.top() - normal.top()).abs() < 4.0,
         "the Normal row's Assign… has focus: {assign:?} vs {normal:?}"
@@ -3986,7 +3986,7 @@ fn missing_normal() -> (tempfile::TempDir, AppModel, String) {
     let v = rock01(&m);
     let name = format!(
         "no {} (Assign…) — go to the fix",
-        v.slot_label(SlotKind::Normal, "")
+        v.slot_label(SlotKind::Normal)
     );
     (d, m, name)
 }
@@ -4052,7 +4052,7 @@ fn a_slot_reason_clicked_in_3d_shows_the_slot_in_2d() {
     let mut h = editor_harness(m, key, 1200.0);
     h.run();
     assert!(
-        h.query_by_label("Normal _n").is_none(),
+        h.query_by_label("Normal (slot 2)").is_none(),
         "precondition: 3D draws no slot rows"
     );
     h.get_by_label(&name).click();

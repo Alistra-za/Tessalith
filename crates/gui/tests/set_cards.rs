@@ -2147,7 +2147,7 @@ fn chips_describe_what_their_hover_says_and_a_typed_path_box_paints_its_lock() {
     assert_eq!(
         cleared.as_deref().map(|c| c.lines().collect::<Vec<_>>()),
         Some(vec![
-            "Normal _n (cleared): wall_n.png",
+            "Normal (cleared): wall_n.png",
             "PBR normal: cleared, so the JSON leaves this slot empty"
         ]),
         "cleared chip: the file first, then what the clear means"

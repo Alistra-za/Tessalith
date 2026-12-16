@@ -8,7 +8,8 @@ use crate::project::ProjectDoc;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use std::collections::HashMap;
 
-/// Note NS12: what a fix judged, for the hold: a texture's key, resolved sub-type and requested pair.
+/// Note NS12: what a fix judged, for the hold: a texture's key, lower-cased as `[files]` keys compare (Note BF), its
+/// resolved sub-type and its requested pair.
 pub type Judged = (String, Subtype, (Format, ColorTag));
 
 /// What a cleanup did, waiting for the plan that shows the new formats.
@@ -19,6 +20,8 @@ pub(super) struct Pending {
     round: u8,
     /// Folded into a user step, whose Undo takes the fix back with it (JG3).
     undo: bool,
+    /// `History::pushes` as the last round's step left it: a step pushed since is not the cleanup's (Note PB6).
+    step: u64,
 }
 
 #[derive(Debug)]
@@ -91,21 +94,27 @@ impl AppModel {
     /// Forget the cleanup state: an undo, redo, open or reload restores a state as it was, and a note or pending
     /// cleanup of before no longer applies. Its plan still runs the rule (Note JG3).
     pub(super) fn reset_type_follow(&mut self) {
+        self.reset_cleanup();
+        self.forget_new_sets();
+    }
+
+    /// `reset_type_follow` for a reload of `sdc-project.toml` alone (Note PB6): the type choices are in `sdc.toml`, so the
+    /// settled plan still says which sets they made.
+    pub(super) fn reset_cleanup(&mut self) {
         self.encoding_note = None;
         // Note NC5: so is a preset switch's note of the formats it kept.
         self.pin_note = None;
         self.type_pending = None;
         self.type_base = None;
-        self.type_cause = false;
+        self.type_cause = None;
         self.type_cleaned = false;
-        self.forget_new_sets();
     }
 
     /// A user edit recorded a step and re-plans: a cleanup on its settled plan folds into that step.
     pub(super) fn type_edit_recorded(&mut self) {
         self.encoding_note = None;
         self.type_pending = None;
-        self.type_cause = true;
+        self.type_cause = Some(self.history.pushes);
         self.type_cleaned = false;
     }
 
@@ -119,6 +128,10 @@ impl AppModel {
         round: u8,
     ) -> Vec<(String, Verdict, String, Judged)> {
         let mut lists: HashMap<Subtype, Vec<(Format, ColorTag)>> = HashMap::new();
+        let fixed = prev.map_or(&[][..], |p| &p.fixed);
+        // Notes BF, PB6: a file renamed only in case since the first round is the same texture.
+        let fixed: HashMap<String, &Fixed> =
+            fixed.iter().map(|f| (f.key.to_lowercase(), f)).collect();
         let mut out = vec![];
         for i in &self.items {
             let Some(j) = &i.job else { continue };
@@ -128,11 +141,11 @@ impl AppModel {
             if list.is_empty() || list.contains(&e) {
                 continue;
             }
-            let judged = (i.key.clone(), st, e);
+            let judged = (i.key.to_lowercase(), st, e);
             if self.history.follow_held.contains(&judged) {
                 continue;
             }
-            let earlier = prev.and_then(|p| p.fixed.iter().find(|f| f.key == i.key));
+            let earlier = fixed.get(&judged.0);
             let ex = explicit(doc, &i.key);
             if round == 2 && (earlier.is_none_or(|f| f.pinned) || ex) {
                 continue;
@@ -141,11 +154,10 @@ impl AppModel {
                 .map(|f| f.head.clone())
                 .unwrap_or_else(|| match base.get(&i.key) {
                     Some(&old) if old != st => {
-                        format!("{}: {} → {}", i.name, type_name(old), type_name(st))
+                        format!("{} → {}", type_name(old), type_name(st))
                     }
                     _ => format!(
-                        "{}: {} is not valid for {}",
-                        i.name,
+                        "{} is not valid for {}",
                         format_label(e.0, e.1),
                         type_name(st)
                     ),
@@ -166,7 +178,7 @@ impl AppModel {
     pub(super) fn settle_types(&mut self) -> bool {
         let base = self.type_base.take().unwrap_or_default();
         let prev = self.type_pending.take();
-        let cause = std::mem::take(&mut self.type_cause);
+        let cause = self.type_cause.take() == Some(self.history.pushes);
         let cleaned = std::mem::take(&mut self.type_cleaned);
         let round = match (&prev, cleaned) {
             (Some(p), true) => p.round + 1,
@@ -175,13 +187,15 @@ impl AppModel {
         // Note NS12: with nothing left to Redo, a hold whose texture has another type or pair is spent. A texture with no
         // job (its file cannot be read now) has neither, so its hold stays.
         if self.history.redo.is_empty() && !self.history.follow_held.is_empty() {
-            let mut held = std::mem::take(&mut self.history.follow_held);
-            held.retain(|(k, st, pair)| {
-                self.item(k)
-                    .and_then(|i| i.job.as_ref())
-                    .is_none_or(|j| j.profile.subtype == *st && requested_pair(&j.profile) == *pair)
-            });
-            self.history.follow_held = held;
+            let mut now: HashMap<String, Vec<_>> = HashMap::new();
+            for i in &self.items {
+                if let Some(j) = &i.job {
+                    let judged = (j.profile.subtype, requested_pair(&j.profile));
+                    now.entry(i.key.to_lowercase()).or_default().push(judged);
+                }
+            }
+            let held = &mut self.history.follow_held;
+            held.retain(|(k, st, pair)| now.get(k).is_none_or(|l| l.contains(&(*st, *pair))));
         }
         let fixes = match self.project.as_ref().filter(|p| !p.read_only()) {
             Some(doc) if round <= 2 => self.format_fixes(doc, &base, prev.as_ref(), round),
@@ -195,26 +209,25 @@ impl AppModel {
         }
         let mut pending = match prev {
             Some(p) if round == 2 => p,
-            _ => Pending {
-                undo: cause,
-                ..Pending::default()
-            },
+            _ => Pending::default(),
         };
         pending.round = round;
         let before = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         // The user step that started this chain, or the first round's step: the cleanup folds into it below.
+        let own = cause || (round == 2 && pending.step == self.history.pushes);
         let folds = |m: &Self| {
-            m.history
-                .undo
-                .last()
-                .is_some_and(|last| (cause || round == 2) && last.after == before)
+            let top = m.history.undo.last();
+            own && top.is_some_and(|last| last.after == before)
         };
         // Note NF4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
         // under that step's merge key when it has one, else under a key that step then takes.
         self.batch_merge = folds(self)
             .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))
             .flatten();
-        self.batch = true;
+        self.begin_batch();
+        let places: HashMap<String, usize> = (pending.fixed.iter().enumerate())
+            .map(|(n, f)| (f.key.to_lowercase(), n))
+            .collect();
         let mut judged = Vec::new();
         for (k, v, head, j) in fixes {
             judged.push(j);
@@ -230,8 +243,11 @@ impl AppModel {
                 }
                 Verdict::Keep => continue,
             };
-            match pending.fixed.iter_mut().find(|f| f.key == k) {
-                Some(f) => f.pinned = pinned,
+            match places.get(&k.to_lowercase()) {
+                Some(&n) => {
+                    pending.fixed[n].key = k;
+                    pending.fixed[n].pinned = pinned;
+                }
                 None => pending.fixed.push(Fixed {
                     key: k,
                     head,
@@ -239,7 +255,8 @@ impl AppModel {
                 }),
             }
         }
-        self.batch = false;
+        self.end_writes(&[]);
+        self.release_batch();
         let merge = self.batch_merge.take();
         let follow = self.follows_of(merge.as_deref());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
@@ -248,6 +265,9 @@ impl AppModel {
             return false;
         }
         let fold = folds(self);
+        if round == 1 {
+            pending.undo = fold;
+        }
         match self.history.undo.last_mut() {
             // One undo restores the edit, the cleanup and its follow-ups.
             Some(last) if fold => {
@@ -257,7 +277,8 @@ impl AppModel {
                 }
                 last.follow.extend(follow);
             }
-            // A change no step caused (an open, a reload, a scan vote) is its own step.
+            // A change no step caused (an open, a reload, a scan vote) is its own step, and so is a round after another
+            // step.
             _ => self.history.push(history::Command {
                 label: "Encoding follows type".into(),
                 before,
@@ -267,9 +288,10 @@ impl AppModel {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow,
-                auto_fixed: if round == 1 { judged } else { vec![] },
+                auto_fixed: judged,
             }),
         }
+        pending.step = self.history.pushes;
         self.type_pending = Some(pending);
         self.type_cleaned = true;
         self.replan();
@@ -278,12 +300,18 @@ impl AppModel {
 
     /// The Problems note: one texture's line, or a count with every line listed.
     fn set_type_note(&mut self, p: Pending) {
+        let items: HashMap<String, &super::TextureItem> = self
+            .items
+            .iter()
+            .map(|i| (i.key.to_lowercase(), i))
+            .collect();
         let lines: Vec<String> = p
             .fixed
             .iter()
             .map(|f| {
-                let now = self
-                    .item(&f.key)
+                let item = items.get(&f.key.to_lowercase());
+                let name = item.map_or(f.key.as_str(), |i| i.name.as_str());
+                let now = item
                     .and_then(|i| i.job.as_ref())
                     .map(|j| {
                         let (format, tag) = requested_pair(&j.profile);
@@ -292,11 +320,11 @@ impl AppModel {
                     .unwrap_or_else(|| "the type's".into());
                 if f.pinned {
                     format!(
-                        "{}; format set to {now}, the best this type allows.",
+                        "{name}: {}; format set to {now}, the best this type allows.",
                         f.head
                     )
                 } else {
-                    format!("{}; format reset to the default ({now}).", f.head)
+                    format!("{name}: {}; format reset to the default ({now}).", f.head)
                 }
             })
             .collect();
@@ -313,11 +341,7 @@ impl AppModel {
         self.encoding_note = Some((line, lines.join("\n")));
         // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note NS12: a fix no
         // user step caused offers none: Ctrl+Z is the way back, and the hold it sets keeps the undo.
-        self.encoding_note_step = if p.undo {
-            self.history.pushes
-        } else {
-            u64::MAX
-        };
+        self.encoding_note_step = if p.undo { p.step } else { u64::MAX };
         self.invalidate_views();
     }
 }

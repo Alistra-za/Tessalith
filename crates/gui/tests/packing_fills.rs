@@ -2025,7 +2025,7 @@ fn a_closed_format_leaves_its_description_to_the_hover() {
 #[test]
 fn a_format_value_has_its_full_text_on_hover() {
     const VALUE: &str = "R8 · linear (one channel, uncompressed)";
-    const NAME: &str = "Height _p format";
+    const NAME: &str = "Height format";
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();

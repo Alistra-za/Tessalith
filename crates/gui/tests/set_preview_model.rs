@@ -842,6 +842,7 @@ fn fp_of(entry: Option<EntryInput>, sig: &str) -> SetFingerprint {
         label: "x/rock".into(),
         landscape: false,
         grass: false,
+        rebuilds_z: false,
         entry,
         prefix: Some(r"textures\pbr\x\rock".into()),
         members: vec![MemberSlot {
@@ -2737,5 +2738,388 @@ fn a_refused_alias_leaves_the_match_key_on_the_file_name() {
         e["match1"],
         serde_json::json!(r"landscape\rock01.dds"),
         "{e}"
+    );
+}
+
+// ---- Note PB8: a two-channel normal is served with its blue rebuilt where the game's shader rebuilds it ----
+
+/// The normal the pushed built-in scene serves: its memory id and every texel of every mip.
+fn served_normal(s: &SetPreview) -> (u64, Vec<[u8; 4]>) {
+    let Some(Content::Builtin {
+        material, textures, ..
+    }) = s.v3.content()
+    else {
+        panic!("{:?}", s.v3.content())
+    };
+    let path = &material.slots[1].norm;
+    let Some(FileSource::Memory { id, bytes }) = textures.get(path) else {
+        panic!("{path}: {:?}", textures.get(path))
+    };
+    (*id, texels(bytes))
+}
+
+fn texels(dds: &[u8]) -> Vec<[u8; 4]> {
+    let f = engine::dds::read_dds(dds).unwrap();
+    assert!(f.levels.len() > 2, "a whole mip chain");
+    let px = f.levels.iter().flat_map(|(w, h, r)| {
+        engine::decode::decode_level_rgba(f.format, *w, *h, &f.data[r.clone()]).unwrap()
+    });
+    px.map(|p| p.map(|c| (c * 255.0).round() as u8)).collect()
+}
+
+/// The stored normals of `tilted_pair`. The wall's is (0.6, 0.4): z = sqrt(1 - 0.36 - 0.16) = 0.693, stored as
+/// 0.5 + 0.5 * 0.693 = 0.846, code 216. The leaf's is (0, 0.8): z = 0.6, code 204.
+const WALL: [u8; 4] = [204, 179, 216, 255];
+const LEAF: [u8; 4] = [128, 230, 204, 255];
+
+fn near(got: &[[u8; 4]], want: [u8; 4]) -> bool {
+    got.iter()
+        .all(|p| p.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 3))
+}
+
+/// `no_albedo_pair` with the normals tilted (`WALL`, `LEAF`) and written as `format`.
+fn tilted_pair(dir: &Path, format: engine::config::Format) -> AppModel {
+    let mut m = no_albedo_pair(dir);
+    for (n, [r, g, b, _]) in [("wall_n.png", WALL), ("leaf_n.png", LEAF)] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([r, g, b]))
+            .save(dir.join("textures/arch").join(n))
+            .unwrap();
+        m.set_format(
+            &format!("arch/{n}"),
+            format,
+            engine::config::ColorTag::Unorm,
+        );
+    }
+    m.replan();
+    idle_for(&mut m);
+    m
+}
+
+fn select(m: &mut AppModel, id: &str) {
+    m.select_target(sdc_gui::model::SetTarget::Id(id.into()));
+}
+
+#[test]
+fn a_two_channel_normal_gets_its_blue_back() {
+    use engine::config::Format;
+    use engine::shader::Shader;
+    let mut wrong = vec![];
+    for format in [Format::Bc5, Format::Rg8] {
+        for case in ["own", "borrowed", "linked", "linked twice", "advanced skin"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = tilted_pair(d.path(), format);
+            let item = match case {
+                "borrowed" => {
+                    m.edit_docs("t", None, true, |_, s| {
+                        s.set_borrow("arch/wall", 2, Some("arch/leaf"))
+                    });
+                    "arch/leaf_n.png"
+                }
+                "linked" => {
+                    let path = member_game_path(&m, "arch/leaf_n.png").unwrap();
+                    m.set_json_value("arch/wall", "slot2", Some(json!(path)));
+                    "arch/leaf_n.png"
+                }
+                // Two slots serve the normal's output, and only one has a rebuilt copy (review 8-1).
+                "linked twice" => {
+                    let path = member_game_path(&m, "arch/wall_n.png").unwrap();
+                    m.set_json_value("arch/wall", "slot4", Some(json!(path)));
+                    "arch/wall_n.png"
+                }
+                "advanced skin" => {
+                    m.set_shader("arch/wall", Some(Shader::AdvancedSkin));
+                    "arch/wall_n.png"
+                }
+                _ => "arch/wall_n.png",
+            };
+            idle_for(&mut m);
+            select(&mut m, "arch/wall");
+            let mut s = SetPreview::new(None, DEFAULT_CAP);
+            for mode in [PreviewMode::Encoded, PreviewMode::Source] {
+                s.set_mode(mode);
+                run(&mut s, &m);
+                let slot = &s.enc.members[&SlotKind::Normal].slot;
+                assert_eq!(slot.item, item, "premise, {case}");
+                let job = m.item(item).unwrap().job.as_ref().unwrap();
+                assert_eq!(job.profile.format, format, "premise, {case}");
+                if case == "linked twice" {
+                    let second = &s.enc.members[&SlotKind::Height].slot;
+                    assert_eq!(second.item, item, "premise, {case}");
+                }
+                let want = if item == "arch/leaf_n.png" {
+                    LEAF
+                } else {
+                    WALL
+                };
+                let (_, px) = served_normal(&s);
+                if !near(&px, want) {
+                    wrong.push((format, case, mode, px[0]));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "blue not rebuilt: {wrong:?}");
+}
+
+/// The borrowing set's own pick decides, not the lender's: a Default set reads the stored blue of a PBR set's normal.
+#[test]
+fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
+    use engine::config::{Format, Subtype};
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), Format::Bc5);
+    m.decide(
+        "arch/wall.png",
+        sdc_gui::model::Answer::Subtype(Subtype::Diffuse),
+    );
+    m.set_shader("arch/wall", Some(Shader::Default));
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("arch/wall", 2, Some("arch/leaf"))
+    });
+    idle_for(&mut m);
+    select(&mut m, "arch/wall");
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    run(&mut s, &m);
+    let e = s.enc.members[&SlotKind::Normal]
+        .state
+        .shown()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        s.enc.members[&SlotKind::Normal].slot.item,
+        "arch/leaf_n.png",
+        "premise"
+    );
+    assert!(
+        e.rebuilt.is_some(),
+        "the copy exists; the set's pick refuses it"
+    );
+    let (id, px) = served_normal(&s);
+    assert_eq!((id, px[0][2]), (e.id, 0));
+}
+
+/// A set of its own with no member has no pick: the borrowed normal is served as stored.
+#[test]
+fn a_set_with_no_pick_reads_the_stored_blue() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), engine::config::Format::Bc5);
+    let id = "arch/empty";
+    m.edit_docs("t", None, true, |_, s| {
+        s.create_set(id);
+        s.set_borrow(id, 1, Some("arch/wall"));
+        s.set_borrow(id, 2, Some("arch/leaf"));
+    });
+    idle_for(&mut m);
+    let views = sdc_gui::model::sets::views(&m);
+    let v = views.iter().find(|v| v.id == id).unwrap();
+    assert!(v.shader.is_none(), "premise: no pick, {:?}", v.shader);
+    select(&mut m, id);
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    run(&mut s, &m);
+    assert!(!s.fp.as_ref().unwrap().rebuilds_z);
+    let member = &s.enc.members[&SlotKind::Normal];
+    let e = member.state.shown().unwrap();
+    assert!(e.rebuilt.is_some(), "premise: the copy exists");
+    let Some(Content::Builtin { textures, .. }) = s.v3.content() else {
+        panic!("{:?}", s.v3.content())
+    };
+    assert!(!member.slot.paths.is_empty(), "premise");
+    for p in &member.slot.paths {
+        let Some(FileSource::Memory { id, bytes }) = textures.get(p) else {
+            panic!("{p}: {:?}", textures.get(p))
+        };
+        assert_eq!((*id, texels(bytes)[0][2]), (e.id, 0), "{p}");
+    }
+}
+
+/// Polls `t` as the app does, answering every scene load, until its encodes are done and sent. The last bytes sent
+/// for `path` per variant, with the copies a pushed scene carries for the shown one.
+fn settled(t: &mut Live, path: &str, held: &mut [Option<std::sync::Arc<Vec<u8>>>; 2]) {
+    let start = Instant::now();
+    let mut quiet = 0;
+    while quiet < 3 {
+        assert!(start.elapsed() < Duration::from_secs(90), "did not settle");
+        poll_once(&mut t.s, &t.m);
+        t.s.v3.request_frame(64, 64);
+        let cmds = drain(t);
+        quiet = if cmds.is_empty() && !t.s.enc.busy() {
+            quiet + 1
+        } else {
+            0
+        };
+        for c in cmds {
+            match c {
+                V3Cmd::LoadBuiltin { id, .. } => {
+                    t.s.v3.handle(V3Reply::Loaded {
+                        id,
+                        report: Default::default(),
+                        bounds: None,
+                    });
+                    let Some(Content::Builtin { textures, .. }) = t.s.v3.content() else {
+                        panic!("{:?}", t.s.v3.content())
+                    };
+                    let Some(FileSource::Memory { bytes, .. }) = textures.get(path) else {
+                        panic!("{path}: {:?}", textures.get(path))
+                    };
+                    *held = [None, None];
+                    held[(t.s.enc.mode() == PreviewMode::Source) as usize] = Some(bytes.clone());
+                }
+                V3Cmd::SwapTexture {
+                    path: p,
+                    bytes,
+                    variant,
+                } if p == path => {
+                    held[(variant != Variant::Encoded) as usize] =
+                        (!bytes.is_empty()).then_some(bytes);
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A normal that goes from BC5 to BC7 and back with both A/B copies on the renderer: its rebuilt copies go and come
+/// back, after a fast re-plan and after a full plan, each on its own.
+#[test]
+fn a_format_change_drops_and_restores_the_rebuilt_copies() {
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::worker::WorkerMsg;
+    const N: &str = "arch/wall_n.png";
+    for fast in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = tilted_pair(d.path(), Format::Bc5);
+        select(&mut m, "arch/wall");
+        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let cmds = s.v3.attach_test_thread();
+        let mut t = Live { _d: d, m, s, cmds };
+        poll_once(&mut t.s, &t.m);
+        let path = t.s.enc.members[&SlotKind::Normal].slot.paths[0].clone();
+        let mut held = [None, None];
+        settled(&mut t, &path, &mut held);
+        for mode in [PreviewMode::Source, PreviewMode::Encoded] {
+            t.s.set_mode(mode);
+            settled(&mut t, &path, &mut held);
+        }
+        for (format, rebuilt) in [
+            (Format::Bc5, true),
+            (Format::Bc7, false),
+            (Format::Bc5, true),
+        ] {
+            let now = t.m.item(N).unwrap().job.as_ref().unwrap().profile.format;
+            if now != format {
+                t.m.hold_plan_results = true;
+                t.m.set_format(N, format, ColorTag::Unorm);
+                let start = Instant::now();
+                let msg = loop {
+                    t.m.poll();
+                    let now = t.m.generation();
+                    let hit = t.m.take_held().into_iter().find(|x| match x {
+                        WorkerMsg::Partial { .. } => fast,
+                        WorkerMsg::Planned { generation, .. } => !fast && *generation == now,
+                        _ => false,
+                    });
+                    if let Some(msg) = hit {
+                        break msg;
+                    }
+                    assert!(start.elapsed() < Duration::from_secs(60), "fast: {fast}");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                t.m.handle_held(msg);
+                settled(&mut t, &path, &mut held);
+            }
+            let job = t.m.item(N).unwrap().job.as_ref().unwrap();
+            assert_eq!(job.profile.format, format, "premise, fast: {fast}");
+            // Both copies were sent already: a flip only shows the other one.
+            for (i, mode) in [(1, PreviewMode::Source), (0, PreviewMode::Encoded)] {
+                t.s.set_mode(mode);
+                let what = format!("{mode:?}, {format:?}, fast: {fast}");
+                let e = t.s.enc.members[&SlotKind::Normal].state.shown().unwrap();
+                assert_eq!(e.rebuilt.is_some(), rebuilt, "{what}");
+                let want = e.rebuilt.as_ref().map_or(&e.dds, |(_, dds)| dds);
+                let got = held[i]
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("nothing sent, {what}"));
+                assert!(std::sync::Arc::ptr_eq(got, want), "{what}");
+                assert!(near(&texels(got), WALL), "{what}: {:?}", texels(got)[0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn other_formats_are_passed_on_unchanged() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), Format::Rgba8);
+    select(&mut m, "arch/wall");
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    run(&mut s, &m);
+    let normal = |s: &SetPreview| {
+        s.enc.members[&SlotKind::Normal]
+            .state
+            .shown()
+            .unwrap()
+            .clone()
+    };
+    let e = normal(&s);
+    assert!(e.rebuilt.is_none(), "RGBA8 stores its blue");
+    assert_eq!(served_normal(&s).0, e.id);
+    m.set_format(
+        "arch/wall_n.png",
+        Format::Bc7,
+        engine::config::ColorTag::Unorm,
+    );
+    idle_for(&mut m);
+    run(&mut s, &m);
+    let e = normal(&s);
+    assert!(e.rebuilt.is_none(), "BC7 stores its blue");
+    assert_eq!(served_normal(&s).0, e.id);
+    // A model-space normal is read as stored, whatever its format.
+    let i = m
+        .items
+        .iter()
+        .position(|i| i.key == "arch/wall_n.png")
+        .unwrap();
+    let profile = &mut m.items[i].job.as_mut().unwrap().profile;
+    (profile.subtype, profile.format) = (Subtype::Msn, Format::Bc5);
+    m.invalidate_views();
+    run(&mut s, &m);
+    let e = normal(&s);
+    let f = engine::dds::read_dds(&e.dds).unwrap();
+    assert_eq!(f.format, engine::dds::DdsPixelFormat::Bc5, "premise");
+    assert!(e.rebuilt.is_none(), "a model-space normal");
+    // A DDS input: its own bytes, whatever its format.
+    let file = d.path().join("kept_n.dds");
+    let level = |w: u32| engine::image::Rgba32F::new(w, w, [0.8, 0.5, 0.0, 1.0]);
+    std::fs::write(
+        &file,
+        uncompressed_dds(&[level(4), level(2), level(1)], false, false).unwrap(),
+    )
+    .unwrap();
+    let item = &mut m.items[i];
+    item.kind = ItemKind::Dds;
+    item.input = file;
+    item.job.as_mut().unwrap().profile.subtype = Subtype::PbrNormal;
+    m.invalidate_views();
+    run(&mut s, &m);
+    let e = normal(&s);
+    assert_eq!(engine::dds::read_dds(&e.dds).unwrap().width, 4, "premise");
+    assert!(e.rebuilt.is_none(), "a DDS input is passed on");
+}
+
+/// A pick-only change of a set without a PGPatcher entry: equal members, so only `rebuilds_z` tells them apart.
+#[test]
+fn a_pick_that_reads_blue_another_way_reloads_the_scene() {
+    let d = default_block();
+    let a = fp_of(None, "s1");
+    let mut b = a.clone();
+    b.rebuilds_z = true;
+    assert_eq!(
+        classify(Some(&a), &b, &d),
+        Delta {
+            reload: true,
+            ..Default::default()
+        }
     );
 }

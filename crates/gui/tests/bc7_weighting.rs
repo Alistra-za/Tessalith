@@ -46,8 +46,10 @@ fn idle(m: &mut AppModel) {
     assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
-/// The texture's own `encoder.perceptual` and `encoder.bc7_weights`.
-fn own(m: &AppModel, key: &str) -> (Option<Value>, Option<Value>) {
+/// A texture's own `encoder.perceptual` and `encoder.bc7_weights`.
+type Own = (Option<Value>, Option<Value>);
+
+fn own(m: &AppModel, key: &str) -> Own {
     let p = m.project.as_ref().unwrap();
     (
         p.file_value(key, "encoder.perceptual"),
@@ -147,8 +149,9 @@ fn the_dropdown_lists_the_alpha_weights_in_order_and_alpha64_writes_its_value() 
     assert_eq!(encode_params(m, ROCK), (false, Some(Bc7Weights::Alpha64)));
 }
 
-/// Picking each option in the settings panel, with nothing inherited: Linear clears both fields, Perceptual sets
-/// perceptual and clears the weights, a weighting clears perceptual and sets the weights.
+/// Picking each option in the settings panel, one after the other, with nothing inherited: Perceptual sets perceptual
+/// and clears the weights; a weighting or Linear over an own value writes both fields, as the row does not prove what
+/// is inherited then (Note PB6).
 #[test]
 fn picking_each_option_sets_the_two_fields() {
     let d = tempfile::tempdir().unwrap();
@@ -169,8 +172,7 @@ fn picking_each_option_sets_the_two_fields() {
         pick(&mut h, label);
         let want = match value {
             "perceptual" => (Some(json!(true)), None),
-            "linear" => (None, None),
-            w => (None, Some(json!(w))),
+            w => (Some(json!(false)), Some(json!(w))),
         };
         let m = h.state();
         assert_eq!(own(m, ROCK), want, "{label}");
@@ -232,8 +234,7 @@ fn an_inherited_weighting_is_overridden_per_file() {
     assert!(!ignored(m, ROCK));
 }
 
-/// Note FC8 (supersedes CP10's second pick): an own value over a different inherited one hid the inherited value, so
-/// Linear cleared the own value and the inherited one showed. One Linear pick now overrides it, in one undo step.
+/// Note PB6: an own value hides a different inherited one. One Linear pick overrides both, in one undo step.
 #[test]
 fn linear_once() {
     // (inherited layer, the own value written first)
@@ -350,8 +351,8 @@ fn a_format_change_away_from_bc7_drops_the_weighting() {
     assert!(!ignored(&m, ROCK));
 }
 
-/// Trace-debug 2026-11-04 #4 (Note FO4): a bulk Linear completes the follow-up of every texture, not the last, in
-/// the bulk's one undo step (Note NF4).
+/// Trace-debug 2026-11-04 #4 (Note FO4): a bulk Linear overrides the inherited weighting on every texture, not on the
+/// last one alone, in one undo step and one plan (Note PB6).
 #[test]
 fn bulk_linear_overrides_every_hidden_inherited() {
     let d = tempfile::tempdir().unwrap();
@@ -368,9 +369,7 @@ fn bulk_linear_overrides_every_hidden_inherited() {
     let (steps, plans) = (m.history.undo.len(), m.generation());
     m.apply_bulk_edit(&keys, WEIGHTING, BulkOp::Set(json!("linear")));
     idle(&mut m);
-    // One plan for the bulk apply and one for the follow-up (not one per texture). The follow-up joins the bulk's
-    // step (Note NF4: a batch's follow-ups carry its one merge key).
-    assert_eq!(m.generation() - plans, 2, "re-plans");
+    assert_eq!(m.generation() - plans, 1, "re-plans");
     assert_eq!(m.history.undo.len() - steps, 1, "undo steps");
     for k in &keys {
         assert_eq!(row_value(&m, k), json!("linear"), "{k}");
@@ -409,13 +408,321 @@ fn bulk_and_copy_handle_both_fields() {
     );
     m.apply_bulk_edit(&keys, WEIGHTING, BulkOp::Set(json!("alpha16")));
     idle(&mut m);
-    for k in [ROCK, NORMAL] {
-        assert_eq!(own(&m, k), (None, Some(json!("alpha16"))), "{k}");
-    }
+    let x16 = Some(json!("alpha16"));
+    assert_eq!(
+        own(&m, ROCK),
+        (Some(json!(false)), x16.clone()),
+        "over its own"
+    );
+    assert_eq!(own(&m, NORMAL), (None, x16));
     m.set_field(ROCK, WEIGHTING, json!("perceptual"));
     idle(&mut m);
     let leaf = "landscape/leaf.png".to_string();
     m.apply_copy_settings(ROCK, std::slice::from_ref(&leaf), &[WEIGHTING.into()]);
     idle(&mut m);
     assert_eq!(own(&m, &leaf), (Some(json!(true)), None));
+}
+
+/// Note PB6: while the full plan of a Linear pick is out, or after it failed, a newer choice on the row wins: another
+/// pick, the row's reset, Reset all settings. Undo and Redo of both restore each as it was made.
+#[test]
+fn a_newer_weighting_pick_wins_over_one_that_waits() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    type Newer = fn(&mut AppModel);
+    let rows: [(&str, Newer, Own, Bc7Weights); 3] = [
+        (
+            "another pick",
+            |m| m.set_field(ROCK, WEIGHTING, json!("alpha4")),
+            (Some(json!(false)), Some(json!("alpha4"))),
+            Bc7Weights::Alpha4,
+        ),
+        (
+            "reset",
+            |m| m.clear_field(ROCK, WEIGHTING),
+            (None, None),
+            Bc7Weights::Alpha8,
+        ),
+        (
+            "reset all",
+            |m| m.reset_all_settings(&[ROCK.to_string()]),
+            (None, None),
+            Bc7Weights::Alpha8,
+        ),
+    ];
+    for (what, newer, want, encoded) in rows {
+        for fails in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = ready_with(d.path(), "[defaults]\nencoder.bc7_weights = \"alpha8\"\n");
+            m.set_field(ROCK, "format", json!("bc7"));
+            idle(&mut m);
+            m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+            idle(&mut m);
+            let steps = m.history.undo.len();
+            m.hold_plan_results = true;
+            m.set_field(ROCK, WEIGHTING, json!("linear"));
+            // Only the partial plan lands: the row can be edited again while the full plan is out.
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            let mut full = vec![];
+            while m.plan_wait() {
+                assert!(std::time::Instant::now() < end, "no partial plan");
+                m.poll();
+                for x in m.take_held() {
+                    match x {
+                        WorkerMsg::Partial { .. } => m.handle_held(x),
+                        _ => full.push(x),
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                encode_params(&m, ROCK),
+                (false, None),
+                "the fast re-plan shows the pick"
+            );
+            if fails {
+                m.handle_held(WorkerMsg::Planned {
+                    generation: m.generation(),
+                    result: Err(PlanFailure {
+                        message: "the plan failed".into(),
+                        config: false,
+                    }),
+                });
+                m.dialog = None;
+            }
+            newer(&mut m);
+            m.hold_plan_results = false;
+            for x in full {
+                m.sender().send(x).unwrap();
+            }
+            m.replan();
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK), want.clone(), "{what}, {fails}");
+            assert_eq!(encode_params(&m, ROCK), (false, Some(encoded)), "{what}");
+            let newer_steps = m.history.undo.len() - steps - 1;
+            for _ in 0..=newer_steps {
+                m.undo();
+            }
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK).1, Some(json!("alpha16")), "{what}: undone");
+            m.redo();
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK).1, Some(json!("linear")), "{what}: redone");
+        }
+    }
+}
+
+/// Lands the fast re-plan of the last edit and holds the full one, then drops its result: what was picked has to stand on
+/// what the edit wrote.
+fn land_partial(m: &mut AppModel) {
+    use sdc_gui::worker::WorkerMsg;
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while m.plan_wait() {
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        m.poll();
+        for x in m.take_held() {
+            if matches!(x, WorkerMsg::Partial { .. }) {
+                m.handle_held(x);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Lets a held project plan again and settle.
+fn settle(m: &mut AppModel) {
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    idle(m);
+}
+
+/// Rock01 with its own Alpha x16, saved, over an inherited Alpha x8, and Linear just picked: the fast re-plan has landed,
+/// the full one has not. The full plan is what used to complete the pick.
+fn linear_over_x16(dir: &Path) -> AppModel {
+    let mut m = ready_with(dir, "[defaults]\nencoder.bc7_weights = \"alpha8\"\n");
+    m.set_field(ROCK, "format", json!("bc7"));
+    idle(&mut m);
+    m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+    idle(&mut m);
+    m.save().unwrap();
+    m.hold_plan_results = true;
+    m.set_field(ROCK, WEIGHTING, json!("linear"));
+    land_partial(&mut m);
+    m
+}
+
+const LINEAR: (bool, Option<Bc7Weights>) = (false, None);
+
+/// Note PB6 (R2-01): an unrelated edit and its Undo, before the full plan lands, leave the Linear pick in force, and so
+/// does the Redo. Catches a pick completed by something an Undo can drop.
+#[test]
+fn undoing_another_edit_keeps_a_fresh_weighting_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = linear_over_x16(d.path());
+    m.set_field(NORMAL, "mips.filter", json!("tent"));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(encode_params(&m, ROCK), LINEAR, "undone");
+    m.redo();
+    idle(&mut m);
+    assert_eq!(encode_params(&m, ROCK), LINEAR, "redone");
+    let p = m.project.as_ref().unwrap();
+    assert_eq!(p.file_value(NORMAL, "mips.filter"), Some(json!("tent")));
+}
+
+/// Note PB6 (R2-02): a Save before the full plan lands writes the whole pick, through the Save button and through the
+/// unsaved-changes question of opening another folder. Catches a file that holds half a pick.
+#[test]
+fn a_save_right_after_a_weighting_pick_saves_the_pick() {
+    for dialog in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = linear_over_x16(d.path());
+        let root = m.root.clone().unwrap();
+        let od = tempfile::tempdir().unwrap();
+        let other = mod_folder(od.path());
+        if dialog {
+            assert!(!m.request_open(other.clone()), "the question is asked");
+            m.resolve_open_unsaved(other, true);
+        } else {
+            m.save().unwrap();
+            m.open_folder(other);
+        }
+        m.hold_plan_results = false;
+        m.take_held();
+        idle(&mut m);
+        m.open_folder(root);
+        idle(&mut m);
+        assert_eq!(encode_params(&m, ROCK), LINEAR, "dialog {dialog}");
+    }
+}
+
+/// Note PB6 (R2-03): two textures share the table `landscape/big`; the weighting picked last, on either of them, is what
+/// both encode with. Catches an older pick that comes back through the other texture's name.
+#[test]
+fn the_newer_weighting_pick_wins_on_a_shared_table() {
+    const BIG: &str = "landscape/Big.png";
+    const ALIASED: &str = "landscape/big.tga";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    for n in [BIG, ALIASED] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
+            .save(root.join(n))
+            .unwrap();
+    }
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[defaults]\nencoder.bc7_weights = \"alpha8\"\n\
+         [files.\"landscape/big\"]\nsubtype = \"diffuse\"\nformat = \"bc7\"\nencoder.bc7_weights = \"alpha16\"\n\
+         [inputs.\"landscape/big.tga\"]\nas = \"pbr/copper.tga\"\n",
+    )
+    .unwrap();
+    let settings = GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.open_folder(root);
+    idle(&mut m);
+    for k in [BIG, ALIASED] {
+        assert_eq!(
+            encode_params(&m, k),
+            (false, Some(Bc7Weights::Alpha16)),
+            "premise: {k}"
+        );
+    }
+    m.hold_plan_results = true;
+    m.set_field(BIG, WEIGHTING, json!("linear"));
+    land_partial(&mut m);
+    m.set_field(ALIASED, WEIGHTING, json!("alpha4"));
+    settle(&mut m);
+    for k in [BIG, ALIASED] {
+        assert_eq!(
+            encode_params(&m, k),
+            (false, Some(Bc7Weights::Alpha4)),
+            "{k}"
+        );
+    }
+}
+
+/// Note PB6 (R2-04): the reset of an own Linear over an inherited Perceptual fails to plan before its fast re-plan lands,
+/// so the row still shows Linear. Alpha x4 picked over that stale row overrides the Perceptual it cannot show.
+#[test]
+fn a_weighting_pick_after_a_failed_plan_overrides_what_the_row_cannot_show() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), "[defaults]\nencoder.perceptual = true\n");
+    m.set_field(ROCK, WEIGHTING, json!("linear"));
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.clear_field(ROCK, WEIGHTING);
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    m.dialog = None;
+    assert_eq!(own(&m, ROCK), (None, None), "premise: the reset");
+    assert_eq!(row_value(&m, ROCK), json!("linear"), "premise: stale");
+    m.set_field(ROCK, WEIGHTING, json!("alpha4"));
+    settle(&mut m);
+    assert_eq!(encode_params(&m, ROCK), (false, Some(Bc7Weights::Alpha4)));
+}
+
+/// Note PB6: the fast re-plan already shows the pick and encodes it; the row never passes through what was inherited.
+#[test]
+fn the_fast_replan_shows_the_weighting_pick_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let m = linear_over_x16(d.path());
+    assert_eq!(row_value(&m, ROCK), json!("linear"));
+    assert_eq!(encode_params(&m, ROCK), LINEAR);
+    assert_eq!(own(&m, ROCK), (Some(json!(false)), Some(json!("linear"))));
+}
+
+/// Note PB6: on a texture with no weighting of its own and a settled plan the row proves what is inherited, so a pick
+/// writes only what it needs, also where another setting is its own. Catches a pick that always writes both fields.
+#[test]
+fn a_plain_textures_weighting_pick_writes_no_extra_key() {
+    for (pick, want) in [
+        ("linear", (None, None)),
+        ("alpha8", (None, Some(json!("alpha8")))),
+        ("perceptual", (Some(json!(true)), None)),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready(d.path());
+        m.set_field(ROCK, "mips.filter", json!("tent"));
+        idle(&mut m);
+        m.set_field(ROCK, WEIGHTING, json!(pick));
+        assert_eq!(own(&m, ROCK), want, "{pick}");
+        idle(&mut m);
+        assert_eq!(own(&m, ROCK), want, "{pick}: settled");
+    }
+}
+
+/// Note PB6: Copy of the alpha policy and Alpha x16: leaf's data alpha holds the built-in Perceptual back, and the copied
+/// policy brings it in. The row at the click cannot show that, so the copied weighting overrides it.
+#[test]
+fn a_copied_weighting_overrides_what_the_same_copy_brings_in() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), "target = \"vanilla\"\n");
+    const LEAF: &str = "landscape/leaf.png";
+    m.set_field(ROCK, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+    idle(&mut m);
+    m.set_field(LEAF, "alpha.policy", json!("data"));
+    idle(&mut m);
+    m.set_field(LEAF, "format", json!("bc7"));
+    idle(&mut m);
+    assert_eq!(encode_params(&m, LEAF), LINEAR, "premise: held back");
+    let steps = m.history.undo.len();
+    m.apply_copy_settings(
+        ROCK,
+        &[LEAF.to_string()],
+        &["alpha.policy".to_string(), WEIGHTING.to_string()],
+    );
+    idle(&mut m);
+    assert_eq!(encode_params(&m, LEAF), (false, Some(Bc7Weights::Alpha16)));
+    assert_eq!(m.history.undo.len(), steps + 1, "one step");
 }

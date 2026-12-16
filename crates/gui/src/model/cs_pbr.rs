@@ -471,7 +471,7 @@ impl AppModel {
 
     /// Set (or with `None` remove) block key `key` (dotted: `glintParameters.enabled`). Drags merge into one step.
     pub fn set_cs_value(&mut self, set: &str, kind: Kind, key: &str, v: Option<Json>) {
-        let merge = Some(format!("{set}:{}:{key}", kind.key()));
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:{}:{key}", kind.key()));
         let k = key.to_string();
         self.cs_edit(set, &format!("Change {key}"), merge, move |d, s| {
             d.set_cs_value(s, kind, &k, v)
@@ -507,7 +507,7 @@ impl AppModel {
         let mato = self
             .cs_block(set, Kind::Mato)
             .is_some_and(|b| mato_synced(txst.as_ref(), &b, field));
-        let merge = Some(format!("{set}:shared:{key}"));
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:shared:{key}"));
         let k = key.to_string();
         self.cs_edit(set, &format!("Change {key}"), merge, move |d, s| {
             d.set_cs_value(s, Kind::Txst, &k, v.clone());

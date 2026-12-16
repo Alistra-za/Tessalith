@@ -75,11 +75,11 @@ fn set_editor_is_one_column() {
             let in_rows = |r: &egui::Rect| {
                 r.min.x >= full.min.x && r.min.y >= diffuse.min.y - 30.0 && r.max.y <= cmds.max.y
             };
-            let mut rows = vec![diffuse, slot_rect(&h, "Normal _n"), cmds];
+            let mut rows = vec![diffuse, slot_rect(&h, "Normal"), cmds];
             for l in [
                 "Diffuse thumbnail",
                 "Match on this (Diffuse)",
-                "Match on this (Normal _n)",
+                "Match on this (Normal)",
                 "Assign…",
                 "ready",
                 "warning",

@@ -378,16 +378,12 @@ fn the_editor_of_a_shared_set_has_rows_for_its_maps_only() {
     m.select_set(&key);
     let mut h = harness(m, 1100.0);
     h.run();
-    for label in [
-        "Normal _n",
-        "Skin _sk",
-        "Skin wet _wet",
-        "Skin detail _detail_n",
-    ] {
+    for label in ["Normal", "Skin", "Skin wet", "Skin detail"] {
         support::slot_rect(&h, label);
     }
-    assert_eq!(h.query_all_by_label("Diffuse").count(), 0);
-    assert_eq!(h.query_all_by_label("RMAOS").count(), 0);
+    for label in ["Diffuse", "Diffuse (slot 1)", "RMAOS", "RFAOS (slot 6)"] {
+        assert_eq!(h.query_all_by_label(label).count(), 0, "{label}");
+    }
 }
 
 // ---- Task 4: a mapped set writes to its record's paths ----
@@ -1178,6 +1174,26 @@ fn a_record_fuzz_chip_cannot_lend_coat_from_the_same_numbered_slot() {
     );
 }
 
+/// Note PA7: a record's texture fills the editor's row, so its title has no slot number; the empty row beside it does.
+#[test]
+fn a_record_only_row_shows_no_slot_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = record_only_normal(d.path());
+    let v = view(&m, RECORD_DEST);
+    assert_eq!(
+        slot_shown(&v, SlotKind::Normal),
+        SlotShown::Record {
+            path: RECORD_NORMAL
+        }
+    );
+    m.select_set(&v.key);
+    let h = harness(m, 1400.0);
+    h.get_by_label("Normal thumbnail");
+    support::slot_rect(&h, "Normal");
+    assert!(h.query_by_label("Normal (slot 2) thumbnail").is_none());
+    h.get_by_label("Height (slot 4) thumbnail");
+}
+
 #[test]
 fn a_borrow_asks_before_replacing_a_record_only_normal() {
     let d = tempfile::tempdir().unwrap();
@@ -1264,7 +1280,7 @@ fn a_borrow_asks_before_replacing_a_record_only_normal() {
         matches!(slot_shown(&view(&m, RECORD_DEST), SlotKind::Normal), SlotShown::Linked(l) if l.path == path)
     );
     let after = docs(&m);
-    let why = format!("{RECORD_DEST}'s Normal _n is linked to {path}: Unlink it first.");
+    let why = format!("{RECORD_DEST}'s Normal is linked to {path}: Unlink it first.");
     assert_eq!(
         m.replace_borrow(
             LENT_NORMAL,

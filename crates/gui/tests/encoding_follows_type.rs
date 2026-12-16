@@ -600,3 +600,169 @@ fn a_cleared_format_is_an_info_row_with_undo() {
         "the undo restored it"
     );
 }
+
+/// The work of the settled plan that fixes `n` textures (Note PB5): cube scans, comparisons of `sdc.toml` and of
+/// `sdc-project.toml`, `[files]` walks.
+/// Half of them have an entry spelled in another case.
+fn cleanup_work(n: usize) -> [usize; 4] {
+    use std::fmt::Write;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("many")).unwrap();
+    let mut toml = String::new();
+    for i in 0..n {
+        image::RgbImage::from_pixel(8, 8, image::Rgb([i as u8, 90, 40]))
+            .save(root.join(format!("many/t{i:03}.png")))
+            .unwrap();
+        let name = if i % 2 == 0 { "t" } else { "T" };
+        writeln!(toml, "[files.\"many/{name}{i:03}.png\"]\n{INVALID}").unwrap();
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let settings = sdc_gui::settings::GuiSettings::default();
+    let mut m = AppModel::new(settings, None, support::session());
+    m.hold_plan_results = true;
+    m.open_folder(root);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    let counts = |m: &AppModel| {
+        let [files, sets] = sdc_gui::project::doc_texts();
+        [m.cube_scans(), files, sets, sdc_gui::project::key_walks()]
+    };
+    // The first plans of an open can start another for their own inputs; the one that settles runs the cleanup.
+    let work = 'settled: loop {
+        m.poll();
+        for x in m.take_held() {
+            let before = counts(&m);
+            m.handle_held(x);
+            if m.undo_label() == Some("Encoding follows type") {
+                let after = counts(&m);
+                break 'settled std::array::from_fn(|i| after[i] - before[i]);
+            }
+        }
+        assert!(std::time::Instant::now() < end, "no plan settled");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    m.hold_plan_results = false;
+    let last = m.history.undo.last().unwrap();
+    assert_eq!(last.auto_fixed.len(), n);
+    assert!(
+        !last.after.sdc_toml.contains("format"),
+        "every one is fixed"
+    );
+    idle(&mut m);
+    work
+}
+
+/// Note PB5: the cleanup of a whole project scans for cubes once, compares each document's text once and walks the
+/// `[files]` keys as often for 400 textures as for 40.
+#[test]
+fn a_cleanup_of_many_textures_does_its_project_wide_work_once() {
+    let (few, many) = (cleanup_work(40), cleanup_work(400));
+    println!("40 {few:?}, 400 {many:?}");
+    for [cubes, files, sets, walks] in [few, many] {
+        assert_eq!(cubes, 1, "40 {few:?}, 400 {many:?}");
+        assert_eq!((files, sets), (1, 0), "40 {few:?}, 400 {many:?}");
+        assert_eq!(walks, few[3], "40 {few:?}, 400 {many:?}");
+    }
+}
+
+/// Writes `text` over `sdc-project.toml` behind the app's back and takes it, as the changed-on-disk question does.
+fn take_sets_file(m: &mut AppModel, text: &str) {
+    std::fs::write(m.root.as_ref().unwrap().join("sdc-project.toml"), text).unwrap();
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), text, "taken");
+}
+
+/// Note PB6: the switch to a preset with BC6H diffuses pins the 8-bit file's old format, but waits while a step is on
+/// Redo. Taking a changed `sdc-project.toml` then clears the history, not the switch, which is in `sdc.toml`: the pin
+/// is written. Catches a reload that forgets the switch, after which the file stays blocked.
+#[test]
+fn reloading_only_the_sets_file_keeps_a_held_preset_pin() {
+    use sdc_gui::model::items::ItemStatus;
+    const LO: &str = "a/lo.png";
+    const HDR: &str =
+        "schema_version = 1\nid = \"hdr\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = super::bc6h_colour_gui::project_in(
+        d.path(),
+        Some("preset = \"cs-compact\"\n"),
+        &[("hdr", HDR)],
+        |a| support::colour(&a.join("lo.png"), 90),
+        support::session(),
+    );
+    let format = |m: &AppModel| m.item(LO).unwrap().job.as_ref().unwrap().profile.format;
+    assert_eq!(format(&m), Format::Bc1, "premise");
+    m.set_preset(Some("hdr".into()));
+    m.set_field(LO, "mips.levels", json!(4));
+    m.undo();
+    idle(&mut m);
+    let status = |m: &AppModel| m.item(LO).unwrap().status.clone();
+    assert_eq!(format(&m), Format::Bc6hUf16, "premise: the pin waits");
+    assert_ne!(status(&m), ItemStatus::Ready, "premise: the pin waits");
+    take_sets_file(&mut m, "[project]\njson_name = \"other\"\n");
+    idle(&mut m);
+    assert_eq!(status(&m), ItemStatus::Ready);
+    assert_eq!(format(&m), Format::Bc1);
+    let own = m.project.as_ref().unwrap().file_value(LO, "format");
+    assert_eq!(own, Some(json!("bc1")));
+}
+
+/// Note PB6: a type choice is in `sdc.toml`, so taking a changed `sdc-project.toml` before its plan lands still says
+/// which set the choice made.
+#[test]
+fn reloading_only_the_sets_file_still_announces_a_new_set() {
+    use sdc_gui::model::messages::EntryAction;
+    const TEETH: &str = "actors/teeth_albedo2.png";
+    let d = tempfile::tempdir().unwrap();
+    support::colour(&d.path().join("textures").join(TEETH), 90);
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.decide(TEETH, sdc_gui::model::Answer::Subtype(Subtype::Diffuse));
+    m.save().unwrap();
+    take_sets_file(&mut m, "[project]\njson_name = \"other\"\n");
+    idle(&mut m);
+    let entry = m
+        .messages
+        .entries()
+        .find(|e| e.text.contains("New set"))
+        .expect("the new set is announced");
+    assert_eq!(
+        entry.text,
+        "teeth_albedo2.png is now Diffuse. New set actors/teeth_albedo2 (1 texture)."
+    );
+    assert!(
+        matches!(&entry.action, Some(EntryAction::ShowSet { id, .. }) if id == "actors/teeth_albedo2"),
+        "{:?}",
+        entry.action
+    );
+}
+
+/// Notes NS12, BF, PB6: a file renamed only in case is the same texture, so its undone fix stays undone, also once
+/// nothing is left to Redo; a type that allows the pair, and back, still ends the hold. Catches a hold that misses the
+/// new spelling, and one that a new spelling makes last for ever.
+#[test]
+fn a_case_only_rename_keeps_an_undone_fix_undone() {
+    const RENAMED: &str = "landscape/Rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    let root = m.root.clone().unwrap();
+    std::fs::rename(root.join(HELD), root.join(RENAMED)).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item(RENAMED).is_some(), "premise: the new spelling");
+    let format = |m: &AppModel| m.project.as_ref().unwrap().file_value(RENAMED, "format");
+    assert_eq!(format(&m), Some(json!("bc7")), "no new fix");
+    assert!(m.can_redo(), "the fix is still on Redo");
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert!(!m.can_redo());
+    m.replan();
+    idle(&mut m);
+    assert_eq!(format(&m), Some(json!("bc7")), "still held");
+    m.set_field(RENAMED, "subtype", json!("complex_grass"));
+    idle(&mut m);
+    assert!(m.history.follow_held.is_empty(), "another type ends it");
+    m.set_field(RENAMED, "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(format(&m), None, "a new judgement is fixed");
+}

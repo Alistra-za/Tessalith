@@ -738,17 +738,15 @@ impl AppModel {
         }) else {
             return;
         };
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:xpmf:{key}"));
         match v {
             Some(v) => b.insert(key.to_string(), v),
             None => b.remove(key),
         };
         let s = set.to_string();
-        self.edit_docs(
-            &format!("Change {key}"),
-            Some(format!("{set}:xpmf:{key}")),
-            false,
-            move |_, d| d.set_xpmf(&s, Some(b)),
-        );
+        self.edit_docs(&format!("Change {key}"), merge, false, move |_, d| {
+            d.set_xpmf(&s, Some(b))
+        });
     }
 
     /// The export ended. After a clean export (none cancelled or failed), write the profiles of `p` (taken from

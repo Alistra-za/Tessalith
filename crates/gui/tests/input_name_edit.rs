@@ -522,7 +522,7 @@ fn match_selector_starts_from_the_set_and_stays() {
     // The user's choice is stored, and a new window starts from it.
     h.get_by_value("Match 2").click();
     h.run();
-    h.get_by_label("Match 4 · Height _p").click();
+    h.get_by_label("Match 4 · Height").click();
     h.run();
     h.get_by_value("Match 4");
     assert_eq!(
@@ -553,7 +553,7 @@ fn the_match_selector_is_per_project() {
     let (_d, mut h) = harness();
     h.get_by_value("Match 2").click();
     h.run();
-    h.get_by_label("Match 4 · Height _p").click();
+    h.get_by_label("Match 4 · Height").click();
     h.run();
     h.get_by_value("Match 4");
     let d2 = tempfile::tempdir().unwrap();

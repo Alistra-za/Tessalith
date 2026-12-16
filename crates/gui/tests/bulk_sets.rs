@@ -61,7 +61,7 @@ fn chips_list_the_kinds_present_with_counts_and_set_coverage() {
             (Some(SlotKind::Rmaos), 1, 1),
         ]
     );
-    assert_eq!(chips[2].label, "Normal _n");
+    assert_eq!(chips[2].label, "Normal");
 }
 
 #[test]

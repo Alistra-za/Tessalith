@@ -200,12 +200,12 @@ impl AppModel {
         });
     }
 
-    /// Set (or with `None` remove) key `key` of section `i`. Edits of one key merge into one undo step.
+    /// Set (or with `None` remove) key `key` of section `i`. Text edits of one key merge into one undo step.
     pub fn set_section_value(&mut self, i: usize, key: &str, v: Option<Value>) {
         if !self.sets_editable() || !SECTION_KEYS.contains(&key) {
             return;
         }
-        let merge = Some(format!("section{i}:{key}"));
+        let merge = super::history::merge_key(v.as_ref(), format!("section{i}:{key}"));
         let k = key.to_string();
         self.edit_docs(&format!("Change {key}"), merge, false, move |_, d| {
             d.set_section_value(i, &k, v)

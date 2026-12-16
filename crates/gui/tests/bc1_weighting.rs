@@ -240,7 +240,7 @@ fn the_options_are_linear_perceptual_channel() {
 }
 
 /// CP10's writes on the BC1/BC3 row. Through the panel with nothing inherited: Perceptual sets `true` and clears the
-/// weights, Channel sets `"channel"`, Linear clears both. Over an inherited perceptual or channel pick (the row's own
+/// weights, Channel sets `"channel"`, Linear over either writes both fields (Note PB6). Over an inherited perceptual or channel pick (the row's own
 /// write, `set_field`): Channel adds `perceptual = false`, Linear writes `false` and `"linear"`.
 #[test]
 fn picking_each_option_sets_the_two_fields() {
@@ -255,7 +255,12 @@ fn picking_each_option_sets_the_two_fields() {
                     (Some(json!(true)), None),
                     (true, false),
                 ),
-                ("Linear", "linear", (None, None), (false, false)),
+                (
+                    "Linear",
+                    "linear",
+                    (Some(json!(false)), Some(json!("linear"))),
+                    (false, false),
+                ),
             ],
         ),
         (
@@ -267,7 +272,12 @@ fn picking_each_option_sets_the_two_fields() {
                     (None, Some(json!("channel"))),
                     (false, true),
                 ),
-                ("Linear", "linear", (None, None), (false, false)),
+                (
+                    "Linear",
+                    "linear",
+                    (Some(json!(false)), Some(json!("linear"))),
+                    (false, false),
+                ),
             ],
         ),
     ] {
@@ -593,7 +603,9 @@ fn copy_format_and_weighting_onto_a_bc7_texture() {
     );
     idle(&mut m);
     assert_eq!(profile(&m, ODD).format, Format::Bc1);
-    assert_eq!(own(&m, ODD), (None, Some(json!("channel"))));
+    // The copy changed the format too, so the row at the click proved nothing of what is inherited (Note PB6).
+    let channel = (Some(json!(false)), Some(json!("channel")));
+    assert_eq!(own(&m, ODD), channel);
     assert_eq!(encode_params(&m, ODD), (false, true));
     assert!(
         m.bulk
@@ -1315,69 +1327,44 @@ fn the_copy_menu_offers_what_the_checklist_lists() {
     assert!(m.dialog.is_none(), "no checklist opens");
 }
 
-/// Note NW8: a reload drops the follow-up a weighting pick queued for the plan in flight; the reloaded document stays
-/// as read, with no undo step and nothing unsaved.
-#[test]
-fn reload_drops_a_queued_weighting() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = ready_with(d.path(), None);
-    as_format(&mut m, ROCK, Format::Bc1);
-    m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
+/// Rock01 as a saved BC1 with its own Channel pick, its Format just reset: the follow-up that drops the pick waits for
+/// the held full plan.
+fn format_reset_waiting(dir: &Path) -> AppModel {
+    let mut m = packed_in(dir, Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    m.edit_docs("sets", None, true, |_, s| s.create_set("mine/empty"));
     idle(&mut m);
     m.save().unwrap();
     m.hold_plan_results = true;
-    // An own `perceptual = true` hides what Channel must also clear, so the pick queues its follow-up; the disk
-    // keeps Perceptual, so the follow-up would still have work to do after the reload.
-    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
-    m.reload_documents();
-    let read = m.project.as_ref().unwrap().text();
-    let end = std::time::Instant::now() + Duration::from_secs(60);
-    let mut held = vec![];
-    while !held
-        .iter()
-        .any(|x| matches!(x, sdc_gui::worker::WorkerMsg::Planned { .. }))
-    {
-        m.poll();
-        held.extend(m.take_held());
-        assert!(std::time::Instant::now() < end, "the plan never arrived");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    for x in held {
-        m.handle_held(x);
-    }
-    m.hold_plan_results = false;
-    idle(&mut m);
-    assert_eq!(m.history.undo.len(), 0, "the follow-up made a step");
-    assert!(!m.is_dirty());
-    assert_eq!(m.project.as_ref().unwrap().text(), read);
+    m.clear_field(ROCK, "format");
+    m
 }
 
-/// Note NW8: the other reloads of `sdc.toml`, the save-conflict dialog's Reload from disk and the focus return's, drop
-/// the queued follow-up as `reload_documents` does.
+/// Note NW8: every reload of `sdc.toml` from disk drops the follow-up a Format reset queued: Reload, the save-conflict
+/// dialog's, and the focus return's. The text read stays as it is on disk, with no undo step and nothing unsaved.
 #[test]
-fn every_reload_from_disk_drops_a_queued_weighting() {
-    for dialog in [true, false] {
+fn every_reload_from_disk_drops_a_queued_format_reset() {
+    for how in ["reload", "dialog", "focus"] {
         let d = tempfile::tempdir().unwrap();
-        let mut m = ready_with(d.path(), None);
-        as_format(&mut m, ROCK, Format::Bc1);
-        m.set_field(ROCK, BC1_WEIGHTING, json!("perceptual"));
-        idle(&mut m);
-        m.save().unwrap();
+        let mut m = format_reset_waiting(d.path());
         let toml = m.root.clone().unwrap().join("sdc.toml");
-        let on_disk = std::fs::read_to_string(&toml).unwrap() + "# by another editor\n";
-        m.hold_plan_results = true;
-        m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
-        if dialog {
+        // The reset without its follow-up, so the follow-up would still have the pick to drop after the reload.
+        let on_disk = m.project.as_ref().unwrap().text() + "# by another editor\n";
+        if how == "dialog" {
             std::fs::write(&toml, &on_disk).unwrap();
             assert!(m.save().is_err(), "guard: the save meets the edit on disk");
             m.resolve_external_change(DocKind::SdcToml, false);
         } else {
-            // Saved, so nothing is unsaved and the focus return takes the other editor's text at once.
             m.save().unwrap();
             std::fs::write(&toml, &on_disk).unwrap();
-            assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+            if how == "reload" {
+                m.reload_documents();
+            } else {
+                assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+            }
         }
-        assert_eq!(m.project.as_ref().unwrap().text(), on_disk, "guard");
+        assert_eq!(m.project.as_ref().unwrap().text(), on_disk, "guard: {how}");
         let end = std::time::Instant::now() + Duration::from_secs(60);
         let mut held = vec![];
         let current = m.generation();
@@ -1397,40 +1384,31 @@ fn every_reload_from_disk_drops_a_queued_weighting() {
         assert_eq!(
             m.project.as_ref().unwrap().text(),
             on_disk,
-            "dialog {dialog}: the dropped pick was written"
+            "{how}: the dropped reset was written"
         );
-        assert_eq!(m.history.undo.len(), 0, "dialog {dialog}");
-        assert!(!m.is_dirty());
+        assert_eq!(m.history.undo.len(), 0, "{how}");
+        assert!(!m.is_dirty(), "{how}");
     }
 }
 
-/// Note NW8: reloading `sdc-project.toml` alone keeps the follow-up of a pick in `sdc.toml`, which that reload leaves
-/// as it was saved: the Linear pick over an inherited Perceptual still wins.
+/// Note NW8: reloading `sdc-project.toml` alone keeps the follow-up of a Format reset in `sdc.toml`, which that reload
+/// leaves as it was saved: the settled plan still drops the Channel pick.
 #[test]
-fn reloading_the_sets_file_keeps_a_queued_weighting() {
+fn reloading_the_sets_file_keeps_a_queued_format_reset() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = ready_with(d.path(), Some("[defaults.encoder]\nperceptual = true\n"));
-    as_format(&mut m, ROCK, Format::Bc1);
-    m.edit_docs("own", None, true, |p, s| {
-        p.set_file_value(ROCK, "encoder.perceptual", &json!(true));
-        s.create_set("mine/empty");
-    });
-    idle(&mut m);
-    m.save().unwrap();
+    let mut m = format_reset_waiting(d.path());
     let sets = m.root.clone().unwrap().join("sdc-project.toml");
-    m.hold_plan_results = true;
-    m.set_field(ROCK, BC1_WEIGHTING, json!("linear"));
     m.edit_docs("sets", None, true, |_, s| s.create_set("mine/other"));
     let on_disk = std::fs::read_to_string(&sets).unwrap() + "# by another editor\n";
     std::fs::write(&sets, &on_disk).unwrap();
     assert!(m.save().is_err(), "guard: the save meets the edit on disk");
     m.resolve_external_change(DocKind::Project, false);
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), on_disk, "guard");
+    assert_eq!(own(&m, ROCK).1, Some(json!("channel")), "guard: it waits");
     m.hold_plan_results = false;
     for x in m.take_held() {
         m.handle_held(x);
     }
     idle(&mut m);
-    assert_eq!(row_value(&m, ROCK), json!("linear"));
-    assert!(!profile(&m, ROCK).encoder.perceptual, "the encoder's input");
+    assert_eq!(own(&m, ROCK), (None, None));
 }

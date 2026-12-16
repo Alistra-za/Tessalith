@@ -974,3 +974,672 @@ fn a_bulk_bare_pick_clears_the_weighting_the_new_format_ignores() {
     assert_eq!(file(&m, LEAF, "format"), Some(json!("bc3")));
     assert_eq!(file(&m, LEAF, WEIGHTING), None);
 }
+
+/// The counts one bulk call makes (Note PB5), read on this thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Work {
+    cube_scans: usize,
+    /// Of `sdc.toml`, of `sdc-project.toml`.
+    doc_texts: [usize; 2],
+    key_walks: usize,
+    list_reads: usize,
+    config_parses: usize,
+}
+
+fn work(m: &AppModel) -> Work {
+    Work {
+        cube_scans: m.cube_scans(),
+        doc_texts: sdc_gui::project::doc_texts(),
+        key_walks: sdc_gui::project::key_walks(),
+        list_reads: sdc_gui::sets_doc::list_reads(),
+        config_parses: sdc_gui::project::config_parses(),
+    }
+}
+
+impl Work {
+    fn since(self, before: Work) -> Work {
+        Work {
+            cube_scans: self.cube_scans - before.cube_scans,
+            doc_texts: [0, 1].map(|i| self.doc_texts[i] - before.doc_texts[i]),
+            key_walks: self.key_walks - before.key_walks,
+            list_reads: self.list_reads - before.list_reads,
+            config_parses: self.config_parses - before.config_parses,
+        }
+    }
+
+    /// Whether `self` is one batch's work, of any size: `few` is the same batch's on fewer textures.
+    fn is_once(self, few: Work) -> bool {
+        self.cube_scans == 1
+            && self.doc_texts.iter().all(|n| *n <= 1)
+            && self.key_walks == few.key_walks
+            && self.list_reads == few.list_reads
+            && self.config_parses == few.config_parses
+    }
+}
+
+/// How many of the textures have a `[files]` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keyed {
+    None,
+    Half,
+    /// Every one, the last spelled in another case.
+    All,
+}
+
+const COPY_SOURCE: &str = "many/source_d.png";
+
+/// `n` textures `many/t000{suffix}.png` beside a Copy source with settings of its own, under the project settings
+/// `inherited`; nothing is accepted, so each asks for its type.
+fn bulk_project(
+    dir: &Path,
+    n: usize,
+    suffix: &str,
+    inherited: &str,
+    keyed: Keyed,
+) -> (AppModel, Vec<String>) {
+    use std::fmt::Write as _;
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("many")).unwrap();
+    let keys: Vec<String> = (0..n)
+        .map(|i| format!("many/t{i:03}{suffix}.png"))
+        .collect();
+    // Only the files without a suffix have an alpha to keep, so BC3 stays BC3 on them.
+    let alpha = |x: u32| {
+        if suffix.is_empty() {
+            (x * 30) as u8
+        } else {
+            255
+        }
+    };
+    for k in keys.iter().map(String::as_str).chain([COPY_SOURCE]) {
+        ImageBuffer::from_fn(8, 8, |x, y| {
+            image::Rgba([(x * 30) as u8, (y * 30) as u8, 200, alpha(x)])
+        })
+        .save(root.join(k))
+        .unwrap();
+    }
+    let mut toml = format!(
+        "{inherited}[files.\"{COPY_SOURCE}\"]\nmips.filter = \"tent\"\nencoder.effort = \"fast\"\n"
+    );
+    let written = match keyed {
+        Keyed::None => 0,
+        Keyed::Half => n / 2,
+        Keyed::All => n,
+    };
+    for (i, k) in keys.iter().enumerate().take(written) {
+        let k = if i + 1 == n {
+            k.to_uppercase()
+        } else {
+            k.clone()
+        };
+        let _ = write!(toml, "\n[files.\"{k}\"]\nmips.levels = 2\n");
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let settings = GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    idle(&mut m);
+    (m, keys)
+}
+
+/// A bulk command, and whether a texture holds what it writes.
+type BulkRow = (
+    &'static str,
+    fn(&mut AppModel, &[String]),
+    fn(&AppModel, &str) -> bool,
+);
+
+/// The work of each of `rows` on a project of `n`; every row must reach every texture and leave one undo step, which is
+/// taken back.
+fn rows_work(
+    n: usize,
+    suffix: &str,
+    inherited: &str,
+    keyed: Keyed,
+    rows: &[BulkRow],
+) -> Vec<(&'static str, Work)> {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = bulk_project(d.path(), n, suffix, inherited, keyed);
+    let mut out = vec![];
+    for (name, run, done) in rows {
+        m.select_all_visible();
+        m.click_item(COPY_SOURCE, true, false);
+        let steps = m.history.undo.len();
+        let before = work(&m);
+        run(&mut m, &keys);
+        let did = work(&m).since(before);
+        let cleared_nothing = keyed == Keyed::None && name.starts_with("Reset");
+        assert_eq!(
+            m.history.undo.len(),
+            steps + usize::from(!cleared_nothing),
+            "{name}, {keyed:?}: {:?}",
+            m.bulk.report
+        );
+        for k in &keys {
+            assert!(done(&m, k), "{name}, {keyed:?}: {k}");
+        }
+        idle(&mut m);
+        if !cleared_nothing {
+            m.undo();
+            idle(&mut m);
+        }
+        out.push((*name, did));
+    }
+    out
+}
+
+/// Note PB5: a bulk command scans the project for cubes once, compares each document's text once at its end, and walks
+/// the `[files]` keys as often for 400 textures as for 40, whether they have an entry, half of them, or none. Catches
+/// any of the three made per write again.
+#[test]
+fn every_bulk_row_does_its_project_wide_work_once() {
+    use engine::config::{GreenConvention, Subtype};
+    use sdc_gui::model::fields::{BC1_WEIGHTING, BC3_SEARCH};
+    fn set(m: &mut AppModel, keys: &[String], field: &str, v: &str) {
+        m.apply_bulk_edit(keys, field, BulkOp::Set(json!(v)));
+    }
+    fn has(m: &AppModel, k: &str, f: &str, v: &str) -> bool {
+        file(m, k, f) == Some(json!(v))
+    }
+    let colour: [BulkRow; 10] = [
+        (
+            "Format",
+            |m, k| set(m, k, "format", "bc7"),
+            |m, k| has(m, k, "format", "bc7"),
+        ),
+        (
+            "Mip filter",
+            |m, k| set(m, k, "mips.filter", "tent"),
+            |m, k| has(m, k, "mips.filter", "tent"),
+        ),
+        (
+            "Effort",
+            |m, k| m.apply_bulk_effort(k, "fast"),
+            |m, k| {
+                let fields = sdc_gui::model::fields::EFFORT_FIELDS;
+                fields.iter().any(|f| has(m, k, f, "fast"))
+            },
+        ),
+        (
+            "Type",
+            |m, k| set(m, k, "subtype", "diffuse"),
+            |m, k| has(m, k, "subtype", "diffuse"),
+        ),
+        (
+            "Type PBR",
+            |m, k| set(m, k, "subtype", "pbr_albedo"),
+            |m, k| has(m, k, "subtype", "pbr_albedo"),
+        ),
+        (
+            "Decide",
+            |m, k| m.decide_many(k, Subtype::Diffuse),
+            |m, k| has(m, k, "subtype", "diffuse"),
+        ),
+        (
+            "Accept all",
+            |m, _| m.accept_all_suggestions(),
+            |m, k| has(m, k, "subtype", "diffuse"),
+        ),
+        (
+            "Copy settings",
+            |m, k| {
+                let fields = ["mips.filter".to_string(), "encoder.effort".to_string()];
+                m.apply_copy_settings(COPY_SOURCE, k, &fields);
+            },
+            |m, k| has(m, k, "mips.filter", "tent"),
+        ),
+        (
+            "Reset levels",
+            |m, k| m.apply_bulk_edit(k, "mips.levels", BulkOp::Clear),
+            |m, k| file(m, k, "mips.levels").is_none(),
+        ),
+        (
+            "Reset all",
+            |m, k| m.reset_all_settings(k),
+            |m, k| file(m, k, "mips.levels").is_none(),
+        ),
+    ];
+    let bc3: [BulkRow; 2] = [
+        (
+            "BC3 Effort",
+            |m, k| set(m, k, BC3_SEARCH, "max"),
+            |m, k| has(m, k, "encoder.bc45_search_radius", "max"),
+        ),
+        (
+            "Weighting",
+            |m, k| set(m, k, BC1_WEIGHTING, "perceptual"),
+            |m, k| file(m, k, "encoder.perceptual") == Some(json!(true)),
+        ),
+    ];
+    let green: [BulkRow; 1] = [(
+        "Green",
+        |m, k| {
+            let wrote = m.decide_many_green(k, GreenConvention::Opengl);
+            assert_eq!(wrote, Ok(k.len()));
+        },
+        |m, k| has(m, k, "channels.green_convention", "opengl"),
+    )];
+    // Inherited, so the textures have no entry but those `keyed` gives them.
+    const BC3: &str = "[subtypes.diffuse]\nformat = \"bc3\"\nalpha.policy = \"blend\"\n\n";
+    let mut bad = vec![];
+    for keyed in [Keyed::None, Keyed::Half, Keyed::All] {
+        let all = |n| {
+            let mut out = rows_work(n, "_d", "", keyed, &colour);
+            out.extend(rows_work(n, "", BC3, keyed, &bc3));
+            out.extend(rows_work(n, "_n", "", keyed, &green));
+            out
+        };
+        let (few, many) = (all(40), all(400));
+        for ((name, few), (_, many)) in few.into_iter().zip(many) {
+            println!("{keyed:?} {name}: 40 {few:?}, 400 {many:?}");
+            if !few.is_once(few) || !many.is_once(few) {
+                bad.push(format!("{keyed:?} {name}: 40 {few:?}, 400 {many:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Note DT31 in a batch (Note PB5): one bulk edit over six-file cubes writes all their faces, in one step that one Undo
+/// takes back. Catches a batch that skips the per-write copy to the faces and never makes the one
+/// at its end.
+#[test]
+fn a_bulk_edit_reaches_all_six_faces_of_a_cube() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures/a");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut faces = vec![];
+    for (c, cube) in ["chrome", "glass"].iter().enumerate() {
+        for (i, f) in ["px", "nx", "py", "ny", "pz", "nz"].iter().enumerate() {
+            let name = format!("{cube}_e_{f}.png");
+            image::RgbImage::from_pixel(16, 16, Rgb([30 + 40 * i as u8, 20 + c as u8, 10]))
+                .save(root.join(&name))
+                .unwrap();
+            faces.push(format!("a/{name}"));
+        }
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    let cubes: Vec<String> = m.items.iter().map(|i| i.key.clone()).collect();
+    assert_eq!(cubes.len(), 2, "fixture: {cubes:?}");
+    m.apply_bulk_edit(&cubes, "subtype", BulkOp::Set(json!("cubemap")));
+    idle(&mut m);
+    m.apply_bulk_edit(&cubes, "encoder.effort", BulkOp::Set(json!("slow")));
+    idle(&mut m);
+    let texts = |m: &AppModel| m.project.as_ref().unwrap().text();
+    let (before, steps) = (texts(&m), m.history.undo.len());
+    for f in &faces {
+        assert_eq!(file(&m, f, "subtype"), Some(json!("cubemap")), "{f}");
+    }
+    // The faces take the values the batch ends with.
+    m.reset_all_settings(&cubes);
+    for f in &faces {
+        assert_eq!(file(&m, f, "subtype"), None, "{f}");
+        assert_eq!(file(&m, f, "encoder.effort"), None, "{f}");
+    }
+    assert_eq!(m.history.undo.len(), steps + 1);
+    idle(&mut m);
+    m.undo();
+    assert_eq!(texts(&m), before);
+    idle(&mut m);
+}
+
+/// Note IP3 in a batch: a locked texture, one the write guard refuses (its type changed since the plan) and one that
+/// takes the format stay three groups of the report.
+#[test]
+fn a_bulk_report_keeps_its_three_groups() {
+    use sdc_gui::model::bulk::MenuAction;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let set = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.members.iter().any(|k| k == ODD))
+        .expect("the set of odd.png")
+        .id;
+    let lock = MenuAction::SlotLock {
+        set,
+        n: 1,
+        on: true,
+    };
+    assert_eq!(m.run_menu(lock), None);
+    idle(&mut m);
+    m.set_field(ROCK, "subtype", json!("skin_sk"));
+    m.apply_bulk_edit(
+        &strings(&[ODD, ROCK, LEAF]),
+        "format",
+        BulkOp::Set(json!("bc3")),
+    );
+    let report = m.bulk.report.clone().unwrap();
+    let groups: Vec<&str> = report.split("; ").collect();
+    assert_eq!(groups.len(), 3, "{report}");
+    assert_eq!(groups[0], "Format: written to 1 of 3");
+    assert!(groups[1].contains("ocked"), "{report}");
+    assert_eq!(groups[2], "locked on 1 of 3: not valid for this map");
+    assert_eq!(file(&m, ODD, "format"), None);
+    assert_eq!(file(&m, ROCK, "format"), None);
+    assert_eq!(file(&m, LEAF, "format"), Some(json!("bc3")));
+    idle(&mut m);
+}
+
+/// A batch whose text ends as it began leaves the document clean, and leaves a type claim that waits for Save waiting.
+#[test]
+fn an_equal_bulk_write_keeps_a_pending_type_claim() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_field(LEAF, "format", json!("bc5"));
+    idle(&mut m);
+    m.save().unwrap();
+    let state = |m: &AppModel| {
+        let p = m.project.as_ref().unwrap();
+        (p.is_dirty(), p.user_dirty())
+    };
+    let equal = |m: &mut AppModel| {
+        let steps = m.history.undo.len();
+        m.apply_bulk_edit(&strings(&[LEAF]), "format", BulkOp::Set(json!("bc5")));
+        assert_eq!(m.history.undo.len(), steps, "no undo step");
+    };
+    assert_eq!(state(&m), (false, false), "fixture: saved");
+    equal(&mut m);
+    assert_eq!(state(&m), (false, false));
+    m.set_field(LEAF, "subtype", json!("diffuse"));
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(state(&m), (false, true), "fixture: the claim waits");
+    equal(&mut m);
+    assert_eq!(state(&m), (false, true));
+}
+
+/// `n` sets of a diffuse, a normal and a glow map, the normals recorded by Tessalith (`auto_normal`), every second one
+/// with the `data` a share wrote (`auto_data`), beside `n` recorded skins and `n` recorded PBR members of which the last
+/// `n` name no file. Returns the diffuses and the normals.
+fn recorded_sets(dir: &Path, n: usize) -> (AppModel, Vec<String>, Vec<String>) {
+    use std::fmt::Write as _;
+    let root = dir.join("textures");
+    std::fs::create_dir_all(root.join("many")).unwrap();
+    let key = |i: usize, suffix: &str| format!("many/t{i:03}{suffix}.png");
+    let (mut toml, mut normals, mut data, mut skins, mut gone) =
+        (String::new(), vec![], vec![], vec![], vec![]);
+    for i in 0..n {
+        for suffix in ["", "_n", "_g"] {
+            ImageBuffer::from_fn(8, 8, |x, y| {
+                image::Rgba([128u8, 100 + (i % 100) as u8, 255, (x * 30 + y) as u8])
+            })
+            .save(root.join(key(i, suffix)))
+            .unwrap();
+        }
+        let k = key(i, "_n");
+        let _ = write!(toml, "[files.\"{k}\"]\nsubtype = \"normal\"\n");
+        normals.push(format!("\"{k}\" = \"normal\""));
+        if i % 2 == 0 {
+            toml += "alpha.policy = \"data\"\n";
+            data.push(format!("\"{k}\""));
+        }
+        skins.push(format!("\"gone/s{i:03}.png\" = \"\""));
+        gone.push(format!("\"gone/p{i:03}.png\""));
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let lists = format!(
+        "[project]\nauto_pbr = [{}]\nauto_skin = {{ {} }}\nauto_normal = {{ {} }}\nauto_data = [{}]\n",
+        gone.join(", "),
+        skins.join(", "),
+        normals.join(", "),
+        data.join(", ")
+    );
+    std::fs::write(root.join("sdc-project.toml"), lists).unwrap();
+    let settings = GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    idle(&mut m);
+    let all = |suffix| (0..n).map(|i| key(i, suffix)).collect();
+    (m, all(""), all("_n"))
+}
+
+/// Notes N-27, PB5: a bulk type change reads and writes the lists of what Tessalith wrote as often for 400 recorded
+/// sets as for 40: a pick of the word already recorded, a change into PBR with the sets' normals and glow maps, and the
+/// change back. Catches a list read or rewritten for each texture, and a batch that loses one of its edits.
+#[test]
+fn a_bulk_type_change_reads_the_recorded_lists_once() {
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, diffuses, normals) = recorded_sets(d.path(), n);
+        let texts = |m: &AppModel| {
+            (
+                m.project.as_ref().unwrap().text(),
+                m.sets_doc.as_ref().unwrap().text(),
+            )
+        };
+        let lists = |m: &AppModel| {
+            let s = m.sets_doc.as_ref().unwrap();
+            let gone = |k: &String| k.starts_with("gone/");
+            (
+                s.auto_pbr().iter().filter(|k| !gone(k)).count(),
+                s.auto_pbr().iter().filter(|k| gone(k)).count(),
+                s.auto_skin().len(),
+                s.auto_normal().into_values().collect::<Vec<_>>(),
+            )
+        };
+        let mut out = vec![];
+        let mut pick = |m: &mut AppModel, keys: &[String], st: &str| {
+            let before = work(m);
+            m.apply_bulk_edit(keys, "subtype", BulkOp::Set(json!(st)));
+            out.push(work(m).since(before));
+        };
+        let start = texts(&m);
+        assert_eq!(
+            lists(&m),
+            (0, n, n, vec!["normal".to_string(); n]),
+            "fixture"
+        );
+        pick(&mut m, &normals, "normal");
+        assert_eq!(lists(&m), (0, 0, n, vec![]), "the user's now");
+        idle(&mut m);
+        m.undo();
+        idle(&mut m);
+        assert_eq!(texts(&m), start, "one Undo");
+
+        pick(&mut m, &diffuses, "pbr_albedo");
+        assert_eq!(
+            lists(&m),
+            (n, 0, n, vec!["pbr_normal".to_string(); n]),
+            "each glow map and normal follows"
+        );
+        for k in &normals {
+            assert_eq!(file(&m, k, "subtype"), Some(json!("pbr_normal")), "{k}");
+        }
+        idle(&mut m);
+        pick(&mut m, &diffuses, "diffuse");
+        assert_eq!(
+            lists(&m),
+            (0, 0, n, vec!["normal".to_string(); n]),
+            "and back"
+        );
+        assert_eq!(file(&m, "many/t000_g.png", "subtype"), None);
+        idle(&mut m);
+        m.undo();
+        idle(&mut m);
+        m.undo();
+        idle(&mut m);
+        assert_eq!(texts(&m), start, "two Undos");
+        out
+    };
+    let (few, many) = (run(40), run(400));
+    for (few, many) in few.iter().zip(&many) {
+        println!("40 {few:?}, 400 {many:?}");
+    }
+    for (few, many) in few.iter().zip(&many) {
+        assert!(few.is_once(*few), "40 {few:?}");
+        assert!(many.is_once(*few), "40 {few:?}, 400 {many:?}");
+    }
+}
+
+/// Notes E8, PB5: the note of the sets a bulk decision made looks up each texture and each earlier card once, not each
+/// pair of them, and still names the new sets in plan order.
+#[test]
+fn the_note_of_new_sets_does_not_compare_every_pair() {
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        for f in ["new", "old"] {
+            std::fs::create_dir_all(root.join(f)).unwrap();
+        }
+        let mut keys = vec![];
+        for i in 0..n {
+            keys.push(format!("new/t{i:03}_albedo2.png"));
+            for k in [&keys[i], &format!("old/t{i:03}_d.png")] {
+                image::RgbImage::from_pixel(8, 8, Rgb([i as u8, 90, 40]))
+                    .save(root.join(k))
+                    .unwrap();
+            }
+        }
+        let mut m = opened_as_the_app(root, d.path().join("export"));
+        // The order of the choices is not the plan's.
+        keys.reverse();
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("diffuse")));
+        let start = sdc_gui::model::new_set_note::note_probes();
+        idle(&mut m);
+        let last = m.messages.entries().last().unwrap().text.clone();
+        let want = format!(
+            "{n} new sets: new/t000_albedo2, new/t001_albedo2, new/t002_albedo2 and {} more.",
+            n - 3
+        );
+        assert_eq!(last, want);
+        sdc_gui::model::new_set_note::note_probes() - start
+    };
+    let (few, many) = (run(40), run(400));
+    assert!(many <= 11 * few, "{few} for 40, {many} for 400");
+}
+
+/// Notes NZ4, PB5: the set editor's rows find each texture's size tables by name, so 400 rows walk the `[files]` keys as
+/// often as 40. Catches a walk over every key for each row.
+#[test]
+fn the_size_of_each_row_walks_the_keys_once_for_all() {
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let (m, keys) = bulk_project(d.path(), n, "_d", "", Keyed::Half);
+        let before = sdc_gui::project::key_walks();
+        for k in &keys {
+            m.row_owns(k);
+        }
+        sdc_gui::project::key_walks() - before
+    };
+    let (few, many) = (run(40), run(400));
+    assert_eq!(few, many, "for 40 and for 400");
+}
+
+/// Note PB5: a batch that leaves the text as it was compares it with the saved one once, like any other. Catches the flag
+/// put back through a second whole text.
+#[test]
+fn a_bulk_write_of_equal_values_compares_the_text_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let keys = strings(&[ROCK, LEAF]);
+    let pick = |m: &mut AppModel| {
+        let before = work(m);
+        m.apply_bulk_edit(&keys, "mips.filter", BulkOp::Set(json!("tent")));
+        work(m).since(before).doc_texts
+    };
+    for saved in [false, true] {
+        pick(&mut m);
+        idle(&mut m);
+        if saved {
+            m.save().unwrap();
+        }
+        let steps = m.history.undo.len();
+        assert_eq!(pick(&mut m), [1, 0], "saved: {saved}");
+        assert_eq!(m.history.undo.len(), steps);
+        let p = m.project.as_ref().unwrap();
+        assert_eq!((p.is_dirty(), p.user_dirty()), (!saved, !saved));
+    }
+}
+
+/// Notes PB5, PB6: a bulk weighting pick over own weightings, a newer one while the full plan is out, a Copy of both
+/// weighting and filter, and Reset all settings each write in one step and one plan, with the same project-wide work
+/// for 40 textures as for 400. The last one wins on every texture.
+#[test]
+fn bulk_weighting_picks_are_one_step_of_flat_work() {
+    use sdc_gui::worker::WorkerMsg;
+    const ROW: &str = "encoder.bc7_weights";
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, keys) = bulk_project(
+            d.path(),
+            n,
+            "_d",
+            "[defaults]\nformat = \"bc7\"\nencoder.bc7_weights = \"alpha8\"\n",
+            Keyed::None,
+        );
+        m.set_field(COPY_SOURCE, ROW, json!("alpha2"));
+        m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("alpha16")));
+        idle(&mut m);
+        m.hold_plan_results = true;
+        let mut out = vec![];
+        let mut step = |m: &mut AppModel, run: &dyn Fn(&mut AppModel), want: [Option<&str>; 2]| {
+            let (before, steps, plans) = (work(m), m.history.undo.len(), m.generation());
+            run(m);
+            out.push(work(m).since(before));
+            assert_eq!(m.history.undo.len(), steps + 1, "{want:?}: one step");
+            assert_eq!(m.generation(), plans + 1, "{want:?}: one plan");
+            let want = [
+                want[0].map(|v| json!(v == "true")),
+                want[1].map(|v| json!(v)),
+            ];
+            for k in &keys {
+                let own = ["encoder.perceptual", ROW].map(|f| file(m, k, f));
+                assert_eq!(own, want, "{k}");
+            }
+            // The fast re-plan lands, the full one stays out.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while m.plan_wait() {
+                assert!(std::time::Instant::now() < end, "no partial plan");
+                m.poll();
+                for x in m.take_held() {
+                    if matches!(x, WorkerMsg::Partial { .. }) {
+                        m.handle_held(x);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let off = Some("false");
+        step(
+            &mut m,
+            &|m| m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("linear"))),
+            [off, Some("linear")],
+        );
+        step(
+            &mut m,
+            &|m| m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("alpha4"))),
+            [off, Some("alpha4")],
+        );
+        step(
+            &mut m,
+            &|m| {
+                let fields = [ROW.to_string(), "mips.filter".to_string()];
+                m.apply_copy_settings(COPY_SOURCE, &keys, &fields);
+            },
+            [off, Some("alpha2")],
+        );
+        step(&mut m, &|m| m.reset_all_settings(&keys), [None, None]);
+        m.hold_plan_results = false;
+        m.take_held();
+        m.replan();
+        idle(&mut m);
+        out
+    };
+    let (few, many) = (run(40), run(400));
+    for (i, (few, many)) in few.into_iter().zip(many).enumerate() {
+        println!("{i}: 40 {few:?}, 400 {many:?}");
+        assert!(
+            few.is_once(few) && many.is_once(few),
+            "{i}: {few:?}, {many:?}"
+        );
+    }
+}

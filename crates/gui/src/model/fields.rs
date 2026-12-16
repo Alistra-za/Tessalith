@@ -295,29 +295,28 @@ const UNREAD_SOURCE: engine::image::SourceInfo = engine::image::SourceInfo {
 };
 
 /// What picking `pick` on the weighting row `row` writes into a texture's own entry, as (`encoder.perceptual`, the
-/// row's weights field); `None` clears that key. `p` is the texture's resolved profile, `own_*` its own values.
+/// row's weights field); `None` clears that key. `p` is the texture's resolved profile, `own_*` its own values. `p` is
+/// `None` where no profile proves what is inherited: then both fields are written (Note PB6).
 /// Note CP10: an inherited perceptual or weighting is overridden explicitly (`perceptual = false`, weights
 /// `"linear"`); with nothing inherited, Linear clears both. An own `false` / `"linear"` is such an override, so it
 /// stands for an inherited value. Perceptual sets `true` and clears the weights.
 pub fn weighting_writes(
     row: &str,
     pick: &str,
-    p: &Profile,
+    p: Option<&Profile>,
     own_p: Option<&Value>,
     own_w: Option<&Value>,
 ) -> (Option<Value>, Option<Value>) {
     let inherited_p = match own_p {
-        None => p.encoder.perceptual,
-        Some(v) => *v == Value::Bool(false),
+        None => p.is_none_or(|p| p.encoder.perceptual),
+        Some(v) => p.is_none() || *v == Value::Bool(false),
     };
     let inherited_w = match own_w {
         None if row == BC1_WEIGHTING => p
-            .encoder
-            .bc1_weights
+            .and_then(|p| p.encoder.bc1_weights)
             .is_some_and(|w| w != engine::config::Bc1Weights::Linear),
         None => p
-            .encoder
-            .bc7_weights
+            .and_then(|p| p.encoder.bc7_weights)
             .is_some_and(|w| w != engine::config::Bc7Weights::Linear),
         Some(v) => v.as_str() == Some("linear"),
     };

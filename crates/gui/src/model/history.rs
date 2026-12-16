@@ -29,24 +29,17 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
-    /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
+    /// Note NF4: the follow-ups this step queued for its settled plan, kept so a Redo queues them again.
     pub follow: Vec<Follow>,
-    /// Note NS12: what the first round of an Encoding follows type step of its own judged; its Undo holds the fix
+    /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.
     pub auto_fixed: Vec<super::encoding_follow::Judged>,
 }
 
-/// Note FC8 (NF4): what a settled plan completes inside the step that queued it, once the profile shows what the
+/// Note NF4: what a settled plan completes inside the step that queued it, once the profile shows what the
 /// step's write left inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
-    /// A weighting row's (`row`) pick on texture `key`, written again when a cleared own value hid an inherited one
-    /// (CP10).
-    Weighting {
-        key: String,
-        row: &'static str,
-        pick: String,
-    },
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
     /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
@@ -61,11 +54,17 @@ pub enum Follow {
     },
 }
 
+/// Note PB9: the merge key of an edit that sets `key` to `v`. Numbers and text merge while they change; a true or false
+/// is one click, so a step of its own (with no key on it, a reset after it cannot join it either).
+pub(super) fn merge_key(v: Option<&serde_json::Value>, key: String) -> Option<String> {
+    (!v.is_some_and(serde_json::Value::is_boolean)).then_some(key)
+}
+
 impl Follow {
     /// Whether the follow-up writes to a texture whose key `same` accepts.
     pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
         match self {
-            Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
+            Follow::FormatReset { key } => same(key),
             Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
         }
     }
@@ -102,8 +101,9 @@ pub struct History {
     pub retype_untouched: Vec<(String, serde_json::Value)>,
     /// A deliberate Undo of a shader follow survives the replan it starts.
     pub(super) normal_followed: std::collections::HashSet<String>,
-    /// Note NC12: the step id of the last preset switch the `LIMIT` pushed off the undo stack. With no switch left on
-    /// the stack it is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
+    /// Note NC12: the step id of the last preset switch that left the undo stack while still in force: the `LIMIT` pushed
+    /// it off, or a reload of `sdc-project.toml` alone cleared the stack (Note PB6). With no switch left on the stack it
+    /// is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
     pub evicted_switch: Option<String>,
     /// Note NS12: what undone auto-fix steps judged; the follow skips a texture whose key, type and pair are here.
     /// Part of the history so every reset (open, reload) drops it.
@@ -231,6 +231,16 @@ impl History {
         self.normal_followed.clear();
         self.evicted_switch = None;
         self.follow_held.clear();
+    }
+    /// `clear` for a reload of `sdc-project.toml` alone (Note PB6): the preset switch in force is in `sdc.toml`, which
+    /// stays, so its waiting pins still apply.
+    pub(super) fn clear_keeping_switch(&mut self) {
+        let on_stack = self.undo.iter().rev().find_map(Command::switch_step);
+        let switch = on_stack
+            .map(str::to_string)
+            .or_else(|| self.evicted_switch.take());
+        self.clear();
+        self.evicted_switch = switch;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

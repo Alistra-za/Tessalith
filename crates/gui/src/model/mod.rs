@@ -32,7 +32,7 @@ pub mod marker;
 pub mod meshes;
 pub mod messages;
 pub mod nav;
-mod new_set_note;
+pub mod new_set_note;
 mod normal_follow;
 pub mod out_size;
 mod pack;
@@ -80,7 +80,7 @@ use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
 use items::*;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -861,6 +861,56 @@ type VoteInputs = (
     cs_pbr::Stamp,
 );
 
+/// Six-file cube items, each with the `[files]` keys of its other five faces (`cube_face_keys`).
+type CubeFaces = Vec<(String, Vec<String>)>;
+
+/// What a batch reads of the whole project once (`AppModel::begin_batch`).
+struct BatchOnce {
+    cubes: CubeFaces,
+    /// Each cube item's own entry as the batch found it, in `cubes` order.
+    entries: Vec<BTreeMap<String, serde_json::Value>>,
+    /// Set by the batch's first Data pick.
+    claims: Option<shared_alpha::DataClaims>,
+    /// Set by the first type change that asks whether a write is safe.
+    landed: std::cell::OnceCell<Arc<shared_alpha::Landed>>,
+    /// The set views as a type change last read them.
+    views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
+    /// The recorded PBR members whose file is gone have left `auto_pbr`.
+    gone_dropped: bool,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB7): how many files' metadata the source check has read on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn source_reads() -> usize {
+    SOURCE_READS.with(std::cell::Cell::get)
+}
+
+/// Every file `item`'s job reads, with the stamp the plan took: its pack's sources or its input, the helper its alpha is
+/// filled from, a cube's faces and the normal it bakes from.
+fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
+    item.job.iter().flat_map(|job| {
+        let pack = job.pack.iter().flat_map(|pk| &pk.sources);
+        let input = job
+            .pack
+            .is_none()
+            .then_some((job.input.as_path(), job.source));
+        let faces = job.cube.iter().flat_map(|c| &c.sources);
+        input
+            .into_iter()
+            .chain(
+                pack.chain(job.fill.iter().map(|f| &f.source))
+                    .map(|s| (s.path.as_path(), s.stamp)),
+            )
+            .chain(faces.map(|s| (s.path.as_path(), s.stamp)))
+            .chain(job.bake.iter().map(|b| (b.normal.as_path(), b.stamp)))
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutomaticStep {
     FuzzSwitch,
@@ -1092,12 +1142,18 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
+    /// What the batch read of the whole project at its start (Note PB5), from `begin_batch` to `release_batch`: longer
+    /// than `batch`, as the shared-alpha step after the writes reads the cubes too.
+    batch_once: Option<BatchOnce>,
     /// Note NF4: the history merge key of the step a batch records, when a write inside it queued a follow-up
     /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
     /// (texture, field) of each format or tag write the write guard refused inside a batch, so a bulk or copy report
     /// counts what landed (Note IP3).
     batch_refused: Vec<(String, String)>,
+    /// Note PB5 (test hook): how many times the plan's items were scanned for six-file cubes.
+    #[cfg(feature = "test-hooks")]
+    cube_scans: std::cell::Cell<usize>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
     /// and unlisting. History distinguishes the automatic subtype switch from a recovery of other fields.
     automatic_step: Option<AutomaticStep>,
@@ -1229,10 +1285,9 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10, NF4): the follow-ups queued for the settled plan, each with the history merge key of the step
-    /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
-    /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
-    /// that step (`follow_weighting`).
+    /// Note NF4: the follow-ups queued for the settled plan, each with the history merge key of the step that queued it
+    /// (`history::Follow`): a Format reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The
+    /// settled plan completes them in that step (`run_follow_ups`).
     follow: Vec<(history::Follow, String)>,
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
@@ -1367,11 +1422,13 @@ pub struct AppModel {
     /// The sub-types before the plan chain in flight (`settle_types` compares them with the final pass).
     type_base: Option<std::collections::HashMap<String, Subtype>>,
     /// Type choices waiting for the plan that settles them: the settled plan says which made a new set (E8).
-    pending_new_sets: Vec<new_set_note::NewSetNote>,
+    /// Each item's place in the order they were made.
+    pending_new_sets: std::collections::HashMap<String, usize>,
     /// The folder the pending choices were made in and every card ID listed before the first of them.
     carded_before: Option<(PathBuf, Vec<String>)>,
-    /// A user step started the chain in flight: its cleanup folds into that step.
-    type_cause: bool,
+    /// The user step that started the chain in flight (`History::pushes` as it left it): its cleanup folds into that
+    /// step while it is the last one (Note PB6).
+    type_cause: Option<u64>,
     /// One-shot guard: the chain in flight is a cleanup's own replan.
     type_cleaned: bool,
     /// Generation of the latest scan-database read, and (generation, continues `apply_plan`) while it is pending.
@@ -1574,8 +1631,11 @@ impl AppModel {
             ignored_keys: vec![],
             batch_preset: String::new(),
             batch: false,
+            batch_once: None,
             batch_merge: None,
             batch_refused: vec![],
+            #[cfg(feature = "test-hooks")]
+            cube_scans: Default::default(),
             automatic_step: None,
             selection: Selection::None,
             multi: Default::default(),
@@ -1715,9 +1775,9 @@ impl AppModel {
             auto_replans: 0,
             type_pending: None,
             type_base: None,
-            pending_new_sets: vec![],
+            pending_new_sets: Default::default(),
             carded_before: None,
-            type_cause: false,
+            type_cause: None,
             type_cleaned: false,
             votes_gen: 0,
             votes_pending: None,
@@ -3873,17 +3933,12 @@ impl AppModel {
                 )
             })
             .unwrap_or_default();
-        self.batch = true;
+        self.begin_batch();
         self.batch_merge = None;
         self.batch_refused.clear();
         f(self);
-        self.batch = false;
         let merge = self.batch_merge.take();
-        let mut post = None;
-        if let (Some(h), Some(p), Some(s)) = (&held, self.project.as_mut(), self.sets_doc.as_mut())
-        {
-            shared_alpha::unlist_user_data(h, post.insert(shared_alpha::Tables::of(p)), s);
-        }
+        let post = self.end_writes(held.as_deref().unwrap_or_default());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         // N8-d: equal text leaves any leftover data for the next user edit, even if a setter moved a revision.
         if let (Some(b), Some(p)) = (
@@ -3893,6 +3948,7 @@ impl AppModel {
             let post = post.unwrap_or_else(|| shared_alpha::Tables::of(p));
             self.follow_shared(b, &post);
         }
+        self.release_batch();
         let Some(files_edit) =
             self.record_step(label, merge.clone(), before, dirty, previous_type_alpha)
         else {
@@ -3905,6 +3961,66 @@ impl AppModel {
         };
         self.replan_after_edit(files_edit);
         true
+    }
+
+    /// The start of every batch (Note PB5): the cube list and the cubes' own entries are read once, and the documents
+    /// hold their text comparison. The caller keeps its own merge key, refusals and dirty handling, and calls
+    /// `end_writes` and `release_batch` on every way out.
+    fn begin_batch(&mut self) {
+        let cubes = self.cube_face_keys();
+        let entries = self.project.as_ref().map_or_else(Vec::new, |p| {
+            cubes.iter().map(|(k, _)| p.entry_fields(k)).collect()
+        });
+        self.batch_once = Some(BatchOnce {
+            cubes,
+            entries,
+            claims: None,
+            landed: Default::default(),
+            views: Default::default(),
+            gone_dropped: false,
+        });
+        if let Some(p) = self.project.as_mut() {
+            p.hold();
+        }
+        if let Some(s) = self.sets_doc.as_mut() {
+            s.hold();
+        }
+        self.batch = true;
+    }
+
+    /// After a batch's last write: each cube's changes go to its other five faces (DT31), and the user's Data leaves
+    /// `auto_data` (`without_data`: the listed tables without it before the batch). Returns the index of the project
+    /// document when that needed one.
+    fn end_writes(&mut self, without_data: &[String]) -> Option<shared_alpha::Tables> {
+        self.batch = false;
+        let (Some(once), Some(p), Some(s)) = (
+            self.batch_once.as_mut(),
+            self.project.as_mut(),
+            self.sets_doc.as_mut(),
+        ) else {
+            return None;
+        };
+        for ((k, others), b) in once.cubes.iter().zip(&once.entries) {
+            p.copy_entry_changes(k, b, others);
+        }
+        s.flush_lists(p);
+        let picked = once.claims.take().map(|c| c.picked).unwrap_or_default();
+        if without_data.is_empty() && picked.is_empty() {
+            return None;
+        }
+        let post = shared_alpha::Tables::of(p);
+        shared_alpha::unlist_user_data(without_data, &picked, &post, s);
+        Some(post)
+    }
+
+    fn release_batch(&mut self) {
+        self.batch_once = None;
+        if let Some(p) = self.project.as_mut() {
+            p.release();
+        }
+        if let Some(s) = self.sets_doc.as_mut() {
+            s.release();
+        }
     }
 
     fn run_continue(&mut self, how: Continue) {
@@ -4004,9 +4120,9 @@ impl AppModel {
         }
     }
 
-    /// Mark every item whose source file differs from the stamp the plan took (or, for a DDS input, from the stamp
-    /// taken when it was listed). A packed output is checked against each of its sources, and a raw source feeding
-    /// one is flagged with it. Returns the number of items flagged.
+    /// Mark every item with a source file that differs from the stamp the plan took (`planned_sources`; for a DDS input,
+    /// from the stamp taken when it was listed). A raw source feeding such an item is flagged with it.
+    /// Returns the number of items flagged.
     pub fn check_sources(&mut self) -> usize {
         let (n, hand_edited) = self.read_sources();
         if hand_edited {
@@ -4044,40 +4160,35 @@ impl AppModel {
             self.ignored_by_plan = false;
             self.refresh_banner();
         }
-        let mut changed_paths: std::collections::HashSet<PathBuf> = Default::default();
-        for item in &self.items {
-            let Some(job) = &item.job else {
-                continue;
-            };
-            let stamps: Vec<(&std::path::Path, Option<SourceStamp>)> = match &job.pack {
-                Some(pk) => pk
-                    .sources
-                    .iter()
-                    .map(|s| (s.path.as_path(), s.stamp))
-                    .collect(),
-                None => vec![(job.input.as_path(), job.source)],
-            };
-            for (path, planned) in stamps {
-                if planned.is_some_and(|p| SourceStamp::of(path) != Some(p)) {
-                    changed_paths.insert(path.to_path_buf());
-                }
+        // Many jobs can name one file (a set's normal): its stamp is read once.
+        let mut on_disk: HashMap<&Path, Option<SourceStamp>> = HashMap::new();
+        let mut differs = |path, planned: SourceStamp| {
+            let now = on_disk.entry(path).or_insert_with(|| {
+                #[cfg(feature = "test-hooks")]
+                SOURCE_READS.with(|c| c.set(c.get() + 1));
+                SourceStamp::of(path)
+            });
+            *now != Some(planned)
+        };
+        let mut changed: HashSet<&Path> = HashSet::new();
+        for (path, planned) in self.items.iter().flat_map(planned_sources) {
+            if planned.is_some_and(|p| differs(path, p)) {
+                changed.insert(path);
             }
         }
-        let mut n = 0;
-        for item in &mut self.items {
-            let dds_changed = item
-                .stamp
-                .is_some_and(|s| SourceStamp::of(&item.input) != Some(s));
-            item.changed_on_disk = dds_changed
-                || changed_paths.contains(&item.input)
-                || item.job.as_ref().is_some_and(|j| {
-                    j.pack.as_ref().is_some_and(|pk| {
-                        pk.sources.iter().any(|s| changed_paths.contains(&s.path))
-                    })
-                });
-            n += usize::from(item.changed_on_disk);
+        let flags: Vec<bool> = self
+            .items
+            .iter()
+            .map(|i| {
+                i.stamp.is_some_and(|s| differs(&i.input, s))
+                    || changed.contains(i.input.as_path())
+                    || planned_sources(i).any(|(path, _)| changed.contains(path))
+            })
+            .collect();
+        for (item, flag) in self.items.iter_mut().zip(&flags) {
+            item.changed_on_disk = *flag;
         }
-        (n, hand_edited)
+        (flags.into_iter().filter(|f| *f).count(), hand_edited)
     }
 
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.
@@ -4897,7 +5008,7 @@ impl AppModel {
         if self.settle_types() {
             return;
         }
-        if self.follow_weighting() {
+        if self.run_follow_ups() {
             return;
         }
         // Note FC1: the settled plan's own decisions go into the project; its re-plan finds nothing new to record. A
@@ -5386,11 +5497,17 @@ impl AppModel {
         }
     }
 
-    /// Each six-file cube item's key with the `[files]` keys of its other five faces, from the plan's cube sources.
-    fn cube_face_keys(&self) -> Vec<(String, Vec<String>)> {
+    /// Each six-file cube item's key with the `[files]` keys of its other five faces, from the plan's cube sources. In a
+    /// batch, the list it read at its start: no write changes the landed plan.
+    fn cube_face_keys(&self) -> CubeFaces {
+        if let Some(once) = &self.batch_once {
+            return once.cubes.clone();
+        }
         let Some(root) = self.root.as_deref() else {
             return vec![];
         };
+        #[cfg(feature = "test-hooks")]
+        self.cube_scans.set(self.cube_scans.get() + 1);
         self.items
             .iter()
             .filter_map(|i| {
@@ -5401,6 +5518,12 @@ impl AppModel {
                 })
             })
             .collect()
+    }
+
+    /// Tests (Note PB5): how many times this model has scanned its items for six-file cubes.
+    #[cfg(feature = "test-hooks")]
+    pub fn cube_scans(&self) -> usize {
+        self.cube_scans.get()
     }
 
     /// Every edit goes through here (spec §7.2): run `f` on both documents, record one undo step when anything
@@ -5414,6 +5537,10 @@ impl AppModel {
         replan: bool,
         f: impl FnOnce(&mut ProjectDoc, &mut crate::sets_doc::SetsDoc),
     ) {
+        // A batch copies the faces' changes once, at its end (`end_writes`).
+        if self.batch {
+            return self.record_doc_edit(label, merge, replan, f);
+        }
         // DT31: a six-file cube's faces must resolve alike (CUBE-FACES), so whatever an edit does to the item's own
         // entry (its +X face) is repeated on the other five face entries, inside the same step.
         let cubes = self.cube_face_keys();
@@ -5481,7 +5608,7 @@ impl AppModel {
         let mut post = None;
         if let Some(h) = &held {
             let t = post.insert(shared_alpha::Tables::of(p));
-            shared_alpha::unlist_user_data(h, t, s);
+            shared_alpha::unlist_user_data(h, &Default::default(), t, s);
         }
         // N8-d: the content, not the revision: a write of the value already held changes nothing to follow.
         let changed = start.is_some() && Self::snapshot_of(Some(p), Some(s)) != before;
@@ -5604,24 +5731,41 @@ impl AppModel {
         })
     }
 
-    /// The weighting row `row`'s two fields for pick `w` over `profile` (`fields::weighting_writes`), as one step.
-    fn write_weighting(
+    /// A weighting row's (`field`) pick on texture `item_key`, whole and in its own step: where the profile on screen does
+    /// not prove what is inherited, both fields are written, so nothing has to complete the pick later (Note PB6).
+    /// `changed`: the same step wrote another of the texture's settings, which the profile does not show yet.
+    pub(super) fn pick_weighting(
         &mut self,
         item_key: &str,
-        (row, w): (&'static str, &str),
-        profile: &engine::config::Profile,
-        merge: String,
-        replan: bool,
+        field: &str,
+        value: &serde_json::Value,
+        changed: bool,
     ) {
-        let (k, w, profile) = (item_key.to_string(), w.to_string(), profile.clone());
+        let row = fields::weighting_row_id(field);
+        let w = value.as_str().unwrap_or("").to_string();
+        if !fields::weighting_options(row).iter().any(|o| o.0 == w) {
+            return;
+        }
+        let Some(profile) = self
+            .item(item_key)
+            .and_then(|i| i.job.as_ref())
+            .map(|j| j.profile.clone())
+        else {
+            return;
+        };
+        let current = !(changed || self.full_plan_pending() || self.plan_failed);
+        let k = item_key.to_string();
         let label = format!("Change {}", bulk::field_label(row));
-        self.edit_docs(&label, Some(merge), replan, move |p, _| {
-            let (own_p, own_w) = (
-                p.file_value(&k, "encoder.perceptual"),
-                p.file_value(&k, row),
-            );
-            let writes =
-                fields::weighting_writes(row, &w, &profile, own_p.as_ref(), own_w.as_ref());
+        self.edit(&label, move |p| {
+            let own_p = p.file_value(&k, "encoder.perceptual");
+            let own_w = p.file_value(&k, row);
+            // The weighting the texture already has, with no Perceptual over it: an equal pick is no edit.
+            if current && !profile.encoder.perceptual && own_w == Some(json!(w)) {
+                return;
+            }
+            let hides = own_p == Some(json!(true)) || own_w.as_ref().is_some_and(|v| v != "linear");
+            let shown = (current && !hides).then_some(&profile);
+            let writes = fields::weighting_writes(row, &w, shown, own_p.as_ref(), own_w.as_ref());
             for (f, v) in [("encoder.perceptual", writes.0), (row, writes.1)] {
                 match v {
                     Some(v) => p.set_file_value(&k, f, &v),
@@ -5661,13 +5805,11 @@ impl AppModel {
         })
     }
 
-    /// Note FC8 (CP10): once the plan after a weighting pick settles, the profile shows what the cleared own value
-    /// hid; when the row is still not the pick, the pick is written again over it. Note NF4: a Format reset whose
-    /// inherited format is not BC1 or BC3 drops the own `encoder.bc1_weights`. Note NC5: a preset switch's pins are
-    /// written where the new preset gave a source BC6H it cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot
-    /// folded into that step (`follow_step`), a bulk or Copy edit's and the automatic cleanup's included. True when any
-    /// wrote (a re-plan follows).
-    fn follow_weighting(&mut self) -> bool {
+    /// What the settled plan completes. Note NF4: a Format reset whose inherited format is not BC1 or BC3 drops the own
+    /// `encoder.bc1_weights`. Note NC5: a preset switch's pins are written where the new preset gave a source BC6H it
+    /// cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot folded into that step (`follow_step`), a
+    /// bulk or Copy edit's and the automatic cleanup's included. True when any wrote (a re-plan follows).
+    fn run_follow_ups(&mut self) -> bool {
         // Ruling R-T5b: a pin is written only while the Redo stack is empty, so no step's snapshot ever needs it. With
         // Redo entries the pins wait in `held_pins` (the file stays Blocked with its reason); once the stack is empty
         // again (a Redo emptied it, or a new edit cleared it) the latest switch's are queued again by step id.
@@ -5721,18 +5863,9 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<PinLine> = vec![];
-        self.batch = true;
+        self.begin_batch();
         for f in follow {
             match f {
-                history::Follow::Weighting { key: k, row, pick } => {
-                    let Some(profile) = profile_of(self, k) else {
-                        continue;
-                    };
-                    if fields::weighting_value(row, &profile) != json!(pick) {
-                        label.get_or_insert_with(|| format!("Change {}", bulk::field_label(row)));
-                        self.write_weighting(k, (*row, pick), &profile, key.to_string(), false);
-                    }
-                }
                 history::Follow::FormatReset { key: k } => {
                     let left = profile_of(self, k)
                         .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING));
@@ -5767,7 +5900,8 @@ impl AppModel {
                 }
             }
         }
-        self.batch = false;
+        self.end_writes(&[]);
+        self.release_batch();
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
@@ -5841,15 +5975,15 @@ impl AppModel {
         pins
     }
 
-    /// Note NC5 (P1): after an Undo or Redo, or at a settled plan with the Redo stack empty again (`follow_weighting`),
+    /// Note NC5 (P1): after an Undo or Redo, or at a settled plan with the Redo stack empty again (`run_follow_ups`),
     /// `pins` (taken from `follow`) and `held_pins` sorted again by the switch step each names
     /// (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the stack are queued
     /// for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no longer on the stack
     /// (undone) drops its pins. Note NC12: with no switch on the stack, the last switch history evicted
-    /// (`History::evicted_switch`) is the latest, so eviction never drops the active switch's pins; an older evicted
-    /// switch's held pins are dropped. A pin that already ran is in neither list, so an undone pin step is never
-    /// written again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is
-    /// on top and still takes merges, else as a step of its own (`follow_step`).
+    /// (`History::evicted_switch`) is the latest, so neither eviction nor a reload of `sdc-project.toml` alone (Note PB6)
+    /// drops the active switch's pins; an older evicted switch's held pins are dropped. A pin that already ran is in
+    /// neither list, so an undone pin step is never written again. A queued pin is written only with the Redo stack empty:
+    /// into its switch's step when that step is on top and still takes merges, else as a step of its own (`follow_step`).
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
         pins.append(&mut self.held_pins);
         let switches: Vec<String> = self
@@ -6448,66 +6582,9 @@ impl AppModel {
                 p.set_file_value(&k, "encoder.bc45_search_radius", &json!(radius));
             });
         }
-        // Notes CP, NF4: a weighting row writes two fields (`fields::weighting_writes`, CP10).
+        // Notes CP, NF4: a weighting row writes two fields.
         if fields::is_weighting(field) {
-            let row = fields::weighting_row_id(field);
-            let w = value.as_str().unwrap_or("");
-            if !fields::weighting_options(row).iter().any(|o| o.0 == w) {
-                return;
-            }
-            let Some(profile) = self
-                .item(item_key)
-                .and_then(|i| i.job.as_ref())
-                .map(|j| j.profile.clone())
-            else {
-                return;
-            };
-            if self.project.as_ref().is_none_or(ProjectDoc::read_only) {
-                return;
-            }
-            // Note FC8 (supersedes CP10's second pick): an own `perceptual = true` or own weighting may hide an
-            // inherited value the profile cannot show; the settled plan completes the pick (`follow_weighting`).
-            let hides = self.project.as_ref().is_some_and(|p| {
-                p.file_value(item_key, "encoder.perceptual") == Some(json!(true))
-                    || p.file_value(item_key, row)
-                        .is_some_and(|v| v != json!("linear"))
-            });
-            // Unique per pick, so two picks stay two steps; the follow-up joins this one, or a bulk or Copy batch's step
-            // (Note NF4). Queued before the write, so the step records it (`history::Command::follow`).
-            let own = self.follow_id(row);
-            let merge = if hides { self.follow_key(own) } else { own };
-            // Note FO4: one entry per texture, so a bulk or copy pick completes every one.
-            let own_pair = |m: &Self| {
-                m.project.as_ref().map(|p| {
-                    (
-                        p.file_value(item_key, "encoder.perceptual"),
-                        p.file_value(item_key, row),
-                    )
-                })
-            };
-            let was = own_pair(self);
-            if hides {
-                let pick = history::Follow::Weighting {
-                    key: item_key.to_string(),
-                    row,
-                    pick: w.to_string(),
-                };
-                self.follow.push((pick, merge.clone()));
-            }
-            self.write_weighting(item_key, (row, w), &profile, merge.clone(), true);
-            // Final re-review R3: a pick that leaves the document as it was starts no plan, so its follow-up must not
-            // wait for one. Alone the pick writes only these two fields; in a batch the batch's outcome decides
-            // (`batch_edit`), since another write there (an alpha policy) can change what the pick hides.
-            if hides && !self.batch && own_pair(self) == was {
-                let ours = |(f, k): &(history::Follow, String)| {
-                    *k == merge
-                        && matches!(f, history::Follow::Weighting { key, .. } if key == item_key)
-                };
-                if let Some(i) = self.follow.iter().rposition(ours) {
-                    self.follow.remove(i);
-                }
-            }
-            return;
+            return self.pick_weighting(item_key, field, &value, false);
         }
         // Note JS7 (N-34): the user's Data on a key the share step listed is the user's own value now.
         if field == "alpha.policy"
@@ -6545,7 +6622,7 @@ impl AppModel {
             return;
         };
         // Note NF4: the inherited format is known once the reset's plan settles; off BC1 and BC3 the own channel pick
-        // then goes, in this step or the batch's (`follow_weighting`). Queued before the write, so the step records it.
+        // then goes, in this step or the batch's (`run_follow_ups`). Queued before the write, so the step records it.
         let own = |f| project.file_value(item_key, f).is_some();
         let resets = field == "format" && own("format") && own(fields::BC1_WEIGHTING);
         let merge = resets.then(|| {
@@ -7382,10 +7459,10 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
-                    self.reset_type_follow();
+                    self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
-                    self.history.clear();
+                    self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();
                 }

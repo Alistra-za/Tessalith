@@ -307,11 +307,7 @@ impl AppModel {
             Some(j) if i.kind == ItemKind::Packed => virtual_key(&i.key, j),
             _ => i.key.clone(),
         };
-        let forms = engine::overrides::KeyForms::of(&full);
-        // shortcut: copies every key, once per row and revision; use the key index of `project.rs` once
-        // feat/3.6-docs-model is merged.
-        let mut all = doc.file_keys();
-        all.retain(|k| forms.matches(k));
+        let mut all = doc.matching_file_keys(&full);
         all.sort();
         let alone = |k: &String| {
             let inputs = inputs.get_or_init(|| input_matches(self, &self.cube_face_keys()));

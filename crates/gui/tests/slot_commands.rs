@@ -90,7 +90,7 @@ fn an_advanced_skin_set_names_slots_3_and_8_by_its_shader() {
         "Slot 2 (Normal)",
         "Slot 3 (Skin)",
         "Slot 4 (Height)",
-        "Slot 8 (Subsurface _s)",
+        "Slot 8 (Subsurface)",
     ] {
         h.get_by_label(l);
     }

@@ -7,12 +7,7 @@ use super::messages::{EntryAction, Severity};
 use super::{labels, sets, AppModel};
 use engine::config::Subtype;
 use serde_json::Value;
-
-/// One type choice waiting for the settled plan.
-#[derive(Debug, Clone)]
-pub(super) struct NewSetNote {
-    item: String,
-}
+use std::collections::{HashMap, HashSet};
 
 /// The one line for `ids` (plan order) when two or more cards are new.
 fn several_line(ids: &[&str]) -> String {
@@ -27,6 +22,22 @@ fn several_line(ids: &[&str]) -> String {
         // Fewer than two cards is the single-set line, built by the caller.
         _ => String::new(),
     }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static NOTE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many keys and card IDs the new-set note has looked up or compared on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn note_probes() -> usize {
+    NOTE_PROBES.with(std::cell::Cell::get)
+}
+
+fn probe() {
+    #[cfg(feature = "test-hooks")]
+    NOTE_PROBES.with(|c| c.set(c.get() + 1));
 }
 
 impl AppModel {
@@ -51,10 +62,9 @@ impl AppModel {
         if let (Some(root), Some(cards)) = (self.root.clone(), cards) {
             self.carded_before.get_or_insert((root, cards));
         }
-        if self.carded_before.is_some() && !self.pending_new_sets.iter().any(|n| n.item == item) {
-            self.pending_new_sets.push(NewSetNote {
-                item: item.to_string(),
-            });
+        if self.carded_before.is_some() && !self.pending_new_sets.contains_key(item) {
+            let place = self.pending_new_sets.len();
+            self.pending_new_sets.insert(item.to_string(), place);
         }
     }
 
@@ -81,39 +91,37 @@ impl AppModel {
             return;
         }
         // The type each item has now; one that no longer has an explicit choice (a reset) is dropped.
-        let chosen: Vec<(String, Subtype)> = pending
+        let chosen: HashMap<String, (usize, Subtype)> = pending
             .into_iter()
-            .filter_map(|n| {
-                let st = serde_json::from_value(self.own_subtype(&n.item)?).ok()?;
-                Some((n.item, st))
+            .filter_map(|(item, place)| {
+                let st = serde_json::from_value(self.own_subtype(&item)?).ok()?;
+                Some((item, (place, st)))
             })
             .collect();
+        let before: HashSet<String> = before.iter().map(|b| engine::sets::fold_id(b)).collect();
         let views = sets::views(self);
-        // Plan order; each card with the chosen items it holds, in the order they were chosen.
-        let mut fresh: Vec<(&sets::SetView, Vec<&(String, Subtype)>)> = vec![];
+        // Plan order; each card with the item it holds that was chosen first.
+        let mut fresh: Vec<(&sets::SetView, (&String, Subtype))> = vec![];
         for v in views.iter() {
-            if before.iter().any(|b| engine::sets::same_id(b, &v.id)) {
+            probe();
+            if before.contains(&engine::sets::fold_id(&v.id)) {
                 continue;
             }
-            let held: Vec<_> = chosen
-                .iter()
-                .filter(|(item, _)| v.members.contains(item))
-                .collect();
-            if !held.is_empty() {
-                fresh.push((v, held));
+            let held = v.members.iter().filter_map(|k| {
+                probe();
+                let (place, st) = chosen.get(k)?;
+                Some((place, (k, *st)))
+            });
+            if let Some((_, first)) = held.min_by_key(|(place, _)| **place) {
+                fresh.push((v, first));
             }
         }
-        let Some((first, held)) = fresh.first() else {
+        let Some((first, (item, st))) = fresh.first() else {
             return;
         };
         let ids: Vec<&str> = fresh.iter().map(|(v, _)| v.id.as_str()).collect();
         let (text, status) = if fresh.len() == 1 {
-            let n = first
-                .members
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            let (item, st) = held[0];
+            let n = first.members.iter().collect::<HashSet<_>>().len();
             let file = self.item(item).map_or(item.as_str(), |i| i.name.as_str());
             (
                 format!(
