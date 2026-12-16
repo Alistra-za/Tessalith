@@ -428,6 +428,65 @@ mod mutation_cases {
                 "{name}: 4 polish sweeps"
             );
         }
+        let all = ITEM_REPICK | ITEM_NEIGH | ITEM_JOINT;
+        let hdr =
+            |seed: u32, items: u32, mutation: Option<Mutation>, knobs: Option<RepickKnobs>| {
+                let (base, src) = generated(seed);
+                let mut observation = Observation {
+                    mutation,
+                    knobs,
+                    ..Observation::default()
+                };
+                hdr_search(&src, &base, block_peak(&src), items, &mut observation)
+            };
+        for (what, seeds, items, mutation, knobs) in [
+            (
+                "4 polish sweeps",
+                POLISH_FOURTH_HDR,
+                all,
+                None,
+                knobs(8, 8, 4),
+            ),
+            (
+                "a ninth sweep",
+                NINTH_SWEEP_HDR,
+                ITEM_NEIGH | ITEM_JOINT,
+                Some(Mutation::NinthSweep),
+                None,
+            ),
+            (
+                "a ninth sweep",
+                NINTH_SWEEP_REPICK_HDR,
+                all,
+                Some(Mutation::NinthSweep),
+                None,
+            ),
+            (
+                "polished seeds unguarded",
+                GUARD_POLISHED_HDR,
+                all,
+                Some(Mutation::UnguardedPolished),
+                None,
+            ),
+            (
+                "unpolished seeds unguarded",
+                GUARD_RESERVE_HDR,
+                all,
+                Some(Mutation::UnguardedReserve),
+                None,
+            ),
+        ] {
+            assert!(!seeds.is_empty(), "{what}");
+            for &(name, seed) in seeds {
+                let production = hdr(seed, items, None, None);
+                // The same search without the mutation or knob is production's; with it the bytes change.
+                assert_ne!(
+                    hdr(seed, items, mutation, knobs),
+                    production,
+                    "{name}: {what}"
+                );
+            }
+        }
         assert!(!POLISHED_ONLY_HDR.is_empty());
         for &(name, seed) in POLISHED_ONLY_HDR {
             assert_ne!(

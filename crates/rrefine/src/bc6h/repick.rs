@@ -260,9 +260,25 @@ impl<M: Metric> Search<'_, M> {
     }
 
     /// Keeps `cand` as the best seed when it beats the block's error from before the re-pick, the guard admits it, and
-    /// its error is strictly below the best so far.
-    fn consider_seed(&mut self, cand: Seed<M::Err>, best: &mut Option<Seed<M::Err>>) {
-        if !self.better(cand.error, self.err) || !self.admits(&cand.model) {
+    /// its error is strictly below the best so far. `polished`: it is one of the polished seeds.
+    fn consider_seed(
+        &mut self,
+        cand: Seed<M::Err>,
+        best: &mut Option<Seed<M::Err>>,
+        polished: bool,
+    ) {
+        #[cfg(test)]
+        let unguarded = match self.observation.mutation {
+            Some(super::search::Mutation::UnguardedPolished) => polished,
+            Some(super::search::Mutation::UnguardedReserve) => !polished,
+            _ => false,
+        };
+        #[cfg(not(test))]
+        let unguarded = {
+            let _ = polished;
+            false
+        };
+        if !self.better(cand.error, self.err) || !(unguarded || self.admits(&cand.model)) {
             return;
         }
         if best.as_ref().is_none_or(|b| cand.error < b.error) {
@@ -344,7 +360,8 @@ impl<M: Metric> Search<'_, M> {
         let mut best = None;
         for (i, seed) in seeds.iter_mut().take(n).enumerate() {
             let seed = seed.take().expect("prepared");
-            let cand = if polish[i] && knobs.polish > 0 {
+            let polished = polish[i] && knobs.polish > 0;
+            let cand = if polished {
                 self.polish_seed(seed, knobs.polish)
             } else {
                 #[cfg(test)]
@@ -353,7 +370,7 @@ impl<M: Metric> Search<'_, M> {
                 }
                 seed
             };
-            self.consider_seed(cand, &mut best);
+            self.consider_seed(cand, &mut best, polished);
         }
         if let Some(seed) = best {
             self.cur = seed.model;

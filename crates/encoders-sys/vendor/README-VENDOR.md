@@ -233,6 +233,18 @@ passed on AVX2.
 | encoders_avx512skx.obj | 971,597 | b7bcf47e7b07630417594c19076ca650b71f9898cd4dc01ab350a65091d65e1c |
 | encoders_ispc.h | 8,223 | 5019aaf66bb0e541a200427d7de3380485a8eaddad52fe9368855f62cec6a801 |
 
+The peak route's polish pool rebuilt the same five files the same way (five MATCH; `encoders.obj` and the header did not
+change, and no function outside the refine changed an instruction). The pins and `bc6h_refine` passed as for the value
+route's pool.
+
+| File under `ispc-objs/combined/` | Bytes (peak pool) | SHA-256 (peak pool) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,071,710 | 0076ef86e41b32cc2a23630cbebf09387b5167452ed9785f0de72989b3af8de7 |
+| encoders_avx2.obj | 1,635,962 | 384c0fa2313981e366e1fb49f60f5afeb89357aa3c760c3b1ecf3675519bd803 |
+| encoders_avx512skx.obj | 949,186 | 2fa8432fda5c4af6daa40b16c25c286f14c6e58119269b6495b38d76f1e5d1c4 |
+| encoders_ispc.h | 8,223 | 5019aaf66bb0e541a200427d7de3380485a8eaddad52fe9368855f62cec6a801 |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -803,16 +815,20 @@ RDO fixtures kept their bytes on all three paths, and on the test VM a Max encod
 Shipping Max, with the re-pick, measured 3.11x (in-range) and 1.40x (HDR) of 3.3's Max time on the VM and changed two
 fixtures, `max_value` and `max_peak` (Note NN).
 
-Polish pool (plan 3.6-encoders, Note PC1): on the value route with item 0x10 the refine runs as three passes over a band.
-`bc6r_seed_pass` ranks, seeds and records each block's 8 chosen seeds; `bc6r_polish_pass` polishes all of them as one
-list, sorted by region count and partition, so a gang re-indexes one shape, and drops a seed from the list after its
-first sweep without an accepted move; `bc6r_block_pass` takes each block's winner, the least (error, slot) among its
-records that beat the block, and runs the final sweeps and the probe. `RefineBlocksBC6H_ispc` gains a `scratch` argument,
-80 `uint64` per block, which the host gives exactly when the pool runs; the peak route and the calls without 0x10 get
-null and run the block pass alone, with the peak route's re-pick inside it. No output byte changes: `tests/bc6h_refine.rs`
-compares the blocks with `rrefine`'s on every path, for every item mask, and `the_polish_jobs_are_grouped_by_shape` reads
-the job list. The passes are `noinline`; the deepest stack chain from the export is 92,432 bytes on SSE2, 186,808 on AVX2
-and 338,384 on AVX-512.
+Polish pool (plan 3.6-encoders, Note PC1): with item 0x10 the refine runs as three passes over a band, on both routes.
+`bc6r_seed_pass` (peak route: `bc6r_hdr_seed_pass`) ranks, seeds and records each block's 8 chosen seeds;
+`bc6r_polish_pass` (`bc6r_hdr_polish_pass`) polishes all of them as one list, sorted by region count and partition, so a
+gang re-indexes one shape, and drops a seed from the list after its first sweep without an accepted move;
+`bc6r_block_pass` takes each block's winner, the least (error, slot) among its records that beat the block, and runs the
+final sweeps and the probe. On the peak route a record is admitted on its own: it beats the block's error by `Hdr::better`'s
+margin and its decode passes the guard with the base's floors, which pass 1 leaves in the scratch (17 floats a block, after
+the two job lists), and a ninth record, the reserve, holds the first least unchosen seed that passes both. A polish job
+loads its block's halves, floors and mask and rebuilds the block's 624 source tones each time. `RefineBlocksBC6H_ispc`
+gains a `scratch` argument, 80 `uint64` per block, which the host gives exactly when items has 0x10; the calls without it
+get null and run the block pass alone. No output byte changes: `tests/bc6h_refine.rs` compares the blocks with `rrefine`'s
+on every path, for every item mask, and `the_polish_jobs_are_grouped_by_shape` and its peak twin read the job list. The
+passes are `noinline`; the deepest stack chain from the export is 114,688 bytes on SSE2, 230,200 on AVX2 and 281,472 on
+AVX-512 (`bc6r_hdr_seed_pass`).
 
 ## rgbcx patch history
 

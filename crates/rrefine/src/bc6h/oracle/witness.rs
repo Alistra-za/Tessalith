@@ -143,6 +143,41 @@ pub const POLISH_FOURTH_VALUE: &[(&str, u32)] = &[
     ("polish_fourth_value_15", 15),
     ("polish_fourth_value_21", 21),
 ];
+/// HDR blocks whose 0x1A bytes change when the re-pick polishes up to 4 sweeps instead of 3 (`generated` seeds in order).
+pub const POLISH_FOURTH_HDR: &[(&str, u32)] = &[
+    ("polish_fourth_hdr_6", 6),
+    ("polish_fourth_hdr_21", 21),
+    ("polish_fourth_hdr_27", 27),
+    ("polish_fourth_hdr_30", 30),
+];
+/// HDR blocks whose 0x0A bytes change when the sweeps run a ninth time, and whose 0x1A bytes do (`generated` seeds in
+/// order, up to 12,000; only two of the second kind lie below that).
+pub const NINTH_SWEEP_HDR: &[(&str, u32)] = &[
+    ("ninth_sweep_hdr_2741", 2741),
+    ("ninth_sweep_hdr_4178", 4178),
+    ("ninth_sweep_hdr_4196", 4196),
+    ("ninth_sweep_hdr_4199", 4199),
+];
+pub const NINTH_SWEEP_REPICK_HDR: &[(&str, u32)] = &[
+    ("ninth_sweep_repick_hdr_1019", 1019),
+    ("ninth_sweep_repick_hdr_5529", 5529),
+];
+/// HDR blocks whose 0x1A bytes change when the re-pick admits its polished seeds without the guard: a polished seed of
+/// least error fails it.
+pub const GUARD_POLISHED_HDR: &[(&str, u32)] = &[
+    ("guard_polished_hdr_9", 9),
+    ("guard_polished_hdr_20", 20),
+    ("guard_polished_hdr_34", 34),
+    ("guard_polished_hdr_42", 42),
+];
+/// HDR blocks whose 0x1A bytes change when the re-pick admits its unpolished seeds without the guard: an unchosen seed
+/// of least error fails it.
+pub const GUARD_RESERVE_HDR: &[(&str, u32)] = &[
+    ("guard_reserve_hdr_9", 9),
+    ("guard_reserve_hdr_42", 42),
+    ("guard_reserve_hdr_117", 117),
+    ("guard_reserve_hdr_159", 159),
+];
 pub const POLISHED_ONLY_HDR: &[(&str, u32)] = &[
     ("polished_only_hdr_42", 42),
     ("polished_only_hdr_117", 117),

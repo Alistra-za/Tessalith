@@ -19,11 +19,12 @@ use encoders_sys::{
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
-    trial_repick_value_cases, value_cases, HdrCase, ValueCase, POLISHED_ONLY_HDR,
-    POLISH_FOURTH_VALUE, REPICK_MOVER_HDR, REPICK_MOVER_VALUE,
+    trial_repick_value_cases, value_cases, HdrCase, ValueCase, GUARD_POLISHED_HDR,
+    GUARD_RESERVE_HDR, NINTH_SWEEP_HDR, NINTH_SWEEP_REPICK_HDR, POLISHED_ONLY_HDR,
+    POLISH_FOURTH_HDR, POLISH_FOURTH_VALUE, REPICK_MOVER_HDR, REPICK_MOVER_VALUE,
 };
 use rrefine::bc6h::oracle::{
-    chosen_seeds, decode_block, guard_floors, hdr_error, refine_hdr_block_items,
+    chosen_seeds, chosen_seeds_hdr, decode_block, guard_floors, hdr_error, refine_hdr_block_items,
     refine_value_block_items, regions_and_part, repack, value_error, ITEM_JOINT, ITEM_NEIGH,
     ITEM_REPICK,
 };
@@ -2495,23 +2496,49 @@ fn check_one_band(test: &str, blocks: &[Block], no_repick: &[bool], route: Route
     }
 }
 
-/// The value route's polish jobs of `blocks` as one band (items 0x18), in list order.
-fn polish_jobs(blocks: &[Block], no_repick: &[bool], target: IspcTarget) -> Vec<Bc6hPolishJob> {
+/// The polish jobs of `blocks` as one band on `route` (items 0x18 or 0x1a), in list order.
+fn polish_jobs_on(
+    route: Route,
+    blocks: &[Block],
+    no_repick: &[bool],
+    target: IspcTarget,
+) -> Vec<Bc6hPolishJob> {
     let srcs: Vec<_> = blocks.iter().map(|b| b.src).collect();
     let (rgba, width) = band_of(&srcs);
-    let refine = Bc6hRefine::Value {
-        src: &srcs.iter().map(widened).collect::<Vec<_>>(),
-        keep: &blocks.iter().map(|b| b.keep).collect::<Vec<_>>(),
-        no_repick,
+    let value_src: Vec<_> = srcs.iter().map(widened).collect();
+    let keep: Vec<_> = blocks.iter().map(|b| b.keep).collect();
+    let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
+    let (refine, items) = match route {
+        Route::Value => (
+            Bc6hRefine::Value {
+                src: &value_src,
+                keep: &keep,
+                no_repick,
+            },
+            0x18,
+        ),
+        Route::Peak => (
+            Bc6hRefine::Peak {
+                tones: tone_table(),
+                mip_peak: mip_peak(&rgba, width),
+                qmask: &qmask,
+                no_repick,
+            },
+            0x1a,
+        ),
     };
     let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
-    bc6h_refine_band_jobs_on(&rgba, width, &mut out, refine, 0x18, target)
+    bc6h_refine_band_jobs_on(&rgba, width, &mut out, refine, items, target)
+}
+
+/// The value route's polish jobs of `blocks` as one band (items 0x18), in list order.
+fn polish_jobs(blocks: &[Block], no_repick: &[bool], target: IspcTarget) -> Vec<Bc6hPolishJob> {
+    polish_jobs_on(Route::Value, blocks, no_repick, target)
 }
 
 /// The polish pool's first list (Note PC1): each re-picked block enters `rrefine`'s chosen seeds at their ranks, and
 /// the list is sorted by region count, partition, kernel block and rank, so a gang holds one shape.
-#[test]
-fn the_polish_jobs_are_grouped_by_shape() {
+fn check_grouped(route: Route) {
     let mut blocks: Vec<_> = (0..64u64)
         .map(|i| match i % 4 {
             0 | 1 => mover(i as u32),
@@ -2522,19 +2549,25 @@ fn the_polish_jobs_are_grouped_by_shape() {
     blocks[8].base[0] = (blocks[8].base[0] & !0x1f) | RESERVED_FIELDS[0];
     let no_repick = alternate(64);
     let bases: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
-    let keep: Vec<_> = blocks.iter().map(|b| b.keep).collect();
+    // The peak route has no keep flag, so it does not order by it.
+    let keep: Vec<_> = blocks
+        .iter()
+        .map(|b| b.keep && matches!(route, Route::Value))
+        .collect();
     let order = bc6h_band_order(&bases, &keep, &no_repick);
     let kernel_block = |b: u32| order.iter().position(|&o| o == b).unwrap();
     for target in paths() {
-        let jobs = polish_jobs(&blocks, &no_repick, target);
+        let jobs = polish_jobs_on(route, &blocks, &no_repick, target);
         for (b, block) in blocks.iter().enumerate() {
             let mut own: Vec<_> = jobs.iter().filter(|j| j.block as usize == b).collect();
             own.sort_by_key(|j| j.rank);
-            let left = block.keep || reserved(&block.base) || no_repick[b];
-            let want = if left {
-                Vec::new()
-            } else {
-                chosen_seeds(&stored(&block.src))
+            // The peak route has no keep flag.
+            let kept = block.keep && matches!(route, Route::Value);
+            let left = kept || reserved(&block.base) || no_repick[b];
+            let want = match (left, route) {
+                (true, _) => Vec::new(),
+                (false, Route::Value) => chosen_seeds(&stored(&block.src)),
+                (false, Route::Peak) => chosen_seeds_hdr(&block.src),
             };
             let slots: Vec<_> = own.iter().map(|j| j.slot).collect();
             assert_eq!(slots, want, "{target:?}: the jobs of block {b}");
@@ -2556,6 +2589,17 @@ fn the_polish_jobs_are_grouped_by_shape() {
             &keys[..16]
         );
     }
+}
+
+#[test]
+fn the_polish_jobs_are_grouped_by_shape() {
+    check_grouped(Route::Value);
+}
+
+/// The same on the peak route, whose seeds are chosen by the HDR error and which has no keep flag.
+#[test]
+fn the_peak_polish_jobs_are_grouped_by_shape() {
+    check_grouped(Route::Peak);
 }
 
 /// Among re-pick seeds of equal error the lowest slot wins, not the first in rank order: seed 83 (the 16-bit one-region
@@ -2719,6 +2763,115 @@ fn a_repick_fits_a_small_stack() {
             });
             assert!(out == want, "{target:?} {route:?}");
         }
+    }
+}
+
+/// The peak route's polish stops after 3 sweeps and its final search after 8: blocks where one more sweep writes other
+/// bytes (`rrefine`'s polish knob and its `NinthSweep` mutation, `POLISH_FOURTH_HDR` and the lists after it), each alone
+/// at its own peak.
+#[test]
+fn the_peak_sweep_limits_hold() {
+    let all = ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK;
+    for (test, seeds, items) in [
+        ("peak-fourth-polish", POLISH_FOURTH_HDR, all),
+        ("peak-ninth-sweep", NINTH_SWEEP_HDR, ITEM_NEIGH | ITEM_JOINT),
+        ("peak-ninth-sweep-repick", NINTH_SWEEP_REPICK_HDR, all),
+    ] {
+        assert!(!seeds.is_empty(), "{test}");
+        let bands: Vec<_> = seeds
+            .iter()
+            .map(|&(_, seed)| PeakBand::own_peak(vec![generated_peak(seed)]))
+            .collect();
+        check_peak_items(test, &bands, items, items & ITEM_REPICK != 0);
+    }
+}
+
+/// The peak route admits each record on its own: the witnesses are blocks whose bytes change when `rrefine`'s re-pick
+/// admits its polished seeds without the guard (`GUARD_POLISHED_HDR`) or its unpolished ones (`GUARD_RESERVE_HDR`), each
+/// alone at its own peak and all in one band.
+#[test]
+fn the_guard_judges_every_record() {
+    let items = ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK;
+    for (test, seeds) in [
+        ("guard-polished", GUARD_POLISHED_HDR),
+        ("guard-reserve", GUARD_RESERVE_HDR),
+    ] {
+        assert!(!seeds.is_empty(), "{test}");
+        let blocks: Vec<_> = seeds.iter().map(|&(_, s)| generated_peak(s)).collect();
+        let mut bands: Vec<_> = blocks
+            .iter()
+            .map(|&b| PeakBand::own_peak(vec![b]))
+            .collect();
+        bands.push(PeakBand::own_peak(blocks));
+        check_peak_items(test, &bands, items, true);
+    }
+}
+
+/// A job reads the guard floors and mask of its own block, not those of the block at its place in the list: one band of
+/// the guard witnesses and their neighbours, whose blocks have 15 different floors and sort into another order.
+#[test]
+fn floors_follow_their_job() {
+    let seeds: Vec<u32> = [
+        GUARD_POLISHED_HDR,
+        GUARD_RESERVE_HDR,
+        POLISHED_ONLY_HDR,
+        POLISH_FOURTH_HDR,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|&(_, s)| s)
+    .chain([116, 183, 198, 2, 4, 5, 7, 8])
+    .collect::<std::collections::BTreeSet<_>>()
+    .into_iter()
+    .collect();
+    let blocks: Vec<_> = seeds.iter().map(|&s| generated_peak(s)).collect();
+    let band = PeakBand::own_peak(blocks);
+    let floors: std::collections::BTreeSet<_> = band
+        .blocks
+        .iter()
+        .map(|b| {
+            let dec = decode_block(&b.base).expect("a valid base");
+            guard_floors(&b.src, &dec, peak_qmask(&b.src), band.mip_peak)
+                .1
+                .to_bits()
+        })
+        .collect();
+    assert!(floors.len() >= 15, "{} floors", floors.len());
+    check_peak_items(
+        "floors",
+        &[band],
+        ITEM_NEIGH | ITEM_JOINT | ITEM_REPICK,
+        true,
+    );
+}
+
+/// A reserved mode and a block that skips the re-pick between re-picked neighbours, on the peak route: neither enters the
+/// job list, both keep `rrefine`'s bytes (the skipped one runs the sweeps only).
+#[test]
+fn a_reserved_mode_and_a_skipped_block_keep_their_peak_bytes() {
+    let mut blocks: Vec<_> = (0..9).map(mover).collect();
+    blocks[3].base[0] = (blocks[3].base[0] & !0x1f) | RESERVED_FIELDS[1];
+    let mut no_repick = every(9);
+    no_repick[1] = true;
+    check_one_band("peak-left", &blocks, &no_repick, Route::Peak, 0x1a);
+    let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+    let peak = mip_peak(&rgba, width);
+    let re_picked: [u32; 7] = [0, 2, 4, 5, 6, 7, 8];
+    let moved = re_picked
+        .iter()
+        .filter(|&&k| {
+            expected_block(&blocks[k as usize], Route::Peak, peak, 0x1a, false).0
+                != blocks[k as usize].base
+        })
+        .count();
+    assert!(moved >= 3, "{moved} re-picked blocks move");
+    for target in paths() {
+        let jobs = polish_jobs_on(Route::Peak, &blocks, &no_repick, target);
+        let entered: std::collections::BTreeSet<_> = jobs.iter().map(|j| j.block).collect();
+        assert!(
+            entered.into_iter().eq(re_picked),
+            "{target:?}: a left block is polished"
+        );
     }
 }
 

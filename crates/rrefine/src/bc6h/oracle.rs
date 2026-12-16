@@ -2,7 +2,7 @@
 
 use super::block::{decode, pack, unpack, MODES};
 use super::metric::{Hdr, InRange, Metric};
-use super::search::{value_search, Observation};
+use super::search::{hdr_search, value_search, Observation};
 use crate::Rgb;
 
 pub use super::guard::guard_floors;
@@ -37,6 +37,16 @@ pub fn chosen_seeds(src: &[[f32; 3]; 16]) -> Vec<u8> {
     let mut observation = Observation::default();
     // All zero bytes are a valid block: mode 0, every code and index 0.
     value_search(src, &[0; 16], ITEM_REPICK, &mut observation);
+    observation.chosen
+}
+
+/// `chosen_seeds` on the peak route: the slots the re-pick polishes for an HDR source (halves up to `0x7BFF`), by the
+/// HDR error, ties to the lower slot. They depend on neither the base nor the guard.
+pub fn chosen_seeds_hdr(src: &[Rgb; 16]) -> Vec<u8> {
+    let rgba = src.map(|[r, g, b]| [r, g, b, 0]);
+    let mip_peak = super::mip_peak(&rgba, 4, || false).expect("finite halves");
+    let mut observation = Observation::default();
+    hdr_search(src, &[0; 16], mip_peak, ITEM_REPICK, &mut observation);
     observation.chosen
 }
 

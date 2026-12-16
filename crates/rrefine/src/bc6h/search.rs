@@ -89,6 +89,12 @@ pub(super) enum Mutation {
     LowerNoFallback,
     /// The re-pick offers only its polished seeds.
     PolishedOnly,
+    /// The re-pick admits its polished seeds without the guard.
+    UnguardedPolished,
+    /// The re-pick admits its unpolished seeds without the guard.
+    UnguardedReserve,
+    /// The sweeps run a ninth time.
+    NinthSweep,
 }
 
 #[derive(Default)]
@@ -640,7 +646,12 @@ pub(super) fn refine<M: Metric>(
     let joint_first = search.observation.mutation == Some(Mutation::JointFirst);
     #[cfg(not(test))]
     let joint_first = false;
-    for _ in 0..MAX_SWEEPS {
+    #[cfg(test)]
+    let sweeps =
+        MAX_SWEEPS + usize::from(search.observation.mutation == Some(Mutation::NinthSweep));
+    #[cfg(not(test))]
+    let sweeps = MAX_SWEEPS;
+    for _ in 0..sweeps {
         #[cfg(test)]
         if search.observation.mutation == Some(Mutation::StaleStart) {
             search.sweep_start = Some(search.cur);
