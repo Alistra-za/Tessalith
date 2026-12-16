@@ -1454,7 +1454,7 @@ fn row(
                                         e.0,
                                     )
                                     .or_else(|| {
-                                        landscape_bc1_lock(&job.profile, alpha, e.0)
+                                        landscape_bc1_lock(job, i.analysis.as_deref(), e.0)
                                             .map(String::from)
                                     })
                                     .or_else(|| retype.off(e.0).map(String::from))

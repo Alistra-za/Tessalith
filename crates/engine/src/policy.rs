@@ -1969,14 +1969,6 @@ pub fn bc6h_source_fault(
     (fault.depth.is_some() || fault.alpha).then_some(fault)
 }
 
-/// Note NR5: whether a landscape diffuse with alpha `policy` and a source whose alpha class is `alpha` can be BC1: the
-/// alpha is removed, or the source has none. Only `AlphaContent::None` is certainly empty: `Constant255` also covers
-/// near-opaque and speckled alpha, which FM39's exact test (`check_profile`) refuses, so a picker built on this never
-/// offers what validation would block, except where `channels.swizzle` makes the alpha (Note PB1), which this cannot see.
-pub fn landscape_bc1_alpha_ok(policy: AlphaPolicy, alpha: AlphaContent) -> bool {
-    policy == AlphaPolicy::Remove || (policy == AlphaPolicy::Data && alpha == AlphaContent::None)
-}
-
 /// Note FM39: whether `a`'s alpha is gone before `p`'s encode, so a format without alpha loses nothing: policy
 /// `remove`, or a `data` alpha that is written as 255 everywhere ([`written_alpha`]; such a format decodes alpha as
 /// 255). A complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).

@@ -1055,7 +1055,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         };
         OptionExtra {
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
-                .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
+                .or_else(|| landscape_bc1_lock(cx.job, cx.analysis, pick).map(String::from))
                 .or_else(|| cx.retype.off(pick).map(String::from)),
             bpp: Some(crate::model::fields::bpp(pick, Some(p))),
         }

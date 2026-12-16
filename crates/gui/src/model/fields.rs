@@ -243,21 +243,23 @@ pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'s
 }
 
 pub const LANDSCAPE_BC1_LOCK: &str =
-    "Landscape BC1 needs Alpha set to Remove, or a source with no alpha";
+    "Landscape BC1 needs Alpha set to Remove, or an alpha that is empty or all white";
 
-/// Note NR5: why BC1 cannot be picked for the landscape diffuse `p`: its alpha is the snow mask, so BC1 needs it
-/// removed or the source to have none (`engine::policy::landscape_bc1_alpha_ok`). An unread source counts as varying.
+/// Note NR5: why BC1 cannot be picked for the landscape diffuse `job`: its alpha is the snow mask, so BC1 needs it
+/// removed or the written alpha gone, the engine's own test (`policy::alpha_gone`, which FMT-LANDSCAPE-BC1 reads, so
+/// a swizzle's alpha is judged by its colour lane). `alpha_is_gone` is not used: it holds back an alpha from elsewhere,
+/// but a helper fills only a diffuse, albedo or skin albedo (`helper::plan::accepts`) and a recipe is no landscape
+/// diffuse, so only a swizzle can reach this type. An unread source (`analysis` `None`) is locked unless removed.
 pub fn landscape_bc1_lock(
-    p: &Profile,
-    alpha: Option<AlphaContent>,
+    job: &ResolvedJob,
+    analysis: Option<&engine::analyse::Analysis>,
     pick: Format,
 ) -> Option<&'static str> {
+    let p = &job.profile;
     (p.subtype == Subtype::LandscapeDiffuse
         && pick == Format::Bc1
-        && !engine::policy::landscape_bc1_alpha_ok(
-            p.alpha.policy,
-            alpha.unwrap_or(AlphaContent::Varying),
-        ))
+        && p.alpha.policy != AlphaPolicy::Remove
+        && !analysis.is_some_and(|a| engine::policy::alpha_gone(p, a)))
     .then_some(LANDSCAPE_BC1_LOCK)
 }
 
@@ -679,7 +681,7 @@ pub fn texture_encodings(
     let mut all = options_as(st, target, p);
     let gone = alpha_is_gone(job, analysis);
     let colour = uncompressed_colour(p, &all, gone);
-    let bc1_locked = landscape_bc1_lock(p, analysis.map(|a| a.alpha), Format::Bc1).is_some();
+    let bc1_locked = landscape_bc1_lock(job, analysis, Format::Bc1).is_some();
     all.retain(|((f, _), _)| {
         let unfit = match f {
             Format::Rgba8 | Format::Rgb8 => *f != colour,

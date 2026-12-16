@@ -353,6 +353,63 @@ fn the_shader_locked_sub_type_is_skipped_for_a_set_but_counted() {
     );
 }
 
+/// Note NR5: a bulk BC1 write reaches a landscape diffuse by what its written alpha is: a swizzle that fills it from
+/// red keeps it (skipped), an alpha of 255 everywhere is gone (written), as validation judges them.
+#[test]
+fn a_bulk_bc1_write_follows_the_written_alpha_of_a_landscape_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let save = |name: &str, alpha: Option<u8>| match alpha {
+        None => ImageBuffer::from_fn(64, 64, |x, y| Rgb([x as u8 * 4, y as u8 * 4, 70]))
+            .save(root.join(name)),
+        Some(a) => ImageBuffer::from_fn(64, 64, |x, y| {
+            image::Rgba([x as u8 * 4, y as u8 * 4, 70, a])
+        })
+        .save(root.join(name)),
+    };
+    save("none.png", None).unwrap();
+    save("swizzled.png", None).unwrap();
+    save("white.png", Some(255)).unwrap();
+    // An explicit `data`: a source with no alpha would resolve to `remove`, which drops a swizzled alpha too.
+    let table = |n: &str, extra: &str| {
+        format!(
+            "[files.\"{n}\"]\nsubtype = \"landscape_diffuse\"\nalpha.policy = \"data\"\n{extra}\n"
+        )
+    };
+    std::fs::write(
+        root.join("sdc.toml"),
+        table("none.png", "")
+            + &table("swizzled.png", "channels.swizzle = \"rgbr\"")
+            + &table("white.png", ""),
+    )
+    .unwrap();
+    let mut m = AppModel::new(
+        GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..GuiSettings::default()
+        },
+        None,
+        session(),
+    );
+    m.open_folder(root);
+    idle(&mut m);
+    m.apply_bulk_edit(
+        &strings(&["none.png", "swizzled.png", "white.png"]),
+        "format",
+        BulkOp::Set(json!("bc1")),
+    );
+    let written = |k| file(&m, k, "format").is_some();
+    assert_eq!(
+        [
+            written("none.png"),
+            written("swizzled.png"),
+            written("white.png")
+        ],
+        [true, false, true]
+    );
+}
+
 #[test]
 fn a_bulk_write_that_changes_nothing_sets_no_report() {
     let d = tempfile::tempdir().unwrap();

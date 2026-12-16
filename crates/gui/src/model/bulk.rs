@@ -589,7 +589,7 @@ fn skip_of(
     op: Option<&BulkOp>,
     slot_locked: Option<&str>,
     target: Target,
-    facts: Option<Facts>,
+    facts: Option<Facts<'_>>,
 ) -> Option<String> {
     if let Some(why) = slot_locked {
         return Some(why.into());
@@ -655,16 +655,16 @@ fn skip_of(
                 return Some(NOT_ALLOWED.into());
             }
             // Note NC5: a format the source cannot take (FMT-BC6H-SOURCE), or BC6H with no facts yet (P5).
-            let alpha = facts.as_ref().map(|f| f.1);
-            // Note NR5: a landscape diffuse takes BC1 only with its alpha removed or absent.
+            let analysis = facts.map(|f| f.1);
+            // Note NR5: a landscape diffuse takes BC1 only where its written alpha is gone; `job` is the projected one.
             if let Some(why) = format_option_lock(
                 target,
                 job.profile.subtype,
                 facts.as_ref().map(|f| &f.0),
-                alpha,
+                analysis.map(|a| a.alpha),
                 e.0,
             )
-            .or_else(|| landscape_bc1_lock(&job.profile, alpha, e.0).map(Into::into))
+            .or_else(|| landscape_bc1_lock(job, analysis, e.0).map(Into::into))
             {
                 return Some(why);
             }
@@ -683,12 +683,12 @@ fn refuse_refused(plan: &mut [(String, Change)], refused: &[(String, String)], f
 }
 
 /// A texture's source facts and alpha content, the inputs of `fields::format_option_lock`.
-type Facts = (engine::image::SourceInfo, engine::presets::AlphaContent);
+type Facts<'a> = (engine::image::SourceInfo, &'a engine::analyse::Analysis);
 
 /// Texture `k`'s facts, `None` until a plan has read its source (or for a derived job).
-fn facts_of(m: &AppModel, k: &str) -> Option<Facts> {
+fn facts_of<'a>(m: &'a AppModel, k: &str) -> Option<Facts<'a>> {
     let i = m.item(k)?;
-    Some((i.source?, i.analysis.as_ref()?.alpha))
+    Some((i.source?, i.analysis.as_deref()?))
 }
 
 /// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
@@ -1248,7 +1248,7 @@ fn verdict_beside(
     i: usize,
     n: usize,
     job: &ResolvedJob,
-    facts: Option<Facts>,
+    facts: Option<Facts<'_>>,
 ) -> Option<String> {
     let (f, v, _) = &writes[i];
     let landed: Vec<(&str, &Value)> = writes
