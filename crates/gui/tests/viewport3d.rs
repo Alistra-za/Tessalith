@@ -1173,7 +1173,7 @@ fn poll_until_h(
         assert!(t.elapsed() < Duration::from_secs(20), "timed out: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
-    h.run();
+    h.step();
 }
 
 fn open_view_menu(h: &mut Harness<'static, Viewport3d>) {
@@ -1204,12 +1204,15 @@ fn choosing_hdri_file_opens_the_picker_and_a_good_file_shows() {
     let backend = answers(vec![Some(hdr_file(dir.path(), "sky.hdr", 128, 64))]);
     v.picker.set_backend(backend.clone());
     let mut h = harness(v);
-    open_view_menu(&mut h);
+    // Steps, not `run()`: no thread answers the Render, so the panel stays busy.
+    h.run_steps(4);
+    h.get_by_label(sdc_gui::ui::viewport3d::VIEW_MENU).click();
+    h.run_steps(4);
     h.get_by_label("HDRI file…").click();
     poll_until_h(&mut h, "the file is loaded", |v| v.hdri_file().is_some());
     assert_eq!(backend.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(h.state().look.mode, v3::BgMode::Hdri);
-    h.run();
+    h.run_steps(4);
     h.get_by_label("sky.hdr");
     h.get_by_label("Change…");
     let last = cmds
@@ -1251,6 +1254,16 @@ fn a_second_file_sends_a_new_frame() {
     assert_eq!(second.image().width, 64);
 }
 
+/// Waits until the `n`th dialog has answered, then takes the answer: the picker is busy until its answer is queued.
+fn poll_answer(h: &mut Harness<'static, Viewport3d>, backend: &Answers, n: usize) {
+    let t = Instant::now();
+    while backend.1.load(std::sync::atomic::Ordering::SeqCst) < n || h.state().picker.busy() {
+        assert!(t.elapsed() < Duration::from_secs(20), "no answer {n}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().poll();
+}
+
 #[test]
 fn a_cancelled_picker_keeps_the_previous_mode() {
     let dir = tempfile::tempdir().unwrap();
@@ -1263,15 +1276,7 @@ fn a_cancelled_picker_keeps_the_previous_mode() {
     open_view_menu(&mut h);
     h.get_by_label("HDRI file…").click();
     h.run();
-    let t = Instant::now();
-    while backend.1.load(std::sync::atomic::Ordering::SeqCst) < 1 {
-        assert!(t.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    for _ in 0..20 {
-        h.state_mut().poll();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    poll_answer(&mut h, &backend, 1);
     assert_eq!(h.state().look.mode, v3::BgMode::Solid);
     assert!(h.state().hdri_file().is_none());
     // A file loaded and in use: Change… cancelled keeps the file and the mode.
@@ -1280,15 +1285,7 @@ fn a_cancelled_picker_keeps_the_previous_mode() {
     h.run();
     h.get_by_label("Change…").click();
     h.run();
-    let t = Instant::now();
-    while backend.1.load(std::sync::atomic::Ordering::SeqCst) < 2 {
-        assert!(t.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    for _ in 0..20 {
-        h.state_mut().poll();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    poll_answer(&mut h, &backend, 2);
     assert_eq!(h.state().look.mode, v3::BgMode::Hdri);
     assert_eq!(h.state().hdri_file(), Some(a.as_path()));
 }
@@ -1358,6 +1355,7 @@ fn a_pick_that_lands_after_another_background_choice_keeps_that_choice() {
             Some(a.as_path()),
             "{action}: the file is kept"
         );
+        h.run();
     }
 }
 
