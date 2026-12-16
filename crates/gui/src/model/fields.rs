@@ -644,9 +644,10 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
 }
 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
-/// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out and the uncompressed colour
-/// format that does not fit (`uncompressed_colour`). The current format stays listed. An offer, not a validity rule: the
-/// write guard and the bulk and Presets lists do not read it.
+/// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out, the uncompressed colour
+/// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
+/// a `data` alpha is kept, and no BC3 where the alpha is gone, unless BC1 cannot be picked in its place. The current
+/// format stays listed. An offer, not a validity rule: the write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
     job: &ResolvedJob,
@@ -661,28 +662,35 @@ pub fn texture_encodings(
         p.subtype
     };
     let mut all = options_as(st, target, p);
-    let colour = uncompressed_colour(job, &all, analysis);
+    let gone = alpha_is_gone(job, analysis);
+    let colour = uncompressed_colour(p, &all, gone);
+    let bc1_locked = landscape_bc1_lock(p, analysis.map(|a| a.alpha), Format::Bc1).is_some();
     all.retain(|((f, _), _)| {
-        *f == cur
-            || !(hides_format(job, *f) || matches!(f, Format::Rgba8 | Format::Rgb8) && *f != colour)
+        let unfit = match f {
+            Format::Rgba8 | Format::Rgb8 => *f != colour,
+            Format::Bc1 => !gone && p.alpha.policy == AlphaPolicy::Data,
+            Format::Bc3 => gone && !bc1_locked,
+            _ => false,
+        };
+        *f == cur || !(unfit || hides_format(job, *f))
     });
     all
 }
 
-/// Note NZ2: the one uncompressed colour format worth offering for `job`, of those in `list`: RGB8 where it loses
-/// nothing, else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA; an unread source and an alpha from elsewhere count as
-/// kept), no `_SRGB` tag (FM38) and no DX10 header.
-fn uncompressed_colour(
-    job: &ResolvedJob,
-    list: &[((Format, ColorTag), String)],
-    analysis: Option<&engine::analyse::Analysis>,
-) -> Format {
-    let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
+/// Whether nothing is lost by a format without alpha (`policy::alpha_gone`). An unread source counts as an alpha kept,
+/// and so does one from elsewhere unless it is removed (Note NZ2).
+fn alpha_is_gone(job: &ResolvedJob, analysis: Option<&engine::analyse::Analysis>) -> bool {
     let p = &job.profile;
-    let gone = analysis.is_some_and(|a| {
+    analysis.is_some_and(|a| {
         p.alpha.policy == AlphaPolicy::Remove
             || (engine::policy::alpha_gone(p, a) && !alpha_from_elsewhere(job))
-    });
+    })
+}
+
+/// Note NZ2: the one uncompressed colour format worth offering under `p`, of those in `list`: RGB8 where it loses
+/// nothing, else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA), no `_SRGB` tag (FM38) and no DX10 header.
+fn uncompressed_colour(p: &Profile, list: &[((Format, ColorTag), String)], gone: bool) -> Format {
+    let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
     let srgb = p.color.tag == ColorTag::Srgb
         || (has(Format::Rgba8, ColorTag::Srgb) && !has(Format::Rgba8, ColorTag::Unorm));
     if gone && !srgb && p.header != HeaderForm::Dx10 && has(Format::Rgb8, ColorTag::Unorm) {

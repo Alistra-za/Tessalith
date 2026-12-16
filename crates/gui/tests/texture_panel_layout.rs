@@ -1074,8 +1074,9 @@ fn picking_a_format_keeps_the_tag() {
                 .collect();
             (st, srgb)
         })
-        .find(|(_, s)| s.len() >= 2)
+        .find(|(_, s)| s.len() >= 2 && s.contains(&Format::Bc7))
         .expect("a type with two sRGB formats");
+    assert_eq!(srgb[0], Format::Bc1);
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path());
     m.decide(KEY, Answer::Subtype(st));
@@ -1090,20 +1091,17 @@ fn picking_a_format_keeps_the_tag() {
         .expect("the Format combo");
     combo.click();
     h.run();
-    // The type's alpha is removed, so BC3 is written as BC1 (Notes NH, NZ7).
-    assert_eq!(srgb[1], Format::Bc3);
     h.get_by_role_and_label(
         Role::Button,
-        &format_option(format_name(srgb[1]), Format::Bc1),
+        &format_option(format_name(Format::Bc7), Format::Bc7),
     )
     .click();
     h.step();
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     let p = &h.state().item(KEY).unwrap().job.as_ref().unwrap().profile;
-    // Note NH: a BC3 request with removed alpha can store as BC1 while keeping its tag.
     assert_eq!(
-        (p.format_requested.unwrap_or(p.format), p.color.tag),
-        (srgb[1], ColorTag::Srgb),
+        (p.format, p.color.tag),
+        (Format::Bc7, ColorTag::Srgb),
         "{st:?}"
     );
 }

@@ -377,6 +377,9 @@ fn an_open_format_list_shows_the_bits_per_pixel() {
         let mut m = project(d.path(), None, &[]);
         m.set_format(LO, Format::Bc7, ColorTag::Unorm);
         idle(&mut m);
+        // An alpha type that lists BC1 and BC3 (Note PA1).
+        m.set_field(LO, "alpha.policy", json!("blend"));
+        idle(&mut m);
         if picker == "Format" {
             m.select_item(LO);
         } else {
@@ -408,14 +411,7 @@ fn an_open_format_list_shows_the_bits_per_pixel() {
                 };
                 format_label(f, tag)
             };
-            let written = if f == Format::Bc3
-                && job(h.state(), LO).profile.alpha.policy == engine::config::AlphaPolicy::Remove
-            {
-                Format::Bc1
-            } else {
-                f
-            };
-            let want = format_option(&label, written);
+            let want = format_option(&label, f);
             assert!(shown.contains(&want), "{picker}: {want} in {shown:?}");
         }
         assert_eq!(closed(&h), value, "open: the combo itself is unchanged");

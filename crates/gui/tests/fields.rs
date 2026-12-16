@@ -1390,6 +1390,81 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
     assert!(three > 0 && four > 0, "both were met: {three} {four}");
 }
 
+/// Note PA1: which of BC1 and BC3 a texture's own pickers offer, over every type that takes them. BC1 is out where a kept
+/// `data` alpha would be lost, BC3 where the alpha is gone and BC1 can be picked; the stored format is always in.
+#[test]
+fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
+    use engine::presets::AlphaContent;
+    use sdc_gui::model::fields::{landscape_bc1_lock, texture_encodings};
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let item = m.item("landscape/rock01.png").unwrap();
+    let none = item.analysis.as_deref().unwrap();
+    assert_eq!(none.alpha, AlphaContent::None);
+    let mut full = none.clone();
+    full.alpha = AlphaContent::Constant255;
+    full.alpha_hist.eq255 = u64::from(full.width) * u64::from(full.height);
+    let mut varying = none.clone();
+    varying.alpha = AlphaContent::Varying;
+    varying.alpha_hist.eq255 = 0;
+    use AlphaPolicy::*;
+    // (policy, analysis, swizzle, BC1 offered, BC3 offered)
+    let table = [
+        (Remove, Some(none), None, true, false),
+        (Remove, Some(&varying), None, true, false),
+        (Remove, None, None, true, true),
+        (Data, Some(none), None, true, false),
+        (Data, Some(&full), None, true, false),
+        (Data, Some(&varying), None, false, true),
+        (Data, None, None, false, true),
+        (Data, Some(none), Some("rgbr"), false, true),
+        (Cutout, Some(&varying), None, true, true),
+        (Blend, Some(&varying), None, true, true),
+        (CutoutBlend, Some(&varying), None, true, true),
+    ];
+    let reg = PresetRegistry::builtin().unwrap();
+    let mut types = 0;
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let allowed = sdc_gui::model::format_rule::allowed(st, target);
+            let has = |f: Format| allowed.iter().any(|p| p.0 == f);
+            // A grey map and complex grass take neither, so BC3 is never hidden where it would stay BC3 (Note NH).
+            assert_eq!(has(Format::Bc1), has(Format::Bc3), "{target:?} {st:?}");
+            if !has(Format::Bc3) {
+                continue;
+            }
+            types += 1;
+            for (policy, analysis, swizzle, bc1, bc3) in table {
+                let at = format!("{target:?} {st:?} {policy:?} {swizzle:?}");
+                let mut job = item.job.clone().unwrap();
+                job.shader = None;
+                job.profile = reg.base_profile(target, st);
+                job.profile.alpha.policy = policy;
+                job.profile.channels.swizzle = swizzle.map(Into::into);
+                let offered = |job: &engine::policy::ResolvedJob, f: Format| {
+                    let all = texture_encodings(target, job, analysis, false);
+                    all.iter().any(|((x, _), _)| *x == f)
+                };
+                let bc7 = allowed.iter().find(|p| p.0 == Format::Bc7).unwrap();
+                (job.profile.format, job.profile.color.tag) = *bc7;
+                let alpha = analysis.map(|a| a.alpha);
+                // The empty alpha of a complex material is written as 0, which BC1 cannot store.
+                let zero = st == Subtype::ComplexMaterial && policy == Data;
+                // A landscape's alpha of exactly 255 keeps the grey BC1 and its reason, so BC3 stays to be picked.
+                let locked = landscape_bc1_lock(&job.profile, alpha, Format::Bc1).is_some();
+                let want = (bc1 && !zero, bc3 || zero || (bc1 && locked));
+                let got = (offered(&job, Format::Bc1), offered(&job, Format::Bc3));
+                assert_eq!(got, want, "{at}");
+                for f in [Format::Bc1, Format::Bc3] {
+                    job.profile.format = f;
+                    assert!(offered(&job, f), "{at}: the stored {f:?} stays listed");
+                }
+            }
+        }
+    }
+    assert!(types > 10, "{types}");
+}
+
 /// Note NZ1: a `pbr_normal`'s list is a plain normal's plus the two-channel formats, so the pick that retypes is the
 /// only entry the plain type refuses.
 #[test]
