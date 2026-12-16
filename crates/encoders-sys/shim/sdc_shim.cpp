@@ -220,7 +220,7 @@ void sdc_bc7e_compress(uint32_t n, uint64_t* blocks, const uint32_t* px, int lev
 // For the BC7 tuning study (docs/research/bc7e-tuning.md) and the engine's `encoder.bc7_weights` call: the level's parameters with some fields overridden. A negative
 // override keeps the level's value. `t` is 16 ints: partitions_to_try (modes 0/1/3, 2 and 7 together),
 // uber_level, refinement_passes, pbit_search, weights r g b a, max_partitions for modes 1/3/7, mode 0, mode 2,
-// then the patch-0002 flags endpoint_search and refine_partitions, a spare (13), the flat tolerance as f32 bits (14)
+// then the patch-0002 flags endpoint_search and refine_partitions, the bc7e-r2 flag signed_partitions (13), the flat tolerance as f32 bits (14)
 // and the exact-constants channel mask (15) (patch 0005, Note LR). Every finite tolerance at or above 0 has a
 // non-negative bit pattern, so -1 still keeps the level's value.
 static void apply_tune(ispc::bc7e_compress_block_params& p, const int32_t* t) {
@@ -242,6 +242,7 @@ static void apply_tune(ispc::bc7e_compress_block_params& p, const int32_t* t) {
     if (t[10] >= 0) p.m_max_partitions_mode[2] = t[10];
     if (t[11] >= 0) p.m_endpoint_search = t[11] != 0;
     if (t[12] >= 0) p.m_refine_partitions = t[12] != 0;
+    if (t[13] >= 0) p.m_signed_partitions = t[13] != 0;
     if (t[14] >= 0) std::memcpy(&p.m_flat_tolerance, &t[14], 4);
     // The tune's mask is R, G and B; A (bit 3) stays the table's, so a tune never clears exact opaque.
     if (t[15] >= 0) p.m_exact_mask = (p.m_exact_mask & 8u) | static_cast<uint32_t>(t[15]);

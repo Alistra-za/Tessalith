@@ -1155,11 +1155,606 @@ fn an_ev_run_copies_the_re_encoded_twin_as_before() {
             assert_eq!(reasons, ["up to date"], "{s:#?}");
             assert_eq!((p.converted, p.kept_older_encode), (1, 0), "{s:#?}");
             assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
+            let [twin, copy] = ["Mod PBR", "Mod Vanilla"].map(|f| record(&loc.join(f), CUP));
+            assert_eq!(
+                copy.encode_version, twin.encode_version,
+                "the record follows"
+            );
         } else {
             assert_eq!((p.kept_older_encode, v.kept_older_encode), (1, 0), "{s:#?}");
             assert_eq!(v.converted, 1, "{s:#?}");
         }
     }
+}
+
+/// Both folders hold `cup`'s outputs after one Also export of the returned request.
+fn an_exported_cup(
+    overrides: &[&str],
+) -> (
+    tempfile::TempDir,
+    BatchRequest,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (d, m, loc) = project(cup);
+    let mut req = request(&m, &loc);
+    req.overrides
+        .extend(overrides.iter().map(|s| parse_set(s).unwrap()));
+    let s = also(req.clone(), &sp_for(&loc)).0.unwrap();
+    assert_eq!(s.copied, 2, "{s:#?}");
+    (d, req, loc.join("Mod PBR"), loc.join("Mod Vanilla"))
+}
+
+/// Appends `folder`'s record of `key` again after `f` changed it.
+fn rerecord(folder: &Path, key: &str, f: impl Fn(&mut ManifestRecord)) {
+    let mut rec: ManifestRecord = serde_json::from_value(record(folder, key).raw).unwrap();
+    f(&mut rec);
+    Manifest::at(folder).append(&rec).unwrap();
+}
+
+/// Note PC5: a twin with other bytes at the same size and time is copied again, whatever its format. Catches a copy
+/// judged by sources and file stamps alone, and a hash compared only on BC7.
+#[test]
+fn a_copy_of_a_rewritten_twin_is_copied_again() {
+    for format in ["bc7", "bc1"] {
+        let (_d, req, pbr, van) = an_exported_cup(&[&format!("file:**/cup.png.format={format}")]);
+        assert_eq!(record(&pbr, CUP).raw["profile"]["format"], format);
+        let bytes = edit_in_place(&pbr.join(CUP));
+        let sha = engine::publish::sha256_hex(&bytes);
+        rerecord(&pbr, CUP, |r| r.output_sha256 = Some(sha.clone()));
+        assert_eq!(
+            record(&van, CUP).copied_from,
+            engine::policy::SourceStamp::of(&pbr.join(CUP)),
+            "the twin's stamp is the one the copy recorded"
+        );
+        let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+        assert_eq!(s.copied, 1, "{format}, cup only: {s:#?}");
+        assert!(std::fs::read(van.join(CUP)).unwrap() == bytes, "{format}");
+        assert_eq!(record(&van, CUP).output_sha256, Some(sha), "{format}");
+    }
+}
+
+/// Note PC5: a copy without a recorded hash beside a twin with one is adopted once, which records the hash. Catches
+/// hashes compared only when both records have one.
+#[test]
+fn a_hashless_copy_of_a_hashed_twin_is_adopted_once() {
+    let (_d, req, pbr, van) = an_exported_cup(&[]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let sha = record(&van, CUP).output_sha256;
+    assert!(sha.is_some());
+    let stamp = engine::policy::SourceStamp::of(&van.join(CUP));
+    rerecord(&van, CUP, |r| r.output_sha256 = None);
+    let s = also(req.clone(), &sp).0.unwrap();
+    assert_eq!(s.copied, 1, "cup only: {s:#?}");
+    assert_eq!(record(&van, CUP).output_sha256, sha);
+    assert_eq!(
+        engine::policy::SourceStamp::of(&van.join(CUP)),
+        stamp,
+        "adopted, not written"
+    );
+    let s = also(req, &sp).0.unwrap();
+    assert_eq!(s.copied, 0, "{s:#?}");
+}
+
+/// The reasons of the skips reported for the Vanilla copy of `cup`.
+fn copy_skips(ev: &[EngineEvent]) -> Vec<&str> {
+    let key = format!("Mod Vanilla/{CUP}");
+    ev.iter()
+        .filter(|e| e.job.as_deref() == Some(&key))
+        .filter_map(|e| match &e.kind {
+            EventKind::FileSkipped { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `raw` without the time it was recorded.
+fn timeless(mut raw: serde_json::Value) -> serde_json::Value {
+    raw.as_object_mut().unwrap().remove("ts").unwrap();
+    raw
+}
+
+/// Note PC5: a copy whose record names another encode than a copy made now has its record corrected. The file is not
+/// written and the run calls it up to date (Note NS20); the next run leaves the record alone. Catches a fact that is
+/// not compared, and a route name compared by its revision or by its suffix alone.
+#[test]
+fn a_copy_with_another_encoder_name_has_its_record_refreshed() {
+    type Change = fn(&mut ManifestRecord);
+    let rows: [(&str, &str, Change); 7] = [
+        ("route", "bc7", |r| {
+            r.encoders.bc7e_fixes = Some("bc7e-r1-nm".into())
+        }),
+        ("revision", "bc7", |r| {
+            r.encoders.bc7e_fixes = Some("bc7e-r2-std".into())
+        }),
+        ("no name", "bc7", |r| r.encoders.bc7e_fixes = None),
+        ("ispc", "bc7", |r| r.encoders.ispc = "1.0.0".into()),
+        ("bc7e patch", "bc7", |r| r.encoders.bc7e_patch = None),
+        ("rgbcx patch", "bc1", |r| r.encoders.rgbcx_patch = None),
+        ("bc1 model", "bc1", |r| r.bc1_model = None),
+    ];
+    let seen = rows.map(|(case, format, change)| {
+        let (_d, req, pbr, van) = an_exported_cup(&[&format!("file:**/cup.png.format={format}")]);
+        let sp = sp_for(pbr.parent().unwrap());
+        let first = timeless(record(&van, CUP).raw);
+        let stamp = engine::policy::SourceStamp::of(&van.join(CUP));
+        rerecord(&van, CUP, change);
+        let (s, ev) = also(req.clone(), &sp);
+        let s = s.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+        let refreshed = record(&van, CUP).raw;
+        also(req, &sp).0.unwrap();
+        (
+            case,
+            (s.copied, phase(&s, Phase::Vanilla).up_to_date),
+            copy_skips(&ev) == ["up to date"],
+            timeless(refreshed.clone()) == first,
+            record(&van, CUP).raw == refreshed,
+            engine::policy::SourceStamp::of(&van.join(CUP)) == stamp,
+        )
+    });
+    assert_eq!(
+        seen,
+        rows.map(|(case, ..)| (case, (0, 2), true, true, true, true))
+    );
+}
+
+/// Note PC5: a twin encoded again to the same bytes takes its copy's record with it, so a lower target later keeps both
+/// Max files: after a covering `--ev` run over an older encode version, and after a profile change that moves no byte.
+/// A run whose records agree reads no file for the copy. Catches a copy left with the facts of the encode before.
+#[test]
+fn a_copy_follows_a_twin_re_encoded_to_the_same_bytes() {
+    use engine::ev_scope::EvScope;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let seen = [("encode version", EvScope::All), ("profile", EvScope::Off)].map(|(case, ev)| {
+        let (_d, mut req, pbr, van) = an_exported_cup(&[
+            "file:**/cup.png.subtype=generic_data",
+            "file:**/cup.png.encoder.effort=max",
+        ]);
+        let sp = sp_for(pbr.parent().unwrap());
+        let file = || {
+            let p = van.join(CUP);
+            (
+                std::fs::read(&p).unwrap(),
+                engine::policy::SourceStamp::of(&p),
+            )
+        };
+        let max = file();
+        if case == "profile" {
+            req.overrides
+                .push(parse_set("file:**/cup.png.encoder.bc7_weights=linear").unwrap());
+        } else {
+            age(&pbr, CUP);
+            age(&van, CUP);
+        }
+        req.ev = ev;
+        let (s, events) = also(req.clone(), &sp);
+        let s = s.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 1, "{case}: {s:#?}");
+        assert_eq!(s.copied, 0, "{case}: {s:#?}");
+        assert_eq!(copy_skips(&events), ["up to date"], "{case}");
+        let refreshed = record(&van, CUP).raw;
+
+        let reads = Arc::new(AtomicU32::new(0));
+        let count = reads.clone();
+        let _hook = engine::publish::on_before_copy_read(&van.join(CUP), move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        also(req.clone(), &sp).0.unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "{case}");
+        assert_eq!(record(&van, CUP).raw, refreshed, "{case}");
+
+        req.overrides
+            .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+        let s = also(req, &sp).0.unwrap();
+        let kept = [Phase::Pbr, Phase::Vanilla].map(|p| {
+            let b = phase(&s, p);
+            (b.converted, b.kept_older_encode, b.kept_lower_target)
+        });
+        (case, s.copied, kept, file() == max)
+    });
+    assert_eq!(
+        seen,
+        ["encode version", "profile"].map(|case| (case, 0, [(0, 0, 1); 2], true))
+    );
+}
+
+/// Note PC5: a program that holds the copy open for writing, sharing reads, keeps the adoption from reading a stamp. The
+/// refresh keeps the recorded one, which already matches, so the next run has nothing to do and a lower target later
+/// keeps the Max file. Catches a refresh that drops the stamp: it repeats on every run, and the copy is encoded lower.
+#[cfg(windows)]
+#[test]
+fn a_refresh_beside_an_idle_writer_keeps_the_stamp() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let first = timeless(record(&van, CUP).raw);
+    let max = std::fs::read(van.join(CUP)).unwrap();
+    rerecord(&van, CUP, |r| r.encoders.bc7e_patch = None);
+    // std shares reads, writes and deletes.
+    let writer = std::fs::File::options()
+        .write(true)
+        .open(van.join(CUP))
+        .unwrap();
+    also(req.clone(), &sp).0.unwrap();
+    let refreshed = record(&van, CUP).raw;
+    assert_eq!(timeless(refreshed.clone()), first);
+    let s = also(req.clone(), &sp).0.unwrap();
+    assert_eq!(s.copied, 0, "{s:#?}");
+    assert_eq!(record(&van, CUP).raw, refreshed, "nothing left to refresh");
+    drop(writer);
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+    let s = also(req, &sp).0.unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.converted, v.kept_lower_target), (0, 1), "{s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() == max);
+}
+
+/// Note PC5: a copy edited in place is not the bytes its record names, so its record is not refreshed: the file is kept
+/// and listed. Catches a refresh that trusts the stamp.
+#[test]
+fn an_edited_copy_is_listed_not_refreshed() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[]);
+    age(&pbr, CUP);
+    age(&van, CUP);
+    let edited = edit_in_place(&van.join(CUP));
+    let before = record(&van, CUP).raw;
+    req.ev = engine::ev_scope::EvScope::All;
+    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+    let listed: Vec<_> = phase(&s, Phase::Vanilla)
+        .not_written
+        .iter()
+        .map(|n| (n.path.clone(), n.reason.to_string()))
+        .collect();
+    let why = engine::publish::NotWrittenReason::Changed.to_string();
+    assert_eq!(listed, [(van.join(CUP), why)], "{s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() == edited);
+    assert_eq!(record(&van, CUP).raw, before);
+}
+
+/// Note PC5, guard: what the comparisons leave out keeps a copy up to date and its record untouched. Catches a twin
+/// without a hash read as changed, names compared with their digests (Note NL4), and an encoder compared on a format it
+/// does not write.
+#[test]
+fn a_copy_stays_up_to_date_without_a_hash_a_bare_name_or_bc7() {
+    for case in ["hashless twin", "older beside it", "digests", "bc1"] {
+        let bc1: &[&str] = &["file:**/cup.png.format=bc1"];
+        let (_d, req, pbr, van) = an_exported_cup(if case == "bc1" { bc1 } else { &[] });
+        let named = |folder: &Path, name: &str| {
+            rerecord(folder, CUP, |r| r.encoders.bc7e_fixes = Some(name.into()))
+        };
+        match case {
+            "hashless twin" => rerecord(&pbr, CUP, |r| r.output_sha256 = None),
+            "older beside it" => {
+                rerecord(&pbr, CUP, |r| r.output_sha256 = None);
+                age(&van, CUP);
+            }
+            "digests" => {
+                named(&pbr, "bc7e-r1-std@sha256:aa");
+                named(&van, "bc7e-r1-std@sha256:bb");
+            }
+            _ => rerecord(&van, CUP, |r| {
+                r.encoders.bc7e_fixes = Some("0005-bc7e-fixes@sha256:aa".into());
+                r.encoders.ispc = "1.0.0".into();
+            }),
+        }
+        let before = record(&van, CUP).raw;
+        let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 0, "{case}: {s:#?}");
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(
+            (s.copied, v.converted, v.up_to_date),
+            (0, 0, 2),
+            "{case}: {s:#?}"
+        );
+        assert_eq!(record(&van, CUP).raw, before, "{case}");
+    }
+}
+
+/// Note PC5: a copy of a twin kept only for a lower target is kept with it, on every run and under a covering `--ev`,
+/// which keeps the twin too. Catches the copy judged against the Vanilla profile, which encodes it at the lower effort.
+#[test]
+fn a_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
+    let mut seen = vec![];
+    for ev in [
+        engine::ev_scope::EvScope::Off,
+        engine::ev_scope::EvScope::All,
+    ] {
+        let (_d, mut req, pbr, van) = an_exported_cup(&[
+            "file:**/cup.png.subtype=generic_data",
+            "file:**/cup.png.encoder.effort=max",
+        ]);
+        let state =
+            || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
+        let before = state();
+        assert_eq!(before[1].1["profile"]["subtype"], "generic_data");
+        assert_eq!(before[1].1["profile"]["format"], "bc7");
+        req.overrides
+            .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+        req.ev = ev;
+        for _ in 0..2 {
+            let s = also(req.clone(), &sp_for(pbr.parent().unwrap())).0.unwrap();
+            let kept = [Phase::Pbr, Phase::Vanilla].map(|p| {
+                let b = phase(&s, p);
+                (b.converted, b.kept_older_encode, b.kept_lower_target)
+            });
+            seen.push((s.copied, kept, state() == before));
+        }
+    }
+    assert_eq!(seen, vec![(0, [(0, 0, 1); 2], true); 4]);
+}
+
+/// Gives `folder`'s `cup` other bytes and the route name 3.5.0 recorded for a generic data map.
+fn as_3_5_0_wrote(folder: &Path) {
+    let old = engine::publish::sha256_hex(&edit_in_place(&folder.join(CUP)));
+    rerecord(folder, CUP, |r| {
+        r.output_sha256 = Some(old.clone());
+        r.encoders.bc7e_fixes = Some("bc7e-r1-std".into());
+    });
+}
+
+/// One Also run: the copies made, then each phase's (converted, kept older, kept lower).
+fn copied_and_kept(req: &BatchRequest, sp: &AlsoSpec) -> (u32, [(u32, u32, u32); 2]) {
+    let s = also(req.clone(), sp).0.unwrap();
+    let kept = [Phase::Pbr, Phase::Vanilla].map(|p| {
+        let b = phase(&s, p);
+        (b.converted, b.kept_older_encode, b.kept_lower_target)
+    });
+    (s.copied, kept)
+}
+
+/// `cup` at Max as a generic data map, as two 3.5.0 exports left it, with the request of the second: that one set
+/// `bc7_weights = linear`, which moves no byte, so the twin took the new profile and the copy's record kept the old one.
+fn two_3_5_0_exports() -> (
+    tempfile::TempDir,
+    BatchRequest,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    for folder in [&pbr, &van] {
+        as_3_5_0_wrote(folder);
+    }
+    rerecord(&pbr, CUP, |r| {
+        r.profile.encoder.bc7_weights = Some(engine::config::Bc7Weights::Linear);
+        r.profile_sha256 = engine::manifest::profile_sha256(&r.profile).unwrap();
+    });
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.bc7_weights=linear").unwrap());
+    (d, req, pbr, van)
+}
+
+/// Keeps `path` open, shared with nobody, from the end of the first phase (its `batch_done`).
+#[cfg(windows)]
+struct LockOnPbrDone {
+    path: std::path::PathBuf,
+    held: std::sync::Mutex<Option<std::fs::File>>,
+    sink: VecSink,
+}
+
+#[cfg(windows)]
+impl EventSink for LockOnPbrDone {
+    fn emit(&self, ev: &EngineEvent) {
+        use std::os::windows::fs::OpenOptionsExt;
+        if matches!(ev.kind, EventKind::BatchDone { .. }) {
+            self.held.lock().unwrap().get_or_insert_with(|| {
+                let mut o = std::fs::File::options();
+                o.read(true).share_mode(0).open(&self.path).unwrap()
+            });
+        }
+        self.sink.emit(ev);
+    }
+}
+
+/// Review T9-10 (Note PC5): a PBR manifest another program holds when the Vanilla phase reads it again fails that phase
+/// by name before it writes anything. Catches an unreadable manifest read as empty, whose kept twins are then unknown.
+#[cfg(windows)]
+#[test]
+fn a_pbr_manifest_unreadable_in_the_vanilla_phase_fails_it() {
+    let (_d, req, pbr, van) = two_3_5_0_exports();
+    let state = || {
+        [&pbr, &van].map(|f| {
+            let log = std::fs::read(f.join("_sdc/manifest.jsonl")).unwrap();
+            (std::fs::read(f.join(CUP)).unwrap(), log)
+        })
+    };
+    let before = state();
+    let sink = Arc::new(LockOnPbrDone {
+        path: pbr.join("_sdc/manifest.jsonl"),
+        held: Default::default(),
+        sink: VecSink::default(),
+    });
+    let sp = sp_for(pbr.parent().unwrap());
+    let s = also_with(req, &sp, sink.clone(), &CancelToken::default()).unwrap();
+    sink.held.lock().unwrap().take().expect("premise: held");
+    assert!(state() == before, "no DDS and no record changes: {s:#?}");
+    let (phase, error, code) = s.error.expect("the phase fails");
+    assert_eq!((phase, code), (Phase::Vanilla, 3));
+    let named = pbr.join("_sdc").join("manifest.jsonl");
+    assert!(error.contains(&named.display().to_string()), "{error}");
+}
+
+/// Review T9-11 (Note PC5): a `cup.png` taken out of the sets lends no kept twin to a `cup.tga` that now writes the same
+/// `cup.dds`. The TGA's PBR write fails, so the PNG's file and record stay there; the Vanilla output is the TGA's encode.
+/// Catches an excluded job whose old twin vouches for the copy, which is then kept as up to date.
+#[cfg(windows)]
+#[test]
+fn an_excluded_file_lends_no_twin_to_another_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, mut req, pbr, van) = two_3_5_0_exports();
+    let dir = d.path().join("mods/Mod/textures/clutter");
+    image::RgbImage::from_fn(16, 16, |x, y| {
+        image::Rgb([(y * 16) as u8, 200, (x * 9) as u8])
+    })
+    .save(dir.join("cup.tga"))
+    .unwrap();
+    req.overrides
+        .push(parse_set("file:**/cup.tga.subtype=generic_data").unwrap());
+    req.set_edits = vec![engine::sets::SetEdit::NoSet {
+        file: "textures/clutter/cup.png".into(),
+    }];
+    assert!(req.write_only.is_none(), "premise");
+    let old = std::fs::read(van.join(CUP)).unwrap();
+    let sha = |name: &str| engine::publish::sha256_hex(&std::fs::read(dir.join(name)).unwrap());
+    // Shared for reading only, so the PBR output can be judged but not replaced.
+    let mut shared = std::fs::File::options();
+    let held = shared.read(true).share_mode(1).open(pbr.join(CUP)).unwrap();
+    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+    drop(held);
+    assert_eq!(phase(&s, Phase::Pbr).failed, 1, "premise: {s:#?}");
+    assert_eq!(record(&pbr, CUP).source_sha256, sha("cup.png"), "premise");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.converted, v.kept_older_encode), (1, 0), "{s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() != old);
+    assert_eq!(record(&van, CUP).source_sha256, sha("cup.tga"));
+}
+
+/// Review T9-01 (Note PC4): 3.5.0 exported a Max data map, then exported it again with `bc7_weights = linear`, which
+/// moves no byte: the twin took the new profile, and the copy's record kept the old one. A plain run on this engine
+/// keeps the older twin, and its copy with it: no file and no record changes, on every run. A covering `--ev` writes
+/// both, and a drop to Default then keeps both. Catches the copy judged by its own stale record, which encodes it.
+#[test]
+fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
+    let (_d, mut req, pbr, van) = two_3_5_0_exports();
+    let sp = sp_for(pbr.parent().unwrap());
+    let mut signed = std::fs::read(pbr.join(CUP)).unwrap();
+    // What `as_3_5_0_wrote` changed.
+    *signed.last_mut().unwrap() ^= 0xff;
+    let state = || {
+        [&pbr, &van].map(|f| {
+            let p = f.join(CUP);
+            let stamp = engine::policy::SourceStamp::of(&p);
+            (std::fs::read(&p).unwrap(), stamp, record(f, CUP).raw)
+        })
+    };
+    let before = state();
+    let plain = [0, 1].map(|_| (copied_and_kept(&req, &sp), state() == before));
+    req.ev = engine::ev_scope::EvScope::All;
+    let asked = copied_and_kept(&req, &sp);
+    let after = state();
+    let written = after.clone().map(|(bytes, _, raw)| {
+        let name = raw["encoders"]["bc7e_fixes"].as_str().unwrap().to_owned();
+        (bytes == signed, name)
+    });
+    req.ev = engine::ev_scope::EvScope::Off;
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+    let dropped = (copied_and_kept(&req, &sp), state() == after);
+    assert_eq!(
+        (plain, asked, written, dropped),
+        (
+            [((0, [(0, 1, 0); 2]), true); 2],
+            (1, [(1, 0, 0), (0, 0, 0)]),
+            [(); 2].map(|_| (true, "bc7e-r2-pdm".to_owned())),
+            ((0, [(0, 0, 1); 2]), true),
+        )
+    );
+}
+
+/// Review T9-01 (Note PC5): a copy whose record 3.5 left behind its twin's is kept with the twin when the very next run
+/// lowers the target, without `--ev` and under a covering one, which keeps the twin too. Catches the copy judged by its
+/// own stale record.
+#[test]
+fn a_stale_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
+    use engine::ev_scope::EvScope;
+    let mut seen = vec![];
+    for stale in ["encode version", "encoder name", "profile"] {
+        for ev in [EvScope::Off, EvScope::All] {
+            let (_d, mut req, pbr, van) = an_exported_cup(&[
+                "file:**/cup.png.subtype=generic_data",
+                "file:**/cup.png.encoder.effort=max",
+                "file:**/cup.png.encoder.bc7_weights=linear",
+            ]);
+            let sp = sp_for(pbr.parent().unwrap());
+            rerecord(&van, CUP, |r| match stale {
+                "encode version" => r.encode_version = Some("0.9.0".into()),
+                "encoder name" => r.encoders.bc7e_patch = None,
+                _ => {
+                    r.profile.encoder.bc7_weights = None;
+                    r.profile_sha256 = engine::manifest::profile_sha256(&r.profile).unwrap();
+                }
+            });
+            let state =
+                || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
+            let before = state();
+            req.overrides
+                .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+            req.ev = ev.clone();
+            for _ in 0..2 {
+                let got = copied_and_kept(&req, &sp);
+                if got != (0, [(0, 0, 1); 2]) || state() != before {
+                    seen.push((stale, ev.clone(), got));
+                }
+            }
+        }
+    }
+    assert!(seen.is_empty(), "{seen:#?}");
+}
+
+/// Note PC5: a copy recorded from other sources is not its kept twin's, though the bytes are equal: it is encoded. Catches
+/// a copy taken for the twin's by its output hash alone.
+#[test]
+fn a_copy_of_other_sources_is_not_kept_with_its_twin() {
+    for single in [true, false] {
+        let (_d, mut req, pbr, van) = an_exported_cup(&["file:**/cup.png.encoder.effort=max"]);
+        rerecord(&van, CUP, |r| {
+            let other = engine::publish::sha256_hex(b"another source");
+            if single {
+                r.source_sha256 = other;
+            } else {
+                r.sources = vec![serde_json::from_value(
+                    serde_json::json!({ "path": "textures/clutter/other.png", "sha256": other }),
+                )
+                .unwrap()];
+            }
+        });
+        req.overrides
+            .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+        let got = copied_and_kept(&req, &sp_for(pbr.parent().unwrap()));
+        assert_eq!(got, (0, [(0, 0, 1), (1, 0, 0)]), "single source: {single}");
+    }
+}
+
+/// Note PC4: a Max data map 3.5.0 exported (its bytes and its `bc7e-r1-std`) is left alone by a plain run, twin and
+/// copy, files and records. A covering `--ev` writes both as `bc7e-r2-pdm`, and a later drop to Default keeps them.
+/// Catches the new name put on old bytes, and an old Max file encoded again unasked.
+#[test]
+fn old_max_files_stay_until_asked_then_move_to_the_signed_route() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let state = || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
+    let today = state().map(|(bytes, _)| bytes);
+    for folder in [&pbr, &van] {
+        as_3_5_0_wrote(folder);
+    }
+    let before = state();
+    let run = |req: &BatchRequest| copied_and_kept(req, &sp);
+    for _ in 0..2 {
+        assert_eq!(run(&req), (0, [(0, 1, 0); 2]), "a plain run");
+        assert!(state() == before, "a plain run");
+    }
+    req.ev = engine::ev_scope::EvScope::All;
+    assert_eq!(run(&req), (1, [(1, 0, 0), (0, 0, 0)]), "with --ev");
+    let after = state();
+    assert!(after.clone().map(|(bytes, _)| bytes) == today);
+    for (_, raw) in &after {
+        assert_eq!(raw["encoders"]["bc7e_fixes"], "bc7e-r2-pdm");
+    }
+    req.ev = engine::ev_scope::EvScope::Off;
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+    assert_eq!(run(&req), (0, [(0, 0, 1); 2]), "a drop to Default");
+    assert!(state() == after, "a drop to Default");
 }
 
 /// Note JA (TA25 kept): a PBR twin if-changed keeps, because an older encode version wrote it and the run has no

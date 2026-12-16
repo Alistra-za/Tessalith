@@ -756,7 +756,7 @@ fn the_member_signature_follows_the_fill_and_cube_face_inputs() {
 /// full plan is the one that lands the pick.
 #[test]
 fn a_shader_pick_leaves_the_a1_route_and_the_member() {
-    use engine::encode::a1_applies;
+    use engine::encode::{route, Bc7Route};
     use engine::shader::Shader;
     const SET: &str = "landscape/rock01";
     let normal = |m: &AppModel| {
@@ -774,7 +774,11 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
     let before = job(&m);
-    assert!(a1_applies(&before), "premise: the PBR pick weights it");
+    assert_eq!(
+        route(&before),
+        Bc7Route::Nm,
+        "premise: the PBR pick weights it"
+    );
     let mut enc = Encoder::new(DEFAULT_CAP);
     enc.sync(&m, vec![normal(&m)], Instant::now(), true);
     settle(&mut enc, &m);
@@ -783,7 +787,7 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
     assert!(!m.partial_pending, "a set edit sends no partial");
     assert!(m.wait_idle(Duration::from_secs(60)));
     let now = job(&m);
-    assert!(a1_applies(&now), "the route reads no pick");
+    assert_eq!(route(&now), Bc7Route::Nm, "the route reads no pick");
     assert_eq!(now.profile, before.profile, "premise");
     let t = Instant::now();
     enc.sync(&m, vec![normal(&m)], t, false);

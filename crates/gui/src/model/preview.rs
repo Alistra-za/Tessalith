@@ -258,26 +258,30 @@ fn status_notice(m: &AppModel, item: &TextureItem) -> Option<String> {
 }
 
 /// Profile plus, for a packed output, its recipe and sources (with their stamps), plus the job's bake, derive,
-/// cube and fill inputs and the item's direction-weights decision `a1` ([`extra_inputs_key`]), plus the display mode
+/// cube and fill inputs and its BC7 route ([`extra_inputs_key`]), plus the display mode
 /// the panes draw it in (Note NC6: it also reads the provenance of `color.content`, which a profile-only key misses).
-fn signature(job: &ResolvedJob, a1: bool) -> String {
+fn signature(job: &ResolvedJob) -> String {
     let p = sha256_json(&job.profile).unwrap_or_default();
     let head = match &job.pack {
         Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
         None => format!("{p}:{:?}", job.source),
     };
     let display = engine::session::preview_display(job);
-    format!("{head}:{}:{display:?}", extra_inputs_key(job, a1))
+    format!("{head}:{}:{display:?}", extra_inputs_key(job))
 }
 
 /// What a job reads besides its profile, `source`: the bake's `_n`, the derive's and cube's files
 /// and the fill's helper, each with its settings and stamp (Debug: plain structs, no maps, so equal jobs match), and
-/// `a1`, the item's direction-weights decision ([`TextureItem::a1`]), which a shader pick flips with the profile
-/// unchanged (Note NL1). Shared with the set preview's signature (Note FA1).
-pub fn extra_inputs_key(job: &ResolvedJob, a1: bool) -> String {
+/// the BC7 route, which reads the game path and the planner's opacity fact beside the profile (Notes NL1, PC4). Shared
+/// with the set preview's signature (Note FA1).
+pub fn extra_inputs_key(job: &ResolvedJob) -> String {
     format!(
-        "{:?}:{:?}:{:?}:{:?}:a1={a1}",
-        job.bake, job.derive, job.cube, job.fill
+        "{:?}:{:?}:{:?}:{:?}:{:?}",
+        job.bake,
+        job.derive,
+        job.cube,
+        job.fill,
+        engine::encode::route(job)
     )
 }
 
@@ -661,7 +665,7 @@ impl AppModel {
             }
             Previewable::Job(job) => {
                 let notice = status_notice(self, item);
-                let sig = signature(&job, item.a1);
+                let sig = signature(&job);
                 self.set_base_notice(notice);
                 self.preview.profile_sig = Some(sig);
                 self.start_source();
@@ -715,7 +719,7 @@ impl AppModel {
                 }
             }
             Previewable::Job(job) => {
-                let sig = signature(&job, item.a1);
+                let sig = signature(&job);
                 match self.preview.profile_sig.clone() {
                     None => self.preview_open(&key),
                     Some(old) if old == sig => self.set_base_notice(notice),
@@ -1040,6 +1044,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         }
     }
@@ -1048,15 +1053,24 @@ mod tests {
     /// `source` (toggling Invert on a helper must re-encode); two identical jobs, or a clone, stay equal.
     #[test]
     fn signature_changes_with_fill_bake_derive_cube() {
+        use engine::config::{Effort, Subtype};
         let job = job_with_inputs();
-        let a = signature(&job, false);
-        assert_eq!(a, signature(&job_with_inputs(), false), "an identical job");
-        assert_eq!(
-            a,
-            signature(&job.clone(), false),
-            "a re-plan with nothing changed"
-        );
-        assert_ne!(a, signature(&job, true), "direction weights (Note NL1)");
+        let a = signature(&job);
+        assert_eq!(a, signature(&job_with_inputs()), "an identical job");
+        assert_eq!(a, signature(&job.clone()), "a re-plan with nothing changed");
+        // The route reads the game path and the opacity fact, with the profile unchanged (Notes NL1, PC4).
+        let mut normal = job.clone();
+        normal.profile.subtype = Subtype::PbrNormal;
+        normal.profile.format = Format::Bc7;
+        let mut terrain = normal.clone();
+        terrain.game_path = "textures/terrain/a_n.png".into();
+        assert_ne!(signature(&normal), signature(&terrain), "direction weights");
+        let mut data = normal.clone();
+        data.profile.subtype = Subtype::GenericData;
+        data.profile.encoder.effort = Effort::Max;
+        let mut opaque = data.clone();
+        opaque.opaque_alpha = true;
+        assert_ne!(signature(&data), signature(&opaque), "signed estimate");
         type Edit = fn(&mut ResolvedJob);
         let edits: [(&str, Edit); 6] = [
             ("fill invert", |j| j.fill.as_mut().unwrap().invert = true),
@@ -1079,7 +1093,7 @@ mod tests {
         for (what, edit) in edits {
             let mut j = job.clone();
             edit(&mut j);
-            assert_ne!(a, signature(&j, false), "{what}");
+            assert_ne!(a, signature(&j), "{what}");
         }
     }
 }

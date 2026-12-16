@@ -1753,6 +1753,11 @@ pub struct ResolvedJob {
     /// as it was.
     #[serde(skip)]
     pub hdr_source: bool,
+    /// Note PC4: [`alpha_surely_opaque`] of the profile and the analysis the job was planned on, which the BC7 route
+    /// reads. False on a job that did not come from planning, which keeps the stock route. Not serialised: the JSON
+    /// stays as it was.
+    #[serde(skip)]
+    pub opaque_alpha: bool,
     /// Planner facts for the GUI's choices. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub offer: OfferFacts,
@@ -1806,6 +1811,7 @@ impl ResolvedJob {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         }
     }
@@ -2008,11 +2014,10 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
             crate::cube::layout::detect(a.width, a.height),
             Some(CubeLayout::Hcross | CubeLayout::Vcross)
         );
-    let letter = match &p.channels.swizzle {
-        Some(s) if p.alpha.policy != AlphaPolicy::Remove && !cross => {
-            s.chars().nth(3).unwrap_or('0')
-        }
-        _ => 'a',
+    let letter = if p.alpha.policy == AlphaPolicy::Remove || cross {
+        'a'
+    } else {
+        alpha_letter(p)
     };
     let made = |varying, empty| WrittenAlpha {
         varying,
@@ -2034,10 +2039,7 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
         '0' => return made(true, false),
         _ => return made(false, true),
     };
-    let (min, nonfinite) = match a.exr_stored {
-        Some(s) if p.alpha.exr_straight => (s.min[c], s.nonfinite[c]),
-        _ => (a.channels[c].min, a.nonfinite[c]),
-    };
+    let (min, _, nonfinite) = colour_lane(p, a, c);
     // The minimum leaves NaN and -inf out, and Preprocess writes them as 0.
     // shortcut: +inf is written as opaque, but the counts do not tell it from NaN, so it blocks too. Count it apart when
     // a user meets it.
@@ -2048,6 +2050,46 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
         crate::analyse::is_low_alpha(min),
         crate::analyse::code8(min) == 255,
     )
+}
+
+/// The letter `channels.swizzle` writes to alpha (`ops::swizzle`: a missing one is 0); `a` without a swizzle.
+fn alpha_letter(p: &Profile) -> char {
+    match &p.channels.swizzle {
+        Some(s) => s.chars().nth(3).unwrap_or('0'),
+        None => 'a',
+    }
+}
+
+/// The smallest and largest finite value and the non-finite count of colour lane `c` (0 to 2) as `p`'s conversion reads
+/// it: an EXR read straight by its stored values.
+fn colour_lane(p: &Profile, a: &Analysis, c: usize) -> (f32, f32, u64) {
+    match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => (s.min[c], s.max[c], s.nonfinite[c]),
+        _ => (a.channels[c].min, a.channels[c].max, a.nonfinite[c]),
+    }
+}
+
+/// Note PC4: whether every texel of every mip `p`'s conversion encodes has alpha 255 for certain: policy `remove`, or a
+/// lane written to alpha that is exactly 1.0 everywhere and no coverage step, the one step that moves a 1.0. An alpha
+/// that only rounds to 255 (a 16-bit 65534) is answered no: a mip of it can fall below. So is a complex material whose
+/// alpha is written as 0 whatever its source holds (`ops::complex_alpha_zero`). Runs once per
+/// file on every plan, so it reads stored statistics only.
+pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
+    if p.alpha.policy == AlphaPolicy::Remove {
+        return true;
+    }
+    if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None) {
+        return false;
+    }
+    let (min, max, nonfinite) = match alpha_letter(p) {
+        '1' => (1.0, 1.0, 0),
+        'r' => colour_lane(p, a, 0),
+        'g' => colour_lane(p, a, 1),
+        'b' => colour_lane(p, a, 2),
+        'a' => (a.channels[3].min, a.channels[3].max, a.nonfinite[3]),
+        _ => return false,
+    };
+    !p.coverage_enabled() && nonfinite == 0 && min == 1.0 && max == 1.0
 }
 
 fn alpha_empty(a: &Analysis) -> bool {
@@ -3364,6 +3406,7 @@ fn resolve_unhinted(
         JobStatus::Ready
     };
     let hdr_source = converts_above_one(&profile, f);
+    let opaque_alpha = alpha_surely_opaque(&profile, f.analysis);
     ResolvedJob {
         provenance,
         suggestions: d.suggestions,
@@ -3373,6 +3416,7 @@ fn resolve_unhinted(
         format_from_preset,
         bc1_alpha_before_storage,
         hdr_source,
+        opaque_alpha,
         ..ResolvedJob::from_input(f.input, &f.set.key, profile, status)
     }
 }
@@ -3453,6 +3497,75 @@ pub fn may_retype(ctx: &ResolveCtx, job: &ResolvedJob) -> bool {
 mod tests {
     use super::*;
 
+    /// Note PC4: each lane `channels.swizzle` can write to alpha, judged by its exact values, and by the stored ones for
+    /// an EXR read straight. Catches another lane read, only one end of the range read, and 255 taken as a code.
+    #[test]
+    fn opacity_is_read_from_the_lane_written_to_alpha() {
+        use crate::analyse::{analyse, ExrStoredStats};
+        use crate::image::{Rgba32F, SourceInfo};
+        let registry = PresetRegistry::builtin().unwrap();
+        let base = registry.base_profile(Target::Cs, Subtype::GenericData);
+        let answer = |px: [[f32; 4]; 2], change: &dyn Fn(&mut Profile, &mut Analysis)| {
+            let px = [px[0], px[1], px[1], px[1]].to_vec();
+            let (width, height) = (2, 2);
+            let info = SourceInfo {
+                bit_depth: 32,
+                is_float: true,
+                channels: 4,
+                has_alpha: true,
+                stored_half: false,
+            };
+            let mut a = analyse(&Rgba32F { width, height, px }, &info);
+            let mut p = base.clone();
+            p.alpha.policy = AlphaPolicy::Data;
+            change(&mut p, &mut a);
+            alpha_surely_opaque(&p, &a)
+        };
+        let swizzle = |s: &'static str| {
+            move |p: &mut Profile, _: &mut Analysis| p.channels.swizzle = Some(s.into())
+        };
+        for (c, letter) in ["rgbr", "rgbg", "rgbb", "rgba"].into_iter().enumerate() {
+            let lane = |v: f32| {
+                let mut px = [[0.5; 4]; 2];
+                px[0][c] = v;
+                px[1][c] = 1.0;
+                px
+            };
+            assert!(answer(lane(1.0), &swizzle(letter)), "{letter}");
+            for v in [65534.0 / 65535.0, 1.5, 0.0, f32::INFINITY, f32::NAN] {
+                assert!(!answer(lane(v), &swizzle(letter)), "{letter} with {v}");
+            }
+        }
+        let half = [[0.5; 4]; 2];
+        assert!(answer(half, &swizzle("rgb1")));
+        assert!(!answer([[1.0; 4]; 2], &swizzle("rgb0")));
+        assert!(!answer([[1.0; 4]; 2], &swizzle("rgb")));
+        assert!(answer([[1.0; 4]; 2], &|_, _| {}), "no swizzle");
+        assert!(!answer(half, &|_, _| {}), "no swizzle");
+        assert!(answer(half, &|p, _| p.alpha.policy = AlphaPolicy::Remove));
+        let cutout = |coverage| {
+            answer([[1.0; 4]; 2], &move |p, _| {
+                p.alpha.policy = AlphaPolicy::Cutout;
+                p.mips.coverage = coverage;
+            })
+        };
+        assert!(!cutout(CoverageMode::Auto), "the coverage step moves it");
+        assert!(cutout(CoverageMode::Off));
+        let stored = |straight| {
+            answer(half, &move |p, a| {
+                p.channels.swizzle = Some("rgbr".into());
+                p.alpha.exr_straight = straight;
+                a.exr_stored = Some(ExrStoredStats {
+                    min: [1.0; 3],
+                    max: [1.0; 3],
+                    nonfinite: [0; 3],
+                });
+            })
+        };
+        assert!(stored(true), "an EXR read straight");
+        assert!(!stored(false));
+    }
+
     /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral,
     /// including the CFG-INVALID fallback of `resolve_unhinted` (reached here with a registry that has no base).
     #[test]
@@ -3467,7 +3580,7 @@ mod tests {
             assert!(j.bake.is_none() && j.shader.is_none() && j.derive.is_none());
             assert!(j.cube.is_none() && j.fill.is_none());
             assert!(j.bc1_alpha_before_storage.is_none());
-            assert!(!j.unknown_suffix && !j.read_by_non_pbr && !j.hdr_source);
+            assert!(!j.unknown_suffix && !j.read_by_non_pbr && !j.hdr_source && !j.opaque_alpha);
         }
 
         let registry = PresetRegistry::builtin().unwrap();

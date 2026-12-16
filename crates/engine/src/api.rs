@@ -9,7 +9,7 @@ use crate::analyse::analyse_with;
 use crate::codes::{Code, Warning};
 use crate::config::*;
 use crate::discover::{canonicalise_outputs, discover_reporting, InputFile, InputKind};
-use crate::encode::{route_at, Bc7Route};
+use crate::encode::{route_at, unsigned_route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
 use crate::group::{
     group_sets_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
@@ -17,9 +17,9 @@ use crate::group::{
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
-    bc6h_max_older, bc7e_fixes_route, encode_version, output_key, output_record, profile_sha256,
+    bc6h_max_older, encode_version, output_key, output_record, profile_sha256, recorded_route,
     recorded_sources, sha256_file, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
-    ManifestEntry, PresetRef, BC1_ENCODE_ID,
+    ManifestEntry, PresetRef, RecordedRoute, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
 use crate::pack;
@@ -639,20 +639,33 @@ pub struct Plan {
     pub kept_twins: KeptTwins,
 }
 
-/// Note NS20: Vanilla output -> the `output_sha256` its PBR twin's record holds and the twin's job with that Vanilla
-/// output, for twins `if-changed` kept as an older encode. Only the engine can fill it.
+/// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
+/// Vanilla output, for twins `if-changed` kept as an older encode (a run without `--ev`) or for a lower target alone (Note PC5).
+/// Only the engine can fill it.
 #[derive(Default)]
-pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (String, ResolvedJob)>);
+pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (ManifestEntry, ResolvedJob)>);
 
 impl Plan {
-    /// Note NS20: the job `job`'s record is judged against. A copy's record is its twin's (Note CN33), so a copy of a
-    /// kept twin is judged as the twin; every other record as `job` itself.
-    fn judged_as<'a>(&'a self, job: &'a ResolvedJob, e: &ManifestEntry) -> &'a ResolvedJob {
+    /// Note NS20: the record and the job that decide the currency of `job`'s recorded output. A copy of a kept twin, by
+    /// its output hash and its sources, is judged by the twin's: the twin can be recorded again for the same bytes, and
+    /// the copy's own record then names an encode it would be stale by (Note PC5). Every other output is judged by its
+    /// own. Whether the file is still the one recorded is always the copy's own record's to say (`look_at`).
+    fn judged_as<'a>(
+        &'a self,
+        job: &'a ResolvedJob,
+        e: &'a ManifestEntry,
+    ) -> (&'a ManifestEntry, &'a ResolvedJob) {
         self.kept_twins
             .0
             .get(&job.output)
-            .filter(|(sha, _)| e.copied_from.is_some() && e.output_sha256.as_ref() == Some(sha))
-            .map_or(job, |(_, twin)| twin)
+            .filter(|(twin, _)| {
+                e.copied_from.is_some()
+                    && e.output_sha256.is_some()
+                    && e.output_sha256 == twin.output_sha256
+                    && e.source_sha256 == twin.source_sha256
+                    && e.sources == twin.sources
+            })
+            .map_or((e, job), |(twin, as_twin)| (twin, as_twin))
     }
 
     fn scoped_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
@@ -1366,6 +1379,41 @@ pub(crate) fn encode_current(e: &ManifestEntry, now: &str) -> bool {
     e.encode_version.as_deref() == Some(now)
 }
 
+/// Whether what `e` records of its encode (`rec` is its `encoders`, `fixes` the reading of its `bc7e_fixes`, for BC7 only)
+/// is older than today's for an output of profile `p`: the encode version, the encoder tags that apply to the format, `bc1_model`
+/// and `rdo` (Note JA2).
+pub(crate) fn older_encode_tags(
+    e: &ManifestEntry,
+    rec: &EncoderVersions,
+    fixes: Option<RecordedRoute>,
+    p: &Profile,
+    encoders: &EncoderVersions,
+) -> bool {
+    // The rgbcx patches change the BC1 colour block (BC1, BC3) and the BC4 blocks (BC3 alpha, BC4, BC5), so other
+    // formats ignore the tag.
+    let format = p.format;
+    let rgbcx = matches!(
+        format,
+        Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
+    );
+    // Note NL4: encoder tags are compared by name, the part before any `@sha256:`.
+    fn name(tag: &Option<String>) -> Option<&str> {
+        tag.as_deref().map(tag_name)
+    }
+    !encode_current(e, encode_version(p.subtype))
+        || (&rec.bc7enc_rdo, &rec.ispctc) != (&encoders.bc7enc_rdo, &encoders.ispctc)
+        || name(&rec.bc7e_patch) != name(&encoders.bc7e_patch)
+        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
+        // (Note LU2).
+        || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
+        || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
+        // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
+        || fixes == Some(RecordedRoute::Older)
+        || (matches!(format, Format::Bc1 | Format::Bc3)
+            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
+        || e.rdo.as_deref() != crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID)
+}
+
 /// Whether `req`'s `--ev` scope covers the output of `job` recorded by `e`: the `ev` argument of [`currency`]. Only
 /// `OnExisting::IfChanged` reads the scope (Note JA). `mips` reads the record's `validation.levels`, the written
 /// file's header mip count (`ValidationSummary::levels`); a record without it is in scope. `rdo` uses both the job
@@ -1512,14 +1560,16 @@ fn classify_ready_jobs<'a>(
     })
 }
 
-/// One recorded output's look and `if-changed` verdict, from one metadata call (spec C5).
+/// One recorded output's look and `if-changed` verdict, from one metadata call (spec C5). `e` is the output's own
+/// record, which its file is checked against; `judged` (`Plan::judged_as`) decides the currency.
 fn look_at(
     e: &ManifestEntry,
-    job: &ResolvedJob,
+    judged: (&ManifestEntry, &ResolvedJob),
     req: &BatchRequest,
     encoders: &EncoderVersions,
     bc6h: &Bc6hMaxNames,
 ) -> (Look, Currency) {
+    let (record, job) = judged;
     let m = match std::fs::metadata(&job.output) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1543,7 +1593,10 @@ fn look_at(
             judged => (Look::Judged(judged), Currency::Stale),
         };
     }
-    (Look::Unread, stamp_matched(e, job, req, encoders, bc6h))
+    (
+        Look::Unread,
+        stamp_matched(record, job, req, encoders, bc6h),
+    )
 }
 
 /// The `if-changed` verdict of a recorded output whose stamp matches its record's (`Stale` under the other modes); the
@@ -1847,14 +1900,15 @@ fn preview_approval(
 /// - `Stale`: another output stamp (Note Y1), a failed or missing validation (ruling O2), other sources or pack
 ///   roles, or another source SHA-256.
 /// - The encode version: another `encode_version` for the sub-type, another encoder tag name (Note NL4: the part
-///   before any `@sha256:`; the rgbcx patch only for BC1/BC3/BC4/BC5; on BC7 a `bc7e_fixes` that is not a
-///   `bc7e-r1-<route>` name), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a recorded `rdo` different from
+///   before any `@sha256:`; the rgbcx patch only for BC1/BC3/BC4/BC5; on BC7 a `bc7e_fixes` of no known kernel
+///   revision, [`RecordedRoute::Older`]), a BC1/BC3 `bc1_model` other than [`BC1_ENCODE_ID`], or a recorded `rdo` different from
 ///   the job's expected ID or absence of an ID (Note LP). With `ev` (the run's `--ev` scope covers the output)
 ///   `Stale`, else kept (`older_encode`). `encoders.bc7e_fixes` is not read: the expected route is the job's.
 /// - The profile is authenticated with its recorded tokens when the hashes differ. Only comparable quality targets
 ///   can be kept. A target rise is stale and a drop sets `lower_target`.
-/// - A BC7 record's route suffix that differs from the job's route at the recorded effort (`route_at`) is `Stale`
-///   (Note NL4).
+/// - A BC7 record's route that differs from the job's at the recorded effort (`route_at`) is `Stale` (Note NL4), and so
+///   is a name no route has. The one exception is the route 3.5.0 gave a job that takes the signed estimate now: the
+///   same target by an older kernel, so it sets `older_encode` (Note PC4).
 /// - Legacy BC7 and BC6H routes set `older_encode` (Note NK3), including equal-hash Fast records. The old radius-10
 ///   interpretation of `max` also applies at equal hashes (Note LI4).
 /// - A BC6H record written at Max whose `bc6h_max` is older than `bc6h`, today's route names ([`bc6h_max_older`]), sets
@@ -1922,30 +1976,9 @@ fn currency_with(
     {
         return Currency::Stale;
     }
-    // The rgbcx patches change the BC1 colour block (BC1, BC3) and the BC4 blocks (BC3 alpha, BC4, BC5), so other
-    // formats ignore the tag.
     let format = job.profile.format;
-    let rgbcx = matches!(
-        format,
-        Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
-    );
-    // Note NL4: encoder tags are compared by name, the part before any `@sha256:`.
-    fn name(tag: &Option<String>) -> Option<&str> {
-        tag.as_deref().map(tag_name)
-    }
-    // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
-    let route = (format == Format::Bc7).then(|| bc7e_fixes_route(rec.bc7e_fixes.as_deref()));
-    let older_encode = !encode_current(e, encode_version(job.profile.subtype))
-        || (&rec.bc7enc_rdo, &rec.ispctc) != (&encoders.bc7enc_rdo, &encoders.ispctc)
-        || name(&rec.bc7e_patch) != name(&encoders.bc7e_patch)
-        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
-        // (Note LU2).
-        || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
-        || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
-        || route == Some(None)
-        || (matches!(format, Format::Bc1 | Format::Bc3)
-            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
-        || e.rdo.as_deref() != crate::rdo::lambda(&job.profile).map(|_| crate::rdo::RDO_ENCODE_ID);
+    let fixes = (format == Format::Bc7).then(|| recorded_route(rec.bc7e_fixes.as_deref()));
+    let older_encode = older_encode_tags(e, rec, fixes, &job.profile, encoders);
     if older_encode && ev {
         return Currency::Stale;
     }
@@ -1955,17 +1988,26 @@ fn currency_with(
     // Note NL4 (A1-C17): one comparison, at the effort the record was written at, so a pure effort drop keeps a
     // weighted output as a lower target, while a shader pick, terrain path or route-table change is stale even when
     // the effort dropped too.
-    if route
-        .flatten()
-        .is_some_and(|suffix| suffix != route_at(job, targets.recorded_effort).suffix())
-    {
-        return Currency::Stale;
+    let mut unsigned = false;
+    match fixes {
+        None | Some(RecordedRoute::Older) => {}
+        Some(RecordedRoute::Invalid) => return Currency::Stale,
+        Some(RecordedRoute::Is(was)) => {
+            let now = route_at(job, targets.recorded_effort);
+            // Note PC4: what the job would have recorded before the signed estimate is the same target, encoded by an
+            // older kernel.
+            unsigned = now == Bc7Route::PdmSigned
+                && was == unsigned_route_at(job, targets.recorded_effort);
+            if was != now && !unsigned {
+                return Currency::Stale;
+            }
+        }
     }
     // Note NN5: the Max BC6H route tag, read at the effort the record was written at.
     let bc6h_older = format == Format::Bc6hUf16
         && targets.recorded_effort == Effort::Max
         && bc6h_max_older(rec.bc6h_max.as_deref(), bc6h);
-    let older_encode = older_encode || targets.older_route || bc6h_older;
+    let older_encode = older_encode || unsigned || targets.older_route || bc6h_older;
     let lower_target = targets.lower_target;
     if older_encode && ev {
         return Currency::Stale;
@@ -3933,6 +3975,8 @@ impl Engine {
                     later = Some(job.profile);
                     tries += 1;
                 };
+                // The retry limit pairs the job with a later analysis than the one it was resolved on.
+                job.opaque_alpha = crate::policy::alpha_surely_opaque(&job.profile, &a);
                 drop(admitted);
                 // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
                 if job.profile.subtype == Subtype::Cubemap {
@@ -6116,6 +6160,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         }
     }
@@ -6356,6 +6401,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         };
         let texels = 48 * 40;
@@ -8623,6 +8669,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         };
         assert_eq!(job0.profile.format, Format::Bc7);
@@ -9374,6 +9421,7 @@ mod tests {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                opaque_alpha: false,
                 offer: Default::default(),
             });
         }
@@ -9480,10 +9528,16 @@ mod tests {
                     fixes_counts([ENC, Stale]),
                 ),
                 (
-                    format!("{f:?} a later revision bc7e-r2-std"),
+                    format!("{f:?} a later revision bc7e-r3-std"),
+                    f,
+                    with(&bare, &[("bc7e_fixes", s("bc7e-r3-std"))]),
+                    fixes_counts([ENC, Stale]),
+                ),
+                (
+                    format!("{f:?} bc7e-r2-std, which no engine wrote"),
                     f,
                     with(&bare, &[("bc7e_fixes", s("bc7e-r2-std"))]),
-                    fixes_counts([ENC, Stale]),
+                    fixes_counts([Stale, Stale]),
                 ),
                 (
                     format!("{f:?} bc7e-r10-std is not r1"),
@@ -9621,6 +9675,7 @@ mod tests {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                opaque_alpha: false,
                 offer: Default::default(),
             });
         }
@@ -9713,6 +9768,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            opaque_alpha: false,
             offer: Default::default(),
         };
         std::fs::write(&job.output, b"dds").unwrap();
@@ -9999,8 +10055,8 @@ mod tests {
         (job, rec)
     }
 
-    fn recorded_route(e: &ManifestEntry) -> Option<&str> {
-        bc7e_fixes_route(e.encoders.as_ref()?.bc7e_fixes.as_deref())
+    fn route_of(e: &ManifestEntry) -> RecordedRoute {
+        recorded_route(e.encoders.as_ref().unwrap().bc7e_fixes.as_deref())
     }
 
     /// `job` with its game path moved into `textures/landscape/` (`into`) or out of it, as a file moved there plans.
@@ -10041,7 +10097,7 @@ mod tests {
     #[test]
     fn an_effort_drop_keeps_the_weighted_output_as_lower_target() {
         let (dir, job, rec) = a1_converted(&A1_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(route_of(&rec), RecordedRoute::Is(Bc7Route::Nm));
         assert_eq!(route_at(&job, Effort::Default), Bc7Route::Nm);
         let (today, _) = a1_replan(dir.path(), &A1_ULTRAFAST, false);
         assert_eq!(today.profile.encoder.effort, Effort::Ultrafast);
@@ -10068,7 +10124,7 @@ mod tests {
     fn a_landscape_to_ordinary_path_with_an_effort_drop_is_stale() {
         let (dir, job, rec) = a1_converted(&NORMAL_DEFAULT, true);
         assert_eq!(route_at(&job, Effort::Default), Bc7Route::Std);
-        assert_eq!(recorded_route(&rec), Some("std"));
+        assert_eq!(route_of(&rec), RecordedRoute::Is(Bc7Route::Std));
         let enc = EncoderVersions::current(Bc7Route::Std);
         // The path leaves the profile alone: only the route tells the two jobs apart.
         let ordinary = moved(&a1_replan(dir.path(), &NORMAL_DEFAULT, false).0, false);
@@ -10106,7 +10162,7 @@ mod tests {
     #[test]
     fn an_ordinary_to_landscape_path_with_an_effort_drop_is_stale() {
         let (dir, _, rec) = a1_converted(&NORMAL_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(route_of(&rec), RecordedRoute::Is(Bc7Route::Nm));
         let today = moved(&a1_replan(dir.path(), &NORMAL_ULTRAFAST, false).0, true);
         assert_ne!(profile_sha256(&today.profile).unwrap(), rec.profile_sha256);
         assert_eq!(route_at(&today, Effort::Default), Bc7Route::Std);
@@ -10127,7 +10183,7 @@ mod tests {
     fn an_effort_rise_into_an_admitted_effort_is_stale() {
         let (dir, job, rec) = a1_converted(&A1_ULTRAFAST, false);
         assert_eq!(job.profile.encoder.effort, Effort::Ultrafast);
-        assert_eq!(recorded_route(&rec), Some("std"));
+        assert_eq!(route_of(&rec), RecordedRoute::Is(Bc7Route::Std));
         let (today, _) = a1_replan(dir.path(), &A1_DEFAULT, false);
         assert_eq!(crate::encode::route(&today), Bc7Route::Nm);
         assert_eq!(route_at(&today, Effort::Ultrafast), Bc7Route::Std);
@@ -10147,7 +10203,7 @@ mod tests {
     #[test]
     fn a_path_flip_makes_a_weighted_output_stale() {
         let (_dir, job, rec) = a1_converted(&NORMAL_DEFAULT, false);
-        assert_eq!(recorded_route(&rec), Some("nm"));
+        assert_eq!(route_of(&rec), RecordedRoute::Is(Bc7Route::Nm));
         let enc = EncoderVersions::current(Bc7Route::Std);
         for ev in [false, true] {
             assert_eq!(
@@ -10186,9 +10242,9 @@ mod tests {
             &["subtype=rmaos", "format=bc7", "alpha.policy=remove"],
             false,
         );
-        assert_eq!(recorded_route(&pdm_rec), Some("pdm"));
+        assert_eq!(route_of(&pdm_rec), RecordedRoute::Is(Bc7Route::Pdm));
         let (_std_dir, std, std_rec) = a1_converted(&["subtype=diffuse", "format=bc7"], false);
-        assert_eq!(recorded_route(&std_rec), Some("std"));
+        assert_eq!(route_of(&std_rec), RecordedRoute::Is(Bc7Route::Std));
         let other = "@sha256:0000000000000000000000000000000000000000000000000000000000000001";
         for ev in [false, true] {
             for (what, rec, job, want) in [
@@ -10220,6 +10276,153 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Note PC4: both tables of the route names, on a job the signed estimate takes and the same job at Default: the
+    /// verdict without `--ev` or with a scope that leaves the file out, and under one that covers it.
+    #[test]
+    fn the_route_verdicts() {
+        use Currency::{Current, Kept, Stale};
+        const OLDER: Currency = Kept {
+            older_encode: true,
+            lower_target: false,
+        };
+        const OLDER_LOWER: Currency = Kept {
+            older_encode: true,
+            lower_target: true,
+        };
+        let digest = |name: &str| format!("{name}@sha256:{}", "0".repeat(64));
+        for (subtype, old, other) in [
+            ("subtype=rmaos", "bc7e-r1-pdm", "bc7e-r1-std"),
+            ("subtype=generic_data", "bc7e-r1-std", "bc7e-r1-pdm"),
+        ] {
+            let max = [subtype, "encoder.effort=max"];
+            let default = [subtype, "encoder.effort=default"];
+            let (dir, max_job, max_rec) = a1_converted(&max, false);
+            assert_eq!(route_of(&max_rec), RecordedRoute::Is(Bc7Route::PdmSigned));
+            let (_default_dir, _, default_rec) = a1_converted(&default, false);
+            assert_eq!(
+                default_rec.encoders.as_ref().unwrap().bc7e_fixes.as_deref(),
+                Some(old)
+            );
+            let (default_job, _) = a1_replan(dir.path(), &default, false);
+            let with =
+                |sets: &[&str], extra| a1_replan(dir.path(), &[sets, &[extra]].concat(), false).0;
+            let mut uncovered = max_job.clone();
+            uncovered.opaque_alpha = false;
+            let one_mip = with(&max, "mips.levels=none");
+            assert_eq!(crate::encode::route(&one_mip), Bc7Route::PdmSigned);
+            let balanced = [&max[..], &["encoder.rdo=balanced"]].concat();
+            let (_rdo_dir, rdo, rdo_rec) = a1_converted(&balanced, false);
+            assert_eq!(rdo_rec.rdo.as_deref(), Some(crate::rdo::RDO_ENCODE_ID));
+            let mut rdo_signed = rdo_rec.clone();
+            rdo_signed.encoders.as_mut().unwrap().bc7e_fixes = Some("bc7e-r2-pdm".into());
+            assert_eq!(uncovered.profile, max_job.profile, "only the fact differs");
+            assert_eq!(crate::encode::route(&uncovered).name(), old);
+
+            let named = |name: &str| {
+                let mut e = max_rec.clone();
+                e.encoders.as_mut().unwrap().bc7e_fixes = Some(name.into());
+                e
+            };
+            let none = {
+                let mut e = max_rec.clone();
+                e.encoders.as_mut().unwrap().bc7e_fixes = None;
+                e
+            };
+            // The Default record is of another copy of the same source, at its own path.
+            let mut at_default = default_rec.clone();
+            at_default.output_stamp = max_rec.output_stamp;
+            let (signed, nm) = ("bc7e-r2-pdm", "bc7e-r1-nm");
+            let rows = [
+                ("old name", named(old), &max_job, [OLDER, Stale]),
+                (
+                    "old name with a digest",
+                    named(&digest(old)),
+                    &max_job,
+                    [OLDER, Stale],
+                ),
+                (
+                    "old name, Default",
+                    named(old),
+                    &default_job,
+                    [OLDER_LOWER, Stale],
+                ),
+                ("signed", max_rec.clone(), &max_job, [Current; 2]),
+                (
+                    "signed with a digest",
+                    named(&digest(signed)),
+                    &max_job,
+                    [Current; 2],
+                ),
+                ("signed, Default", max_rec.clone(), &default_job, [LOWER; 2]),
+                ("Default", at_default.clone(), &default_job, [Current; 2]),
+                ("Default, Max", at_default, &max_job, [Stale; 2]),
+                ("another route", named(other), &max_job, [Stale; 2]),
+                (
+                    "another route, Default",
+                    named(other),
+                    &default_job,
+                    [Stale; 2],
+                ),
+                ("nm", named(nm), &max_job, [Stale; 2]),
+                ("nm with a digest", named(&digest(nm)), &max_job, [Stale; 2]),
+                (
+                    "signed, not covered",
+                    max_rec.clone(),
+                    &uncovered,
+                    [Stale; 2],
+                ),
+                (
+                    "old name, not covered",
+                    named(old),
+                    &uncovered,
+                    [Current; 2],
+                ),
+                ("an RDO level", rdo_rec, &rdo, [Current; 2]),
+                ("signed, an RDO level", rdo_signed, &rdo, [Stale; 2]),
+                ("another profile", max_rec.clone(), &one_mip, [Stale; 2]),
+                ("r1-bogus", named("bc7e-r1-bogus"), &max_job, [Stale; 2]),
+                (
+                    "r1-bogus, Default",
+                    named("bc7e-r1-bogus"),
+                    &default_job,
+                    [Stale; 2],
+                ),
+                ("r2-std", named("bc7e-r2-std"), &max_job, [Stale; 2]),
+                (
+                    "r2-std, Default",
+                    named("bc7e-r2-std"),
+                    &default_job,
+                    [Stale; 2],
+                ),
+                ("r3-std", named("bc7e-r3-std"), &max_job, [OLDER, Stale]),
+                ("r10-std", named("bc7e-r10-std"), &max_job, [OLDER, Stale]),
+                ("no name", none, &max_job, [OLDER, Stale]),
+            ];
+            let mut req = BatchRequest::new(vec![], dir.path().join("out"), Target::Cs);
+            for (what, rec, job, [plain, covered]) in &rows {
+                for (ev, covers, want) in [
+                    (EvScope::Off, false, plain),
+                    (
+                        EvScope::matching(vec!["bc1".parse().unwrap()]).unwrap(),
+                        false,
+                        plain,
+                    ),
+                    (EvScope::All, true, covered),
+                ] {
+                    req.ev = ev;
+                    assert_eq!(ev_covers(&req, rec, job), covers, "{subtype}: {what}");
+                    let enc = EncoderVersions::current(Bc7Route::Std);
+                    let got = currency(rec, job, &enc, &Bc6hMaxNames::current(), covers);
+                    assert_eq!(got, *want, "{subtype}: {what}, {:?}", req.ev);
+                }
+            }
+        }
+        // 3.5.0 read a name only as `bc7e-r1-<route>`, so a signed output is an older encode to it, which it keeps.
+        let read_by_350 = |tag: &'static str| tag.strip_prefix("bc7e-r1")?.strip_prefix('-');
+        assert_eq!(read_by_350(Bc7Route::PdmSigned.name()), None);
+        assert_eq!(read_by_350(Bc7Route::Pdm.name()), Some("pdm"));
     }
 
     /// The `""` rows of `currency_follows_the_owners_rule` stand for what the reader hands `currency`.

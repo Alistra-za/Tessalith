@@ -1005,13 +1005,159 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     assert_eq!(got, want);
 }
 
+/// Note PC4: Max reached by a bulk edit, by Copy settings and by the CLI's `--set` gives one data map the same route,
+/// record and preview bytes, and Default takes it back. The opacity follows the profile, not only the source: a map with
+/// a varying alpha takes the signed route while its alpha is removed. Catches a route decided from another job than the
+/// one shown, and an edit that leaves the fact of the plan before.
+#[test]
+fn one_route_everywhere() {
+    use engine::encode::{route, Bc7Route};
+    use image::{ImageBuffer, Rgb, Rgba};
+    use sdc_gui::model::bulk::BulkOp;
+    use serde_json::json;
+    const A: &str = "landscape/a.png";
+    const B: &str = "landscape/b.png";
+    const C: &str = "landscape/c.png";
+    const V: &str = "landscape/v.png";
+    const EFFORT: &str = "encoder.effort";
+    let texel = |x: u32, y: u32| {
+        let k = (7 * x + 5 * y) % 16;
+        if (x + 2 * y) % 10 < 5 {
+            [20 + 8 * k, 170 - 8 * k, 60].map(|c| c as u8)
+        } else {
+            [110 + 8 * k, 250 - 8 * k, 150 + 2 * k].map(|c| c as u8)
+        }
+    };
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("textures/landscape");
+    std::fs::create_dir_all(&dir).unwrap();
+    for n in ["a.png", "b.png", "c.png"] {
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb(texel(x, y)))
+            .save(dir.join(n))
+            .unwrap();
+    }
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        let [r, g, b] = texel(x, y);
+        Rgba([r, g, b, (40 + 2 * x) as u8])
+    })
+    .save(dir.join("v.png"))
+    .unwrap();
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    for key in [A, B, C, V] {
+        m.set_field(key, "subtype", json!("generic_data"));
+    }
+    settle(&mut m);
+
+    fn job(m: &AppModel, key: &str) -> engine::policy::ResolvedJob {
+        m.item(key).unwrap().job.clone().unwrap()
+    }
+    fn previewed(m: &mut AppModel, key: &str) -> Vec<Vec<u8>> {
+        m.expand(key);
+        m.encode_now();
+        settle(m);
+        match &m.preview.encoded {
+            EncodedState::Done(out) => out.result.levels.clone(),
+            _ => panic!("{key}: not encoded"),
+        }
+    }
+    // Exports what changed; the recorded name of `key`'s output.
+    fn exported(m: &mut AppModel, key: &str) -> String {
+        m.export_clicked();
+        assert!(m.review.is_none(), "{:?}", m.review_gate());
+        settle(m);
+        let root = m.export_root().join("textures");
+        let records = engine::manifest::Manifest::at(&root).read().unwrap();
+        let record = &records[&key.replace(".png", ".dds")];
+        record.raw["encoders"]["bc7e_fixes"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    let stock = previewed(&mut m, A);
+    assert_eq!(route(&job(&m, A)), Bc7Route::Std);
+    m.apply_bulk_edit(&[A.to_string()], EFFORT, BulkOp::Set(json!("max")));
+    settle(&mut m);
+    m.apply_copy_settings(A, &[B.to_string()], &[EFFORT.to_string()]);
+    settle(&mut m);
+    let signed = previewed(&mut m, A);
+    assert_ne!(signed, stock);
+    assert_eq!(previewed(&mut m, B), signed, "Copy settings");
+    for key in [A, B] {
+        assert_eq!(route(&job(&m, key)), Bc7Route::PdmSigned, "{key}");
+        assert_eq!(exported(&mut m, key), "bc7e-r2-pdm", "{key}");
+    }
+
+    // The CLI's request for the third copy of the map.
+    let out = d.path().join("cli");
+    let mut req = engine::api::BatchRequest::new(vec![dir.clone()], out.clone(), Target::Cs);
+    req.overrides = ["subtype=generic_data", "file:c.png.encoder.effort=max"]
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .into();
+    req.accept = engine::policy::AcceptSuggestions::High;
+    let rep = engine::events::Reporter::new(
+        std::sync::Arc::new(engine::events::VecSink::default()),
+        "cli",
+    );
+    let cancel = engine::api::CancelToken::default();
+    let e = engine::api::Engine::new().unwrap();
+    let plan = e.plan(req, &rep, &cancel).unwrap();
+    let cli = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("c.png"))
+        .unwrap()
+        .clone();
+    e.run(plan, &rep, &cancel).unwrap();
+    assert_eq!(route(&cli), Bc7Route::PdmSigned);
+    let payloads = |path: &std::path::Path| -> Vec<Vec<u8>> {
+        let dds = engine::dds::read_dds(&std::fs::read(path).unwrap()).unwrap();
+        let level = |l: &(u32, u32, std::ops::Range<usize>)| dds.data[l.2.clone()].to_vec();
+        dds.levels.iter().map(level).collect()
+    };
+    assert_eq!(payloads(&cli.output), signed, "the CLI");
+    let root = cli.output.ancestors().find(|a| a.join("_sdc").is_dir());
+    let records = engine::manifest::Manifest::at(root.unwrap())
+        .read()
+        .unwrap();
+    let names: Vec<_> = records
+        .iter()
+        .filter(|(key, _)| key.ends_with("c.dds"))
+        .map(|(_, r)| r.raw["encoders"]["bc7e_fixes"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bc7e-r2-pdm"], "the CLI's record");
+    assert_eq!(payloads(&job(&m, A).output), signed, "the GUI's export");
+
+    m.apply_bulk_edit(&[A.to_string()], EFFORT, BulkOp::Set(json!("default")));
+    settle(&mut m);
+    assert_eq!(route(&job(&m, A)), Bc7Route::Std, "back to Default");
+    assert_eq!(previewed(&mut m, A), stock, "back to Default");
+
+    m.set_field(V, EFFORT, json!("max"));
+    settle(&mut m);
+    let varying = previewed(&mut m, V);
+    for (policy, want, name) in [
+        ("data", Bc7Route::Std, "bc7e-r1-std"),
+        ("remove", Bc7Route::PdmSigned, "bc7e-r2-pdm"),
+        ("data", Bc7Route::Std, "bc7e-r1-std"),
+    ] {
+        m.set_field(V, "alpha.policy", json!(policy));
+        settle(&mut m);
+        assert_eq!(route(&job(&m, V)), want, "{policy}");
+        let shown = previewed(&mut m, V);
+        assert_eq!(shown == varying, want == Bc7Route::Std, "{policy}");
+        assert_eq!(exported(&mut m, V), name, "{policy}");
+        assert_eq!(payloads(&job(&m, V).output), shown, "{policy}");
+    }
+}
+
 /// Note NR12: the route reads no shader pick, so a Landscape pick leaves a Default `pbr_normal`'s direction weights
 /// and its profile alone, and the open preview's weighted encode stays shown. A set edit sends no partial plan, so the
 /// full plan is the one that lands the pick.
 #[test]
 fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
     use engine::config::{Effort, Subtype};
-    use engine::encode::a1_applies;
+    use engine::encode::{route, Bc7Route};
     use engine::shader::Shader;
     const NORMAL: &str = "landscape/rock01_normal.png";
     let job = |m: &AppModel| m.item(NORMAL).unwrap().job.clone().unwrap();
@@ -1022,7 +1168,11 @@ fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
         (before.profile.subtype, before.profile.encoder.effort),
         (Subtype::PbrNormal, Effort::Default)
     );
-    assert!(a1_applies(&before), "premise: the PBR pick weights it");
+    assert_eq!(
+        route(&before),
+        Bc7Route::Nm,
+        "premise: the PBR pick weights it"
+    );
     m.expand(NORMAL);
     m.encode_now();
     settle(&mut m);
@@ -1032,7 +1182,7 @@ fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
     assert!(!m.partial_pending, "a set edit sends no partial");
     settle(&mut m);
     let now = job(&m);
-    assert!(a1_applies(&now), "the route reads no pick");
+    assert_eq!(route(&now), Bc7Route::Nm, "the route reads no pick");
     assert_eq!(now.profile, before.profile, "premise");
     let t = Instant::now();
     m.tick(t);

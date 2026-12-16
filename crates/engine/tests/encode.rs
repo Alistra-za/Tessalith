@@ -278,6 +278,7 @@ fn exact_opaque_covers_rotated_mode4_and_mode5_on_opaque_noise() {
         weights: None,
         flat_tolerance: Some(encoders_sys::Bc7FlatTolerance::Data),
         exact_constants: Some(0b010),
+        signed_partitions: false,
     };
     // Since bc7e patch 0005 (Q2t) raw bc7e writes no broken rotated block on these inputs (Note LR6; with the shipped
     // tolerance and guard too, LR8), so no block may need the fix; the checks below hold for any block that does.
@@ -766,7 +767,7 @@ fn max_output_is_identical_for_any_thread_count() {
 fn cancellation_stops_the_level() {
     let ctx = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(true))),
-        a1: false,
+        route: Bc7Route::Std,
         alpha_zero: false,
     };
     let ldr = EncoderInput::Ldr(gradient(16, 16));
@@ -778,7 +779,7 @@ fn cancellation_stops_the_level() {
     );
     let idle = EncodeCtx {
         cancel: Some(Arc::new(AtomicBool::new(false))),
-        a1: false,
+        route: Bc7Route::Std,
         alpha_zero: false,
     };
     assert!(encode_level(&ldr, 16, 16, &profile(Subtype::Diffuse), &idle).is_ok());

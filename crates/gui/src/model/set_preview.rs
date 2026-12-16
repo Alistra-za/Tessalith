@@ -146,7 +146,7 @@ pub fn signature(item: &TextureItem) -> String {
                 Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
                 None => format!("{p}:{:?}:{:?}", job.input, job.source),
             };
-            format!("{head}:{}", extra_inputs_key(job, item.a1))
+            format!("{head}:{}", extra_inputs_key(job))
         }
         _ => format!("{:?}:{:?}:{:?}", item.kind, item.input, item.stamp),
     }

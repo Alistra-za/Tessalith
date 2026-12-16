@@ -1,5 +1,6 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
+use crate::encode::Bc7Route;
 use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
@@ -137,8 +138,9 @@ pub struct EncoderVersions {
     /// BC3/BC4/BC5 re-encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgbcx_patch: Option<String>,
-    /// The bc7e kernel's identity and the route this output took, `bc7e-r1-<nm|pdm|std>` (Note NL4), compared on BC7
-    /// only. A BC7 record with no `bc7e-r1-` name (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.
+    /// The route this output took and the bc7e revision that last changed that route's bytes: `bc7e-r1-nm`,
+    /// `bc7e-r1-pdm`, `bc7e-r1-std` or `bc7e-r2-pdm` (Notes NL4, PC4), compared on BC7 only. A BC7 record with no name of
+    /// a known revision (none, or a 3.3 `0005-bc7e-fixes@sha256:…`) reads as an older encode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bc7e_fixes: Option<String>,
     /// The Max BC6H routes this output's mips took, `+`-joined in the order in-range then HDR (`fork-bc6h-r1-ir`,
@@ -150,7 +152,7 @@ pub struct EncoderVersions {
 
 impl EncoderVersions {
     /// The tags a record written today carries, for an output that took `route` (Note NL4: bare names).
-    pub fn current(route: crate::encode::Bc7Route) -> Self {
+    pub fn current(route: Bc7Route) -> Self {
         let v = encoders_sys::versions();
         EncoderVersions {
             bc7enc_rdo: v.bc7enc_rdo.into(),
@@ -158,9 +160,7 @@ impl EncoderVersions {
             ispc: v.ispc.into(),
             rgbcx_patch: v.rgbcx_patch.map(Into::into),
             bc7e_patch: v.bc7e_patch.map(Into::into),
-            bc7e_fixes: v
-                .bc7e_fixes
-                .map(|stem| format!("{stem}-{}", route.suffix())),
+            bc7e_fixes: Some(route.name().into()),
             bc6h_max: None,
         }
     }
@@ -232,11 +232,28 @@ pub fn tag_name(tag: &str) -> &str {
     tag.split_once("@sha256:").map_or(tag, |(name, _)| name)
 }
 
-/// The route suffix of a `bc7e_fixes` tag of today's kernel revision (`bc7e-r1-<suffix>`), or `None` for any other
-/// name: none, a 3.3 `0005-bc7e-fixes` or another revision.
-pub fn bc7e_fixes_route(tag: Option<&str>) -> Option<&str> {
-    let stem = encoders_sys::versions().bc7e_fixes?;
-    tag_name(tag?).strip_prefix(stem)?.strip_prefix('-')
+/// How a record's `bc7e_fixes` tag reads (Note PC4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedRoute {
+    /// No name, or one of no known kernel revision (a 3.3 `0005-bc7e-fixes`, or a later engine's): an older encode.
+    Older,
+    /// A known revision with a route it never had: no engine wrote it, so the output is stale.
+    Invalid,
+    Is(Bc7Route),
+}
+
+/// The route a `bc7e_fixes` tag names, by name only ([`tag_name`]).
+pub fn recorded_route(tag: Option<&str>) -> RecordedRoute {
+    let Some(name) = tag.map(tag_name) else {
+        return RecordedRoute::Older;
+    };
+    if let Some(route) = Bc7Route::ALL.into_iter().find(|r| r.name() == name) {
+        RecordedRoute::Is(route)
+    } else if name.starts_with("bc7e-r1-") || name.starts_with("bc7e-r2-") {
+        RecordedRoute::Invalid
+    } else {
+        RecordedRoute::Older
+    }
 }
 
 /// The preset that resolved a file. For a file matched by a suffix alias this is the alias preset, with

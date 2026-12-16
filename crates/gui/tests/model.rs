@@ -114,21 +114,21 @@ fn items_of_every_kind_keep_their_inert_fields() {
         ItemStatus::NeedsDecision => "needs decision",
         other => panic!("{other:?}"),
     };
-    // (key, kind, status, set (its last path part), job key, has a job, a1, stamp, helper report, warnings, decisions)
+    // (key, kind, status, set (its last path part), job key, has a job, stamp, helper report, warnings, decisions)
     #[rustfmt::skip]
     let want = [
-        ("landscape/broken.png", ItemKind::Image, "failed", Some("broken"), "landscape/broken.dds", false, false, false, false, 0, 0),
-        ("landscape/dup.png", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, false, 0, 0),
-        ("landscape/dup.tga", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, false, 0, 0),
-        ("landscape/stored.dds", ItemKind::Dds, "skipped", Some("stored"), "landscape/stored.dds", false, false, true, false, 0, 0),
-        ("landscape/rock01_roughness.png", ItemKind::Helper, "packed into", Some("rock01"), "", false, false, false, true, 0, 0),
-        ("landscape/x_opacity.png", ItemKind::Helper, "skipped", Some("x"), "", false, false, false, true, 1, 0),
-        ("landscape/rock_rmaos.png", ItemKind::Image, "packed into", Some("rock"), "", false, false, false, false, 0, 0),
-        ("landscape/rock01_rmaos", ItemKind::Packed, "ready", Some("rock01"), "landscape/rock01_rmaos.dds", true, false, false, false, 3, 0),
-        ("landscape/rock01.png", ItemKind::Image, "needs decision", Some("rock01"), "landscape/rock01.dds", true, false, false, false, 1, 1),
-        ("landscape/rock01_normal.png", ItemKind::Image, "needs decision", Some("rock01"), "landscape/rock01_n.dds", true, true, false, false, 2, 1),
+        ("landscape/broken.png", ItemKind::Image, "failed", Some("broken"), "landscape/broken.dds", false, false, false, 0, 0),
+        ("landscape/dup.png", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, 0, 0),
+        ("landscape/dup.tga", ItemKind::Image, "skipped", Some("dup"), "landscape/dup.dds", false, false, false, 0, 0),
+        ("landscape/stored.dds", ItemKind::Dds, "skipped", Some("stored"), "landscape/stored.dds", false, true, false, 0, 0),
+        ("landscape/rock01_roughness.png", ItemKind::Helper, "packed into", Some("rock01"), "", false, false, true, 0, 0),
+        ("landscape/x_opacity.png", ItemKind::Helper, "skipped", Some("x"), "", false, false, true, 1, 0),
+        ("landscape/rock_rmaos.png", ItemKind::Image, "packed into", Some("rock"), "", false, false, false, 0, 0),
+        ("landscape/rock01_rmaos", ItemKind::Packed, "ready", Some("rock01"), "landscape/rock01_rmaos.dds", true, false, false, 3, 0),
+        ("landscape/rock01.png", ItemKind::Image, "needs decision", Some("rock01"), "landscape/rock01.dds", true, false, false, 1, 1),
+        ("landscape/rock01_normal.png", ItemKind::Image, "needs decision", Some("rock01"), "landscape/rock01_n.dds", true, false, false, 2, 1),
     ];
-    for (key, kind, status, set, job_key, has_job, a1, stamp, helper, warnings, decisions) in want {
+    for (key, kind, status, set, job_key, has_job, stamp, helper, warnings, decisions) in want {
         let i = m.item(key).unwrap_or_else(|| panic!("no item {key}"));
         assert_eq!(i.kind, kind, "{key}");
         assert_eq!(label(&i.status), status, "{key}");
@@ -141,7 +141,6 @@ fn items_of_every_kind_keep_their_inert_fields() {
         assert_eq!(i.job_key, job_key, "{key}");
         assert_eq!(i.job.is_some(), has_job, "{key}");
         assert!(!i.waiting, "{key}");
-        assert_eq!(i.a1, a1, "{key}");
         assert_eq!(i.stamp.is_some(), stamp, "{key}");
         assert_eq!(i.helper.is_some(), helper, "{key}");
         assert_eq!(i.warnings.len(), warnings, "{key}");

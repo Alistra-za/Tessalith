@@ -200,6 +200,12 @@ pub struct Bc7Tune {
     /// [`Bc7Params::exact_opaque`] and never from here, so an alpha bit is refused; with both set, alpha is kept above
     /// R, G and B (LR17).
     pub exact_constants: Option<u8>,
+    /// bc7e-r2: rank partitions for modes 0 to 3 on a line whose signs follow each subset's channel covariances, so a
+    /// channel that falls as another rises is ranked on its own diagonal. `false` keeps the level's own estimate; the
+    /// other overrides still apply. Only a level that ranks more than one partition reads it, and only on an opaque
+    /// block; mode 7 never does. The call must be linear with equal R, G and B weights, and the weighted entry refuses
+    /// it.
+    pub signed_partitions: bool,
 }
 
 /// `bc7e_compress_blocks` with `tune` applied over the level's parameters.
@@ -254,6 +260,17 @@ fn compress_tuned_chunked(
             "Bc7Tune::weights must be 1..=65535, got {w:?} (Note LR)"
         );
     }
+    if tune.signed_partitions {
+        assert!(
+            !p.perceptual,
+            "Bc7Tune::signed_partitions is linear only: perceptual is refused"
+        );
+        assert!(
+            tune.weights.is_none_or(|w| w[0] == w[1] && w[0] == w[2]),
+            "Bc7Tune::signed_partitions needs equal R, G and B weights, got {:?}",
+            tune.weights
+        );
+    }
     let mut t = tune_slots(tune);
     if let Some(w) = tune.weights {
         for (slot, x) in t[4..8].iter_mut().zip(w) {
@@ -284,10 +301,13 @@ fn compress_tuned_chunked(
     }
 }
 
-/// The shim's 16 tuning ints for `tune`'s flat tolerance (slot 14) and exact constants (15); every other slot is -1,
-/// which leaves it at the level's value (sdc_shim.cpp). Panics on an exact-constants alpha bit.
+/// The shim's 16 tuning ints for `tune`'s signed partitions (slot 13), flat tolerance (14) and exact constants (15);
+/// every other slot is -1, which leaves it at the level's value (sdc_shim.cpp). Panics on an exact-constants alpha bit.
 fn tune_slots(tune: Bc7Tune) -> [i32; 16] {
     let mut t = [-1i32; 16];
+    if tune.signed_partitions {
+        t[13] = 1;
+    }
     if let Some(v) = tune.flat_tolerance {
         // A finite tolerance at or above 0 has a non-negative bit pattern, so it never reads as "unset".
         t[14] = v.value().to_bits() as i32;
@@ -305,8 +325,8 @@ fn tune_slots(tune: Bc7Tune) -> [i32; 16] {
 /// `bc7e_compress_blocks_tuned` with one linear weight tuple per block (bc7e-r1): block `i` gets the bytes
 /// `bc7e_compress_blocks_tuned` writes for that block alone with `weights: Some(weights[i])`. `weights` holds one
 /// `[r, g, b, a]` tuple per block, in block order, each weight 1 to 65535 (as [`Bc7Tune::weights`], Note LR); `p` must
-/// be linear (`perceptual` false) and `tune.weights` `None`, since the tuples replace it. Any other input panics,
-/// whatever the input size.
+/// be linear (`perceptual` false), `tune.weights` `None`, since the tuples replace it, and `tune.signed_partitions`
+/// false. Any other input panics, whatever the input size.
 pub fn bc7e_compress_blocks_weighted(
     pixels: &[[u8; 4]],
     out: &mut [u8],
@@ -367,6 +387,10 @@ fn compress_weighted_chunked(
     assert!(
         tune.weights.is_none(),
         "bc7e_compress_blocks_weighted takes its weights per block: Bc7Tune::weights is refused"
+    );
+    assert!(
+        !tune.signed_partitions,
+        "bc7e_compress_blocks_weighted: Bc7Tune::signed_partitions is refused"
     );
     assert_eq!(
         weights.len(),

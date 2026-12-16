@@ -156,6 +156,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                opaque_alpha: false,
                 offer: Default::default(),
             }),
         },
@@ -403,8 +404,8 @@ fn the_written_manifest_carries_the_encoder_names() {
     assert_eq!(written, frozen_encoders());
 }
 
-/// Note NL4: an admitted A1 route writes `bc7e-r1-nm`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`; a
-/// BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
+/// Note NL4: an admitted A1 route writes `bc7e-r1-nm`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`, and
+/// an opaque data map at Max `bc7e-r2-pdm` (Note PC4); a BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
 #[test]
 fn the_written_bc7e_fixes_name_follows_the_route() {
     let fixes = |name: &str, img, fields: &[&str], want_format: Format| {
@@ -448,6 +449,15 @@ fn the_written_bc7e_fixes_name_follows_the_route() {
     );
     assert_eq!(
         fixes(
+            "data.png",
+            rgb64(),
+            &["subtype=generic_data", "encoder.effort=max"],
+            Format::Bc7
+        ),
+        "bc7e-r2-pdm"
+    );
+    assert_eq!(
+        fixes(
             "grass.png",
             grass64(),
             &["subtype=complex_grass", "format=bc7"],
@@ -476,8 +486,10 @@ fn encoder_versions_come_from_the_encoders_crate() {
     );
     // Note NL4: bare names, compared by name. A 3.3 record's `<name>@sha256:<digest>` still matches by name.
     assert_eq!(v.bc7e_patch, Some("0001-exact-opaque-alpha"));
-    assert_eq!(v.bc7e_fixes, Some("bc7e-r1"));
-    assert_eq!(v.bc7e_fixes_routes, ["nm", "pdm", "std"]);
+    assert_eq!(
+        v.bc7e_fixes,
+        ["bc7e-r1-nm", "bc7e-r1-pdm", "bc7e-r1-std", "bc7e-r2-pdm"]
+    );
     // Note NN5: each Max BC6H route's full name; the writer, not `current`, puts them on a record.
     assert_eq!(
         (v.bc6h_max_ir, v.bc6h_max_hdr),
@@ -488,6 +500,7 @@ fn encoder_versions_come_from_the_encoders_crate() {
         (engine::encode::Bc7Route::Nm, "bc7e-r1-nm"),
         (engine::encode::Bc7Route::Pdm, "bc7e-r1-pdm"),
         (engine::encode::Bc7Route::Std, "bc7e-r1-std"),
+        (engine::encode::Bc7Route::PdmSigned, "bc7e-r2-pdm"),
     ] {
         assert_eq!(
             EncoderVersions::current(route).bc7e_fixes.as_deref(),

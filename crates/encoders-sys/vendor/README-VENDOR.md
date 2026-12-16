@@ -39,7 +39,7 @@ and the kernel uses no bc7e name.
 `SHA256SUMS` lists every file under this folder, hidden ones included, except itself. `tools/hash-vendor.ps1` writes
 it and `crates/encoders-sys/tests/vendor_manifest.rs` checks it both ways: a listed file missing or changed, an
 unlisted file, a path listed twice, a `patches/` path, a `.patch` file or a pristine `bc7enc_rdo/bc7e.ispc` fails, and
-so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for the three bc7e ABI markers and
+so does any file under `ispc-objs/` other than the five. `build.rs` checks the header for the four bc7e ABI markers and
 each object for the entry points the shim and the dispatcher call, and the shim checks that Intel's C++ structs
 (`ispctc/ispc_texcomp.h`) have ISPC's layout.
 A kernel change is judged by its encoded output on SSE2, AVX2 and AVX-512 (`SDC_TEST_AVX512=1`): the `encoders-sys`
@@ -48,24 +48,27 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 ## Frozen identities
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
-every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
-(`nm`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
-names of the BC6H refine routes the output's mips took, `+`-joined in-range first, each route named on its own
-(`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the outputs that took it.
+every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the output's route and the kernel revision that
+last changed that route's bytes: `nm`, `pdm` and `std` at `bc7e-r1`, and `bc7e-r2-pdm` for an opaque `rmaos` or generic
+data map at Max, which takes the signed partition estimate (Note PC4). `bc6h_max` is written and read only on a BC6H
+record encoded at Max (Note NN5, NN7): the names of the BC6H refine routes the output's mips took, `+`-joined in-range
+first, each route named on its own (`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the
+outputs that took it.
 
 ```text
 bc7e_patch = 0001-exact-opaque-alpha
-bc7e_fixes = bc7e-r1-<nm|pdm|std>
+bc7e_fixes = bc7e-r1-nm | bc7e-r1-pdm | bc7e-r1-std | bc7e-r2-pdm
 bc6h_max   = fork-bc6h-r1-ir | fork-bc6h-r1-hdr | fork-bc6h-r1-ir+fork-bc6h-r1-hdr
 ```
 
 Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
 cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
-`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
-a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode, and so does a Max BC6H record
-without `bc6h_max` or with another route name. `engine` `api::tests::records_compare_encoder_names_only` (the
-verdicts) and `tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold
-them as literals.
+`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest; a
+BC7 record whose `bc7e_fixes` name is of no known revision (`bc7e-r1-…`, `bc7e-r2-…`) reads as an older encode, and so
+do a Max record with the `bc7e-r1` name of a map that takes `bc7e-r2-pdm` now and a Max BC6H record without `bc6h_max`
+or with another route name. A known revision with a route it never had is stale. `engine`
+`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
+`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
 
 ## Object hash history
 
@@ -202,6 +205,19 @@ with ISPC 1.32.0 the same way; `encoders.obj` and the header did not change.
 | encoders_avx2.obj | 1,933,990 | 704f67035d7f6020b40eb605f7fa19616d8b77faba051b3e345ab4de9a713458 |
 | encoders_avx512skx.obj | 1,529,307 | e880b3c19250b53fcfeb119ca04496b758e686dcf62dcc69783702fdceb8c3e9 |
 | encoders_ispc.h | 8,193 | 3462e8913697f2d5fb11bcd1d950f6d163fc3490fdfdb15fb2f2a94061e6fb3e |
+
+bc7e-r2 ("BC7 patch history") rebuilt the same five files with ISPC 1.32.0 the same way, with a verify run giving five
+MATCH; `encoders.obj` did not change. Every `encoders-sys` pin passed unchanged on SSE2 (the explicit rows) and AVX2, and
+`level_identity`, `bc6h`, `bc6h_refine`, `bc7` and `target` on AVX-512 too; the engine goldens, `encode_versions`, `rdo`
+and `cs_max` passed on AVX2.
+
+| File under `ispc-objs/combined/` | Bytes (bc7e-r2) | SHA-256 (bc7e-r2) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,433,610 | 50a4fc5bbd748b0925a8008d20169080b89136b750010821c7684d4fa37e1b47 |
+| encoders_avx2.obj | 1,939,141 | ac5705397a0ec9d247ca26ca5f67fe157b97bd2b302969f807a686c0c1b73dc0 |
+| encoders_avx512skx.obj | 1,532,397 | 5c22661a6295d5b848ca02a90b78d174241b57f00ca7c4c2d56f2c13fbce8110 |
+| encoders_ispc.h | 8,203 | dfc36dd01acdd3709e5eb28b8c1b4c04b1e2266a41fa2f91628006545a2e99f8 |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
@@ -401,6 +417,22 @@ third header marker and in every object. Proof test: `tests/bc7.rs` `weighted_bl
 level, with the Data tolerance, the RGB guard and exact opaque each on and off, on every path); it failed when the shim
 passed block 0's tuple to every block, and when the estimators read the call's weights. Changes no
 existing output: `bc7e_compress_blocks` and the tuned call write the bytes they wrote before.
+
+bc7e-r2 "signed partition estimate" (2026-12-16, release 3.6.0) is an edit of `bc7e/bc7e.ispc` in place, marked
+`bc7e-r2`. `color_cell_compression_est` scores a subset on the line from the low to the high corner of its colour box,
+so where one channel rises as another falls it runs along the wrong diagonal and the right partition can miss the
+shortlist. The new `color_cell_compression_est_signed` is the same function except for the corners: it sums the channel
+covariances of the subset in `int32` (exact: at most 16 x 16 x 65,025), takes the channel with the widest range as the
+leader (ties to R, then G), and swaps the two endpoints of each channel whose covariance with the leader is below zero.
+With no such channel it is today's line. `bc7e_compress_block_params::m_unused4` became `m_signed_partitions` (the
+layout is unchanged); `estimate_partition_list` reads it for modes 0 to 3, so mode 7, blocks with alpha, and a level
+that tries one partition per mode (`estimate_partition`) never do. Every level clears it, and the shim sets it from tune
+slot 13 (`Bc7Tune::signed_partitions`), which the Rust wrapper refuses with perceptual on, with unequal R, G and B
+weights and through the weighted entry. The engine sets it on the route named `bc7e-r2-pdm` only (Note PC4), so the
+`bc7e-r1` names stand. `build.rs` requires the field as a fourth header marker. Proof tests, in `tests/bc7.rs`:
+`a_signed_estimate_finds_the_opposed_partition` and the hand-scored cases after it, `blocks_with_alpha_ignore_the_flag`
+and `the_flag_off_writes_the_plain_bytes`. With the flag the objects write the mip 0 payloads of the 3.6 trial on its 60
+tuning images (Intel, AVX2). With it off, no output changes.
 
 ## BC6H patch history
 

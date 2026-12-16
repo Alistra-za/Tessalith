@@ -440,6 +440,7 @@ fn the_zero_fix_leaves_a_block_already_at_zero() {
         weights: None,
         flat_tolerance: Some(encoders_sys::Bc7FlatTolerance::Data),
         exact_constants: Some(0b010),
+        signed_partitions: false,
     };
     for target in paths() {
         let mut kept = 0;

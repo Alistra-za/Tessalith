@@ -26,15 +26,16 @@ const BLOCK_TEXELS: usize = 16;
 const BC7_BLOCK_BYTES: usize = 16;
 
 mod a1;
-pub use a1::{a1_applies, route, route_at, A1Row, Bc7Route, A1_ADMITTED};
+pub(crate) use a1::unsigned_route_at;
+pub use a1::{route, route_at, A1Row, Bc7Route, A1_ADMITTED};
 
 #[derive(Debug, Clone, Default)]
 pub struct EncodeCtx {
     /// Stops an in-flight level at the next band boundary, or during the MaxPeak mip scan.
     pub cancel: Option<Arc<AtomicBool>>,
-    /// BC7 bands take per-block direction weights (Note NL): [`a1_applies`] of the job, decided once per file before
-    /// the mip loop. Off by default, so a profile-only caller encodes the stock route.
-    pub a1: bool,
+    /// [`route`] of the job, decided once per file before the mip loop: which kernel call BC7 bands make (Notes NL,
+    /// PC4). `Std` by default, so a profile-only caller encodes the stock route.
+    pub route: Bc7Route,
     /// The job writes alpha 0 on a complex `_m` (`ops::complex_alpha_zero` of the profile and the source); `false` keeps
     /// the profile-only route (Note NU2).
     pub alpha_zero: bool,
@@ -224,6 +225,7 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
             crate::config::Bc7FlatTolerance::Default => None,
             crate::config::Bc7FlatTolerance::Data => Some(encoders_sys::Bc7FlatTolerance::Data),
         },
+        signed_partitions: false,
     };
     (t != Bc7Tune::default()).then_some(t)
 }
@@ -249,14 +251,15 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
 /// block whose alpha still decodes above 0 ([`bc7_opaque_fix`]). A parallax-on `_m` whose source has no alpha
 /// takes the same route through `EncodeCtx::alpha_zero` (Note NU2).
 ///
-/// With `a1` (Note NL) each block takes its own direction weights ([`a1::tuple`]) through the weighted entry, with the
-/// band's tune minus its weights: an `alphaN` setting's N goes into the tuple's alpha weight instead.
+/// On route `Nm` (Note NL) each block takes its own direction weights ([`a1::tuple`]) through the weighted entry, with
+/// the band's tune minus its weights: an `alphaN` setting's N goes into the tuple's alpha weight instead. On `PdmSigned`
+/// (Note PC4) the band's tune also asks for the signed partition estimate.
 fn encode_bc7_band(
     b: &[[u8; 4]],
     o: &mut [u8],
     p: &Profile,
     level: Bc7Level,
-    a1: bool,
+    route: Bc7Route,
     alpha_zero: bool,
 ) {
     let e = &p.encoder;
@@ -269,11 +272,17 @@ fn encode_bc7_band(
         exact_opaque: p.alpha.exact_opaque || alpha_zero || crate::ops::complex_alpha_zero(p, true),
     };
     // Resolved once per band, before the 64-block calls.
-    let tune = bc7_tune(e);
+    let tune = match route {
+        Bc7Route::PdmSigned => Some(Bc7Tune {
+            signed_partitions: true,
+            ..bc7_tune(e).unwrap_or_default()
+        }),
+        Bc7Route::Nm | Bc7Route::Pdm | Bc7Route::Std => bc7_tune(e),
+    };
     let chunks = o
         .chunks_mut(BC7_BLOCKS_PER_CALL * BC7_BLOCK_BYTES)
         .zip(b.chunks(BC7_BLOCKS_PER_CALL * BLOCK_TEXELS));
-    if a1 {
+    if route == Bc7Route::Nm {
         let tune = Bc7Tune {
             weights: None,
             ..tune.unwrap_or_default()
@@ -298,10 +307,10 @@ fn encode_bc7_band(
     bc7_opaque_fix(o, b, zero_fix(p) || alpha_zero);
 }
 
-fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, a1: bool, alpha_zero: bool) {
+fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, route: Bc7Route, alpha_zero: bool) {
     let e = &p.encoder;
     match p.format {
-        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort), a1, alpha_zero),
+        Format::Bc7 => encode_bc7_band(b, o, p, bc7_level(e.effort), route, alpha_zero),
         f => {
             let bs = f.block_bytes().expect("block format");
             let max = e.bc45_search_radius == SearchRadius::Max;
@@ -482,7 +491,9 @@ pub fn encode_level(
     p: &Profile,
     ctx: &EncodeCtx,
 ) -> Result<Vec<u8>, Cancelled> {
-    encode_level_with(input, w, h, p, ctx.a1, ctx.alpha_zero, &|| ctx.cancelled())
+    encode_level_with(input, w, h, p, ctx.route, ctx.alpha_zero, &|| {
+        ctx.cancelled()
+    })
 }
 
 /// `encode_level` with the cancellation probe as a closure (called before each band and at the end).
@@ -491,7 +502,7 @@ fn encode_level_with(
     w: u32,
     h: u32,
     p: &Profile,
-    a1: bool,
+    route: Bc7Route,
     alpha_zero: bool,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<u8>, Cancelled> {
@@ -546,7 +557,7 @@ fn encode_level_with(
                 .zip(blocks.par_chunks(bw * BLOCK_TEXELS))
                 .filter(|_| go());
             let encode = |(o, b): (&mut [u8], &[[u8; 4]])| {
-                encode_band(b, o, p, a1, alpha_zero);
+                encode_band(b, o, p, route, alpha_zero);
             };
             match profile::capture() {
                 None => rows.for_each(encode),
@@ -1181,7 +1192,7 @@ fn guard_grass_corner(out: &mut [u8], blocks: &[[u8; 4]], w: u32, h: u32, p: &Pr
         blk,
         p,
         Bc7Level::Slowest,
-        false,
+        Bc7Route::Std,
         false,
     );
 }
@@ -1269,7 +1280,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let first_only = || calls.fetch_add(1, Ordering::Relaxed) == 0;
             assert_eq!(
-                encode_level_with(&input, 16, 16, &p, false, false, &first_only),
+                encode_level_with(&input, 16, 16, &p, Bc7Route::Std, false, &first_only),
                 Err(Cancelled),
                 "{fmt:?}"
             );
@@ -1280,7 +1291,7 @@ mod tests {
         let mut p = bc7_exact_profile();
         p.format = Format::Bc6hUf16;
         assert_eq!(
-            encode_level_with(&hdr, 8, 8, &p, false, false, &first_only),
+            encode_level_with(&hdr, 8, 8, &p, Bc7Route::Std, false, &first_only),
             Err(Cancelled)
         );
     }
@@ -1299,7 +1310,7 @@ mod tests {
             let calls = AtomicUsize::new(0);
             let cancel = || calls.fetch_add(1, Ordering::Relaxed) == stop_at;
             assert_eq!(
-                encode_level_with(&input, 8, 8, &p, false, false, &cancel),
+                encode_level_with(&input, 8, 8, &p, Bc7Route::Std, false, &cancel),
                 Err(Cancelled),
                 "probe {stop_at}"
             );
@@ -1370,7 +1381,7 @@ mod tests {
             .collect();
         let blocks = gather_blocks(&px, 4, 8);
         let mut out = vec![0u8; 32];
-        encode_band(&blocks, &mut out, &p, false, false);
+        encode_band(&blocks, &mut out, &p, Bc7Route::Std, false);
         let top = out[..16].to_vec();
         assert!(
             grass_corner_ok(&out[16..], 12),
@@ -1378,7 +1389,7 @@ mod tests {
         );
         // A red block in the corner's place decodes to (1, -1, -1): far from unit length.
         let red = gather_blocks(&[[255, 0, 0, 12]; 16], 4, 4);
-        encode_band(&red, &mut out[16..], &p, false, false);
+        encode_band(&red, &mut out[16..], &p, Bc7Route::Std, false);
         assert!(!grass_corner_ok(&out[16..], 12));
         guard_grass_corner(&mut out, &blocks, 4, 8, &p);
         assert!(grass_corner_ok(&out[16..], 12));
@@ -1399,8 +1410,8 @@ mod tests {
             .find_map(|block| {
                 let mut l5 = [0; 16];
                 let mut l6 = [0; 16];
-                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow, false, false);
-                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest, false, false);
+                encode_bc7_band(block, &mut l5, &p, Bc7Level::Veryslow, Bc7Route::Std, false);
+                encode_bc7_band(block, &mut l6, &p, Bc7Level::Slowest, Bc7Route::Std, false);
                 (!grass_corner_ok(&l5, 12) && l5 != l6).then_some((block, l5, l6))
             })
             .expect("the noisy block must fail the guard and distinguish L5 from L6");
@@ -1449,7 +1460,7 @@ mod tests {
 
     fn encode_blocks(b: &[[u8; 4]], p: &Profile) -> Vec<u8> {
         let mut out = vec![0u8; b.len() / BLOCK_TEXELS * p.format.block_bytes().unwrap()];
-        encode_band(b, &mut out, p, false, false);
+        encode_band(b, &mut out, p, Bc7Route::Std, false);
         out
     }
 

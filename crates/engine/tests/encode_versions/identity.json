@@ -111,6 +111,20 @@
     "subtype": "height",
     "width": 256
   },
+  "cov/textures/c/max_generic.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "7f1dde542cab8fd9c789a6fbf3862f41fc68989c74e7a1b15cd405bbcd3e27e8",
+    "subtype": "generic_data",
+    "width": 64
+  },
+  "cov/textures/c/max_rmaos.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "e904237f8cfa89ab74b8010645f350e7ce3f0e93f711c7b0abac2dd304a90d99",
+    "subtype": "rmaos",
+    "width": 64
+  },
   "cov/textures/c/npot_1000_bc1.dds": {
     "format": "Bc1 { srgb: false }",
     "height": 1024,

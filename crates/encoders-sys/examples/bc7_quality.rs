@@ -354,6 +354,7 @@ fn tune_of(s: &Setting) -> Option<Bc7Tune> {
         weights,
         flat_tolerance: s.flat,
         exact_constants,
+        signed_partitions: false,
     };
     (t != Bc7Tune::default()).then_some(t)
 }
@@ -1118,6 +1119,7 @@ mod tests {
                 weights,
                 flat_tolerance: flat,
                 exact_constants,
+                signed_partitions: false,
             })
         };
         let tune = |weights, flat| tune_x(weights, flat, None);

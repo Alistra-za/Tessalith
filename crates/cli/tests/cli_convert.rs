@@ -210,6 +210,47 @@ fn read_all(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 
 const DIFFUSE: [&str; 2] = ["--set", "subtype=diffuse"];
 
+/// Note PC4: `--set` of one file's effort reaches that file alone: it writes the signed encode, as under an effort set for
+/// every file, and its record names it. Catches a command that drops the file's scoped override.
+#[test]
+fn a_file_scoped_max_effort_writes_and_records_the_signed_route() {
+    let fx = Fx::new();
+    for name in ["c.png", "d.png"] {
+        // Two materials whose red rises as green falls, so the signed estimate picks other partitions.
+        ImageBuffer::from_fn(64, 64, |x, y| {
+            let k = (7 * x + 5 * y) % 16;
+            Rgb(if (x + 2 * y) % 10 < 5 {
+                [20 + 8 * k, 170 - 8 * k, 60].map(|c| c as u8)
+            } else {
+                [110 + 8 * k, 250 - 8 * k, 150 + 2 * k].map(|c| c as u8)
+            })
+        })
+        .save(fx.p(&format!("in/textures/a/{name}")))
+        .unwrap();
+    }
+    let data = ["--set", "subtype=generic_data"];
+    let one = [&data[..], &["--set", "file:c.png.encoder.effort=max"]].concat();
+    let all = [&data[..], &["--set", "encoder.effort=max"]].concat();
+    for (out, sets) in [("out", one), ("all", all)] {
+        let o = fx.convert_to(out, &sets);
+        assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    }
+    let dds = |rel: &str| std::fs::read(fx.p(rel)).unwrap();
+    let max = dds("all/textures/a/c.dds");
+    assert!(dds("out/textures/a/c.dds") == max, "the file is at Max");
+    assert!(dds("out/textures/a/d.dds") != max, "the other is not");
+    let records = engine::manifest::Manifest::at(&fx.p("out")).read().unwrap();
+    let seen = ["c", "d"].map(|n| {
+        let raw = &records[&format!("textures/a/{n}.dds")].raw;
+        let (effort, name) = (
+            &raw["profile"]["encoder"]["effort"],
+            &raw["encoders"]["bc7e_fixes"],
+        );
+        (effort.as_str().unwrap(), name.as_str().unwrap())
+    });
+    assert_eq!(seen, [("max", "bc7e-r2-pdm"), ("default", "bc7e-r1-std")]);
+}
+
 #[test]
 fn set_encoder_rdo_is_accepted_and_off_changes_nothing() {
     let fx = Fx::new();
