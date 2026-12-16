@@ -5,7 +5,8 @@ mod support;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::bottom::{problems, problems_builds, At, Level};
 use sdc_gui::model::bulk::MenuAction;
-use sdc_gui::model::pbr_export::export_blocks;
+use sdc_gui::model::known_paths::KnownPaths;
+use sdc_gui::model::pbr_export::{export_asks, export_blocks};
 use sdc_gui::model::sets::{view_builds, views, Missing, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
@@ -1072,9 +1073,8 @@ fn problems_rows_of_the_edited_set_change_after_partial() {
     assert!(!undecided(&m), "the partial removed the leaf's Decide row");
 }
 
-/// Note FL7: the first frame after a partial builds only the edited set's view again and carries the other views and the
-/// export blocks over. A rebuilt view holds a new `id` allocation; a carried one keeps its own.
-// shortcut: `export_asks` hands out copies, so a rebuild of the asks is not seen; count them if their build grows dear.
+/// Note FL7: the first frame after a partial builds only the edited set's view again and carries the other views, the
+/// export blocks and the asks over. A rebuilt view holds a new `id` allocation; a carried one keeps its own.
 #[test]
 fn problems_rebuild_after_partial_is_per_set() {
     const N: usize = 40;
@@ -1088,6 +1088,13 @@ fn problems_rebuild_after_partial_is_per_set() {
         .find(|s| item.set_key.as_ref() == Some(&s.key))
         .expect("rock's set")
         .clone();
+    // Only the rock can ask about its rename. Decided after the clones' item is read: PBR clones change the engine
+    // inputs, and then no partial is sent.
+    m.hold_plan_results = false;
+    m.decide(ROCK, Answer::Subtype(Subtype::PbrAlbedo));
+    m.set_json_value("landscape/rock01", "rename", Some(json!("rock09")));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
     for i in 0..N {
         let key = format!("big/s{i:05}.png");
         let mut it = item.clone();
@@ -1113,9 +1120,17 @@ fn problems_rebuild_after_partial_is_per_set() {
         let (partials, _full) = collect(&mut m, 1, 0);
         // Read after the last poll: a DDS thumbnail that lands in one drops the views.
         let _ = problems(&m);
-        let (before, blocks) = (ids(&m), export_blocks(&m));
+        let (before, blocks, asks) = (ids(&m), export_blocks(&m), export_asks(&m));
         assert!(before.len() > N);
         let (whole, lists) = (view_builds(&m), problems_builds(&m));
+        // Past `set_known`, so no revision moves: asks built from here on have one more row, carried ones do not.
+        let known = std::mem::replace(
+            &mut m.known,
+            Arc::new(KnownPaths {
+                textures: [("textures/dlc/landscape/rock01.dds".to_string(), 1u16)].into(),
+                ..Default::default()
+            }),
+        );
         for x in partials {
             m.handle_held(x);
         }
@@ -1134,6 +1149,11 @@ fn problems_rebuild_after_partial_is_per_set() {
             Arc::ptr_eq(&blocks, &export_blocks(&m)),
             "the export blocks were carried"
         );
+        assert_eq!(export_asks(&m), asks, "the asks were carried");
+        m.invalidate_views();
+        assert_ne!(export_asks(&m), asks, "premise: built asks differ");
+        m.known = known;
+        m.invalidate_views();
     }
 }
 
