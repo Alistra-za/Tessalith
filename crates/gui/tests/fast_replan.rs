@@ -5,12 +5,14 @@ mod support;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::bottom::{problems, problems_builds, At, Level};
 use sdc_gui::model::bulk::MenuAction;
+use sdc_gui::model::pbr_export::{export_asks, export_blocks};
 use sdc_gui::model::sets::{view_builds, views, Missing, SetView, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use sdc_gui::worker::WorkerMsg;
 use serde_json::json;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use support::*;
 
@@ -1070,23 +1072,16 @@ fn problems_rows_of_the_edited_set_change_after_partial() {
     assert!(!undecided(&m), "the partial removed the leaf's Decide row");
 }
 
-/// Note FL7: on a big project the first frame after a partial (the set views and Problems) costs a small part of the same frame after a full plan: the partial splices the scope sets' views into the cached
-/// ones and carries the export blocks and asks over, so nothing rebuilds all sets. The name is the brief's; the test
-/// measures that reuse (a ratio, as `rename_scale.rs`, not milliseconds).
-#[test]
-fn problems_rebuild_after_partial_is_per_set() {
-    const N: usize = 4000;
-    let d = tempfile::tempdir().unwrap();
-    let mut m = open(d.path(), |_| {});
-    // N more single-texture sets, each a clone of the rock's diffuse under its own key, set and output.
-    let item = m.item(ROCK).expect("rock").clone();
+/// Adds `n` single-texture sets to the model, each a clone of `of`'s item under its own key, set and output.
+fn add_copies(m: &mut AppModel, of: &str, n: usize) {
+    let item = m.item(of).expect("the item").clone();
     let set = m
         .sets
         .iter()
         .find(|s| item.set_key.as_ref() == Some(&s.key))
-        .expect("rock's set")
+        .expect("its set")
         .clone();
-    for i in 0..N {
+    for i in 0..n {
         let key = format!("big/s{i:05}.png");
         let mut it = item.clone();
         it.key.clone_from(&key);
@@ -1100,6 +1095,74 @@ fn problems_rebuild_after_partial_is_per_set() {
     }
     m.items.sort_by_cached_key(|i| i.key.to_lowercase());
     m.invalidate_views();
+}
+
+/// Note FL7: the first frame after a partial builds only the edited set's view again and carries the other views, the
+/// export blocks and the asks over. A rebuilt view holds a new `id` allocation; a carried one keeps its own.
+#[test]
+fn problems_rebuild_after_partial_is_per_set() {
+    const N: usize = 40;
+    const OTHER: &str = "dlc/landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| colour(&root.join(OTHER), 90));
+    m.hold_plan_results = false;
+    m.decide(ROCK, Answer::Subtype(Subtype::PbrAlbedo));
+    m.set_json_value("landscape/rock01", "rename", Some(json!("rock09")));
+    m.decide(OTHER, Answer::Subtype(Subtype::Normal));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    add_copies(&mut m, LEAF, N);
+    let ids = |m: &AppModel| -> Vec<(String, *const u8)> {
+        views(m)
+            .iter()
+            .map(|v| (v.id.clone(), v.id.as_ptr()))
+            .collect()
+    };
+    // As a diffuse OTHER's output is `rock01`, the name the renamed rock asks about; as a normal it is `rock01_n`. So
+    // each partial changes what the asks would say if they were built again.
+    for st in [Subtype::Diffuse, Subtype::Normal] {
+        m.decide(OTHER, Answer::Subtype(st));
+        let (partials, _full) = collect(&mut m, 1, 0);
+        // Read after the last poll: a DDS thumbnail that lands in one drops the views.
+        assert!(!problems(&m).is_empty());
+        let (before, blocks, asks) = (ids(&m), export_blocks(&m), export_asks(&m));
+        assert!(before.len() > N);
+        let (whole, lists) = (view_builds(&m), problems_builds(&m));
+        for x in partials {
+            m.handle_held(x);
+        }
+        let landed = m.item(OTHER).and_then(|i| i.job.as_ref());
+        assert_eq!(landed.map(|j| j.profile.subtype), Some(st), "it landed");
+        assert!(!problems(&m).is_empty());
+        assert_eq!(problems_builds(&m), lists + 1, "the list was built");
+        assert_eq!(view_builds(&m), whole, "no whole build of the views");
+        let after = ids(&m);
+        let rebuilt: Vec<&str> = after
+            .iter()
+            .filter(|v| !before.contains(v))
+            .map(|v| v.0.as_str())
+            .collect();
+        assert_eq!(rebuilt, ["dlc/landscape/rock01"], "only the edited set");
+        assert!(
+            Arc::ptr_eq(&blocks, &export_blocks(&m)),
+            "the export blocks were carried"
+        );
+        assert_eq!(export_asks(&m), asks, "the asks were carried");
+        m.invalidate_views();
+        assert_ne!(export_asks(&m), asks, "premise: built asks differ");
+    }
+}
+
+/// Note FL7: on a big project the first frame after a partial (the set views and Problems) costs under a tenth of the
+/// same frame after a full plan. A ratio, but of wall-clock times, so a busy machine can fail it;
+/// `problems_rebuild_after_partial_is_per_set` checks the reuse itself.
+#[test]
+#[ignore = "timing; run alone on a quiet machine"]
+fn the_frame_after_a_partial_costs_a_tenth_of_a_full_plans() {
+    const N: usize = 4000;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    add_copies(&mut m, ROCK, N);
     // What a frame reads that a plan invalidates: the Sets column's views and Problems (which reads the export blocks
     // and asks).
     let frame = |m: &AppModel| {

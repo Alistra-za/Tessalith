@@ -1565,7 +1565,7 @@ fn a_block_just_added_takes_a_mapped_row_before_the_plan_lands() {
     );
 }
 
-/// Parks the partial and the full plan a `[files]` edit starts, lands the partial (`apply_partial`), then the full plan.
+/// Parks the partial and the full plan a `[files]` edit starts (an older edit's partial can land late), lands the partial (`apply_partial`), then the full plan.
 /// `note` is the status line's start before; it must lead after each.
 fn note_survives_the_partial_and_the_full_plan(m: &mut AppModel, note: &str, st: Subtype) {
     use sdc_gui::worker::WorkerMsg;
@@ -1573,24 +1573,28 @@ fn note_survives_the_partial_and_the_full_plan(m: &mut AppModel, note: &str, st:
     m.hold_plan_results = true;
     m.decide("landscape/odd.png", Answer::Subtype(st));
     let end = Instant::now() + Duration::from_secs(60);
-    let (mut partials, mut full) = (vec![], vec![]);
-    while partials.is_empty() || full.is_empty() {
+    let mut got = vec![];
+    loop {
         m.poll();
-        for x in m.take_held() {
-            if matches!(x, WorkerMsg::Partial { .. }) {
-                partials.push(x);
-            } else {
-                full.push(x);
-            }
+        got.extend(m.take_held());
+        let partial = got
+            .iter()
+            .any(|x| matches!(x, WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq));
+        let planned = got.iter().any(
+            |x| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == m.generation()),
+        );
+        if partial && planned {
+            break;
         }
         assert!(
             Instant::now() < end,
-            "plan messages did not arrive: {} partial, {} full",
-            partials.len(),
-            full.len()
+            "plan messages did not arrive: partial {partial}, full {planned}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    let (partials, full): (Vec<_>, Vec<_>) = got
+        .into_iter()
+        .partition(|x| matches!(x, WorkerMsg::Partial { .. }));
     let applied = m.applied_seq;
     for x in partials {
         m.handle_held(x);

@@ -935,6 +935,17 @@ fn meshes_harness(m: MeshesModel) -> MeshesHarness {
         )
 }
 
+/// Draws until no read is out, then once more: a Controllers read that lands between the lookup of a button and the
+/// click's first frame moves the button away from the click. The rows are polled here because the shapes column does not.
+fn reads_landed(h: &mut MeshesHarness) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while h.state_mut().poll_rows() | h.state_mut().poll_card_ctrls() {
+        assert!(std::time::Instant::now() < end, "a read never landed");
+        h.step();
+    }
+    h.run();
+}
+
 /// Clicks the first button whose name contains `part` and lets the popup draw.
 fn open_browse(h: &mut MeshesHarness, part: &str) {
     h.query_all_by_label_contains(part)
@@ -949,7 +960,7 @@ fn open_browse(h: &mut MeshesHarness, part: &str) {
 fn every_input_has_a_name_in_the_meshes_view() {
     let (_d, m) = scanned_meshes();
     let mut h = meshes_harness(m);
-    h.run();
+    reads_landed(&mut h);
     audit_names(&h, "meshes view");
     // The mod filter, and the filter box inside its open list.
     h.get_by_role_and_label(Role::ComboBox, "Mod filter")
@@ -970,7 +981,7 @@ fn every_input_has_a_name_in_the_meshes_view() {
     skin.shader_type = Some(5);
     skin.name = Some("Body".into());
     m.shapes.push(skin);
-    h.run();
+    reads_landed(&mut h);
     open_browse(&mut h, "Browse for the ");
     h.get_by_role_and_label(Role::TextInput, "Filter textures");
     audit_names(&h, "meshes skin browse popup");
@@ -978,7 +989,7 @@ fn every_input_has_a_name_in_the_meshes_view() {
     h.run();
     // Edit swaps the list for the edit model's cards and the edit panel; a slot's Browse has its own filter.
     h.state_mut().open_edit();
-    h.run();
+    reads_landed(&mut h);
     h.get_by_label_contains("Select shape #0").click();
     h.run();
     h.run();
