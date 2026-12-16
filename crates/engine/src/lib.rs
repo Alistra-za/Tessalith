@@ -26,8 +26,6 @@ pub mod grass;
 pub mod group;
 pub mod helper;
 pub use texcore::image;
-#[cfg(test)]
-mod kaiser_timing;
 pub use texcore::load;
 pub mod manifest;
 pub(crate) mod migrate;
