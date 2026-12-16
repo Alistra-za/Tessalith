@@ -5979,3 +5979,58 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
         );
     }
 }
+
+/// Review 9b-1 (Note PB9): the step that takes a displaced normal out of its locked set judges it by the set it is in
+/// afterwards, right away: no later edit may come before a save.
+#[test]
+fn a_displaced_normal_takes_the_lock_of_the_set_a_step_puts_it_in() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    const SECOND: &str = "pbr/z_n.png";
+    type Step = fn(&mut AppModel);
+    let steps: [(&str, bool, Step); 5] = [
+        ("a Move into an unlocked set", false, |m| {
+            let moved = m.drop_choice(SECOND, "armor/steel", DropChoice::Move);
+            assert_eq!(moved, DropOutcome::Joined);
+        }),
+        ("a Remove", false, |m| {
+            m.remove_member("pbr/iron", SECOND).unwrap()
+        }),
+        ("Delete set", false, |m| assert!(m.delete_set("pbr/iron"))),
+        ("a Move into a locked set", true, |m| {
+            m.edit_docs("Move", None, true, |_, s| {
+                s.add_member("armor/bronze", SECOND)
+            })
+        }),
+        ("a Rename, which keeps the lock", true, |m| {
+            m.rename_set("pbr/iron", "pbr/ferrum").unwrap()
+        }),
+    ];
+    let (mut got, mut want) = (vec![], vec![]);
+    for (what, kept, step) in steps {
+        let d = tempfile::tempdir().unwrap();
+        open_slot_files(d.path());
+        let t = d.path().join("textures");
+        bumpy_n(&t.join(SECOND));
+        std::fs::copy(t.join("armor/steel.png"), t.join("armor/bronze.png")).unwrap();
+        let mut m = open_saved_share(
+            d.path(),
+            &format!("[files.'{SECOND}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n"),
+            &format!(
+                "[project]\nauto_data = ['{SECOND}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\nadd = ['{SECOND}']\nlock = ['slot2']\n[[sets]]\nid = 'armor/bronze'\nlock = ['slot2']\n"
+            ),
+        );
+        settle(&mut m);
+        assert!(m.slot_locked("pbr/iron", 2) && m.slot_locked("armor/bronze", 2));
+        assert_eq!(auto_data(&m), [SECOND], "premise");
+        step(&mut m);
+        let state = |m: &AppModel| {
+            let data = held(m, SECOND, "alpha.policy") == Some(json!("data"));
+            (data, auto_data(m) == [SECOND])
+        };
+        let in_the_step = state(&m);
+        settle(&mut m);
+        got.push((what, in_the_step, state(&m)));
+        want.push((what, (kept, kept), (kept, kept)));
+    }
+    assert_eq!(got, want, "(data, listed) in the step, and after its plan");
+}
