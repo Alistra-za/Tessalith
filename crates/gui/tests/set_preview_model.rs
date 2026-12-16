@@ -2983,15 +2983,12 @@ fn settled(t: &mut Live, path: &str, drawn: &mut Drawn) {
         };
         for c in cmds {
             match c {
-                V3Cmd::LoadBuiltin { id, .. } => {
+                V3Cmd::LoadBuiltin { id, textures, .. } => {
                     t.s.v3.handle(V3Reply::Loaded {
                         id,
                         report: Default::default(),
                         bounds: None,
                     });
-                    let Some(Content::Builtin { textures, .. }) = t.s.v3.content() else {
-                        panic!("{:?}", t.s.v3.content())
-                    };
                     let Some(FileSource::Memory { bytes, .. }) = textures.get(path) else {
                         panic!("{path}: {:?}", textures.get(path))
                     };
@@ -3062,13 +3059,20 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
             }
             let job = t.m.item(N).unwrap().job.as_ref().unwrap();
             assert_eq!(job.profile.format, format, "premise, fast: {fast}");
-            // Both copies were sent already: a flip only shows the other one.
+            assert!(
+                drawn.held.iter().all(Option::is_some),
+                "both copies are sent before a flip, {format:?}, fast: {fast}"
+            );
             for mode in [PreviewMode::Source, PreviewMode::Encoded] {
                 t.s.set_mode(mode);
+                let what = format!("{mode:?}, {format:?}, fast: {fast}");
                 for c in drain(&t) {
+                    assert!(
+                        !matches!(&c, V3Cmd::SwapTexture { path: p, .. } if *p == path),
+                        "a flip only shows the other copy, {what}"
+                    );
                     drawn.take(&path, c);
                 }
-                let what = format!("{mode:?}, {format:?}, fast: {fast}");
                 let shown = variant_of(mode);
                 assert_eq!(drawn.active, shown, "{what}");
                 let e = t.s.enc.members[&SlotKind::Normal].state.shown().unwrap();
