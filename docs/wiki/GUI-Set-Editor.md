@@ -33,7 +33,7 @@ One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A fi
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 
-**Size** is the size written. Its list holds the texture's own size and its half, quarter and eighth, each size once; a written size outside those steps is listed too. A pick sets [**Resize** and **Relative to**](GUI-Texture-Panel.md#resize-and-size-floor) (the texture itself) in one undo step, and **↺** clears both. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4,PA4 -->
+**Size** is the size written. Its list holds the texture's own size and its half, quarter and eighth, each size once; a written size outside those steps is listed too. A pick sets [**Resize** and **Relative to**](GUI-Texture-Panel.md#resize-and-size-floor) (the texture itself) in one undo step, and **↺** clears both. It's greyed when a `[files]` table that also matches another texture decides the size. **Format** shows the format and its space, with the full text on hover, and lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4,PA4,PA6 -->
 
 When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file.
 

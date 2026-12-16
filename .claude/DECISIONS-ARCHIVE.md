@@ -2264,6 +2264,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LM, 2026-11-22)
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   1. **Arrow keys in menus** (`containers/menu.rs:233-288`). In a menu of buttons Up and Down move between the entries and Enter picks one; the menu stays open after that Enter. In a menu that starts with a filter box, Down focuses the box and every arrow key then stays in it, because a TextEdit takes both arrow axes (`widgets/text_edit/builder.rs:148-151`); the rows are reached by typing and a click, and a click on a row still picks it and closes the menu. Tests `popups::arrow_keys_and_typing_stay_in_the_input_name_filter` and `egui_gotchas::arrow_keys_stay_in_a_menus_filter_box`.
 
+ARCHIVED (wording before the edit; superseded in part by Note PA, 2026-12-15)
+  - **Tests.** `look::tests::{widget_visuals_are_036s_in_both_themes, the_widgets_keep_their_036_sizes, a_focused_text_edit_and_a_checkbox_paint_as_in_036, a_drag_past_the_end_of_a_thin_scroll_list_stops_at_the_edge}` (all four fail with the pin stubbed), `header_layout::the_header_is_one_row_from_1280`, `slot_alpha::alpha_w_fits_the_longest_label`, `look_036::{a_combo_beside_a_button_sits_as_on_036, a_long_combo_value_in_a_grid_cell_stays_on_one_line_as_on_036, the_set_editors_long_format_combo_is_one_line, a_submenu_entry_ends_in_036s_arrow_glyph}` (each fails without its helper) and the two source scans `look::tests::{every_combo_box_is_shown_through_show_ui_036, every_menu_button_goes_through_menu_button_036}`.
+
 ## Note JY — Export, Review, header and start (review E 3c; controller for the owner, 2026-11-16)
 
 ARCHIVED (wording before the edit; superseded in part by Note LC, 2026-11-20)
@@ -3023,3 +3026,6 @@ ARCHIVED (wording before the edit; superseded in part by Note PA, 2026-12-15)
 
 ARCHIVED (wording before the edit; the Meshes tab took the names, 2026-12-15)
 - **NZ6 Slot 8 of a PBR set is "Subsurface / Coat diffuse (slot 8)" (owner),** empty or filled, as slot 7 names its two maps. A `_coat` file keeps "Coat colour + strength", and Advanced Skin and vanilla sets keep "Subsurface _s". An Advanced Skin set that writes no PGPatcher entry (its diffuse is a `skin_albedo`) has NZ5's slot 3 and this slot 8 in Slot commands too; its other slots keep the Meshes tab's names there. The Meshes tab's names (`nif_edit.rs`, NIF team) are unchanged: "Emissive / Skin" and "Subsurface".
+
+ARCHIVED (wording before the edit; superseded in part by Note PA, 2026-12-15)
+- **NZ2 One uncompressed colour format per texture (owner: "only show the relevant uncompressed format").** The same two pickers offer RGB8 or RGBA8, not both (`fields::uncompressed_colour`): RGB8 where it loses nothing, which is when the alpha is gone before the encode (`policy::alpha_gone`, the rule of FMT-RGB8-ALPHA and FM39) and no swizzle or helper fills it (NZ1), the tag is not sRGB and the header is not `dx10` (RGB8 has neither form, FM38); RGBA8 elsewhere. A source not read yet counts as alpha kept, under `remove` too. The current format stays listed, unmarked, so a stored RGBA8 shows beside RGB8. This is an offer, not validity: the engine, the CLI, `format_rule::allowed`, the write guard and the bulk and Presets lists are unchanged. R8, RG8, RGBA16F and BC6H keep their own rules.
