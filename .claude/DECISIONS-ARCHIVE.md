@@ -271,6 +271,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   - **Suggested fills** keep Ruling 7: one whose helper is not the target's size is skipped ("sizes differ"), so an existing project never gains a fill. Only an assigned fill is resized (`FillCandidate::resized`; `apply_fill` enlarges the smaller of the two, so a helper larger than its target makes the colour texture write at the helper's size (the colour is interpolated plain, since the fill replaces its alpha; test `helper_fill_run::assigned_helper_of_another_size_is_resized`), and a suggested fill whose sizes drifted since planning still fails "size changed since planning").
 
+ARCHIVED (FM44, wording before the edit; superseded in part by Note NZ, 2026-12-15)
+  - **No reference.** `resize = "none"` reads no reference and adds no code, so the compact BC1 colour rules' `resize = "none"` still means full size. A map whose own slot is the named slot is treated as `self`, with no code (controller ruling T28B-c: a slot-1 map "relative to slot1" is the flat half the owner asked for). A set with no map in the slot, more than one, or one whose size cannot be read falls back to `self` (a kept `.dds` diffuse counts as the slot-1 map, NS19): `resize` applies to the map's own size, still stopped by the floor, and the map gets **`RESIZE-NO-REFERENCE`** (Info, data `{slot, maps}`, "…so this map was resized from its own size"). Controller ruling T28B-f: the compact presets must keep shrinking lone maps as 1.x did; the relative rule only protects a map that has a reference to compare with.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
