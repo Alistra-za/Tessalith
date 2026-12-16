@@ -941,7 +941,6 @@ fn reads_landed(h: &mut MeshesHarness) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while h.state_mut().poll_rows() | h.state_mut().poll_card_ctrls() {
         assert!(std::time::Instant::now() < end, "a read never landed");
-        std::thread::sleep(std::time::Duration::from_millis(5));
         h.step();
     }
     h.run();
