@@ -10,7 +10,7 @@
 //! Note row.
 use super::bottom::{problems, At, Fix};
 use super::normal_follow::tangent;
-use super::sets::{lock_refusal, own_fills, views, SetView, SlotFill, SlotKind};
+use super::sets::{lock_refusal, own_fills, slot_of, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
@@ -24,10 +24,11 @@ use std::sync::Arc;
 
 /// From the views (rebuilt when the sets document changed) and the last plan, by folded set id: the sets shown
 /// (`known`), each set's automatic shader (a chosen one is read from the documents), its own Normal-slot file before
-/// any borrow (`own_n`, the set resolver's own fills, N8-b), those with a locked owning slot, the files with no job
-/// or a kept DDS (`inert`), the files the last plan planned `data` (review 1 Minor 7), the files whose analysis is known and
-/// whose alpha does not vary (`flat`, N-39), the sets whose view holds no file (`memberless`), those of them read
-/// while no plan is out (`empty`, N-40), and whether a plan is out (`plan_out`).
+/// any borrow (`own_n`, the set resolver's own fills, N8-b), every normal of a set whose slot 2 is locked (`locked`,
+/// Note PB9: those the slot does not show too), the files with no job or a kept DDS (`inert`), the files the last plan
+/// planned `data` (review 1 Minor 7), the files whose analysis is known and whose alpha does not vary (`flat`, N-39),
+/// the sets whose view holds no file (`memberless`), those of them read while no plan is out (`empty`, N-40), and
+/// whether a plan is out (`plan_out`).
 #[derive(Default)]
 pub(super) struct Facts {
     plan_out: bool,
@@ -66,11 +67,12 @@ pub(super) fn facts(m: &AppModel) -> Facts {
         {
             f.auto.insert(id.clone(), p.shader);
         }
+        if v.locks.contains(&2) {
+            let normal = |k: &&String| m.item(k).and_then(slot_of) == Some(SlotKind::Normal);
+            f.locked.extend(v.members.iter().filter(normal).cloned());
+        }
         // N8-b: the set's own file, not the displayed slot, which shows a borrow line in place of it.
         if let Some(SlotFill::Own { item }) = own_fills(m, &v.members).get(&SlotKind::Normal) {
-            if v.locks.contains(&2) {
-                f.locked.insert(item.clone());
-            }
             match m
                 .item(item)
                 .filter(|i| !i.kept_dds())

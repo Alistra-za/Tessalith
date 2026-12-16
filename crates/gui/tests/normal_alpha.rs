@@ -5927,3 +5927,40 @@ fn a_bulk_data_pick_claims_every_listed_normal_at_once() {
     let (few, many) = (bulk_data_pick(40), bulk_data_pick(400));
     assert_eq!(few, many, "auto_data reads for 40 and for 400 normals");
 }
+
+/// Note PB9 (fix b): `pbr/iron` holds two normals, and the second, which no slot shows, is listed. With slot 2 locked
+/// an unrelated edit leaves its `data` and its entry alone; without the lock the same edit clears both.
+#[test]
+fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
+    const SECOND: &str = "pbr/z_n.png";
+    for locked in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        open_slot_files(d.path());
+        bumpy_n(&d.path().join("textures").join(SECOND));
+        let lock = if locked { "lock = ['slot2']\n" } else { "" };
+        let mut m = open_saved_share(
+            d.path(),
+            &format!("[files.'{SECOND}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n"),
+            &format!(
+                "[project]\nauto_data = ['{SECOND}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\nadd = ['{SECOND}']\n{lock}"
+            ),
+        );
+        settle(&mut m);
+        assert_eq!(m.slot_locked("pbr/iron", 2), locked, "premise");
+        assert_eq!(normal_owner(&m, "pbr/iron").as_deref(), Some(IRON_N));
+        let sets = sdc_gui::model::sets::set_views(&m);
+        let iron = sets.iter().find(|v| v.id == "pbr/iron").unwrap();
+        assert!(iron.members.iter().any(|k| k == SECOND), "premise");
+        assert_eq!(auto_data(&m), [SECOND], "premise");
+        m.edit_docs("Unrelated", None, true, |_, s| {
+            s.create_set("armor/unrelated")
+        });
+        settle(&mut m);
+        assert_eq!(
+            held(&m, SECOND, "alpha.policy"),
+            locked.then(|| json!("data")),
+            "locked: {locked}"
+        );
+        assert_eq!(auto_data(&m).len(), usize::from(locked), "locked: {locked}");
+    }
+}
