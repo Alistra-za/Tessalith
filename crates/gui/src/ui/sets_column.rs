@@ -4188,7 +4188,13 @@ fn choose(model: &mut AppModel, item: String, set: String, c: DropChoice) -> Opt
 pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     if !matches!(st.pending, Some(Pending::Choice { .. })) {
         st.choice_options = None;
-    } else if model.dialog.is_some() {
+    }
+    if model.dialog.is_some()
+        && matches!(
+            st.pending,
+            Some(Pending::Choice { .. } | Pending::Refused(_))
+        )
+    {
         // The foreground dialog draws later this frame. Leave its input (including Escape) for it.
         return;
     }

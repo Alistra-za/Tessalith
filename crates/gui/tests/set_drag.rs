@@ -3223,3 +3223,40 @@ fn a_refused_chip_drop_outlives_the_plan_that_lands_next() {
     refused_in_the_dialog(&h, why);
     assert_eq!(documents(&h.state().0), before);
 }
+
+/// Review 9a-6: a plan that fails between a refusal and its first frame has its own dialog. One dialog shows at a time:
+/// the error first, and the refusal once it is closed.
+#[test]
+fn a_refusal_waits_until_the_error_dialog_closes() {
+    use sdc_gui::model::Dialog;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()));
+    h.run();
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(m.full_plan_pending(), "premise");
+    let why = "Tessalith is still planning. Try again in a moment.";
+    h.state_mut().1.drops.pending = Some(Pending::Refused(why.into()));
+    let m = &mut h.state_mut().0;
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    assert!(matches!(m.dialog, Some(Dialog::Error(_))), "premise");
+    h.run();
+    h.get_by_label("Error");
+    assert!(h.query_by_label("Can't do that").is_none());
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().0.dialog.is_none());
+    assert!(h.query_by_label("Error").is_none());
+    refused_in_the_dialog(&h, why);
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().1.drops.pending, None);
+}
