@@ -955,8 +955,9 @@ fn a_choice_the_read_only_project_refuses_logs_nothing() {
     assert!(new_set_lines(&m, before).is_empty());
 }
 
-/// The plan results parked by `hold_plan_results`, once the current generation's full plan is among them.
-fn parked(m: &mut AppModel) -> Vec<sdc_gui::worker::WorkerMsg> {
+/// The plan results parked by `hold_plan_results`, once the current generation's full plan is among them, and the
+/// partial of edit `partial` when given: two threads send the two, in either order.
+fn parked(m: &mut AppModel, partial: Option<u64>) -> Vec<sdc_gui::worker::WorkerMsg> {
     use sdc_gui::worker::WorkerMsg;
     let mut got = vec![];
     let end = std::time::Instant::now() + Duration::from_secs(60);
@@ -964,39 +965,35 @@ fn parked(m: &mut AppModel) -> Vec<sdc_gui::worker::WorkerMsg> {
         m.poll();
         got.extend(m.take_held());
         let generation = m.generation();
-        if got
+        let planned = got
             .iter()
-            .any(|x| matches!(x, WorkerMsg::Planned { generation: g, .. } if *g == generation))
-        {
+            .any(|x| matches!(x, WorkerMsg::Planned { generation: g, .. } if *g == generation));
+        let partial = partial.is_none_or(|p| {
+            got.iter()
+                .any(|x| matches!(x, WorkerMsg::Partial { seq, .. } if *seq == p))
+        });
+        if planned && partial {
             return got;
         }
-        assert!(std::time::Instant::now() < end, "no plan result parked");
+        assert!(
+            std::time::Instant::now() < end,
+            "parked: full plan {planned}, partial {partial}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
 
-/// `parked` until this edit's partial is there too, as (partials, the rest). The partial and the full plan come from two
-/// threads, in either order.
+/// `parked` with this edit's partial, as (partials, the rest).
 fn parked_with_partial(
     m: &mut AppModel,
 ) -> (
     Vec<sdc_gui::worker::WorkerMsg>,
     Vec<sdc_gui::worker::WorkerMsg>,
 ) {
-    use sdc_gui::worker::WorkerMsg;
-    let mut got = parked(m);
-    let end = std::time::Instant::now() + Duration::from_secs(60);
-    while !got
-        .iter()
-        .any(|x| matches!(x, WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq))
-    {
-        assert!(std::time::Instant::now() < end, "no partial parked");
-        std::thread::sleep(Duration::from_millis(10));
-        m.poll();
-        got.extend(m.take_held());
-    }
-    got.into_iter()
-        .partition(|x| matches!(x, WorkerMsg::Partial { .. }))
+    let seq = m.edit_seq;
+    parked(m, Some(seq))
+        .into_iter()
+        .partition(|x| matches!(x, sdc_gui::worker::WorkerMsg::Partial { .. }))
 }
 
 #[test]
@@ -1053,7 +1050,7 @@ fn a_failed_plan_drops_the_queued_choice() {
     m.hold_plan_results = true;
     m.decide(&key, Answer::Subtype(Subtype::Diffuse));
     let generation = m.generation();
-    parked(&mut m);
+    parked(&mut m, None);
     m.hold_plan_results = false;
     m.sender()
         .send(WorkerMsg::Planned {
@@ -1095,6 +1092,15 @@ fn a_cancelled_open_drops_the_queued_choice() {
 
 #[test]
 fn the_final_plan_announces_once_after_a_partial_and_an_intermediate_plan() {
+    final_plan_announces_once(false);
+}
+
+#[test]
+fn the_final_plan_announces_once_when_the_partial_lands_after_the_intermediate_plan() {
+    final_plan_announces_once(true);
+}
+
+fn final_plan_announces_once(full_first: bool) {
     let d = tempfile::tempdir().unwrap();
     use sdc_gui::worker::WorkerMsg;
     let mut m = lone(d.path(), &["actors/teeth_albedo2.png"]);
@@ -1117,7 +1123,11 @@ fn the_final_plan_announces_once_after_a_partial_and_an_intermediate_plan() {
     m.decide(&key, Answer::Subtype(Subtype::PbrAlbedo));
     let (partials, full) = parked_with_partial(&mut m);
     let first_generation = m.generation();
-    for x in partials.into_iter().chain(full) {
+    let (first, second) = match full_first {
+        true => (full, partials),
+        false => (partials, full),
+    };
+    for x in first.into_iter().chain(second) {
         let planned = matches!(x, WorkerMsg::Planned { .. });
         m.handle_held(x);
         let lines = new_set_lines(&m, before);
@@ -1131,7 +1141,7 @@ fn the_final_plan_announces_once_after_a_partial_and_an_intermediate_plan() {
         }
     }
     // The follow-up plan is the final one.
-    let last = parked(&mut m);
+    let last = parked(&mut m, None);
     m.hold_plan_results = false;
     let generation = m.generation();
     for x in last {
