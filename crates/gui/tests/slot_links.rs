@@ -5240,3 +5240,45 @@ fn the_no_entry_sentence_names_no_record_for_a_slot_the_fill_pass_skips() {
     }
     assert!(wrong.is_empty(), "a record is named for: {wrong:?}");
 }
+
+/// The slot row titled `title`: its thumbnail, and its own label beside it. `slot_rect` alone also finds a set's chip
+/// of that name.
+fn titled_row(h: &Harness<'static, AppModel>, title: &str) {
+    let row = h.get_by_label(&format!("{title} thumbnail")).rect();
+    let on_row = h
+        .query_all_by_role_and_label(egui::accesskit::Role::Label, title)
+        .any(|n| (n.rect().center().y - row.center().y).abs() < ROW_REACH);
+    assert!(on_row, "no label {title:?} on its thumbnail's row");
+}
+
+/// Review SN6 (Note PA7): a Diffuse row linked to a Complex grass texture is named as that texture is in its own set's
+/// row.
+#[test]
+fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
+    const TUFT: &str = "arch/tuft.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[("tuft.png", [60, 120, 40], Subtype::Diffuse)]);
+    m.set_shader("arch/tuft", Some(Shader::ComplexGrass));
+    settle(&mut m);
+    let view = |m: &AppModel, id: &str| views(m).iter().find(|v| v.id == id).unwrap().clone();
+    assert_eq!(
+        view(&m, "arch/tuft").row_title(SlotKind::Diffuse, &SlotShown::Own { item: TUFT }),
+        "Complex grass",
+        "premise"
+    );
+    m.run_menu(MenuAction::SlotLink {
+        set: LEAF.into(),
+        n: 1,
+        item: TUFT.into(),
+    });
+    settle(&mut m);
+    assert_eq!(
+        view(&m, LEAF).linked[&1].item.as_deref(),
+        Some(TUFT),
+        "premise"
+    );
+    select_set(&mut m, LEAF);
+    let h = harness(m);
+    titled_row(&h, "Complex grass");
+    h.get_by_label("Unlink Diffuse");
+}

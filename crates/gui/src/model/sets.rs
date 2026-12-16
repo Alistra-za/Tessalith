@@ -926,12 +926,22 @@ impl SetView {
         card_title(slot, key, shader, self.slot_names())
     }
 
-    /// `SlotLink::title`: the row `row` linked to `source`, the item that writes the path when that fills a slot. A
-    /// source pack names slot 6 itself (RMAOS or RFAOS), whatever this set's own is (Note PA7).
-    pub(super) fn link_title(&self, row: SlotKind, source: Option<&TextureItem>) -> &'static str {
+    /// `SlotLink::title`: the row `row` linked to `source`, the item that writes the path when that fills a slot, with
+    /// the shader of its set. The source names slot 6 (RMAOS or RFAOS) and slot 1 (Diffuse or Complex grass), whatever
+    /// this set's own is (Note PA7).
+    pub(super) fn link_title(
+        &self,
+        row: SlotKind,
+        source: Option<(&TextureItem, Option<Shader>)>,
+    ) -> &'static str {
         match source {
-            Some(i) if row == SlotKind::Rmaos && slot_of(i) == Some(row) => rmaos_text(is_rfaos(i)),
-            _ => self.file_title(row, source.map_or("", |i| &i.key)),
+            Some((i, _)) if row == SlotKind::Rmaos && slot_of(i) == Some(row) => {
+                rmaos_text(is_rfaos(i))
+            }
+            Some((i, shader)) if row == SlotKind::Diffuse && slot_of(i) == Some(row) => {
+                card_title(row, &i.key, shader, self.slot_names())
+            }
+            _ => self.file_title(row, source.map_or("", |(i, _)| &i.key)),
         }
     }
 
