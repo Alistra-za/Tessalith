@@ -1026,3 +1026,43 @@ fn render_the_groups() {
     let img = h.render().expect("render");
     img.save(out.join("groups-menu-1280-full.png")).unwrap();
 }
+
+/// Review 9b-6: the dialog keeps the ids it opened with, and an Undo in another view can take one back. OK then writes
+/// nothing and says which set is gone, for one set and for a bulk selection.
+#[test]
+fn new_group_refuses_a_set_that_is_gone() {
+    use sdc_gui::ui::sets_column::Pending;
+    use sdc_gui::ui::State;
+    for ids in [vec!["g/new"], vec!["g/b", "g/new"]] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = sets_named(d.path(), &["a", "b"]);
+        m.rename_set("g/a", "g/new").unwrap();
+        idle(&mut m);
+        m.undo();
+        idle(&mut m);
+        let before = doc(&m);
+        let mut state = State::default();
+        state.drops.pending = Some(Pending::NewGroup {
+            ids: s(&ids),
+            text: "Armor".into(),
+            error: None,
+        });
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1400.0, 900.0))
+            .build_ui_state(
+                |ui, (model, state): &mut (AppModel, State)| {
+                    sdc_gui::ui::draw_with(ui, model, state)
+                },
+                (m, state),
+            );
+        h.run();
+        h.get_by_label("OK").click();
+        h.run();
+        assert_eq!(doc(&h.state().0), before, "{ids:?}");
+        h.get_by_label("New group");
+        h.get_by_label("the set g/new is gone");
+    }
+}

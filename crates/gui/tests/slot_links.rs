@@ -1538,7 +1538,8 @@ fn linked_and_cleared_rows_show_no_slot_number() {
 #[test]
 fn a_linked_slot_6_row_is_named_by_its_source() {
     for (set, shader, item, title, own) in [
-        (LEAF, Shader::Pbr, "arch/hide_rfaos.png", "RFAOS", "RMAOS"),
+        // No file ending says RFAOS: the type does.
+        (LEAF, Shader::Pbr, "arch/hide.png", "RFAOS", "RMAOS"),
         (
             "arch/pelt",
             Shader::AdvancedSkin,
@@ -1551,7 +1552,7 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
         let mut m = no_albedo_pair_with(
             d.path(),
             &[
-                ("hide_rfaos.png", [90, 60, 30], Subtype::SkinRfaos),
+                ("hide.png", [90, 60, 30], Subtype::SkinRfaos),
                 ("pelt.png", [90, 60, 30], Subtype::PbrAlbedo),
             ],
         );
@@ -1572,8 +1573,7 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
         assert_eq!(v.outputs, before.outputs, "{set}");
         select_set(&mut m, set);
         let h = harness(m);
-        h.get_by_label(&format!("{title} thumbnail"));
-        slot_rect(&h, title);
+        titled_row(&h, title);
         assert!(h.query_by_label(&format!("{own} thumbnail")).is_none());
         h.get_by_label(&format!("Unlink {own}"));
     }
@@ -5239,4 +5239,91 @@ fn the_no_entry_sentence_names_no_record_for_a_slot_the_fill_pass_skips() {
         wrong.push("own file");
     }
     assert!(wrong.is_empty(), "a record is named for: {wrong:?}");
+}
+
+/// The slot row titled `title`: its thumbnail, and its own label beside it. `slot_rect` alone also finds a set's chip
+/// of that name.
+fn titled_row(h: &Harness<'static, AppModel>, title: &str) {
+    let row = h.get_by_label(&format!("{title} thumbnail")).rect();
+    let on_row = h
+        .query_all_by_role_and_label(egui::accesskit::Role::Label, title)
+        .any(|n| (n.rect().center().y - row.center().y).abs() < ROW_REACH);
+    assert!(on_row, "no label {title:?} on its thumbnail's row");
+}
+
+/// Reviews SN6, SN6a (Note PA7): a Diffuse row linked to a Complex grass texture is named as that texture is in its own
+/// set's row, and follows it: to "Diffuse" when its set leaves the shader, and on a partial plan when the file fills no
+/// slot any more, so the set names the row itself.
+#[test]
+fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
+    const TUFT: &str = "arch/tuft.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[("tuft.png", [60, 120, 40], Subtype::Diffuse)]);
+    m.set_shader("arch/tuft", Some(Shader::ComplexGrass));
+    settle(&mut m);
+    let view = |m: &AppModel, id: &str| views(m).iter().find(|v| v.id == id).unwrap().clone();
+    assert_eq!(
+        view(&m, "arch/tuft").row_title(SlotKind::Diffuse, &SlotShown::Own { item: TUFT }),
+        "Complex grass",
+        "premise"
+    );
+    m.run_menu(MenuAction::SlotLink {
+        set: LEAF.into(),
+        n: 1,
+        item: TUFT.into(),
+    });
+    settle(&mut m);
+    assert_eq!(
+        view(&m, LEAF).linked[&1].item.as_deref(),
+        Some(TUFT),
+        "premise"
+    );
+    let title = |m: &AppModel| view(m, LEAF).linked[&1].title;
+    for (shader, name) in [
+        (Shader::Default, "Diffuse"),
+        (Shader::ComplexGrass, "Complex grass"),
+    ] {
+        m.set_shader("arch/tuft", Some(shader));
+        settle(&mut m);
+        assert_eq!(title(&m), name, "after a full plan");
+    }
+    let (partial, _) = held_edit(&mut m, |m| {
+        m.decide(TUFT, Answer::Subtype(Subtype::Envmask))
+    });
+    assert_eq!(title(&m), "Complex grass", "premise: nothing landed");
+    m.handle_held(partial);
+    assert!(
+        !m.plan_wait() && m.full_plan_pending(),
+        "premise: only the partial landed"
+    );
+    assert_eq!(title(&m), "Diffuse", "after the partial");
+    m.hold_plan_results = false;
+    m.undo();
+    settle(&mut m);
+    select_set(&mut m, LEAF);
+    let h = harness(m);
+    titled_row(&h, "Complex grass");
+    h.get_by_label("Unlink Diffuse");
+}
+
+/// Review SN8 (Note PA7): a path no set writes is named by the set. Slot 3 of an Advanced Skin set is "Skin", where the
+/// row's own kind can be Emissive.
+#[test]
+fn a_typed_slot_3_path_in_a_skin_set_is_named_skin() {
+    const PELT: &str = "arch/pelt";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair_with(d.path(), &[("pelt.png", [90, 60, 30], Subtype::PbrAlbedo)]);
+    m.set_shader(PELT, Some(Shader::AdvancedSkin));
+    settle(&mut m);
+    m.set_slot_command(
+        PELT,
+        3,
+        SlotCommand::Path(r"textures\other\x_sk.dds".into()),
+    )
+    .unwrap();
+    settle(&mut m);
+    let v = views(&m).iter().find(|v| v.id == PELT).unwrap().clone();
+    assert_eq!(v.linked[&3].item, None, "premise: no set writes it");
+    select_set(&mut m, PELT);
+    titled_row(&harness(m), "Skin");
 }

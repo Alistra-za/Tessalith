@@ -1387,6 +1387,7 @@ fn a_shared_chip_dropped_on_a_filled_slot_opens_replace_as_a_share() {
     );
     drag_normal(&mut h, &leaf, &other, egui::Modifiers::NONE);
     click_replace(&mut h, &copy);
+    assert_eq!(h.state().1.drops.pending, None, "the dialog closed");
     assert_eq!(
         normal_fill(&h.state().0, &other),
         Some(SlotFill::Borrowed {
@@ -3222,4 +3223,78 @@ fn a_refused_chip_drop_outlives_the_plan_that_lands_next() {
     h.run();
     refused_in_the_dialog(&h, why);
     assert_eq!(documents(&h.state().0), before);
+}
+
+/// Review 9a-6: a plan that fails between a refusal and its first frame has its own dialog. One dialog shows at a time:
+/// the error first, and the refusal once it is closed.
+#[test]
+fn a_refusal_waits_until_the_error_dialog_closes() {
+    use sdc_gui::model::Dialog;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(pbr_opened_plain(d.path()));
+    h.run();
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = true;
+    m.replan();
+    assert!(m.full_plan_pending(), "premise");
+    let why = "Tessalith is still planning. Try again in a moment.";
+    h.state_mut().1.drops.pending = Some(Pending::Refused(why.into()));
+    let m = &mut h.state_mut().0;
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    assert!(matches!(m.dialog, Some(Dialog::Error(_))), "premise");
+    h.run();
+    h.get_by_label("Error");
+    assert!(h.query_by_label("Can't do that").is_none());
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(h.state().0.dialog.is_none());
+    assert!(h.query_by_label("Error").is_none());
+    refused_in_the_dialog(&h, why);
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().1.drops.pending, None);
+}
+
+/// Review 9b-7: the Choice dialog can outlive its file, when an Undo in another view takes a duplicate back. No answer
+/// writes a line for it, and Redo stays.
+#[test]
+fn a_choice_for_a_file_an_undo_took_back_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, normal) = leaf_borrows_normal(d.path());
+    let odd = key_of(&m, "odd.png");
+    let other = m.drop_new_set(&odd).unwrap();
+    idle(&mut m);
+    m.edit_docs("Create recipient", None, true, |_, s| {
+        s.create_set("landscape/recipient")
+    });
+    idle(&mut m);
+    assert_eq!(
+        m.drop_choice(&normal, &other, DropChoice::Duplicate),
+        DropOutcome::Joined
+    );
+    idle(&mut m);
+    let base = other.rsplit('/').next().unwrap();
+    let copy = key_of(&m, &format!("{base}_normal.png"));
+    m.undo();
+    idle(&mut m);
+    assert!(m.item(&copy).is_none(), "premise");
+    let before = documents(&m);
+    let redo = m.history.redo.len();
+    assert!(redo > 0, "premise");
+    for choice in [DropChoice::Move, DropChoice::Share, DropChoice::Duplicate] {
+        assert_eq!(
+            m.drop_choice(&copy, "landscape/recipient", choice),
+            DropOutcome::Refused(format!("{copy} is gone")),
+            "{choice:?}"
+        );
+    }
+    assert_eq!(documents(&m), before);
+    assert_eq!(m.history.redo.len(), redo);
 }

@@ -4188,7 +4188,13 @@ fn choose(model: &mut AppModel, item: String, set: String, c: DropChoice) -> Opt
 pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     if !matches!(st.pending, Some(Pending::Choice { .. })) {
         st.choice_options = None;
-    } else if model.dialog.is_some() {
+    }
+    if model.dialog.is_some()
+        && matches!(
+            st.pending,
+            Some(Pending::Choice { .. } | Pending::Refused(_))
+        )
+    {
         // The foreground dialog draws later this frame. Leave its input (including Escape) for it.
         return;
     }
@@ -4381,6 +4387,11 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
     };
 }
 
+/// What Fill from names says when nothing is left to list. True of every way the list can empty: the file joined the
+/// set, left the folder, or its type fills no slot.
+const FILL_EMPTY: &str =
+    "Nothing is left to fill. No other matching file can fill a slot in this set.";
+
 /// What Fill from names says when Fill found other rows than it had shown.
 const FILL_CHANGED: &str =
     "The list changed while this was open. Check the unticked rows, then Fill again.";
@@ -4388,7 +4399,7 @@ const FILL_CHANGED: &str =
 /// Item 18: Fill from names. A row per file with its slot; a filled slot says what it replaces and a blocked row
 /// (a locked slot) cannot be ticked. Esc or Cancel closes, Enter or Fill applies the ticked rows as one step. Ticks
 /// are typed state, so a click outside does nothing (AG11). Fill writes only what the dialog showed: a plan can land under
-/// it, and then the new rows are shown, each changed one unticked.
+/// it, and then the new rows are shown, each changed one unticked, or a refusal when none is left.
 fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let Some(Pending::FillNames {
         set,
@@ -4443,6 +4454,10 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     }
     if clicked == Some(1) || keys.enter {
         let now = fill_proposals(model, set);
+        if now.is_empty() {
+            st.pending = Some(Pending::Refused(FILL_EMPTY.into()));
+            return;
+        }
         if now != *rows {
             *ticks = now
                 .iter()
@@ -4550,7 +4565,15 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         let done = match st.pending.clone() {
             Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
             Some(Pending::NewGroup { ids, text, .. }) => {
-                model.move_to_group(&ids, GroupTarget::New(text))
+                // An Undo in another view can take a set away while the dialog waits.
+                let views = crate::model::sets::views(model);
+                let gone = ids
+                    .iter()
+                    .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
+                match gone {
+                    Some(i) => Err(format!("the set {i} is gone")),
+                    None => model.move_to_group(&ids, GroupTarget::New(text)),
+                }
             }
             _ => return,
         };

@@ -364,3 +364,97 @@ fn a_fill_dialog_whose_list_changed_shows_it_before_it_writes() {
     idle(&mut h.state_mut().0);
     assert_eq!(normal(&h.state().0).as_deref(), Some("a/wall_n.png"));
 }
+
+/// Reviews 9a-7, 9a-7a: the dialog's one file joins the set, or turns into a type no slot takes, under it. Nothing is
+/// left either way, so Fill says so, in words true of both, and offers only OK.
+#[test]
+fn a_fill_dialog_whose_list_emptied_only_closes() {
+    use engine::config::Subtype;
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    use sdc_gui::model::Answer;
+    const FILE: &str = "a/wall_n.png";
+    let edits: [fn(&mut AppModel); 2] = [
+        |m| {
+            let moved = m.drop_choice(FILE, SET, DropChoice::Move);
+            assert_eq!(moved, DropOutcome::Joined);
+        },
+        |m| m.decide(FILE, Answer::Subtype(Subtype::Envmask)),
+    ];
+    for edit in edits {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("textures/a");
+        colour(&a.join("wall.png"), 90);
+        flat(&a.join("wall_n.png"));
+        let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        m.remove_member(SET, FILE).unwrap();
+        idle(&mut m);
+        edit(&mut m);
+        assert!(m.full_plan_pending(), "premise: no plan in between");
+        let mut h = harness(m);
+        open(&mut h);
+        assert!(
+            matches!(&h.state().1.drops.pending, Some(Pending::FillNames { rows, .. }) if rows.len() == 1),
+            "premise"
+        );
+        idle(&mut h.state_mut().0);
+        let before = h.state().0.sets_doc.as_ref().unwrap().text();
+        h.key_press(eframe::egui::Key::Enter);
+        h.run();
+        h.get_by_label(
+            "Nothing is left to fill. No other matching file can fill a slot in this set.",
+        );
+        assert!(h.query_by_label("Fill").is_none());
+        assert!(h.query_by_label("Cancel").is_none());
+        h.get_by_label("OK").click();
+        h.run();
+        assert!(h.state().1.drops.pending.is_none());
+        assert_eq!(h.state().0.sets_doc.as_ref().unwrap().text(), before);
+    }
+}
+
+/// Review 9a-9: the fast re-plan landing does not end that wait. Any edit of another texture has the full plan behind its
+/// partial, and the sharing line is judged on a full plan only.
+#[test]
+fn a_duplicate_into_a_sharing_slot_waits_behind_a_partial() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    flat(&d.path().join("textures/a/plank_n.png"));
+    let mut m = the_lender_gains_a_file(d.path());
+    idle(&mut m);
+    let (partial, full) = held_edit(&mut m, |m| {
+        m.set_format(
+            "a/wall.png",
+            engine::config::Format::Bc7,
+            engine::config::ColorTag::Unorm,
+        )
+    });
+    m.handle_held(partial);
+    assert!(
+        !m.plan_wait() && m.full_plan_pending(),
+        "premise: only the partial landed"
+    );
+    let files = || {
+        let mut f: Vec<_> = std::fs::read_dir(d.path().join("textures/a"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        f.sort();
+        f
+    };
+    let before = (m.sets_doc.as_ref().unwrap().text(), files());
+    let duplicate = |m: &mut AppModel| m.drop_choice("a/plank_n.png", SET, DropChoice::Duplicate);
+    assert_eq!(
+        duplicate(&mut m),
+        DropOutcome::Refused("Tessalith is still planning. Try again in a moment.".into())
+    );
+    assert_eq!((m.sets_doc.as_ref().unwrap().text(), files()), before);
+    m.handle_held(full);
+    assert!(!m.full_plan_pending(), "premise");
+    assert!(matches!(
+        duplicate(&mut m),
+        DropOutcome::AskReplace {
+            kind: SlotKind::Normal,
+            ..
+        }
+    ));
+}
