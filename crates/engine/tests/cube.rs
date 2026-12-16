@@ -775,6 +775,44 @@ fn a_blocking_face_warning_reaches_the_cube_job() {
     assert!(j.warnings.iter().any(|w| w.code == Code::LossAlphaData));
 }
 
+/// Note PB1: every face's swizzled alpha is judged. Only +Y's red varies; the others are white.
+#[test]
+fn a_face_whose_red_makes_a_varying_alpha_blocks_the_cube() {
+    let d = tempfile::tempdir().unwrap();
+    for f in FACES {
+        png(
+            d.path(),
+            &format!("textures/a/chrome_e_{f}.png"),
+            32,
+            32,
+            [255, 90, 200],
+        );
+    }
+    let sets = [
+        "format=rgb8",
+        "alpha.policy=data",
+        "channels.swizzle=rgbr",
+        "file:**/chrome_e_*.png.subtype=cubemap",
+    ];
+    assert_eq!(
+        job(&plan(d.path(), &sets), "chrome_e.dds").status,
+        JobStatus::Ready
+    );
+    image::RgbImage::from_fn(32, 32, |x, _| image::Rgb([(x * 8) as u8, 90, 200]))
+        .save(
+            d.path()
+                .join(format!("in/textures/a/chrome_e_{}.png", FACES[2])),
+        )
+        .unwrap();
+    let p = plan(d.path(), &sets);
+    let j = job(&p, "chrome_e.dds");
+    assert!(
+        matches!(&j.status, JobStatus::Blocked { codes } if codes.contains(&Code::FmtRgb8Alpha)),
+        "{:?}",
+        j.status
+    );
+}
+
 #[test]
 fn face_status_is_merged() {
     let d = tempfile::tempdir().unwrap();

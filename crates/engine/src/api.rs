@@ -6678,6 +6678,49 @@ mod tests {
         (dir, Engine::new().unwrap(), req)
     }
 
+    /// Note PB1: a job the alpha check blocks writes nothing, so it gives up an output path it shares and the next job in
+    /// plan order writes there. `a_fuzz.png` writes `a_f.dds` by its name; `z.png` is sent to the same path.
+    #[test]
+    fn a_job_that_becomes_blocked_gives_up_its_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = dir.path().join("textures");
+        for name in ["a/a_fuzz.png", "b/z.png"] {
+            let p = t.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(x * 4) as u8, (y * 4) as u8, 90])
+            })
+            .save(p)
+            .unwrap();
+        }
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "t");
+        let writers = |swizzle: &str| -> Vec<String> {
+            let mut r = BatchRequest::new(vec![t.clone()], dir.path().join("out"), Target::Cs);
+            r.recursive = true;
+            r.overrides = [
+                "file:**/a_fuzz.png.subtype=pbr_fuzz",
+                "file:**/a_fuzz.png.format=bc1",
+                "file:**/a_fuzz.png.alpha.policy=data",
+                &format!("file:**/a_fuzz.png.channels.swizzle={swizzle}"),
+                "file:**/z.png.subtype=diffuse",
+            ]
+            .map(|s| crate::overrides::parse_set(s).unwrap())
+            .to_vec();
+            r.output_paths.insert(
+                crate::sets::OutputKey::File("b/z.png".into()),
+                "textures/a/a_f.dds".into(),
+            );
+            let p = engine.plan(r, &rep, &Default::default()).unwrap();
+            p.ready_jobs()
+                .filter(|j| j.output.ends_with("a_f.dds"))
+                .map(|j| j.input.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(writers("rgb1"), ["a_fuzz.png"]);
+        assert_eq!(writers("rgbr"), ["z.png"]);
+    }
+
     #[test]
     fn a_lowercased_legacy_manifest_record_still_vouches_for_its_output() {
         use crate::events::VecSink;
