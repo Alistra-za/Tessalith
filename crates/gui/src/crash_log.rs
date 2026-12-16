@@ -1881,7 +1881,11 @@ mod tests {
             serde_json::to_vec(&RecoveryIndex::default()).unwrap(),
         )
         .unwrap();
-        assert_eq!(unread(&doc), [rec.clone()], "an index with no entries");
+        assert_eq!(
+            unread(&doc),
+            std::slice::from_ref(&rec),
+            "an index with no entries"
+        );
         std::fs::write(&index, "not an index").unwrap();
         assert_eq!(unread(&doc), [index], "an index that is not one");
     }
