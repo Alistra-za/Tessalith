@@ -17730,7 +17730,8 @@ fn texture_slots_are_numbered_from_one_with_the_nif_index_on_hover() {
 #[test]
 fn true_pbr_slots_use_the_set_editors_names() {
     const PBR: u32 = 1 << 23;
-    assert_eq!(edit_slot_shown(0, 0, PBR, 2), "Emissive / Skin");
+    assert_eq!(edit_slot_shown(0, 0, PBR, 2), "Emissive");
+    assert_eq!(edit_slot_shown(0, 0, PBR, 7), "Subsurface / Coat diffuse");
     assert_eq!(edit_slot_shown(0, 0, PBR, 6), "Coat normal / Fuzz");
     assert_eq!(edit_slot_shown(0, 0, PBR, 5), "RMAOS");
     // No set editor label outside True PBR: the form's own names stay.

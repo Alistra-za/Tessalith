@@ -9,6 +9,7 @@ use super::pg_entries::{
 use super::worklist::{NifProblem, NifTab};
 use super::{db_err, texture_sources, MeshesModel, ScanTarget};
 use crate::model::review::ReviewedNif;
+use crate::model::sets::{slot_name, SlotNames};
 use crate::model::viewport3d::{read_file, Clock, Content, FileSource};
 use modscan::mo2::Instance;
 use modscan::store::{PathCopy, ShapeView, KIND_BSA};
@@ -473,12 +474,11 @@ pub fn edit_slot_label(shader_type: u32, slsf1: u32, slsf2: u32, slot: usize) ->
 }
 
 /// Note GH7: the name the form shows for texture-set slot `slot` (0-based, the NIF's index). A True PBR set uses the
-/// set editor's card names for PGPatcher slots 3 and 7; every other slot keeps [`edit_slot_label`]'s own name (the set
-/// editor names only the True PBR slots).
+/// set editor's card names for PGPatcher slots 3, 7 and 8 (Notes NZ5, NZ6); every other slot keeps
+/// [`edit_slot_label`]'s own name (the set editor names only the True PBR slots).
 pub fn edit_slot_shown(shader_type: u32, slsf1: u32, slsf2: u32, slot: usize) -> &'static str {
     match slot {
-        2 if slsf2 & SLSF2_TRUE_PBR != 0 => "Emissive / Skin",
-        6 if slsf2 & SLSF2_TRUE_PBR != 0 => "Coat normal / Fuzz",
+        2 | 6 | 7 if slsf2 & SLSF2_TRUE_PBR != 0 => slot_name(Some(SlotNames::Pbr), slot as u8 + 1),
         _ => edit_slot_label(shader_type, slsf1, slsf2, slot),
     }
 }
