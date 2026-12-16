@@ -33,7 +33,7 @@ One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A fi
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 
-**Size** is the size written; its list shows what each [**Resize**](GUI-Texture-Panel.md#resize-and-size-floor) value gives, and **↺** restores the inherited value. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4 -->
+**Size** is the size written; its list shows what each [**Resize**](GUI-Texture-Panel.md#resize-and-size-floor) value gives, and **↺** restores the inherited value. Complex grass is written at its own size, so the values that would shrink it are greyed. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4 -->
 
 When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file.
 

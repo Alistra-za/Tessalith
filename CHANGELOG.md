@@ -53,13 +53,14 @@
 
 ### GUI
 
-- **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. Leaving a focused field from Review, a NIF field included, takes two presses. A NIF edit you change or close while the textures are still exporting is skipped, with a message. Known limit: a source added on disk while Review is open can still change what the export writes.
+- **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. If the press also saves a field you just changed, a NIF field included, press it again. A NIF edit you change or close while the textures are still exporting is skipped, with a message. Known limit: a source added on disk while Review is open can still change what the export writes.
 - **Copy and paste with other programs.** The Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard. If Windows refuses a copy, nothing says so.
 - **Slot rows show and set more.** The set editor's columns are now Slot, File, Size, Alpha and Format.
   - The new **Size** dropdown shows the size a texture is written at and lists the size each Resize value gives.
   - **Match on this** stands beside the slot's name, and **Confirm** and **↺** stand under their dropdown.
-- **BC5 and RG8 on any normal of a PBR or Advanced Skin set.** Picking one makes a *Normal map* a *PBR normal*. Both need Community Shaders' `dev` build.
-- A texture's **Format** lists show one uncompressed colour format: RGB8 when the alpha is dropped, RGBA8 when it is kept or the file is sRGB.
+- **BC5 and RG8 on the normals of PBR and Advanced Skin sets.** Picking one makes a *Normal map* a *PBR normal*. Both need Community Shaders' `dev` build.
+  - They are not offered where the normal keeps an alpha, its base level is Keep, or a set whose shader reads Z directly shares it.
+- A texture's **Format** lists show one uncompressed colour format beside the one set: RGB8 where it loses nothing, else RGBA8 (alpha kept, sRGB or a DX10 header).
 - An open **Format** list shows the bits per pixel of each format, such as "BC7 8 bpp" or "RGBA16F 64 bpp".
 - An empty slot 3 reads "Emissive" in a PBR set and "Skin" in an Advanced Skin set, and slot 8 of a PBR set reads "Subsurface / Coat diffuse".
 - New **Mark n shown as intended** button in **Problems**: marks every markable row in the filtered list, as one undo step.
