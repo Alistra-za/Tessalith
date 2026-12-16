@@ -106,7 +106,7 @@ impl AppModel {
         self.pin_note = None;
         self.type_pending = None;
         self.type_base = None;
-        self.type_cause = false;
+        self.type_cause = None;
         self.type_cleaned = false;
     }
 
@@ -114,7 +114,7 @@ impl AppModel {
     pub(super) fn type_edit_recorded(&mut self) {
         self.encoding_note = None;
         self.type_pending = None;
-        self.type_cause = true;
+        self.type_cause = Some(self.history.pushes);
         self.type_cleaned = false;
     }
 
@@ -177,7 +177,7 @@ impl AppModel {
     pub(super) fn settle_types(&mut self) -> bool {
         let base = self.type_base.take().unwrap_or_default();
         let prev = self.type_pending.take();
-        let cause = std::mem::take(&mut self.type_cause);
+        let cause = self.type_cause.take() == Some(self.history.pushes);
         let cleaned = std::mem::take(&mut self.type_cleaned);
         let round = match (&prev, cleaned) {
             (Some(p), true) => p.round + 1,
@@ -208,10 +208,7 @@ impl AppModel {
         }
         let mut pending = match prev {
             Some(p) if round == 2 => p,
-            _ => Pending {
-                undo: cause,
-                ..Pending::default()
-            },
+            _ => Pending::default(),
         };
         pending.round = round;
         let before = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
@@ -264,6 +261,9 @@ impl AppModel {
             return false;
         }
         let fold = folds(self);
+        if round == 1 {
+            pending.undo = fold;
+        }
         match self.history.undo.last_mut() {
             // One undo restores the edit, the cleanup and its follow-ups.
             Some(last) if fold => {
@@ -273,8 +273,8 @@ impl AppModel {
                 }
                 last.follow.extend(follow);
             }
-            // A change no step caused (an open, a reload, a scan vote) is its own step, and so is a second round after
-            // another step.
+            // A change no step caused (an open, a reload, a scan vote) is its own step, and so is a round after another
+            // step.
             _ => self.history.push(history::Command {
                 label: "Encoding follows type".into(),
                 before,

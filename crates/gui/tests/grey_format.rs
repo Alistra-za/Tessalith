@@ -615,3 +615,45 @@ fn a_mark_never_gets_the_cleanups_undo() {
         assert_eq!(row.fix, want, "marked: {marked}");
     }
 }
+
+/// Note PB6: the user changes a type, then marks a problem before the plan that cleans up the old format lands. The
+/// cleanup is a step of its own, as no step that caused it is on top: each Undo takes back one thing, the undone cleanup
+/// stays undone with Redo kept, and its Problems row offers no Undo. Catches a first round that folds into the mark.
+#[test]
+fn a_mark_before_the_cleanup_keeps_its_own_step() {
+    use sdc_gui::model::bottom::problems;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with(
+        d.path(),
+        Some("[files.\"landscape/body_sk.png\"]\nsubtype = \"diffuse\"\nformat = \"bc7\"\n"),
+    );
+    let steps = m.history.undo.len();
+    m.hold_plan_results = true;
+    m.set_field(SK, "subtype", json!("skin_sk"));
+    mark(&mut m);
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(own(&m, SK, "format"), None, "premise: cleaned up");
+    assert_eq!(m.history.undo.len(), steps + 3, "type, mark, cleanup");
+    let marks = |m: &AppModel| m.sets_doc.as_ref().unwrap().intended().len();
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.text.contains("format reset to the default"))
+        .expect("the cleanup's row");
+    assert_eq!(row.fix, None);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(own(&m, SK, "format"), Some(json!("bc7")), "no new fix");
+    assert_eq!(marks(&m), 1);
+    assert!(m.can_redo());
+    m.undo();
+    idle(&mut m);
+    assert_eq!(marks(&m), 0);
+    assert_eq!(own(&m, SK, "format"), Some(json!("bc7")), "no new fix");
+    assert!(m.can_redo());
+    m.redo();
+    m.redo();
+    idle(&mut m);
+    assert_eq!((own(&m, SK, "format"), marks(&m)), (None, 1));
+}

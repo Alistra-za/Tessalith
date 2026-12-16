@@ -1410,8 +1410,9 @@ pub struct AppModel {
     pending_new_sets: std::collections::HashMap<String, usize>,
     /// The folder the pending choices were made in and every card ID listed before the first of them.
     carded_before: Option<(PathBuf, Vec<String>)>,
-    /// A user step started the chain in flight: its cleanup folds into that step.
-    type_cause: bool,
+    /// The user step that started the chain in flight (`History::pushes` as it left it): its cleanup folds into that
+    /// step while it is the last one (Note PB6).
+    type_cause: Option<u64>,
     /// One-shot guard: the chain in flight is a cleanup's own replan.
     type_cleaned: bool,
     /// Generation of the latest scan-database read, and (generation, continues `apply_plan`) while it is pending.
@@ -1760,7 +1761,7 @@ impl AppModel {
             type_base: None,
             pending_new_sets: Default::default(),
             carded_before: None,
-            type_cause: false,
+            type_cause: None,
             type_cleaned: false,
             votes_gen: 0,
             votes_pending: None,
