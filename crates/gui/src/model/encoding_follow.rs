@@ -19,6 +19,8 @@ pub(super) struct Pending {
     round: u8,
     /// Folded into a user step, whose Undo takes the fix back with it (JG3).
     undo: bool,
+    /// `History::pushes` as the last round's step left it: a step pushed since is not the cleanup's (Note PB6).
+    step: u64,
 }
 
 #[derive(Debug)]
@@ -211,11 +213,10 @@ impl AppModel {
         pending.round = round;
         let before = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         // The user step that started this chain, or the first round's step: the cleanup folds into it below.
+        let own = cause || (round == 2 && pending.step == self.history.pushes);
         let folds = |m: &Self| {
-            m.history
-                .undo
-                .last()
-                .is_some_and(|last| (cause || round == 2) && last.after == before)
+            let top = m.history.undo.last();
+            own && top.is_some_and(|last| last.after == before)
         };
         // Note NF4: a follow-up a fix queues (a Format reset's dropped weighting) joins the step the cleanup lands in:
         // under that step's merge key when it has one, else under a key that step then takes.
@@ -269,7 +270,8 @@ impl AppModel {
                 }
                 last.follow.extend(follow);
             }
-            // A change no step caused (an open, a reload, a scan vote) is its own step.
+            // A change no step caused (an open, a reload, a scan vote) is its own step, and so is a second round after
+            // another step.
             _ => self.history.push(history::Command {
                 label: "Encoding follows type".into(),
                 before,
@@ -279,9 +281,10 @@ impl AppModel {
                 type_alpha: false,
                 normal_prunes: Default::default(),
                 follow,
-                auto_fixed: if round == 1 { judged } else { vec![] },
+                auto_fixed: judged,
             }),
         }
+        pending.step = self.history.pushes;
         self.type_pending = Some(pending);
         self.type_cleaned = true;
         self.replan();
@@ -325,11 +328,7 @@ impl AppModel {
         self.encoding_note = Some((line, lines.join("\n")));
         // Note FC3: the note is a Problems row; its Undo is offered while its step is the top one. Note NS12: a fix no
         // user step caused offers none: Ctrl+Z is the way back, and the hold it sets keeps the undo.
-        self.encoding_note_step = if p.undo {
-            self.history.pushes
-        } else {
-            u64::MAX
-        };
+        self.encoding_note_step = if p.undo { p.step } else { u64::MAX };
         self.invalidate_views();
     }
 }

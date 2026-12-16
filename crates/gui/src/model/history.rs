@@ -31,7 +31,7 @@ pub struct Command {
     pub normal_prunes: [BTreeMap<String, String>; 2],
     /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
     pub follow: Vec<Follow>,
-    /// Note NS12: what the first round of an Encoding follows type step of its own judged; its Undo holds the fix
+    /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.
     pub auto_fixed: Vec<super::encoding_follow::Judged>,
 }

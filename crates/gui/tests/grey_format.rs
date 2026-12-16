@@ -513,3 +513,105 @@ fn undoing_the_open_fix_stays_undone() {
     assert_eq!(own(&m, SK, "format"), Some(json!("bc7")));
     assert!(m.can_redo());
 }
+
+/// Lets the parked plans land one at a time until `done`; what is parked after that stays so.
+fn land_until(m: &mut AppModel, done: impl Fn(&AppModel) -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !done(m) {
+        m.poll();
+        for x in m.take_held() {
+            m.handle_held(x);
+            if done(m) {
+                return;
+            }
+        }
+        assert!(std::time::Instant::now() < end, "it never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Marks some row as intended: a step that plans nothing.
+fn mark(m: &mut AppModel) {
+    let key = sdc_gui::sets_doc::IntendedKey {
+        code: "CHK-Z-SIGN".into(),
+        subject: "texture:landscape/rock01.png".into(),
+        sentence: "a row".into(),
+    };
+    let steps = m.history.undo.len();
+    m.mark_intended(key, true, "a row");
+    assert_eq!(m.history.undo.len(), steps + 1, "the mark is a step");
+}
+
+/// Note PB6: the cleanup clears a pin, the user marks a problem as intended, then the cleanup's second round pins the
+/// best format. The mark's step stays the user's: each Undo takes back one thing, the pin stays away and Redo is kept.
+/// Catches a second round that folds into whatever step is on top, and one whose own step holds nothing when undone.
+#[test]
+fn a_mark_between_the_two_rounds_keeps_its_own_step() {
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    image::ImageBuffer::from_fn(32, 32, |x, _| image::Luma([100u8 + x as u8]))
+        .save(root.join(SK))
+        .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[subtypes.skin_sk]\nformat = \"bc7\"\n\n[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.hold_plan_results = true;
+    m.open_folder(root);
+    land_until(&mut m, |m| m.can_undo());
+    assert_eq!(own(&m, SK, "format"), None, "premise: round 1 cleared it");
+    mark(&mut m);
+    m.hold_plan_results = false;
+    idle(&mut m);
+    assert_eq!(own(&m, SK, "format"), Some(json!("bc4")), "round 2 pinned");
+    let marks = |m: &AppModel| m.sets_doc.as_ref().unwrap().intended().len();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(own(&m, SK, "format"), None, "no new fix");
+    assert!(m.can_redo(), "the undone pin is still on Redo");
+    assert_eq!(marks(&m), 1, "the mark has its own step");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(marks(&m), 0);
+    assert_eq!(own(&m, SK, "format"), None, "no new fix");
+    assert!(m.can_redo());
+    m.redo();
+    m.redo();
+    idle(&mut m);
+    assert_eq!(own(&m, SK, "format"), Some(json!("bc4")), "Redo of both");
+    assert_eq!(marks(&m), 1);
+}
+
+/// Note PB6: the cleanup of a user's type pick lands, the user marks a problem, and the second round finds nothing: the
+/// cleanup's Problems row offers no Undo, which would take back the mark.
+#[test]
+fn a_mark_never_gets_the_cleanups_undo() {
+    use sdc_gui::model::bottom::{problems, Fix};
+    for marked in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened_with(
+            d.path(),
+            Some("[files.\"landscape/body_sk.png\"]\nsubtype = \"diffuse\"\nformat = \"bc7\"\n"),
+        );
+        assert_eq!(own(&m, SK, "format"), Some(json!("bc7")), "premise");
+        m.hold_plan_results = true;
+        m.set_field(SK, "subtype", json!("skin_sk"));
+        land_until(&mut m, |m| own(m, SK, "format").is_none());
+        if marked {
+            mark(&mut m);
+        }
+        m.hold_plan_results = false;
+        idle(&mut m);
+        let rows = problems(&m);
+        let row = rows
+            .iter()
+            .find(|p| p.text.contains("format reset to the default"))
+            .expect("the cleanup's row");
+        assert!(m.can_undo());
+        let want = (!marked).then_some(Fix::UndoLast);
+        assert_eq!(row.fix, want, "marked: {marked}");
+    }
+}
