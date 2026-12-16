@@ -37,16 +37,17 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 - With the set's [roughness bake](Texture-Packing.md#variance-and-gloss-bake) on, the normal's **Normal handling** reads *decided by the texture set*, or where an explicit `renormalize_bake` came from.
 - The **Texture type** picker is also what Problems' **Set type…** opens. Each type shows its one-line description under its name, and its hover the file ending that gives it. **Search types** matches name, description and id, ignoring case. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
-- On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse it greys BC1 while the alpha is kept, and also for a `data` alpha that is exactly 255 everywhere, which validation accepts: set Alpha to Remove first. <!-- D:NR5 -->
+- On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse it greys BC1 until you set Alpha to Remove, even for a `data` alpha that is 255 everywhere. <!-- D:NR5 -->
 
-When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The picker keeps BC3 selected, and switching alpha to **Blend** uses BC3 again. The 1-bit alpha control is hidden while the texture stores BC3’s colour blocks as BC1. <!-- D:NH6 -->
+A BC3 texture whose alpha you remove shows **BC1 (from BC3)**: the picker keeps BC3, **Blend** uses it again, and the 1-bit alpha control is hidden meanwhile. <!-- D:NH6 -->
 
 ### Which formats are listed
 
-**Format** here and on the [set editor's rows](GUI-Set-Editor.md#slot-rows) lists what the texture's type takes ([formats and mips](Texture-Types.md#formats-and-mips)), less what doesn't fit this texture. The format it has now always stays listed. The open list shows each format's bits per pixel on the right; BC3 reads 4 bpp while the alpha is removed, because it is stored as BC1. <!-- D:NZ7 -->
+**Format** here and on the [set editor's rows](GUI-Set-Editor.md#slot-rows) lists what the texture's type takes ([formats and mips](Texture-Types.md#formats-and-mips)), less what doesn't fit this texture. The format it has now always stays listed. The open list shows each format's bits per pixel on the right, lowest first. <!-- D:NZ7,PA3 -->
 
-- **RGB8 or RGBA8, whichever fits.** RGB8 when the alpha is dropped or empty: the same picture in three quarters of the size. RGBA8 when the alpha is kept (one filled by a swizzle or a helper counts), the source isn't read yet, or the file is tagged sRGB or has a DX10 header, which RGB8 can't store. The one the texture already has stays listed beside it. <!-- D:NZ2 -->
-- **BC5 and RG8 on a *Normal map*.** Listed in a PBR or Advanced Skin set; picking one also changes the type to *PBR normal*, in the same undo step. Not listed while the normal keeps an alpha that varies or that a swizzle or a helper fills (neither stores it), while its **Normal base level** as a *PBR normal* is Keep, while a set whose shader reads Z directly shares it (that shader would read it wrong), or while its `[files]` entry also covers another texture (that one would change type too). Greyed while a plan runs, and after one failed until the next finishes. Both need [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips). <!-- D:NZ1 -->
+- **BC1, BC3 or both.** BC1 alone when the alpha is dropped or empty, since BC3 would spend twice the size on it. BC3 alone when *Data* alpha is kept, since BC1 can't hold it. Both for Cutout and Blend. An alpha filled by a swizzle or a helper counts as kept, and so does one Tessalith hasn't read yet. <!-- D:PA1 -->
+- **RGB8 or RGBA8, whichever fits.** RGB8 when the alpha is dropped or empty: the same picture in three quarters of the size. RGBA8 when it is kept, or the file is tagged sRGB or has a DX10 header, which RGB8 can't store. <!-- D:NZ2 -->
+- **BC5 and RG8 on a *Normal map*.** Listed in a PBR or Advanced Skin set; picking one also changes the type to *PBR normal*, in the same undo step. Not listed while the normal keeps an alpha that varies or is filled (neither stores it), while its **Normal base level** as a *PBR normal* is Keep, while a set whose shader reads Z directly shares it, or while its `[files]` entry also covers another texture (that one would change type too). Greyed until a plan has finished. Both need [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips). <!-- D:NZ1 -->
 
 Bulk edits and Presets list every format the type takes, and never change the type.
 
@@ -113,11 +114,11 @@ The box asks **What kind of texture is this?** with up to three likely-type butt
 2. The type other files with the same name ending (the part after the last `_`) have in `sdc.toml`: "{file} has this type."
 3. The pixels: "The pixels look like a normal map." or "The pixels are grey."
 
-A button shows only a type the mode offers for this texture. A button, like the dropdown and **Confirm**, sets the type and opens the next undecided texture after this one in the Textures column's order: a texture the filters hide is skipped, it never wraps to the top, and with none left the selection stays. <!-- D:LM10 --> Several selected textures are asked once: [Bulk editing](GUI-Bulk-and-Rename.md#editing-them-together).
+A button shows only a type the mode offers for this texture. A button, like the dropdown and **Confirm**, sets the type and opens the next undecided texture the Textures column shows below this one. <!-- D:LM10 --> Several selected textures are asked once: [Bulk editing](GUI-Bulk-and-Rename.md#editing-them-together).
 
 ### When a choice makes a new set
 
-When a type you choose (a button or **Confirm** on one texture, **Apply** on several) makes its own set for a lone file, **Messages** gets one Info line once the plan settles, and the status line reads "New set {id}: see Messages." or "{k} new sets: see Messages." The line reads "{file} is now {type}. New set {id} (1 texture)." (or "({n} textures)."), or for several "{k} new sets: {a}, {b}, {c} and {m} more." Its **Show** selects the first set's card, clearing a Sets filter that hides it and unfolding its group; in another project or once the set is gone it is off with "That set is no longer listed". <!-- D:LM6 -->
+When a type you choose makes its own set for a lone file, the status line reads "New set {id}: see Messages." and **Messages** gets one line once the plan settles. Its **Show** selects the first new set's card, clearing a Sets filter that hides it and unfolding its group. <!-- D:LM6 -->
 
 ### Alpha from the meshes
 
@@ -145,14 +146,7 @@ The list shows 200 copies, then "and {m} more meshes, not listed"; the compact s
 
 A greyed link says why on hover: a scan is running or didn't finish, the list is still being read, or Meshes shows another scan database than the list's. <!-- D:LM13,LM14 -->
 
-When a link opens nothing, the Meshes status line says why:
-
-| Status line | Cause |
-|---|---|
-| That shape is no longer in the scan | A new scan removed the copy or the shape. |
-| That mesh link came from another scan database than Meshes shows, so it opened nothing. | Meshes reads a different database than this list. |
-| Meshes has no scan database open, so that mesh link opened nothing. | No scan is open in Meshes. |
-| The scan database could not be read, so that mesh link opened nothing. | The mesh list failed to load; it stays that way until the next scan. |
+When a link opens nothing, the Meshes status line says why. After "The scan database could not be read" the list stays empty until the next scan.
 
 [NIF edits](GUI-NIF-Edit.md) are saved as a draft as you go, so a link to another mesh closes the edit and opens the shape; an edit that can't be saved stays open and the link opens nothing. A link into the copy you are editing, or its PGPatcher pair, keeps the edit. <!-- D:LM14 -->
 

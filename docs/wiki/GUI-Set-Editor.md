@@ -20,12 +20,12 @@ Readiness stays above the slot rows as you scroll. See [what counts against Read
 Click a reason to go to its fix:
 
 - **A missing map** reads "no {slot} (Assign…)". The editor switches to 2D if it shows 3D, then scrolls to that slot row and outlines it, as [Go to set](GUI-Problems.md#go-to-set) does, and puts the keyboard on its **Assign…**. A slot named with its own brackets reads "no Emissive, slot 3 (Assign…)". <!-- D:JO7 -->
-- **Any other reason** unhides its kind and opens its row. Focus can land on an action, the row, or neither. [Keyboard focus in Problems](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
+- **Any other reason** unhides its kind and opens its row. [Keyboard focus in Problems](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 - **+k more in Problems** shows the hidden kinds among this set's reasons again, then opens the [ordinary set filter](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 
 ## Output files
 
-In 2D, **Output files** lists planned DDS files from this set’s slots and members, including a file a share or link displaced and files without slots. Other sets list their own files. Lines use the row title or file name. Paths outside the export folder show in full. Hover a path for its full spelling. The closed header counts files present now, such as “2 of 3 on disk”. **Show in Explorer** appears for each file on disk. <!-- D:JR3 -->
+In 2D, **Output files** lists planned DDS files from this set’s slots and members, including a file a share or link displaced and files without slots. Other sets list their own files. Hover a path for its full spelling. The closed header counts files present now, such as “2 of 3 on disk”. **Show in Explorer** appears for each file on disk. <!-- D:JR3 -->
 
 ## Slot rows
 
@@ -33,7 +33,7 @@ One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A fi
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 
-**Size** is the size written; its list shows what each [**Resize**](GUI-Texture-Panel.md#resize-and-size-floor) value gives, and **↺** restores the inherited value. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4 -->
+**Size** is the size written. Its list holds the texture's own size and its half, quarter and eighth, each size once; a written size outside those steps is listed too. A pick sets [**Resize** and **Relative to**](GUI-Texture-Panel.md#resize-and-size-floor) (the texture itself) in one undo step, and **↺** clears both. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4,PA4 -->
 
 When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file.
 
@@ -45,7 +45,7 @@ Remove the share or the own file, or drop the borrow. If a mesh or another mod u
 - Slot 7 holds the set's `_cnr` or `_f`. With both, the row turns red, lists each with a ✕ to take one out, and export warns "_cnr and _f both use slot 7", because PGPatcher has one slot 7. A `_g` and an `_sk` on slot 3 clash the same way.
 - An empty slot 3 reads **Emissive** in a PBR set and **Skin** in an Advanced Skin set; either kind can be dropped on it. <!-- D:NZ5 -->
 - Slot 8 of a PBR set reads **Subsurface / Coat diffuse**. A `_coat` in it reads **Coat colour + strength**. <!-- D:NZ6 -->
-- A complex `_m` has no row. Its **Enable parallax** box sits under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
+- A complex `_m` has no row. Its **Enable parallax** box is under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
 
 On an own or borrowed Diffuse or Normal row, **Match on this** is the link mark right of the slot's name while the JSON panel shows. It matches meshes with that exact texture. For a linked row use [Matching](GUI-PGPatcher-JSON.md#matching) on the Material tab. <!-- D:JR1,NZ3 -->
 
@@ -82,7 +82,7 @@ Right-click a slot row, or a member chip on a card. **Show in Explorer** there s
 
 The set's shader and maps pick the packed map, `_rmaos` or `_rfaos`; the row's title shows which. A `packing.recipe` in `sdc.toml` can change that ([Clear recipe](GUI-Problems.md#clear-recipe)). <!-- D:JR10 -->
 
-Under a packed output, each editable channel has a source picker: a helper or **Value**. A long file name is cut at the front, so you can still read its suffix, and the full name shows on hover. <!-- D:JR4 --> Picking a helper adds the channel to that helper's `helper.fills` and takes it off the others, as one undo step ([Packing PBR maps](Texture-Packing.md#helper-textures)). **Value** uses the channel's `packing.fill.*` with a **Reset**; it is greyed when the channel's file feeds it by name. The engine still decides: a pick that can't fill the channel shows the helper as not used, with the reason.
+Under a packed output's **Format**, each editable channel has a source picker: a helper, or **value** with a number box. Its name stands in the Alpha column. <!-- D:PA2 --> A long file name is cut at the front, so you can still read its suffix, and the full name shows on hover. <!-- D:JR4 --> Picking a helper adds the channel to that helper's `helper.fills` and takes it off the others, as one undo step ([Packing PBR maps](Texture-Packing.md#helper-textures)). **Value** uses the channel's `packing.fill.*` with a **Reset**; it is greyed when the channel's file feeds it by name. The engine still decides: a pick that can't fill the channel shows the helper as not used, with the reason.
 
 ## Also export tab
 
@@ -119,5 +119,3 @@ An empty slot of a mapped set reads one of three ways:
 | **empty** | The record names nothing for the slot. |
 
 A file the set has, a borrow and a pin all win over a fill. **Clear** turns a fill off and brings its missing-map warning back; **From {set}** or **Use the record's slot** turns it on again. <!-- D:HG7,HG9 --> After a scan, a mapped set whose paths differ from the record gets a Problems row "Record {EDID} changed" with **Use new paths**. A record missing from the scan gets an Info row and the mapping stays. <!-- D:HG8 -->
-
-On the command line: [what it reads from your project](CLI-Reference.md#does-the-cli-use-my-gui-edits).

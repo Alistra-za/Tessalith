@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The channel names of a packed row (`_rmaos`, `_rfaos`) stand in the Alpha column, and the source dropdowns line up under **Format**. Long file names get the freed width.
+- Every open **Format** list is sorted by bits per pixel, lowest first. RGB8 reads "RGB8 · linear (uncompressed)".
+- A texture's own **Format** list leaves out BC1 while it keeps data alpha, and BC3 once its alpha is dropped or empty. A format it already has stays listed.
+- The **Size** list of a set row shows the texture's own steps, each size once, and selects the size that is written. A pick also sets **Relative to** to the texture itself, and **↺** clears both.
+
 ## 3.5.0
 
 ### Main
