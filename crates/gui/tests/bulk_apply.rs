@@ -983,6 +983,7 @@ struct Work {
     doc_texts: [usize; 2],
     key_walks: usize,
     list_reads: usize,
+    config_parses: usize,
 }
 
 fn work(m: &AppModel) -> Work {
@@ -991,6 +992,7 @@ fn work(m: &AppModel) -> Work {
         doc_texts: sdc_gui::project::doc_texts(),
         key_walks: sdc_gui::project::key_walks(),
         list_reads: sdc_gui::sets_doc::list_reads(),
+        config_parses: sdc_gui::project::config_parses(),
     }
 }
 
@@ -1001,6 +1003,7 @@ impl Work {
             doc_texts: [0, 1].map(|i| self.doc_texts[i] - before.doc_texts[i]),
             key_walks: self.key_walks - before.key_walks,
             list_reads: self.list_reads - before.list_reads,
+            config_parses: self.config_parses - before.config_parses,
         }
     }
 
@@ -1010,6 +1013,7 @@ impl Work {
             && self.doc_texts.iter().all(|n| *n <= 1)
             && self.key_walks == few.key_walks
             && self.list_reads == few.list_reads
+            && self.config_parses == few.config_parses
     }
 }
 

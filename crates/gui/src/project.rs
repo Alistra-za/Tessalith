@@ -808,6 +808,8 @@ impl ProjectDoc {
 
     /// The document as the engine parses it (version and removed-key checks included, Note FM10).
     pub fn config(&self) -> Result<ConfigFile, String> {
+        #[cfg(feature = "test-hooks")]
+        CONFIG_PARSES.with(|c| c.set(c.get() + 1));
         ConfigFile::parse(&self.f.doc.to_string(), "sdc.toml").map_err(|e| e.to_string())
     }
 
@@ -1533,6 +1535,13 @@ thread_local! {
     static KEY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ALIAS_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DOC_TEXTS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+    static CONFIG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::config`).
+#[cfg(feature = "test-hooks")]
+pub fn config_parses() -> usize {
+    CONFIG_PARSES.with(std::cell::Cell::get)
 }
 
 /// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one:

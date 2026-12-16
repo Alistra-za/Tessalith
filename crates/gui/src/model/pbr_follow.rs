@@ -35,6 +35,8 @@ fn pbr_like(st: Subtype) -> bool {
 
 /// The set views by member, and the items that fill a locked slot (`locked_items`).
 pub(super) struct ViewIndex {
+    /// `SetsDoc::rev` of the document the views show.
+    sets_rev: u64,
     views: Arc<Vec<SetView>>,
     /// The first view that lists the item.
     by_member: HashMap<String, usize>,
@@ -107,8 +109,8 @@ impl AppModel {
             (true, false) => ("_rfaos", PackRecipe::Rmaos),
             _ => return None,
         };
-        let views = views(self);
-        let v = views.iter().find(|v| {
+        let index = self.view_index();
+        let v = index.views.iter().find(|v| {
             matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { item }) if item == key)
         })?;
         match v.slots.get(&SlotKind::Rmaos) {
@@ -216,14 +218,20 @@ impl AppModel {
         !other && suggested.is_none_or(|s| !pbr_like(s))
     }
 
-    /// A batch keeps the index while the views stand: each of its type changes asks (Note PB5).
+    /// A batch keeps the index until it changes `sdc-project.toml`: each of its type changes asks (Note PB5). The other
+    /// thing a batch writes, `[files]`, is in no view; `views` would parse all of `sdc.toml` after each write to learn
+    /// that its export folder stayed.
     fn view_index(&self) -> Arc<ViewIndex> {
-        let now = views(self);
+        let sets_rev = self
+            .sets_doc
+            .as_ref()
+            .map_or(0, crate::sets_doc::SetsDoc::rev);
         let kept = self.batch_once.as_ref().map(|b| &b.views);
         let held = kept.and_then(|k| k.borrow().clone());
-        if let Some(index) = held.filter(|i| Arc::ptr_eq(&i.views, &now)) {
+        if let Some(index) = held.filter(|i| i.sets_rev == sets_rev) {
             return index;
         }
+        let now = views(self);
         let mut by_member = HashMap::new();
         for (i, v) in now.iter().enumerate() {
             for m in &v.members {
@@ -231,6 +239,7 @@ impl AppModel {
             }
         }
         let index = Arc::new(ViewIndex {
+            sets_rev,
             views: now,
             by_member,
             locked: locked_items(self),
