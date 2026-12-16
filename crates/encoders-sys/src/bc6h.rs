@@ -864,8 +864,8 @@ fn call_kernel(
             });
         }
     });
-    // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` finds the end of the job list by them; the
-    // kernel does not need it, only that hook.
+    // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` and `bc6h_refine_band_final_jobs_on` find the end
+    // of their lists by them; the kernel does not need it, only those hooks.
     let mut scratch =
         (run.items & scratch_items(peak) != 0).then(|| vec![u64::MAX; BC6H_SCRATCH_WORDS * blocks]);
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;

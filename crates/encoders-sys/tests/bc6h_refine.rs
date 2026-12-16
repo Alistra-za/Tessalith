@@ -3090,7 +3090,8 @@ fn a_winner_that_never_moves_is_written() {
 }
 
 /// A block whose base already decodes to its source changes in no sweep, and a reserved mode between swept neighbours is
-/// left: both keep their exact bytes (writing an unchanged valid base back gives the same bytes, so no mutation is claimed).
+/// left: both keep their exact bytes. A pin of existing behaviour, not a guard: writing an unchanged valid base back gives
+/// the same bytes, so no mutation catches it.
 #[test]
 fn a_block_that_never_changes_keeps_its_base() {
     let exact = |seed: u64, mode: u8| {

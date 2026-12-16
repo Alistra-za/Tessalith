@@ -4295,11 +4295,11 @@ inline void bc6r_value_seeds(int chosen[BC6R_PTOP], bc6r_seed seeds[BC6R_SEEDS],
     bc6r_polish_set(chosen, seeds);
 }
 
-// The polish pool (Note PC1). A band's chosen seeds are its jobs: bc6r_seed_pass records them, bc6r_polish_pass
-// polishes them grouped by shape, so a gang re-indexes one set of texels over one palette size, and bc6r_value_pick
-// takes each block's winner; the peak route has bc6r_hdr_seed_pass, bc6r_hdr_polish_pass and bc6r_hdr_pick. A polished
-// seed depends on its own record, its block's source and, on the peak route, its block's floors alone, so the grouping
-// changes no byte.
+// The polish and final-sweep pools (Notes PC1, PC2). A band's chosen seeds are its jobs: bc6r_seed_pass records them
+// (peak route: bc6r_hdr_seed_pass), bc6r_value_sweeps polishes them grouped by shape (bc6r_hdr_sweeps), so a gang
+// re-indexes one set of texels over one palette size, bc6r_pick_pass takes each block's winner into its state record, and
+// the same sweeps run again over the states grouped by the winner's shape. A polished seed depends on its own record, its
+// block's source and, on the peak route, its block's floors alone, so the grouping changes no byte.
 
 // The scratch, 80 words a block: BC6R_RECS records a block (63 words), then two job lists of 8 uint32 a block (4 + 4
 // words), then 17 floats a block (16 floors and the max floor, 8.5 words) and the final pool's first order, one uint32 a
@@ -5313,6 +5313,8 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
                 bc6r_value_sweeps(&b, jobs, false);
         }
         bc6r_pick_pass(&b);
+        // shortcut: the value route reads only 0x08 and 0x10 (the host's scratch_items agrees); add the neighbour moves to
+        // bc6r_value_sweeps when production or rrefine's MaxValue search reads 0x02 there (production sends 0x08 and 0x18).
         if (peak ? (items & 0x0A) != 0 : (items & 0x08) != 0)
         {
             uniform int jobs = bc6r_sort(&b, b.last, 8, 1);

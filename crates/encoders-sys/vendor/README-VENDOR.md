@@ -826,27 +826,31 @@ RDO fixtures kept their bytes on all three paths, and on the test VM a Max encod
 Shipping Max, with the re-pick, measured 3.11x (in-range) and 1.40x (HDR) of 3.3's Max time on the VM and changed two
 fixtures, `max_value` and `max_peak` (Note NN).
 
-Polish pool (plan 3.6-encoders, Note PC1): with item 0x10 the refine polishes the seeds of a band as one pool, on both
-routes. `bc6r_seed_pass` (peak route: `bc6r_hdr_seed_pass`) ranks, seeds and records each block's 8 chosen seeds;
-`bc6r_value_sweeps` (`bc6r_hdr_sweeps`) polishes all of them as one list, sorted by region count and partition, so a
+Polish pool (plan 3.6-encoders, Note PC1): with item 0x10 the refine runs as three passes over a band, on both routes.
+`bc6r_seed_pass` (peak route: `bc6r_hdr_seed_pass`) ranks, seeds and records each block's 8 chosen seeds;
+`bc6r_polish_pass` (`bc6r_hdr_polish_pass`) polishes all of them as one list, sorted by region count and partition, so a
 gang re-indexes one shape, and drops a seed from the list after its first sweep without an accepted move;
-`bc6r_pick_pass` takes each block's winner, the least (error, slot) among its records that beat the block. On the peak
-route a record is admitted on its own: it beats the block's error by `Hdr::better`'s
+`bc6r_block_pass` takes each block's winner, the least (error, slot) among its records that beat the block, and runs the
+final sweeps and the probe. On the peak route a record is admitted on its own: it beats the block's error by `Hdr::better`'s
 margin and its decode passes the guard with the base's floors, which pass 1 leaves in the scratch (17 floats a block, after
 the two job lists), and a ninth record, the reserve, holds the first least unchosen seed that passes both. A polish job
 loads its block's halves, floors and mask and rebuilds the block's 624 source tones each time. `RefineBlocksBC6H_ispc`
-gains a `scratch` argument, 80 `uint64` per block, which the host gives exactly when items has a bit the route reads
-(0x18 on the value route, 0x1A on the peak route; the calls without one get null and only probe their blocks). No output
-byte changes: `tests/bc6h_refine.rs` compares the blocks with `rrefine`'s on every path, for every item mask, and
-`the_polish_jobs_are_grouped_by_shape` and its peak twin read the job list. The passes are `noinline`.
+gains a `scratch` argument, 80 `uint64` per block, which the host gives exactly when items has 0x10; the calls without it
+get null and run the block pass alone. No output byte changes: `tests/bc6h_refine.rs` compares the blocks with `rrefine`'s
+on every path, for every item mask, and `the_polish_jobs_are_grouped_by_shape` and its peak twin read the job list. The
+passes are `noinline`; the deepest stack chain from the export is 114,688 bytes on SSE2, 230,200 on AVX2 and 281,472 on
+AVX-512 (`bc6r_hdr_seed_pass`).
 
-Final sweeps in the pool (Note PC2): the pass after the polish, `bc6r_pick_pass`, takes every live block's winner into its
-state record (record 8, which held the reserve), with a changed flag set when a record won, and the base's error into
-record 0; the states are sorted by the shape of the winner (the list `last`, one `uint32` a block after the floors, which
-with the records, the two lists and the floors fills the 80 words), and `bc6r_value_sweeps` and `bc6r_hdr_sweeps` (the
-polish and the final sweeps share them) run up to 8 sweeps of the joint moves (the peak route's neighbour moves first)
-over that list, a job leaving after its first sweep without an accepted move and an accepted move marking its state
-changed. `bc6r_block_pass` then writes each changed state whose bytes differ from the base's and whose fresh score beats
+Final sweeps in the pool (Note PC2). This note renames the passes of PC1: `bc6r_value_sweeps` (`bc6r_hdr_sweeps`) is the
+polish pass, which the final sweeps share, and `bc6r_pick_pass` takes each block's winner. The pass after the polish
+puts every live block's state (the winner's record, else the base's model) into its record 8, which held the reserve, with
+a changed flag set when a record won, and the base's error into record 0; the states of the blocks that are not kept or
+reserved (`no_repick` blocks included, which the polish pool does not hold) are sorted by the shape of that state into the
+list `last`, one `uint32` a block after the floors, which with the records, the two lists and the floors fills the 80
+words. `bc6r_value_sweeps` and `bc6r_hdr_sweeps` run up to 8 sweeps over that list: the joint moves with item 0x08 (on the
+peak route the neighbour moves first, with 0x02), a job leaving after its first sweep without an accepted move and an
+accepted move marking its state changed. The host gives the scratch exactly when items has a bit the route reads (0x18 on
+the value route, 0x1A on the peak route; other calls get null and only probe their blocks). `bc6r_block_pass` then writes each changed state whose bytes differ from the base's and whose fresh score beats
 the base's error, and reports the probe. The block pass no longer searches. No output byte changes. The deepest stack
 chain from the export is 117,120 bytes on SSE2 (`bc6r_hdr_sweeps`), 234,040 on AVX2 (`bc6r_hdr_sweeps`) and 281,632 on
 AVX-512 (`bc6r_hdr_seed_pass`).
