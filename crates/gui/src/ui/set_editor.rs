@@ -1212,18 +1212,7 @@ fn row(
         resp
     };
     if ui.is_rect_visible(rect) {
-        match item.and_then(|i| thumbs.get(ui.ctx(), i)) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    2.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, item, rect, 2.0);
         if let Some(i) = item {
             ui.painter().rect_stroke(
                 rect,

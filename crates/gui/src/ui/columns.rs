@@ -861,18 +861,7 @@ fn helper_row(
                 |ui| {
                     let (r, _) = ui
                         .allocate_exact_size(egui::Vec2::splat(HELPER_THUMB), egui::Sense::hover());
-                    match thumbs.get(ui.ctx(), item) {
-                        Some(t) => egui::Image::new(&t)
-                            .fit_to_exact_size(r.size())
-                            .paint_at(ui, r),
-                        None => {
-                            ui.painter().rect_filled(
-                                r,
-                                2.0,
-                                ui.visuals().widgets.noninteractive.weak_bg_fill,
-                            );
-                        }
-                    }
+                    thumbs.paint(ui, Some(item), r, 2.0);
                     ui.add(egui::Label::new(&item.name).truncate());
                 },
                 |ui| {
@@ -1255,18 +1244,7 @@ pub(super) fn member(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(MEMBER, MEMBER), egui::Sense::click_and_drag());
     if ui.is_rect_visible(rect) {
-        match thumbs.get(ui.ctx(), item) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    2.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, Some(item), rect, 2.0);
         let color = if selected {
             ui.visuals().selection.stroke.color
         } else {

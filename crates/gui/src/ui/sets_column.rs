@@ -1204,18 +1204,7 @@ fn paint_helper(
     selected: bool,
 ) {
     if ui.is_rect_visible(rect) {
-        match thumbs.get(ui.ctx(), item) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    1.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, Some(item), rect, 1.0);
         let stroke = if selected {
             egui::Stroke::new(2.0, ui.visuals().selection.stroke.color)
         } else {
