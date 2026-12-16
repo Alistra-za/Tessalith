@@ -1143,7 +1143,23 @@ fn presets_keep_the_srgb_unorm_choice() {
         h.query_by_label_contains("BC1 · linear").is_none(),
         "bare names only"
     );
-    support::options_by_bpp(&h);
+    // Equal numbers keep the order of the offer; BC3 is stored as BC1 under this preset's removed alpha.
+    assert_eq!(
+        support::options_by_bpp(&h),
+        [
+            "BC1 4 bpp",
+            "BC3 4 bpp",
+            "BC4 4 bpp",
+            "BC5 8 bpp",
+            "BC6H 8 bpp",
+            "BC7 8 bpp",
+            "R8 8 bpp",
+            "RG8 16 bpp",
+            "RGB8 24 bpp",
+            "RGBA8 32 bpp",
+            "RGBA16F 64 bpp"
+        ]
+    );
     h.get_by_label("BC1 4 bpp").click();
     h.run();
     let field = |h: &mut egui_kittest::Harness<'_, AppModel>, f: &str| {

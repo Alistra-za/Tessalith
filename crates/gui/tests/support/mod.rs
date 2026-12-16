@@ -361,7 +361,18 @@ pub fn format_option(label: &str, f: engine::config::Format) -> String {
     format!("{label} {bpp} bpp")
 }
 
-/// Note PA3: the options of the open Format list, top to bottom, which the bits per pixel they end with must rise over.
+/// Note PA3: `offer`, named by `format_option`, as an open list shows it: lowest bits per pixel first, equal ones in the
+/// offer's order.
+pub fn by_bpp(mut offer: Vec<String>) -> Vec<String> {
+    offer.sort_by_key(|l| {
+        let n = l.strip_suffix(" bpp").and_then(|l| l.rsplit(' ').next());
+        n.and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("{l}"))
+    });
+    offer
+}
+
+/// The options of the open Format list, top to bottom, which the bits per pixel they end with must rise over.
 pub fn options_by_bpp<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<String> {
     use egui_kittest::kittest::{NodeT, Queryable};
     let mut all: Vec<(f32, String)> = h

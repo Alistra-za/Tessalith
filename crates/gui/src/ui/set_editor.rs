@@ -1319,6 +1319,7 @@ fn row(
         .filter(|(i, _)| i.kind == ItemKind::Packed)
         .map(|(i, _)| fill_rows(model, &i.key))
         .unwrap_or_default();
+    let names_w = names_width(ui, &fills);
     let alpha_w = ui
         .vertical(|ui| {
             if let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) {
@@ -1326,8 +1327,7 @@ fn row(
             }
             // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
             if !fills.is_empty() {
-                let w = names_width(ui, &fills) + NAME_GAP - SPACING;
-                ui.allocate_space(egui::vec2(w, 0.0));
+                ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
             }
         })
         .response
@@ -1429,20 +1429,22 @@ fn row(
                                 // Note NC5: a format the source cannot take is shown off, with its reason.
                                 let alpha = i.analysis.as_ref().map(|a| a.alpha);
                                 let retype = model.retype_for(&i.key);
-                                let mut list = texture_encodings(
+                                let mut list: Vec<_> = texture_encodings(
                                     model.target,
                                     job,
                                     i.analysis.as_deref(),
                                     retype != Retype::No,
-                                );
-                                let bits = |f| bpp(f, Some(&job.profile));
-                                list.sort_by_cached_key(|((f, _), _)| bits(*f));
-                                for (e, label) in list {
+                                )
+                                .into_iter()
+                                .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                                .collect();
+                                list.sort_by_key(|x| x.0);
+                                for (bits, e, label) in list {
                                     let st = job.profile.subtype;
                                     let b = super::settings_panel::format_button(
                                         choice == e,
                                         label,
-                                        bits(e.0),
+                                        bits,
                                     );
                                     match format_option_lock(
                                         model.target,
@@ -1498,7 +1500,7 @@ fn row(
             }
             if !fills.is_empty() {
                 let why = toml_read_only.as_deref();
-                let used = packed_controls(ui, model, &i.key, fills, why, acts);
+                let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
                 other_w = other_w.max(used);
             }
         })
@@ -2176,13 +2178,13 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
 ///
 /// Ruling A2-3 (probe P2d): the channel lines are drawn in a child that is not bounded by the Format column, so the
 /// pickers keep their width at the floor. Format is the last control column (Note NZ3): the cell takes the lines' whole
-/// width, which keeps them clear of the Status dot. The channel names stand left of the cell (Note PA2). Returns that
-/// width.
+/// width, which keeps them clear of the Status dot. The channel names, `names_w` wide, stand left of the cell (Note
+/// PA2). Returns the cell's width.
 fn packed_controls(
     ui: &mut egui::Ui,
     model: &AppModel,
     key: &str,
-    rows: Vec<FillRow>,
+    (rows, names_w): (Vec<FillRow>, f32),
     why: Option<&str>,
     acts: &mut Vec<Act>,
 ) -> f32 {
@@ -2195,7 +2197,15 @@ fn packed_controls(
                 .max_rect(egui::Rect::from_min_size(top, egui::vec2(2000.0, 2000.0)))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        fill_controls(&mut lines, model, key, rows, Names::Left, why, acts);
+        fill_controls(
+            &mut lines,
+            model,
+            key,
+            rows,
+            Names::Left(names_w),
+            why,
+            acts,
+        );
         let used = lines.min_rect();
         cell_w = used.width();
         ui.allocate_space(used.size());
@@ -2359,8 +2369,8 @@ fn names_width(ui: &egui::Ui, rows: &[FillRow]) -> f32 {
 enum Names {
     /// At the start of each line, in one width, so the pickers share an x (ruling A2-3).
     Inline,
-    /// Right-aligned `NAME_GAP` left of the lines, outside the `Ui`: the caller keeps `names_width` free there.
-    Left,
+    /// Right-aligned `NAME_GAP` left of the lines, outside the `Ui`: the caller keeps `names_width`, given here, free.
+    Left(f32),
 }
 
 /// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
@@ -2375,7 +2385,10 @@ fn fill_controls(
     acts: &mut Vec<Act>,
 ) {
     ui.spacing_mut().item_spacing.x = SPACING;
-    let lab_w = names_width(ui, &rows);
+    let lab_w = match names {
+        Names::Inline => names_width(ui, &rows),
+        Names::Left(w) => w,
+    };
     // The label is drawn in a child of its own rect (a `scope_builder` advanced the cursor again, probe P2d).
     let role_cell = |ui: &mut egui::Ui, label: &RoleLabel| {
         let size = egui::vec2(lab_w, ui.spacing().interact_size.y);
@@ -2384,7 +2397,7 @@ fn fill_controls(
                 let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 (r, egui::Layout::left_to_right(egui::Align::Center))
             }
-            Names::Left => {
+            Names::Left(_) => {
                 let right_top = ui.max_rect().left_top() - egui::vec2(NAME_GAP, 0.0);
                 let r = egui::Rect::from_min_size(right_top - egui::vec2(lab_w, 0.0), size);
                 (r, egui::Layout::right_to_left(egui::Align::Center))
@@ -2668,7 +2681,7 @@ mod tests {
                     ui,
                     &m,
                     key,
-                    crate::model::pack_fills::fill_rows(&m, key),
+                    (crate::model::pack_fills::fill_rows(&m, key), 60.0),
                     Some("read-only fill"),
                     &mut vec![],
                 );

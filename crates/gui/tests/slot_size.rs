@@ -193,6 +193,30 @@ fn the_size_combo_lists_each_size_and_writes_resize() {
     assert_eq!(combo(&h, size).value().as_deref(), Some("2048×1024"));
 }
 
+/// A source with mips is brought to a power of two before it is halved, in the list as in the file.
+#[test]
+fn a_listed_size_is_rounded_to_a_power_of_two_first() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::RgbImage::from_pixel(2000, 900, image::Rgb([90, 80, 70]))
+        .save(d.path().join("textures").join(ROCK))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    let mut h = harness_at(m, 1600.0);
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all[..2], ["None · 2048×1024", "Half · 1024×512"]);
+    assert_eq!(on.as_deref(), Some("None · 2048×1024"));
+    assert_eq!(pick(&mut h, "Diffuse size", "Half · 1024×512"), 1);
+    let m = h.state_mut();
+    m.export_clicked();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(m);
+    assert_eq!(written(m, ROCK), (1024, 512));
+}
+
 /// Every listed size is the one the plan gives after the pick, from each starting value, also where the size is
 /// measured from another slot (`resize_relative_to`): the list is the texture's own steps all the same, and the size the
 /// plan writes is the selected one.

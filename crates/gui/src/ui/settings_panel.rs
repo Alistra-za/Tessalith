@@ -649,9 +649,7 @@ pub(super) fn combo_locked(
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
-            let mut rows: Vec<_> = options.iter().map(|(v, l)| (v, l, extra(v))).collect();
-            rows.sort_by_key(|(.., x)| x.bpp);
-            for (v, label, OptionExtra { off, bpp }) in rows {
+            let mut row = |(v, label): &(Value, String), OptionExtra { off, bpp }: OptionExtra| {
                 let button = |on: bool| match bpp {
                     Some(bpp) => format_button(on, label.clone(), bpp),
                     None => egui::Button::selectable(on, label),
@@ -681,6 +679,13 @@ pub(super) fn combo_locked(
                         picked = Some(v.clone());
                     }
                 }
+            };
+            if field == "format" {
+                let mut rows: Vec<_> = options.iter().map(|o| (o, extra(&o.0))).collect();
+                rows.sort_by_key(|(_, x)| x.bpp);
+                rows.into_iter().for_each(|(o, x)| row(o, x));
+            } else {
+                options.iter().for_each(|o| row(o, extra(&o.0)));
             }
         })
         .response;
@@ -893,13 +898,7 @@ pub(super) fn reach_combo(
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
-            let bits = |v: &Value| {
-                let f = (field == "format").then(|| Format::deserialize(v).ok());
-                f.flatten().map(|f| bpp(f, None))
-            };
-            let mut rows: Vec<_> = reach.iter().map(|r| (r, bits(&r.1))).collect();
-            rows.sort_by_key(|r| r.1);
-            for ((label, v, k), bpp) in rows {
+            let mut row = |(label, v, k): &(String, Value, usize), bpp: Option<usize>| {
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
                 let selected = !mixed && v == current;
@@ -931,7 +930,7 @@ pub(super) fn reach_combo(
                     if on && r.clicked() && v != current {
                         picked = Some(v.clone());
                     }
-                    continue;
+                    return;
                 }
                 // An entry that reaches nothing stays off after the plan too, so waiting is no reason for it.
                 let r = match (on, hover) {
@@ -943,6 +942,14 @@ pub(super) fn reach_combo(
                 if on && r.clicked() && v != current {
                     picked = Some(v.clone());
                 }
+            };
+            if field == "format" {
+                let bits = |v| Format::deserialize(v).ok().map(|f| bpp(f, None));
+                let mut rows: Vec<_> = reach.iter().map(|r| (r, bits(&r.1))).collect();
+                rows.sort_by_key(|r| r.1);
+                rows.into_iter().for_each(|(r, b)| row(r, b));
+            } else {
+                reach.iter().for_each(|r| row(r, None));
             }
         })
         .response;
