@@ -964,6 +964,13 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
             }
         }
     };
+    // No index file records no recovery, so a folder or file this cannot read hides no crash edits (Note NP1).
+    if index.sha256.is_none() {
+        return Discovery {
+            found: None,
+            unread: vec![],
+        };
+    }
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
     let mut found: Vec<Candidate> = all
@@ -1846,6 +1853,37 @@ mod tests {
         let e = looked.expect_err("precondition: the denied index cannot be looked at");
         assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
         assert_eq!((seen.found, seen.unread), (None, vec![index]));
+    }
+
+    /// Note NP1: a recovery file another program holds names no crash edits when there is no index at all (nothing
+    /// is recorded, so nothing can be missed), but still does beside an index that exists, empty or not a valid one.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_recovery_with_no_index_at_all_warns_of_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let (rec, index) = (recovery_path(&doc), index_path(&doc));
+        std::fs::write(&rec, "crash\n").unwrap();
+        let unread = |doc: &Path| {
+            let held = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&rec)
+                .unwrap();
+            let seen = discover(doc, None, &[]);
+            drop(held);
+            seen.unread
+        };
+        assert_eq!(unread(&doc), Vec::<PathBuf>::new(), "no index file");
+        std::fs::write(
+            &index,
+            serde_json::to_vec(&RecoveryIndex::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unread(&doc), [rec.clone()], "an index with no entries");
+        std::fs::write(&index, "not an index").unwrap();
+        assert_eq!(unread(&doc), [index], "an index that is not one");
     }
 
     /// Note NP1. Catches a discovery that takes a folder it cannot list as holding no recovery:
