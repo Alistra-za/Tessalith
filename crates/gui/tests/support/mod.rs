@@ -1557,18 +1557,17 @@ pub fn bar_clearance(is_set_card: bool, track: eframe::egui::Rect, bar_width: f3
     }
 }
 
-/// Gives texture `key` the format `f` with the plan results held: that edit's partial and its full plan, neither landed
+/// Runs `edit`, one a partial plan can show, with the plan results held: its partial and its full plan, neither landed
 /// yet, so a test can land each on its own.
-pub fn held_format_edit(
+pub fn held_edit(
     m: &mut AppModel,
-    key: &str,
-    f: engine::config::Format,
+    edit: impl FnOnce(&mut AppModel),
 ) -> (sdc_gui::worker::WorkerMsg, sdc_gui::worker::WorkerMsg) {
     use sdc_gui::worker::WorkerMsg;
     m.hold_plan_results = true;
-    m.set_format(key, f, engine::config::ColorTag::Unorm);
+    edit(m);
     let seq = m.edit_seq;
-    assert!(seq > m.applied_seq, "the edit of {key} plans");
+    assert!(seq > m.applied_seq, "the edit plans");
     let (mut partial, mut full) = (None, None);
     let end = std::time::Instant::now() + Duration::from_secs(60);
     while partial.is_none() || full.is_none() {

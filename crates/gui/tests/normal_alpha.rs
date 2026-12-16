@@ -5929,12 +5929,17 @@ fn a_bulk_data_pick_claims_every_listed_normal_at_once() {
 }
 
 /// Note PB9 (fix b): `pbr/iron` holds two normals, and the second, which no slot shows, is listed. With slot 2 locked
-/// an unrelated edit leaves its `data` and its entry alone; without the lock the same edit clears both. The lock
-/// counts too when only the fast re-plan of an edit has landed before it.
+/// an unrelated edit leaves its `data` and its entry alone; without the lock the same edit clears both. The same when
+/// only the fast re-plan of an edit has landed before: the lock holds, and unlocking clears both in its own step.
 #[test]
 fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
     const SECOND: &str = "pbr/z_n.png";
-    for (locked, fast) in [(true, false), (false, false), (true, true)] {
+    for (locked, fast, unlock) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
         let d = tempfile::tempdir().unwrap();
         open_slot_files(d.path());
         bumpy_n(&d.path().join("textures").join(SECOND));
@@ -5954,29 +5959,34 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
         assert!(iron.members.iter().any(|k| k == SECOND), "premise");
         assert_eq!(auto_data(&m), [SECOND], "premise");
         if fast {
-            let (partial, _) =
-                held_format_edit(&mut m, "armor/steel.png", engine::config::Format::Bc7);
+            let (partial, _) = held_edit(&mut m, |m| {
+                m.set_format(
+                    "armor/steel.png",
+                    engine::config::Format::Bc7,
+                    engine::config::ColorTag::Unorm,
+                )
+            });
             m.handle_held(partial);
             assert!(
                 !m.plan_wait() && m.full_plan_pending(),
                 "premise: only the partial landed"
             );
-            m.hold_plan_results = false;
         }
-        m.edit_docs("Unrelated", None, true, |_, s| {
-            s.create_set("armor/unrelated")
-        });
-        settle(&mut m);
+        if unlock {
+            m.set_slot_lock("pbr/iron", 2, false).unwrap();
+        } else {
+            m.edit_docs("Unrelated", None, true, |_, s| {
+                s.create_set("armor/unrelated")
+            });
+        }
+        let kept = locked && !unlock;
+        let what = format!("locked: {locked}, fast: {fast}, unlock: {unlock}");
         assert_eq!(
             held(&m, SECOND, "alpha.policy"),
-            locked.then(|| json!("data")),
-            "locked: {locked}, fast: {fast}"
+            kept.then(|| json!("data")),
+            "{what}"
         );
-        assert_eq!(
-            auto_data(&m).len(),
-            usize::from(locked),
-            "locked: {locked}, fast: {fast}"
-        );
+        assert_eq!(auto_data(&m).len(), usize::from(kept), "{what}");
     }
 }
 

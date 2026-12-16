@@ -5251,8 +5251,9 @@ fn titled_row(h: &Harness<'static, AppModel>, title: &str) {
     assert!(on_row, "no label {title:?} on its thumbnail's row");
 }
 
-/// Review SN6 (Note PA7): a Diffuse row linked to a Complex grass texture is named as that texture is in its own set's
-/// row.
+/// Reviews SN6, SN6a (Note PA7): a Diffuse row linked to a Complex grass texture is named as that texture is in its own
+/// set's row, and follows it: to "Diffuse" when its set leaves the shader, and on a partial plan when the file fills no
+/// slot any more, so the set names the row itself.
 #[test]
 fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
     const TUFT: &str = "arch/tuft.png";
@@ -5277,17 +5278,28 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
         Some(TUFT),
         "premise"
     );
-    let (partial, full) = held_format_edit(&mut m, TUFT, engine::config::Format::Bc7);
-    for (msg, fast) in [(partial, true), (full, false)] {
-        m.handle_held(msg);
-        assert!(!m.plan_wait(), "premise");
-        assert_eq!(m.full_plan_pending(), fast, "premise");
-        assert_eq!(
-            view(&m, LEAF).linked[&1].title,
-            "Complex grass",
-            "fast: {fast}"
-        );
+    let title = |m: &AppModel| view(m, LEAF).linked[&1].title;
+    for (shader, name) in [
+        (Shader::Default, "Diffuse"),
+        (Shader::ComplexGrass, "Complex grass"),
+    ] {
+        m.set_shader("arch/tuft", Some(shader));
+        settle(&mut m);
+        assert_eq!(title(&m), name, "after a full plan");
     }
+    let (partial, _) = held_edit(&mut m, |m| {
+        m.decide(TUFT, Answer::Subtype(Subtype::Envmask))
+    });
+    assert_eq!(title(&m), "Complex grass", "premise: nothing landed");
+    m.handle_held(partial);
+    assert!(
+        !m.plan_wait() && m.full_plan_pending(),
+        "premise: only the partial landed"
+    );
+    assert_eq!(title(&m), "Diffuse", "after the partial");
+    m.hold_plan_results = false;
+    m.undo();
+    settle(&mut m);
     select_set(&mut m, LEAF);
     let h = harness(m);
     titled_row(&h, "Complex grass");

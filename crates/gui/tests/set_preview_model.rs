@@ -2928,15 +2928,17 @@ fn a_set_with_no_pick_reads_the_stored_blue() {
     }
 }
 
-/// What the renderer holds for one path: its bytes per variant, and the variant it draws.
+/// What the renderer holds for one path: its bytes per variant, the variant it draws, and the one the next load's bytes
+/// count as. By the rules of `Renderer::replace_texture`, `set_texture_variant` and `set_load_variant`.
 #[derive(Default)]
 struct Drawn {
     held: [Option<std::sync::Arc<Vec<u8>>>; 2],
-    active: Option<Variant>,
+    active: Variant,
+    load: Variant,
 }
 
 impl Drawn {
-    /// A swap or a flip of `path`; every other command leaves it alone.
+    /// Any command but a load; another path's leave it alone.
     fn take(&mut self, path: &str, c: V3Cmd) {
         match c {
             V3Cmd::SwapTexture {
@@ -2944,13 +2946,21 @@ impl Drawn {
                 bytes,
                 variant,
             } if p == path => {
-                self.held[variant as usize] = (!bytes.is_empty()).then_some(bytes);
-                // The renderer shows the first texture a path gets.
-                self.active.get_or_insert(variant);
+                let dropped = bytes.is_empty();
+                self.held[variant as usize] = (!dropped).then_some(bytes);
+                if !dropped && self.held[variant.other() as usize].is_none() {
+                    self.active = variant;
+                } else if dropped && self.active == variant {
+                    self.active = variant.other();
+                }
             }
-            V3Cmd::SetTextureVariant { path: p, variant } if p == path => {
-                self.active = Some(variant);
+            // Refused for a copy that has not arrived.
+            V3Cmd::SetTextureVariant { path: p, variant }
+                if p == path && self.held[variant as usize].is_some() =>
+            {
+                self.active = variant;
             }
+            V3Cmd::SetLoadVariant(variant) => self.load = variant,
             _ => {}
         }
     }
@@ -2985,10 +2995,11 @@ fn settled(t: &mut Live, path: &str, drawn: &mut Drawn) {
                     let Some(FileSource::Memory { bytes, .. }) = textures.get(path) else {
                         panic!("{path}: {:?}", textures.get(path))
                     };
-                    let shown = variant_of(t.s.enc.mode());
-                    *drawn = Drawn::default();
-                    drawn.held[shown as usize] = Some(bytes.clone());
-                    drawn.active = Some(shown);
+                    let load = drawn.load;
+                    assert_eq!(load, variant_of(t.s.enc.mode()), "the load's variant");
+                    drawn.held = [None, None];
+                    drawn.held[load as usize] = Some(bytes.clone());
+                    drawn.active = load;
                 }
                 c => drawn.take(path, c),
             }
@@ -3058,7 +3069,7 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
                 }
                 let what = format!("{mode:?}, {format:?}, fast: {fast}");
                 let shown = variant_of(mode);
-                assert_eq!(drawn.active, Some(shown), "{what}");
+                assert_eq!(drawn.active, shown, "{what}");
                 let e = t.s.enc.members[&SlotKind::Normal].state.shown().unwrap();
                 assert_eq!(e.rebuilt.is_some(), rebuilt, "{what}");
                 let want = e.rebuilt.as_ref().map_or(&e.dds, |(_, dds)| dds);

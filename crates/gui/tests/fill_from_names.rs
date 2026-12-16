@@ -421,7 +421,13 @@ fn a_duplicate_into_a_sharing_slot_waits_behind_a_partial() {
     flat(&d.path().join("textures/a/plank_n.png"));
     let mut m = the_lender_gains_a_file(d.path());
     idle(&mut m);
-    let (partial, full) = held_format_edit(&mut m, "a/wall.png", engine::config::Format::Bc7);
+    let (partial, full) = held_edit(&mut m, |m| {
+        m.set_format(
+            "a/wall.png",
+            engine::config::Format::Bc7,
+            engine::config::ColorTag::Unorm,
+        )
+    });
     m.handle_held(partial);
     assert!(
         !m.plan_wait() && m.full_plan_pending(),
