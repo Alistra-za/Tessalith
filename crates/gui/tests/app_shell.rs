@@ -4897,7 +4897,7 @@ fn refusal_left_in_textures(archives: bool) {
         header::set_archives_view(&h.ctx, false);
     }
     let refused = Some(Pending::Refused("why".into()));
-    h.state_mut().state.drops.pending = refused.clone();
+    h.state_mut().state.drops.pending.clone_from(&refused);
     h.run_steps(2);
     h.get_by_label("Can't do that");
     if archives {
