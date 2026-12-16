@@ -1505,6 +1505,37 @@ fn an_rg8_pbr_n_is_judged_by_its_borrower_as_bc5_is() {
     }
 }
 
+/// Note NZ: pass 1 has no shader picks, so a two-channel `pbr_normal` is resolved again with its own set's. Nothing else
+/// repeats it here: the set has no borrower and Default changes no member defaults.
+#[test]
+fn a_two_channel_pbr_n_is_judged_by_its_own_sets_default_shader() {
+    for format in ["bc5", "rg8"] {
+        let d = tempfile::tempdir().unwrap();
+        let own = format!("file:**/02/cloak_n.png.format={format}");
+        let mut r = req(
+            d.path(),
+            &["file:**/02/cloak_n.png.subtype=pbr_normal", own.as_str()],
+        );
+        normal(d.path(), "textures/pbr/02/cloak_n.png", 64, 64);
+        gray(d.path(), "textures/pbr/02/cloak_d.png", 100);
+        r.set_shaders.insert(
+            "textures/pbr/02/cloak".into(),
+            engine::shader::Shader::Default,
+        );
+        let (p, _) = plan(r);
+        let n = job(&p, "02/cloak_n.png");
+        assert_eq!(n.profile.subtype, Subtype::PbrNormal);
+        assert_eq!(
+            n.status,
+            JobStatus::Blocked {
+                codes: vec![Code::FmtBc5Normal]
+            },
+            "{format}: {:?}",
+            n.warnings
+        );
+    }
+}
+
 /// Note IP2 (T1-01): a borrower reads the lender's finished `_n` under its own shader, so BC5 needs every reader to
 /// rebuild Z. A Default borrower keeps FMT-BC5-NORMAL on the lender's `_n`; a PBR borrower does not.
 #[test]
