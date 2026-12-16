@@ -19,6 +19,8 @@ const SUB: &str = "file:**/iron_m.png.subtype=complex_material";
 struct Out {
     summary: BatchSummary,
     events: Vec<EngineEvent>,
+    /// `ResolvedJob::opaque_alpha` of each planned job.
+    opaque: Vec<bool>,
 }
 
 fn convert(dir: &Path, target: Target, sets: &[&str]) -> Out {
@@ -40,9 +42,11 @@ fn convert_req(req: BatchRequest) -> Out {
     let rep = Reporter::new(sink.clone(), "complex-m");
     let e = Engine::new().unwrap();
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    let opaque = plan.jobs.iter().map(|j| j.opaque_alpha).collect();
     let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
     Out {
         summary,
+        opaque,
         events: sink.take(),
     }
 }
@@ -198,6 +202,7 @@ fn parallax_on_without_source_alpha_is_reported_and_writes_0() {
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert!(warnings(&o).contains(&Code::AlphaParallaxNoAlpha));
     assert_all_zero(d.path());
+    assert_eq!(o.opaque, [false], "Note PC4");
     // Note NU2: the route does not lean on the channel guard's A.
     let o = convert(
         d.path(),
@@ -256,6 +261,8 @@ fn a_solid_255_alpha_m_defaults_to_parallax_off() {
     assert_eq!(j["profile"]["alpha"]["parallax"], false);
     assert_eq!(j["provenance"]["alpha.parallax"], "analysis:constant-alpha");
     assert_all_zero(d.path());
+    // Note PC4: what is written is not the source's 255.
+    assert_eq!(o.opaque, [false]);
     assert_quiet(&o);
 }
 
@@ -270,6 +277,7 @@ fn a_solid_255_alpha_m_with_parallax_on_keeps_255_and_warns() {
     );
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert!(alphas(d.path())[0].iter().all(|&v| v == 255));
+    assert_eq!(o.opaque, [true]);
     let w = warnings(&o);
     assert!(w.contains(&Code::ValMComplexMargin), "{w:?}");
     assert!(w.contains(&Code::SugContradiction), "{w:?}");

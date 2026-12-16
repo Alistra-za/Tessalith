@@ -2071,11 +2071,15 @@ fn colour_lane(p: &Profile, a: &Analysis, c: usize) -> (f32, f32, u64) {
 
 /// Note PC4: whether every texel of every mip `p`'s conversion encodes has alpha 255 for certain: policy `remove`, or a
 /// lane written to alpha that is exactly 1.0 everywhere and no coverage step, the one step that moves a 1.0. An alpha
-/// that only rounds to 255 (a 16-bit 65534) is answered no: a mip of it can fall below. Runs once per file on every
-/// plan, so it reads stored statistics only.
+/// that only rounds to 255 (a 16-bit 65534) is answered no: a mip of it can fall below. So is a complex material whose
+/// alpha is written as 0 whatever its source holds (`ops::complex_alpha_zero`). Runs once per
+/// file on every plan, so it reads stored statistics only.
 pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
     if p.alpha.policy == AlphaPolicy::Remove {
         return true;
+    }
+    if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None) {
+        return false;
     }
     let (min, max, nonfinite) = match alpha_letter(p) {
         '1' => (1.0, 1.0, 0),

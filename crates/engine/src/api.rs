@@ -1379,13 +1379,13 @@ pub(crate) fn encode_current(e: &ManifestEntry, now: &str) -> bool {
     e.encode_version.as_deref() == Some(now)
 }
 
-/// Whether what `e` records of its encode (`rec` is its `encoders`, `fixes` the reading of its `bc7e_fixes`) is older
-/// than today's for an output of profile `p`: the encode version, the encoder tags that apply to the format, `bc1_model`
+/// Whether what `e` records of its encode (`rec` is its `encoders`, `fixes` the reading of its `bc7e_fixes`, for BC7 only)
+/// is older than today's for an output of profile `p`: the encode version, the encoder tags that apply to the format, `bc1_model`
 /// and `rdo` (Note JA2).
 pub(crate) fn older_encode_tags(
     e: &ManifestEntry,
     rec: &EncoderVersions,
-    fixes: RecordedRoute,
+    fixes: Option<RecordedRoute>,
     p: &Profile,
     encoders: &EncoderVersions,
 ) -> bool {
@@ -1408,7 +1408,7 @@ pub(crate) fn older_encode_tags(
         || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
         || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
         // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
-        || (format == Format::Bc7 && fixes == RecordedRoute::Older)
+        || fixes == Some(RecordedRoute::Older)
         || (matches!(format, Format::Bc1 | Format::Bc3)
             && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
         || e.rdo.as_deref() != crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID)
@@ -1977,7 +1977,7 @@ fn currency_with(
         return Currency::Stale;
     }
     let format = job.profile.format;
-    let fixes = recorded_route(rec.bc7e_fixes.as_deref());
+    let fixes = (format == Format::Bc7).then(|| recorded_route(rec.bc7e_fixes.as_deref()));
     let older_encode = older_encode_tags(e, rec, fixes, &job.profile, encoders);
     if older_encode && ev {
         return Currency::Stale;
@@ -1989,19 +1989,17 @@ fn currency_with(
     // weighted output as a lower target, while a shader pick, terrain path or route-table change is stale even when
     // the effort dropped too.
     let mut unsigned = false;
-    if format == Format::Bc7 {
-        match fixes {
-            RecordedRoute::Older => {}
-            RecordedRoute::Invalid => return Currency::Stale,
-            RecordedRoute::Is(was) => {
-                let now = route_at(job, targets.recorded_effort);
-                // Note PC4: what the job would have recorded before the signed estimate is the same target, encoded by
-                // an older kernel.
-                unsigned = now == Bc7Route::PdmSigned
-                    && was == unsigned_route_at(job, targets.recorded_effort);
-                if was != now && !unsigned {
-                    return Currency::Stale;
-                }
+    match fixes {
+        None | Some(RecordedRoute::Older) => {}
+        Some(RecordedRoute::Invalid) => return Currency::Stale,
+        Some(RecordedRoute::Is(was)) => {
+            let now = route_at(job, targets.recorded_effort);
+            // Note PC4: what the job would have recorded before the signed estimate is the same target, encoded by an
+            // older kernel.
+            unsigned = now == Bc7Route::PdmSigned
+                && was == unsigned_route_at(job, targets.recorded_effort);
+            if was != now && !unsigned {
+                return Currency::Stale;
             }
         }
     }

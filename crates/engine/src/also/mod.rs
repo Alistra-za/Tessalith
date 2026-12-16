@@ -704,8 +704,9 @@ struct Copy {
 fn records_the_encode(e: &ManifestEntry, c: &Copy, encoders: &EncoderVersions) -> bool {
     let p = &c.job.profile;
     let rec = e.encoders.as_ref();
-    let fixes = recorded_route(rec.and_then(|r| r.bc7e_fixes.as_deref()));
-    (p.format != Format::Bc7 || fixes == RecordedRoute::Is(route(&c.job)))
+    let fixes = (p.format == Format::Bc7)
+        .then(|| recorded_route(rec.and_then(|r| r.bc7e_fixes.as_deref())));
+    fixes.is_none_or(|f| f == RecordedRoute::Is(route(&c.job)))
         && (c.twin.output_sha256.is_none()
             || (e.profile_sha256 == c.twin.profile_sha256
                 && rec.is_some_and(|r| !older_encode_tags(e, r, fixes, p, encoders))))
