@@ -260,7 +260,7 @@ fn the_size_line_reads_per_texture_and_gives_way_to_a_failed_read() {
 /// of every waiting file, made on each frame.
 #[test]
 fn a_known_size_asks_for_no_pending_read() {
-    use sdc_gui::model::out_size::pending_scans_on_this_thread as scans;
+    use sdc_gui::model::out_size::pending_asks_on_this_thread as scans;
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened(d.path());
     m.select_item("landscape/rock01.png");
@@ -273,6 +273,25 @@ fn a_known_size_asks_for_no_pending_read() {
     let before = scans();
     h.step();
     assert_eq!(scans(), before);
+}
+
+/// A file waits from the first ask until its header job lands; one that could not be read does not wait.
+#[test]
+fn an_item_waits_only_while_its_own_header_job_is_out() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    const ROCK: &str = "landscape/rock01.png";
+    const LEAF: &str = "landscape/leaf.png";
+    m.session = Some(support::session());
+    m.sizes.reader = Some(|p| (!p.ends_with("leaf.png")).then_some((64, 64)));
+    m.invalidate_views();
+    assert!(!m.dims_pending_for(ROCK), "not asked for yet");
+    assert_eq!((m.size_of(ROCK), m.size_of(LEAF)), (None, None));
+    assert!(m.dims_pending_for(ROCK) && m.dims_pending_for(LEAF));
+    settle(&mut m);
+    assert!(m.size_of(ROCK).is_some());
+    assert_eq!(m.size_of(LEAF), None);
+    assert!(!m.dims_pending_for(ROCK) && !m.dims_pending_for(LEAF));
 }
 
 fn panics(_: &std::path::Path) -> Option<(u32, u32)> {

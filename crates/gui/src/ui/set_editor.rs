@@ -1597,14 +1597,6 @@ fn cell_reset(
         .clicked()
 }
 
-/// Whether the texture's own `[files]` entry holds `field`, which its ↺ removes.
-fn has_own(model: &AppModel, key: &str, field: &str) -> bool {
-    model
-        .project
-        .as_ref()
-        .is_some_and(|p| p.file_value(key, field).is_some())
-}
-
 /// Note NZ4: the size the texture is written at, as a combo of the `resize` values, each with the size it gives. It
 /// writes what the texture panel's Resize row writes, and waits and locks for the same reasons. The caller sets its width
 /// (`spacing.combo_width`).
@@ -1671,7 +1663,7 @@ fn size_cell(
     if let Some(value) = picked {
         acts.push(Act::Resize(i.key.clone(), value));
     }
-    if has_own(model, &i.key, "resize")
+    if model.row_owns(&i.key).resize
         && cell_reset(
             ui,
             off.as_deref(),
@@ -1758,7 +1750,7 @@ fn alpha_cell(
     if let Some(p) = picked {
         acts.push(Act::Alpha(i.key.clone(), p));
     }
-    if has_own(model, &i.key, "alpha.policy")
+    if model.row_owns(&i.key).alpha
         && cell_reset(
             ui,
             off.as_deref(),

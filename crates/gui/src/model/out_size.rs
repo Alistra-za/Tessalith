@@ -69,13 +69,13 @@ pub fn estimate_job(src: (u32, u32), p: &Profile, cube: Option<&engine::cube::Cu
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static HEADER_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static PENDING_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static PENDING_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// `dims_pending_for` calls on this thread (tests: none for a size that is known).
 #[cfg(feature = "test-hooks")]
-pub fn pending_scans_on_this_thread() -> u32 {
-    PENDING_SCANS.with(|c| c.get())
+pub fn pending_asks_on_this_thread() -> u32 {
+    PENDING_ASKS.with(|c| c.get())
 }
 
 /// Header reads `source_dims` made on this thread (tests: the UI thread must make none).
@@ -126,6 +126,8 @@ pub struct SizeCache {
     dims: HashMap<DimKey, Option<(u32, u32)>>,
     folder: Option<(FolderKey, (u64, usize))>,
     sizes: HashMap<String, Option<SizeEst>>,
+    /// The items of `sizes` without a size because their file was not read yet, and that file.
+    unread: HashMap<String, DimKey>,
     /// Files sent to the header worker so far (tests).
     pub reads: u32,
     /// Files whose size the worker still has to read, and the ones it has been asked for (answered or in flight).
@@ -178,6 +180,7 @@ impl SizeCache {
         if self.rev != Some(rev) {
             self.rev = Some(rev);
             self.sizes.clear();
+            self.unread.clear();
             self.folder = None;
             self.builds += 1;
         }
@@ -202,6 +205,7 @@ impl SizeCache {
                     self.dims.insert(k.clone(), Some(d));
                 }
                 None => {
+                    self.unread.insert(key.to_string(), k.clone());
                     if self.asked.insert(k.clone()) {
                         self.pending.push(k);
                     }
@@ -408,19 +412,12 @@ impl AppModel {
     /// The source of item `key` is waiting for, or in, a header job (a size that failed to read is neither).
     pub fn dims_pending_for(&self, key: &str) -> bool {
         #[cfg(feature = "test-hooks")]
-        PENDING_SCANS.with(|c| c.set(c.get() + 1));
+        PENDING_ASKS.with(|c| c.set(c.get() + 1));
         let c = &self.sizes;
-        if !self.dims_pending() {
-            return false;
-        }
-        let Some(job) = self.item(key).and_then(|i| i.job.as_ref()) else {
-            return false;
-        };
-        let stamp = job.source.map(|s| (s.size, s.mtime_ns));
-        // No key is built: this runs every frame the line shows.
-        c.pending
-            .iter()
-            .chain(&c.inflight)
-            .any(|(p, s)| *p == job.input && *s == stamp)
+        // Every row without a size asks on every frame, so this looks up and never walks the files that wait. A file
+        // that was asked for and has no answer is waiting; one whose job panicked is no longer asked for.
+        c.unread
+            .get(key)
+            .is_some_and(|k| c.asked.contains(k) && !c.dims.contains_key(k))
     }
 }

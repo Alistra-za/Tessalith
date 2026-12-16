@@ -762,6 +762,13 @@ impl OutputMemo {
     }
 }
 
+/// What a texture's own `[files]` entry holds, of the fields the set editor's rows can reset (`AppModel::row_owns`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RowOwn {
+    pub resize: bool,
+    pub alpha: bool,
+}
+
 /// Ruling 3b-F24: everything the From another set rows' settled check (`AppModel::settled_wait`) reads, so a cached
 /// answer is reused only while none of it changed. `ViewKey` alone misses the mesh evidence and `sdc.toml`.
 #[derive(Clone, PartialEq)]
@@ -1043,6 +1050,8 @@ pub struct AppModel {
     /// Ruling 3b-F24: the From another set rows' settled check (`settled_wait`) and the key it was computed under.
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
     retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
+    /// `row_owns` by item, and the `sdc.toml` revision it was read at.
+    own_cache: std::cell::RefCell<(u64, std::collections::HashMap<String, RowOwn>)>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
@@ -1535,6 +1544,7 @@ impl AppModel {
             whole_views: Default::default(),
             pick_cache: Default::default(),
             retype_cache: Default::default(),
+            own_cache: Default::default(),
             review_json_cache: Default::default(),
             review_writes_cache: Default::default(),
             currency: Default::default(),
@@ -6323,6 +6333,27 @@ impl AppModel {
                 }
             }
         });
+    }
+
+    /// Which of the set editor's resets have something to remove from `item`'s own `[files]` entry. The rows ask on
+    /// every frame and a lookup can walk every key, so each item is looked up once per `sdc.toml` revision.
+    pub fn row_owns(&self, item: &str) -> RowOwn {
+        let Some(doc) = &self.project else {
+            return RowOwn::default();
+        };
+        let mut cache = self.own_cache.borrow_mut();
+        if cache.0 != doc.rev() {
+            *cache = (doc.rev(), Default::default());
+        }
+        if let Some(own) = cache.1.get(item) {
+            return *own;
+        }
+        let own = RowOwn {
+            resize: doc.file_value(item, "resize").is_some(),
+            alpha: doc.file_value(item, "alpha.policy").is_some(),
+        };
+        cache.1.insert(item.to_string(), own);
+        own
     }
 
     /// Note JI5: the diffuse slot row's alpha type, written to the item's own `alpha.policy` in one step.

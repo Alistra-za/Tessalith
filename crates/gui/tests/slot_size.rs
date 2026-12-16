@@ -399,6 +399,26 @@ fn complex_grass_lists_only_the_sizes_the_engine_takes() {
         .is_disabled());
 }
 
+/// The rows ask the document nothing on a frame where nothing changed: a packed output with no `[files]` entry made each
+/// frame walk every key twice. The reset still follows an edit at once.
+#[test]
+fn settled_rows_walk_no_files_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(rock(d.path()), 1600.0);
+    let packed = combo(&h, "RMAOS size");
+    assert!(
+        packed.rect().height() > 0.0,
+        "guard: the packed row is drawn"
+    );
+    h.run_steps(2);
+    let before = sdc_gui::project::key_walks();
+    h.run_steps(5);
+    assert_eq!(sdc_gui::project::key_walks() - before, 0);
+    h.state_mut().set_field(ROCK, "resize", json!("half"));
+    h.step();
+    h.get_by_label("Reset Diffuse size");
+}
+
 /// The combo is off while the plan runs and on a read-only `sdc.toml`, with the texture panel's reasons.
 #[test]
 fn the_size_combo_waits_and_locks_as_the_texture_panel_does() {
