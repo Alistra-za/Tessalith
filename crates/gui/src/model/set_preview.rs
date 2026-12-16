@@ -3472,14 +3472,21 @@ mod tests {
         s.push_scene();
     }
 
-    /// The bytes sent for `N` since the last call.
-    fn swapped(cmds: &Receiver<V3Cmd>) -> Vec<Vec<u8>> {
-        cmds.try_iter()
-            .filter_map(|c| match c {
-                V3Cmd::SwapTexture { path, bytes, .. } if path == N => Some(bytes.to_vec()),
-                _ => None,
-            })
-            .collect()
+    /// What was sent for `N` since the last call: the bytes with their variant, and the variants it was told to show.
+    fn sent(cmds: &Receiver<V3Cmd>) -> (Vec<(Vec<u8>, Variant)>, Vec<Variant>) {
+        let (mut swaps, mut shown) = (vec![], vec![]);
+        for c in cmds.try_iter() {
+            match c {
+                V3Cmd::SwapTexture {
+                    path,
+                    bytes,
+                    variant,
+                } if path == N => swaps.push((bytes.to_vec(), variant)),
+                V3Cmd::SetTextureVariant { path, variant } if path == N => shown.push(variant),
+                _ => {}
+            }
+        }
+        (swaps, shown)
     }
 
     /// The A/B flip on a loaded scene sends the other mode's rebuilt bytes; what the scene holds is not sent again. The
@@ -3494,18 +3501,18 @@ mod tests {
             assert_eq!(served(&s), REBUILT[0], "second slot: {second_slot}");
             let cmds = load(&mut s);
             assert!(s.sync_textures());
-            assert_eq!(
-                swapped(&cmds),
-                Vec::<Vec<u8>>::new(),
-                "the scene holds these"
-            );
+            assert_eq!(sent(&cmds), (vec![], vec![]), "the scene holds these");
             s.set_mode(PreviewMode::Source);
-            assert_eq!(swapped(&cmds), [vec![21]], "second slot: {second_slot}");
+            assert_eq!(
+                sent(&cmds),
+                (vec![(vec![21], Variant::Source)], vec![Variant::Source]),
+                "second slot: {second_slot}"
+            );
             // The normal encodes again while the other slot's copy is done: the old picture stays.
             let normal = s.enc.members.get_mut(&SlotKind::Normal).unwrap();
             normal.state = EncState::Stale(normal.state.shown().cloned());
             assert!(s.sync_textures());
-            assert_eq!(swapped(&cmds), Vec::<Vec<u8>>::new(), "nothing new to show");
+            assert_eq!(sent(&cmds), (vec![], vec![]), "nothing new to show");
         }
     }
 
@@ -3518,6 +3525,9 @@ mod tests {
         let cmds = load(&mut s);
         assert!(s.sync_textures());
         s.set_mode(PreviewMode::Source);
-        assert_eq!(swapped(&cmds), [vec![40]]);
+        assert_eq!(
+            sent(&cmds),
+            (vec![(vec![40], Variant::Source)], vec![Variant::Source])
+        );
     }
 }

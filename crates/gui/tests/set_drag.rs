@@ -1387,6 +1387,7 @@ fn a_shared_chip_dropped_on_a_filled_slot_opens_replace_as_a_share() {
     );
     drag_normal(&mut h, &leaf, &other, egui::Modifiers::NONE);
     click_replace(&mut h, &copy);
+    assert_eq!(h.state().1.drops.pending, None, "the dialog closed");
     assert_eq!(
         normal_fill(&h.state().0, &other),
         Some(SlotFill::Borrowed {

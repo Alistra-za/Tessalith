@@ -400,3 +400,65 @@ fn a_fill_dialog_whose_list_emptied_only_closes() {
     assert!(h.state().1.drops.pending.is_none());
     assert_eq!(h.state().0.sets_doc.as_ref().unwrap().text(), before);
 }
+
+/// Review 9a-9: the fast re-plan landing does not end that wait. Any edit of another texture has the full plan behind its
+/// partial, and the sharing line is judged on a full plan only.
+#[test]
+fn a_duplicate_into_a_sharing_slot_waits_behind_a_partial() {
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    use sdc_gui::worker::WorkerMsg;
+    use std::time::Instant;
+    let d = tempfile::tempdir().unwrap();
+    flat(&d.path().join("textures/a/plank_n.png"));
+    let mut m = the_lender_gains_a_file(d.path());
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.set_format("a/wall.png", Format::Bc7, ColorTag::Unorm);
+    let seq = m.edit_seq;
+    assert!(seq > m.applied_seq, "premise: the edit plans");
+    let (mut partial, mut full) = (None, None);
+    let end = Instant::now() + Duration::from_secs(60);
+    while partial.is_none() || full.is_none() {
+        assert!(Instant::now() < end, "plan messages did not arrive");
+        m.poll();
+        let now = m.generation();
+        for x in m.take_held() {
+            match x {
+                WorkerMsg::Partial { seq: s, .. } if s == seq => partial = Some(x),
+                WorkerMsg::Planned { generation, .. } if generation == now => full = Some(x),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    m.handle_held(partial.unwrap());
+    assert!(
+        !m.plan_wait() && m.full_plan_pending(),
+        "premise: only the partial landed"
+    );
+    let files = || {
+        let mut f: Vec<_> = std::fs::read_dir(d.path().join("textures/a"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        f.sort();
+        f
+    };
+    let before = (m.sets_doc.as_ref().unwrap().text(), files());
+    let duplicate = |m: &mut AppModel| m.drop_choice("a/plank_n.png", SET, DropChoice::Duplicate);
+    assert_eq!(
+        duplicate(&mut m),
+        DropOutcome::Refused("Tessalith is still planning. Try again in a moment.".into())
+    );
+    assert_eq!((m.sets_doc.as_ref().unwrap().text(), files()), before);
+    m.handle_held(full.unwrap());
+    assert!(!m.full_plan_pending(), "premise");
+    assert!(matches!(
+        duplicate(&mut m),
+        DropOutcome::AskReplace {
+            kind: SlotKind::Normal,
+            ..
+        }
+    ));
+}

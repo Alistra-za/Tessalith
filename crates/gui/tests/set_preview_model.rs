@@ -2928,9 +2928,37 @@ fn a_set_with_no_pick_reads_the_stored_blue() {
     }
 }
 
-/// Polls `t` as the app does, answering every scene load, until its encodes are done and sent. The last bytes sent
-/// for `path` per variant, with the copies a pushed scene carries for the shown one.
-fn settled(t: &mut Live, path: &str, held: &mut [Option<std::sync::Arc<Vec<u8>>>; 2]) {
+/// What the renderer holds for one path: its bytes per variant, and the variant it draws.
+#[derive(Default)]
+struct Drawn {
+    held: [Option<std::sync::Arc<Vec<u8>>>; 2],
+    active: Option<Variant>,
+}
+
+impl Drawn {
+    /// A swap or a flip of `path`; every other command leaves it alone.
+    fn take(&mut self, path: &str, c: V3Cmd) {
+        match c {
+            V3Cmd::SwapTexture {
+                path: p,
+                bytes,
+                variant,
+            } if p == path => {
+                self.held[variant as usize] = (!bytes.is_empty()).then_some(bytes);
+                // The renderer shows the first texture a path gets.
+                self.active.get_or_insert(variant);
+            }
+            V3Cmd::SetTextureVariant { path: p, variant } if p == path => {
+                self.active = Some(variant);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Polls `t` as the app does, answering every scene load, until its encodes are done and sent. `drawn` follows `path`;
+/// a pushed scene carries the copy of the shown mode.
+fn settled(t: &mut Live, path: &str, drawn: &mut Drawn) {
     let start = Instant::now();
     let mut quiet = 0;
     while quiet < 3 {
@@ -2957,18 +2985,12 @@ fn settled(t: &mut Live, path: &str, held: &mut [Option<std::sync::Arc<Vec<u8>>>
                     let Some(FileSource::Memory { bytes, .. }) = textures.get(path) else {
                         panic!("{path}: {:?}", textures.get(path))
                     };
-                    *held = [None, None];
-                    held[(t.s.enc.mode() == PreviewMode::Source) as usize] = Some(bytes.clone());
+                    let shown = variant_of(t.s.enc.mode());
+                    *drawn = Drawn::default();
+                    drawn.held[shown as usize] = Some(bytes.clone());
+                    drawn.active = Some(shown);
                 }
-                V3Cmd::SwapTexture {
-                    path: p,
-                    bytes,
-                    variant,
-                } if p == path => {
-                    held[(variant != Variant::Encoded) as usize] =
-                        (!bytes.is_empty()).then_some(bytes);
-                }
-                _ => {}
+                c => drawn.take(path, c),
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -2991,11 +3013,11 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
         let mut t = Live { _d: d, m, s, cmds };
         poll_once(&mut t.s, &t.m);
         let path = t.s.enc.members[&SlotKind::Normal].slot.paths[0].clone();
-        let mut held = [None, None];
-        settled(&mut t, &path, &mut held);
+        let mut drawn = Drawn::default();
+        settled(&mut t, &path, &mut drawn);
         for mode in [PreviewMode::Source, PreviewMode::Encoded] {
             t.s.set_mode(mode);
-            settled(&mut t, &path, &mut held);
+            settled(&mut t, &path, &mut drawn);
         }
         for (format, rebuilt) in [
             (Format::Bc5, true),
@@ -3006,12 +3028,14 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
             if now != format {
                 t.m.hold_plan_results = true;
                 t.m.set_format(N, format, ColorTag::Unorm);
+                // A partial of the fixture's own edits can land late, under load.
+                let edit = t.m.edit_seq;
                 let start = Instant::now();
                 let msg = loop {
                     t.m.poll();
                     let now = t.m.generation();
                     let hit = t.m.take_held().into_iter().find(|x| match x {
-                        WorkerMsg::Partial { .. } => fast,
+                        WorkerMsg::Partial { seq, .. } => fast && *seq == edit,
                         WorkerMsg::Planned { generation, .. } => !fast && *generation == now,
                         _ => false,
                     });
@@ -3022,18 +3046,23 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
                     std::thread::sleep(Duration::from_millis(5));
                 };
                 t.m.handle_held(msg);
-                settled(&mut t, &path, &mut held);
+                settled(&mut t, &path, &mut drawn);
             }
             let job = t.m.item(N).unwrap().job.as_ref().unwrap();
             assert_eq!(job.profile.format, format, "premise, fast: {fast}");
             // Both copies were sent already: a flip only shows the other one.
-            for (i, mode) in [(1, PreviewMode::Source), (0, PreviewMode::Encoded)] {
+            for mode in [PreviewMode::Source, PreviewMode::Encoded] {
                 t.s.set_mode(mode);
+                for c in drain(&t) {
+                    drawn.take(&path, c);
+                }
                 let what = format!("{mode:?}, {format:?}, fast: {fast}");
+                let shown = variant_of(mode);
+                assert_eq!(drawn.active, Some(shown), "{what}");
                 let e = t.s.enc.members[&SlotKind::Normal].state.shown().unwrap();
                 assert_eq!(e.rebuilt.is_some(), rebuilt, "{what}");
                 let want = e.rebuilt.as_ref().map_or(&e.dds, |(_, dds)| dds);
-                let got = held[i]
+                let got = drawn.held[shown as usize]
                     .as_ref()
                     .unwrap_or_else(|| panic!("nothing sent, {what}"));
                 assert!(std::sync::Arc::ptr_eq(got, want), "{what}");
