@@ -2720,7 +2720,9 @@ pub fn draw(
             Act::FillNames(set) => {
                 let rows = fill_proposals(model, &set);
                 st.pending = Some(if rows.is_empty() {
-                    Pending::Refused(no_proposals(&set))
+                    Pending::Refused(format!(
+                        "No other file in {set}'s folder has its base name and a suffix Tessalith knows."
+                    ))
                 } else {
                     Pending::FillNames {
                         set,
@@ -4385,10 +4387,10 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
     };
 }
 
-/// Why Fill from names has nothing to offer set `set`.
-fn no_proposals(set: &str) -> String {
-    format!("No other file in {set}'s folder has its base name and a suffix Tessalith knows.")
-}
+/// What Fill from names says when nothing is left to list. True of every way the list can empty: the file joined the
+/// set, left the folder, or its type fills no slot.
+const FILL_EMPTY: &str =
+    "Nothing is left to fill. No other matching file can fill a slot in this set.";
 
 /// What Fill from names says when Fill found other rows than it had shown.
 const FILL_CHANGED: &str =
@@ -4453,8 +4455,7 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     if clicked == Some(1) || keys.enter {
         let now = fill_proposals(model, set);
         if now.is_empty() {
-            let why = format!("Nothing is left to fill. {}", no_proposals(set));
-            st.pending = Some(Pending::Refused(why));
+            st.pending = Some(Pending::Refused(FILL_EMPTY.into()));
             return;
         }
         if now != *rows {
