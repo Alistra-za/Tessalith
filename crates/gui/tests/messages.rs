@@ -975,6 +975,30 @@ fn parked(m: &mut AppModel) -> Vec<sdc_gui::worker::WorkerMsg> {
     }
 }
 
+/// `parked` until this edit's partial is there too, as (partials, the rest). The partial and the full plan come from two
+/// threads, in either order.
+fn parked_with_partial(
+    m: &mut AppModel,
+) -> (
+    Vec<sdc_gui::worker::WorkerMsg>,
+    Vec<sdc_gui::worker::WorkerMsg>,
+) {
+    use sdc_gui::worker::WorkerMsg;
+    let mut got = parked(m);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !got
+        .iter()
+        .any(|x| matches!(x, WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq))
+    {
+        assert!(std::time::Instant::now() < end, "no partial parked");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+        got.extend(m.take_held());
+    }
+    got.into_iter()
+        .partition(|x| matches!(x, WorkerMsg::Partial { .. }))
+}
+
 #[test]
 fn a_reset_after_a_choice_logs_nothing() {
     let d = tempfile::tempdir().unwrap();
@@ -1091,13 +1115,9 @@ fn the_final_plan_announces_once_after_a_partial_and_an_intermediate_plan() {
     let before = m.messages.entries().count();
     m.hold_plan_results = true;
     m.decide(&key, Answer::Subtype(Subtype::PbrAlbedo));
-    let first = parked(&mut m);
+    let (partials, full) = parked_with_partial(&mut m);
     let first_generation = m.generation();
-    assert!(
-        first.iter().any(|x| matches!(x, WorkerMsg::Partial { .. })),
-        "premise: a partial plan was sent for this edit"
-    );
-    for x in first {
+    for x in partials.into_iter().chain(full) {
         let planned = matches!(x, WorkerMsg::Planned { .. });
         m.handle_held(x);
         let lines = new_set_lines(&m, before);
@@ -1140,7 +1160,6 @@ fn the_final_plan_announces_once_after_a_partial_and_an_intermediate_plan() {
 /// partial carries both `[files]` entries onto the waiting file's set, which the open already landed.
 #[test]
 fn a_partial_that_applies_keeps_the_choice_for_the_final_plan() {
-    use sdc_gui::worker::WorkerMsg;
     let d = tempfile::tempdir().unwrap();
     let mut m = lone(d.path(), &["actors/teeth_albedo2.png"]);
     let key = item_key_ending(&m, "teeth_albedo2.png");
@@ -1159,32 +1178,8 @@ fn a_partial_that_applies_keeps_the_choice_for_the_final_plan() {
     m.edit_docs("Data alpha", None, true, |p, _| {
         p.set_file_value(&key, "alpha.policy", &serde_json::json!("data"));
     });
-    // Park the alpha edit's partial and the full plan of the current generation.
     let seq = m.edit_seq;
-    let end = std::time::Instant::now() + Duration::from_secs(60);
-    let mut got = vec![];
-    loop {
-        m.poll();
-        got.extend(m.take_held());
-        let generation = m.generation();
-        let partial = got
-            .iter()
-            .any(|x| matches!(x, WorkerMsg::Partial { seq: s, .. } if *s == seq));
-        let planned = got
-            .iter()
-            .any(|x| matches!(x, WorkerMsg::Planned { generation: g, .. } if *g == generation));
-        if partial && planned {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < end,
-            "no partial and plan parked"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let (partials, full): (Vec<_>, Vec<_>) = got
-        .into_iter()
-        .partition(|x| matches!(x, WorkerMsg::Partial { .. }));
+    let (partials, full) = parked_with_partial(&mut m);
     for x in partials {
         m.handle_held(x);
     }
