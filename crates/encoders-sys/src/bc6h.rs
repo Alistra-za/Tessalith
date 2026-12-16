@@ -254,6 +254,10 @@ pub fn bc6h_metric_probe_on(
     out
 }
 
+/// `u64` words of scratch per block for the kernel's polish pool (Note PC1): 640 bytes, the layout at `BC6R_REC` in
+/// `kernel.ispc`.
+const BC6H_SCRATCH_WORDS: usize = 80;
+
 /// What the BC6H Max refine scores a band against (`bc6h_refine_band`). Every slice but `tones` holds one entry per
 /// block of the band.
 #[derive(Clone, Copy, Debug)]
@@ -398,6 +402,60 @@ pub fn bc6h_refine_band_probe_order_on(
     probe
 }
 
+/// Test only. One entry of the polish pool's first job list: a chosen seed of a block that re-picks.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bc6hPolishJob {
+    /// The block's raster index in the band.
+    pub block: u32,
+    /// The seed's place among the block's chosen ones, least error first.
+    pub rank: u8,
+    /// Its seed slot (`rrefine::bc6h::oracle::chosen_seeds`).
+    pub slot: u8,
+    pub regions: u8,
+    pub part: u8,
+}
+
+/// Test only. `bc6h_refine_band_probe_on`, returning the polish pool's jobs in the order the kernel takes them in its
+/// first sweep; empty where the call runs no pool.
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_refine_band_jobs_on(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    refine: Bc6hRefine<'_>,
+    items: u32,
+    target: IspcTarget,
+) -> Vec<Bc6hPolishJob> {
+    let flags = match refine {
+        Bc6hRefine::Value {
+            keep, no_repick, ..
+        } => raster_flags(Some(keep), no_repick),
+        Bc6hRefine::Peak { no_repick, .. } => raster_flags(None, no_repick),
+    };
+    let order = band_order(out, &flags);
+    let calls = bc6h_record_kernel_calls(|| {
+        bc6h_refine_band_probe_on(rgba_f16, width, out, refine, items, target);
+    });
+    let scratch = &calls[0].scratch;
+    // kernel.ispc BC6R_REC: 9 records of 7 words per block, then the first list, 8 u32 per block.
+    let list = scratch.iter().skip(63 * order.len()).take(4 * order.len());
+    list.flat_map(|&w| [w as u32, (w >> 32) as u32])
+        .take_while(|&job| job != u32::MAX)
+        .map(|job| {
+            let (block, rank) = (job as usize / 8, job as usize % 8);
+            let head = scratch[7 * (9 * block + rank)];
+            Bc6hPolishJob {
+                block: order[block],
+                rank: rank as u8,
+                slot: (head >> 16) as u8,
+                regions: if head as u8 >= 10 { 1 } else { 2 },
+                part: (head >> 8) as u8,
+            }
+        })
+        .collect()
+}
+
 /// Test only. The group key `refine_band` sorts a block by: 67 for a kept block or a reserved mode, otherwise
 /// `(no_repick ? 34 : 0) + (one region ? 0 : 1 + partition)`.
 #[cfg(feature = "test-hooks")]
@@ -421,12 +479,13 @@ pub fn bc6h_band_permuted_flags(blocks: &[u8], keep: &[bool], no_repick: &[bool]
 }
 
 /// Test only. What one refine kernel call was handed: the flag bytes and the blocks (16 bytes each), in the order the
-/// kernel reads them.
+/// kernel reads them; and the scratch as the kernel left it (empty when it got none).
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bc6hKernelCall {
     pub flags: Vec<u8>,
     pub blocks: Vec<u8>,
+    pub scratch: Vec<u64>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -520,18 +579,18 @@ fn permuted<T: Copy>(items: &[T], order: &[u32]) -> Vec<T> {
 }
 
 /// The row stride and width of a 4-row band as the kernel's `int`s. Panics when `width` is not a positive multiple of 4
-/// or the band exceeds the kernel's 32-bit offsets: ISPC's varying offsets are 32-bit, and besides the band's input
-/// offsets the largest buffer is the value sources (48 floats of 4 bytes per block, so 48 bytes per texel of width).
+/// or the band exceeds the kernel's 32-bit offsets: ISPC's varying offsets are 32-bit, and the largest buffer is the
+/// refine's scratch (640 bytes per block, so 160 per texel of width; the band's own 4 rows take 32).
 fn band_geometry(width: u32) -> (i32, i32) {
     assert!(
         width > 0 && width.is_multiple_of(4),
         "width must be a positive multiple of 4"
     );
     assert!(
-        strip_offsets_fit_i32(width, 4) && 48 * u64::from(width) <= i32::MAX as u64,
+        2 * BC6H_SCRATCH_WORDS as u64 * u64::from(width) <= i32::MAX as u64,
         "band exceeds the kernel's 32-bit offsets"
     );
-    // Both fit: the assert above bounds `width * 48`.
+    // Both fit: the assert above bounds `width * 160`.
     (width as i32 * 8, width as i32)
 }
 
@@ -736,16 +795,21 @@ fn call_kernel(
             calls.push(Bc6hKernelCall {
                 flags: flags.to_vec(),
                 blocks: out.to_vec(),
+                scratch: Vec::new(),
             });
         }
     });
+    // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` finds the end of the job list by them.
+    let mut scratch =
+        (!peak && run.items & 0x10 != 0).then(|| vec![u64::MAX; BC6H_SCRATCH_WORDS * blocks]);
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
     // `out` holds 16 bytes per block, which the kernel reads and rewrites; `flags` one byte per block; on the value
     // route `value_src` holds 48 floats per block and `tones` and `qmask` are null, which the kernel does not read
     // there; on the peak route `tones` has 0x7C00 rows of 13, every half the kernel looks up in it is at most 0x7BFF
     // (`refine_band` asserts it on the band these rows are, or are copied from), `qmask` holds one mask per block and
     // `value_src` is null; a given `probe` holds one 112-byte probe per block (the layout the shim asserts), and a
-    // null one is not written (lengths asserted above); the offsets fit 32 bits (`band_geometry`); the shim number was
+    // null one is not written (lengths asserted above); a given `scratch` holds the 80 words per block the kernel writes
+    // and reads, and with a null one it runs no pool; the offsets fit 32 bits (`band_geometry`); the shim number was
     // validated by `forced` after `supported()`.
     unsafe {
         ffi::sdc_bc6h_refine(
@@ -762,9 +826,18 @@ fn call_kernel(
             run.items as i32,
             0,
             probe.map_or(std::ptr::null_mut(), |p| p.as_mut_ptr()),
+            scratch
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |s| s.as_mut_ptr()),
             run.shim,
         )
     };
+    #[cfg(feature = "test-hooks")]
+    KERNEL_CALLS.with(|calls| {
+        if let Some(call) = calls.borrow_mut().as_mut().and_then(|c| c.last_mut()) {
+            call.scratch = scratch.unwrap_or_default();
+        }
+    });
 }
 
 #[cfg(test)]
@@ -782,15 +855,15 @@ mod tests {
 
     #[test]
     fn the_widest_band_fits() {
-        // Hand value: 48 * 44,739,240 = 2,147,483,520, the largest multiple of 4 whose value sources fit i32.
-        assert_eq!(band_geometry(44_739_240).1, 44_739_240);
+        // Hand value: 640 bytes * (13,421,772 / 4) blocks = 2,147,483,520, the most whose scratch fits i32.
+        assert_eq!(band_geometry(13_421_772).1, 13_421_772);
     }
 
     #[test]
     #[should_panic(expected = "band exceeds the kernel's 32-bit offsets")]
-    fn a_band_too_wide_for_the_value_sources_is_refused() {
-        // Hand value: 48 * 44,739,244 = 2,147,483,712 > i32::MAX, while its 4 rows of 8-byte texels (1.43 GB) fit.
-        band_geometry(44_739_244);
+    fn a_band_too_wide_for_the_scratch_is_refused() {
+        // Hand value: 640 bytes * (13,421,776 / 4) blocks = 2,147,484,160 > i32::MAX.
+        band_geometry(13_421_776);
     }
 
     #[test]

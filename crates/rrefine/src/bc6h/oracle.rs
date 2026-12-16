@@ -2,6 +2,7 @@
 
 use super::block::{decode, pack, unpack, MODES};
 use super::metric::{Hdr, InRange, Metric};
+use super::search::{value_search, Observation};
 use crate::Rgb;
 
 pub use super::guard::guard_floors;
@@ -27,6 +28,16 @@ pub fn regions_and_part(base: &[u8; 16]) -> Option<(u8, u8)> {
     unpack(base)
         .ok()
         .map(|model| (MODES[usize::from(model.mode)].regions, model.part))
+}
+
+/// The seed slots the value route's re-pick polishes for a Grid source, least error first, ties to the lower slot, in
+/// the kernel's numbering: 10 x partition rank + mode, then 80 to 83 for the one-region modes. They do not depend on
+/// the block's base. Empty for a Wide source, which never re-picks.
+pub fn chosen_seeds(src: &[[f32; 3]; 16]) -> Vec<u8> {
+    let mut observation = Observation::default();
+    // All zero bytes are a valid block: mode 0, every code and index 0.
+    value_search(src, &[0; 16], ITEM_REPICK, &mut observation);
+    observation.chosen
 }
 
 /// Sum the exact Grid errors from already scaled source values.

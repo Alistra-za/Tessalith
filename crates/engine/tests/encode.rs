@@ -121,7 +121,7 @@ fn sub_block_levels_pad_by_edge_replication() {
     );
 }
 
-/// 1x1 and 6x5 Max mips match the physical base and Rust pass on explicitly replicated edges.
+/// Max mips whose last band has 1, 2 and 3 real rows match the physical base and Rust pass on explicitly replicated edges.
 /// In-range linear storage follows MaxPeak, even when all RGB fits the value route's numerical range.
 #[test]
 fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
@@ -149,7 +149,7 @@ fn small_and_odd_bc6h_mips_at_max_equal_an_explicitly_padded_encode() {
         }
         v
     };
-    for (w, h) in [(1u32, 1u32), (6, 5)] {
+    for (w, h) in [(1u32, 1u32), (6, 5), (5, 2), (7, 6), (3, 3), (9, 7)] {
         let n = (w * h) as usize;
         let (pw, ph) = (w.div_ceil(4) * 4, h.div_ceil(4) * 4);
         for (st, above, want) in [

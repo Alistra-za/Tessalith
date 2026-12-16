@@ -4220,16 +4220,13 @@ inline bool bc6r_prepare_seed(varying bc6r_model* uniform m, uint64 err[2], cons
     return ok;
 }
 
-// rrefine's re-pick (repick.rs Search::repick) on the Grid value metric, on lanes where run. Ranks the partitions
-// (bc6r_rank_partitions); seeds the 8 best on the ten two-region modes with their diagonals and each one-region mode at
-// its best diagonal (strictly least error), each prepared (bc6r_prepare_seed); polishes the 8 seeds of least error
-// (bc6r_polish_set) by up to 3 sweeps of bc6r_polish_move (bc6r_try_move against the seed's own error); then offers
-// every seed in slot order, polished or not: one whose error is below the block's (err) and below the best so far wins
-// and becomes cur, with its texel errors (of its decode, which are the re-index's), error and bytes. s: the source's
-// halves (the stored values' binary16 halves); sv: its scaled stored values. Runs once per re-picked block: the
-// ranking's 16,384 texel-entry evaluations, up to 96 seed re-indexes and 8 polished seeds x 3 sweeps x 24 moves.
-inline void bc6r_repick(varying bc6r_model* uniform cur, uint64 elo[16], uint64 ehi[16], uint64 err[2],
-    uint64 bytes[2], bool run, const uint32 s[48], const float sv[48], uniform int64 fp_barrier)
+// The first half of rrefine's re-pick (repick.rs Search::repick) on the Grid value metric: ranks the partitions
+// (bc6r_rank_partitions), seeds the 8 best on the ten two-region modes with their diagonals and each one-region mode at
+// its best diagonal (strictly least error), each prepared (bc6r_prepare_seed), and chooses the seeds to polish
+// (bc6r_polish_set). s: the source's halves (the stored values' binary16 halves); sv: its scaled stored values. Per
+// block: the ranking's 16,384 texel-entry evaluations and up to 96 seed re-indexes.
+inline void bc6r_value_seeds(int chosen[BC6R_PTOP], bc6r_seed seeds[BC6R_SEEDS], const uint32 s[48],
+    const float sv[48], uniform int64 fp_barrier)
 {
     uint64 score[32][2];
     int diagonal[32];
@@ -4237,7 +4234,6 @@ inline void bc6r_repick(varying bc6r_model* uniform cur, uint64 elo[16], uint64 
     int top[BC6R_PARTS];
     bc6r_top_parts(top, score);
 
-    bc6r_seed seeds[BC6R_SEEDS];
     uint32 lo[2][3];
     uint32 hi[2][3];
     int diag = 0;
@@ -4296,79 +4292,250 @@ inline void bc6r_repick(varying bc6r_model* uniform cur, uint64 elo[16], uint64 
         }
     }
 
-    int chosen[BC6R_PTOP];
     bc6r_polish_set(chosen, seeds);
-    for (uniform int j = 0; j < BC6R_PTOP; j++)
+}
+
+// The polish pool of the value route (Note PC1). A band's chosen seeds are its jobs: bc6r_seed_pass records them,
+// bc6r_polish_pass polishes them grouped by shape, so a gang re-indexes one set of texels over one palette size, and
+// bc6r_value_pick takes each block's winner. A polished seed depends on its own record and its block's source alone, so
+// the grouping changes no byte.
+
+// The scratch, 80 words a block: BC6R_RECS records a block, then two job lists of 8 uint32 a block. The value route
+// leaves the last record of a block and the 9 words a block after the lists unused.
+// A record: mode (BC6R_NO_SEED: none) | partition << 8 | slot << 16, the 12 endpoint codes in 3 words, the 16 indices
+// at 4 bits, the block error (low, high). Its rank is its place in bc6r_polish_set's order.
+#define BC6R_REC 7
+#define BC6R_RECS 9
+
+// One band's arguments of RefineBlocksBC6H_ispc, n its blocks.
+struct bc6r_band
+{
+    uniform rgba_surface* uniform src;
+    uniform uint8* uniform blocks;
+    uniform const uint8* uniform flags;
+    uniform bool peak;
+    uniform const float* uniform value_src;
+    uniform const double* uniform tones;
+    uniform const uint16* uniform qmask;
+    uniform float mip_peak;
+    uniform int items;
+    uniform int64 fp_barrier;
+    uniform bc6h_refine_probe* uniform probe;
+    uniform int n;
+    uniform uint64* uniform recs; // NULL: no pool
+    uniform uint32* uniform list1;
+    uniform uint32* uniform list2;
+};
+
+inline int bc6r_rec_at(int block, int rank) { return BC6R_REC * (BC6R_RECS * block + rank); }
+
+inline void bc6r_rec_put(uniform uint64 recs[], int at, const varying bc6r_model* uniform m, uint32 slot,
+    const uint64 err[2])
+{
+    recs[at] = (uint64)((uint32)(m->mode | (m->part << 8)) | (slot << 16));
+    for (uniform int w = 0; w < 3; w++)
     {
-        int k = chosen[j];
-        bool on = run && k >= 0;
-        if (on)
+        uint64 x = 0;
+        for (uniform int j = 0; j < 4; j++)
         {
-            bc6r_seed rec = seeds[k];
-            bc6r_model pm;
-            bc6r_seed_get(&pm, &rec);
-            uint64 plo[16];
-            uint64 phi[16];
-            bc6r_value_errors(plo, phi, &pm, sv, fp_barrier);
-            uint64 perr[2];
-            perr[0] = rec.err[0];
-            perr[1] = rec.err[1];
-            uint64 pbytes[2];
-            bool active = on;
-            for (uniform int sweep = 0; sweep < BC6R_POLISH; sweep++)
-            {
-                if (!any(active)) break;
-                bool accepted = false;
-                for (uniform int q = 0; q < BC6R_POLISH_MOVES; q++)
-                {
-                    uniform bc6r_move mv = bc6r_polish_move(q);
-                    bc6r_model cand;
-                    bool valid = active && bc6r_regions[pm.mode] >= mv.regions;
-                    if (valid) valid = bc6r_moved(&cand, &pm, &mv);
-                    if (bc6r_try_move(&pm, plo, phi, perr, pbytes, &cand, valid, mv.rmask, sv, fp_barrier))
-                        accepted = true;
-                }
-                active = accepted;
-            }
-            bc6r_seed_put(&rec, &pm, perr, true);
-            seeds[k] = rec;
+            uniform int i = 4 * w + j;
+            x |= ((uint64)(uint32)m->ep[i / 6][(i / 3) & 1][i % 3]) << (16 * j);
+        }
+        recs[at + 1 + w] = x;
+    }
+    uint64 idx = 0;
+    for (uniform int t = 0; t < 16; t++) idx |= ((uint64)(m->idx[t] & 15)) << (4 * t);
+    recs[at + 4] = idx;
+    recs[at + 5] = err[0];
+    recs[at + 6] = err[1];
+}
+
+// The model and error of a record that holds a seed; returns its slot.
+inline uint32 bc6r_rec_get(varying bc6r_model* uniform m, uint64 err[2], uniform const uint64 recs[], int at)
+{
+    uint32 head = (uint32)recs[at];
+    m->mode = (int)(head & 255);
+    m->part = (int)((head >> 8) & 255);
+    for (uniform int w = 0; w < 3; w++)
+    {
+        uint64 x = recs[at + 1 + w];
+        for (uniform int j = 0; j < 4; j++)
+        {
+            uniform int i = 4 * w + j;
+            m->ep[i / 6][(i / 3) & 1][i % 3] = (int)((uint32)(x >> (16 * j)) & 0xFFFF);
         }
     }
+    uint64 idx = recs[at + 4];
+    for (uniform int t = 0; t < 16; t++) m->idx[t] = (int)((uint32)(idx >> (4 * t)) & 15);
+    err[0] = recs[at + 5];
+    err[1] = recs[at + 6];
+    return head >> 16;
+}
 
-    bool won = false;
-    int win = 0;
+inline void bc6r_block_bytes(uint64 v[2], uniform const uint8 blocks[], int xx)
+{
+    v[0] = 0;
+    v[1] = 0;
+    for (uniform int i = 0; i < 16; i++) v[i >> 3] |= ((uint64)blocks[xx * 16 + i]) << (8 * (i & 7));
+}
+
+// Pass 1: the chosen seeds of every block that re-picks, in rank order; a kept block, a reserved mode and a skipped
+// block get none. The unchosen seeds are dropped: each one's error is at least every chosen seed's, at a higher slot
+// where equal, and the polish only lowers those, so on this route, where no guard refuses a seed, it never wins.
+noinline void bc6r_seed_pass(const uniform bc6r_band* uniform b)
+{
+    foreach (xx = 0 ... b->n)
+    {
+        for (uniform int j = 0; j < BC6R_PTOP; j++) b->recs[bc6r_rec_at(xx, j)] = BC6R_NO_SEED;
+        uint64 base[2];
+        bc6r_block_bytes(base, b->blocks, xx);
+        bc6r_model m;
+        if (bc6r_unpack(&m, base) && (b->flags[xx] & 3) == 0)
+        {
+            float sv[48];
+            for (uniform int i = 0; i < 48; i++) sv[i] = b->value_src[xx * 48 + i];
+            uint32 s[48];
+            bc6r_load(s, b->src, xx);
+            int chosen[BC6R_PTOP];
+            bc6r_seed seeds[BC6R_SEEDS];
+            bc6r_value_seeds(chosen, seeds, s, sv, b->fp_barrier);
+            for (uniform int j = 0; j < BC6R_PTOP; j++)
+            {
+                int k = chosen[j];
+                if (k >= 0)
+                {
+                    bc6r_seed rec = seeds[k];
+                    bc6r_seed_get(&m, &rec);
+                    bc6r_rec_put(b->recs, bc6r_rec_at(xx, j), &m, (uint32)k, rec.err);
+                }
+            }
+        }
+    }
+}
+
+// The jobs (8 * block + rank) into list1 by a stable counting sort on region count and partition (33 keys), so a
+// shape's jobs keep block, then rank order; returns their count. A uniform loop: lanes that share a key must not lose
+// counts. Mode is not in the key: modes of one shape differ only in which moves they refuse.
+noinline uniform int bc6r_sort_jobs(const uniform bc6r_band* uniform b)
+{
+    uniform int start[34];
+    for (uniform int k = 0; k < 34; k++) start[k] = 0;
+    for (uniform int pass = 0; pass < 2; pass++)
+    {
+        for (uniform int x = 0; x < b->n; x++)
+            for (uniform int j = 0; j < BC6R_PTOP; j++)
+            {
+                uniform uint32 head = (uniform uint32)b->recs[BC6R_REC * (BC6R_RECS * x + j)];
+                uniform uint32 mode = head & 255;
+                if (mode == BC6R_NO_SEED) continue;
+                uniform int key = mode >= 10 ? 0 : 1 + ((head >> 8) & 31);
+                if (pass == 0)
+                    start[key + 1]++;
+                else
+                    b->list1[start[key]++] = BC6R_PTOP * x + j;
+            }
+        if (pass == 0)
+            for (uniform int k = 1; k < 34; k++) start[k] += start[k - 1];
+    }
+    return start[33];
+}
+
+// Pass 2: each job polished against its own error by up to BC6R_POLISH sweeps of bc6r_polish_move (bc6r_try_move). A
+// job leaves after its first sweep without an accepted move: each sweep runs over the jobs the last one changed.
+// list1 is never rewritten (the test hook reads it after the call); later sweeps compact list2 in place, which is safe
+// because a gang reads its entries before it stores and a store never passes the read position.
+noinline void bc6r_polish_pass(const uniform bc6r_band* uniform b)
+{
+    uniform int jobs = bc6r_sort_jobs(b);
+    uniform const uint32* uniform list = b->list1;
+    for (uniform int sweep = 0; sweep < BC6R_POLISH && jobs > 0; sweep++)
+    {
+        uniform int kept = 0;
+        foreach (i = 0 ... jobs)
+        {
+            uint32 job = list[i];
+            int xx = (int)(job / BC6R_PTOP);
+            int at = bc6r_rec_at(xx, (int)(job % BC6R_PTOP));
+            bc6r_model m;
+            uint64 err[2];
+            uint32 slot = bc6r_rec_get(&m, err, b->recs, at);
+            float sv[48];
+            for (uniform int k = 0; k < 48; k++) sv[k] = b->value_src[xx * 48 + k];
+            uint64 elo[16];
+            uint64 ehi[16];
+            bc6r_value_errors(elo, ehi, &m, sv, b->fp_barrier);
+            uint64 bytes[2];
+            bool accepted = false;
+            for (uniform int q = 0; q < BC6R_POLISH_MOVES; q++)
+            {
+                uniform bc6r_move mv = bc6r_polish_move(q);
+                bc6r_model cand;
+                bool valid = bc6r_regions[m.mode] >= mv.regions;
+                if (valid) valid = bc6r_moved(&cand, &m, &mv);
+                if (bc6r_try_move(&m, elo, ehi, err, bytes, &cand, valid, mv.rmask, sv, b->fp_barrier))
+                    accepted = true;
+            }
+            if (accepted)
+            {
+                bc6r_rec_put(b->recs, at, &m, slot, err);
+                if (sweep + 1 < BC6R_POLISH) kept += packed_store_active(&b->list2[kept], job);
+            }
+        }
+        list = b->list2;
+        jobs = kept;
+    }
+}
+
+// The end of rrefine's re-pick on lanes where run: the least (error, slot) among block xx's records that beat the
+// block's error err replaces cur, with its texel errors (of its decode, which are the re-index's), error and bytes.
+// The slot decides between equal errors because rrefine offers the seeds in slot order.
+inline void bc6r_value_pick(varying bc6r_model* uniform cur, uint64 elo[16], uint64 ehi[16], uint64 err[2],
+    uint64 bytes[2], bool run, const float sv[48], const uniform bc6r_band* uniform b, int xx)
+{
+    int win = -1;
+    uint32 wslot = 0;
     uint64 werr[2];
     werr[0] = 0;
     werr[1] = 0;
-    for (uniform int k = 0; k < BC6R_SEEDS; k++)
+    for (uniform int j = 0; j < BC6R_PTOP; j++)
     {
-        if (run && seeds[k].mode != BC6R_NO_SEED && bc6r_less(seeds[k].err, err) &&
-            (!won || bc6r_less(seeds[k].err, werr)))
+        if (run)
         {
-            won = true;
-            win = k;
-            werr[0] = seeds[k].err[0];
-            werr[1] = seeds[k].err[1];
+            int at = bc6r_rec_at(xx, j);
+            uint32 head = (uint32)b->recs[at];
+            if ((head & 255) != BC6R_NO_SEED)
+            {
+                uint64 e[2];
+                e[0] = b->recs[at + 5];
+                e[1] = b->recs[at + 6];
+                uint32 slot = head >> 16;
+                if (bc6r_less(e, err) &&
+                    (win < 0 || bc6r_less(e, werr) || (!bc6r_less(werr, e) && slot < wslot)))
+                {
+                    win = j;
+                    wslot = slot;
+                    werr[0] = e[0];
+                    werr[1] = e[1];
+                }
+            }
         }
     }
-    if (won)
+    if (win >= 0)
     {
-        bc6r_seed rec = seeds[win];
-        bc6r_seed_get(cur, &rec);
-        bc6r_value_errors(elo, ehi, cur, sv, fp_barrier);
-        err[0] = werr[0];
-        err[1] = werr[1];
+        bc6r_rec_get(cur, err, b->recs, bc6r_rec_at(xx, win));
+        bc6r_value_errors(elo, ehi, cur, sv, b->fp_barrier);
         bc6r_pack(bytes, cur);
     }
 }
 
-// rrefine's MaxValue search after unpack (search.rs refine, items 0x08 and 0x10) on lanes where live: the re-pick first
-// on lanes where repick (bc6r_repick; s the source's halves), then with joint up to 8 sweeps of the joint moves, each
-// candidate from the current model, until a sweep accepts none. Returns whether the search's bytes are written: they
-// differ from base and a fresh score of their decode beats the base's error e0 (search.rs finish); cur is then the
+// rrefine's MaxValue search after unpack (search.rs refine, items 0x08 and 0x10) on lanes where live: the re-pick's
+// winner first on lanes where repick (bc6r_value_pick of block xx), then with joint up to 8 sweeps of the joint moves,
+// each candidate from the current model, until a sweep accepts none. Returns whether the search's bytes are written:
+// they differ from base and a fresh score of their decode beats the base's error e0 (search.rs finish); cur is then the
 // written model. Per block: up to 8 sweeps of 76 or 32 candidates.
 inline bool bc6r_value_search(varying bc6r_model* uniform cur, uint64 bytes[2], const uint64 base[2], bool live,
-    const float sv[48], bool repick, const uint32 s[48], uniform bool joint, uniform int64 fp_barrier)
+    const float sv[48], bool repick, const uniform bc6r_band* uniform b, int xx, uniform bool joint,
+    uniform int64 fp_barrier)
 {
     uint64 elo[16];
     uint64 ehi[16];
@@ -4380,7 +4547,7 @@ inline bool bc6r_value_search(varying bc6r_model* uniform cur, uint64 bytes[2], 
     err[1] = e0[1];
     bytes[0] = base[0];
     bytes[1] = base[1];
-    if (any(repick)) bc6r_repick(cur, elo, ehi, err, bytes, repick, s, sv, fp_barrier);
+    if (any(repick)) bc6r_value_pick(cur, elo, ehi, err, bytes, repick, sv, b, xx);
     bool active = joint && live;
     for (uniform int sweep = 0; sweep < 8; sweep++)
     {
@@ -4656,11 +4823,12 @@ inline bool bc6r_hdr_prepare_seed(varying bc6r_model* uniform m, double &err, co
     return ok;
 }
 
-// rrefine's re-pick (repick.rs Search::repick) on the peak route, on lanes where run: bc6r_repick on the HDR metric
-// (bc6r_hdr_rank_partitions, bc6r_hdr_prepare_seed, bc6r_hdr_try_move), where a seed must also be better than the
-// block's error by Hdr::better's margin and pass the guard (bc6r_admits with the base decode's floors) to win, and the
-// polish moves run under the guard. s: the source's halves; sp: their prepared tones. Runs once per re-picked block:
-// as bc6r_repick, each texel-entry evaluation 39 terms.
+// rrefine's re-pick (repick.rs Search::repick) on the peak route, on lanes where run: bc6r_value_seeds on the HDR metric
+// (bc6r_hdr_rank_partitions, bc6r_hdr_prepare_seed), then the chosen seeds polished here (up to 3 sweeps of
+// bc6r_polish_move under the guard, bc6r_hdr_try_move) and every seed offered in slot order, polished or not: the first
+// of least error that is better than the block's by Hdr::better's margin and passes the guard (bc6r_admits with the
+// base decode's floors) wins. s: the source's halves; sp: their prepared tones. Runs once per re-picked block: the
+// ranking and seeds as bc6r_value_seeds and 8 seeds x 3 sweeps x 24 moves, each texel-entry evaluation 39 terms.
 inline void bc6r_hdr_repick(varying bc6r_model* uniform cur, double terr[16], double &err, uint64 bytes[2], bool run,
     const uint32 s[48], const double sp[], uniform const double tones[], const float floors[16], float max_floor,
     uint32 qmask, uniform int64 fp_barrier)
@@ -4865,32 +5033,32 @@ inline bool bc6r_hdr_search(varying bc6r_model* uniform cur, uint64 bytes[2], co
     return write;
 }
 
-// The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
-// flags[b]: bit 0 leaves block b (no search, its probe all zero); bit 1 no re-pick for block b. items: 0x02 neighbour,
-// 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block, runs the
-// re-pick when items has 0x10 (seeded from the band's halves, which must be the stored values' binary16 halves) and the
-// joint search when it has 0x08; the peak route scores the band's halves (each at most 0x7BFF) through tones, guards the
-// qualifying texels of qmask (one per block) with mip_peak, and runs the re-pick when items has 0x10, the neighbour
-// moves when it has 0x02 and the joint moves when it has 0x08. probe may be NULL; otherwise per block: the error of the
-// block written (value_err on the value route, hdr_err on the peak route), on the peak route the guard floors of the
-// base's decode (floor, max_floor), status 1 for a block that does not unpack (the rest of its probe 0), and
-// pack(unpack(base)).
-export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 blocks[], uniform const uint8 flags[],
-    uniform bool peak, uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
-    uniform float mip_peak, uniform int items, uniform int64 fp_barrier, uniform bc6h_refine_probe probe[])
+// Pass 3: per block the winner of the pool (value route) or the whole re-pick (peak route), the final sweeps, the final
+// check and the probe. Without a pool and without item 0x10 it is the whole refine.
+noinline void bc6r_block_pass(const uniform bc6r_band* uniform b)
 {
-    // shortcut: the value route reads only 0x08 and 0x10 (production passes no other move bit there).
+    uniform rgba_surface* uniform src = b->src;
+    uniform uint8* uniform blocks = b->blocks;
+    uniform const uint8* uniform flags = b->flags;
+    uniform bool peak = b->peak;
+    uniform const float* uniform value_src = b->value_src;
+    uniform const double* uniform tones = b->tones;
+    uniform const uint16* uniform qmask = b->qmask;
+    uniform float mip_peak = b->mip_peak;
+    uniform int items = b->items;
+    uniform int64 fp_barrier = b->fp_barrier;
+    uniform bc6h_refine_probe* uniform probe = b->probe;
+    // shortcut: the value route reads only 0x08 and 0x10 (production passes no other move bit there); add the neighbour
+    // moves to bc6r_value_search when an item set sends 0x02 on that route.
     uniform bool joint = !peak && (items & 0x08) != 0;
-    uniform bool repicks = (items & 0x10) != 0;
-    uniform bool value = !peak && (items & 0x18) != 0;
+    uniform bool repicks = peak ? (items & 0x10) != 0 : b->recs != NULL;
+    uniform bool value = !peak && (joint || repicks);
     uniform bool moves = peak && (items & 0x1A) != 0;
-    foreach (xx = 0 ... src->width / 4)
+    foreach (xx = 0 ... b->n)
     {
         bool keep = (flags[xx] & 1) != 0;
         uint64 base[2];
-        base[0] = 0;
-        base[1] = 0;
-        for (uniform int i = 0; i < 16; i++) base[i >> 3] |= ((uint64)blocks[xx * 16 + i]) << (8 * (i & 7));
+        bc6r_block_bytes(base, blocks, xx);
 
         bc6r_model m;
         bool unpacked = bc6r_unpack(&m, base);
@@ -4905,11 +5073,8 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
         {
             float sv[48];
             for (uniform int i = 0; i < 48; i++) sv[i] = value_src[xx * 48 + i];
-            uint32 h[48];
-            for (uniform int i = 0; i < 48; i++) h[i] = 0;
-            if (repicks) bc6r_load(h, src, xx);
             uint64 bytes[2];
-            if (bc6r_value_search(&fin, bytes, base, live, sv, repick, h, joint, fp_barrier))
+            if (bc6r_value_search(&fin, bytes, base, live, sv, repick, b, xx, joint, fp_barrier))
                 for (uniform int i = 0; i < 16; i++) blocks[xx * 16 + i] = (uint8)(bytes[i >> 3] >> (8 * (i & 7)));
             else
                 fin = m;
@@ -4978,4 +5143,47 @@ export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 bloc
 
 ///////////////////////////////////////////////////////////
 //					 ETC encoding
+
+// The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
+// flags[b]: bit 0 leaves block b (no search, its probe all zero); bit 1 no re-pick for block b. items: 0x02 neighbour,
+// 0x08 joint, 0x10 re-pick. The value route (peak false) scores value_src, 48 scaled stored values per block, runs the
+// re-pick when scratch is given (seeded from the band's halves, which must be the stored values' binary16 halves) and
+// the joint search when items has 0x08; the peak route scores the band's halves (each at most 0x7BFF) through tones,
+// guards the qualifying texels of qmask (one per block) with mip_peak, and runs the re-pick when items has 0x10, the
+// neighbour moves when it has 0x02 and the joint moves when it has 0x08. probe may be NULL; otherwise per block: the
+// error of the block written (value_err on the value route, hdr_err on the peak route), on the peak route the guard
+// floors of the base's decode (floor, max_floor), status 1 for a block that does not unpack (the rest of its probe 0),
+// and pack(unpack(base)).
+// scratch: 80 words per block (the layout is at BC6R_REC), which the host gives exactly when items has 0x10 on the value
+// route; NULL otherwise.
+export void RefineBlocksBC6H_ispc(uniform rgba_surface src[], uniform uint8 blocks[], uniform const uint8 flags[],
+    uniform bool peak, uniform const float value_src[], uniform const double tones[], uniform const uint16 qmask[],
+    uniform float mip_peak, uniform int items, uniform int64 fp_barrier, uniform bc6h_refine_probe probe[],
+    uniform uint64 scratch[])
+{
+    uniform bc6r_band b;
+    b.src = src;
+    b.blocks = blocks;
+    b.flags = flags;
+    b.peak = peak;
+    b.value_src = value_src;
+    b.tones = tones;
+    b.qmask = qmask;
+    b.mip_peak = mip_peak;
+    b.items = items;
+    b.fp_barrier = fp_barrier;
+    b.probe = probe;
+    b.n = src->width / 4;
+    b.recs = scratch;
+    b.list1 = NULL;
+    b.list2 = NULL;
+    if (scratch != NULL)
+    {
+        b.list1 = (uniform uint32* uniform)&scratch[BC6R_REC * BC6R_RECS * b.n];
+        b.list2 = &b.list1[BC6R_PTOP * b.n];
+        bc6r_seed_pass(&b);
+        bc6r_polish_pass(&b);
+    }
+    bc6r_block_pass(&b);
+}
 

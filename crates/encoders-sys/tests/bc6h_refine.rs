@@ -12,10 +12,10 @@
 
 use encoders_sys::{
     bc6h_band_key, bc6h_band_order, bc6h_band_permuted_flags, bc6h_compress_rows_on,
-    bc6h_metric_probe_on, bc6h_record_kernel_calls, bc6h_refine_band, bc6h_refine_band_on,
-    bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, ispc_target, Bc6hBandOrder,
-    Bc6hLevel, Bc6hMetricProbeInputs, Bc6hRefine, Bc6hRefineItems, Bc6hRefineProbe, IspcTarget,
-    BC6H_TONE_ROWS,
+    bc6h_metric_probe_on, bc6h_record_kernel_calls, bc6h_refine_band, bc6h_refine_band_jobs_on,
+    bc6h_refine_band_on, bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, ispc_target,
+    Bc6hBandOrder, Bc6hLevel, Bc6hMetricProbeInputs, Bc6hPolishJob, Bc6hRefine, Bc6hRefineItems,
+    Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
@@ -23,8 +23,9 @@ use rrefine::bc6h::oracle::witness::{
     REPICK_MOVER_VALUE,
 };
 use rrefine::bc6h::oracle::{
-    decode_block, guard_floors, hdr_error, refine_hdr_block_items, refine_value_block_items,
-    regions_and_part, repack, value_error, ITEM_JOINT, ITEM_NEIGH, ITEM_REPICK,
+    chosen_seeds, decode_block, guard_floors, hdr_error, refine_hdr_block_items,
+    refine_value_block_items, regions_and_part, repack, value_error, ITEM_JOINT, ITEM_NEIGH,
+    ITEM_REPICK,
 };
 use rrefine::bc6h::{peak_qmask, tone_table, value_grid_source};
 use rrefine::{h2f, Rgb};
@@ -2454,6 +2455,264 @@ fn a_repick_band_runs_on_a_rayon_worker() {
                 differing, 0,
                 "{target:?} {route:?}: blocks that differ from rrefine's"
             );
+        }
+    }
+}
+
+/// `generated(seed)` as a block of either route; the re-pick moves seeds 0..4 (`repick_mover_*`).
+fn mover(seed: u32) -> Block {
+    let (base, src) = generated(seed);
+    Block {
+        base,
+        src,
+        qmask: peak_qmask(&src),
+        keep: false,
+    }
+}
+
+/// `blocks` as one band on every path, in grouped and in raster order, against `expected_block`.
+fn check_one_band(test: &str, blocks: &[Block], no_repick: &[bool], route: Route, items: u32) {
+    let srcs: Vec<_> = blocks.iter().map(|b| b.src).collect();
+    let (rgba, width) = band_of(&srcs);
+    let peak = mip_peak(&rgba, width);
+    let want: Vec<_> = blocks
+        .iter()
+        .zip(no_repick)
+        .map(|(b, &n)| expected_block(b, route, peak, items, n))
+        .collect();
+    for target in paths() {
+        for order in [Bc6hBandOrder::Grouped, Bc6hBandOrder::Raster] {
+            let (out, probe) = refine_in(blocks, route, peak, items, target, no_repick, order);
+            let differing: Vec<_> = (0..blocks.len())
+                .filter(|&k| out[k] != want[k].0 || bits(&probe[k]) != bits(&want[k].1))
+                .collect();
+            assert!(
+                differing.is_empty(),
+                "{test}: {target:?} {route:?} {order:?} items {items:#x}, {} blocks: {differing:?} differ from rrefine",
+                blocks.len()
+            );
+        }
+    }
+}
+
+/// The value route's polish jobs of `blocks` as one band (items 0x18), in list order.
+fn polish_jobs(blocks: &[Block], no_repick: &[bool], target: IspcTarget) -> Vec<Bc6hPolishJob> {
+    let srcs: Vec<_> = blocks.iter().map(|b| b.src).collect();
+    let (rgba, width) = band_of(&srcs);
+    let refine = Bc6hRefine::Value {
+        src: &srcs.iter().map(widened).collect::<Vec<_>>(),
+        keep: &blocks.iter().map(|b| b.keep).collect::<Vec<_>>(),
+        no_repick,
+    };
+    let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    bc6h_refine_band_jobs_on(&rgba, width, &mut out, refine, 0x18, target)
+}
+
+/// The polish pool's first list (Note PC1): each re-picked block enters `rrefine`'s chosen seeds at their ranks, and
+/// the list is sorted by region count, partition, kernel block and rank, so a gang holds one shape.
+#[test]
+fn the_polish_jobs_are_grouped_by_shape() {
+    let mut blocks: Vec<_> = (0..64u64)
+        .map(|i| match i % 4 {
+            0 | 1 => mover(i as u32),
+            _ => block(random_block(i + 300, (i % 14) as u8), i + 300),
+        })
+        .collect();
+    blocks[4].keep = true;
+    blocks[8].base[0] = (blocks[8].base[0] & !0x1f) | RESERVED_FIELDS[0];
+    let no_repick = alternate(64);
+    let bases: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+    let keep: Vec<_> = blocks.iter().map(|b| b.keep).collect();
+    let order = bc6h_band_order(&bases, &keep, &no_repick);
+    let kernel_block = |b: u32| order.iter().position(|&o| o == b).unwrap();
+    for target in paths() {
+        let jobs = polish_jobs(&blocks, &no_repick, target);
+        for (b, block) in blocks.iter().enumerate() {
+            let mut own: Vec<_> = jobs.iter().filter(|j| j.block as usize == b).collect();
+            own.sort_by_key(|j| j.rank);
+            let left = block.keep || reserved(&block.base) || no_repick[b];
+            let want = if left {
+                Vec::new()
+            } else {
+                chosen_seeds(&stored(&block.src))
+            };
+            let slots: Vec<_> = own.iter().map(|j| j.slot).collect();
+            assert_eq!(slots, want, "{target:?}: the jobs of block {b}");
+            for (rank, j) in own.iter().enumerate() {
+                assert_eq!(usize::from(j.rank), rank, "{target:?}: block {b}");
+                // Slots 80 to 83 are the one-region modes.
+                assert_eq!(j.regions, if j.slot < 80 { 2 } else { 1 });
+            }
+        }
+        let keys: Vec<_> = jobs
+            .iter()
+            .map(|j| (j.regions, j.part, kernel_block(j.block), j.rank))
+            .collect();
+        let shapes: std::collections::BTreeSet<_> = keys.iter().map(|k| (k.0, k.1)).collect();
+        assert!(shapes.len() > 8, "{} shapes", shapes.len());
+        assert!(
+            keys.is_sorted(),
+            "{target:?}: the polish jobs are not grouped by shape: {:?}",
+            &keys[..16]
+        );
+    }
+}
+
+/// Among re-pick seeds of equal error the lowest slot wins, not the first in rank order: seed 83 (the 16-bit one-region
+/// mode) is exact from the start and ranks first, seed 2 becomes exact in the polish, and mode 2 is written.
+#[test]
+fn equal_errors_take_the_lower_slot() {
+    let b = ValueBlock::of_halves([0; 16], &[[3, 0, 0]; 16]);
+    // Hand values: mode 2 (field 00010) and the bytes rrefine writes.
+    let want = [
+        0x02, 0, 0, 0, 0x08, 0, 0, 0, 0x80, 0, 0x94, 0x24, 0x49, 0x92, 0x24, 0x49,
+    ];
+    assert_eq!(b.error_of(&want), Some(0));
+    for mask in [ITEM_REPICK, ITEM_REPICK | ITEM_JOINT] {
+        assert_eq!(rust_value_items(&b, mask).0, want, "rrefine, {mask:#x}");
+        for target in paths() {
+            let items = Items {
+                mask,
+                no_repick: &[false],
+            };
+            let (out, _) = kernel_value(&[b], items, target, Bc6hBandOrder::Grouped);
+            assert_eq!(out, [want], "{target:?}, {mask:#x}");
+        }
+    }
+}
+
+/// Bands whose last gang is partly filled, with one re-picked block among 16 and with none.
+#[test]
+fn small_and_sparse_bands_match_rust() {
+    for (route, items) in [(Route::Value, 0x18), (Route::Peak, 0x1a)] {
+        for n in [1, 3, 17] {
+            let blocks: Vec<_> = (0..n).map(mover).collect();
+            check_one_band("small", &blocks, &every(blocks.len()), route, items);
+        }
+        let blocks: Vec<_> = (0..16).map(mover).collect();
+        let one: Vec<_> = (0..16).map(|k| k != 2).collect();
+        check_one_band("sparse", &blocks, &one, route, items);
+        check_one_band("none", &blocks, &[true; 16], route, items);
+    }
+}
+
+/// Every item mask the probe hook can send, the four of production among them, on both routes, with every block
+/// re-picking and with none.
+#[test]
+fn every_mask_matches_rust() {
+    let blocks: Vec<_> = (0..4)
+        .map(mover)
+        .chain((0..5).map(|i| block(random_block(600 + i, 3 * i as u8), 600 + i)))
+        .collect();
+    // A re-pick alone moves a mover, so a mask whose re-pick is dropped shows.
+    for b in &blocks[..4] {
+        assert_ne!(expected_block(b, Route::Value, 0.0, 0x10, false).0, b.base);
+    }
+    for route in [Route::Value, Route::Peak] {
+        for items in [0x00, 0x02, 0x08, 0x0a, 0x10, 0x12, 0x18, 0x1a, 0xff] {
+            for skip in [false, true] {
+                let no_repick = vec![skip; blocks.len()];
+                check_one_band("mask", &blocks, &no_repick, route, items);
+            }
+        }
+    }
+}
+
+/// `generated` seeds whose bytes change, under 0x10 and under 0x18, when a seed is polished by up to 4 sweeps instead
+/// of 3 (a search with rrefine's own knob over seeds in order, the first four).
+const FOURTH_POLISH_SWEEP_SEEDS: [u32; 4] = [3, 6, 15, 21];
+/// `generated` seeds whose joint search still accepts a move in a ninth sweep, under 0x08 and under 0x18 (the same
+/// search, the first four of each).
+const NINTH_SWEEP_SEEDS: [u32; 4] = [56, 360, 368, 927];
+const NINTH_SWEEP_REPICK_SEEDS: [u32; 4] = [123, 327, 502, 637];
+
+/// The polish stops after 3 sweeps and the joint search after 8, on blocks where one more sweep writes other bytes.
+#[test]
+fn the_sweep_limits_hold() {
+    let check = |test: &str, seeds: [u32; 4], mask: u32| {
+        let blocks = seeds.map(generated_value);
+        let items = Items {
+            mask,
+            no_repick: &every(4),
+        };
+        check_value_items(test, &blocks, &[1, 4], items);
+        blocks
+    };
+    check("fourth-polish", FOURTH_POLISH_SWEEP_SEEDS, ITEM_REPICK);
+    check("fourth-polish", FOURTH_POLISH_SWEEP_SEEDS, 0x18);
+    for (seeds, mask) in [(NINTH_SWEEP_SEEDS, 0x08), (NINTH_SWEEP_REPICK_SEEDS, 0x18)] {
+        for b in check("ninth-sweep", seeds, mask) {
+            // A search that starts from the written block runs the ninth sweep first.
+            let written = ValueBlock {
+                base: rust_value_items(&b, mask).0,
+                ..b
+            };
+            assert_ne!(rust_value(&written).0, written.base, "no ninth sweep");
+        }
+    }
+}
+
+/// A kept block and a reserved mode between re-picked ones: both keep their bytes, and the others are `rrefine`'s.
+#[test]
+fn a_reserved_mode_and_a_kept_block_keep_their_bytes() {
+    let mut blocks: Vec<_> = (0..5).map(mover).collect();
+    blocks[1].keep = true;
+    blocks[3].base[0] = (blocks[3].base[0] & !0x1f) | RESERVED_FIELDS[1];
+    check_one_band("left", &blocks, &every(5), Route::Value, 0x18);
+    let want = [0, 2, 4].map(|k| expected_block(&blocks[k], Route::Value, 0.0, 0x18, false).0);
+    assert!(want
+        .iter()
+        .zip([0, 2, 4])
+        .all(|(w, k)| *w != blocks[k].base));
+    for target in paths() {
+        let jobs = polish_jobs(&blocks, &every(5), target);
+        let entered: std::collections::BTreeSet<_> = jobs.iter().map(|j| j.block).collect();
+        assert!(
+            entered.into_iter().eq([0, 2, 4]),
+            "{target:?}: a left block is polished"
+        );
+    }
+}
+
+/// The production re-pick on both routes and every path in a thread with a 512 KiB stack, the wrapper and the kernel's
+/// helpers included (the kernel's own chain is held to 393,216 bytes, Note PC1).
+#[test]
+fn a_repick_fits_a_small_stack() {
+    let blocks: Vec<_> = (0..35).map(mover).collect();
+    let (rgba, width) = band_of(&blocks.iter().map(|b| b.src).collect::<Vec<_>>());
+    let mip_peak = mip_peak(&rgba, width);
+    let src: Vec<_> = blocks.iter().map(|b| widened(&b.src)).collect();
+    let qmask: Vec<_> = blocks.iter().map(|b| b.qmask).collect();
+    let (keep, no_repick) = (every(35), every(35));
+    let value = Bc6hRefine::Value {
+        src: &src,
+        keep: &keep,
+        no_repick: &no_repick,
+    };
+    let peak = Bc6hRefine::Peak {
+        tones: tone_table(),
+        mip_peak,
+        qmask: &qmask,
+        no_repick: &no_repick,
+    };
+    for (route, refine, mask) in [(Route::Value, value, 0x18), (Route::Peak, peak, 0x1a)] {
+        let want: Vec<u8> = blocks
+            .iter()
+            .flat_map(|b| expected_block(b, route, mip_peak, mask, false).0)
+            .collect();
+        for target in paths() {
+            let mut out: Vec<u8> = blocks.iter().flat_map(|b| b.base).collect();
+            std::thread::scope(|s| {
+                let run = || {
+                    let items = Bc6hRefineItems::MaxRepick;
+                    bc6h_refine_band_on(&rgba, width, &mut out, refine, items, target);
+                };
+                std::thread::Builder::new()
+                    .stack_size(512 * 1024)
+                    .spawn_scoped(s, run)
+                    .expect("a thread starts");
+            });
+            assert!(out == want, "{target:?} {route:?}");
         }
     }
 }

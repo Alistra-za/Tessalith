@@ -219,6 +219,20 @@ and `cs_max` passed on AVX2.
 | encoders_avx512skx.obj | 1,532,397 | 5c22661a6295d5b848ca02a90b78d174241b57f00ca7c4c2d56f2c13fbce8110 |
 | encoders_ispc.h | 8,203 | dfc36dd01acdd3709e5eb28b8c1b4c04b1e2266a41fa2f91628006545a2e99f8 |
 
+The value route's polish pool ("BC6H patch history", "Polish pool") rebuilt the same five files with ISPC 1.32.0 the same
+way, with a verify run giving five MATCH; `encoders.obj` did not change. No function outside the refine changed an
+instruction. Every `encoders-sys` pin passed unchanged on SSE2 (the explicit rows) and AVX2, and `level_identity`,
+`bc6h`, `bc6h_refine`, `bc7` and `target` on AVX-512 too; the engine goldens, `encode_versions`, `rdo` and `cs_max`
+passed on AVX2.
+
+| File under `ispc-objs/combined/` | Bytes (polish pool) | SHA-256 (polish pool) |
+| --- | ---: | --- |
+| encoders.obj | 9,969 | a9d49b962c283b9067ef79b4259a85dc037dcf63e52b52a24d5618ed06536334 |
+| encoders_sse2.obj | 2,197,235 | 82a4b53bfb035f8d7246aa6a37ca191a0cd0177511a057d804d946984af9bf22 |
+| encoders_avx2.obj | 1,744,687 | 24f110cb8abbd8e05ab732fa662512845f452e1a1d5af21678cc63fadf3ef40d |
+| encoders_avx512skx.obj | 971,597 | b7bcf47e7b07630417594c19076ca650b71f9898cd4dc01ab350a65091d65e1c |
+| encoders_ispc.h | 8,223 | 5019aaf66bb0e541a200427d7de3380485a8eaddad52fe9368855f62cec6a801 |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -788,6 +802,17 @@ RDO fixtures kept their bytes on all three paths, and on the test VM a Max encod
 (MaxPeak) of the time it took with the Rust refine (Note NN3, NN4). Those figures are for the port without the re-pick.
 Shipping Max, with the re-pick, measured 3.11x (in-range) and 1.40x (HDR) of 3.3's Max time on the VM and changed two
 fixtures, `max_value` and `max_peak` (Note NN).
+
+Polish pool (plan 3.6-encoders, Note PC1): on the value route with item 0x10 the refine runs as three passes over a band.
+`bc6r_seed_pass` ranks, seeds and records each block's 8 chosen seeds; `bc6r_polish_pass` polishes all of them as one
+list, sorted by region count and partition, so a gang re-indexes one shape, and drops a seed from the list after its
+first sweep without an accepted move; `bc6r_block_pass` takes each block's winner, the least (error, slot) among its
+records that beat the block, and runs the final sweeps and the probe. `RefineBlocksBC6H_ispc` gains a `scratch` argument,
+80 `uint64` per block, which the host gives exactly when the pool runs; the peak route and the calls without 0x10 get
+null and run the block pass alone, with the peak route's re-pick inside it. No output byte changes: `tests/bc6h_refine.rs`
+compares the blocks with `rrefine`'s on every path, for every item mask, and `the_polish_jobs_are_grouped_by_shape` reads
+the job list. The passes are `noinline`; the deepest stack chain from the export is 92,432 bytes on SSE2, 186,808 on AVX2
+and 338,384 on AVX-512.
 
 ## rgbcx patch history
 

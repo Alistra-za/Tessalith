@@ -69,6 +69,7 @@ extern "C" {
         items: i32,
         fp_barrier: i64,
         probe: *mut crate::Bc6hRefineProbe,
+        scratch: *mut u64,
         target: i32,
     );
 }

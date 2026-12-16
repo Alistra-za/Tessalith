@@ -1087,6 +1087,14 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
     12 * texels
 }
 
+/// The polish pool's scratch (Note PC1) of a mip 0 of `(w, h)`: 640 bytes a block for each band refined at once.
+fn bc6h_scratch_bytes(p: &Profile, (w, h): (u32, u32), workers: usize) -> u64 {
+    if p.format != Format::Bc6hUf16 || p.encoder.effort != Effort::Max {
+        return 0;
+    }
+    640 * u64::from(w.div_ceil(4)) * (workers as u64).min(u64::from(h.div_ceil(4)))
+}
+
 /// [`estimated_bytes`] of the job's input, plus what its variance bake holds (DECISIONS R4; the M4 carry "the
 /// summed-area table counts against `--mem-budget`", a length pyramid since R5), plus (S-mips-11) 8 B/texel for a
 /// non-box filter's intermediate and 32 B/texel for a resize (64 when an axis grows), both on the input's size,
@@ -1095,7 +1103,8 @@ fn bc6h_reference_bytes(p: &Profile, mut w: u32, mut h: u32) -> u64 {
 /// plus, for Kaiser on alpha-weighted colour, the guarded resample's two extra images (Note NQ7),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
 /// plus, for a complex `_m` with a gloss bake, the α chain's seed, 16 B a target texel (Note NU1),
-/// plus the RDO search scratch for eligible encodes. Checks pass zero search workers.
+/// plus the RDO search scratch and the Max BC6H refine's ([`bc6h_scratch_bytes`]) for eligible encodes. Checks pass
+/// zero search workers.
 fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
     let p = &job.profile;
     let own = input_dims(&job.input);
@@ -1182,7 +1191,7 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             texels * 16 * (colour + 1 + detail + output)
         });
         let bc6h = if job.cube.is_none() {
-            bc6h_reference_bytes(p, to.0, to.1)
+            bc6h_reference_bytes(p, to.0, to.1) + bc6h_scratch_bytes(p, to, search_workers)
         } else {
             0
         };
@@ -6232,6 +6241,32 @@ mod tests {
             scratch >= minimum,
             "RDO charged {scratch} scratch bytes, expected at least {minimum}"
         );
+    }
+
+    /// Note PC1: a BC6H file at Max is charged one refine scratch, 640 bytes a block, per band encoded at once.
+    #[test]
+    fn a_max_bc6h_job_counts_the_refine_scratch() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "a.png", (4096, 4096), Subtype::Diffuse);
+        j.profile.format = Format::Bc6hUf16;
+        j.profile.encoder.effort = Effort::Max;
+        let scratch = |j: &ResolvedJob| super::job_bytes(j, 16) - super::job_bytes(j, 0);
+        // Hand value: 1024 blocks a row x 640 bytes x 16 workers.
+        assert_eq!(scratch(&j), 10_485_760);
+        // Hand value: 2x8 pads to 1 block a row and has 2 rows of blocks, so 2 of the 16 workers hold a band.
+        let mut small = png_job(d.path(), "b.png", (2, 8), Subtype::Diffuse);
+        small.profile = j.profile.clone();
+        assert_eq!(scratch(&small), 640 * 2);
+        small.profile.encoder.effort = Effort::Default;
+        assert_eq!(scratch(&small), 0);
+        j.profile.format = Format::Bc7;
+        assert_eq!(scratch(&j), 0);
+        j.profile.format = Format::Bc6hUf16;
+        j.cube = Some(crate::cube::CubeJob {
+            layout: CubeLayout::Hstrip,
+            sources: vec![],
+        });
+        assert_eq!(scratch(&j), 0);
     }
 
     /// Generic admission (kept from the Note BB layered tests): a job larger than the whole budget is admitted alone,

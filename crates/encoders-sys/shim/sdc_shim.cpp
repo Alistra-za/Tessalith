@@ -152,7 +152,7 @@ SDC_BC6H_TARGET(avx2)
     void ProbeMetricBC6H_ispc_##t(ispc::rgba_surface*, const uint16_t*, const float*, const double*, const uint16_t*, \
                                   float, int64_t, ispc::bc6h_refine_probe*); \
     void RefineBlocksBC6H_ispc_##t(ispc::rgba_surface*, uint8_t*, const uint8_t*, bool, const float*, const double*, \
-                                   const uint16_t*, float, int32_t, int64_t, ispc::bc6h_refine_probe*);
+                                   const uint16_t*, float, int32_t, int64_t, ispc::bc6h_refine_probe*, uint64_t*);
 SDC_BC6R_TARGET(sse2)
 SDC_BC6R_TARGET(avx2)
 
@@ -306,10 +306,11 @@ void sdc_bc6h_probe_metric(const uint16_t* rgba16f, int32_t width, int32_t strid
 
 // The BC6H Max refine over one 4-row band (`target` as above), `blocks` rewritten in place. `flags` holds one byte per
 // block; the value route (`peak` 0) reads `value_src`, the peak route `tones` and `qmask`; the others may be null, and so
-// may `probe`.
+// may `probe`. `scratch`: 80 words per block on the value route with item 0x10, else null.
 void sdc_bc6h_refine(const uint16_t* rgba16f, int32_t width, int32_t stride_bytes, uint8_t* blocks, const uint8_t* flags,
                      int peak, const float* value_src, const double* tones, const uint16_t* qmask, float mip_peak,
-                     int items, int64_t fp_barrier, ispc::bc6h_refine_probe* probe, int target) {
+                     int items, int64_t fp_barrier, ispc::bc6h_refine_probe* probe, uint64_t* scratch,
+                     int target) {
     ispc::rgba_surface s;
     s.ptr = reinterpret_cast<uint8_t*>(const_cast<uint16_t*>(rgba16f));
     s.width = width;
@@ -318,13 +319,16 @@ void sdc_bc6h_refine(const uint16_t* rgba16f, int32_t width, int32_t stride_byte
     const bool p = peak != 0;
     switch (target) {
     case 0:
-        RefineBlocksBC6H_ispc_sse2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        RefineBlocksBC6H_ispc_sse2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe,
+                                   scratch);
         break;
     case 3:
-        RefineBlocksBC6H_ispc_avx2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        RefineBlocksBC6H_ispc_avx2(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe,
+                                   scratch);
         break;
     default:
-        ispc::RefineBlocksBC6H_ispc(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe);
+        ispc::RefineBlocksBC6H_ispc(&s, blocks, flags, p, value_src, tones, qmask, mip_peak, items, fp_barrier, probe,
+                                    scratch);
         break;
     }
 }

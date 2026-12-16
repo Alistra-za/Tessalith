@@ -280,8 +280,10 @@ impl<M: Metric> Search<'_, M> {
             self.observation.trace.ranked_parts = Some(std::array::from_fn(|p| ranked[p].part));
         }
         let mut seeds: [Option<Seed<M::Err>>; MAX_SEEDS] = [None; MAX_SEEDS];
+        // The kernel's slot of each packed seed: it keeps a hole for a seed that does not prepare.
+        let mut slots = [0u8; MAX_SEEDS];
         let mut n = 0;
-        for p in ranked.iter().take(knobs.parts) {
+        for (rank, p) in ranked.iter().take(knobs.parts).enumerate() {
             for mode in TWO_REGION_MODES {
                 let epb = MODES[usize::from(mode)].epb;
                 let ep =
@@ -294,6 +296,7 @@ impl<M: Metric> Search<'_, M> {
                 };
                 if let Some(seed) = self.prepare_seed(model) {
                     seeds[n] = Some(seed);
+                    slots[n] = 10 * rank as u8 + mode;
                     n += 1;
                 }
             }
@@ -320,24 +323,24 @@ impl<M: Metric> Search<'_, M> {
             }
             if let Some(seed) = best_orientation {
                 seeds[n] = Some(seed);
+                slots[n] = 10 * REPICK_PARTS as u8 + mode - ONE_REGION_MODES.start;
                 n += 1;
             }
         }
-        let mut polish = [true; MAX_SEEDS];
-        if knobs.ptop < n {
-            let mut order: [usize; MAX_SEEDS] = std::array::from_fn(|i| i);
-            let error = |i: usize| seeds[i].as_ref().expect("prepared").error;
-            order[..n].sort_by(|&a, &b| {
-                error(a)
-                    .partial_cmp(&error(b))
-                    .expect("finite errors")
-                    .then(a.cmp(&b))
-            });
-            polish = [false; MAX_SEEDS];
-            for &i in &order[..knobs.ptop] {
-                polish[i] = true;
-            }
+        let mut order: [usize; MAX_SEEDS] = std::array::from_fn(|i| i);
+        let error = |i: usize| seeds[i].as_ref().expect("prepared").error;
+        order[..n].sort_by(|&a, &b| {
+            error(a)
+                .partial_cmp(&error(b))
+                .expect("finite errors")
+                .then(a.cmp(&b))
+        });
+        let chosen = &order[..knobs.ptop.min(n)];
+        let mut polish = [false; MAX_SEEDS];
+        for &i in chosen {
+            polish[i] = true;
         }
+        self.observation.chosen = chosen.iter().map(|&i| slots[i]).collect();
         let mut best = None;
         for (i, seed) in seeds.iter_mut().take(n).enumerate() {
             let seed = seed.take().expect("prepared");

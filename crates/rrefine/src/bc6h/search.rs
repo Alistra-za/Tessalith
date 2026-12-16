@@ -103,6 +103,9 @@ pub(super) struct Observation {
     /// The re-pick's knobs; `None` is production's.
     #[cfg(test)]
     pub(super) knobs: Option<RepickKnobs>,
+    /// The slots of the seeds the re-pick polishes, in the kernel's numbering and by (error, slot).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) chosen: Vec<u8>,
 
     #[cfg(feature = "test-hooks")]
     pub(super) accumulator: Option<ValueAccumulator>,
