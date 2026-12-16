@@ -4,7 +4,7 @@ use crate::config::*;
 use crate::coverage::passes;
 use crate::dds::{read_dds, DdsFile};
 use crate::decode::{decode_level, Decoded};
-use crate::encode::encode_prepared_level;
+use crate::encode::{encode_prepared_level, Bc7Route};
 use crate::events::{NullSink, Reporter};
 use crate::image::Rgba32F;
 use crate::manifest::{dispatched_isa, output_key, output_record, Manifest};
@@ -424,8 +424,8 @@ pub(crate) fn prepare_job(job: &ResolvedJob) -> Result<Prepared, FileError> {
 }
 pub(crate) type ScoreResult<T> = Result<T, (&'static str, String)>;
 
-/// Level `i` as the export encodes it; `a1` is the job's [`crate::encode::a1_applies`].
-fn encoded(prep: &Prepared, i: usize, p: &Profile, a1: bool) -> ScoreResult<Vec<u8>> {
+/// Level `i` as the export encodes it; `route` is the job's [`crate::encode::route`].
+fn encoded(prep: &Prepared, i: usize, p: &Profile, route: Bc7Route) -> ScoreResult<Vec<u8>> {
     let (w, h) = prep.dims[i];
     encode_prepared_level(
         &prep.inputs[i],
@@ -435,7 +435,7 @@ fn encoded(prep: &Prepared, i: usize, p: &Profile, a1: bool) -> ScoreResult<Vec<
         p,
         &crate::encode::EncodeCtx {
             cancel: None,
-            a1,
+            route,
             alpha_zero: prep.alpha_zero,
         },
     )
@@ -589,9 +589,10 @@ fn score_prepared(
         let mut mismatches = Vec::new();
         let last = prep.inputs.len() - 1;
         let first = 1.min(last);
-        let a1 = crate::encode::a1_applies(job);
+        let route = crate::encode::route(job);
+        crate::pipeline::check_opaque(prep, route).map_err(|e| ("encode failed", e.to_string()))?;
         for i in std::iter::once(first).chain((last != first).then_some(last)) {
-            if encoded(prep, i, p, a1)? != dds.data[dds.levels[i].2.clone()] {
+            if encoded(prep, i, p, route)? != dds.data[dds.levels[i].2.clone()] {
                 mismatches.push(i);
             }
         }
@@ -1215,7 +1216,7 @@ fn the_bleed_control_changes_only_the_colour_under_zero_alpha() {
             job.profile.format.pixel_format(false),
             base.width,
             base.height,
-            &encoded(prep, 0, &job.profile, false).unwrap(),
+            &encoded(prep, 0, &job.profile, Bc7Route::Std).unwrap(),
         )
         .unwrap()
     };
@@ -1295,12 +1296,7 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
     for job in &jobs {
         let terrain = job.game_path.starts_with("textures/terrain/");
         let route = if terrain { "bc7e-r1-std" } else { "bc7e-r1-nm" };
-        assert_eq!(
-            crate::encode::a1_applies(job),
-            !terrain,
-            "{}",
-            job.game_path
-        );
+        assert_eq!(crate::encode::route(job).name(), route, "{}", job.game_path);
         let record = output_record(&records, &out, &job.output).unwrap();
         assert_eq!(record.raw["encoders"]["bc7e_fixes"], route);
         let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
@@ -1331,6 +1327,63 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
     }
 }
 
+/// Note PC4: the rebuild takes the job's signed route, so it matches the written DDS, and it asks the prepared levels
+/// as the export does: one texel of a level it does not compare is no longer opaque, and it says so.
+#[test]
+fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in/textures/a/x.png");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    // Squares of 2 x 2 texels, so mip 1 still holds the opposed channels.
+    image::RgbImage::from_fn(64, 64, |x, y| {
+        let (x, y) = (x / 2, y / 2);
+        let k = (7 * x + 5 * y) % 16;
+        image::Rgb(if (x + 2 * y) % 10 < 5 {
+            [20 + 8 * k, 170 - 8 * k, 60].map(|c| c as u8)
+        } else {
+            [110 + 8 * k, 250 - 8 * k, 150 + 2 * k].map(|c| c as u8)
+        })
+    })
+    .save(&input)
+    .unwrap();
+    let out = dir.path().join("out");
+    let sets = "subtype=generic_data;encoder.effort=max";
+    let plan = plan(&dir.path().join("in"), &out, sets);
+    let job = plan.jobs[0].clone();
+    assert_eq!(crate::encode::route(&job), Bc7Route::PdmSigned);
+    Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    let score = score_job(&job, &out);
+    assert!(
+        !score.isa_skipped && score.row.get("why").is_none(),
+        "{}",
+        score.row
+    );
+    let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
+    assert!(
+        encoded(&prepared(&job), 1, &job.profile, Bc7Route::Std).unwrap()
+            != dds.data[dds.levels[1].2.clone()],
+        "the fixture tells the routes apart on a level the rebuild compares"
+    );
+
+    let mut prep = prepared(&job);
+    let EncoderInput::Ldr(px) = &mut prep.inputs[0] else {
+        panic!("expected LDR")
+    };
+    px[9][3] = 254;
+    let key = output_key(&out, &job.output);
+    let records = Manifest::at(&out).read().unwrap();
+    let record = output_record(&records, &out, &job.output).unwrap();
+    let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
+    assert!(
+        row.to_string()
+            .contains("source changed since planning; save it again and re-run"),
+        "{row}"
+    );
+}
+
 #[test]
 fn the_self_check_catches_a_wrong_middle_level() {
     let (dir, jobs) = fixture(true);
@@ -1346,11 +1399,11 @@ fn the_self_check_catches_a_wrong_middle_level() {
     }
     let last = prep.inputs.len() - 1;
     assert_ne!(
-        encoded(&prep, 1, &job.profile, false).unwrap(),
+        encoded(&prep, 1, &job.profile, Bc7Route::Std).unwrap(),
         dds.data[dds.levels[1].2.clone()]
     );
     assert_eq!(
-        encoded(&prep, last, &job.profile, false).unwrap(),
+        encoded(&prep, last, &job.profile, Bc7Route::Std).unwrap(),
         dds.data[dds.levels[last].2.clone()]
     );
     let out = dir.path().join("out");

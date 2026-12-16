@@ -493,9 +493,21 @@ fn normal_fixture(dir: &Path) {
     );
 }
 
+/// Two materials whose R rises as G falls, each on its own line, so the signed partition estimate (Note PC4) picks other
+/// partitions than the stock one.
+fn opposed(x: u32, y: u32) -> [u8; 3] {
+    let k = (7 * x + 5 * y) % 16;
+    if (x + 2 * y) % 10 < 5 {
+        [20 + 8 * k, 170 - 8 * k, 60]
+    } else {
+        [110 + 8 * k, 250 - 8 * k, 150 + 2 * k]
+    }
+    .map(|c| c as u8)
+}
+
 /// Byte-identity coverage the per-sub-type fixtures lack (identity.json only; encode_inputs.json does not pin it):
 /// opaque BC1, a BC1 1-bit alpha cutout, BC3 and BC7 colour with a cutout alpha (box mips) and with a blend alpha, a
-/// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), a Gray R8, plus BC4 and BC5. Returns the
+/// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), an opaque `_rmaos` and generic data map at Max, a Gray R8, plus BC4 and BC5. Returns the
 /// `[files]` overrides.
 fn coverage_fixture(dir: &Path) -> Vec<String> {
     let mut sets = vec![];
@@ -702,6 +714,21 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
             Rgb([nx, ny, nz].map(|c| (127.5 + 127.5 * c).round() as u8))
         })),
         &["subtype=normal"],
+    );
+    // Note PC4: opaque data maps at Max, pinned here only. The tune differs between the two types.
+    let max = "encoder.effort=max";
+    add(
+        "max_rmaos",
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| Rgb(opposed(x, y)))),
+        &["subtype=rmaos", max],
+    );
+    add(
+        "max_generic",
+        DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+            let [r, g, b] = opposed(x, y);
+            Rgba([r, g, b, 255])
+        })),
+        &["subtype=generic_data", max],
     );
     // Note NR3a, NR3b: a PBR Landscape set whose `_n` carries a varying alpha. It is typed `pbr_normal` by the pick,
     // loses the alpha (Q9) and takes the weighted route.
@@ -1082,6 +1109,36 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         ),
         "{pl:#}"
     );
+    // Note PC4: each Max data map took the signed route, and its mip 0 is not what another route writes.
+    let texels = (0..64 * 64).map(|i| {
+        let [r, g, b] = opposed(i % 64, i / 64);
+        [r, g, b, 255]
+    });
+    let input = engine::quantize::EncoderInput::Ldr(texels.collect());
+    for (name, policy) in [("max_rmaos", "remove"), ("max_generic", "data")] {
+        let rel = format!("textures/c/{name}.dds");
+        let raw = &records[&rel].raw;
+        assert_eq!(
+            (
+                &raw["encoders"]["bc7e_fixes"],
+                &raw["profile"]["alpha"]["policy"]
+            ),
+            (&json!("bc7e-r2-pdm"), &json!(policy)),
+            "{name}"
+        );
+        let p: engine::config::Profile = serde_json::from_value(raw["profile"].clone()).unwrap();
+        let dds = engine::dds::read_dds(&std::fs::read(out.join(rel)).unwrap()).unwrap();
+        let mip0 = &dds.data[dds.levels[0].2.clone()];
+        for route in engine::encode::Bc7Route::ALL {
+            let ctx = engine::encode::EncodeCtx {
+                route,
+                ..Default::default()
+            };
+            let level = engine::encode::encode_level(&input, 64, 64, &p, &ctx).unwrap();
+            let signed = route == engine::encode::Bc7Route::PdmSigned;
+            assert_eq!(level == mip0, signed, "{name} as {route:?}");
+        }
+    }
     let dims = |name: &str| {
         let p = &identity[&format!("cov/textures/c/{name}.dds")];
         (p["width"].as_u64(), p["height"].as_u64())
@@ -1141,6 +1198,8 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "height_half",
         "relhalf_n",
         "a1_tangent_n",
+        "max_rmaos",
+        "max_generic",
         "gray_r8",
         "opaque_rgb8",
         "wide_rgb8",

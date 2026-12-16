@@ -1488,6 +1488,52 @@ fn a_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
     assert_eq!(seen, vec![(0, [(0, 0, 1); 2], true); 4]);
 }
 
+/// Note PC4: a Max data map 3.5.0 exported (its bytes and its `bc7e-r1-std`) is left alone by a plain run, twin and
+/// copy, files and records. A covering `--ev` writes both as `bc7e-r2-pdm`, and a later drop to Default keeps them.
+/// Catches the new name put on old bytes, and an old Max file encoded again unasked.
+#[test]
+fn old_max_files_stay_until_asked_then_move_to_the_signed_route() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let state = || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
+    let today = state().map(|(bytes, _)| bytes);
+    for folder in [&pbr, &van] {
+        let old = engine::publish::sha256_hex(&edit_in_place(&folder.join(CUP)));
+        rerecord(folder, CUP, |r| {
+            r.output_sha256 = Some(old.clone());
+            r.encoders.bc7e_fixes = Some("bc7e-r1-std".into());
+        });
+    }
+    let before = state();
+    let run = |req: &BatchRequest| {
+        let s = also(req.clone(), &sp).0.unwrap();
+        let kept = [Phase::Pbr, Phase::Vanilla].map(|p| {
+            let b = phase(&s, p);
+            (b.converted, b.kept_older_encode, b.kept_lower_target)
+        });
+        (s.copied, kept)
+    };
+    for _ in 0..2 {
+        assert_eq!(run(&req), (0, [(0, 1, 0); 2]), "a plain run");
+        assert!(state() == before, "a plain run");
+    }
+    req.ev = engine::ev_scope::EvScope::All;
+    assert_eq!(run(&req), (1, [(1, 0, 0), (0, 0, 0)]), "with --ev");
+    let after = state();
+    assert!(after.clone().map(|(bytes, _)| bytes) == today);
+    for (_, raw) in &after {
+        assert_eq!(raw["encoders"]["bc7e_fixes"], "bc7e-r2-pdm");
+    }
+    req.ev = engine::ev_scope::EvScope::Off;
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+    assert_eq!(run(&req), (0, [(0, 0, 1); 2]), "a drop to Default");
+    assert!(state() == after, "a drop to Default");
+}
+
 /// Note JA (TA25 kept): a PBR twin if-changed keeps, because an older encode version wrote it and the run has no
 /// `--ev`, is not copied; a Vanilla record that is not a copy of it (another hash, Note NS20) goes through the run's
 /// verdict on its own record instead.

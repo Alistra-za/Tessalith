@@ -3,7 +3,7 @@
 use engine::api::{BatchRequest, CancelToken, Plan};
 use engine::config::{Format, Profile, Target};
 use engine::dds::read_dds;
-use engine::encode::{encode_level, EncodeCtx};
+use engine::encode::{encode_level, Bc7Route, EncodeCtx};
 use engine::events::{NullSink, Reporter};
 use engine::quantize::EncoderInput;
 use engine::rdo::{self, Level, RdoClass, Row};
@@ -198,9 +198,9 @@ fn rdo_off_writes_todays_bytes() {
     }
 }
 
-/// The encode of one level before RDO; `a1` is the job's `a1_applies` (Note NL, R2-1: the same job-aware seam as the
+/// The encode of one level before RDO; `route` is the job's (Note NL, R2-1: the same job-aware seam as the
 /// export).
-fn baseline(px: &[[u8; 4]], w: u32, h: u32, p: &Profile, a1: bool) -> Vec<u8> {
+fn baseline(px: &[[u8; 4]], w: u32, h: u32, p: &Profile, route: Bc7Route) -> Vec<u8> {
     encode_level(
         &EncoderInput::Ldr(px.to_vec()),
         w,
@@ -208,7 +208,7 @@ fn baseline(px: &[[u8; 4]], w: u32, h: u32, p: &Profile, a1: bool) -> Vec<u8> {
         p,
         &EncodeCtx {
             cancel: None,
-            a1,
+            route,
             alpha_zero: false,
         },
     )
@@ -300,7 +300,7 @@ fn check_reference_mips(
     let dds = read_dds(bytes).unwrap();
     let header = bytes.len() - dds.data.len();
     let independent = bytes.len() > lz4f::INDEPENDENT_ABOVE;
-    let (profile, a1) = (&job.profile, engine::encode::a1_applies(job));
+    let (profile, route) = (&job.profile, engine::encode::route(job));
     let (_, lambda) = rdo::lambda(profile).unwrap();
     let mut distinguishing_lower = false;
     for (index, ((w, h, range), source)) in
@@ -315,12 +315,12 @@ fn check_reference_mips(
             offset: header + range.start,
             independent,
         };
-        let original = baseline(&pixels, *w, *h, profile, a1);
+        let original = baseline(&pixels, *w, *h, profile, route);
         let unfiltered_rdo = candidate(&original, &pixels, (*w, *h), place, profile, lambda);
         let unfiltered = kept(&original, &unfiltered_rdo);
         let expected = if filtered {
             let pixels = filtered_reference(&pixels, *w, *h);
-            let filtered_base = baseline(&pixels, *w, *h, profile, a1);
+            let filtered_base = baseline(&pixels, *w, *h, profile, route);
             let filtered_rdo = candidate(&filtered_base, &pixels, (*w, *h), place, profile, lambda);
             let expected = kept(&filtered_base, &filtered_rdo);
             distinguishing_lower |= index > 0 && expected != unfiltered;
@@ -427,8 +427,8 @@ fn bc1_strong_guard_prices_the_filtered_baseline() {
     let image = bc1_noise(w, h, 187, 3);
     let px: Vec<_> = image.pixels().map(|p| p.0).collect();
     let filtered = filtered_reference(&px, w, h);
-    let filtered_base = baseline(&filtered, w, h, &p, false);
-    let off = baseline(&px, w, h, &p, false);
+    let filtered_base = baseline(&filtered, w, h, &p, Bc7Route::Std);
+    let off = baseline(&px, w, h, &p, Bc7Route::Std);
     let candidate = candidate(
         &filtered_base,
         &filtered,
@@ -457,7 +457,7 @@ fn bc1_strong_scores_the_filtered_input() {
     let image = bc1_noise(w, h, 963, 1);
     let px: Vec<_> = image.pixels().map(|p| p.0).collect();
     let filtered = filtered_reference(&px, w, h);
-    let base = baseline(&filtered, w, h, &p, false);
+    let base = baseline(&filtered, w, h, &p, Bc7Route::Std);
     let right = candidate(&base, &filtered, (w, h), LEGACY_LINKED, &p, STRONG_BC1);
     let wrong = candidate(&base, &px, (w, h), LEGACY_LINKED, &p, STRONG_BC1);
     let expected = kept(&base, &right);
@@ -474,8 +474,8 @@ fn tiny_bc1_strong_keeps_its_filtered_encode() {
             .find_map(|seed| {
                 let tiny = bc1_noise(w, h, seed, 1);
                 let px: Vec<_> = tiny.pixels().map(|p| p.0).collect();
-                let off = baseline(&px, w, h, &p, false);
-                let filtered = baseline(&filtered_reference(&px, w, h), w, h, &p, false);
+                let off = baseline(&px, w, h, &p, Bc7Route::Std);
+                let filtered = baseline(&filtered_reference(&px, w, h), w, h, &p, Bc7Route::Std);
                 (off != filtered).then_some((tiny, filtered))
             })
             .expect("need a tiny mip that distinguishes filtering");
@@ -860,8 +860,9 @@ fn bc7_remove_alpha_keeps_the_unguarded_rdo_bytes() {
         .preview(job, 128, &CancelToken::default())
         .unwrap();
     // Note NR2: the admitted cell yields its weights to RDO, so the reference mips below start from the stock encode.
-    assert!(
-        !engine::encode::a1_applies(job),
+    assert_eq!(
+        engine::encode::route(job),
+        Bc7Route::Std,
         "RDO takes an admitted pbr_normal to the stock route"
     );
     let job = job.clone();

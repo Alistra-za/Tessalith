@@ -1,7 +1,7 @@
-//! A1 direction weights (Note NL): which BC7 jobs encode with per-block direction weights, the bc7e fixes route name
-//! each job records, and the per-block weight tuple.
+//! Which BC7 jobs encode with per-block direction weights (A1, Note NL) or with the signed partition estimate (Note
+//! PC4), the `bc7e_fixes` name each job records, and the per-block weight tuple.
 use super::BLOCK_TEXELS;
-use crate::config::{AlphaPolicy, Effort, Format, Profile, Subtype};
+use crate::config::{AlphaPolicy, Bc7Weights, Effort, Format, Profile, Subtype};
 use crate::policy::ResolvedJob;
 
 /// A row of the admitted-route table (Note NL1).
@@ -26,24 +26,36 @@ pub const A1_ADMITTED: [(A1Row, Effort); 9] = [
     (A1Row::NormalRemove, Effort::Max),
 ];
 
-/// The route a BC7 output's `bc7e_fixes` name ends with (Note NL4): `bc7e-r1-<suffix>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The route a BC7 output took, which its `bc7e_fixes` tag names (Notes NL4, PC4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Bc7Route {
     /// Per-block direction weights (an admitted cell).
     Nm,
     /// A packed data map (A1-C14), encoded as `Std` is.
     Pdm,
+    /// A data map at Max whose alpha is opaque for certain: partitions ranked by the signed estimate (Note PC4).
+    PdmSigned,
+    #[default]
     Std,
 }
 
 impl Bc7Route {
-    pub const ALL: [Bc7Route; 3] = [Bc7Route::Nm, Bc7Route::Pdm, Bc7Route::Std];
+    /// In the order of `encoders_sys::Versions::bc7e_fixes`.
+    pub const ALL: [Bc7Route; 4] = [
+        Bc7Route::Nm,
+        Bc7Route::Pdm,
+        Bc7Route::Std,
+        Bc7Route::PdmSigned,
+    ];
 
-    pub const fn suffix(self) -> &'static str {
+    /// The `bc7e_fixes` name. A route takes the next kernel revision only when its own bytes change, so that only the
+    /// files it wrote age.
+    pub const fn name(self) -> &'static str {
         match self {
-            Bc7Route::Nm => "nm",
-            Bc7Route::Pdm => "pdm",
-            Bc7Route::Std => "std",
+            Bc7Route::Nm => "bc7e-r1-nm",
+            Bc7Route::Pdm => "bc7e-r1-pdm",
+            Bc7Route::Std => "bc7e-r1-std",
+            Bc7Route::PdmSigned => "bc7e-r2-pdm",
         }
     }
 }
@@ -81,12 +93,36 @@ fn landscape_normal(row: A1Row, game_path: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(LANDSCAPE))
 }
 
-/// The route `job` takes at `effort` (Note NL1, NL4): `Nm` for an admitted (row, effort) cell under the job
-/// conditions (BC7, not perceptual, not under `textures/terrain/`, not a `normal` under `textures/landscape/`; any
-/// target, Note NR3b), else `Pdm` for a BC7 `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7
-/// output included). A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget
-/// (Note NR2).
+/// Note PC4: the signed partition estimate is measured on these two types at Max, on blocks with no alpha, and the
+/// kernel takes it only in a linear encode with equal R, G and B weights. An RDO level keeps the stock route, as Note
+/// NR2 has it for `Nm`.
+fn signed(job: &ResolvedJob, effort: Effort) -> bool {
+    let p = &job.profile;
+    p.format == Format::Bc7
+        && effort == Effort::Max
+        && matches!(p.subtype, Subtype::Rmaos | Subtype::GenericData)
+        && job.opaque_alpha
+        && !p.encoder.perceptual
+        && matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
+        && crate::rdo::lambda(p).is_none()
+}
+
+/// The route `job` takes at `effort`: `PdmSigned` where [`signed`] holds, else [`unsigned_route_at`].
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
+    if signed(job, effort) {
+        Bc7Route::PdmSigned
+    } else {
+        unsigned_route_at(job, effort)
+    }
+}
+
+/// The route `job` takes at `effort` without the signed estimate: what 3.5.0 recorded for a job that takes it now.
+///
+/// Notes NL1, NL4: `Nm` for an admitted (row, effort) cell under the job conditions (BC7, not perceptual, not under
+/// `textures/terrain/`, not a `normal` under `textures/landscape/`; any target, Note NR3b), else `Pdm` for a BC7
+/// `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included). A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget
+/// (Note NR2).
+pub(crate) fn unsigned_route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
     let p = &job.profile;
     if p.format != Format::Bc7 {
         return Bc7Route::Std;
@@ -111,11 +147,6 @@ pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
 /// The route `job` encodes with, at its own effort. Runs once per file; the export records the value it encoded with.
 pub fn route(job: &ResolvedJob) -> Bc7Route {
     route_at(job, job.profile.encoder.effort)
-}
-
-/// Whether `job` encodes with per-block direction weights (`route(job) == Nm`).
-pub fn a1_applies(job: &ResolvedJob) -> bool {
-    route(job) == Bc7Route::Nm
 }
 
 /// The tuple's alpha weight N: an `alphaN` setting's N, else 1 (O5: `linear` and unset give 1).
@@ -176,10 +207,10 @@ mod tests {
     }
 
     #[test]
-    fn suffixes_are_the_encoders_crates() {
+    fn names_are_the_encoders_crates() {
         assert_eq!(
-            Bc7Route::ALL.map(Bc7Route::suffix),
-            encoders_sys::versions().bc7e_fixes_routes
+            Bc7Route::ALL.map(Bc7Route::name),
+            encoders_sys::versions().bc7e_fixes
         );
     }
 

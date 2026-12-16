@@ -48,24 +48,27 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 ## Frozen identities
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
-every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the kernel revision and the output's route
-(`nm`, `pdm` or `std`). `bc6h_max` is written and read only on a BC6H record encoded at Max (Note NN5, NN7): the
-names of the BC6H refine routes the output's mips took, `+`-joined in-range first, each route named on its own
-(`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the outputs that took it.
+every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the output's route and the kernel revision that
+last changed that route's bytes: `nm`, `pdm` and `std` at `bc7e-r1`, and `bc7e-r2-pdm` for an opaque `rmaos` or generic
+data map at Max, which takes the signed partition estimate (Note PC4). `bc6h_max` is written and read only on a BC6H
+record encoded at Max (Note NN5, NN7): the names of the BC6H refine routes the output's mips took, `+`-joined in-range
+first, each route named on its own (`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the
+outputs that took it.
 
 ```text
 bc7e_patch = 0001-exact-opaque-alpha
-bc7e_fixes = bc7e-r1-<nm|pdm|std>
+bc7e_fixes = bc7e-r1-nm | bc7e-r1-pdm | bc7e-r1-std | bc7e-r2-pdm
 bc6h_max   = fork-bc6h-r1-ir | fork-bc6h-r1-hdr | fork-bc6h-r1-ir+fork-bc6h-r1-hdr
 ```
 
 Records written before 3.4 carry `<name>@sha256:<digest>`, the digest being the SHA-256 of the raw patch file at the
 cut: `a15f9db48ec502a0fefb0d93a40b7e9e704f099fc2a0e94fb1d136c57b3809d4` for 0001 and
-`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest;
-a BC7 record whose `bc7e_fixes` name is not `bc7e-r1-…` reads as an older encode, and so does a Max BC6H record
-without `bc6h_max` or with another route name. `engine` `api::tests::records_compare_encoder_names_only` (the
-verdicts) and `tests/events_manifest.rs` `encoder_versions_come_from_the_encoders_crate` (the written object) hold
-them as literals.
+`09482c99b3e37e7f06b6565f7932bf21042a68fdf0ce135db07e8bab09b0740d` for `0005-bc7e-fixes`. Currency ignores the digest; a
+BC7 record whose `bc7e_fixes` name is of no known revision (`bc7e-r1-…`, `bc7e-r2-…`) reads as an older encode, and so
+do a Max record with the `bc7e-r1` name of a map that takes `bc7e-r2-pdm` now and a Max BC6H record without `bc6h_max`
+or with another route name. A known revision with a route it never had is stale. `engine`
+`api::tests::records_compare_encoder_names_only` (the verdicts) and `tests/events_manifest.rs`
+`encoder_versions_come_from_the_encoders_crate` (the written object) hold them as literals.
 
 ## Object hash history
 
@@ -416,19 +419,20 @@ passed block 0's tuple to every block, and when the estimators read the call's w
 existing output: `bc7e_compress_blocks` and the tuned call write the bytes they wrote before.
 
 bc7e-r2 "signed partition estimate" (2026-12-16, release 3.6.0) is an edit of `bc7e/bc7e.ispc` in place, marked
-`bc7e-r2`. `color_cell_compression_est` scores a subset on the line from the low to the high corner of its colour box, so
-where one channel rises as another falls it runs along the wrong diagonal and the right partition can miss the shortlist.
-The new `color_cell_compression_est_signed` is the same function except for the corners: it sums the channel covariances
-of the subset in `int32` (exact: at most 16 x 16 x 65,025), takes the channel with the widest range as the leader (ties
-to R, then G), and swaps the two endpoints of each channel whose covariance with the leader is below zero. With no such
-channel it is today's line. `bc7e_compress_block_params::m_unused4` became `m_signed_partitions` (the layout is
-unchanged); `estimate_partition_list` reads it for modes 0 to 3, so mode 7, blocks with alpha, and a level that tries one
-partition per mode (`estimate_partition`) never do. Every level clears it, and the shim sets it from tune slot 13
-(`Bc7Tune::signed_partitions`), which the Rust wrapper refuses with perceptual on, with unequal R, G and B weights and
-through the weighted entry. No engine call sets it, so the `bc7e-r1` names stand. `build.rs` requires the field as a
-fourth header marker. Proof tests, in `tests/bc7.rs`: `a_signed_estimate_finds_the_opposed_partition` and the
-hand-scored cases after it, `blocks_with_alpha_ignore_the_flag` and `the_flag_off_writes_the_plain_bytes`. With the flag
-the objects write the mip 0 payloads of the 3.6 trial on its 60 tuning images (Intel, AVX2). Changes no existing output.
+`bc7e-r2`. `color_cell_compression_est` scores a subset on the line from the low to the high corner of its colour box,
+so where one channel rises as another falls it runs along the wrong diagonal and the right partition can miss the
+shortlist. The new `color_cell_compression_est_signed` is the same function except for the corners: it sums the channel
+covariances of the subset in `int32` (exact: at most 16 x 16 x 65,025), takes the channel with the widest range as the
+leader (ties to R, then G), and swaps the two endpoints of each channel whose covariance with the leader is below zero.
+With no such channel it is today's line. `bc7e_compress_block_params::m_unused4` became `m_signed_partitions` (the
+layout is unchanged); `estimate_partition_list` reads it for modes 0 to 3, so mode 7, blocks with alpha, and a level
+that tries one partition per mode (`estimate_partition`) never do. Every level clears it, and the shim sets it from tune
+slot 13 (`Bc7Tune::signed_partitions`), which the Rust wrapper refuses with perceptual on, with unequal R, G and B
+weights and through the weighted entry. The engine sets it on the route named `bc7e-r2-pdm` only (Note PC4), so the
+`bc7e-r1` names stand. `build.rs` requires the field as a fourth header marker. Proof tests, in `tests/bc7.rs`:
+`a_signed_estimate_finds_the_opposed_partition` and the hand-scored cases after it, `blocks_with_alpha_ignore_the_flag`
+and `the_flag_off_writes_the_plain_bytes`. With the flag the objects write the mip 0 payloads of the 3.6 trial on its 60
+tuning images (Intel, AVX2). With it off, no output changes.
 
 ## BC6H patch history
 

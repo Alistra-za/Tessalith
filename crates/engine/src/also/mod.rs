@@ -8,14 +8,14 @@ use crate::api::{
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
-use crate::encode::{a1_applies, route};
+use crate::encode::route;
 use crate::ev_scope::EvScope;
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
 use crate::manifest::{
-    bc7e_fixes_route, output_key, output_record, record_path, EncoderVersions, Manifest,
-    ManifestEntry, ManifestRecord, ManifestSpelling,
+    output_key, output_record, record_path, recorded_route, EncoderVersions, Manifest,
+    ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
@@ -481,8 +481,8 @@ pub fn derive_sets(
 
 /// O4: the Vanilla job writes what its cs twin wrote, so the PBR folder's file can be copied: both ready, same input,
 /// the same key relative to their roots (the cs key folded by `vanilla_rel`, TA12; O6's landscape `_p`), the same
-/// pack, bake, cube and helper fill (Note NS20), not derived, the same profile but for the target, and the same A1
-/// decision (Note NL5, NR3b): a twin that took direction weights is copied when its vanilla job takes them too, and
+/// pack, bake, cube and helper fill (Note NS20), not derived, the same profile but for the target, and the same BC7
+/// route (Notes NL5, NR3b, PC4): a twin that took direction weights is copied when its vanilla job takes them too, and
 /// differs only where one twin's path excludes it (`textures/terrain/`, or an alpha-removed `normal` under
 /// `textures/landscape/`, Note NR12).
 pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_root: &Path) -> bool {
@@ -502,7 +502,7 @@ pub fn same_identity(cs: &ResolvedJob, cs_root: &Path, van: &ResolvedJob, van_ro
             target: Target::Cs,
             ..van.profile.clone()
         } == cs.profile
-        && a1_applies(cs) == a1_applies(van)
+        && route(cs) == route(van)
 }
 
 /// Drops batch-level warnings (no job key) of the Vanilla and CM phases: each re-plans the same inputs, and the PBR
@@ -704,13 +704,11 @@ struct Copy {
 fn records_the_encode(e: &ManifestEntry, c: &Copy, encoders: &EncoderVersions) -> bool {
     let p = &c.job.profile;
     let rec = e.encoders.as_ref();
-    (p.format != Format::Bc7
-        || rec.is_some_and(|r| {
-            bc7e_fixes_route(r.bc7e_fixes.as_deref()) == Some(route(&c.job).suffix())
-        }))
+    let fixes = recorded_route(rec.and_then(|r| r.bc7e_fixes.as_deref()));
+    (p.format != Format::Bc7 || fixes == RecordedRoute::Is(route(&c.job)))
         && (c.twin.output_sha256.is_none()
             || (e.profile_sha256 == c.twin.profile_sha256
-                && rec.is_some_and(|r| !older_encode_tags(e, r, p, encoders))))
+                && rec.is_some_and(|r| !older_encode_tags(e, r, fixes, p, encoders))))
 }
 
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its

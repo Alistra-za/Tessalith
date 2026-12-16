@@ -39,12 +39,10 @@ pub struct Versions {
     /// bc7e patch 0001's name (`0001-exact-opaque-alpha`), frozen: the manifest's `bc7e_patch` tag, which every record
     /// carries (compared by name, Note NL).
     pub bc7e_patch: Option<&'static str>,
-    /// The forked bc7e kernel's revision (`bc7e-r1`): the stem of the BC7-only `bc7e_fixes` tag, which ends with one of
-    /// [`Versions::bc7e_fixes_routes`] (Note NL).
-    pub bc7e_fixes: Option<&'static str>,
-    /// The route suffixes a `bc7e_fixes` tag ends with: `nm` (per-block direction weights), `pdm` (a packed data map)
-    /// and `std` (Note NL).
-    pub bc7e_fixes_routes: [&'static str; 3],
+    /// The names a record's BC7-only `bc7e_fixes` tag can have: the forked kernel's revision that last changed the
+    /// route's bytes, then the route. `nm` takes per-block direction weights, `pdm` is a packed data map, `std` the rest
+    /// (Note NL); `bc7e-r2-pdm` is an opaque data map at Max, encoded with the signed partition estimate (Note PC4).
+    pub bc7e_fixes: [&'static str; 4],
     /// Today's full name of the Max BC6H in-range route (MaxValue), `fork-bc6h-rN-ir`, or `None` when it is not named.
     /// Each route's name moves on its own, when that route's output changes (Note NN).
     pub bc6h_max_ir: Option<&'static str>,
@@ -64,8 +62,7 @@ pub fn versions() -> Versions {
         ispctc: "79ddbc9",
         ispc: "1.32.0",
         bc7e_patch: Some("0001-exact-opaque-alpha"),
-        bc7e_fixes: Some("bc7e-r1"),
-        bc7e_fixes_routes: ["nm", "pdm", "std"],
+        bc7e_fixes: ["bc7e-r1-nm", "bc7e-r1-pdm", "bc7e-r1-std", "bc7e-r2-pdm"],
         bc6h_max_ir: Some("fork-bc6h-r1-ir"),
         bc6h_max_hdr: Some("fork-bc6h-r1-hdr"),
     }

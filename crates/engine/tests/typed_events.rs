@@ -59,7 +59,7 @@ fn file_planned_round_trips_as_a_typed_job() {
     let d = tempfile::tempdir().unwrap();
     fixture(d.path());
     let ev = events(d.path(), &[]);
-    let mut seen = 0;
+    let (mut seen, mut opaque) = (0, 0);
     for e in ev
         .iter()
         .filter(|e| matches!(e.kind, EventKind::FilePlanned { .. }))
@@ -67,10 +67,16 @@ fn file_planned_round_trips_as_a_typed_job() {
         assert_eq!(e.schema, 2);
         let text = serde_json::to_string(e).unwrap();
         let back: EngineEvent = serde_json::from_str(&text).unwrap();
-        assert_eq!(&back, e);
+        // The planner's opacity fact is not written, so a job read back has it off (Note PC4); the rest is equal.
+        let mut read = e.clone();
+        let EventKind::FilePlanned { job } = &mut read.kind else {
+            unreachable!("filtered by its kind")
+        };
+        opaque += usize::from(std::mem::take(&mut job.opaque_alpha));
+        assert_eq!(back, read);
         seen += 1;
     }
-    assert_eq!(seen, 3);
+    assert_eq!((seen, opaque), (3, 3), "each resolves to `remove`");
 }
 
 #[test]

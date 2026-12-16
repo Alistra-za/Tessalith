@@ -21,10 +21,7 @@ fn long_version() -> &'static str {
             format!("ispc {}", v.ispc),
         ];
         lines.extend(v.bc7e_patch.map(|p| format!("bc7e patch {p}")));
-        lines.extend(
-            v.bc7e_fixes
-                .map(|p| format!("bc7e fixes {p} ({})", v.bc7e_fixes_routes.join(", "))),
-        );
+        lines.push(format!("bc7e fixes {}", v.bc7e_fixes.join(", ")));
         // Note NN5: the Max BC6H routes' names, as one revision and its route suffixes while they share one.
         let named: Vec<(&'static str, &str)> = [(v.bc6h_max_ir, "ir"), (v.bc6h_max_hdr, "hdr")]
             .into_iter()

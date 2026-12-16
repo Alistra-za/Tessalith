@@ -555,8 +555,24 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
     }
 }
 
+/// Note PC4: the signed route rests on the planned analysis, and a stamp is only a size and a date, so a file replaced
+/// behind its stamp is found here, before its alpha is encoded as if it were opaque. Saving it again moves the stamp,
+/// without which the next plan would reuse the same analysis.
+pub(crate) fn check_opaque(prep: &Prepared, route: Bc7Route) -> Result<(), FileError> {
+    let opaque = |input: &EncoderInput| match input {
+        EncoderInput::Ldr(px) => px.iter().all(|t| t[3] == 255),
+        EncoderInput::Hdr(_) => false,
+    };
+    if route == Bc7Route::PdmSigned && !prep.inputs.iter().all(opaque) {
+        return Err(fail(Stage::Load)(
+            "source changed since planning; save it again and re-run".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Encode `prep.inputs[i]` at `prep.dims[prep.first_level + i]`, emitting a `Compress` progress event per mip
-/// (`done` 1..=n, carrying `job_key`). `a1` is the job's [`crate::encode::a1_applies`], decided once per file.
+/// (`done` 1..=n, carrying `job_key`). `route` is the job's [`crate::encode::route`], decided once per file.
 #[allow(
     clippy::too_many_arguments,
     reason = "the encode and its progress event context"
@@ -564,7 +580,7 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 pub(crate) fn encode_levels(
     prep: &Prepared,
     p: &Profile,
-    a1: bool,
+    route: Bc7Route,
     rdo: bool,
     cancel: &CancelToken,
     rep: &Reporter,
@@ -572,9 +588,10 @@ pub(crate) fn encode_levels(
     set: Option<&str>,
     path: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, FileError> {
+    check_opaque(prep, route)?;
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
-        a1,
+        route,
         alpha_zero: prep.alpha_zero,
     };
     let flag = ectx
@@ -734,17 +751,7 @@ pub fn process_file(
     let route = crate::encode::route(job);
     let levels = {
         let _span = profile::span(Timing::Encode);
-        encode_levels(
-            &prep,
-            p,
-            route == Bc7Route::Nm,
-            true,
-            cancel,
-            rep,
-            &key,
-            set,
-            path,
-        )?
+        encode_levels(&prep, p, route, true, cancel, rep, &key, set, path)?
     };
     let total = levels_per_face(&prep);
 
