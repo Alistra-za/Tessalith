@@ -4249,3 +4249,358 @@ fn enc_bc1_weights_ignored_names_the_first_reason() {
         assert!(ignored(&rmaos(&sets)).is_empty());
     }
 }
+
+const RGB8_SRC: SourceInfo = SourceInfo {
+    channels: 3,
+    has_alpha: false,
+    ..RGBA8
+};
+
+/// 64 x 64 white, with channel `c` running from `lo` to 1 across.
+fn channel_ramp(c: usize, lo: f32) -> Rgba32F {
+    let mut img = Rgba32F::new(64, 64, [1.0; 4]);
+    for (i, px) in img.px.iter_mut().enumerate() {
+        px[c] = lo + (1.0 - lo) * (i % 64) as f32 / 63.0;
+    }
+    img
+}
+
+/// `textures/a/x.png` as `st` in `format` with `channels.swizzle` and, when given, an explicit `alpha.policy`.
+fn swizzled(
+    img: Rgba32F,
+    info: &SourceInfo,
+    st: &str,
+    format: &str,
+    swizzle: &str,
+    policy: Option<&str>,
+    more: &[&str],
+) -> ResolvedJob {
+    let mut sets = vec![
+        format!("subtype={st}"),
+        format!("format={format}"),
+        format!("channels.swizzle={swizzle}"),
+    ];
+    sets.extend(policy.map(|p| format!("alpha.policy={p}")));
+    sets.extend(more.iter().map(|s| s.to_string()));
+    let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
+    let j = run_info(
+        Target::Cs,
+        "textures/a/x.png",
+        None,
+        &[],
+        img,
+        info,
+        &sets,
+        &[],
+    );
+    assert_eq!(j.profile.format.id(), format);
+    assert!(!codes(&j).contains(&Code::CfgInvalid), "{:?}", j.warnings);
+    j
+}
+
+/// The codes that say a format loses the alpha.
+fn alpha_losses(j: &ResolvedJob) -> Vec<Code> {
+    let mut v = codes(j);
+    v.retain(|c| {
+        matches!(
+            c,
+            Code::FmtRgb8Alpha | Code::FmtBc1Alpha | Code::FmtLandscapeBc1 | Code::LossAlphaData
+        )
+    });
+    v
+}
+
+/// Note PB1: the alpha a swizzle makes is judged, not the source's. Every channel but the one read is white, so a check
+/// that reads another lane finds an opaque alpha. Catches a check of the source alpha (there is none here).
+#[test]
+fn an_alpha_made_by_a_swizzle_is_not_dropped_silently() {
+    use Code::{FmtBc1Alpha, FmtLandscapeBc1, FmtRgb8Alpha, LossAlphaData};
+    let cases: [(&str, &str, &[Code]); 8] = [
+        ("diffuse", "rgb8", &[FmtRgb8Alpha, LossAlphaData]),
+        ("diffuse", "bc1", &[FmtBc1Alpha, LossAlphaData]),
+        (
+            "landscape_diffuse",
+            "bc1",
+            &[FmtLandscapeBc1, FmtBc1Alpha, LossAlphaData],
+        ),
+        ("generic_two_channel", "bc5", &[LossAlphaData]),
+        ("generic_two_channel", "rg8", &[LossAlphaData]),
+        ("gray", "bc4", &[LossAlphaData]),
+        ("diffuse", "rgba8", &[]),
+        ("diffuse", "bc7", &[]),
+    ];
+    for (st, format, want) in cases {
+        for (channel, swizzle) in [(0, "rgbr"), (1, "rgbg"), (2, "bgrb")] {
+            let j = swizzled(
+                channel_ramp(channel, 0.0),
+                &RGB8_SRC,
+                st,
+                format,
+                swizzle,
+                Some("data"),
+                &[],
+            );
+            assert_eq!(alpha_losses(&j), want, "{st} {format} {swizzle}");
+            assert_eq!(
+                j.status == JobStatus::Ready,
+                want.is_empty(),
+                "{st} {format} {swizzle}: {:?}",
+                j.status
+            );
+        }
+        let one = |swizzle| {
+            let img = channel_ramp(0, 0.0);
+            swizzled(img, &RGB8_SRC, st, format, swizzle, Some("data"), &[])
+        };
+        assert_eq!(alpha_losses(&one("rgb1")), [], "{st} {format} rgb1");
+        assert_eq!(alpha_losses(&one("rgb0")), want, "{st} {format} rgb0");
+    }
+}
+
+/// Note PB1: a lane that is near-opaque everywhere is treated as a source alpha of that range is: it does not vary, so
+/// BC5 raises nothing, and it is not 255 everywhere, so RGB8 still refuses it (Note FM39). Catches one flag for both.
+#[test]
+fn a_near_opaque_swizzled_alpha_is_neither_varying_nor_empty() {
+    let of = |st, format, lo: f32| {
+        let img = channel_ramp(0, lo / 255.0);
+        alpha_losses(&swizzled(
+            img,
+            &RGB8_SRC,
+            st,
+            format,
+            "rgbr",
+            Some("data"),
+            &[],
+        ))
+    };
+    assert_eq!(of("generic_two_channel", "bc5", 251.0), []);
+    assert_eq!(
+        of("generic_two_channel", "bc5", 250.0),
+        [Code::LossAlphaData]
+    );
+    assert_eq!(of("diffuse", "rgb8", 251.0), [Code::FmtRgb8Alpha]);
+}
+
+/// Note PB1: BC6H stores no alpha. FMT-BC6H-SOURCE speaks for the source's alpha only, so a swizzled one is named by
+/// LOSS-ALPHA-DATA, on a source that is refused for its depth too. Catches the depth fault hiding the lost alpha.
+#[test]
+fn a_swizzled_alpha_on_bc6h_is_a_named_loss() {
+    for (bit_depth, fault) in [(16, false), (8, true)] {
+        let info = SourceInfo {
+            bit_depth,
+            ..RGB8_SRC
+        };
+        let j = swizzled(
+            channel_ramp(0, 0.0),
+            &info,
+            "diffuse",
+            "bc6h_uf16",
+            "rgbr",
+            Some("data"),
+            &["color.tag=n/a"],
+        );
+        assert_eq!(alpha_losses(&j), [Code::LossAlphaData], "{bit_depth}");
+        assert_eq!(codes(&j).contains(&Code::FmtBc6hSource), fault);
+    }
+    let j = run_info(
+        Target::Cs,
+        "textures/a/x.png",
+        None,
+        &[],
+        channel_ramp(0, 0.0),
+        &RGB8_SRC,
+        &[
+            "subtype=diffuse",
+            "format=bc6h_uf16",
+            "color.tag=n/a",
+            "channels.swizzle=rgbr",
+            "alpha.policy=data",
+        ],
+        &[Code::FmtBc6hSource],
+    );
+    assert_eq!(
+        j.status,
+        JobStatus::Blocked {
+            codes: vec![Code::LossAlphaData]
+        },
+        "allowing the depth does not allow the loss"
+    );
+}
+
+/// LOSS-ALPHA-DATA's text is true of an alpha that varies and of one that is 0 everywhere.
+#[test]
+fn the_alpha_loss_text_fits_a_constant_alpha_too() {
+    for swizzle in ["rgbr", "rgb0"] {
+        let j = swizzled(
+            channel_ramp(0, 0.0),
+            &RGB8_SRC,
+            "diffuse",
+            "rgb8",
+            swizzle,
+            Some("data"),
+            &[],
+        );
+        assert_eq!(
+            warning(&j, Code::LossAlphaData).message,
+            "alpha that is not fully opaque would be discarded",
+            "{swizzle}"
+        );
+    }
+}
+
+/// Note PB1: `1` in the fourth place writes an opaque alpha, so a varying source alpha is the user's to leave out.
+/// Catches the source alpha judged after the swizzle dropped it.
+#[test]
+fn a_swizzle_to_an_opaque_alpha_is_no_loss() {
+    for (st, format) in [
+        ("diffuse", "rgb8"),
+        ("diffuse", "bc1"),
+        ("generic_two_channel", "bc5"),
+    ] {
+        let of = |swizzle| {
+            let img = alpha_codes(&[10, 120, 250]);
+            swizzled(img, &RGBA8, st, format, swizzle, Some("data"), &[])
+        };
+        assert_eq!(alpha_losses(&of("rgb1")), [], "{st} {format}");
+        assert!(!alpha_losses(&of("rgba")).is_empty(), "{st} {format}");
+    }
+}
+
+/// Note NZ1: `remove` writes 255 after the swizzle, so nothing is lost, whether the user set it or the missing source
+/// alpha did. A type's default `remove` still asks about a varying source alpha, `rgb1` or not (DECISIONS P25). Catches the
+/// swizzled lane judged under `remove`.
+#[test]
+fn remove_still_drops_a_swizzled_alpha() {
+    for policy in [Some("remove"), None] {
+        let j = swizzled(
+            channel_ramp(0, 0.0),
+            &RGB8_SRC,
+            "diffuse",
+            "rgb8",
+            "rgbr",
+            policy,
+            &[],
+        );
+        assert_eq!(j.profile.alpha.policy, AlphaPolicy::Remove, "{policy:?}");
+        assert_eq!(alpha_losses(&j), [], "{policy:?}");
+        assert_eq!(j.status, JobStatus::Ready, "{policy:?}: {:?}", j.warnings);
+    }
+    let img = alpha_codes(&[10, 120, 250]);
+    let j = swizzled(img, &RGBA8, "height", "bc4", "rgb1", None, &[]);
+    assert_eq!(j.profile.alpha.policy, AlphaPolicy::Remove);
+    assert_eq!(alpha_losses(&j), [Code::LossAlphaData]);
+}
+
+/// Note PB1: the analysis leaves non-finite samples out of the minimum, and the run writes NaN and -inf as alpha 0, so
+/// a red that is otherwise white still makes a varying alpha. +inf is written opaque and blocks too (the `shortcut:` in
+/// `policy::written_alpha`). Catches a check of the minimum alone.
+#[test]
+fn a_non_finite_red_makes_a_varying_alpha() {
+    use engine::ops::{preprocess_with, SourceTransfer};
+    let info = SourceInfo {
+        channels: 3,
+        has_alpha: false,
+        ..FLOAT_RGBA
+    };
+    for (bad, written) in [
+        (f32::NAN, 0.0f32),
+        (f32::NEG_INFINITY, 0.0),
+        (f32::INFINITY, 1.0),
+    ] {
+        let mut img = Rgba32F::new(64, 64, [1.0; 4]);
+        img.px[70][0] = bad;
+        let j = swizzled(
+            img.clone(),
+            &info,
+            "diffuse",
+            "rgb8",
+            "rgbr",
+            Some("data"),
+            &[],
+        );
+        assert_eq!(
+            alpha_losses(&j),
+            [Code::FmtRgb8Alpha, Code::LossAlphaData],
+            "{bad}"
+        );
+        let out = preprocess_with(img, &j.profile, SourceTransfer::of(&info)).img;
+        assert_eq!((out.px[70][3], out.px[71][3]), (written, 1.0), "{bad}");
+    }
+}
+
+/// Note PB1: an EXR read straight is judged by its stored red, as [`kaiser_range_reads_the_exr_straight_maxima_when_set`]
+/// does for the peak. The other statistics say the opposite in each row. Catches one set of statistics used for both.
+#[test]
+fn a_swizzled_alpha_of_a_straight_exr_reads_the_stored_red() {
+    let losses = |min: f32, bad: u64, stored_min: f32, stored_bad: u64, straight: bool| {
+        let mut a = peaks([1.0; 3], 1.0);
+        a.channels[0].min = min;
+        a.nonfinite[0] = bad;
+        a.exr_stored = Some(engine::analyse::ExrStoredStats {
+            min: [stored_min, 0.0, 0.0],
+            max: [1.0; 3],
+            nonfinite: [stored_bad, 0, 0],
+        });
+        let s = format!("alpha.exr_straight={straight}");
+        let (j, _, _) = range_job(
+            &a,
+            &[
+                "subtype=diffuse",
+                "format=rgb8",
+                "channels.swizzle=rgbr",
+                "alpha.policy=data",
+                &s,
+            ],
+        );
+        !alpha_losses(&j).is_empty()
+    };
+    for (stats, stored) in [((1.0, 0), (1.0, 1)), ((1.0, 0), (0.2, 0))] {
+        assert!(losses(stats.0, stats.1, stored.0, stored.1, true));
+        assert!(!losses(stats.0, stats.1, stored.0, stored.1, false));
+        assert!(!losses(stored.0, stored.1, stats.0, stats.1, true));
+        assert!(losses(stored.0, stored.1, stats.0, stats.1, false));
+    }
+}
+
+/// Note PB1: a white red makes an alpha that is 255 everywhere, which RGB8 decodes as it was (Note FM39), although the
+/// source's own alpha varies.
+#[test]
+fn a_red_that_is_white_makes_an_empty_alpha() {
+    let mut img = channel_ramp(3, 0.0);
+    img.px.iter_mut().for_each(|p| p[2] = 0.5);
+    let of = |swizzle| {
+        let d = Some("data");
+        alpha_losses(&swizzled(
+            img.clone(),
+            &RGBA8,
+            "diffuse",
+            "rgb8",
+            swizzle,
+            d,
+            &[],
+        ))
+    };
+    assert_eq!(of("rgbr"), []);
+    assert!(!of("rgbb").is_empty(), "blue is grey");
+}
+
+/// Note PB1: the soft share comes from the source alpha's histogram, so it is judged only where that alpha is written.
+#[test]
+fn the_one_bit_warning_reads_the_source_alpha_only_when_it_is_written() {
+    for (swizzle, warns) in [("rgb1", false), ("rgb0", false), ("rgba", true)] {
+        let j = swizzled(
+            channel_ramp(3, 0.0),
+            &RGBA8,
+            "diffuse",
+            "bc1",
+            swizzle,
+            Some("cutout"),
+            &["encoder.bc1_alpha=true"],
+        );
+        assert_eq!(
+            codes(&j).contains(&Code::AlphaBc1OneBit),
+            warns,
+            "{swizzle}"
+        );
+    }
+}

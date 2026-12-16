@@ -3934,6 +3934,14 @@ impl Engine {
                     tries += 1;
                 };
                 drop(admitted);
+                // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
+                if job.profile.subtype == Subtype::Cubemap {
+                    let helper = c.fill.source.path.file_name().unwrap_or_default();
+                    return Err(PlanFailure::Pack(format!(
+                        "with its helper {} applied it becomes a cubemap, and a helper cannot fill a cubemap: set its sub-type, or remove the helper",
+                        helper.to_string_lossy()
+                    )));
+                }
                 job.source = old.source;
                 // Judged above, on the file and its readers; the fill changes neither.
                 job.read_by_non_pbr = old.read_by_non_pbr;
@@ -6677,6 +6685,63 @@ mod tests {
             file: "unassigned.png".into(),
         });
         (dir, Engine::new().unwrap(), req)
+    }
+
+    /// Note PB1: a job the alpha check blocks writes nothing, so it gives up an output path it shares and the next job in
+    /// plan order writes there. `a_fuzz.png` writes `a_f.dds` by its name; `z.png` is sent to the same path.
+    #[test]
+    fn a_job_that_becomes_blocked_gives_up_its_output_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = dir.path().join("textures");
+        for (name, blue) in [("a/a_fuzz.png", 90), ("b/z.png", 200)] {
+            let p = t.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(x * 4) as u8, (y * 4) as u8, blue])
+            })
+            .save(p)
+            .unwrap();
+        }
+        let engine = Engine::new().unwrap();
+        let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "t");
+        // The exact files written, and the source the record of `a_f.dds` names.
+        let written = |swizzle: &str| {
+            let out = dir.path().join(format!("out-{swizzle}"));
+            let mut r = BatchRequest::new(vec![t.clone()], out.clone(), Target::Cs);
+            r.recursive = true;
+            r.overrides = [
+                "file:**/a_fuzz.png.subtype=pbr_fuzz",
+                "file:**/a_fuzz.png.format=bc1",
+                "file:**/a_fuzz.png.alpha.policy=data",
+                &format!("file:**/a_fuzz.png.channels.swizzle={swizzle}"),
+                "file:**/z.png.subtype=diffuse",
+            ]
+            .map(|s| crate::overrides::parse_set(s).unwrap())
+            .to_vec();
+            r.output_paths.insert(
+                crate::sets::OutputKey::File("b/z.png".into()),
+                "textures/a/a_f.dds".into(),
+            );
+            let cancel = Default::default();
+            let root = {
+                let p = engine.plan(r, &rep, &cancel).unwrap();
+                let root = p.request.output_root.clone();
+                assert_eq!(engine.run(p, &rep, &cancel).unwrap().converted, 1);
+                root
+            };
+            let dds: Vec<PathBuf> = ["a/a_f.dds", "a/a_fuzz.dds", "b/z.dds"]
+                .map(|f| out.join("textures").join(f))
+                .into_iter()
+                .filter(|p| p.exists())
+                .collect();
+            assert_eq!(dds, [out.join("textures/a/a_f.dds")]);
+            let records = Manifest::at(&root).read().unwrap();
+            assert_eq!(records.len(), 1);
+            records.into_values().next().unwrap().source_sha256
+        };
+        let sha = |name: &str| crate::manifest::sha256_file(&t.join(name)).unwrap();
+        assert_eq!(written("rgb1"), sha("a/a_fuzz.png"));
+        assert_eq!(written("rgbr"), sha("b/z.png"));
     }
 
     #[test]
