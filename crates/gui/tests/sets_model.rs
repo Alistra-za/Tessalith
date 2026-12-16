@@ -5241,13 +5241,33 @@ fn shared_slot_cards_are_named_by_the_shader() {
 /// Note NZ5: the places that name an empty slot 3 and slot 8 agree, in a PBR and in an Advanced Skin set.
 #[test]
 fn a_sets_places_agree_on_its_slot_names() {
+    use engine::config::Subtype;
     use engine::shader::Shader;
+    use sdc_gui::model::Answer;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    for (shader, three, eight) in [
-        (Shader::Pbr, "Emissive", "Subsurface / Coat diffuse"),
-        (Shader::AdvancedSkin, "Skin", "Subsurface _s"),
+    for (shader, diffuse, three, eight) in [
+        (
+            Shader::Pbr,
+            Subtype::PbrAlbedo,
+            "Emissive",
+            "Subsurface / Coat diffuse",
+        ),
+        (
+            Shader::AdvancedSkin,
+            Subtype::PbrAlbedo,
+            "Skin",
+            "Subsurface _s",
+        ),
+        // A skin albedo: the set writes no PGPatcher entry.
+        (
+            Shader::AdvancedSkin,
+            Subtype::SkinAlbedo,
+            "Skin",
+            "Subsurface _s",
+        ),
     ] {
+        m.decide("landscape/rock01.png", Answer::Subtype(diffuse));
         m.set_shader("landscape/rock01", Some(shader));
         idle(&mut m);
         let v = views(&m)
@@ -5280,10 +5300,9 @@ fn a_sets_places_agree_on_its_slot_names() {
             v.row_title(SlotKind::Subsurface, Some("x/a_s.png")),
             v.slot_label(SlotKind::Subsurface, "")
         );
-        if v.json {
-            assert_eq!(v.slot_name(3), three, "{shader:?}");
-            assert_eq!(v.slot_name(8), eight, "{shader:?}");
-        }
+        assert_eq!(v.json, diffuse == Subtype::PbrAlbedo);
+        assert_eq!(v.slot_name(3), three, "{shader:?} {diffuse:?}");
+        assert_eq!(v.slot_name(8), eight, "{shader:?} {diffuse:?}");
     }
 }
 

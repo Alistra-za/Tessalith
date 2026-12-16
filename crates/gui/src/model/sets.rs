@@ -858,9 +858,12 @@ impl SetView {
         }
     }
 
-    /// [`slot_name`] for this set: the PBR names for a set that writes a PGPatcher entry.
+    /// [`slot_name`] for this set: the cards' names for a set that writes a PGPatcher entry. Advanced Skin names its
+    /// slots 3 and 8 in a set that writes none too (Notes NZ5, NZ6), where the Meshes tab's names are another shader's.
     pub fn slot_name(&self, n: u8) -> &'static str {
-        slot_name(self.json.then(|| self.slot_names()), n)
+        let names = self.slot_names();
+        let cards = self.json || (names == SlotNames::Skin && matches!(n, 3 | 8));
+        slot_name(cards.then_some(names), n)
     }
 
     /// `slot_label` for this set: the Rmaos slot reads `slot_text`; the coat rule stays `slot_label`'s.

@@ -20,6 +20,11 @@ fn open_dialog(m: AppModel) -> (Harness<'static, App>, String) {
         .find(|v| !v.key.is_empty())
         .map(|v| v.id.clone())
         .expect("a set");
+    open_dialog_of(m, &id)
+}
+
+fn open_dialog_of(m: AppModel, id: &str) -> (Harness<'static, App>, String) {
+    let id = id.to_string();
     let mut state = State::default();
     state.slot_cmds.open = Some(id.clone());
     let mut h = Harness::builder()
@@ -63,6 +68,32 @@ fn type_path(h: &mut Harness<'static, App>, text: &str) {
     h.get_by_role_and_label(Role::TextInput, "Slot 2 path")
         .type_text(text);
     h.run();
+}
+
+/// Notes NZ5, NZ6: the dialog of an Advanced Skin set with a skin albedo names slots 3 and 8 as the set's cards do; it
+/// writes no PGPatcher entry, so the other slots keep the Meshes tab's names.
+#[test]
+fn an_advanced_skin_set_names_slots_3_and_8_by_its_shader() {
+    use engine::config::Subtype;
+    use sdc_gui::model::Answer;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.decide("landscape/rock01.png", Answer::Subtype(Subtype::SkinAlbedo));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::AdvancedSkin),
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let (mut h, _) = open_dialog_of(m, "landscape/rock01");
+    h.run();
+    for l in [
+        "Slot 2 (Normal)",
+        "Slot 3 (Skin)",
+        "Slot 4 (Height)",
+        "Slot 8 (Subsurface _s)",
+    ] {
+        h.get_by_label(l);
+    }
 }
 
 #[test]

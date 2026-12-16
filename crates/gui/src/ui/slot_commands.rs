@@ -32,11 +32,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
         .and_then(|d| d.entries().iter().find(|e| same_id(&e.id, &set)).cloned())
         .unwrap_or_default();
     let (settings, locks) = (entry.settings, entry.lock);
-    let names = views(model)
-        .iter()
-        .find(|v| same_id(&v.id, &set))
-        .filter(|v| v.json)
-        .map(|v| v.slot_names());
+    let all = views(model);
+    let view = all.iter().find(|v| same_id(&v.id, &set));
+    let name = |n| view.map_or_else(|| slot_name(None, n), |v| v.slot_name(n));
     let off = model.sets_read_only_reason();
     let editable = off.is_none();
     let why = off.unwrap_or_default();
@@ -54,7 +52,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
             .show(ui, |ui| {
                 for n in 1..=8u8 {
                     let i = usize::from(n - 1);
-                    ui.label(format!("Slot {n} ({})", slot_name(names, n)));
+                    ui.label(format!("Slot {n} ({})", name(n)));
                     ui.weak(&given[i]);
                     let locked = locks.contains(&n);
                     let mut on = locked;
