@@ -702,6 +702,51 @@ fn bulk_and_copy_handle_both_fields() {
     assert_eq!(own(&m, ODD), (Some(json!(true)), None));
 }
 
+/// Note PB6: on a BC3 diffuse whose Perceptual data alpha holds back, each BC1/BC3 weighting pick writes what it means
+/// and keeps meaning it once the alpha is blend.
+#[test]
+fn every_bc1_pick_under_data_alpha_survives_the_alpha_changing() {
+    let rows: [(
+        &str,
+        (Option<Value>, Option<Value>),
+        bool,
+        Option<Bc1Weights>,
+    ); 3] = [
+        (
+            "channel",
+            (Some(json!(false)), Some(json!("channel"))),
+            false,
+            Some(Bc1Weights::Channel),
+        ),
+        (
+            "linear",
+            (Some(json!(false)), Some(json!("linear"))),
+            false,
+            Some(Bc1Weights::Linear),
+        ),
+        ("perceptual", (Some(json!(true)), None), true, None),
+    ];
+    for (pick, keys, perceptual, weights) in rows {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready_with(d.path(), Some("target = \"vanilla\"\n"));
+        as_format(&mut m, LEAF, Format::Bc3);
+        m.set_field(LEAF, "alpha.policy", json!("data"));
+        idle(&mut m);
+        assert!(!profile(&m, LEAF).encoder.perceptual, "premise: held back");
+        m.set_field(LEAF, BC1_WEIGHTING, json!(pick));
+        idle(&mut m);
+        assert_eq!(own(&m, LEAF), keys, "{pick}: keys");
+        m.set_field(LEAF, "alpha.policy", json!("blend"));
+        idle(&mut m);
+        let e = profile(&m, LEAF).encoder;
+        assert_eq!(
+            (e.perceptual, e.bc1_weights),
+            (perceptual, weights),
+            "{pick}"
+        );
+    }
+}
+
 fn presets_harness(m: AppModel) -> Harness<'static, AppModel> {
     presets_harness_for(m, Subtype::Diffuse)
 }

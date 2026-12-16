@@ -4698,8 +4698,8 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows. False when no item has
-    /// that output.
+    /// Select the texture whose output is `job_key`; a large preview of another texture closes (`select_clicked`).
+    /// False when no item has that output.
     pub fn select_job(&mut self, job_key: &str) -> bool {
         let Some(k) = self
             .items
