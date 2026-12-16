@@ -4375,6 +4375,9 @@ impl Engine {
                             let dir = r
                                 .rsplit_once('/')
                                 .map_or(String::new(), |(d, _)| format!("{d}/"));
+                            // The output's file name too, in the first source's extension (`virtual_input_as`).
+                            let ext = Path::new(&r).extension().and_then(|e| e.to_str());
+                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                             rels.push(format!("{dir}{stem}"));
                         }
                     }
