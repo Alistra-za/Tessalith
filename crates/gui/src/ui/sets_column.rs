@@ -1628,19 +1628,17 @@ fn legend_button(ui: &mut egui::Ui) {
 
 /// R17: the search box, the pills with their counts and the shader popup, under the heading.
 fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
-    let search = crate::look::text_box(
-        ui,
-        egui::TextEdit::singleline(&mut model.sets_filter.search)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
-            .hint_text("Search sets")
-            .desired_width(f32::INFINITY),
+    // A hint is only a placeholder, so the box gets an accessible name too.
+    super::name_input(
+        crate::look::text_box(
+            ui,
+            egui::TextEdit::singleline(&mut model.sets_filter.search)
+                .margin(crate::look::TEXT_EDIT_MARGIN)
+                .hint_text("Search sets")
+                .desired_width(f32::INFINITY),
+        ),
+        "Search sets",
     );
-    // A hint is only a placeholder, so the box gets an accessible name too (after `ui.add`, rule 8.3).
-    let text = model.sets_filter.search.as_str();
-    search.widget_info(|| egui::WidgetInfo {
-        label: Some("Search sets".into()),
-        ..egui::WidgetInfo::text_edit(true, text, text, "Search sets")
-    });
     let c = model.set_counts();
     ui.horizontal_wrapped(|ui| {
         let f = &mut model.sets_filter;
@@ -4522,15 +4520,14 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     // Only Esc cancels: a click outside could lose the typed name (AG11).
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "group-name", false, 420.0, &title, &buttons, |ui| {
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-            );
             // A TextEdit takes no label from its text, so the box gets its name here.
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Group name".into()),
-                ..egui::WidgetInfo::text_edit(true, text.as_str(), text.as_str(), "")
-            });
+            let field = super::name_input(
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+                ),
+                "Group name",
+            );
             if !field.has_focus() && !field.lost_focus() {
                 field.request_focus();
             }
@@ -4594,23 +4591,17 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(query)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .hint_text("Number or name")
-                    .desired_width(f32::INFINITY),
-            );
             // M5: a hint is only a placeholder, so the field gets an accessible name too.
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Position or set name".into()),
-                ..egui::WidgetInfo::text_edit(
-                    true,
-                    query.as_str(),
-                    query.as_str(),
-                    "Number or name",
-                )
-            });
+            let field = super::name_input(
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(query)
+                        .margin(crate::look::TEXT_EDIT_MARGIN)
+                        .hint_text("Number or name")
+                        .desired_width(f32::INFINITY),
+                ),
+                "Position or set name",
+            );
             if !field.has_focus() && !field.lost_focus() {
                 field.request_focus();
             }
@@ -4923,12 +4914,15 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(query)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .hint_text("EDID, plugin, FormID or path")
-                    .desired_width(f32::INFINITY),
+            let field = super::name_input(
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(query)
+                        .margin(crate::look::TEXT_EDIT_MARGIN)
+                        .hint_text("EDID, plugin, FormID or path")
+                        .desired_width(f32::INFINITY),
+                ),
+                "Search targets",
             );
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -4937,15 +4931,6 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                         vertical_arrows: true,
                         ..Default::default()
                     },
-                )
-            });
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Search targets".into()),
-                ..egui::WidgetInfo::text_edit(
-                    true,
-                    query.as_str(),
-                    query.as_str(),
-                    "EDID, plugin, FormID or path",
                 )
             });
             // The field gives up its focus on Enter, so this frame's Enter was typed there and maps nothing.
