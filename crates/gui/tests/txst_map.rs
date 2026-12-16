@@ -1174,6 +1174,26 @@ fn a_record_fuzz_chip_cannot_lend_coat_from_the_same_numbered_slot() {
     );
 }
 
+/// Note PA7: a record's texture fills the editor's row, so its title has no slot number; the empty row beside it does.
+#[test]
+fn a_record_only_row_shows_no_slot_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = record_only_normal(d.path());
+    let v = view(&m, RECORD_DEST);
+    assert_eq!(
+        slot_shown(&v, SlotKind::Normal),
+        SlotShown::Record {
+            path: RECORD_NORMAL
+        }
+    );
+    m.select_set(&v.key);
+    let h = harness(m, 1400.0);
+    h.get_by_label("Normal thumbnail");
+    support::slot_rect(&h, "Normal");
+    assert!(h.query_by_label("Normal (slot 2) thumbnail").is_none());
+    h.get_by_label("Height (slot 4) thumbnail");
+}
+
 #[test]
 fn a_borrow_asks_before_replacing_a_record_only_normal() {
     let d = tempfile::tempdir().unwrap();
@@ -1207,10 +1227,6 @@ fn a_borrow_asks_before_replacing_a_record_only_normal() {
             path: RECORD_NORMAL
         }
     );
-    // A record's texture fills the row: its title has no slot number.
-    let v = view(&m, RECORD_DEST);
-    let file = slot_shown(&v, SlotKind::Normal);
-    assert_eq!(v.row_title(SlotKind::Normal, file.file()), "Normal");
     m.replace_borrow(
         LENT_NORMAL,
         LENDER,

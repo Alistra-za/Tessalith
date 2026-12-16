@@ -5388,6 +5388,7 @@ mod tests {
             item: None,
             kind: None,
             row: Some(row),
+            title: "",
         }
     }
 

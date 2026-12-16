@@ -5,6 +5,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::codes::Code;
 use engine::config::{GreenConvention, Subtype};
+use engine::shader::Shader;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::*;
@@ -1233,7 +1234,8 @@ fn a_linked_slot_is_filled_in_the_view_and_clears_the_albedo_check() {
             from_short: Some("arch/wall".into()),
             item: Some(WALL_ALBEDO.into()),
             kind: Some(SlotKind::Diffuse),
-            row: Some(SlotKind::Diffuse)
+            row: Some(SlotKind::Diffuse),
+            title: "Diffuse"
         }
     );
     assert!(slot_shown(&v, SlotKind::Diffuse).is_filled());
@@ -1529,6 +1531,52 @@ fn linked_and_cleared_rows_show_no_slot_number() {
     }
     h.get_by_label("Height (slot 4) thumbnail");
     slot_rect(&h, "Height (slot 4)");
+}
+
+/// Review SN1 (Note PA7): a linked slot 6 row is named by the file it shows, not by the set's own map or shader, in
+/// both directions. Only the title follows the link: the set's own names and its planned files stay.
+#[test]
+fn a_linked_slot_6_row_is_named_by_its_source() {
+    for (set, shader, item, title, own) in [
+        (LEAF, Shader::Pbr, "arch/hide_rfaos.png", "RFAOS", "RMAOS"),
+        (
+            "arch/pelt",
+            Shader::AdvancedSkin,
+            "arch/leaf_rmaos.png",
+            "RMAOS",
+            "RFAOS",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = no_albedo_pair_with(
+            d.path(),
+            &[
+                ("hide_rfaos.png", [90, 60, 30], Subtype::SkinRfaos),
+                ("pelt.png", [90, 60, 30], Subtype::PbrAlbedo),
+            ],
+        );
+        m.set_shader(set, Some(shader));
+        settle(&mut m);
+        let view = |m: &AppModel| views(m).iter().find(|v| v.id == set).unwrap().clone();
+        let before = view(&m);
+        assert_eq!(before.slot_text(SlotKind::Rmaos), own, "premise: {set}");
+        m.run_menu(MenuAction::SlotLink {
+            set: set.into(),
+            n: 6,
+            item: item.into(),
+        });
+        settle(&mut m);
+        let v = view(&m);
+        assert_eq!(v.linked[&6].item.as_deref(), Some(item), "premise: {set}");
+        assert_eq!(v.slot_text(SlotKind::Rmaos), own, "{set}");
+        assert_eq!(v.outputs, before.outputs, "{set}");
+        select_set(&mut m, set);
+        let h = harness(m);
+        h.get_by_label(&format!("{title} thumbnail"));
+        slot_rect(&h, title);
+        assert!(h.query_by_label(&format!("{own} thumbnail")).is_none());
+        h.get_by_label(&format!("Unlink {own}"));
+    }
 }
 
 #[test]

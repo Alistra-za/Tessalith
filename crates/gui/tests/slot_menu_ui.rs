@@ -74,22 +74,43 @@ fn a_vanilla_sets_slot_commands_use_vanilla_names() {
     assert_eq!(h.query_all_by_label("Slot 6 (RMAOS)").count(), 0);
 }
 
-/// The Match/Slot names stay in step with the set editor's empty cards.
+/// The Match/Slot name of each slot, and the header of its menu, under each shader family. The rows' titles are in
+/// `sets_model::a_filled_row_is_its_name_and_an_empty_one_adds_its_game_slot`.
 #[test]
 fn slot_names_follow_the_set_editors_cards() {
     use sdc_gui::model::sets::{slot_label, slot_name, SlotKind, SlotNames};
-    for names in [
-        SlotNames::Pbr,
-        SlotNames::Skin,
-        SlotNames::PbrUnpicked,
-        SlotNames::Other,
+    const EMISSIVE: [&str; 2] = ["Emissive", "Emissive (slot 3)"];
+    const SKIN: [&str; 2] = ["Skin", "Skin (slot 3)"];
+    const EITHER: [&str; 2] = ["Emissive / Skin", "Emissive / Skin (slot 3)"];
+    const COAT: [&str; 2] = [
+        "Subsurface / Coat diffuse",
+        "Subsurface / Coat diffuse (slot 8)",
+    ];
+    for (names, three, eight) in [
+        (SlotNames::Pbr, EMISSIVE, COAT),
+        (SlotNames::Skin, SKIN, ["Subsurface"; 2]),
+        (SlotNames::PbrUnpicked, EITHER, COAT),
+        (SlotNames::Other, EITHER, ["Subsurface"; 2]),
     ] {
         for k in SlotKind::ALL {
-            // The XPMF maps have no PGPatcher slot, so no Match/Slot name (Note GI).
-            let Some(n) = k.slot_number() else { continue };
-            let card = slot_label(k, names);
-            let name = slot_name(Some(names), n);
-            assert!(card.starts_with(name), "{card} vs {name}");
+            let [name, header] = match k {
+                SlotKind::Diffuse => ["Diffuse"; 2],
+                SlotKind::Normal => ["Normal"; 2],
+                SlotKind::Emissive | SlotKind::SkinSk => three,
+                SlotKind::Height => ["Height"; 2],
+                SlotKind::Rmaos => ["RMAOS"; 2],
+                SlotKind::Coat | SlotKind::Fuzz => {
+                    ["Coat normal / Fuzz", "Coat normal / Fuzz (slot 7)"]
+                }
+                SlotKind::Subsurface => eight,
+                SlotKind::SkinWet => ["Skin wet"; 2],
+                SlotKind::SkinDetail => ["Skin detail"; 2],
+                // The XPMF maps have no PGPatcher slot, so no Match/Slot name (Note GI).
+                SlotKind::ProjectedNoise | SlotKind::DetailNormal => continue,
+            };
+            let n = k.slot_number().unwrap();
+            assert_eq!(slot_name(Some(names), n), name, "{k:?}, {names:?}");
+            assert_eq!(slot_label(k, names), header, "{k:?}, {names:?}");
         }
     }
 }

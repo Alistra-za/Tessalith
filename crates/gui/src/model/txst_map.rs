@@ -456,6 +456,8 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
                     let row = kind
                         .filter(|k| k.game_slot() == Some(n))
                         .or_else(|| link_row_kind(v, n));
+                    let source = kind.and(item.as_deref()).and_then(|k| m.item(k));
+                    let title = row.map_or("", |row| v.link_title(row, source));
                     Some((
                         n,
                         SlotLink {
@@ -465,6 +467,7 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
                             item,
                             kind,
                             row,
+                            title,
                         },
                     ))
                 })

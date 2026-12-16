@@ -571,8 +571,8 @@ fn outputs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     #[cfg(feature = "test-hooks")]
                     super::paint_counts::Work::OutputLine.built();
                     let label = kind.map_or_else(
-                        || member_name.unwrap_or("File").into(),
-                        |k| v.row_title(k, Some(item)),
+                        || member_name.unwrap_or("File"),
+                        |k| v.row_title(k, &SlotShown::Own { item }),
                     );
                     let rel = abs.strip_prefix(root.as_path()).unwrap_or(abs);
                     let full = abs.display().to_string();
@@ -1101,7 +1101,7 @@ fn row(
     // Review E1: what the exported JSON carries. A linked texture belongs to the other set, so a `Linked` row has no
     // item: no thumbnail, format, alpha or status of its own, and no row to reveal.
     let shown = slot_shown(v, slot);
-    let title = v.row_title(slot, shown.file());
+    let title = v.row_title(slot, &shown);
     let (item_key, borrowed) = match fill {
         _ if matches!(shown, SlotShown::Linked(_)) => (None, None),
         SlotFill::Own { item } => (Some(item.clone()), None),
@@ -1372,7 +1372,7 @@ fn row(
                     .push_id(assign_id, |ui| {
                         crate::look::menu_button_036(ui, "Assign…", |ui| {
                             // C14: the slot label once ("Emissive (slot 3)").
-                            bulk_menu(ui, &v.slot_label(slot), &model.slot_menu(&v.id, slot))
+                            bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot))
                         })
                     })
                     .inner;
@@ -2036,7 +2036,7 @@ fn slot_menu(
         return;
     }
     resp.context_menu(|ui| {
-        if let Some(a) = bulk_menu(ui, &v.slot_label(slot), &model.slot_menu(&v.id, slot)) {
+        if let Some(a) = bulk_menu(ui, v.slot_label(slot), &model.slot_menu(&v.id, slot)) {
             acts.push(Act::Slot(a));
         }
     });

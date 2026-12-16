@@ -2609,7 +2609,7 @@ impl AppModel {
             disabled: off.clone().or_else(|| {
                 links.is_empty().then(|| {
                     format!(
-                        "no other set has a {} map",
+                        "no other set has a map for {}",
                         super::sets::slot_kinds_label(kind, v.slot_names())
                     )
                 })
@@ -2714,7 +2714,7 @@ impl AppModel {
                 disabled: off.clone().or_else(|| {
                     links.is_empty().then(|| {
                         format!(
-                            "no other set has a {} map",
+                            "no other set has a map for {}",
                             super::sets::slot_kinds_label(kind, v.slot_names())
                         )
                     })

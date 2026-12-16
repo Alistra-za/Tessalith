@@ -19,7 +19,6 @@ use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id, set_id, OutputKey, SetEdit};
 use engine::shader::{Shader, ShaderPick};
 use serde_json::Value;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -185,20 +184,41 @@ impl SlotNames {
     }
 }
 
-/// `name` of `slot` with the number the game has it under, "Height (slot 4)"; the name alone for a map with none (the
-/// XPMF maps, and the skin `_wet` and `_detail_n`, whose 9 and 10 are sdc's own).
-fn numbered(slot: SlotKind, name: &'static str) -> Cow<'static, str> {
-    slot.game_slot()
-        .map_or(name.into(), |n| format!("{name} (slot {n})").into())
+/// The name of slot 6, by the pack it holds (Note HE1).
+fn rmaos_text(rfaos: bool) -> &'static str {
+    if rfaos {
+        "RFAOS"
+    } else {
+        SlotKind::Rmaos.label()
+    }
+}
+
+/// `name` with the number the game has the slot under, "Height (slot 4)"; the name alone for a map with none (the XPMF
+/// maps, and the skin `_wet` and `_detail_n`, whose 9 and 10 are sdc's own). A table, since each empty row asks each
+/// frame: every name `SlotNames::short` and `SetView::slot_text` give a game slot is in it.
+fn numbered(name: &'static str) -> &'static str {
+    match name {
+        "Diffuse" => "Diffuse (slot 1)",
+        "Normal" => "Normal (slot 2)",
+        "Emissive" => "Emissive (slot 3)",
+        "Skin" => "Skin (slot 3)",
+        "Emissive / Skin" => "Emissive / Skin (slot 3)",
+        "Height" => "Height (slot 4)",
+        "RMAOS" => "RMAOS (slot 6)",
+        "RFAOS" => "RFAOS (slot 6)",
+        "Coat normal / Fuzz" => "Coat normal / Fuzz (slot 7)",
+        "Subsurface" => "Subsurface (slot 8)",
+        "Subsurface / Coat diffuse" => "Subsurface / Coat diffuse (slot 8)",
+        _ => name,
+    }
 }
 
 /// `slot` as a menu or a message outside the rows names it, in a set that takes `names`: with its number only where the
 /// slot's name is not the kind's own (`SlotNames::card`).
-pub fn slot_label(slot: SlotKind, names: SlotNames) -> Cow<'static, str> {
-    match slot.slot_number().and_then(|n| names.card(n)) {
-        Some(card) => numbered(slot, card),
-        None => slot.label().into(),
-    }
+pub fn slot_label(slot: SlotKind, names: SlotNames) -> &'static str {
+    slot.slot_number()
+        .and_then(|n| names.card(n))
+        .map_or(slot.label(), numbered)
 }
 
 /// Note AO: the kinds `names` gives a card of `slot`'s PGPatcher slot (`Coat normal or Fuzz` for slot 7). A drop still
@@ -235,7 +255,7 @@ pub fn slot_name(names: Option<SlotNames>, n: u8) -> &'static str {
 
 /// The title of `slot`'s row holding the file `key` in a set drawn by `shader`: a grass file in the Diffuse row is
 /// "Complex grass", and a `_coat` source in the Subsurface slot the coat colour + strength (M6 Track E spec §3.1,
-/// DECISIONS Note U2), decided by the file name. `key` is empty for a file no item names (`SlotShown::file`).
+/// DECISIONS Note U2), decided by the file name. `key` is empty for a file no item names (a typed path, a record's).
 pub fn card_title(
     slot: SlotKind,
     key: &str,
@@ -245,18 +265,21 @@ pub fn card_title(
     if slot == SlotKind::Diffuse && shader == Some(Shader::ComplexGrass) {
         return "Complex grass";
     }
-    let stem = Path::new(key)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    match split_vocab(&stem) {
-        Some((_, v)) if slot == SlotKind::Subsurface && v.role == VocabRole::CoatColour => {
-            "Coat colour + strength"
+    // Only this slot reads the file name: the row of an own file comes here each frame.
+    if slot == SlotKind::Subsurface {
+        let stem = Path::new(key)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if split_vocab(&stem).is_some_and(|(_, v)| v.role == VocabRole::CoatColour) {
+            return "Coat colour + strength";
         }
-        // A file in slot 3 is one kind: its own label.
-        _ if !key.is_empty() && slot.slot_number() == Some(3) => slot.label(),
-        _ => names.short(slot),
     }
+    // A file in slot 3 is one kind: its own label.
+    if !key.is_empty() && slot.slot_number() == Some(3) {
+        return slot.label();
+    }
+    names.short(slot)
 }
 
 /// One row of the Matching header, or one choice of its + menu (F1 spec §3.2): slot number, slot name, path (stored
@@ -518,6 +541,8 @@ pub struct SlotLink {
     pub kind: Option<SlotKind>,
     /// The row this link fills: `kind`, or for a typed path `link_row_kind(v, n)`. `None` for game slot 5.
     pub row: Option<SlotKind>,
+    /// That row's title (`SetView::link_title`), resolved with the link: the source's file names it. `""` without a row.
+    pub title: &'static str,
 }
 
 /// The displayed occupant the user agreed to replace. Keep the full key or path.
@@ -604,20 +629,6 @@ impl SlotShown<'_> {
                 | SlotShown::Borrowed { .. }
                 | SlotShown::Record { .. }
         )
-    }
-
-    /// What names the row's texture (`SetView::row_title`): the item it shows, a link's source item when that fills a
-    /// slot, `""` for any other link or a record's path, whose kind nothing says; `None` when the row shows none.
-    pub fn file(&self) -> Option<&str> {
-        match self {
-            SlotShown::Linked(l) => Some(l.kind.and(l.item.as_deref()).unwrap_or_default()),
-            SlotShown::Replaced { item, .. }
-            | SlotShown::Cleared { item }
-            | SlotShown::Own { item }
-            | SlotShown::Borrowed { item, .. } => Some(item),
-            SlotShown::Record { .. } => Some(""),
-            SlotShown::Empty => None,
-        }
     }
 }
 
@@ -866,7 +877,7 @@ impl SetView {
     /// PBR set's slot 8 both its maps.
     pub fn slot_text(&self, k: SlotKind) -> &'static str {
         match k {
-            SlotKind::Rmaos if self.rfaos => "RFAOS",
+            SlotKind::Rmaos => rmaos_text(self.rfaos),
             SlotKind::Subsurface => self.slot_names().short(k),
             _ => k.label(),
         }
@@ -881,27 +892,46 @@ impl SetView {
     }
 
     /// [`slot_label`] for this set: the Rmaos slot reads `slot_text`.
-    pub fn slot_label(&self, slot: SlotKind) -> Cow<'static, str> {
+    pub fn slot_label(&self, slot: SlotKind) -> &'static str {
         if slot == SlotKind::Rmaos {
-            self.slot_text(slot).into()
+            self.slot_text(slot)
         } else {
             slot_label(slot, self.slot_names())
         }
     }
 
-    /// The title of the editor's row for `slot` (Note PA7). Showing `file` (`SlotShown::file`) it is the name
-    /// alone: `card_title`, and `slot_text` for the Rmaos slot. An empty row (`None`) adds the game's slot number. The
-    /// Output files lines use it too, so a file has one name in both places (final wave Group 2).
-    pub fn row_title(&self, slot: SlotKind, file: Option<&str>) -> Cow<'static, str> {
-        let names = self.slot_names();
-        match file {
-            Some(_) if slot == SlotKind::Rmaos => self.slot_text(slot).into(),
-            Some(file) => {
-                let shader = self.shader.as_ref().map(|p| p.shader);
-                card_title(slot, file, shader, names).into()
-            }
-            None if slot == SlotKind::Rmaos => numbered(slot, self.slot_text(slot)),
-            None => numbered(slot, names.short(slot)),
+    /// The title of the editor's row for `slot`, which shows `shown` (Note PA7): the name of its texture alone, and for
+    /// an empty row the slot's name with the game's slot number. The Output files lines use it too, so a file has one
+    /// name in both places (final wave Group 2).
+    pub fn row_title(&self, slot: SlotKind, shown: &SlotShown<'_>) -> &'static str {
+        match shown {
+            SlotShown::Linked(l) => l.title,
+            SlotShown::Replaced { item, .. }
+            | SlotShown::Cleared { item }
+            | SlotShown::Own { item }
+            | SlotShown::Borrowed { item, .. } => self.file_title(slot, item),
+            // Nothing says which of the slot's maps a record's path is.
+            SlotShown::Record { .. } => self.file_title(slot, ""),
+            SlotShown::Empty if slot == SlotKind::Rmaos => numbered(self.slot_text(slot)),
+            SlotShown::Empty => numbered(self.slot_names().short(slot)),
+        }
+    }
+
+    /// `row_title` of a row holding this set's file `key`: `card_title`, and `slot_text` for the Rmaos slot.
+    fn file_title(&self, slot: SlotKind, key: &str) -> &'static str {
+        if slot == SlotKind::Rmaos {
+            return self.slot_text(slot);
+        }
+        let shader = self.shader.as_ref().map(|p| p.shader);
+        card_title(slot, key, shader, self.slot_names())
+    }
+
+    /// `SlotLink::title`: the row `row` linked to `source`, the item that writes the path when that fills a slot. A
+    /// source pack names slot 6 itself (RMAOS or RFAOS), whatever this set's own is (Note PA7).
+    pub(super) fn link_title(&self, row: SlotKind, source: Option<&TextureItem>) -> &'static str {
+        match source {
+            Some(i) if row == SlotKind::Rmaos && slot_of(i) == Some(row) => rmaos_text(is_rfaos(i)),
+            _ => self.file_title(row, source.map_or("", |i| &i.key)),
         }
     }
 
@@ -1022,6 +1052,14 @@ pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
         Subtype::SkinWet => SlotKind::SkinWet,
         Subtype::SkinDetail => SlotKind::SkinDetail,
         _ => return None,
+    })
+}
+
+/// Whether `item` is an RFAOS pack, planned or ready-made.
+fn is_rfaos(item: &TextureItem) -> bool {
+    item.job.as_ref().is_some_and(|j| {
+        j.pack.as_ref().is_some_and(|p| p.kind == RecipeKind::Rfaos)
+            || j.profile.subtype == Subtype::SkinRfaos
     })
 }
 
@@ -2020,10 +2058,7 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
             && v.shader.as_ref().is_some_and(|p| p.shader == Shader::Pbr));
     // Note HE1: the Rmaos slot reads RFAOS when its item is an RFAOS pack; an empty slot follows the shader.
     v.rfaos = match v.slots.get(&SlotKind::Rmaos).and_then(SlotFill::item) {
-        Some(k) => m.item(k).and_then(|i| i.job.as_ref()).is_some_and(|j| {
-            j.pack.as_ref().is_some_and(|p| p.kind == RecipeKind::Rfaos)
-                || j.profile.subtype == Subtype::SkinRfaos
-        }),
+        Some(k) => m.item(k).is_some_and(is_rfaos),
         None => v
             .shader
             .as_ref()
