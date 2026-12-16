@@ -72,7 +72,9 @@ use crate::worker::{
 };
 use engine::api::{BatchRequest, CancelToken};
 use engine::codes::Code;
-use engine::config::{AlphaPolicy, GreenConvention, RdoLevel, Subtype, Target};
+use engine::config::{
+    AlphaPolicy, GreenConvention, RdoLevel, ResizeMode, ResizeRelativeTo, Subtype, Target,
+};
 use engine::policy::{AcceptSuggestions, SourceStamp};
 use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
@@ -765,6 +767,7 @@ impl OutputMemo {
 /// What a texture's own `[files]` entry holds, of the fields the set editor's rows can reset (`AppModel::row_owns`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RowOwn {
+    /// `resize` or `resize_relative_to`: the size reset clears both (`AppModel::clear_own_size`).
     pub resize: bool,
     pub alpha: bool,
 }
@@ -6349,11 +6352,38 @@ impl AppModel {
             return *own;
         }
         let own = RowOwn {
-            resize: doc.file_value(item, "resize").is_some(),
+            resize: ["resize", "resize_relative_to"]
+                .iter()
+                .any(|f| doc.file_value(item, f).is_some()),
             alpha: doc.file_value(item, "alpha.policy").is_some(),
         };
         cache.1.insert(item.to_string(), own);
         own
+    }
+
+    /// Note PA4: the slot row's size, a step of the texture's own: `resize`, and `resize_relative_to = "self"` where the
+    /// texture is measured from a slot, in one step.
+    pub fn set_own_size(&mut self, item: &str, mode: ResizeMode) {
+        let relative = self
+            .item(item)
+            .and_then(|i| i.job.as_ref())
+            .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
+        let k = item.to_string();
+        self.edit(&field_step_label("Change", "resize"), move |d| {
+            d.set_file_value(&k, "resize", &json!(mode));
+            if relative {
+                d.set_file_value(&k, "resize_relative_to", &json!(ResizeRelativeTo::Own));
+            }
+        });
+    }
+
+    /// Note PA4: the slot row's size reset: the inherited size, and what it is measured from, apply again.
+    pub fn clear_own_size(&mut self, item: &str) {
+        let k = item.to_string();
+        self.edit(&field_step_label("Reset", "resize"), move |d| {
+            d.clear_file_value(&k, "resize");
+            d.clear_file_value(&k, "resize_relative_to");
+        });
     }
 
     /// Note JI5: the diffuse slot row's alpha type, written to the item's own `alpha.policy` in one step.

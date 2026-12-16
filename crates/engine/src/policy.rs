@@ -1767,9 +1767,6 @@ pub struct OfferFacts {
     /// The common size the sources of a packed, derived or filled job are brought to (Note FM30). `None` for a job with
     /// one source, and where a source's size is unknown or the sizes do not fit each other.
     pub canvas: Option<(u32, u32)>,
-    /// The size `resize_relative_to` measures from, whatever `resize` is now (`resize::plan_references`): `None` where
-    /// the map is measured from itself, `(0, 0)` where its slot has no single map.
-    pub size_reference: Option<(u32, u32)>,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).

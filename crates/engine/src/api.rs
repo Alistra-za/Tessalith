@@ -4172,8 +4172,8 @@ impl Engine {
             });
             false
         });
-        // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative size of a
-        // non-cube map (with or without a `resize`: `OfferFacts::size_reference`), no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
+        // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
+        // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
         // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
         // does and it is no cube or array.
         let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
@@ -4181,7 +4181,8 @@ impl Engine {
             let p = &j.profile;
             if p.subtype.txst_slot() == Some(1) {
                 has_slot1.insert(j.set_key.clone());
-            } else if p.resize_relative_to.slot() == Some(1)
+            } else if !p.resize.is_none()
+                && p.resize_relative_to.slot() == Some(1)
                 && p.subtype != crate::config::Subtype::Cubemap
             {
                 wants.insert(j.set_key.clone());

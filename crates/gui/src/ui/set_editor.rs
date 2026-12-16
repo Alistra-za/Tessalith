@@ -32,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
-use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
 use engine::policy::ResolvedJob;
@@ -89,8 +89,8 @@ enum Act {
     /// Note JI5: the diffuse slot row's alpha type (item key, type), and its reset.
     Alpha(String, AlphaPolicy),
     ClearAlpha(String),
-    /// Note NZ4: the slot row's size (item key, `resize` value), and its reset.
-    Resize(String, Value),
+    /// Notes NZ4, PA4: the slot row's size (item key, the step of its own size), and its reset.
+    Resize(String, ResizeMode),
     ClearResize(String),
     /// "Enable parallax" on a complex `_m` (DECISIONS AH2).
     Parallax(String, bool),
@@ -378,8 +378,8 @@ pub fn draw(
             Act::Format(k, f, t) => model.set_format(&k, f, t),
             Act::Alpha(k, p) => model.set_alpha(&k, p),
             Act::ClearAlpha(k) => model.clear_alpha(&k),
-            Act::Resize(k, v) => model.set_field(&k, "resize", v),
-            Act::ClearResize(k) => model.clear_field(&k, "resize"),
+            Act::Resize(k, mode) => model.set_own_size(&k, mode),
+            Act::ClearResize(k) => model.clear_own_size(&k),
             Act::Parallax(k, on) => model.set_field(&k, "alpha.parallax", serde_json::json!(on)),
             Act::ParallaxReset(k) => model.clear_field(&k, "alpha.parallax"),
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
@@ -1598,8 +1598,8 @@ fn cell_reset(
         .clicked()
 }
 
-/// Note NZ4: the size the texture is written at, as a combo of the `resize` values, each with the size it gives. It
-/// writes what the texture panel's Resize row writes, and waits and locks for the same reasons. The caller sets its width
+/// Notes NZ4, PA4: the size the texture is written at, as a combo of the steps of the texture's own size. It writes the
+/// texture panel's Resize and Relative to, and waits and locks for the same reasons as Resize. The caller sets its width
 /// (`spacing.combo_width`).
 fn size_cell(
     ui: &mut egui::Ui,
@@ -1639,7 +1639,7 @@ fn size_cell(
                     .selected_text(text)
                     .width(w)
                     .truncate()
-                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job))
+                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job, dims))
                     .response
             })
             .inner;
@@ -1661,8 +1661,8 @@ fn size_cell(
             }
         }
     });
-    if let Some(value) = picked {
-        acts.push(Act::Resize(i.key.clone(), value));
+    if let Some(mode) = picked {
+        acts.push(Act::Resize(i.key.clone(), mode));
     }
     if model.row_owns(&i.key).resize
         && cell_reset(
@@ -1680,44 +1680,47 @@ fn size_text((w, h): (u32, u32)) -> String {
     format!("{w}×{h}")
 }
 
-/// The open size list: every `resize` value with the size it gives here. A value that gives the same size as one above
-/// it stays a choice and says so: the two part again when the source or the size floor changes. A value the engine
-/// refuses is off with its reason. The pick, when it is not the current value.
+/// The open size list (Note PA4): the steps of the texture's own size, each size once, by the smallest reduction that
+/// gives it. `now`, the size the plan writes, is the selected one; measured from another slot it can lie below Eighth,
+/// and then it gets an entry of its own. With `now` unknown every step is listed by name, and one is selected only where
+/// `resize` is measured from the texture itself. A value the engine refuses is off with its reason. The pick, when it is
+/// not the current size.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
     key: &str,
     job: &ResolvedJob,
-) -> Option<Value> {
+    now: Option<(u32, u32)>,
+) -> Option<ResizeMode> {
+    let p = &job.profile;
     let mut picked = None;
-    let mut above: Vec<((u32, u32), &str)> = vec![];
+    let mut sizes: Vec<(u32, u32)> = vec![];
     for (mode, name) in RESIZE_OPTIONS {
+        let dims = model.resized_to(key, mode);
+        let twin = dims.is_some_and(|d| sizes.contains(&d));
+        let on = match (now, dims) {
+            (Some(now), Some(d)) => d == now && !twin,
+            _ => p.resize == mode && p.resize_relative_to == ResizeRelativeTo::Own,
+        };
+        sizes.extend(dims);
         if let Some(why) = model.resize_refused(key, mode) {
-            let b = egui::Button::selectable(job.profile.resize == mode, name);
+            let b = egui::Button::selectable(on, name);
             ui.add_enabled(false, b).on_disabled_hover_text(why);
             continue;
         }
-        let dims = model.resized_to(key, mode);
+        if twin {
+            continue;
+        }
         let text = dims.map_or_else(
             || name.to_string(),
             |d| format!("{name} · {}", size_text(d)),
         );
-        let on = job.profile.resize == mode;
-        let r = ui.selectable_label(on, text);
-        let twin = dims.and_then(|d| above.iter().find(|(o, _)| *o == d));
-        let r = match twin {
-            Some((_, other)) => r.on_hover_text(format!(
-                "Gives the same size as {other} here. The longer side does not go under {} px.",
-                job.profile.resize_floor
-            )),
-            None => r,
-        };
-        if r.clicked() && !on {
-            picked = Some(serde_json::json!(mode));
+        if ui.selectable_label(on, text).clicked() && !on {
+            picked = Some(mode);
         }
-        if let (None, Some(d)) = (twin, dims) {
-            above.push((d, name));
-        }
+    }
+    if let Some(d) = now.filter(|d| !sizes.is_empty() && !sizes.contains(d)) {
+        let _ = ui.selectable_label(true, size_text(d));
     }
     picked
 }

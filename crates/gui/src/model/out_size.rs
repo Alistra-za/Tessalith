@@ -247,15 +247,14 @@ impl SizeCache {
 }
 
 impl AppModel {
-    /// Note NZ4: the size item `key` would be written at with `resize = mode` and the rest of its settings as planned;
-    /// `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
+    /// Note PA4: the size item `key` would be written at with `resize = mode` measured from its own size, and the rest of
+    /// its settings as planned; `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
     /// not for a row.
     pub fn resized_to(&self, key: &str, mode: ResizeMode) -> Option<(u32, u32)> {
         let job = self.item(key)?.job.as_ref()?;
         let dims = self.sizes.source_of(job)?;
         let mut p = job.profile.clone();
-        // As `resize::plan_references` plans it: a map without a `resize` has no reference.
-        p.resize_reference = job.offer.size_reference.filter(|_| !mode.is_none());
+        p.resize_reference = None;
         p.resize = mode;
         let e = estimate_job(dims, &p, job.cube.as_ref());
         Some((e.width, e.height))
