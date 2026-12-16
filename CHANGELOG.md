@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Meshes tab names slots 3 and 8 of a True PBR shape as the set editor does: **Emissive** and **Subsurface / Coat diffuse**.
+
 ## 3.5.0
 
 ### Main
