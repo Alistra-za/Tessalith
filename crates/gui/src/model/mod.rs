@@ -871,6 +871,12 @@ struct BatchOnce {
     entries: Vec<BTreeMap<String, serde_json::Value>>,
     /// Set by the batch's first Data pick.
     claims: Option<shared_alpha::DataClaims>,
+    /// Set by the first type change that asks whether a write is safe.
+    landed: std::cell::OnceCell<Arc<shared_alpha::Landed>>,
+    /// The set views as a type change last read them.
+    views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
+    /// The recorded PBR members whose file is gone have left `auto_pbr`.
+    gone_dropped: bool,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -3970,6 +3976,9 @@ impl AppModel {
             cubes,
             entries,
             claims: None,
+            landed: Default::default(),
+            views: Default::default(),
+            gone_dropped: false,
         });
         if let Some(p) = self.project.as_mut() {
             p.hold();
@@ -3995,6 +4004,7 @@ impl AppModel {
         for ((k, others), b) in once.cubes.iter().zip(&once.entries) {
             p.copy_entry_changes(k, b, others);
         }
+        s.flush_lists(p);
         let picked = once.claims.take().map(|c| c.picked).unwrap_or_default();
         if without_data.is_empty() && picked.is_empty() {
             return None;

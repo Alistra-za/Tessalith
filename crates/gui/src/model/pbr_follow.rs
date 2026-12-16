@@ -7,12 +7,14 @@
 //! `[files]` entries reject unknown keys. While `sdc-project.toml` is read-only (DECISIONS P8) the diffuse still
 //! changes but nothing propagates: there would be no way to find the members again to revert them.
 use super::items::Decision;
-use super::sets::{is_pbr_diffuse, locked_items, set_views, SlotFill, SlotKind};
+use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
 use engine::config::{PackRecipe, Subtype};
 use engine::presets::Provenance;
 use engine::shader::Shader;
 use serde_json::json;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 /// The PBR counterpart of an inferred member sub-type; `None` leaves the member alone (`height` stays `height`, and
 /// `msn` stays `msn`: a model-space normal is not a tangent-space one, Note IA3); `landscape_normal` too (Note JS6,
@@ -29,6 +31,14 @@ fn pbr_counterpart(st: Subtype) -> Option<Subtype> {
 /// final review C1), so moving between `pbr_albedo` and `skin_albedo` reverts nothing.
 fn pbr_like(st: Subtype) -> bool {
     st.is_pbr_color() || is_pbr_diffuse(st)
+}
+
+/// The set views by member, and the items that fill a locked slot (`locked_items`).
+pub(super) struct ViewIndex {
+    views: Arc<Vec<SetView>>,
+    /// The first view that lists the item.
+    by_member: HashMap<String, usize>,
+    locked: BTreeMap<String, String>,
 }
 
 /// What a sub-type edit on the Diffuse-slot member does to the rest of its set.
@@ -97,7 +107,7 @@ impl AppModel {
             (true, false) => ("_rfaos", PackRecipe::Rmaos),
             _ => return None,
         };
-        let views = set_views(self);
+        let views = views(self);
         let v = views.iter().find(|v| {
             matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { item }) if item == key)
         })?;
@@ -123,57 +133,54 @@ impl AppModel {
 
     fn follow_subtype_pick(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         let follow = self.follow_of(key, new);
-        // Recorded members whose file is gone, found once here (O(auto_pbr) lookups) rather than by scanning a copy
-        // of every item key per entry. Anything the edit adds below is a live set member.
-        let gone: std::collections::HashSet<String> = self
-            .sets_doc
-            .as_ref()
-            .map(|s| s.auto_pbr())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| self.item(a).is_none())
-            .collect();
+        // Recorded members whose file is gone leave the list with a batch's first type change: what the batch adds is a
+        // live set member.
+        let first = self
+            .batch_once
+            .as_mut()
+            .is_none_or(|b| !std::mem::replace(&mut b.gone_dropped, true));
+        let recorded = self.sets_doc.as_ref().filter(|_| first);
+        let mut gone = recorded.map(|s| s.auto_pbr()).unwrap_or_default();
+        gone.retain(|a| self.item(a).is_none());
         let k = key.to_string();
         self.edit_docs(label, None, true, move |p, s| {
             if s.read_only() {
                 return;
             }
             // Note DU8: a sub-type the user chose is theirs: leaving Advanced Skin no longer reverts it.
-            let mut skin = s.auto_skin();
-            if skin.remove(&k).is_some() {
-                s.set_auto_skin(&skin);
-            }
+            s.edit_lists(|l| l.unlist_skin(&k));
             // Note JS5 (N-27): only the listed word itself takes the key off; another value is already the user's,
             // and the edit stays files-only.
             super::normal_follow::unlist_same(s, &k, new);
-            let before = s.auto_pbr();
             // A sub-type the user just chose is no longer automatic.
-            let mut auto: Vec<String> = before.iter().filter(|a| **a != k).cloned().collect();
+            s.edit_lists(|l| {
+                for a in gone.iter().chain([&k]) {
+                    l.put_pbr(a, false);
+                }
+            });
             let mut relisted: Vec<(String, Option<Subtype>)> = vec![];
             match follow {
                 Follow::Nothing => {}
                 Follow::Switch(members) => {
                     for (mk, st, listed) in members {
                         p.set_file_value(&mk, "subtype", &json!(st));
+                        // An untouched key lives in `auto_normal` only.
+                        s.edit_lists(|l| l.put_pbr(&mk, !listed));
                         if listed {
-                            // An untouched key lives in `auto_normal` only.
-                            auto.retain(|a| *a != mk);
                             relisted.push((mk, Some(st)));
-                        } else if !auto.contains(&mk) {
-                            auto.push(mk);
                         }
                     }
                 }
                 Follow::Revert(members, back, owned) => {
                     // A key untouched in `auto_normal` is `back`'s alone (never the legacy loop's); it leaves `auto_pbr`.
-                    auto.retain(|a| !owned.contains(a));
+                    s.edit_lists(|l| owned.iter().for_each(|a| l.put_pbr(a, false)));
                     for mk in members {
                         let held = p.file_value(&mk, "subtype");
                         let is_auto = held == Some(json!(Subtype::PbrNormal))
                             || held == Some(json!(Subtype::PbrEmissive));
-                        if auto.contains(&mk) && is_auto {
+                        if is_auto && s.auto_pbr_has(&mk) {
                             p.clear_file_value(&mk, "subtype");
-                            auto.retain(|a| *a != mk);
+                            s.edit_lists(|l| l.put_pbr(&mk, false));
                         }
                     }
                     for (mk, st) in back {
@@ -181,11 +188,6 @@ impl AppModel {
                         relisted.push((mk, Some(st)));
                     }
                 }
-            }
-            // Files that no longer exist drop off the list whenever it is written.
-            auto.retain(|a| !gone.contains(a));
-            if auto != before {
-                s.set_auto_pbr(&auto);
             }
             super::normal_follow::relist(p, s, &relisted);
         });
@@ -205,14 +207,47 @@ impl AppModel {
             return false;
         };
         let suggested = job.suggestions.first().map(|s| s.subtype);
-        let other = p.file_keys().into_iter().any(|k| {
+        let other = p.matching_file_keys(key).into_iter().any(|k| {
             k != key
-                && engine::overrides::path_key_matches(&k, key)
                 && p.file_value(&k, "subtype")
                     .and_then(|v| serde_json::from_value::<Subtype>(v).ok())
                     .is_some_and(is_pbr_diffuse)
         });
         !other && suggested.is_none_or(|s| !pbr_like(s))
+    }
+
+    /// A batch keeps the index while the views stand: each of its type changes asks (Note PB5).
+    fn view_index(&self) -> Arc<ViewIndex> {
+        let now = views(self);
+        let kept = self.batch_once.as_ref().map(|b| &b.views);
+        let held = kept.and_then(|k| k.borrow().clone());
+        if let Some(index) = held.filter(|i| Arc::ptr_eq(&i.views, &now)) {
+            return index;
+        }
+        let mut by_member = HashMap::new();
+        for (i, v) in now.iter().enumerate() {
+            for m in &v.members {
+                by_member.entry(m.clone()).or_insert(i);
+            }
+        }
+        let index = Arc::new(ViewIndex {
+            views: now,
+            by_member,
+            locked: locked_items(self),
+        });
+        if let Some(k) = kept {
+            *k.borrow_mut() = Some(index.clone());
+        }
+        index
+    }
+
+    /// Whether `key` fills a locked slot of any set.
+    pub(super) fn locked(&self, key: &str) -> bool {
+        if self.batch_once.is_some() {
+            self.view_index().locked.contains_key(key)
+        } else {
+            locked_items(self).contains_key(key)
+        }
     }
 
     fn follow_of(&self, key: &str, new: Option<Subtype>) -> Follow {
@@ -228,8 +263,8 @@ impl AppModel {
         if !enters && !leaves {
             return Follow::Nothing;
         }
-        let views = set_views(self);
-        let Some(v) = views.iter().find(|v| v.members.iter().any(|m| m == key)) else {
+        let index = self.view_index();
+        let Some(v) = index.by_member.get(key).map(|&i| &index.views[i]) else {
             return Follow::Nothing;
         };
         // Only the set's own Diffuse-slot member leads; borrowed slots do not.
@@ -239,7 +274,7 @@ impl AppModel {
             return Follow::Nothing;
         }
         // F3a Task 8: a member filling a locked slot, here or in a set borrowing it, keeps its sub-type (the bulk rule).
-        let locked = locked_items(self);
+        let locked = &index.locked;
         let safe = super::shared_alpha::safe_subtype_write(self);
         let free = |mk: &&String| !locked.contains_key(*mk) && safe(mk);
         if leaves {

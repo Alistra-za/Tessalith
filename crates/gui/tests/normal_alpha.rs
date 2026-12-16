@@ -5899,9 +5899,9 @@ fn bulk_data_pick(n: usize) -> usize {
         )
     };
     let (before, steps) = (texts(&m), m.history.undo.len());
-    let start = sdc_gui::sets_doc::auto_data_reads();
+    let start = sdc_gui::sets_doc::list_reads();
     m.apply_bulk_edit(&keys, "alpha.policy", BulkOp::Set(json!("data")));
-    let reads = sdc_gui::sets_doc::auto_data_reads() - start;
+    let reads = sdc_gui::sets_doc::list_reads() - start;
     let report = m.bulk.report.clone().unwrap();
     assert!(
         report.ends_with(&format!("written to {n} of {n}")),

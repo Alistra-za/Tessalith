@@ -54,11 +54,10 @@ pub(super) fn explicit_pick(v: &super::sets::SetView) -> Option<Shader> {
 /// too: `alpha.policy` there is the user's. `untouched_normal`, the recorder and the Switch read this one rule.
 pub(super) fn alpha_free(p: &ProjectDoc, s: &SetsDoc, key: &str) -> bool {
     let holders = p
-        .file_keys()
+        .matching_file_keys(key)
         .into_iter()
-        .filter(|k| engine::overrides::path_key_matches(k, key))
         .filter_map(|k| p.file_value(&k, "alpha.policy").map(|value| (k, value)));
-    free_alpha_holders(holders, |k| s.auto_data().iter().any(|listed| listed == k))
+    free_alpha_holders(holders, |k| s.auto_data_has(k))
 }
 
 /// N8-e: only a single Data holder listed under exactly that spelling belongs to Share.
@@ -86,9 +85,7 @@ impl AppModel {
         let listed = s.auto_normal_word(key)?;
         let held = p.file_value(key, "subtype")?;
         let st = listed_tangent(listed, held)?;
-        if !alpha_free(p, s, key)
-            || locked_items(self).contains_key(key)
-            || self.item(key).is_none_or(|i| i.kept_dds())
+        if !alpha_free(p, s, key) || self.locked(key) || self.item(key).is_none_or(|i| i.kept_dds())
         {
             return None;
         }
@@ -378,6 +375,14 @@ pub(super) fn relist(p: &ProjectDoc, s: &mut SetsDoc, changes: &[(String, Option
     if s.read_only() || changes.is_empty() {
         return;
     }
+    if s.is_held() {
+        return s.edit_lists(|l| {
+            for (k, st) in changes {
+                l.put_normal(k, st.map(word));
+            }
+            l.prune_normals();
+        });
+    }
     let before = s.auto_normal();
     let mut l = before.clone();
     for (k, st) in changes {
@@ -401,12 +406,7 @@ pub(super) fn relist(p: &ProjectDoc, s: &mut SetsDoc, changes: &[(String, Option
 /// N-27: the user picked the word the list holds, so the key is theirs now (the rare write to `sdc-project.toml`). A
 /// different value needs no write: it already reads as the user's.
 pub(super) fn unlist_same(s: &mut SetsDoc, key: &str, new: Option<Subtype>) {
-    if s.read_only() {
-        return;
-    }
-    let mut l = s.auto_normal();
-    if new.is_some_and(|st| l.get(key).is_some_and(|w| *w == word(st))) {
-        l.remove(key);
-        s.set_auto_normal(&l);
+    if new.is_some_and(|st| s.auto_normal_word(key) == Some(word(st).as_str())) {
+        s.edit_lists(|l| l.put_normal(key, None));
     }
 }

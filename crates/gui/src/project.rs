@@ -125,6 +125,10 @@ impl TomlFile {
         self.held = true;
     }
 
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
     pub(crate) fn release(&mut self) {
         self.held = false;
         if std::mem::take(&mut self.compare_due) {
@@ -132,9 +136,20 @@ impl TomlFile {
         }
     }
 
-    fn compare_text(&mut self) {
+    /// The flag as it was before a write that left the text as it was. That write's own comparison was of the same text, so
+    /// only a document that was clean has anything to put back.
+    pub(crate) fn set_dirty(&mut self, dirty: bool) {
+        self.dirty = dirty;
+        self.user_dirty &= dirty;
+    }
+
+    pub(crate) fn compare_text(&mut self) {
         #[cfg(feature = "test-hooks")]
-        DOC_TEXTS.with(|c| c.set(c.get() + 1));
+        DOC_TEXTS.with(|c| {
+            let mut n = c.get();
+            n[usize::from(self.path.ends_with(crate::sets_doc::FILE_NAME))] += 1;
+            c.set(n);
+        });
         self.update_user_dirty(&self.text());
     }
 
@@ -493,6 +508,17 @@ fn find_file_key(files: &dyn TableLike, key: &str) -> Option<String> {
     by(&lower).or_else(|| by(without_ext(&lower)?))
 }
 
+fn built<'a>(index: &'a mut Option<KeyIndex>, files: &dyn TableLike) -> &'a KeyIndex {
+    index.get_or_insert_with(|| {
+        walked();
+        let mut all = KeyIndex::new();
+        for (k, _) in files.iter() {
+            all.entry(k.to_lowercase()).or_default().push(k.to_owned());
+        }
+        all
+    })
+}
+
 /// `find_file_key` through `index`, which must be the index of the document `files` is in.
 fn indexed_file_key(
     index: &std::cell::RefCell<Option<KeyIndex>>,
@@ -503,14 +529,7 @@ fn indexed_file_key(
         return Some(key.to_owned());
     }
     let mut index = index.borrow_mut();
-    let index = index.get_or_insert_with(|| {
-        walked();
-        let mut all = KeyIndex::new();
-        for (k, _) in files.iter() {
-            all.entry(k.to_lowercase()).or_default().push(k.to_owned());
-        }
-        all
-    });
+    let index = built(&mut index, files);
     let lower = key.to_lowercase();
     let first = |form: &str| index.get(form)?.first().cloned();
     first(&lower).or_else(|| first(without_ext(&lower)?))
@@ -626,13 +645,14 @@ impl ProjectDoc {
     }
     /// Put the flag back after a write that left the text as it was.
     pub fn set_dirty(&mut self, dirty: bool) {
-        self.f.dirty = dirty;
-        self.update_user_dirty();
+        if !self.blamed() {
+            self.f.set_dirty(dirty);
+        }
     }
 
     fn update_user_dirty(&mut self) {
         if !self.blamed() {
-            self.f.update_user_dirty(&self.text());
+            self.f.compare_text();
         }
     }
     pub fn user_dirty(&self) -> bool {
@@ -912,6 +932,27 @@ impl ProjectDoc {
     /// The existing table a picker edit to `key` would write.
     pub(crate) fn file_table_key(&self, key: &str) -> Option<String> {
         indexed_file_key(&self.key_index, self.files()?, key)
+    }
+
+    /// The `[files]` keys whose lower-cased spelling is `lower`, in document order.
+    pub(crate) fn spellings(&self, lower: &str) -> Vec<String> {
+        let Some(files) = self.files() else {
+            return vec![];
+        };
+        let mut index = self.key_index.borrow_mut();
+        let same = built(&mut index, files).get(lower);
+        same.cloned().unwrap_or_default()
+    }
+
+    /// Every `[files]` key that names the file `rel`, as `engine::overrides::path_key_matches` tells: those spelled as
+    /// its full name, then those without its extension.
+    pub(crate) fn matching_file_keys(&self, rel: &str) -> Vec<String> {
+        let lower = rel.to_lowercase();
+        let mut keys = self.spellings(&lower);
+        if let Some(stem) = without_ext(&lower) {
+            keys.extend(self.spellings(stem));
+        }
+        keys
     }
 
     /// The entry for `key`, matched the way the engine matches (case-insensitively), as a table or inline table.
@@ -1491,12 +1532,13 @@ impl ProjectDoc {
 thread_local! {
     static KEY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ALIAS_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static DOC_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DOC_TEXTS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
 }
 
-/// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one.
+/// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one:
+/// of `sdc.toml`, of `sdc-project.toml`.
 #[cfg(feature = "test-hooks")]
-pub fn doc_texts() -> usize {
+pub fn doc_texts() -> [usize; 2] {
     DOC_TEXTS.with(std::cell::Cell::get)
 }
 
@@ -1629,6 +1671,12 @@ mod tests {
                 depth,
                 "{key} after {after}"
             );
+            let mut all: Vec<String> = p.file_keys();
+            all.retain(|k| engine::overrides::path_key_matches(k, key));
+            all.sort();
+            let mut found = p.matching_file_keys(key);
+            found.sort();
+            assert_eq!(found, all, "{key} after {after}, every match");
             let shown = walked(p.snapshot_doc(), key).and_then(|(_, depth)| depth);
             assert_eq!(
                 p.snapshot_file_value(key, "mips.levels"),
@@ -1747,13 +1795,13 @@ mod tests {
             assert!(p.rev() > rev && p.is_dirty());
             rev = p.rev();
         }
-        assert_eq!(doc_texts() - start, 0);
+        assert_eq!(doc_texts(), start);
         assert!(!p.user_dirty(), "not compared yet");
         p.release();
-        assert_eq!(doc_texts() - start, 1);
+        assert_eq!(doc_texts(), [start[0] + 1, start[1]]);
         assert!(p.user_dirty());
         p.release();
-        assert_eq!(doc_texts() - start, 1, "nothing to compare");
+        assert_eq!(doc_texts()[0], start[0] + 1, "nothing to compare");
         p.hold();
         p.clear_file_value("a/rock.png", "mips.levels");
         p.release();

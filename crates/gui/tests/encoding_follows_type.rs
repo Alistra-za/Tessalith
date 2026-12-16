@@ -601,9 +601,10 @@ fn a_cleared_format_is_an_info_row_with_undo() {
     );
 }
 
-/// The work of the settled plan that fixes `n` textures (Note PB5): cube scans, document comparisons, `[files]` walks.
+/// The work of the settled plan that fixes `n` textures (Note PB5): cube scans, comparisons of `sdc.toml` and of
+/// `sdc-project.toml`, `[files]` walks.
 /// Half of them have an entry spelled in another case.
-fn cleanup_work(n: usize) -> [usize; 3] {
+fn cleanup_work(n: usize) -> [usize; 4] {
     use std::fmt::Write;
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
@@ -623,11 +624,8 @@ fn cleanup_work(n: usize) -> [usize; 3] {
     m.open_folder(root);
     let end = std::time::Instant::now() + Duration::from_secs(60);
     let counts = |m: &AppModel| {
-        [
-            m.cube_scans(),
-            sdc_gui::project::doc_texts(),
-            sdc_gui::project::key_walks(),
-        ]
+        let [files, sets] = sdc_gui::project::doc_texts();
+        [m.cube_scans(), files, sets, sdc_gui::project::key_walks()]
     };
     // The first plans of an open can start another for their own inputs; the one that settles runs the cleanup.
     let work = 'settled: loop {
@@ -660,10 +658,10 @@ fn cleanup_work(n: usize) -> [usize; 3] {
 fn a_cleanup_of_many_textures_does_its_project_wide_work_once() {
     let (few, many) = (cleanup_work(40), cleanup_work(400));
     println!("40 {few:?}, 400 {many:?}");
-    for [cubes, texts, walks] in [few, many] {
+    for [cubes, files, sets, walks] in [few, many] {
         assert_eq!(cubes, 1, "40 {few:?}, 400 {many:?}");
-        assert!(texts <= 2, "40 {few:?}, 400 {many:?}");
-        assert_eq!(walks, few[2], "40 {few:?}, 400 {many:?}");
+        assert_eq!((files, sets), (1, 0), "40 {few:?}, 400 {many:?}");
+        assert_eq!(walks, few[3], "40 {few:?}, 400 {many:?}");
     }
 }
 
