@@ -638,13 +638,11 @@ fn add_key(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
-/// NA6 (owner): a `_g` member turns emissive on by itself (AJ7), and the entry writes the emissive defaults
-/// ([1, 1, 1, 1] and 1) with no click. "Use the mesh's" on each leaves that key out, so PGPatcher keeps the mesh's.
-#[test]
-fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_asked_for() {
+/// `G_SET`: a PBR set whose `_g` member turns emissive on by itself (AJ7), selected.
+const G_SET: &str = "m/rock01";
+fn with_a_g_member(dir: &std::path::Path) -> AppModel {
     use image::{ImageBuffer, Rgb};
-    let d = tempfile::tempdir().unwrap();
-    let r = d.path().join("m");
+    let r = dir.join("m");
     std::fs::create_dir_all(&r).unwrap();
     for (n, c) in [
         ("rock01.png", [90u8, 60, 30]),
@@ -656,19 +654,36 @@ fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_as
             .unwrap();
     }
     let settings = sdc_gui::settings::GuiSettings {
-        export_folder: Some(d.path().join("export")),
+        export_folder: Some(dir.join("export")),
         ..Default::default()
     };
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
-    m.open_folder(d.path().to_path_buf());
+    m.open_folder(dir.to_path_buf());
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.decide(
         "m/rock01.png",
         sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo),
     );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    const ID: &str = "m/rock01";
+    let key = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(G_SET))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&key);
+    m
+}
+
+/// NA6 (owner): a `_g` member turns emissive on by itself (AJ7), and the entry writes the emissive defaults
+/// ([1, 1, 1, 1] and 1) with no click. "Use the mesh's" on each leaves that key out, so PGPatcher keeps the mesh's.
+#[test]
+fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_asked_for() {
+    let d = tempfile::tempdir().unwrap();
+    let m = with_a_g_member(d.path());
+    const ID: &str = G_SET;
     let entry = |m: &AppModel| {
         let e = sdc_gui::model::pbr_export::json_entries(m)
             .into_iter()
@@ -681,14 +696,6 @@ fn an_emissive_turned_on_by_a_g_member_writes_the_defaults_unless_the_mesh_is_as
     assert_eq!(e["emissive"], json!(true), "on because the set has a _g");
     assert_eq!(e["emissive_color"], json!([1.0, 1.0, 1.0, 1.0]));
     assert_eq!(e["emissive_scale"], json!(1.0));
-    let key = m
-        .sets
-        .iter()
-        .find(|s| s.key.ends_with(ID))
-        .unwrap()
-        .key
-        .clone();
-    m.select_set(&key);
     let mut h = harness(m, |ui, m| pgp_fields::panel(ui, m, ID));
     for (button, key) in [
         ("Use the mesh's emissive colour", "emissive_color"),
@@ -1340,4 +1347,142 @@ fn texture_set_ticks_start_subsurface_and_fuzz_visible() {
     let e = written(h.state());
     assert_eq!(e["subsurface_color"], json!([1.0, 1.0, 1.0]));
     assert_eq!(e["subsurface_opacity"], json!(1.0));
+}
+
+fn sets_text(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().text()
+}
+
+/// Undo and Redo walk through `at`: the text before the last `at.len() - 1` steps, and after each.
+fn undo_and_redo(m: &mut AppModel, what: &str, at: &[String]) {
+    for (i, text) in at.iter().enumerate().rev().skip(1) {
+        m.undo();
+        assert_eq!(&sets_text(m), text, "{what}: undo to {i}");
+    }
+    for (i, text) in at.iter().enumerate().skip(1) {
+        m.redo();
+        assert_eq!(&sets_text(m), text, "{what}: redo to {i}");
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+}
+
+/// Review 9c-1: a true, a false and the reset that takes either back are a step each, in every block of a set.
+/// Numbers still merge, and a batch stays one step.
+#[test]
+fn every_true_or_false_of_a_set_is_a_step_of_its_own() {
+    type Write = fn(&mut AppModel, Option<Value>);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.add_cs_block(SET, Kind::Txst);
+    m.add_section("a/b");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_xpmf(SET, Some(Default::default()))
+    });
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let switches: [(&str, Write); 7] = [
+        ("pgp", |m, v| m.set_json_value(SET, "vertex_colors", v)),
+        ("cs", |m, v| {
+            m.set_cs_value(SET, Kind::Txst, "glintParameters.enabled", v)
+        }),
+        ("shared", |m, v| {
+            m.set_shared_value(SET, "glintParameters.enabled", v)
+        }),
+        ("cm", |m, v| m.set_cm_value(SET, "specular_enabled", v)),
+        ("xpmf", |m, v| m.set_xpmf_value(SET, "waterFade", v)),
+        ("skin", |m, v| m.set_skin_value(SET, "DetailEnabled", v)),
+        ("section", |m, v| m.set_section_value(0, "delete", v)),
+    ];
+    let mut merged = vec![];
+    for (what, write) in switches {
+        let steps = m.history.undo.len();
+        let mut at = vec![sets_text(&m)];
+        for v in [Some(false), None, Some(true), Some(false), None] {
+            write(&mut m, v.map(Value::Bool));
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+            at.push(sets_text(&m));
+        }
+        assert!(
+            at.windows(2).all(|w| w[0] != w[1]),
+            "premise, {what}: {at:?}"
+        );
+        match m.history.undo.len() - steps {
+            5 => undo_and_redo(&mut m, what, &at),
+            n => merged.push((what, n)),
+        }
+    }
+    assert!(merged.is_empty(), "steps for 5 clicks: {merged:?}");
+    let steps = m.history.undo.len();
+    for x in [0.25, 0.5, 0.75] {
+        m.set_json_value(SET, "emissive_scale", Some(json!(x)));
+    }
+    assert_eq!(m.history.undo.len(), steps + 1, "a dragged number");
+    m.set_json_values(
+        SET,
+        vec![
+            ("vertex_colors".into(), Some(json!(true))),
+            ("zbuffer_write".into(), Some(json!(false))),
+        ],
+    );
+    assert_eq!(m.history.undo.len(), steps + 2, "a batch");
+}
+
+/// Review 9c-1: emissive is on by itself. Unticking it writes `false`; its reset removes the key, and one Undo brings
+/// the `false` back.
+#[test]
+fn resetting_an_automatic_feature_is_a_step_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_a_g_member(d.path()), |ui, m| {
+        pgp_fields::panel(ui, m, G_SET)
+    });
+    let steps = h.state().history.undo.len();
+    let mut at = vec![sets_text(h.state())];
+    tick(&mut h, "Emissive");
+    at.push(sets_text(h.state()));
+    assert!(at[1].contains("emissive = false"), "{}", at[1]);
+    h.get_by_role_and_label(Role::Button, "reset").click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+    at.push(sets_text(h.state()));
+    assert!(!at[2].contains("emissive"), "{}", at[2]);
+    assert_eq!(h.state().history.undo.len(), steps + 2);
+    undo_and_redo(h.state_mut(), "reset", &at);
+}
+
+/// Note PB9: a switch turned on is a step of its own. With both companions held as tables the second click writes no
+/// fill, so it is a lone edit of the same key as the first; one Undo gives the text from right before it. Turning
+/// the switch on plans no more than before.
+#[test]
+fn switching_a_feature_off_and_on_gives_two_undo_steps() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        format!(
+            "[[sets]]\nid = \"{SET}\"\nemissive_color = {{ r = 0.2, g = 0.3, b = 0.4 }}\n\
+             emissive_scale = {{ x = 0.5 }}\nemissive = true\n"
+        ),
+    )
+    .unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    let on = sets_text(&m);
+    let mut h = panel(m);
+    let steps = h.state().history.undo.len();
+    let plans = h.state().generation();
+    tick(&mut h, "Emissive");
+    assert_eq!(stored(h.state(), "emissive"), None);
+    let off = sets_text(h.state());
+    tick(&mut h, "Emissive");
+    assert_eq!(
+        sets_text(h.state()),
+        on,
+        "premise: the second click fills nothing"
+    );
+    assert_eq!(
+        h.state().generation(),
+        plans,
+        "a material switch plans nothing"
+    );
+    assert_eq!(h.state().history.undo.len(), steps + 2);
+    undo_and_redo(h.state_mut(), "off and on", &[on.clone(), off, on]);
 }

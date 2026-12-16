@@ -193,14 +193,14 @@ fn a_drop_on_a_slot_card_fills_it_and_an_outside_file_shows_the_error_line() {
     let mut h = harness(m);
     h.run();
     let p = file(&h.state().0, NORMAL);
-    drop_on(&mut h, "Normal _n", p);
+    drop_on(&mut h, "Normal (slot 2)", p);
     idle(&mut h.state_mut().0);
     assert!(members(&h.state().0, LEAF).contains(&NORMAL.to_string()));
     let other = tempfile::tempdir().unwrap();
     let outside = other.path().join("brick.png");
     std::fs::write(&outside, b"x").unwrap();
     h.run();
-    drop_on(&mut h, "Normal _n", outside);
+    drop_on(&mut h, "Normal", outside);
     h.run();
     h.get_by_label("brick.png is outside the open folder; files are never copied");
     // A drop that landed on a slot does not also open the file's folder.
@@ -310,7 +310,7 @@ fn a_failed_native_lookup_skips_the_editor_slot_under_the_stale_pointer() {
     m.select_set(&key);
     let mut h = harness(m);
     h.run();
-    let slot = slot_rect(&h, "Normal _n").center();
+    let slot = slot_rect(&h, "Normal (slot 2)").center();
     h.hover_at(slot);
     h.run();
     assert_eq!(h.ctx.pointer_latest_pos(), Some(slot));
@@ -364,7 +364,7 @@ fn an_explorer_drop_uses_the_cursor_on_the_previous_strip_or_bridge() {
         m.select_set(&key);
         let mut h = harness(m);
         h.run();
-        let slot = slot_rect(&h, "Normal _n").center();
+        let slot = slot_rect(&h, "Normal (slot 2)").center();
         // Seed the previous paint: the owner's column is gone and the editor now occupies its space.
         let painted = egui::Rect::from_center_size(slot, egui::vec2(32.0, 32.0));
         let hit = egui::Rect::from_center_size(slot + bridge, egui::vec2(32.0, 2.0));
@@ -530,7 +530,7 @@ fn a_drop_under_a_modal_is_ignored() {
         }
         h.run();
         // Over a slot (the outside file would raise a refusal) and over empty space (it would open the folder).
-        drop_on(&mut h, "Normal _n", outside.clone());
+        drop_on(&mut h, "Normal (slot 2)", outside.clone());
         h.hover_at(eframe::egui::pos2(700.0, 3.0));
         h.run();
         h.input_mut()

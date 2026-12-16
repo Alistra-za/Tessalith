@@ -96,7 +96,7 @@ fn a_normal_card_has_no_rnm_section_or_outline() {
     m.select_set(&key);
     let mut h = harness(m);
     h.run();
-    h.get_by_label("Normal _n").hover();
+    h.get_by_label("Normal").hover();
     h.run();
     let card_drew = h.query_all_by_label_contains("iron_n").count();
     let card_hover_rnm = h.query_all_by_label_contains("RNM").count();

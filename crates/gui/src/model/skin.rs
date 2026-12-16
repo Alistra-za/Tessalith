@@ -138,7 +138,7 @@ impl AppModel {
             _ => x,
         });
         let (s, path) = (set.to_string(), format!("skin.{key}"));
-        let merge = Some(format!("{set}:{path}"));
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:{path}"));
         self.edit_docs(&format!("Change {path}"), merge, false, move |_, d| {
             // Old key names go in the same step: nothing reads them and the project file is ours.
             d.retain_skin(&s, |k| skin_field(k).is_some());

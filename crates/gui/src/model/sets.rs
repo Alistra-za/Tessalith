@@ -115,21 +115,22 @@ impl SlotKind {
             SlotKind::SkinDetail => "detail_n",
         }
     }
+    /// The kind's name, with no file ending and no slot number (`numbered` adds it).
     pub fn label(self) -> &'static str {
         match self {
             SlotKind::Diffuse => "Diffuse",
-            SlotKind::Normal => "Normal _n",
-            SlotKind::Emissive => "Emissive _g",
-            SlotKind::SkinSk => "Skin _sk",
-            SlotKind::Height => "Height _p",
+            SlotKind::Normal => "Normal",
+            SlotKind::Emissive => "Emissive",
+            SlotKind::SkinSk => "Skin",
+            SlotKind::Height => "Height",
             SlotKind::Rmaos => "RMAOS",
-            SlotKind::Coat => "Coat _cnr",
-            SlotKind::Fuzz => "Fuzz _f",
-            SlotKind::Subsurface => "Subsurface _s",
+            SlotKind::Coat => "Coat normal",
+            SlotKind::Fuzz => "Fuzz",
+            SlotKind::Subsurface => "Subsurface",
             SlotKind::ProjectedNoise => "Projected noise",
             SlotKind::DetailNormal => "Detail normal",
-            SlotKind::SkinWet => "Skin wet _wet",
-            SlotKind::SkinDetail => "Skin detail _detail_n",
+            SlotKind::SkinWet => "Skin wet",
+            SlotKind::SkinDetail => "Skin detail",
         }
     }
 }
@@ -162,66 +163,72 @@ impl SlotNames {
         }
     }
 
-    /// The card title of slot `n` where it is not a kind's own label: slots 3 and 7 hold two kinds (Note AO), and slot 8
-    /// of a PBR set the subsurface or the coat diffuse.
+    /// The name of slot `n` where it is not a kind's own label: slots 3 and 7 hold two kinds (Note AO), and slot 8 of a
+    /// PBR set the subsurface `_s` or the coat diffuse `_coat` (Note NZ6).
     fn card(self, n: u8) -> Option<&'static str> {
         match (n, self) {
-            (3, Self::Pbr) => Some("Emissive (slot 3)"),
-            (3, Self::Skin) => Some("Skin (slot 3)"),
-            (3, _) => Some(SLOT3_CARD),
-            (7, _) => Some(SLOT7_CARD),
-            (8, Self::Pbr | Self::PbrUnpicked) => Some(SLOT8_CARD),
+            (3, Self::Pbr) => Some(SlotKind::Emissive.label()),
+            (3, Self::Skin) => Some(SlotKind::SkinSk.label()),
+            (3, _) => Some("Emissive / Skin"),
+            (7, _) => Some("Coat normal / Fuzz"),
+            (8, Self::Pbr | Self::PbrUnpicked) => Some("Subsurface / Coat diffuse"),
             _ => None,
         }
     }
 
-    /// `card` without its "(slot n)", else the kind's own label.
+    /// `card`, else the kind's own label.
     fn short(self, kind: SlotKind) -> &'static str {
         kind.slot_number()
             .and_then(|n| self.card(n))
-            .map_or(kind.label(), |c| {
-                c.rsplit_once(" (").map_or(c, |(name, _)| name)
-            })
+            .unwrap_or(kind.label())
     }
 }
 
-/// The card title of `slot` holding item `key` (empty for an empty card) in a set that takes `names`: a `_coat` source
-/// in the Subsurface slot is the coat colour + strength (M6 Track E spec §3.1, DECISIONS Note U2), decided by the file
-/// name.
-pub fn slot_label(slot: SlotKind, key: &str, names: SlotNames) -> &'static str {
-    let stem = Path::new(key)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    match split_vocab(&stem) {
-        Some((_, v)) if slot == SlotKind::Subsurface && v.role == VocabRole::CoatColour => {
-            "Coat colour + strength"
-        }
-        // A filled slot 3 is one kind: its own label.
-        _ if !key.is_empty() && slot.slot_number() == Some(3) => slot.label(),
-        _ => slot
-            .slot_number()
-            .and_then(|n| names.card(n))
-            .unwrap_or(slot.label()),
+/// The name of slot 6, by the pack it holds (Note HE1).
+fn rmaos_text(rfaos: bool) -> &'static str {
+    if rfaos {
+        "RFAOS"
+    } else {
+        SlotKind::Rmaos.label()
     }
 }
 
-/// Note AO: the one card of PGPatcher slot 7, which holds the coat normal `_cnr` or the fuzz `_f`.
-pub const SLOT7_CARD: &str = "Coat normal / Fuzz (slot 7)";
-/// Note AO: the empty card of PGPatcher slot 3 in a set whose shader does not say which of its kinds it holds, the
-/// emissive `_g` or the Advanced skin `_sk`.
-pub const SLOT3_CARD: &str = "Emissive / Skin (slot 3)";
-/// Note NZ6: the one card of PGPatcher slot 8 in a PBR set, which holds the subsurface `_s` or the coat diffuse `_coat`.
-pub const SLOT8_CARD: &str = "Subsurface / Coat diffuse (slot 8)";
+/// `name` with the number the game has the slot under, "Height (slot 4)"; the name alone for a map with none (the XPMF
+/// maps, and the skin `_wet` and `_detail_n`, whose 9 and 10 are sdc's own). A table, since each empty row asks each
+/// frame: every name `SlotNames::short` and `SetView::slot_text` give a game slot is in it.
+fn numbered(name: &'static str) -> &'static str {
+    match name {
+        "Diffuse" => "Diffuse (slot 1)",
+        "Normal" => "Normal (slot 2)",
+        "Emissive" => "Emissive (slot 3)",
+        "Skin" => "Skin (slot 3)",
+        "Emissive / Skin" => "Emissive / Skin (slot 3)",
+        "Height" => "Height (slot 4)",
+        "RMAOS" => "RMAOS (slot 6)",
+        "RFAOS" => "RFAOS (slot 6)",
+        "Coat normal / Fuzz" => "Coat normal / Fuzz (slot 7)",
+        "Subsurface" => "Subsurface (slot 8)",
+        "Subsurface / Coat diffuse" => "Subsurface / Coat diffuse (slot 8)",
+        _ => name,
+    }
+}
 
-/// Note AO: the kinds `names` gives a card of `slot`'s PGPatcher slot (`Coat _cnr or Fuzz _f` for slot 7). A drop still
+/// `slot` as a menu or a message outside the rows names it, in a set that takes `names`: with its number only where the
+/// slot's name is not the kind's own (`SlotNames::card`).
+pub fn slot_label(slot: SlotKind, names: SlotNames) -> &'static str {
+    slot.slot_number()
+        .and_then(|n| names.card(n))
+        .map_or(slot.label(), numbered)
+}
+
+/// Note AO: the kinds `names` gives a card of `slot`'s PGPatcher slot (`Coat normal or Fuzz` for slot 7). A drop still
 /// takes every kind of the slot.
 pub fn slot_kinds_label(slot: SlotKind, names: SlotNames) -> String {
     match (slot.slot_number(), names) {
         (Some(3), SlotNames::Pbr) => return SlotKind::Emissive.label().into(),
         (Some(3), SlotNames::Skin) => return SlotKind::SkinSk.label().into(),
         (Some(8), SlotNames::Pbr | SlotNames::PbrUnpicked) => {
-            return format!("{} or Coat diffuse _coat", SlotKind::Subsurface.label())
+            return format!("{} or Coat diffuse", SlotKind::Subsurface.label())
         }
         _ => {}
     }
@@ -246,7 +253,9 @@ pub fn slot_name(names: Option<SlotNames>, n: u8) -> &'static str {
     }
 }
 
-/// The card title of `slot` holding `key` in a set drawn by `shader`: a grass file in the Diffuse card is "Complex grass".
+/// The title of `slot`'s row holding the file `key` in a set drawn by `shader`: a grass file in the Diffuse row is
+/// "Complex grass", and a `_coat` source in the Subsurface slot the coat colour + strength (M6 Track E spec §3.1,
+/// DECISIONS Note U2), decided by the file name. `key` is empty for a file no item names (a typed path, a record's).
 pub fn card_title(
     slot: SlotKind,
     key: &str,
@@ -256,7 +265,21 @@ pub fn card_title(
     if slot == SlotKind::Diffuse && shader == Some(Shader::ComplexGrass) {
         return "Complex grass";
     }
-    slot_label(slot, key, names)
+    // Only this slot reads the file name: the row of an own file comes here each frame.
+    if slot == SlotKind::Subsurface {
+        let stem = Path::new(key)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if split_vocab(&stem).is_some_and(|(_, v)| v.role == VocabRole::CoatColour) {
+            return "Coat colour + strength";
+        }
+    }
+    // A file in slot 3 is one kind: its own label.
+    if !key.is_empty() && slot.slot_number() == Some(3) {
+        return slot.label();
+    }
+    names.short(slot)
 }
 
 /// One row of the Matching header, or one choice of its + menu (F1 spec §3.2): slot number, slot name, path (stored
@@ -518,6 +541,8 @@ pub struct SlotLink {
     pub kind: Option<SlotKind>,
     /// The row this link fills: `kind`, or for a typed path `link_row_kind(v, n)`. `None` for game slot 5.
     pub row: Option<SlotKind>,
+    /// That row's title (`SetView::link_title`), resolved with the link: the source's file names it. `""` without a row.
+    pub title: &'static str,
 }
 
 /// The displayed occupant the user agreed to replace. Keep the full key or path.
@@ -852,7 +877,7 @@ impl SetView {
     /// PBR set's slot 8 both its maps.
     pub fn slot_text(&self, k: SlotKind) -> &'static str {
         match k {
-            SlotKind::Rmaos if self.rfaos => "RFAOS",
+            SlotKind::Rmaos => rmaos_text(self.rfaos),
             SlotKind::Subsurface => self.slot_names().short(k),
             _ => k.label(),
         }
@@ -866,25 +891,47 @@ impl SetView {
         slot_name(cards.then_some(names), n)
     }
 
-    /// `slot_label` for this set: the Rmaos slot reads `slot_text`; the coat rule stays `slot_label`'s.
-    pub fn slot_label(&self, slot: SlotKind, key: &str) -> &'static str {
+    /// [`slot_label`] for this set: the Rmaos slot reads `slot_text`.
+    pub fn slot_label(&self, slot: SlotKind) -> &'static str {
         if slot == SlotKind::Rmaos {
             self.slot_text(slot)
         } else {
-            slot_label(slot, key, self.slot_names())
+            slot_label(slot, self.slot_names())
         }
     }
 
-    /// The title of the editor's row for `slot` filled by `item`: `card_title` (a `_coat` reads "Coat colour +
-    /// strength", complex grass its own), and the Rmaos slot reads `slot_text`. The Output files lines use it too, so
-    /// a file has one name in both places (final wave Group 2).
-    pub fn row_title(&self, slot: SlotKind, item: Option<&str>) -> &'static str {
-        match item {
-            Some(item) if slot != SlotKind::Rmaos => {
-                let shader = self.shader.as_ref().map(|p| p.shader);
-                card_title(slot, item, shader, self.slot_names())
-            }
-            _ => self.slot_label(slot, ""),
+    /// The title of the editor's row for `slot`, which shows `shown` (Note PA7): the name of its texture alone, and for
+    /// an empty row the slot's name with the game's slot number. The Output files lines use it too, so a file has one
+    /// name in both places (final wave Group 2).
+    pub fn row_title(&self, slot: SlotKind, shown: &SlotShown<'_>) -> &'static str {
+        match shown {
+            SlotShown::Linked(l) => l.title,
+            SlotShown::Replaced { item, .. }
+            | SlotShown::Cleared { item }
+            | SlotShown::Own { item }
+            | SlotShown::Borrowed { item, .. } => self.file_title(slot, item),
+            // Nothing says which of the slot's maps a record's path is.
+            SlotShown::Record { .. } => self.file_title(slot, ""),
+            SlotShown::Empty if slot == SlotKind::Rmaos => numbered(self.slot_text(slot)),
+            SlotShown::Empty => numbered(self.slot_names().short(slot)),
+        }
+    }
+
+    /// `row_title` of a row holding this set's file `key`: `card_title`, and `slot_text` for the Rmaos slot.
+    fn file_title(&self, slot: SlotKind, key: &str) -> &'static str {
+        if slot == SlotKind::Rmaos {
+            return self.slot_text(slot);
+        }
+        let shader = self.shader.as_ref().map(|p| p.shader);
+        card_title(slot, key, shader, self.slot_names())
+    }
+
+    /// `SlotLink::title`: the row `row` linked to `source`, the item that writes the path when that fills a slot. A
+    /// source pack names slot 6 itself (RMAOS or RFAOS), whatever this set's own is (Note PA7).
+    pub(super) fn link_title(&self, row: SlotKind, source: Option<&TextureItem>) -> &'static str {
+        match source {
+            Some(i) if row == SlotKind::Rmaos && slot_of(i) == Some(row) => rmaos_text(is_rfaos(i)),
+            _ => self.file_title(row, source.map_or("", |i| &i.key)),
         }
     }
 
@@ -1005,6 +1052,14 @@ pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
         Subtype::SkinWet => SlotKind::SkinWet,
         Subtype::SkinDetail => SlotKind::SkinDetail,
         _ => return None,
+    })
+}
+
+/// Whether `item` is an RFAOS pack, planned or ready-made.
+fn is_rfaos(item: &TextureItem) -> bool {
+    item.job.as_ref().is_some_and(|j| {
+        j.pack.as_ref().is_some_and(|p| p.kind == RecipeKind::Rfaos)
+            || j.profile.subtype == Subtype::SkinRfaos
     })
 }
 
@@ -2003,10 +2058,7 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
             && v.shader.as_ref().is_some_and(|p| p.shader == Shader::Pbr));
     // Note HE1: the Rmaos slot reads RFAOS when its item is an RFAOS pack; an empty slot follows the shader.
     v.rfaos = match v.slots.get(&SlotKind::Rmaos).and_then(SlotFill::item) {
-        Some(k) => m.item(k).and_then(|i| i.job.as_ref()).is_some_and(|j| {
-            j.pack.as_ref().is_some_and(|p| p.kind == RecipeKind::Rfaos)
-                || j.profile.subtype == Subtype::SkinRfaos
-        }),
+        Some(k) => m.item(k).is_some_and(is_rfaos),
         None => v
             .shader
             .as_ref()
@@ -2987,17 +3039,10 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
     }
 }
 
-/// Why an edit that reads the plan is off when no plan runs but the plan on screen is out of date or failed.
+/// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
-
-/// The reason `wait` (`AppModel::pick_waits`) gives an edit that is no file pick.
-fn wait_text(wait: &str) -> &'static str {
-    if wait == PICK_PLANNING {
-        "Tessalith is still planning. Try again in a moment."
-    } else {
-        PLAN_AGAIN
-    }
-}
+/// Why an edit that reads the plan is off while a plan or a scan-database read is out.
+const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
 /// The view whose members list `item` (`AppModel::set_of_item`'s lookup, borrowed).
 fn view_with_member<'a>(views: &'a [SetView], item: &str) -> Option<&'a SetView> {
@@ -3412,7 +3457,7 @@ impl AppModel {
         }
         // Before `borrows_slot`: a line can look dead until the plan lands.
         if self.borrow_line(&v.id, n).is_some() {
-            self.line_wait(&v.id)?;
+            self.line_wait()?;
         }
         if !v.borrows_slot(n) {
             return Err(format!("slot {n} of {} borrows nothing", v.id));
@@ -3498,7 +3543,7 @@ impl AppModel {
     /// the same rule as `entry_view`'s hit. `None` for a no-set texture, a second file of a kind, the second kind of
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
     /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
-    /// Reads the last plan, so the edit asks `chain_wait` first.
+    /// Reads the last plan, so the edit asks `share_wait` first.
     // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
     // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
     // - a type change that moves the file to another slot number, or makes it a helper;
@@ -3512,57 +3557,43 @@ impl AppModel {
             .map(|(v, n)| (v.id, n))
     }
 
-    /// Note NS15: while the last plan is behind the documents, what a set on a borrow chain lends and who can take it
-    /// is not known, so an edit that takes `files` out of their sets (or out of `set`), or shares one from there, waits
-    /// for the plan. Each such edit asks this before it reads `lent_slot` or `handoff`. A file's sets are the one the
-    /// last plan has it in and the one an `add` line puts it in now. A set is on a chain when, for one slot number, it
-    /// borrows and lends, or a set that borrows from it lends; only the documents' borrow lines count.
-    fn chain_wait(&self, set: Option<&str>, files: &[&str]) -> Result<(), String> {
-        let Some(wait) = self.pick_waits_cached() else {
-            return Ok(());
-        };
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
-        let views = views(self);
-        let planned = files.iter().filter_map(|f| view_with_member(&views, f));
-        let added = entries.iter().filter(|e| {
-            e.add
-                .iter()
-                .any(|a| files.iter().any(|f| path_key_matches(a, f)))
-        });
-        let lends = |id: &str, n: u8| {
-            entries
-                .iter()
-                .any(|e| e.borrow.get(&n).is_some_and(|from| same_id(from, id)))
-        };
-        let chained = |id: &str| {
-            entries.iter().any(|e| {
-                e.borrow.iter().any(|(n, from)| {
-                    same_id(from, id) && (self.borrow_line(id, *n).is_some() || lends(&e.id, *n))
-                })
-            })
-        };
-        if set
-            .into_iter()
-            .chain(planned.map(|v| v.id.as_str()))
-            .chain(added.map(|e| e.id.as_str()))
-            .any(chained)
-        {
-            return Err(wait_text(wait).into());
+    /// Note PB9: why an edit that decides from the last plan waits: a full plan or a scan-database read is out, or the
+    /// last plan failed. An idle project never waits, even with inputs the plan has not settled: no plan is coming.
+    fn landed_wait(&self) -> Result<(), String> {
+        if self.full_plan_pending() {
+            return Err(STILL_PLANNING.into());
+        }
+        if self.plan_failed {
+            return Err(PLAN_AGAIN.into());
         }
         Ok(())
     }
 
-    /// `chain_wait` for an edit that drops set `set`'s own borrow line. After a failed plan, with none running, it goes
-    /// ahead: dropping the line is how the user breaks the chain.
-    fn line_wait(&self, set: &str) -> Result<(), String> {
+    /// Notes NS15, PB9: `landed_wait` for an edit that takes a file out of its set, which rewrites the lines of the sets
+    /// sharing it. Which lines those are is known only on a plan of these documents, whatever set the old plan shows the
+    /// file in, so every such edit waits while any set in the document has a borrow line; without one there is nothing
+    /// to rewrite. The edit asks this before it reads `lent_slot` or `handoff`.
+    fn share_wait(&self) -> Result<(), String> {
+        self.landed_wait().or_else(|why| {
+            let shares = self
+                .sets_doc
+                .as_ref()
+                .is_some_and(|d| d.entries().iter().any(|e| !e.borrow.is_empty()));
+            if shares {
+                Err(why)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// `share_wait` for an edit that drops a set's own borrow line. After a failed plan, with none running, it goes
+    /// ahead: dropping the line is how the user gets out.
+    fn line_wait(&self) -> Result<(), String> {
         if self.plan_failed && !self.full_plan_pending() {
             return Ok(());
         }
-        self.chain_wait(Some(set), &[])
+        self.share_wait()
     }
 
     /// `item`'s set and slot number when `item` is the set's first own file there (`own_in_slot`), lent or displaced by
@@ -3922,7 +3953,7 @@ impl AppModel {
         if self.occupant(&target, Some(kind), None)?.is_some() {
             return Err("the slot is filled; clear it first".into());
         }
-        self.chain_wait(None, &[item])?;
+        self.share_wait()?;
         self.choice_allowed(item, &target, Some(kind), DropChoice::Move)?;
         let undecided = self.item(item).is_some_and(|i| i.waiting);
         if undecided {
@@ -3949,7 +3980,7 @@ impl AppModel {
     ) -> Result<(), String> {
         // A stale menu entry: the item was re-typed since, so it would fill another slot.
         if self.item(item).and_then(slot_of) != Some(kind) {
-            return Err(format!("{item} is no longer a {}", kind.label()));
+            return Err(format!("{item} is no longer a {} map", kind.label()));
         }
         match self.drop_choice(item, set, DropChoice::Share) {
             DropOutcome::Joined => Ok(()),
@@ -3997,7 +4028,11 @@ impl AppModel {
         if !self.sets_editable() {
             return Ok(BorrowOutcome::Refused(READ_ONLY.into()));
         }
-        if self.pick_waits().is_some() || membership_edits(self) != self.landed_membership {
+        self.landed_wait()?;
+        if membership_edits(self) != self.landed_membership {
+            // No plan of these sets is out, so the next try needs this one.
+            self.replan();
+            self.landed_wait()?;
             return Err(SHARED_SOURCE_CHANGED.into());
         }
         let target = match self.drop_target(set) {
@@ -4160,12 +4195,24 @@ impl AppModel {
             self.share_helper_check(item, &target)?;
             return Ok(DropPlan::ShareHelper(target));
         }
-        if choice != DropChoice::Duplicate {
-            // A Share also rewrites the lines that name its target (Note JN3).
-            let rewritten = (choice == DropChoice::Share).then_some(target.id.as_str());
-            self.chain_wait(rewritten, &[item])?;
+        match choice {
+            DropChoice::Move => self.share_wait()?,
+            // The line it writes names the file's set, and the last plan says which that is.
+            DropChoice::Share => self.landed_wait()?,
+            // A slot with a borrow line can look empty until its lender's file lands; the line would then cover the copy.
+            DropChoice::Duplicate => {
+                let n = slot.and_then(SlotKind::slot_number);
+                if n.is_some_and(|n| self.borrow_line(&target.id, n).is_some()) {
+                    self.landed_wait()?;
+                }
+            }
         }
         let from = self.set_of_item(item).map(|f| f.id);
+        // Asked again here: the file can join `target` while the dialog is open, and a Replace would then take it out.
+        if from.as_deref().is_some_and(|f| same_id(f, &target.id)) {
+            let name = self.item(item).map_or(item, |i| i.name.as_str());
+            return Err(format!("{name} is already in {}", target.id));
+        }
         let share_from = (choice == DropChoice::Share)
             .then_some(from.as_deref())
             .flatten();
@@ -4191,10 +4238,8 @@ impl AppModel {
         kind: SlotKind,
         approved: &SlotFill,
     ) -> Result<(), String> {
-        if let Some(wait) = self.pick_waits() {
-            self.status_line = wait_text(wait).into();
-            return Err(self.status_line.clone());
-        }
+        self.landed_wait()
+            .inspect_err(|why| self.status_line.clone_from(why))?;
         if !approved.is_filled() {
             return Err(self
                 .choice_refused(item, set, choice)
@@ -4305,14 +4350,11 @@ impl AppModel {
                 let (v, n) = self.first_own(item).ok_or(SHARED_SOURCE_CHANGED)?;
                 // Note NS15: the share would give the file the source set borrows. Not when its line names `target`:
                 // the edit drops that line (Note JN3), so the set lends its own file again.
-                let line = self.borrow_line(&v.id, n);
-                if line.as_ref().is_some_and(|f| same_id(f, &target.id)) {
+                if self
+                    .borrow_line(&v.id, n)
+                    .is_some_and(|f| same_id(&f, &target.id))
+                {
                     return Ok(());
-                }
-                // This share makes the source a lender, so `chain_wait` finds no chain yet. What the source's line
-                // leads to is known only on a plan of these documents.
-                if let Some(wait) = line.and_then(|_| self.pick_waits_cached()) {
-                    return Err(wait_text(wait).into());
                 }
                 if !v.borrows_slot(n) {
                     return Ok(());
@@ -4386,7 +4428,7 @@ impl AppModel {
             return Err(PACKED_MOVE.into());
         }
         self.leaves_locked(item)?;
-        self.chain_wait(None, &[item])?;
+        self.share_wait()?;
         let first = auto_id(item);
         let taken = self.taken_ids();
         let mut id = first.clone();
@@ -4591,15 +4633,14 @@ impl AppModel {
     /// the automatic set does not come back; an entry with no files just goes. A file other sets share goes to the
     /// first of them that can take it instead (Note JN5). Returns what it did (how many textures went to no set, the
     /// files handed to a sharing set, and the sets left with an empty shared slot), or `None` (nothing done) when
-    /// there is no such set, the project file takes no edit, or the set is on a borrow chain and must wait for the plan
-    /// (a toast says so).
+    /// there is no such set, the project file takes no edit, or the edit must wait for the plan (`share_wait`; a toast
+    /// says so).
     fn delete_counted(&mut self, id: &str) -> Option<Deleted> {
         if !self.sets_editable() {
             return None;
         }
         let v = self.view_of(id)?;
-        let members: Vec<&str> = v.members.iter().map(String::as_str).collect();
-        if let Err(why) = self.chain_wait(Some(&v.id), &members) {
+        if let Err(why) = self.share_wait() {
             self.messages.notify(super::messages::Severity::Info, why);
             return None;
         }
@@ -4714,7 +4755,7 @@ impl AppModel {
     /// names them (Note JN4).
     pub fn remove_member(&mut self, id: &str, item: &str) -> Result<(), String> {
         let v = self.remove_member_check(id, item)?;
-        self.chain_wait(Some(&v.id), &[item])?;
+        self.share_wait()?;
         let (i, it) = (v.id.clone(), item.to_string());
         // A packed output of the set leaves it with the last of its raw maps (Note HF1).
         let mut gone = vec![item.to_string()];
@@ -4871,7 +4912,11 @@ impl AppModel {
         let id = self.view_of(id).ok_or_else(|| format!("no set {id}"))?.id;
         match m.clone() {
             Missing::NoFilesLeft => {
-                self.delete_set(&id);
+                // Asked here too: `delete_set` gives its reason as a toast only.
+                self.share_wait()?;
+                if !self.delete_set(&id) {
+                    return Err(format!("{id} could not be deleted"));
+                }
             }
             Missing::File(f) => self.edit_docs("Remove from set", None, true, move |_, s| {
                 s.drop_entry(&id, &f);
@@ -4883,7 +4928,7 @@ impl AppModel {
             // Note JN6: unlike clearing a share that fills its slot (B2-12, `passed_on`), this passes nothing on: the
             // line filled nothing, so the sets sharing through it showed nothing before and still show nothing.
             Missing::Borrow { slot, .. } => {
-                self.line_wait(&id)?;
+                self.line_wait()?;
                 self.edit_docs("Remove from set", None, true, move |_, s| {
                     s.set_borrow(&id, slot, None)
                 })
@@ -5370,8 +5415,8 @@ impl AppModel {
         self.set_json_values(set, edits);
     }
 
-    /// Note FN5: turn feature `f` of set `set` off as a step of its own, so the click never joins a hand edit of the
-    /// same key just before it (`set_json_value` merges per set and key) and one undo brings the feature back.
+    /// Note FN5: turn feature `f` of set `set` off as a step of its own, named for what it does, so one undo brings the
+    /// feature back.
     pub fn turn_feature_off(&mut self, set: &str, f: crate::pgp::settings::Feature) {
         let key = crate::pgp::settings::feature_key(f);
         let label = format!("Turn off {}", key.trim_end_matches("_on"));
@@ -5417,7 +5462,7 @@ impl AppModel {
             v => v,
         };
         let (s_id, k) = (set.to_string(), key.to_string());
-        let merge = Some(format!("{set}:{key}"));
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:{key}"));
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
             d.set_value(&s_id, &k, v)
         });
@@ -5447,7 +5492,7 @@ impl AppModel {
         if matches!(cmd, SlotCommand::FromSet | SlotCommand::Clear)
             && self.borrow_line(set, slot).is_some()
         {
-            self.line_wait(set)?;
+            self.line_wait()?;
         }
         let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.
@@ -5584,16 +5629,16 @@ impl AppModel {
             return Err(READ_ONLY.into());
         }
         let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        self.share_wait()?;
         // (item, slot, what fills that slot now, the slot the item lends).
         let moves: Vec<_> = fill_proposals(self, set)
             .into_iter()
             .filter(|r| r.blocked.is_none() && ticked.contains(&r.item))
             .map(|r| {
-                self.chain_wait(None, &[&r.item])?;
                 let lent = self.lent_slot(&r.item);
-                Ok((r.item, r.slot, v.slots.get(&r.slot).cloned(), lent))
+                (r.item, r.slot, v.slots.get(&r.slot).cloned(), lent)
             })
-            .collect::<Result<_, String>>()?;
+            .collect();
         if moves.is_empty() {
             return Err("nothing to fill".into());
         }
@@ -5633,6 +5678,8 @@ pub struct FillProposal {
     pub slot: SlotKind,
     /// The file name of what fills that slot now.
     pub replaces: Option<String>,
+    /// What fills it: two files, or an own and a shared one, can have the same name.
+    pub occupant: Option<SlotFill>,
     /// Why the row cannot be ticked: "locked" for a locked slot, else the move's own refusal.
     pub blocked: Option<String>,
 }
@@ -5679,7 +5726,8 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         .into_iter()
         .filter_map(|i| {
             let slot = slot_of(i)?;
-            let replaces = v.slots.get(&slot).and_then(SlotFill::item).map(name_of);
+            let occupant = v.slots.get(&slot).cloned();
+            let replaces = occupant.as_ref().and_then(SlotFill::item).map(name_of);
             let blocked = if slot.slot_number().is_some_and(|n| v.locks.contains(&n)) {
                 Some("locked".to_string())
             } else if !taken.insert(slot) {
@@ -5700,6 +5748,7 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
                 name: i.name.clone(),
                 slot,
                 replaces,
+                occupant,
                 blocked,
             })
         })

@@ -126,9 +126,9 @@ fn the_set_editor_shows_slot_rows_alpha_and_slot_commands() {
     h.run();
     for label in [
         "Diffuse",
-        "Normal _n",
+        "Normal",
         "RMAOS",
-        "Height _p",
+        "Height (slot 4)",
         "Emissive (slot 3)",
         "Subsurface / Coat diffuse (slot 8)",
         "Coat normal / Fuzz (slot 7)",
@@ -137,7 +137,7 @@ fn the_set_editor_shows_slot_rows_alpha_and_slot_commands() {
         assert!(h.query_all_by_label(label).next().is_some(), "{label}");
     }
     assert!(
-        h.query_by_label("Skin _sk").is_none(),
+        h.query_by_label("Skin (slot 3)").is_none(),
         "the PBR shader has no _sk slot (F1 spec §5)"
     );
     h.get_by_label_contains("Slot alpha type: ");
@@ -1133,11 +1133,11 @@ fn a_sets_own_warnings_count_in_the_pill_badge() {
 /// M6 Track E spec §3.1 (Note U2): a `_coat` source in the Subsurface slot titles its card "Coat colour + strength".
 #[test]
 fn a_coat_source_titles_the_subsurface_card_coat_colour_and_strength() {
-    use sdc_gui::model::sets::{slot_label, SlotKind, SlotNames};
-    let pbr = |slot, key| slot_label(slot, key, SlotNames::Pbr);
+    use sdc_gui::model::sets::{card_title, SlotKind, SlotNames};
+    let pbr = |slot, key| card_title(slot, key, None, SlotNames::Pbr);
     assert_eq!(
         pbr(SlotKind::Subsurface, "landscape/rock01_s.png"),
-        "Subsurface / Coat diffuse (slot 8)"
+        "Subsurface / Coat diffuse"
     );
     assert_eq!(
         pbr(SlotKind::Subsurface, "landscape/rock01_Coat.png"),
@@ -1160,9 +1160,7 @@ fn a_coat_source_titles_the_subsurface_card_coat_colour_and_strength() {
         .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
     h.run();
     h.get_by_label("Coat colour + strength");
-    assert!(h
-        .query_by_label("Subsurface / Coat diffuse (slot 8)")
-        .is_none());
+    assert!(h.query_by_label("Subsurface / Coat diffuse").is_none());
     // Final wave Group 2: the Output files line of that file takes the row's title, not the bare slot's name.
     h.get_by_label_contains("Output files").click();
     h.run();
@@ -1437,7 +1435,7 @@ fn a_filled_slot_the_shader_cannot_use_says_why() {
     instant_tooltips(&h);
     h.run();
     assert!(
-        h.query_by_label("Height _p").is_none(),
+        h.query_by_label("Height (slot 4)").is_none(),
         "Default has no height slot"
     );
     // Final review Minor 7: the unusable card is outlined (2 px amber); the same set under its PBR shader is not.
@@ -1752,7 +1750,7 @@ fn slot_rows_line_up_label_thumb_file_and_format() {
     let d = tempfile::tempdir().unwrap();
     let h = rows_harness(d.path(), 900.0);
     let diffuse = slot_rect(&h, "Diffuse");
-    let normal = slot_rect(&h, "Normal _n");
+    let normal = slot_rect(&h, "Normal");
     assert!(
         normal.min.y > diffuse.max.y - 1.0,
         "one row per slot, top to bottom: {diffuse:?} {normal:?}"
@@ -1779,17 +1777,17 @@ fn slot_rows_line_up_label_thumb_file_and_format() {
 fn an_empty_slot_is_one_dim_row_with_assign() {
     let d = tempfile::tempdir().unwrap();
     let mut h = rows_harness(d.path(), 1200.0);
-    // Height _p, slot 3, slot 7 and slot 8 are empty in the fixture (K6).
+    // Height, slot 3, slot 7 and slot 8 are empty in the fixture (K6).
     assert_eq!(h.query_all_by_label("Assign…").count(), 4);
-    let height = slot_rect(&h, "Height _p");
-    let before = h.query_all_by_label("Height _p").count();
+    let height = slot_rect(&h, "Height (slot 4)");
+    let before = h.query_all_by_label("Height").count();
     h.query_all_by_label("Assign…")
         .find(|n| (n.rect().center().y - height.center().y).abs() < 20.0)
-        .expect("Assign… on the Height _p row")
+        .expect("Assign… on the Height row")
         .click();
     h.run();
-    // Note FB2 (C14): the menu's header is the slot label ("Height _p"), no "Slot 4:" prefix.
-    assert_eq!(h.query_all_by_label("Height _p").count(), before + 1);
+    // Note FB2 (C14): the menu's header is the slot label ("Height"), no "Slot 4:" prefix.
+    assert_eq!(h.query_all_by_label("Height").count(), before + 1);
 }
 
 #[test]

@@ -114,6 +114,8 @@ pub enum Pending {
         set: String,
         rows: Vec<FillProposal>,
         ticks: Vec<bool>,
+        /// Fill found other rows than the dialog showed, and showed them instead of writing.
+        changed: bool,
     },
     /// Note HF6: the rename dialog of group `name`: the name being typed and why the last try was refused.
     RenameGroup {
@@ -2654,8 +2656,10 @@ pub fn draw(
                         existing,
                     })
                 }
-                Ok(BorrowOutcome::Refused(why)) => st.pending = Some(Pending::Refused(why)),
-                Ok(BorrowOutcome::Joined) | Err(_) => {}
+                Ok(BorrowOutcome::Refused(why)) | Err(why) => {
+                    st.pending = Some(Pending::Refused(why))
+                }
+                Ok(BorrowOutcome::Joined) => {}
             },
             Act::NewSet(item) => {
                 // Nothing was done (a packed map, a locked slot): say why.
@@ -2724,6 +2728,7 @@ pub fn draw(
                         set,
                         ticks: rows.iter().map(|r| r.blocked.is_none()).collect(),
                         rows,
+                        changed: false,
                     }
                 });
             }
@@ -4368,19 +4373,30 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
                 kind,
                 existing,
             },
-        ) => {
-            let _ = model.replace_borrow(&item, &from, &set, kind, &existing);
-            None
-        }
+        ) => model
+            .replace_borrow(&item, &from, &set, kind, &existing)
+            .err()
+            .map(Pending::Refused),
         _ => None,
     };
 }
 
+/// What Fill from names says when Fill found other rows than it had shown.
+const FILL_CHANGED: &str =
+    "The list changed while this was open. Check the unticked rows, then Fill again.";
+
 /// Item 18: Fill from names. A row per file with its slot; a filled slot says what it replaces and a blocked row
 /// (a locked slot) cannot be ticked. Esc or Cancel closes, Enter or Fill applies the ticked rows as one step. Ticks
-/// are typed state, so a click outside does nothing (AG11).
+/// are typed state, so a click outside does nothing (AG11). Fill writes only what the dialog showed: a plan can land under
+/// it, and then the new rows are shown, each changed one unticked.
 fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
-    let Some(Pending::FillNames { set, rows, ticks }) = &mut st.pending else {
+    let Some(Pending::FillNames {
+        set,
+        rows,
+        ticks,
+        changed,
+    }) = &mut st.pending
+    else {
         return;
     };
     use super::dialogs::Role;
@@ -4390,6 +4406,9 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let (keys, clicked) =
         super::dialogs::dialog(ctx, "fill-names", false, 420.0, &title, &buttons, |ui| {
             ui.label("Each ticked file moves into the set's slot; nothing is copied.");
+            if *changed {
+                ui.colored_label(AMBER, FILL_CHANGED);
+            }
             egui::Grid::new("fill-names-grid")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -4423,6 +4442,16 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
         return;
     }
     if clicked == Some(1) || keys.enter {
+        let now = fill_proposals(model, set);
+        if now != *rows {
+            *ticks = now
+                .iter()
+                .map(|r| rows.iter().zip(&*ticks).any(|(old, t)| *t && old == r))
+                .collect();
+            *rows = now;
+            *changed = true;
+            return;
+        }
         let picked: Vec<String> = rows
             .iter()
             .zip(ticks.iter())
@@ -5359,6 +5388,7 @@ mod tests {
             item: None,
             kind: None,
             row: Some(row),
+            title: "",
         }
     }
 
@@ -5422,7 +5452,7 @@ mod tests {
         h.run();
         h.run();
         h.get_by_label(
-            "Normal _n (empty)\nPBR normal: the link to p\\x.dds supplies the Normal _n slot, so a/n.png is not written here",
+            "Normal (empty)\nPBR normal: the link to p\\x.dds supplies the Normal slot, so a/n.png is not written here",
         );
     }
 

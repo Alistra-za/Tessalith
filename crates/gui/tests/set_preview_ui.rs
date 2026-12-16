@@ -268,6 +268,7 @@ fn a_member_chip_shows_its_last_encode_time_even_while_stale() {
             dds: Arc::new(vec![]),
             ms: 42.0,
             rdo_skipped: false,
+            rebuilt: None,
         });
         mem.state = EncState::Stale(Some(e));
     }

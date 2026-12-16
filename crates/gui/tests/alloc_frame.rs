@@ -154,6 +154,7 @@ fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
             dds: Arc::new(Vec::new()),
             ms: 123.0,
             rdo_skipped,
+            rebuilt: None,
         }))
     };
     let ordinary = state(false);
@@ -559,6 +560,36 @@ const LIGHT_CREATE_OPTIONS_FRAME_CALLS: u64 = 800;
 
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
+
+/// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
+/// come from what is there already.
+#[test]
+fn set_editor_row_titles_do_not_allocate() {
+    use sdc_gui::model::sets::{set_views, SlotKind, SlotLink, SlotShown};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let root = app_harness::demo(tmp.path());
+    let m = support::opened_as_the_app(root, tmp.path().join("export"));
+    let v = set_views(&m)
+        .into_iter()
+        .find(|v| v.id.ends_with("cobble"))
+        .expect("the demo's PBR set");
+    let link = SlotLink {
+        path: r"textures\x\lacquer_coat.dds".into(),
+        from: Some("x/lacquer".into()),
+        from_short: Some("lacquer".into()),
+        item: Some("x/lacquer_coat.png".into()),
+        kind: Some(SlotKind::Subsurface),
+        row: Some(SlotKind::Subsurface),
+        title: "Coat colour + strength",
+    };
+    for kind in SlotKind::ALL {
+        for shown in [SlotShown::Empty, SlotShown::Linked(&link)] {
+            let (title, calls, _) = counted(|| v.row_title(kind, &shown));
+            assert_eq!(calls, 0, "{title} ({kind:?})");
+        }
+    }
+}
 
 #[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {

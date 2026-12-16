@@ -159,7 +159,7 @@ fn the_size_combo_lists_each_size_and_writes_resize() {
     let mut h = harness_at(rock(d.path()), 1600.0);
     let size = "Diffuse size";
     assert_eq!(combo(&h, size).value().as_deref(), Some("2048×1024"));
-    combo(&h, "Normal _n size");
+    combo(&h, "Normal size");
     // The floor is 512 px, so Eighth stops where Quarter does: one entry, the smaller reduction.
     let want = ["None · 2048×1024", "Half · 1024×512", "Quarter · 512×256"];
     let (all, on) = listed(&mut h, size);
@@ -222,7 +222,7 @@ fn a_listed_size_is_rounded_to_a_power_of_two_first() {
 /// plan writes is the selected one.
 #[test]
 fn every_listed_size_is_what_the_pick_gives() {
-    let name = "Normal _n size";
+    let name = "Normal size";
     let steps = [
         ("None", "1024×1024"),
         ("Half", "512×512"),
@@ -284,8 +284,8 @@ fn a_size_measured_from_slot_1_is_shown_at_its_own_step() {
     assert_eq!(p.resize_reference, Some((128, 128)), "premise");
     open_texture_groups(&mut m);
     let mut h = harness_at(m, 1600.0);
-    let size = "Normal _n size";
-    let reset = "Reset Normal _n size";
+    let size = "Normal size";
+    let reset = "Reset Normal size";
     let steps = [
         "None · 1024×1024",
         "Half · 512×512",

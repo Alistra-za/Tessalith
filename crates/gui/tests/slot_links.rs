@@ -5,6 +5,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::codes::Code;
 use engine::config::{GreenConvention, Subtype};
+use engine::shader::Shader;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::*;
@@ -569,7 +570,7 @@ fn a_borrow_refuses_a_set_link() {
         "arch/wall",
         MOSS,
         SlotKind::Normal,
-        format!("{MOSS}'s Normal _n is linked to {path}: Unlink it first."),
+        format!("{MOSS}'s Normal is linked to {path}: Unlink it first."),
     );
 }
 
@@ -592,7 +593,7 @@ fn a_borrow_refuses_a_path_link_without_a_member() {
         "arch/wall",
         MOSS,
         SlotKind::Normal,
-        format!("{MOSS}'s Normal _n is linked to {path}: Unlink it first."),
+        format!("{MOSS}'s Normal is linked to {path}: Unlink it first."),
     );
 }
 
@@ -622,7 +623,7 @@ fn a_borrow_refuses_a_clear_over_the_same_normal() {
         "arch/wall",
         MOSS,
         SlotKind::Normal,
-        format!("{MOSS}'s Normal _n is cleared: use Use this file or Unlink first."),
+        format!("{MOSS}'s Normal is cleared: use Use this file or Unlink first."),
     );
 }
 
@@ -756,7 +757,7 @@ fn a_borrow_refuses_a_link_on_the_other_slot_seven_row() {
         MOSS,
         LEAF,
         SlotKind::Coat,
-        format!("{LEAF}'s Coat _cnr is linked to {path}: Unlink it first."),
+        format!("{LEAF}'s Coat normal is linked to {path}: Unlink it first."),
     );
 }
 #[test]
@@ -795,7 +796,7 @@ fn a_borrow_refuses_a_coat_link_activated_by_sharing_fuzz() {
         MOSS,
         dest,
         SlotKind::Fuzz,
-        format!("{dest}'s Coat _cnr is linked to {path}: Unlink it first."),
+        format!("{dest}'s Coat normal is linked to {path}: Unlink it first."),
     );
 }
 
@@ -1233,7 +1234,8 @@ fn a_linked_slot_is_filled_in_the_view_and_clears_the_albedo_check() {
             from_short: Some("arch/wall".into()),
             item: Some(WALL_ALBEDO.into()),
             kind: Some(SlotKind::Diffuse),
-            row: Some(SlotKind::Diffuse)
+            row: Some(SlotKind::Diffuse),
+            title: "Diffuse"
         }
     );
     assert!(slot_shown(&v, SlotKind::Diffuse).is_filled());
@@ -1412,7 +1414,7 @@ fn picking_from_another_set_fills_the_diffuse_row_and_one_undo_empties_it() {
         "premise: the Diffuse reason shows first"
     );
     // several empty rows have an Assign…: take the one on the Diffuse row
-    let diffuse = slot_rect(&h, "Diffuse");
+    let diffuse = slot_rect(&h, "Diffuse (slot 1)");
     h.query_all_by_label("Assign…")
         .find(|n| (n.rect().center().y - diffuse.center().y).abs() < ROW_REACH)
         .expect("Assign… on the Diffuse row")
@@ -1471,7 +1473,7 @@ fn a_link_over_an_own_file_shows_the_link_and_unlink_restores_it() {
     select_set(&mut m, "arch/wall");
     let mut h = harness(m);
     // scoped to the Normal row: the Textures column's tile is also named "wall_n.png"
-    let normal = slot_rect(&h, "Normal _n");
+    let normal = slot_rect(&h, "Normal");
     let on_row = |h: &Harness<'static, AppModel>, label: &str| {
         h.query_all_by_label(label).any(|n| {
             (n.rect().center().y - normal.center().y).abs() < ROW_REACH
@@ -1480,14 +1482,14 @@ fn a_link_over_an_own_file_shows_the_link_and_unlink_restores_it() {
     };
     assert!(on_row(&h, "x_n.dds · set by path"));
     assert!(
-        h.query_by_label("Normal _n format").is_none(),
+        h.query_by_label("Normal format").is_none(),
         "a linked row has no format control: the file is the other set's"
     );
     assert!(
         !on_row(&h, "wall_n.png"),
         "the own file is not what the JSON carries"
     );
-    h.get_by_label("Unlink Normal _n").click();
+    h.get_by_label("Unlink Normal").click();
     h.run();
     assert!(!on_row(&h, "x_n.dds · set by path"));
     assert!(
@@ -1495,9 +1497,86 @@ fn a_link_over_an_own_file_shows_the_link_and_unlink_restores_it() {
         "the own file is back on the Normal row"
     );
     assert!(
-        h.query_by_label("Normal _n format").is_some(),
+        h.query_by_label("Normal format").is_some(),
         "premise: the own file's row has the format control the linked row lacked"
     );
+}
+
+/// Owner, 2026-12-16: a linked row shows a texture, so its title has no slot number, with or without a file of the set's
+/// own under the link; a cleared row still shows its file. The empty row beside them has the number.
+#[test]
+fn linked_and_cleared_rows_show_no_slot_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    for (n, cmd) in [
+        (1, SlotCommand::Path(r"textures\other\x.dds".into())),
+        (2, SlotCommand::Clear),
+        (3, SlotCommand::Path(r"textures\other\x_g.dds".into())),
+        (8, SlotCommand::Path(r"textures\other\x_s.dds".into())),
+    ] {
+        m.set_slot_command("arch/wall", n, cmd).unwrap();
+    }
+    select_set(&mut m, "arch/wall");
+    let h = harness(m);
+    for (title, n) in [
+        ("Diffuse", 1),
+        ("Normal", 2),
+        ("Emissive", 3),
+        ("Subsurface / Coat diffuse", 8),
+    ] {
+        h.get_by_label(&format!("{title} thumbnail"));
+        slot_rect(&h, title);
+        let numbered = format!("{title} (slot {n})");
+        assert!(h.query_by_label(&numbered).is_none(), "{numbered}");
+    }
+    h.get_by_label("Height (slot 4) thumbnail");
+    slot_rect(&h, "Height (slot 4)");
+}
+
+/// Review SN1 (Note PA7): a linked slot 6 row is named by the file it shows, not by the set's own map or shader, in
+/// both directions. Only the title follows the link: the set's own names and its planned files stay.
+#[test]
+fn a_linked_slot_6_row_is_named_by_its_source() {
+    for (set, shader, item, title, own) in [
+        (LEAF, Shader::Pbr, "arch/hide_rfaos.png", "RFAOS", "RMAOS"),
+        (
+            "arch/pelt",
+            Shader::AdvancedSkin,
+            "arch/leaf_rmaos.png",
+            "RMAOS",
+            "RFAOS",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = no_albedo_pair_with(
+            d.path(),
+            &[
+                ("hide_rfaos.png", [90, 60, 30], Subtype::SkinRfaos),
+                ("pelt.png", [90, 60, 30], Subtype::PbrAlbedo),
+            ],
+        );
+        m.set_shader(set, Some(shader));
+        settle(&mut m);
+        let view = |m: &AppModel| views(m).iter().find(|v| v.id == set).unwrap().clone();
+        let before = view(&m);
+        assert_eq!(before.slot_text(SlotKind::Rmaos), own, "premise: {set}");
+        m.run_menu(MenuAction::SlotLink {
+            set: set.into(),
+            n: 6,
+            item: item.into(),
+        });
+        settle(&mut m);
+        let v = view(&m);
+        assert_eq!(v.linked[&6].item.as_deref(), Some(item), "premise: {set}");
+        assert_eq!(v.slot_text(SlotKind::Rmaos), own, "{set}");
+        assert_eq!(v.outputs, before.outputs, "{set}");
+        select_set(&mut m, set);
+        let h = harness(m);
+        h.get_by_label(&format!("{title} thumbnail"));
+        slot_rect(&h, title);
+        assert!(h.query_by_label(&format!("{own} thumbnail")).is_none());
+        h.get_by_label(&format!("Unlink {own}"));
+    }
 }
 
 #[test]
@@ -1534,9 +1613,21 @@ fn an_own_file_under_a_link_for_the_other_kind_still_converts() {
 #[test]
 fn a_shared_slot_row_belongs_to_the_links_kind() {
     // no own slot-7 or slot-3 file on arch/leaf: `slot_row` alone keeps the card's first kind
-    for (n, item, unlink) in [
-        (7, "arch/silk_f.png", "Unlink Coat normal / Fuzz (slot 7)"),
-        (3, "arch/glow_g.png", "Unlink Emissive (slot 3)"),
+    for (n, item, unlink, title) in [
+        (
+            7,
+            "arch/silk_f.png",
+            "Unlink Coat normal / Fuzz (slot 7)",
+            "Coat normal / Fuzz",
+        ),
+        (3, "arch/glow_g.png", "Unlink Emissive (slot 3)", "Emissive"),
+        // A linked file is named as it is in its own set's row.
+        (
+            8,
+            "arch/lacq_coat.png",
+            "Unlink Subsurface / Coat diffuse (slot 8)",
+            "Coat colour + strength",
+        ),
     ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = no_albedo_pair_with(
@@ -1544,6 +1635,7 @@ fn a_shared_slot_row_belongs_to_the_links_kind() {
             &[
                 ("silk_f.png", [200, 200, 200], Subtype::PbrFuzz),
                 ("glow_g.png", [255, 200, 0], Subtype::PbrEmissive),
+                ("lacq_coat.png", [90, 60, 30], Subtype::PbrSubsurface),
             ],
         );
         m.run_menu(MenuAction::SlotLink {
@@ -1566,7 +1658,7 @@ fn a_shared_slot_row_belongs_to_the_links_kind() {
             h.query_by_label(unlink).is_some(),
             "slot {n}: the row offers Unlink"
         );
-        let row = slot_rect(&h, v.slot_label(cell.kind, ""));
+        let row = slot_rect(&h, title);
         assert!(
             !h.query_all_by_label("Assign…")
                 .any(|a| (a.rect().center().y - row.center().y).abs() < ROW_REACH),
@@ -1586,7 +1678,7 @@ fn a_clear_over_an_own_file_says_so() {
     assert!(h
         .query_by_label("Left out of the JSON: you cleared this slot.")
         .is_some());
-    h.get_by_label("Use wall_n.png for Normal _n").click();
+    h.get_by_label("Use wall_n.png for Normal").click();
     h.run();
     assert!(h
         .query_by_label("Left out of the JSON: you cleared this slot.")
@@ -1690,7 +1782,7 @@ fn unlink_over_a_borrow_keeps_the_borrow_and_the_sets_sharing_through() {
     m.set_slot_command(MOSS, 2, SlotCommand::Path(r"textures\other\x_n.dds".into()))
         .unwrap();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    click_and_check_the_borrows_stay(m, &before, "Unlink Normal _n");
+    click_and_check_the_borrows_stay(m, &before, "Unlink Normal");
 }
 
 /// Final wave Group 1 (ruling 3b-W1, Critical 3): **Use this file** over `slot2 = ""` on a borrowed normal removes the
@@ -1704,7 +1796,7 @@ fn use_this_file_over_a_borrow_keeps_the_borrow_and_the_sets_sharing_through() {
         s.set_value(MOSS, "slot2", Some(Value::from("")))
     });
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    click_and_check_the_borrows_stay(m, &before, "Use wall_n.png for Normal _n");
+    click_and_check_the_borrows_stay(m, &before, "Use wall_n.png for Normal");
 }
 
 /// Final wave Group 5 (Q7): a linked row's file label and its "from set" link say in their AccessKit description what
@@ -1833,7 +1925,7 @@ fn a_path_to_another_kind_on_slot_1_is_the_diffuse_rows_link() {
         .unwrap();
     select_set(&mut m, LEAF);
     let mut h = harness(m);
-    let (diffuse, normal_row) = (slot_rect(&h, "Diffuse"), slot_rect(&h, "Normal _n"));
+    let (diffuse, normal_row) = (slot_rect(&h, "Diffuse"), slot_rect(&h, "Normal"));
     let on = |h: &Harness<'static, AppModel>, row: egui::Rect, label: &str| {
         h.query_all_by_label(label)
             .any(|n| (n.rect().center().y - row.center().y).abs() < ROW_REACH)
@@ -1844,7 +1936,7 @@ fn a_path_to_another_kind_on_slot_1_is_the_diffuse_rows_link() {
         "the Diffuse row offers Unlink"
     );
     assert!(
-        h.query_by_label("Unlink Normal _n").is_none(),
+        h.query_by_label("Unlink Normal").is_none(),
         "the Normal row is not Linked"
     );
     assert!(!on(&h, normal_row, &file));
@@ -1999,7 +2091,7 @@ fn unlink_and_use_this_file_are_disabled_on_a_pinned_slot() {
     select_set(&mut m, "arch/wall");
     let h = harness(m);
     assert!(h
-        .get_by_label("Use wall_n.png for Normal _n")
+        .get_by_label("Use wall_n.png for Normal")
         .accesskit_node()
         .is_disabled());
 }
@@ -3809,7 +3901,7 @@ fn unlink_replans_the_record_normal_before_export() {
     assert!(m.inputs_settled() && !borrowed_normal(&m).contains_key(REC_LEAF));
     select_set(&mut m, REC_LEAF);
     let mut h = harness(m);
-    h.get_by_label("Unlink Normal _n").click();
+    h.get_by_label("Unlink Normal").click();
     h.step();
     let m = h.state_mut();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -4908,7 +5000,7 @@ fn a_card_that_shows_the_link_gets_no_second_row_and_one_that_does_not_gets_one(
     select_set(&mut m, "arch/wall");
     let mut h = harness(m);
     h.run();
-    h.get_by_label("Unlink Normal _n");
+    h.get_by_label("Unlink Normal");
     assert!(
         h.query_by_label_contains("Slot 2 (").is_none(),
         "the Normal card shows the link"
@@ -4917,8 +5009,8 @@ fn a_card_that_shows_the_link_gets_no_second_row_and_one_that_does_not_gets_one(
     h.state_mut().set_cs_statics("arch/wall", Statics::Never);
     settle(h.state_mut());
     h.run();
-    assert!(h.query_by_label("Unlink Normal _n").is_none(), "premise");
-    h.get_by_label("Slot 2 (Normal _n): x_n.dds · linked");
+    assert!(h.query_by_label("Unlink Normal").is_none(), "premise");
+    h.get_by_label("Slot 2 (Normal): x_n.dds · linked");
     h.get_by_label_contains("Unlink slot 2");
 }
 
@@ -5142,7 +5234,7 @@ fn the_no_entry_sentence_names_no_record_for_a_slot_the_fill_pass_skips() {
         ),
         "premise: leaf owns a normal"
     );
-    h.get_by_label("Slot 2 (Normal _n): x.dds · linked");
+    h.get_by_label("Slot 2 (Normal): x.dds · linked");
     if h.query_by_label(PLAIN).is_none() {
         wrong.push("own file");
     }

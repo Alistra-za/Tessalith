@@ -7,6 +7,7 @@
 - Every open **Format** list is sorted by bits per pixel, lowest first. RGB8 reads "RGB8 · linear (uncompressed)".
 - A texture's own **Format** list leaves out BC1 while it keeps data alpha, and BC3 where BC1 does the same job. A colour texture's list also leaves out BC4, BC5, R8 and RG8. A format it already has stays listed.
 - The **Size** list of a set row shows the texture's own steps, each size once, and selects the size that is written. A pick also sets **Relative to** to the texture itself, and **↺** clears both. Neither touches a `[files]` table that also matches another texture.
+- Slot names in the set editor, its menus and messages no longer carry the file ending: "Normal", not "Normal _n". Only an empty row shows its slot number, such as "Height (slot 4)", and every empty row that has a game slot does.
 - The Meshes tab names slots 3 and 8 of a True PBR shape as the set editor does: **Emissive** and **Subsurface / Coat diffuse**.
 
 ## 3.5.0

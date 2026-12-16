@@ -75,7 +75,7 @@ fn harness(m: AppModel) -> Harness<'static, AppModel> {
     h
 }
 
-/// Open the "Assign…" menu of the set editor row labelled `slot` ("Skin wet _wet").
+/// Open the "Assign…" menu of the set editor row labelled `slot` ("Skin wet").
 fn open_assign(h: &mut Harness<'static, AppModel>, slot: &str) {
     let row = h.get_by_label(slot).rect();
     // The row's Assign button is the last one whose top is at or above the slot label's.
@@ -156,7 +156,7 @@ fn assign_on_an_empty_wet_slot_puts_a_wet_file_from_the_folder_there() {
     m.select_set(&body.key);
     let mut h = harness(m);
     h.run();
-    open_assign(&mut h, "Skin wet _wet");
+    open_assign(&mut h, "Skin wet");
     click_entry(&mut h, "body_wet.png");
     let m = h.state_mut();
     idle(m);
@@ -183,7 +183,7 @@ fn assign_on_an_empty_detail_slot_offers_another_sets_detail_map() {
     m.select_set(&key);
     let mut h = harness(m);
     h.run();
-    open_assign(&mut h, "Skin detail _detail_n");
+    open_assign(&mut h, "Skin detail");
     click_entry(&mut h, "From another set");
     click_entry(&mut h, "rock02_detail_n.png");
     let m = h.state_mut();
