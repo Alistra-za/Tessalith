@@ -1560,12 +1560,13 @@ fn a_bulk_write_of_equal_values_compares_the_text_once() {
     }
 }
 
-/// Notes PB5, PB6: a bulk weighting pick, and a newer one over picks that still wait for the full plan, look at each
-/// waiting pick a fixed number of times, not once per texture. The newer pick wins on every texture, and Reset all
-/// settings leaves none waiting.
+/// Notes PB5, PB6: a bulk weighting pick over own weightings, a newer one while the full plan is out, a Copy of both
+/// weighting and filter, and Reset all settings each write in one step and one plan, with the same project-wide work
+/// for 40 textures as for 400. The last one wins on every texture.
 #[test]
-fn a_bulk_weighting_pick_reads_the_waiting_ones_once() {
-    use sdc_gui::{model::follow_probes, worker::WorkerMsg};
+fn bulk_weighting_picks_are_one_step_of_flat_work() {
+    use sdc_gui::worker::WorkerMsg;
+    const ROW: &str = "encoder.bc7_weights";
     let run = |n: usize| {
         let d = tempfile::tempdir().unwrap();
         let (mut m, keys) = bulk_project(
@@ -1575,24 +1576,26 @@ fn a_bulk_weighting_pick_reads_the_waiting_ones_once() {
             "[defaults]\nformat = \"bc7\"\nencoder.bc7_weights = \"alpha8\"\n",
             Keyed::None,
         );
-        const ROW: &str = "encoder.bc7_weights";
-        let set = |m: &mut AppModel, v: &str| {
-            let before = follow_probes();
-            m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!(v)));
-            follow_probes() - before
-        };
-        let own = |m: &AppModel| {
-            let p = m.project.as_ref().unwrap();
-            let mut all: Vec<_> = keys.iter().map(|k| p.file_value(k, ROW)).collect();
-            all.dedup();
-            all
-        };
-        let waits = |m: &mut AppModel| {
-            set(m, "alpha16");
-            idle(m);
-            m.hold_plan_results = true;
-            let first = set(m, "linear");
-            // Only the partial plan lands: the picks wait for the full one.
+        m.set_field(COPY_SOURCE, ROW, json!("alpha2"));
+        m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("alpha16")));
+        idle(&mut m);
+        m.hold_plan_results = true;
+        let mut out = vec![];
+        let mut step = |m: &mut AppModel, run: &dyn Fn(&mut AppModel), want: [Option<&str>; 2]| {
+            let (before, steps, plans) = (work(m), m.history.undo.len(), m.generation());
+            run(m);
+            out.push(work(m).since(before));
+            assert_eq!(m.history.undo.len(), steps + 1, "{want:?}: one step");
+            assert_eq!(m.generation(), plans + 1, "{want:?}: one plan");
+            let want = [
+                want[0].map(|v| json!(v == "true")),
+                want[1].map(|v| json!(v)),
+            ];
+            for k in &keys {
+                let own = ["encoder.perceptual", ROW].map(|f| file(m, k, f));
+                assert_eq!(own, want, "{k}");
+            }
+            // The fast re-plan lands, the full one stays out.
             let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while m.plan_wait() {
                 assert!(std::time::Instant::now() < end, "no partial plan");
@@ -1604,36 +1607,39 @@ fn a_bulk_weighting_pick_reads_the_waiting_ones_once() {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            first
         };
-        let settle = |m: &mut AppModel| {
-            m.hold_plan_results = false;
-            m.take_held();
-            m.replan();
-            idle(m);
-        };
-        let first = waits(&mut m);
-        let newer = set(&mut m, "alpha4");
-        settle(&mut m);
-        assert_eq!(own(&m), [Some(json!("alpha4"))], "{n}");
-        waits(&mut m);
-        let before = follow_probes();
-        m.reset_all_settings(&keys);
-        let reset = follow_probes() - before;
-        settle(&mut m);
-        assert_eq!(own(&m), [None], "{n}");
-        [first, newer, reset]
+        let off = Some("false");
+        step(
+            &mut m,
+            &|m| m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("linear"))),
+            [off, Some("linear")],
+        );
+        step(
+            &mut m,
+            &|m| m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("alpha4"))),
+            [off, Some("alpha4")],
+        );
+        step(
+            &mut m,
+            &|m| {
+                let fields = [ROW.to_string(), "mips.filter".to_string()];
+                m.apply_copy_settings(COPY_SOURCE, &keys, &fields);
+            },
+            [off, Some("alpha2")],
+        );
+        step(&mut m, &|m| m.reset_all_settings(&keys), [None, None]);
+        m.hold_plan_results = false;
+        m.take_held();
+        m.replan();
+        idle(&mut m);
+        out
     };
     let (few, many) = (run(40), run(400));
-    println!("40 {few:?}, 400 {many:?}");
-    for (what, i) in [("pick", 0), ("newer pick", 1), ("reset all", 2)] {
+    for (i, (few, many)) in few.into_iter().zip(many).enumerate() {
+        println!("{i}: 40 {few:?}, 400 {many:?}");
         assert!(
-            few[i] <= 2 * 40 && many[i] <= 2 * 400,
-            "{what}: {few:?}, {many:?}"
+            few.is_once(few) && many.is_once(few),
+            "{i}: {few:?}, {many:?}"
         );
     }
-    assert!(
-        many[1] >= 400 && many[2] >= 400,
-        "fixture: picks wait: {many:?}"
-    );
 }

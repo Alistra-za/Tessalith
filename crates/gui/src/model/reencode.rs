@@ -36,7 +36,7 @@ impl AppModel {
             return;
         }
         let keys = keys.to_vec();
-        // The settled plan's FC1 recording (the new jobs' sub-types) joins this step, as FC8's weighting follow
+        // The settled plan's FC1 recording (the new jobs' sub-types) joins this step, as a Format reset's follow
         // does: one Undo takes back the re-encode and what it caused.
         let merge = format!("reencode-{}", self.history.pushes);
         let pushes = self.history.pushes;

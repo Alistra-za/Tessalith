@@ -913,7 +913,13 @@ fn weighting_row(
             // A profile that did not resolve: the scope's own values over `p` say what an override must cover.
             None => (p, own_p, own_w),
         };
-        let writes = weighting_writes(BC1_WEIGHTING, w, inherited, own_p.as_ref(), own_w.as_ref());
+        let writes = weighting_writes(
+            BC1_WEIGHTING,
+            w,
+            Some(inherited),
+            own_p.as_ref(),
+            own_w.as_ref(),
+        );
         for (f, v) in [("encoder.perceptual", writes.0), (BC1_WEIGHTING, writes.1)] {
             acts.push(match v {
                 Some(v) => set(st, scope, f, v),

@@ -1756,13 +1756,27 @@ impl AppModel {
             });
         let name = self.item(from).map_or(from.to_string(), |i| i.name.clone());
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
-            for (f, v, plan) in &writes {
+            let entries = |m: &AppModel| -> Vec<_> {
+                let p = m.project.as_ref();
+                (to.iter().map(|k| p.map(|p| p.entry_fields(k)))).collect()
+            };
+            let before = entries(m);
+            for (f, v, plan) in writes.iter().filter(|w| !is_weighting(&w.0)) {
                 for (k, c) in plan {
                     if *c == Change::Write {
                         match encoding_of(f, v) {
                             Some((fmt, t)) => m.set_format(k, fmt, t),
                             None => m.set_field(k, f, v.clone()),
                         }
+                    }
+                }
+            }
+            // Note PB6: last, so a weighting knows whether the copy changed what its texture inherits.
+            let after = entries(m);
+            for (f, v, plan) in writes.iter().filter(|w| is_weighting(&w.0)) {
+                for (n, (k, c)) in plan.iter().enumerate() {
+                    if *c == Change::Write {
+                        m.pick_weighting(k, f, v, before[n] != after[n]);
                     }
                 }
             }
@@ -1823,7 +1837,6 @@ impl AppModel {
                 {
                     m.clear_field(k, "subtype");
                 }
-                m.take_weighting(k);
                 let k = (*k).clone();
                 m.edit("Reset all settings", move |p| {
                     let allow = p.allow(&k);

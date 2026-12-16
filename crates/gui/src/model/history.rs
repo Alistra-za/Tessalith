@@ -29,24 +29,17 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
-    /// Note NF4: the follow-ups this step queued for its settled plan (Note FC8), kept so a Redo queues them again.
+    /// Note NF4: the follow-ups this step queued for its settled plan, kept so a Redo queues them again.
     pub follow: Vec<Follow>,
     /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.
     pub auto_fixed: Vec<super::encoding_follow::Judged>,
 }
 
-/// Note FC8 (NF4): what a settled plan completes inside the step that queued it, once the profile shows what the
+/// Note NF4: what a settled plan completes inside the step that queued it, once the profile shows what the
 /// step's write left inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
-    /// A weighting row's (`row`) pick on texture `key`, written again when a cleared own value hid an inherited one
-    /// (CP10).
-    Weighting {
-        key: String,
-        row: &'static str,
-        pick: String,
-    },
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
     /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
@@ -65,7 +58,7 @@ impl Follow {
     /// Whether the follow-up writes to a texture whose key `same` accepts.
     pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
         match self {
-            Follow::Weighting { key, .. } | Follow::FormatReset { key } => same(key),
+            Follow::FormatReset { key } => same(key),
             Follow::PresetPin { pairs, .. } => pairs.iter().any(|(k, ..)| same(k)),
         }
     }
