@@ -1465,14 +1465,19 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
     assert!(types > 10, "{types}");
 }
 
-/// Note PA1: a file that feeds a packed map's alpha counts as an alpha kept, also an all-white one; the recipe's own opaque
+/// Note PA1: a helper assigned to a packed map's alpha counts as an alpha kept, also an all-white one; the recipe's own opaque
 /// default does not.
 #[test]
 fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
     use engine::presets::AlphaContent;
     use sdc_gui::model::{fields::texture_encodings, AppModel};
     let d = tempfile::tempdir().unwrap();
+    const AO: &str = "landscape/rock01_ao.png";
     let mut m = pbr_opened_plain(d.path());
+    image::GrayImage::from_pixel(64, 64, image::Luma([255]))
+        .save(d.path().join("textures").join(AO))
+        .unwrap();
+    m.replan();
     let idle = |m: &mut AppModel| assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let pack = m.items.iter().find(|i| i.key.ends_with("rock01_rmaos"));
     let pack = pack.expect("the packed output").key.clone();
@@ -1486,10 +1491,7 @@ fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
         [Format::Bc1, Format::Bc3].map(|f| all.iter().any(|((x, _), _)| *x == f))
     };
     assert_eq!(offered(&m), [true, false], "the default specular");
-    image::GrayImage::from_pixel(64, 64, image::Luma([255]))
-        .save(d.path().join("textures/landscape/rock01_specular.png"))
-        .unwrap();
-    m.replan();
+    m.set_channel_helper(&pack, 3, Some(AO));
     idle(&mut m);
     assert_eq!(offered(&m), [false, true], "a white helper");
     m.set_field(&pack, "alpha.policy", serde_json::json!("remove"));
@@ -1522,10 +1524,11 @@ fn a_colour_texture_is_not_offered_one_or_two_channels() {
                     of(texture_encodings(target, job, a, false))
                 };
                 job.profile.format = was;
+                let keeps = st.category() != Category::Color;
+                assert!(keeps || was != f, "{st:?} is {f:?} by default");
                 if was == f || !of(encoding_options(target, &job.profile)) {
                     continue;
                 }
-                let keeps = st.category() != Category::Color;
                 *(if keeps { &mut other } else { &mut colour }) += 1;
                 // Note NZ1 and IP3 judge a normal's.
                 if st.category() != Category::Normal {

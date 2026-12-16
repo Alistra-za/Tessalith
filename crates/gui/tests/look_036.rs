@@ -191,26 +191,6 @@ fn cobble_set_editor(d: &std::path::Path) -> Harness<'static, AppModel> {
     app(m, egui::vec2(1600.0, 900.0))
 }
 
-/// S1 of the egui 0.37 doc shots: the PBR set's Height _p format combo is one line at `COMBO_W` (Note PA6).
-#[test]
-fn the_set_editors_format_combo_is_one_line() {
-    let d = tempfile::tempdir().unwrap();
-    let h = cobble_set_editor(d.path());
-    let values: Vec<(String, egui::Rect)> = h
-        .query_all_by_role(Role::ComboBox)
-        .filter_map(|n| n.value().map(|v| (v, n.rect())))
-        .collect();
-    let (_, bc4) = values
-        .iter()
-        .find(|(v, _)| v.starts_with("BC4"))
-        .unwrap_or_else(|| panic!("no BC4 format combo: {values:?}"));
-    assert!(
-        // 96: `set_editor::COMBO_W`, the combo's minimum width.
-        near(bc4.height(), 19.0) && near(bc4.width(), 96.0),
-        "{bc4:?}"
-    );
-}
-
 /// S1 at the app level (the `pgp-material` shot): every slot row's format combo and every Assign… button start at the
 /// Format column's left edge, x 1460: the last control column (Note NZ3), no wider than `COMBO_W` without a packed row.
 #[test]

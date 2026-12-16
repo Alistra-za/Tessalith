@@ -2050,6 +2050,11 @@ fn a_format_value_has_its_full_text_on_hover() {
         engine::config::Format::R8,
         engine::config::ColorTag::Unorm,
     );
+    m.set_format(
+        DIFFUSE,
+        engine::config::Format::Rgba16f,
+        engine::config::ColorTag::NotApplicable,
+    );
     idle(&mut m);
     let mut h = editor_at(m, 1239.0, 900.0);
     h.ctx.global_style_mut(|s| {
@@ -2072,6 +2077,15 @@ fn a_format_value_has_its_full_text_on_hover() {
         centre(&h)
     );
     h.get_by_label("Slot confirm alpha");
+    // The widest closed value: wider than `COMBO_W`, whole and on one line.
+    let wide = h.get_by_role_and_label(Role::ComboBox, "Diffuse format");
+    assert_eq!(wide.value().as_deref(), Some("RGBA16F · half float"));
+    let r = wide.rect();
+    assert!(
+        r.width() > 97.0 && (r.height() - 19.0).abs() <= 0.5,
+        "{r:?}"
+    );
+    assert!(!painted_cut(&h, r), "{r:?}");
     for locked in [false, true] {
         let expected = if locked {
             h.state_mut()
