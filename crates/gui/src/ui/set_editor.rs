@@ -46,9 +46,10 @@ use std::sync::Arc;
 pub const PGP_LOCK_UNWRITTEN: &str = "lock stored, not written (no PGPatcher entry)";
 
 /// Notes FB2, NZ3: the centre's floor while the 2D set editor is shown, so its slot rows fit without clipping: Slot
-/// `SLOT_W`, thumbnail 56, File at `FILE_MIN`, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 245 (an RMAOS row's fill
-/// rows with a ↺), Status 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin, with a few pixels to
-/// spare (`slot_size::rows_min_is_what_the_fullest_rows_need`). A 1024 px window gives the centre no more than this.
+/// `SLOT_W`, thumbnail 56, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 155 (an RMAOS row's fill lines with a ↺), Status
+/// 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin leave File about 145 px, of which a longer
+/// format value takes what it needs down to `FILE_MIN` (`slot_size::rows_min_leaves_room_for_the_file_names`). A 1024 px
+/// window gives the centre no more than this.
 pub const ROWS_MIN: f32 = 724.0;
 
 /// Note JI5: the slot row's alpha dropdown, wide enough for `Cutout + Blend` (the longest `alpha_label`) uncut plus
@@ -62,8 +63,8 @@ pub const SIZE_MIN: f32 = 92.0;
 
 /// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line.
 const SLOT_W: f32 = 108.0;
-/// The width of the rows from which no title wraps and the size combo has its full width: what the fullest rows need
-/// with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
+/// The width of the rows from which no title wraps and the size combo has its full width. The fullest rows then still
+/// give File more than `FILE_MIN` with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
 const WIDE_ROWS: f32 = 830.0;
 
 const THUMB: f32 = 56.0;
@@ -1314,10 +1315,19 @@ fn row(
         .rect
         .width();
 
+    let fills = own_job
+        .filter(|(i, _)| i.kind == ItemKind::Packed)
+        .map(|(i, _)| fill_rows(model, &i.key))
+        .unwrap_or_default();
     let alpha_w = ui
         .vertical(|ui| {
             if let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) {
                 alpha_cell(ui, model, v, (i, job), acts);
+            }
+            // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
+            if !fills.is_empty() {
+                let w = names_width(ui, &fills) + NAME_GAP - SPACING;
+                ui.allocate_space(egui::vec2(w, 0.0));
             }
         })
         .response
@@ -1481,8 +1491,9 @@ fn row(
             if choice != current {
                 acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
             }
-            if i.kind == ItemKind::Packed {
-                let used = packed_controls(ui, model, i, toml_read_only.as_deref(), acts);
+            if !fills.is_empty() {
+                let why = toml_read_only.as_deref();
+                let used = packed_controls(ui, model, &i.key, fills, why, acts);
                 other_w = other_w.max(used);
             }
         })
@@ -2153,11 +2164,13 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
 ///
 /// Ruling A2-3 (probe P2d): the channel lines are drawn in a child that is not bounded by the Format column, so the
 /// pickers keep their width at the floor. Format is the last control column (Note NZ3): the cell takes the lines' whole
-/// width, which keeps them clear of the Status dot. Returns that width.
+/// width, which keeps them clear of the Status dot. The channel names stand left of the cell (Note PA2). Returns that
+/// width.
 fn packed_controls(
     ui: &mut egui::Ui,
     model: &AppModel,
-    item: &TextureItem,
+    key: &str,
+    rows: Vec<FillRow>,
     why: Option<&str>,
     acts: &mut Vec<Act>,
 ) -> f32 {
@@ -2170,7 +2183,7 @@ fn packed_controls(
                 .max_rect(egui::Rect::from_min_size(top, egui::vec2(2000.0, 2000.0)))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        fill_controls(&mut lines, model, &item.key, why, acts);
+        fill_controls(&mut lines, model, key, rows, Names::Left, why, acts);
         let used = lines.min_rect();
         cell_w = used.width();
         ui.allocate_space(used.size());
@@ -2185,6 +2198,12 @@ fn packed_controls(
 /// 126.1 px of combo (26.0 of arrow and padding); a pixel of fit margin and a few of rule 3.7's make 130. A longer
 /// name is cut at the front (`front_cut`), full on hover.
 const SOURCE_W: f32 = 130.0;
+/// Note PA2: the number box of a "value" line, and its picker, which leaves the box the rest of `SOURCE_W`, so both
+/// kinds of line end at one x. The box is egui's own width for a `DragValue`, which holds "255".
+const FILL_W: f32 = 40.0;
+const VALUE_W: f32 = SOURCE_W - SPACING - FILL_W;
+/// Between a channel name and its picker, where the names stand left of the column (Note PA2).
+const NAME_GAP: f32 = 6.0;
 
 /// `channel_helpers` of `packed`, cached by the items' revision (review M1: an open popup draws every frame).
 fn cached_helpers(
@@ -2247,10 +2266,11 @@ fn source_picker(
         )
     });
     let h = ui.spacing().interact_size.y;
+    let w = if current.is_some() { SOURCE_W } else { VALUE_W };
     let r = ui
-        .allocate_ui(egui::vec2(SOURCE_W, h), |ui| {
+        .allocate_ui(egui::vec2(w, h), |ui| {
             egui::ComboBox::from_id_salt(("fill-source", packed, &label.id))
-                .width(SOURCE_W)
+                .width(w)
                 .truncate()
                 .selected_text(painted)
                 .show_ui_036(ui, |ui| {
@@ -2310,38 +2330,55 @@ fn source_picker(
     }
 }
 
-/// One row per channel that a fill can stand in for: its role, the source picker (Note DY18), and while the channel
-/// has no source a value box with a reset.
-fn fill_controls(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    key: &str,
-    why: Option<&str>,
-    acts: &mut Vec<Act>,
-) {
-    let rows = fill_rows(model, key);
-    ui.spacing_mut().item_spacing.x = SPACING;
-    // Ruling A2-3: every line starts with a role label of the width of the output's widest, so its pickers share an x.
-    let lab_w = rows
-        .iter()
+/// The width of the widest channel name of `rows`.
+fn names_width(ui: &egui::Ui, rows: &[FillRow]) -> f32 {
+    rows.iter()
         .map(|r| match r {
             FillRow::FromFile { role, .. } | FillRow::Value { role, .. } => {
                 role_label(ui, *role).width
             }
         })
         .fold(0.0f32, f32::max)
-        .ceil();
+        .ceil()
+}
+
+/// Where `fill_controls` draws the channel names.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// At the start of each line, in one width, so the pickers share an x (ruling A2-3).
+    Inline,
+    /// Right-aligned `NAME_GAP` left of the lines, outside the `Ui`: the caller keeps `names_width` free there.
+    Left,
+}
+
+/// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
+/// DY18), and while the channel has no source a value box with a reset.
+fn fill_controls(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    key: &str,
+    rows: Vec<FillRow>,
+    names: Names,
+    why: Option<&str>,
+    acts: &mut Vec<Act>,
+) {
+    ui.spacing_mut().item_spacing.x = SPACING;
+    let lab_w = names_width(ui, &rows);
     // The label is drawn in a child of its own rect (a `scope_builder` advanced the cursor again, probe P2d).
     let role_cell = |ui: &mut egui::Ui, label: &RoleLabel| {
-        let (r, _) = ui.allocate_exact_size(
-            egui::vec2(lab_w, ui.spacing().interact_size.y),
-            egui::Sense::hover(),
-        );
-        let mut cell = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(r)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+        let size = egui::vec2(lab_w, ui.spacing().interact_size.y);
+        let (r, align) = match names {
+            Names::Inline => {
+                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                (r, egui::Layout::left_to_right(egui::Align::Center))
+            }
+            Names::Left => {
+                let right_top = ui.max_rect().left_top() - egui::vec2(NAME_GAP, 0.0);
+                let r = egui::Rect::from_min_size(right_top - egui::vec2(lab_w, 0.0), size);
+                (r, egui::Layout::right_to_left(egui::Align::Center))
+            }
+        };
+        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(align));
         cell.label(label.text.clone());
     };
     for row in rows {
@@ -2412,8 +2449,11 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
             .as_ref()
             .filter(|j| !field_hidden(&j.profile, "alpha.parallax"))
             .and_then(|j| field_view(model.target, j, "alpha.parallax"));
-        let fills = item.kind == ItemKind::Packed && !fill_rows(model, &item.key).is_empty();
-        if parallax.is_none() && !fills {
+        let fills = match item.kind {
+            ItemKind::Packed => fill_rows(model, &item.key),
+            _ => vec![],
+        };
+        if parallax.is_none() && fills.is_empty() {
             continue;
         }
         ui.add_space(6.0);
@@ -2443,8 +2483,9 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
                     }
                 });
             }
-            if fills {
-                fill_controls(ui, model, &item.key, why.as_deref(), acts)
+            if !fills.is_empty() {
+                let why = why.as_deref();
+                fill_controls(ui, model, &item.key, fills, Names::Inline, why, acts)
             }
         })
         .response
@@ -2614,7 +2655,8 @@ mod tests {
                 super::packed_controls(
                     ui,
                     &m,
-                    m.item(key).unwrap(),
+                    key,
+                    crate::model::pack_fills::fill_rows(&m, key),
                     Some("read-only fill"),
                     &mut vec![],
                 );

@@ -1675,10 +1675,12 @@ fn suffix_set(
     m
 }
 
-/// Rulings A2-1…A2-4 (probe P2d): every channel picker of an output has one x and the width `SOURCE_W`, paints one
-/// text that egui did not elide, ending in the file's whole `_suffix.png` (the whole name, or "…" and its end), or
-/// "value"; and no control ends past the visible centre.
-fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>) {
+/// Rulings A2-1…A2-4 (probe P2d), Note PA2: every channel picker of an output has one x, paints one text that egui did
+/// not elide, ending in the file's whole `_suffix.png` (the whole name, or "…" and its end), or "value"; a file's picker
+/// is 130 px wide and a value's 86, with its 40 px box 4 px after it and its reset 4 px after that; and no control ends
+/// past the visible centre. In a slot row (`row`) the pickers start where the format combos do and the names end 6 px
+/// left of them, clear of the other cells; under the rows the names start the lines.
+fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>, row: bool) {
     let vis = sdc_gui::ui::centre_rect(&h.ctx)
         .unwrap()
         .intersect(h.ctx.content_rect());
@@ -1698,11 +1700,69 @@ fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>) {
             "{tag}: {name} at x {}, the first at {x0}",
             r.min.x
         );
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let role = name.strip_suffix(" channel source").unwrap();
+        let w = if value == "Source: value" {
+            86.0
+        } else {
+            130.0
+        };
+        assert!(near(r.width(), w), "{tag}: {name} is {} wide", r.width());
+        let one = |kind: Role, label: &str| {
+            let mut all = h.query_all_by_role(kind).filter(|n| {
+                n.accesskit_node().label().as_deref() == Some(label)
+                    || n.value().as_deref() == Some(label)
+            });
+            let found = all.next().map(|n| n.rect());
+            assert!(all.next().is_none(), "{tag}: one {label}");
+            found
+        };
+        let text = one(Role::Label, role).unwrap_or_else(|| panic!("{tag}: the name {role}"));
         assert!(
-            (r.width() - 130.0).abs() < 0.5,
-            "{tag}: {name} is {} wide",
-            r.width()
+            (text.center().y - r.center().y).abs() <= 1.5,
+            "{tag}: {role} {text:?}"
         );
+        if row {
+            assert!(
+                near(text.max.x, x0 - 6.0),
+                "{tag}: {role} {text:?}, pickers at {x0}"
+            );
+            let formats = h.query_all_by_role(Role::ComboBox).filter(|n| {
+                let l = n.accesskit_node().label().unwrap_or_default();
+                l.ends_with(" format")
+            });
+            let formats: Vec<f32> = formats.map(|n| n.rect().min.x).collect();
+            assert!(
+                !formats.is_empty() && formats.iter().all(|x| near(*x, x0)),
+                "{tag}: {formats:?}"
+            );
+            for kind in [Role::ComboBox, Role::Button, Role::Image] {
+                for n in h.query_all_by_role(kind) {
+                    assert!(
+                        !n.rect().intersects(text),
+                        "{tag}: {role} {text:?} under {:?}",
+                        n.rect()
+                    );
+                }
+            }
+        } else {
+            assert!(
+                text.max.x <= x0 - 3.5,
+                "{tag}: {role} {text:?}, pickers at {x0}"
+            );
+        }
+        let fill = one(Role::SpinButton, &format!("{role} fill"));
+        assert_eq!(fill.is_some(), value == "Source: value", "{tag}: {role}");
+        if let Some(f) = fill {
+            assert!(
+                near(f.min.x, x0 + 90.0) && near(f.max.x, x0 + 130.0),
+                "{tag}: {role} {f:?}"
+            );
+            assert!(!painted_cut(h, f), "{tag}: {role} box");
+        }
+        if let Some(reset) = one(Role::Button, &format!("Reset {role} fill")) {
+            assert!(near(reset.min.x, x0 + 134.0), "{tag}: {role} {reset:?}");
+        }
         assert!(
             r.max.x <= vis.max.x + 0.5,
             "{tag}: {name} ends past the centre"
@@ -1772,7 +1832,7 @@ fn source_pickers_line_up_and_show_the_suffix() {
                 );
                 h.get_by_role_and_label(Role::ComboBox, "fuzz channel source");
             }
-            pickers_line_up(&format!("{w} {sfx:?}"), &h);
+            pickers_line_up(&format!("{w} {sfx:?}"), &h, true);
         }
         // The worst line: Confirm shows (an RGBA diffuse) and three Value lines with Reset (probe P2a: the centre's
         // right edge at 1025.3, 1.3 px past the 1024 window, before this task).
@@ -1786,14 +1846,16 @@ fn source_pickers_line_up_and_show_the_suffix() {
         let mut m = suffix_set(d.path(), &["roughness"], Never);
         m.decide(DIFFUSE, sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo));
         idle(&mut m);
+        // 255, the widest value; an edit of each channel gives it its reset.
         for role in [RawMap::Metallic, RawMap::Ao, RawMap::Specular] {
-            m.set_pack_fill(RMAOS, role, Some(200));
+            m.set_pack_fill(RMAOS, role, Some(255));
             idle(&mut m);
         }
         let mut h = editor_at(m, w, hgt);
         settle(&mut h);
         h.get_by_label("Slot confirm alpha");
-        pickers_line_up(&format!("{w} Confirm + 3 Reset"), &h);
+        h.get_by_label("Reset metallic fill");
+        pickers_line_up(&format!("{w} Confirm + 3 Reset"), &h, true);
         // One more frame moves nothing (Review Focus 5).
         let rects = |h: &Harness<'static, AppModel>| -> Vec<egui::Rect> {
             h.query_all_by_role(Role::ComboBox)
@@ -1826,7 +1888,7 @@ fn source_pickers_line_up_and_show_the_suffix() {
         support::complex_material(&mut m, "m/rock01");
         let mut h = editor_at(m, w, hgt);
         settle(&mut h);
-        pickers_line_up(&format!("{w} vanilla complex _m"), &h);
+        pickers_line_up(&format!("{w} vanilla complex _m"), &h, false);
     }
 }
 

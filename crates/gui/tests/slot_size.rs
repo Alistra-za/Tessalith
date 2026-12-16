@@ -720,6 +720,16 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
             }));
         }
         assert!(all.len() > 12, "{w}: {all:?}");
+        // The packed row's channel names, which stand in the Alpha column.
+        let alpha = diffuse[4];
+        for name in ["roughness", "metallic", "AO", "specular"] {
+            let r = h.get_by_role_and_label(Role::Label, name).rect();
+            assert!(
+                alpha.min.x <= r.min.x && r.max.x <= alpha.max.x + 4.0,
+                "{w}: {name} {r:?} in the Alpha column {alpha:?}"
+            );
+            all.push((format!("{name} name"), r));
+        }
         for (i, (a, ra)) in all.iter().enumerate() {
             assert!(
                 ra.max.x <= centre.max.x - 8.0,
@@ -746,10 +756,10 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
     }
 }
 
-/// The floor is what the fullest rows need and no more than a few pixels over: a fill's ↺, the alpha combo, a PBR JSON
-/// set's toggles. In a window that gives the centre exactly `ROWS_MIN`, the File cell keeps its 60 px.
+/// In a window that gives the centre exactly `ROWS_MIN`, the fullest rows (a fill's ↺, the alpha combo, a PBR JSON set's
+/// toggles) leave the File cell about 145 px: the Format cell is as wide as its fill lines, whose names take no room in it.
 #[test]
-fn rows_min_is_what_the_fullest_rows_need() {
+fn rows_min_leaves_room_for_the_file_names() {
     let d = tempfile::tempdir().unwrap();
     let h = harness_at(fullest(d.path()), 1100.0);
     let centre = sdc_gui::ui::centre_rect(&h.ctx)
@@ -759,13 +769,16 @@ fn rows_min_is_what_the_fullest_rows_need() {
         (centre.width() - sdc_gui::ui::set_editor::ROWS_MIN).abs() <= 0.5,
         "{centre:?}"
     );
-    h.get_by_label("Reset specular fill");
+    let reset = h.get_by_label("Reset specular fill").rect();
+    let format = combo(&h, "RMAOS format").rect();
+    let used = reset.max.x - format.min.x;
+    assert!((150.0..=170.0).contains(&used), "Format is {used} px wide");
     let thumb = h
         .get_by_role_and_label(Role::Image, "Diffuse thumbnail")
         .rect();
     let file = combo(&h, "Diffuse size").rect().min.x - thumb.max.x - 8.0;
     assert!(
-        (60.0..=72.0).contains(&file),
+        (138.0..=150.0).contains(&file),
         "the File cell is {file} px wide"
     );
 }
