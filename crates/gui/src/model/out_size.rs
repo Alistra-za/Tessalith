@@ -1,8 +1,11 @@
 //! Item 22 (DECISIONS AG118-AG120): the size of the DDS a job writes, from the engine's own size rules
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
-use crate::model::AppModel;
-use engine::config::{Format, Profile, ResizeMode};
+use super::shared_alpha::{input_matches, InputMatch};
+use crate::model::items::{virtual_key, ItemKind};
+use crate::model::{AppModel, RowOwn};
+use crate::project::ProjectDoc;
+use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
 use engine::dds::{resolve_header, ResolvedHeader};
 use engine::policy::ResolvedJob;
 use std::collections::HashMap;
@@ -246,16 +249,104 @@ impl SizeCache {
     }
 }
 
+/// The fields a slot row's size pick writes and its reset clears (Note PA4).
+pub(super) const SIZE_FIELDS: [&str; 2] = ["resize", "resize_relative_to"];
+
+/// Why a size pick is off where a shared table would still decide the size after it.
+const SIZE_SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+/// Why a size pick is off where every name of the texture is another's too.
+const SIZE_NO_NAME: &str = "sdc.toml has no name for this texture alone, so a size set here would change another texture too.";
+
+/// Whether the `[files]` table spelled exactly `table` sets a size.
+pub(super) fn sizes(doc: &ProjectDoc, table: &str) -> bool {
+    SIZE_FIELDS
+        .iter()
+        .any(|f| doc.file_value(table, f).is_some())
+}
+
+/// Whether `table`, applied after a size pick's, would change what the pick gives.
+fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
+    doc.file_value(table, "resize").is_some()
+        || doc
+            .file_value(table, "resize_relative_to")
+            .is_some_and(|v| v != serde_json::json!(ResizeRelativeTo::Own))
+}
+
+/// `AppModel::input_matches`, read on first use.
+type Inputs = std::cell::OnceCell<HashMap<String, InputMatch>>;
+
+/// `AppModel::row_owns` by item, at one items and `sdc.toml` revision.
+#[derive(Default)]
+pub(super) struct OwnCache {
+    pub rev: (u64, u64),
+    pub rows: HashMap<String, RowOwn>,
+    pub inputs: Inputs,
+}
+
+/// The `[files]` tables a texture's size is read from and written to (Note PA4).
+pub(super) struct SizeTables {
+    /// Those that match this texture alone.
+    pub own: Vec<String>,
+    /// The one a pick writes, in its exact spelling, or why there is none.
+    pub write: Result<String, &'static str>,
+}
+
 impl AppModel {
-    /// Note NZ4: the size item `key` would be written at with `resize = mode` and the rest of its settings as planned;
-    /// `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
+    /// The one answer a size pick, its reset and `row_owns` share. The engine applies every table that matches a texture
+    /// in key order, so the last one decides; a packed output also matches by its virtual file name. A pick writes the
+    /// last table that is the texture's own, else a new one.
+    pub(super) fn size_tables(&self, item: &str, inputs: &Inputs) -> SizeTables {
+        let mut out = SizeTables {
+            own: vec![],
+            write: Err(SIZE_NO_NAME),
+        };
+        let (Some(doc), Some(i)) = (&self.project, self.item(item)) else {
+            return out;
+        };
+        let full = match &i.job {
+            Some(j) if i.kind == ItemKind::Packed => virtual_key(&i.key, j),
+            _ => i.key.clone(),
+        };
+        let forms = engine::overrides::KeyForms::of(&full);
+        // shortcut: copies every key, once per row and revision; use the key index of `project.rs` once
+        // feat/3.6-docs-model is merged.
+        let mut all = doc.file_keys();
+        all.retain(|k| forms.matches(k));
+        all.sort();
+        let alone = |k: &String| {
+            let inputs = inputs.get_or_init(|| input_matches(self, &self.cube_face_keys()));
+            matches!(
+                inputs.get(&k.to_lowercase()),
+                Some(InputMatch::Full(_) | InputMatch::Stem)
+            )
+        };
+        out.own = all.iter().filter(|k| alone(k)).cloned().collect();
+        let new = || [i.key.clone(), full.clone()].into_iter().find(&alone);
+        out.write = out
+            .own
+            .last()
+            .cloned()
+            .or_else(new)
+            .ok_or(SIZE_NO_NAME)
+            .and_then(|w| {
+                let lost = all.iter().any(|k| *k > w && beats_pick(doc, k));
+                if lost {
+                    Err(SIZE_SHARED)
+                } else {
+                    Ok(w)
+                }
+            });
+        out
+    }
+
+    /// Note PA4: the size item `key` would be written at with `resize = mode` measured from its own size, and the rest of
+    /// its settings as planned; `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
     /// not for a row.
     pub fn resized_to(&self, key: &str, mode: ResizeMode) -> Option<(u32, u32)> {
         let job = self.item(key)?.job.as_ref()?;
         let dims = self.sizes.source_of(job)?;
         let mut p = job.profile.clone();
-        // As `resize::plan_references` plans it: a map without a `resize` has no reference.
-        p.resize_reference = job.offer.size_reference.filter(|_| !mode.is_none());
+        p.resize_reference = None;
         p.resize = mode;
         let e = estimate_job(dims, &p, job.cube.as_ref());
         Some((e.width, e.height))

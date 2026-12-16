@@ -262,14 +262,17 @@ pub(super) fn rows(m: &AppModel, views: &[SetView]) -> Vec<(String, Result<Strin
 }
 
 #[derive(Clone, Copy)]
-enum InputMatch {
+pub(super) enum InputMatch {
     Full(Option<Subtype>),
     Stem,
     Multiple,
 }
 
 /// How each folded table key matches the landed inputs. Item keys keep the real name after an input alias.
-fn input_matches(m: &AppModel, cubes: &[(String, Vec<String>)]) -> HashMap<String, InputMatch> {
+pub(super) fn input_matches(
+    m: &AppModel,
+    cubes: &[(String, Vec<String>)],
+) -> HashMap<String, InputMatch> {
     let mut matches = HashMap::new();
     let mut add = |key: &str, subtype| {
         let (full, stem) = forms(key);
@@ -283,15 +286,16 @@ fn input_matches(m: &AppModel, cubes: &[(String, Vec<String>)]) -> HashMap<Strin
         }
     };
     for item in &m.items {
-        let subtype = item.job.as_ref().map(|j| j.profile.subtype);
-        // A packed item's key is already its virtual stem. Resolve also matches its full virtual filename.
-        if item.kind == super::ItemKind::Packed {
-            if let Some((_, ext)) = item.job.as_ref().and_then(|j| j.game_path.rsplit_once('.')) {
-                add(&format!("{}.{ext}", item.key), subtype);
-                continue;
-            }
+        if item.kind != super::ItemKind::Packed {
+            add(&item.key, item.job.as_ref().map(|j| j.profile.subtype));
         }
-        add(&item.key, subtype);
+    }
+    // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
+    // item. No packed type is a normal, the only sub-type the readers ask for.
+    for p in m.producers.values().flatten() {
+        if let Some(name) = &p.virtual_key {
+            add(name, None);
+        }
     }
     // A six-face cube has one item for all six physical inputs.
     for (_, faces) in cubes {

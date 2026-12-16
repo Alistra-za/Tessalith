@@ -1,5 +1,5 @@
-//! Notes NZ3, NZ4: the set editor's rows read Slot (with its Match toggle), File, Size, Alpha, Format, Status; the Size
-//! combo writes `resize` and shows the size each value gives.
+//! Notes NZ3, NZ4, PA4: the set editor's rows read Slot (with its Match toggle), File, Size, Alpha, Format, Status; the
+//! Size combo lists the steps of the texture's own size, each once, and a pick is measured from the texture itself.
 mod support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -60,6 +60,60 @@ fn own(m: &AppModel, key: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(key, "resize")
 }
 
+fn own_relative(m: &AppModel, key: &str) -> Option<serde_json::Value> {
+    m.project
+        .as_ref()
+        .unwrap()
+        .file_value(key, "resize_relative_to")
+}
+
+/// The entries of the open size list, top to bottom, and the selected one.
+fn entries(h: &Harness<'static, AppModel>) -> (Vec<String>, Option<String>) {
+    let mut all: Vec<(f32, String, bool)> = h
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| {
+            let label = n.accesskit_node().label()?;
+            let on = n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+            let name = label.split(" · ").next().unwrap();
+            let step = ["None", "Half", "Quarter", "Eighth"].contains(&name);
+            let size = label
+                .split_once('×')
+                .is_some_and(|(w, _)| w.parse::<u32>().is_ok());
+            (step || size).then(|| (n.rect().min.y, label, on))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let on: Vec<String> = all.iter().filter(|e| e.2).map(|e| e.1.clone()).collect();
+    assert!(on.len() <= 1, "{on:?}");
+    (
+        all.into_iter().map(|e| e.1).collect(),
+        on.into_iter().next(),
+    )
+}
+
+/// Opens the size list of `name`, reads it and closes it.
+fn listed(h: &mut Harness<'static, AppModel>, name: &str) -> (Vec<String>, Option<String>) {
+    combo(h, name).click();
+    h.run();
+    let all = entries(h);
+    combo(h, name).click();
+    h.run();
+    all
+}
+
+/// Clicks `entry` in the size list of `name` and waits for its plan; the undo steps it made.
+fn pick(h: &mut Harness<'static, AppModel>, name: &str, entry: &str) -> u64 {
+    let before = h.state().history.pushes;
+    combo(h, name).click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, entry).click();
+    h.step();
+    let steps = h.state().history.pushes - before;
+    idle(h.state_mut());
+    h.run_steps(3);
+    steps
+}
+
 fn combo<'a>(h: &'a Harness<'static, AppModel>, name: &'a str) -> egui_kittest::Node<'a> {
     h.get_by_role_and_label(Role::ComboBox, name)
 }
@@ -106,25 +160,30 @@ fn the_size_combo_lists_each_size_and_writes_resize() {
     let size = "Diffuse size";
     assert_eq!(combo(&h, size).value().as_deref(), Some("2048×1024"));
     combo(&h, "Normal _n size");
-    combo(&h, size).click();
-    h.run();
-    for l in ["None · 2048×1024", "Half · 1024×512", "Quarter · 512×256"] {
-        h.get_by_label(l);
-    }
-    // The floor is 512 px, so Eighth stops where Quarter does: listed, and it says so.
-    h.get_by_label("Eighth · 512×256").hover();
-    h.run_steps(3);
-    h.get_by_label(
-        "Gives the same size as Quarter here. The longer side does not go under 512 px.",
+    // The floor is 512 px, so Eighth stops where Quarter does: one entry, the smaller reduction.
+    let want = ["None · 2048×1024", "Half · 1024×512", "Quarter · 512×256"];
+    let (all, on) = listed(&mut h, size);
+    assert_eq!(
+        (all, on.as_deref()),
+        (want.map(String::from).to_vec(), Some(want[0]))
     );
-    let pushes = h.state().history.pushes;
-    h.get_by_label("Half · 1024×512").click();
-    h.run();
+    assert_eq!(pick(&mut h, size, want[0]), 0, "the current size");
+    assert_eq!(own(h.state(), ROCK), None);
+    assert_eq!(pick(&mut h, size, want[1]), 1);
     assert_eq!(own(h.state(), ROCK), Some(json!("half")));
-    assert_eq!(h.state().history.pushes, pushes + 1);
+    assert_eq!(
+        own_relative(h.state(), ROCK),
+        None,
+        "measured from itself already"
+    );
+    assert_eq!(combo(&h, size).value().as_deref(), Some("1024×512"));
+    // A stored Eighth gives the size of Quarter, which is the selected entry, and a pick of it keeps Eighth.
+    h.state_mut().set_field(ROCK, "resize", json!("eighth"));
     idle(h.state_mut());
     h.run_steps(3);
-    assert_eq!(combo(&h, size).value().as_deref(), Some("1024×512"));
+    assert_eq!(listed(&mut h, size).1.as_deref(), Some(want[2]));
+    assert_eq!(pick(&mut h, size, want[2]), 0);
+    assert_eq!(own(h.state(), ROCK), Some(json!("eighth")));
     h.get_by_label("Reset Diffuse size").click();
     h.run();
     assert_eq!(own(h.state(), ROCK), None);
@@ -134,51 +193,153 @@ fn the_size_combo_lists_each_size_and_writes_resize() {
     assert_eq!(combo(&h, size).value().as_deref(), Some("2048×1024"));
 }
 
-/// Every listed size is the one the plan gives after the pick, from each starting value, also where the size follows
-/// another slot (`resize_relative_to`), whose reference the plan resolves only for a texture that has a `resize`.
+/// A source with mips is brought to a power of two before it is halved, in the list as in the file.
+#[test]
+fn a_listed_size_is_rounded_to_a_power_of_two_first() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::RgbImage::from_pixel(2000, 900, image::Rgb([90, 80, 70]))
+        .save(d.path().join("textures").join(ROCK))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    let mut h = harness_at(m, 1600.0);
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all[..2], ["None · 2048×1024", "Half · 1024×512"]);
+    assert_eq!(on.as_deref(), Some("None · 2048×1024"));
+    assert_eq!(pick(&mut h, "Diffuse size", "Half · 1024×512"), 1);
+    let m = h.state_mut();
+    m.export_clicked();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(m);
+    assert_eq!(written(m, ROCK), (1024, 512));
+}
+
+/// Every listed size is the one the plan gives after the pick, from each starting value, also where the size is
+/// measured from another slot (`resize_relative_to`): the list is the texture's own steps all the same, and the size the
+/// plan writes is the selected one.
 #[test]
 fn every_listed_size_is_what_the_pick_gives() {
-    let modes = [
-        ("none", "None"),
-        ("half", "Half"),
-        ("quarter", "Quarter"),
-        ("eighth", "Eighth"),
+    let name = "Normal _n size";
+    let steps = [
+        ("None", "1024×1024"),
+        ("Half", "512×512"),
+        ("Quarter", "256×256"),
+        ("Eighth", "128×128"),
     ];
+    let want: Vec<String> = steps.map(|(n, s)| format!("{n} · {s}")).to_vec();
     for relative in [None, Some("slot1"), Some("slot2"), Some("slot4")] {
         let d = tempfile::tempdir().unwrap();
         let mut m = rock(d.path());
         m.set_field(NORMAL, "resize_floor", json!(128));
         idle(&mut m);
-        if let Some(r) = relative {
-            m.set_field(NORMAL, "resize_relative_to", json!(r));
-            idle(&mut m);
-        }
         let mut h = harness_at(m, 1600.0);
-        let listed = |h: &mut Harness<'static, AppModel>| -> Vec<String> {
-            combo(h, "Normal _n size").click();
-            h.run();
-            let all = modes
-                .map(|(_, name)| {
-                    h.get_by_label_contains(&format!("{name} · "))
-                        .accesskit_node()
-                        .label()
-                        .unwrap()
-                })
-                .to_vec();
-            combo(h, "Normal _n size").click();
-            h.run();
-            all
-        };
-        let first = listed(&mut h);
-        for (i, (mode, name)) in modes.iter().enumerate() {
-            h.state_mut().set_field(NORMAL, "resize", json!(mode));
-            idle(h.state_mut());
-            h.run_steps(3);
-            let got = format!("{name} · {}", planned(h.state_mut(), NORMAL));
-            assert_eq!(first[i], got, "{relative:?}");
-            assert_eq!(listed(&mut h), first, "{relative:?}, from {mode}");
+        for mode in ["none", "half", "quarter", "eighth"] {
+            for (entry, size) in want.iter().zip(steps.map(|s| s.1)) {
+                h.state_mut().set_field(NORMAL, "resize", json!(mode));
+                idle(h.state_mut());
+                if let Some(r) = relative {
+                    h.state_mut()
+                        .set_field(NORMAL, "resize_relative_to", json!(r));
+                    idle(h.state_mut());
+                }
+                h.run_steps(3);
+                let at = format!("{relative:?}, from {mode}, {entry}");
+                let now = planned(h.state_mut(), NORMAL);
+                let (all, on) = listed(&mut h, name);
+                assert_eq!(all, want, "{at}");
+                assert!(on.unwrap().ends_with(&now), "{at}: {now} is selected");
+                let wrote = pick(&mut h, name, entry);
+                assert_eq!(planned(h.state_mut(), NORMAL), size, "{at}");
+                assert_eq!(wrote, u64::from(now != size), "{at}");
+                let itself = match relative {
+                    Some(_) if wrote == 1 => Some(json!("self")),
+                    r => r.map(|r| json!(r)),
+                };
+                assert_eq!(own_relative(h.state(), NORMAL), itself, "{at}");
+            }
         }
     }
+}
+
+/// A preset that measures from slot 1 can halve a map more than three times: the size it is written at is an entry of
+/// its own, selected. A pick and the reset write both fields as one undo step, and the texture panel's rows say the same.
+#[test]
+fn a_size_measured_from_slot_1_is_shown_at_its_own_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    let at = |f: &str| d.path().join("textures").join(f);
+    image::RgbImage::from_pixel(128, 128, image::Rgb([90, 80, 70]))
+        .save(at(ROCK))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    m.set_preset(Some("cs-compact".into()));
+    idle(&mut m);
+    m.set_field(NORMAL, "resize_floor", json!(16));
+    idle(&mut m);
+    let p = &m.item(NORMAL).unwrap().job.as_ref().unwrap().profile;
+    assert_eq!(p.resize_reference, Some((128, 128)), "premise");
+    open_texture_groups(&mut m);
+    let mut h = harness_at(m, 1600.0);
+    let size = "Normal _n size";
+    let reset = "Reset Normal _n size";
+    let steps = [
+        "None · 1024×1024",
+        "Half · 512×512",
+        "Quarter · 256×256",
+        "Eighth · 128×128",
+    ];
+    let measured = |h: &mut Harness<'static, AppModel>| {
+        let (all, on) = listed(h, size);
+        assert_eq!(all[..4], steps);
+        assert_eq!(all[4..], ["64×64"]);
+        assert_eq!(on.as_deref(), Some("64×64"));
+    };
+    measured(&mut h);
+    assert!(h.query_by_label(reset).is_none(), "nothing of its own");
+    assert_eq!(pick(&mut h, size, "64×64"), 0);
+    assert_eq!(pick(&mut h, size, steps[1]), 1);
+    let both =
+        |h: &Harness<'static, AppModel>| (own(h.state(), NORMAL), own_relative(h.state(), NORMAL));
+    assert_eq!(both(&h), (Some(json!("half")), Some(json!("self"))));
+    let (all, on) = listed(&mut h, size);
+    assert_eq!(
+        (all, on.as_deref()),
+        (steps.map(String::from).to_vec(), Some(steps[1]))
+    );
+    let set = h.state().selection.clone();
+    h.state_mut().select_item(NORMAL);
+    h.run_steps(3);
+    for (row, value) in [("Resize", "Half"), ("Relative to", "Own size")] {
+        assert_eq!(combo(&h, row).value().as_deref(), Some(value));
+    }
+    h.state_mut().selection = set;
+    h.run_steps(3);
+    h.state_mut().undo();
+    idle(h.state_mut());
+    h.run_steps(3);
+    assert_eq!(both(&h), (None, None), "one undo step");
+    pick(&mut h, size, steps[0]);
+    let pushes = h.state().history.pushes;
+    h.get_by_label(reset).click();
+    h.step();
+    assert_eq!(h.state().history.pushes, pushes + 1);
+    assert_eq!(both(&h), (None, None));
+    idle(h.state_mut());
+    h.run_steps(3);
+    measured(&mut h);
+    assert!(h.query_by_label(reset).is_none());
+    // The reset also clears a Relative to of its own alone.
+    h.state_mut()
+        .set_field(NORMAL, "resize_relative_to", json!("self"));
+    idle(h.state_mut());
+    h.run_steps(3);
+    h.get_by_label(reset).click();
+    h.step();
+    assert_eq!(both(&h), (None, None));
 }
 
 /// (width, height) in the header of the DDS `item` was written as.
@@ -189,9 +350,9 @@ fn written(m: &AppModel, item: &str) -> (u32, u32) {
     (f.width, f.height)
 }
 
-/// What the list says for `item` is the size in the header of the file written after the pick, where the size does not
+/// What the closed row and the list say for an item is the size in the header of the file written, where the size does not
 /// come from the item's own file alone: a pack of unequal sources, and a `resize_relative_to` slot with no map, a kept
-/// `.dds` and a cube (whose faces count, not its file).
+/// `.dds` and a cube (whose faces count, not its file). The list's sizes are the item's own all the same.
 #[test]
 fn a_listed_size_is_the_size_of_the_written_file() {
     use engine::config::{ResizeMode, Subtype};
@@ -270,20 +431,25 @@ fn a_listed_size_is_the_size_of_the_written_file() {
             idle(m);
         }
     };
-    let listed: Vec<_> = all
-        .iter()
-        .map(|k| {
-            closed(&mut m, k);
-            [ResizeMode::None, ResizeMode::Half].map(|mode| m.resized_to(k, mode))
-        })
-        .collect();
     // 512 halves; 256 halves on its own; half of 128 is 64; half of a 64 px face is 32.
-    let want = [(512, 256), (256, 128), (256, 64), (256, 32)]
-        .map(|(none, half)| [Some((none, none)), Some((half, half))]);
-    assert_eq!(listed, want);
-    for (i, mode) in ["none", "half"].into_iter().enumerate() {
+    let measured = [256, 128, 64, 32].map(|n| (n, n));
+    // Their own steps: the pack's canvas is 512, the normals are 256.
+    let steps = [(512, 256), (256, 128), (256, 128), (256, 128)];
+    for (k, (none, half)) in all.iter().zip(steps) {
+        closed(&mut m, k);
+        let listed = [ResizeMode::None, ResizeMode::Half].map(|mode| m.resized_to(k, mode));
+        assert_eq!(listed, [Some((none, none)), Some((half, half))], "{k}");
+    }
+    for (mode, want) in [
+        (None, measured),
+        (Some(ResizeMode::None), steps.map(|s| (s.0, s.0))),
+        (Some(ResizeMode::Half), steps.map(|s| (s.1, s.1))),
+    ] {
         for k in all {
-            m.set_field(k, "resize", json!(mode));
+            match mode {
+                None => m.set_field(k, "resize", json!("half")),
+                Some(mode) => m.set_own_size(k, mode),
+            }
             idle(&mut m);
         }
         m.export_clicked();
@@ -291,11 +457,231 @@ fn a_listed_size_is_the_size_of_the_written_file() {
             m.export_from_review();
         }
         idle(&mut m);
-        for (k, l) in all.iter().zip(&listed) {
-            assert_eq!(Some(written(&m, k)), l[i], "{k} {mode}");
-            assert_eq!(Some(closed(&mut m, k)), l[i], "{k} {mode}, the closed row");
+        for (k, want) in all.into_iter().zip(want) {
+            assert_eq!(written(&m, k), want, "{k} {mode:?}");
+            assert_eq!(closed(&mut m, k), want, "{k} {mode:?}, the closed row");
         }
     }
+}
+
+/// Writes `value` into the `[files]` table spelled exactly `table`, and plans it.
+fn write(m: &mut AppModel, table: &str, field: &str, value: serde_json::Value) {
+    let p = m.project.as_mut().unwrap();
+    p.set_exact_file_value(table, field, &value);
+    m.replan();
+    idle(m);
+}
+
+fn packed(m: &AppModel, end: &str) -> String {
+    let i = m.items.iter().find(|i| i.key.ends_with(end));
+    i.unwrap_or_else(|| panic!("no {end}")).key.clone()
+}
+
+/// A packed output's key has no extension, so the dot in `rock.v2_rmaos` is part of its name: the table of `rock` is
+/// another texture's, which the reset neither shows nor clears.
+#[test]
+fn a_packed_size_reset_leaves_another_textures_table_alone() {
+    const OTHER: &str = "landscape/rock";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    for n in ["rock.v2.png", "rock.v2_roughness.png", "rock.png"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 90, 90]))
+            .save(d.path().join("textures/landscape").join(n))
+            .unwrap();
+    }
+    m.replan();
+    idle(&mut m);
+    let set = m.sets.iter().find(|s| s.key.ends_with("landscape/rock.v2"));
+    let set = set.expect("the set").key.clone();
+    m.set_shader(&set, Some(engine::shader::Shader::Pbr));
+    idle(&mut m);
+    let pack = packed(&m, "rock.v2_rmaos");
+    write(&mut m, OTHER, "resize_relative_to", json!("slot2"));
+    assert!(!m.row_owns(&pack).resize, "another texture's setting");
+    write(&mut m, &pack, "resize", json!("half"));
+    assert!(m.row_owns(&pack).resize);
+    let text = |m: &AppModel| m.project.as_ref().unwrap().exact_file_entry_text(OTHER);
+    let before = text(&m);
+    assert!(before.is_some());
+    m.clear_own_size(&pack);
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    assert_eq!(
+        m.project.as_ref().unwrap().exact_file_entry_text(&pack),
+        None
+    );
+    assert!(!m.row_owns(&pack).resize);
+}
+
+/// The engine also reads a packed output's table under its virtual file name, after the one without the extension: a
+/// pick and the reset reach the table that decides.
+#[test]
+fn a_packed_size_pick_beats_its_full_name_table() {
+    use engine::config::ResizeMode;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::GrayImage::from_pixel(512, 512, image::Luma([120]))
+        .save(d.path().join("textures/landscape/rock01_roughness.png"))
+        .unwrap();
+    image::GrayImage::from_pixel(512, 512, image::Luma([200]))
+        .save(d.path().join("textures/landscape/rock01_ao.png"))
+        .unwrap();
+    let pack = packed(&m, "rock01_rmaos");
+    let full = format!("{pack}.png");
+    write(&mut m, &pack, "resize_floor", json!(32));
+    write(&mut m, &full, "resize", json!("quarter"));
+    assert_eq!(planned(&mut m, &pack), "128×128", "premise");
+    assert!(m.row_owns(&pack).resize);
+    m.set_own_size(&pack, ResizeMode::Half);
+    idle(&mut m);
+    assert_eq!(planned(&mut m, &pack), "256×256");
+    m.export_clicked();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(&mut m);
+    assert_eq!(written(&m, &pack), (256, 256));
+    m.clear_own_size(&pack);
+    idle(&mut m);
+    assert_eq!(planned(&mut m, &pack), "512×512");
+    assert!(!m.row_owns(&pack).resize);
+}
+
+const BIG: &str = "landscape/Big.png";
+
+/// `Big.png` and an aliased `big.tga`, which share the table `landscape/big`, with `size` in it.
+fn big(dir: &Path, size: &str) -> AppModel {
+    let mut m = rock(dir);
+    for n in ["Big.png", "big.tga"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
+            .save(dir.join("textures/landscape").join(n))
+            .unwrap();
+    }
+    append(
+        &mut m,
+        dir,
+        &format!(
+            "[files.\"landscape/big\"]\n{size}\nsubtype = \"diffuse\"\n\
+             [inputs.\"landscape/big.tga\"]\nas = \"pbr/copper.tga\"\n"
+        ),
+    );
+    assert!(m.item("landscape/big.tga").is_some(), "premise: two inputs");
+    m
+}
+
+/// Adds `more` to the saved `sdc.toml` and opens it again.
+fn append(m: &mut AppModel, dir: &Path, more: &str) {
+    m.save().unwrap();
+    let toml = dir.join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n{more}")).unwrap();
+    m.reload_documents();
+    idle(m);
+}
+
+/// A later shared table stops a pick only where it overrides what the pick writes: a `resize`, or a reference other than
+/// the texture itself.
+#[test]
+fn a_shared_table_that_only_says_self_leaves_the_size_to_be_picked() {
+    use engine::config::ResizeMode;
+    for (size, taken) in [
+        ("resize_relative_to = \"self\"", true),
+        ("resize_relative_to = \"slot2\"", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = big(d.path(), size);
+        m.set_own_size(BIG, ResizeMode::Half);
+        idle(&mut m);
+        let got = m.item(BIG).unwrap().job.as_ref().unwrap().profile.resize;
+        assert_eq!(got == ResizeMode::Half, taken, "{size}");
+    }
+}
+
+/// A packed output whose name a source also has answers to no `[files]` name of its own, and there is no table to send
+/// the user to.
+#[test]
+fn a_size_with_no_table_name_of_its_own_names_no_table() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    let at = |n: &str| d.path().join("textures/landscape").join(n);
+    for n in ["rock01_roughness.png", "rock01_ao.png"] {
+        std::fs::remove_file(at(n)).unwrap();
+    }
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([120, 0, 200, 255]))
+        .save(at("rock01_rmaos.png"))
+        .unwrap();
+    image::GrayImage::from_fn(64, 64, |x, _| image::Luma([(x * 4) as u8]))
+        .save(at("rock01_specular.png"))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    let pack = packed(&m, "rock01_rmaos");
+    assert!(m.item(&format!("{pack}.png")).is_some(), "premise");
+    let before = m.project.as_ref().unwrap().text();
+    m.set_own_size(&pack, engine::config::ResizeMode::Half);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+    let mut h = harness_at(m, 1600.0);
+    let c = combo(&h, "RMAOS size");
+    assert!(c.accesskit_node().is_disabled());
+    c.hover();
+    h.run_steps(3);
+    h.get_by_label("sdc.toml has no name for this texture alone, so a size set here would change another texture too.");
+}
+
+/// A pick that has to write the virtual file name leaves a setting that counts: Problems does not offer it for removal as
+/// one that names no file.
+#[test]
+fn a_size_written_under_the_virtual_name_is_no_unmatched_entry() {
+    use engine::config::{ResizeMode, Subtype};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::RgbImage::from_pixel(64, 64, image::Rgb([120, 0, 200]))
+        .save(d.path().join("textures/landscape/rock01_rmaos.tga"))
+        .unwrap();
+    append(
+        &mut m,
+        d.path(),
+        "[inputs.\"landscape/rock01_rmaos.tga\"]\nas = \"pbr/copper_rmaos.tga\"\n",
+    );
+    let pack = packed(&m, "rock01_rmaos");
+    let twin = m.item("landscape/rock01_rmaos.tga").expect("premise");
+    assert_eq!(twin.job.as_ref().unwrap().profile.subtype, Subtype::Rmaos);
+    m.set_own_size(&pack, ResizeMode::Half);
+    idle(&mut m);
+    let full = format!("{pack}.png");
+    let held = |m: &AppModel| m.project.as_ref().unwrap().exact_file_entry_text(&full);
+    assert!(held(&m).is_some_and(|t| t.contains("half")), "{full}");
+    let got = m.item(&pack).unwrap().job.as_ref().unwrap().profile.resize;
+    assert_eq!(got, ResizeMode::Half);
+    assert_eq!(m.unmatched_keys, Vec::<String>::new());
+    write(
+        &mut m,
+        "landscape/nothing_rmaos.png",
+        "resize",
+        json!("half"),
+    );
+    assert_eq!(m.unmatched_keys, ["landscape/nothing_rmaos.png"]);
+}
+
+/// The engine applies `[files]` tables in key order, so a lower-case table that two textures share comes after the own
+/// table of `Big.png`: a pick would change nothing, and is off with the reason.
+#[test]
+fn a_size_that_a_shared_table_decides_is_off_with_the_reason() {
+    const WHY: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = big(d.path(), "resize = \"none\"");
+    let set = m.item(BIG).unwrap().set_key.clone().expect("its set");
+    m.select_set(&set);
+    let before = m.project.as_ref().unwrap().text();
+    m.set_own_size(BIG, engine::config::ResizeMode::Half);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+    assert!(!m.row_owns(BIG).resize, "the shared table is not its own");
+    let mut h = harness_at(m, 1600.0);
+    let c = combo(&h, "Diffuse size");
+    assert!(c.accesskit_node().is_disabled());
+    c.hover();
+    h.run_steps(3);
+    h.get_by_label(WHY);
 }
 
 /// A pack whose canvas the plan does not know shows no size, never the first source's.
@@ -391,12 +777,80 @@ fn complex_grass_lists_only_the_sizes_the_engine_takes() {
     h.state_mut().set_field(GRASS, "resize_floor", json!(512));
     idle(h.state_mut());
     h.run_steps(3);
-    combo(&h, "Diffuse size").click();
-    h.run();
-    assert!(!h
-        .get_by_label("Half · 64×128")
-        .accesskit_node()
-        .is_disabled());
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all, ["None · 64×128"], "every step stops at its own size");
+    assert_eq!(on.as_deref(), Some("None · 64×128"));
+}
+
+const GRASS: &str = "plants/g.png";
+
+/// Complex grass `w` wide whose Half, refused, is measured from a normal of side `near`, and its set selected.
+fn refused_grass(dir: &Path, w: u32, near: u32) -> AppModel {
+    use sdc_gui::model::Answer;
+    const NEAR: &str = "plants/g_n.png";
+    crate::complex_grass::grass_png(&dir.join("textures").join(GRASS), w);
+    image::RgbImage::from_pixel(near, near, image::Rgb([128, 128, 255]))
+        .save(dir.join("textures").join(NEAR))
+        .unwrap();
+    let mut m = opened(dir);
+    m.decide(NEAR, Answer::Subtype(engine::config::Subtype::Normal));
+    idle(&mut m);
+    let set = sdc_gui::model::sets::views(&m)
+        .iter()
+        .find(|v| v.members.iter().any(|k| k == GRASS))
+        .expect("the set")
+        .clone();
+    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass));
+    idle(&mut m);
+    for (f, v) in [
+        ("resize_floor", json!(64)),
+        ("resize_relative_to", json!("slot2")),
+        ("resize", json!("half")),
+    ] {
+        m.set_field(GRASS, f, v);
+        idle(&mut m);
+    }
+    let p = &m.item(GRASS).unwrap().job.as_ref().unwrap().profile;
+    assert_eq!(p.resize_reference, Some((near, near)), "premise");
+    assert!(refused(&m), "premise");
+    m.select_set(&set.key);
+    m
+}
+
+fn refused(m: &AppModel) -> bool {
+    let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
+    job.warnings
+        .iter()
+        .any(|w| w.message.contains("at its own size"))
+}
+
+/// Measured from a small map, the refused Half gives a size below Eighth: that size is no entry beside the selected Half.
+#[test]
+fn a_refused_size_is_the_one_selected_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = refused_grass(d.path(), 1024, 64);
+    assert_eq!(planned(&mut m, GRASS), "32×64", "premise");
+    let mut h = harness_at(m, 1600.0);
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all, ["None · 1024×2048", "Half", "Quarter", "Eighth"]);
+    assert_eq!(on.as_deref(), Some("Half"));
+}
+
+/// A refused Half measured from a larger map leaves the grass at its own size, the size None gives: None can still be
+/// picked, which ends the refusal.
+#[test]
+fn a_refused_size_leaves_none_to_be_picked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = refused_grass(d.path(), 64, 512);
+    assert_eq!(planned(&mut m, GRASS), "64×128", "premise");
+    let mut h = harness_at(m, 1600.0);
+    assert_eq!(pick(&mut h, "Diffuse size", "None · 64×128"), 1);
+    assert_eq!(own(h.state(), GRASS), Some(json!("none")));
+    assert!(!refused(h.state()));
+    assert_eq!(
+        listed(&mut h, "Diffuse size").1.as_deref(),
+        Some("None · 64×128")
+    );
 }
 
 /// The rows ask the document nothing on a frame where nothing changed: a packed output with no `[files]` entry made each
@@ -444,11 +898,23 @@ fn the_size_combo_waits_and_locks_as_the_texture_panel_does() {
     }
 }
 
-/// A size no one could read shows the texture panel's words, whole on hover, and lists the values without sizes.
+/// A size no one could read shows the texture panel's words, whole on hover, and lists the values without sizes. Where
+/// the texture is measured from a slot its own step is unknown too, so no value is selected and Half can be picked.
 #[test]
 fn an_unread_size_says_so() {
+    unread_size(None);
+    unread_size(Some("slot2"));
+}
+
+fn unread_size(relative: Option<&str>) {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
+    if let Some(r) = relative {
+        for (f, v) in [("resize", "half"), ("resize_relative_to", r)] {
+            m.set_field(ROCK, f, json!(v));
+            idle(&mut m);
+        }
+    }
     m.sizes.clear_folder();
     m.session = None;
     m.sizes.reader = Some(|_| None);
@@ -466,10 +932,12 @@ fn an_unread_size_says_so() {
     c.hover();
     h.run_steps(3);
     h.get_by_label(TEXT);
-    combo(&h, "Diffuse size").click();
-    h.run();
-    for l in ["None", "Half", "Quarter", "Eighth"] {
-        assert!(h.query_all_by_label(l).count() >= 1, "{l}");
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all, ["None", "Half", "Quarter", "Eighth"]);
+    assert_eq!(on.as_deref(), relative.is_none().then_some("None"));
+    if relative.is_some() {
+        assert_eq!(pick(&mut h, "Diffuse size", "Half"), 1);
+        assert_eq!(own_relative(h.state(), ROCK), Some(json!("self")));
     }
 }
 
@@ -567,6 +1035,16 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
             }));
         }
         assert!(all.len() > 12, "{w}: {all:?}");
+        // The packed row's channel names, which stand in the Alpha column.
+        let alpha = diffuse[4];
+        for name in ["roughness", "metallic", "AO", "specular"] {
+            let r = h.get_by_role_and_label(Role::Label, name).rect();
+            assert!(
+                alpha.min.x <= r.min.x && r.max.x <= alpha.max.x + 4.0,
+                "{w}: {name} {r:?} in the Alpha column {alpha:?}"
+            );
+            all.push((format!("{name} name"), r));
+        }
         for (i, (a, ra)) in all.iter().enumerate() {
             assert!(
                 ra.max.x <= centre.max.x - 8.0,
@@ -593,10 +1071,10 @@ fn the_columns_stand_in_order_and_clear_of_each_other() {
     }
 }
 
-/// The floor is what the fullest rows need and no more than a few pixels over: a fill's ↺, the alpha combo, a PBR JSON
-/// set's toggles. In a window that gives the centre exactly `ROWS_MIN`, the File cell keeps its 60 px.
+/// In a window that gives the centre exactly `ROWS_MIN`, the fullest rows (a fill's ↺, the alpha combo, a PBR JSON set's
+/// toggles) leave the File cell about 145 px: the Format cell is as wide as its fill lines, whose names take no room in it.
 #[test]
-fn rows_min_is_what_the_fullest_rows_need() {
+fn rows_min_leaves_room_for_the_file_names() {
     let d = tempfile::tempdir().unwrap();
     let h = harness_at(fullest(d.path()), 1100.0);
     let centre = sdc_gui::ui::centre_rect(&h.ctx)
@@ -606,13 +1084,16 @@ fn rows_min_is_what_the_fullest_rows_need() {
         (centre.width() - sdc_gui::ui::set_editor::ROWS_MIN).abs() <= 0.5,
         "{centre:?}"
     );
-    h.get_by_label("Reset specular fill");
+    let reset = h.get_by_label("Reset specular fill").rect();
+    let format = combo(&h, "RMAOS format").rect();
+    let used = reset.max.x - format.min.x;
+    assert!((150.0..=170.0).contains(&used), "Format is {used} px wide");
     let thumb = h
         .get_by_role_and_label(Role::Image, "Diffuse thumbnail")
         .rect();
     let file = combo(&h, "Diffuse size").rect().min.x - thumb.max.x - 8.0;
     assert!(
-        (60.0..=72.0).contains(&file),
+        (138.0..=150.0).contains(&file),
         "the File cell is {file} px wide"
     );
 }

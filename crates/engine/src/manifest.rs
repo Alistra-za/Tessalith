@@ -32,14 +32,14 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.5.0";
 /// the current version with its texel-mean taps (Note LX8). Those moves shipped in 3.2.0. In 3.3 every colour type but
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
-/// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move to the current version
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves to the current version, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves to the current version with its GGX blur (Note NU6), so every sub-type is on it. No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type is on 3.5.0. 3.6 moves no arm (Note PB2). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
         // 3.5: `cubemap.blur` is a GGX lobe (Note NU6), and a cube mirror or quarter-turn yaw is an exact texel
         // permutation (Note NU7). The cube chain never reaches `enlarge` (its faces are sized by `face_size`).
-        Subtype::Cubemap => ENGINE_VERSION,
+        Subtype::Cubemap => "3.5.0",
         // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
         // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,
         // `complex_material` and `generic_data` (Note NR4).
@@ -51,15 +51,15 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::GenericTwoChannel
         | Subtype::SkinSk
         | Subtype::ProjectedNoise
-        | Subtype::Gray => ENGINE_VERSION,
+        | Subtype::Gray => "3.5.0",
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // Since 3.5 every sub-type is on the current arm (Notes NS17, NU6) and the cubemap refuses BC6H, so
-        // a format = "bc6h_uf16" set by hand reads as an older encode on every sub-type that can write it.
+        // Every sub-type is on the 3.5.0 arm (Notes NS17, NU6) and the cubemap refuses BC6H, so a
+        // format = "bc6h_uf16" from before 3.5 reads as an older encode on every sub-type that can write it.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
-        Subtype::HdrSky => ENGINE_VERSION,
+        Subtype::HdrSky => "3.5.0",
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
@@ -82,30 +82,30 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SubsurfaceTint
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz => ENGINE_VERSION,
+        | Subtype::PbrFuzz => "3.5.0",
         // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
         // NQ11).
-        Subtype::ComplexGrass => ENGINE_VERSION,
+        Subtype::ComplexGrass => "3.5.0",
         // 3.5: the enlarge move above (Note NS17) reaches these too.
         // 3.2: `sdc-base` gives `msn` and `skin_wet` the per-type BC7 flat tolerance (Note LR, LR8), which changes their
-        // profile hash and may change their BC7 bytes. Every other type it sets that for is on `ENGINE_VERSION` already.
-        Subtype::Msn | Subtype::SkinWet => ENGINE_VERSION,
+        // profile hash and may change their BC7 bytes. Every other type it sets that for moved in 3.2 as well.
+        Subtype::Msn | Subtype::SkinWet => "3.5.0",
         // 3.2: XY-only normal outputs need unit directions even with Keep (Note LA7).
-        Subtype::DetailNormal => ENGINE_VERSION,
+        Subtype::DetailNormal => "3.5.0",
         // 3.2: Advanced Skin detail needs a unit base even with Keep (Note LA6).
-        Subtype::SkinDetail => ENGINE_VERSION,
+        Subtype::SkinDetail => "3.5.0",
         // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
-        Subtype::Normal => ENGINE_VERSION,
+        Subtype::Normal => "3.5.0",
         // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and these get the per-type BC7
         // settings (Note LR, LR8).
-        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => ENGINE_VERSION,
+        Subtype::LandscapeNormal | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.5.0",
         // 3.5: with RDO on, a `coat_normal` takes the stock route instead of the weighted one, and an opaque BC1 `rmaos`
         // gains an RDO level (Note NR2).
-        Subtype::CoatNormal | Subtype::Rmaos => ENGINE_VERSION,
+        Subtype::CoatNormal | Subtype::Rmaos => "3.5.0",
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
         // (Note NZ1).
-        Subtype::PbrNormal => ENGINE_VERSION,
+        Subtype::PbrNormal => "3.5.0",
     }
 }
 
@@ -1012,31 +1012,13 @@ mod tests {
         }
     }
 
-    /// Note FM9: every sub-type has the one encode version, 2.0.0, except those that changed since (comment below).
+    /// Note PB2: version 3.6 moves no mark, so every sub-type stays on 3.5.0 and no output reads as an older encode.
     #[test]
-    fn every_subtype_has_the_one_encode_version() {
+    fn every_subtype_is_marked_3_5_0() {
         for st in Subtype::ALL {
-            // 3.0.0 changed skin maps, bake mip 0 (HD1) and resized cutout coverage (HR6).
-            // 3.1.0 changes kept normal lengths, XY bases and the angular variance bake (LA).
-            // 3.1.0 changed BC6H bytes (ISPC TC patch 0004, Note LO); the current version changes them again
-            // (patch 0007, Note LT). The per-type BC7 settings move Msn (from 2.0.0) and SkinWet (from 3.0.0) to the
-            // current version too (Note LR). Kaiser's taps became the mean over each source texel (Note LX8), which
-            // moves every sub-type that can reach Kaiser (sRGB colour through the chain or a down-resize; not the
-            // cubemap, whose faces use their own area resize) to the current version.
-            // 3.3 changes the verdict of every colour sub-type but the cubemap (FMT-BC6H-SOURCE, Note NC2), and
-            // `max` changes `hdr_sky`'s BC6H bytes (the BC6H max levels).
-            // 3.4 allows BC5 for `pbr_normal` under cs (Note IP), which changes its verdict.
-            // 3.5 clamps every Kaiser level and resize to its footprint, never Mitchell's, and allows Kaiser on
-            // alpha-weighted sRGB colour (Note NQ): the bytes or verdict of every type that can reach Kaiser or
-            // Mitchell change; not the cubemap.
-            // 3.5 fills the colour under alpha 0 smoothly (Note NQ11), which changes complex grass, a built-in
-            // cutout (X12).
-            // 3.5 weights a Vanilla opaque `normal` and a PBR Landscape `pbr_normal` (Note NR3b).
-            // 3.5 takes an RDO `coat_normal` off the weighted route and gives an opaque BC1 `rmaos` an RDO level (NR2).
-            // 3.5 enlarges a rounded-up source with the resolved edge (Note NS17), which reaches every sub-type but
-            // the cubemap; the cubemap's blur is a GGX lobe (Note NU6), so it joins them.
-            assert_eq!(encode_version(st), ENGINE_VERSION, "{st:?}");
+            assert_eq!(encode_version(st), "3.5.0", "{st:?}");
         }
+        assert_eq!(ENGINE_VERSION, "3.6.0");
     }
 
     #[test]

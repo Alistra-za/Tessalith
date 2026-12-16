@@ -641,7 +641,7 @@ fn one_line_replaces_the_three_alpha_lines() {
     h.run();
     let gone = [
         "carries data the format would drop",
-        "non-constant alpha would be discarded",
+        "alpha that is not fully opaque would be discarded",
         "What does the alpha channel mean?",
         "Undecided: what its alpha means",
     ];
@@ -681,7 +681,7 @@ fn one_line_replaces_the_three_alpha_lines() {
     // Positive control for the "gone" lines: the engine's message is in the leaf tile's hover; hovered, it shows, and
     // the same query finds it. The tile to hover is found by its file name in the Textures column; the tile's node
     // carries the message too (checked below), but `shown_containing` leaves such a copied node out.
-    let g = "non-constant alpha would be discarded";
+    let g = "alpha that is not fully opaque would be discarded";
     let column =
         sdc_gui::ui::panel_ids::panel_rect(&h.ctx, "textures").expect("the Textures column");
     let name = h.state().item(LEAF).unwrap().name.clone();
