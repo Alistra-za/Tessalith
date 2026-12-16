@@ -3,7 +3,7 @@
 //! islands 191, everything else 0.
 use crate::args::UvArgs;
 use engine::api::EngineError;
-use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
+use engine::publish::{self, NotWritten};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -573,30 +573,6 @@ fn png(img: &Image, w: u32, l: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Publish a rendered mask at `dest` (spec C4). `first` is what `dest` held before the render. Nothing there is
-/// Tessalith's, so a file that appeared since is kept (`AppearedDuringExport`); under `--overwrite` any file seen in
-/// `first` is replaced, unless it changed since. `Ok(None)` means written.
-pub fn write_mask(
-    dest: &Path,
-    bytes: &[u8],
-    overwrite: bool,
-    first: Observation,
-) -> Result<Option<NotWritten>, String> {
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let claim = Claim {
-        any: overwrite,
-        ..Claim::default()
-    };
-    match publish::publish(dest, bytes, &claim, Some(first)) {
-        Ok(Outcome::Done { .. }) => Ok(None),
-        Ok(Outcome::NotWritten(nw)) => Ok(Some(nw)),
-        // `publish` names the path in its errors.
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 #[cfg(test)]
 thread_local! {
     /// Test seam: the texture whose `Meshes::shapes` fails, as a scan database query can.
@@ -723,7 +699,7 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
             code = code.max(1);
             continue;
         }
-        // Looked at once, before the render: what `write_mask` judges the file against (spec C4, review r2 I2).
+        // Looked at once, before the render: what `write_output` judges the file against (spec C4, review r2 I2).
         let first = publish::observe(&dest);
         render_start();
         let mut mask = vec![false; w as usize * l as usize];
@@ -768,8 +744,8 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
         }
         let img = paint(&mask, w, l, pad);
         // A write failure is this texture's (exit 3); the rest are still written, as `sdc dilate` does.
-        let written =
-            png(&img, w, l).and_then(|bytes| write_mask(&dest, &bytes, a.overwrite, first));
+        let written = png(&img, w, l)
+            .and_then(|bytes| crate::dilate::write_output(&dest, &bytes, a.overwrite, first));
         match written {
             Ok(None) => claims.wrote(&dest, src),
             Ok(Some(nw)) => {
@@ -797,7 +773,7 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::publish::NotWrittenReason;
+    use engine::publish::{NotWrittenReason, Observation};
 
     /// Catches the plain join: a texture path from a NIF (`..`, a drive, a trailing dot, a device name) must not
     /// leave `--out`.
@@ -1152,7 +1128,7 @@ mod tests {
         let dest = d.path().join("wall_uvmask.png");
         let q = dest.clone();
         let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
-        let r = write_mask(&dest, b"mask", false, Observation::Absent).unwrap();
+        let r = crate::dilate::write_output(&dest, b"mask", false, Observation::Absent).unwrap();
         assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
         assert_eq!(std::fs::read(&dest).unwrap(), b"late");
     }
