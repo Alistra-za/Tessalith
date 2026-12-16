@@ -46,8 +46,10 @@ fn idle(m: &mut AppModel) {
     assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
-/// The texture's own `encoder.perceptual` and `encoder.bc7_weights`.
-fn own(m: &AppModel, key: &str) -> (Option<Value>, Option<Value>) {
+/// A texture's own `encoder.perceptual` and `encoder.bc7_weights`.
+type Own = (Option<Value>, Option<Value>);
+
+fn own(m: &AppModel, key: &str) -> Own {
     let p = m.project.as_ref().unwrap();
     (
         p.file_value(key, "encoder.perceptual"),
@@ -427,7 +429,7 @@ fn bulk_and_copy_handle_both_fields() {
 fn a_newer_weighting_pick_wins_over_one_that_waits() {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};
     type Newer = fn(&mut AppModel);
-    let rows: [(&str, Newer, (Option<Value>, Option<Value>), Bc7Weights); 3] = [
+    let rows: [(&str, Newer, Own, Bc7Weights); 3] = [
         (
             "another pick",
             |m| m.set_field(ROCK, WEIGHTING, json!("alpha4")),

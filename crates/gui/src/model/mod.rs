@@ -1285,10 +1285,9 @@ pub struct AppModel {
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::actions::keys`.
     pub after_commit: Vec<AfterCommit>,
-    /// Note FC8 (CP10, NF4): the follow-ups queued for the settled plan, each with the history merge key of the step
-    /// that queued it (`history::Follow`): a weighting pick whose own value may have hidden an inherited one, a Format
-    /// reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The settled plan completes them in
-    /// that step (`run_follow_ups`).
+    /// Note NF4: the follow-ups queued for the settled plan, each with the history merge key of the step that queued it
+    /// (`history::Follow`): a Format reset over an own BC1/BC3 weights pick, a preset switch's pins (Note NC5). The
+    /// settled plan completes them in that step (`run_follow_ups`).
     follow: Vec<(history::Follow, String)>,
     /// Note NC5: an earlier switch's unsettled pins, set aside by a later switch (`set_preset`) as `follow` holds them;
     /// an Undo back to that switch queues them again (`requeue_pins`).
