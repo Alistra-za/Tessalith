@@ -1162,6 +1162,133 @@ fn an_ev_run_copies_the_re_encoded_twin_as_before() {
     }
 }
 
+/// Both folders hold `cup`'s outputs after one Also export of the returned request.
+fn an_exported_cup(
+    overrides: &[&str],
+) -> (
+    tempfile::TempDir,
+    BatchRequest,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (d, m, loc) = project(cup);
+    let mut req = request(&m, &loc);
+    req.overrides
+        .extend(overrides.iter().map(|s| parse_set(s).unwrap()));
+    let s = also(req.clone(), &sp_for(&loc)).0.unwrap();
+    assert_eq!(s.copied, 2, "{s:#?}");
+    (d, req, loc.join("Mod PBR"), loc.join("Mod Vanilla"))
+}
+
+/// Appends `folder`'s record of `key` again after `f` changed it.
+fn rerecord(folder: &Path, key: &str, f: impl Fn(&mut ManifestRecord)) {
+    let mut rec: ManifestRecord = serde_json::from_value(record(folder, key).raw).unwrap();
+    f(&mut rec);
+    Manifest::at(folder).append(&rec).unwrap();
+}
+
+/// Note PC5: a twin with other bytes at the same size and time is copied again. Catches a copy judged by sources and
+/// file stamps alone.
+#[test]
+fn a_copy_of_a_rewritten_twin_is_copied_again() {
+    let (_d, req, pbr, van) = an_exported_cup(&[]);
+    let bytes = edit_in_place(&pbr.join(CUP));
+    let sha = engine::publish::sha256_hex(&bytes);
+    rerecord(&pbr, CUP, |r| r.output_sha256 = Some(sha.clone()));
+    assert_eq!(
+        record(&van, CUP).copied_from,
+        engine::policy::SourceStamp::of(&pbr.join(CUP)),
+        "the twin's stamp is the one the copy recorded"
+    );
+    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    assert_eq!(s.copied, 1, "cup only: {s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() == bytes);
+    assert_eq!(record(&van, CUP).output_sha256, Some(sha));
+}
+
+/// Note PC5: a BC7 copy whose record names another route than a copy made now is copied again, which corrects the
+/// record; the equal bytes are adopted. Catches a name that is not compared, or compared only by its revision.
+#[test]
+fn a_copy_with_another_encoder_name_is_copied_again() {
+    let (_d, req, pbr, van) = an_exported_cup(&[]);
+    let name = |folder: &Path| record(folder, CUP).raw["encoders"]["bc7e_fixes"].clone();
+    assert_eq!(name(&van), "bc7e-r1-std");
+    rerecord(&van, CUP, |r| {
+        r.encoders.bc7e_fixes = Some("bc7e-r1-nm".into())
+    });
+    let s = also(req.clone(), &sp_for(pbr.parent().unwrap())).0.unwrap();
+    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    assert_eq!(s.copied, 1, "cup only: {s:#?}");
+    assert_eq!(name(&van), "bc7e-r1-std");
+    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+    assert_eq!(s.copied, 0, "the corrected record is up to date: {s:#?}");
+}
+
+/// Note PC5, guard: what the two comparisons leave out keeps a copy up to date. Catches a twin without a hash read as
+/// changed, names compared with their digests (Note NL4), and a name compared on a format bc7e does not encode.
+#[test]
+fn a_copy_stays_up_to_date_without_a_hash_a_bare_name_or_bc7() {
+    for case in ["hashless twin", "digests", "bc1"] {
+        let bc1: &[&str] = &["file:**/cup.png.format=bc1"];
+        let (_d, req, pbr, van) = an_exported_cup(if case == "bc1" { bc1 } else { &[] });
+        let named = |folder: &Path, name: &str| {
+            rerecord(folder, CUP, |r| r.encoders.bc7e_fixes = Some(name.into()))
+        };
+        match case {
+            "hashless twin" => rerecord(&pbr, CUP, |r| r.output_sha256 = None),
+            "digests" => {
+                named(&pbr, "bc7e-r1-std@sha256:aa");
+                named(&van, "bc7e-r1-std@sha256:bb");
+            }
+            _ => named(&van, "0005-bc7e-fixes@sha256:aa"),
+        }
+        let before = record(&van, CUP).raw;
+        let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 0, "{case}: {s:#?}");
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!(
+            (s.copied, v.converted, v.up_to_date),
+            (0, 0, 2),
+            "{case}: {s:#?}"
+        );
+        assert_eq!(record(&van, CUP).raw, before, "{case}");
+    }
+}
+
+/// Note PC5: a copy of a twin kept only for a lower target is kept with it, on every run and under a covering `--ev`,
+/// which keeps the twin too. Catches the copy judged against the Vanilla profile, which encodes it at the lower effort.
+#[test]
+fn a_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
+    let mut seen = vec![];
+    for ev in [
+        engine::ev_scope::EvScope::Off,
+        engine::ev_scope::EvScope::All,
+    ] {
+        let (_d, mut req, pbr, van) = an_exported_cup(&[
+            "file:**/cup.png.subtype=generic_data",
+            "file:**/cup.png.encoder.effort=max",
+        ]);
+        let state =
+            || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
+        let before = state();
+        assert_eq!(before[1].1["profile"]["subtype"], "generic_data");
+        assert_eq!(before[1].1["profile"]["format"], "bc7");
+        req.overrides
+            .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+        req.ev = ev;
+        for _ in 0..2 {
+            let s = also(req.clone(), &sp_for(pbr.parent().unwrap())).0.unwrap();
+            let kept = [Phase::Pbr, Phase::Vanilla].map(|p| {
+                let b = phase(&s, p);
+                (b.converted, b.kept_older_encode, b.kept_lower_target)
+            });
+            seen.push((s.copied, kept, state() == before));
+        }
+    }
+    assert_eq!(seen, vec![(0, [(0, 0, 1); 2], true); 4]);
+}
+
 /// Note JA (TA25 kept): a PBR twin if-changed keeps, because an older encode version wrote it and the run has no
 /// `--ev`, is not copied; a Vanilla record that is not a copy of it (another hash, Note NS20) goes through the run's
 /// verdict on its own record instead.

@@ -640,7 +640,8 @@ pub struct Plan {
 }
 
 /// Note NS20: Vanilla output -> the `output_sha256` its PBR twin's record holds and the twin's job with that Vanilla
-/// output, for twins `if-changed` kept as an older encode. Only the engine can fill it.
+/// output, for twins `if-changed` kept as an older encode (a run without `--ev`) or for a lower target alone (Note PC5).
+/// Only the engine can fill it.
 #[derive(Default)]
 pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (String, ResolvedJob)>);
 

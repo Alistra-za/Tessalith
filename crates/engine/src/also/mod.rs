@@ -6,16 +6,16 @@ use crate::api::{
     EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
-use crate::config::{GraySource, Profile, RawMap, Subtype, Target};
+use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
 use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
-use crate::encode::a1_applies;
+use crate::encode::{a1_applies, route};
 use crate::ev_scope::EvScope;
 use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
 use crate::manifest::{
-    output_key, output_record, record_path, EncoderVersions, Manifest, ManifestEntry,
-    ManifestRecord, ManifestSpelling,
+    bc7e_fixes_route, output_key, output_record, record_path, EncoderVersions, Manifest,
+    ManifestEntry, ManifestRecord, ManifestSpelling,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
@@ -764,6 +764,15 @@ fn do_copies(
                             && e.copied_from.is_some()
                             && e.copied_from == SourceStamp::of(&c.twin_output)
                             && e.output_stamp == dest_stamp
+                            // Note PC5: a twin encoded again can keep its size and time, so the copy's record must
+                            // also hold the twin's hash and, on BC7, the encoder name a copy made now gets.
+                            && (c.twin.output_sha256.is_none()
+                                || e.output_sha256 == c.twin.output_sha256)
+                            && (job.profile.format != Format::Bc7
+                                || e.encoders.as_ref().is_some_and(|rec| {
+                                    bc7e_fixes_route(rec.bc7e_fixes.as_deref())
+                                        == Some(route(job).suffix())
+                                }))
                     }) =>
                 {
                     sum.up_to_date += 1;
@@ -882,7 +891,7 @@ fn do_copies(
         );
         // Note NL5: today's bare encoder names, `bc7e_fixes` for this job's route; the twin may carry 3.3 spellings.
         if let Some(serde_json::Value::Object(tags)) = fields.get_mut("encoders") {
-            let now = EncoderVersions::current(crate::encode::route(job));
+            let now = EncoderVersions::current(route(job));
             for (key, value) in [
                 ("bc7e_patch", now.bc7e_patch),
                 ("rgbcx_patch", now.rgbcx_patch),
@@ -1162,8 +1171,11 @@ fn run_phases(
     for j in &pbr_jobs {
         by_input.entry(j.input.as_path()).or_default().push(j);
     }
-    // Note NS20: only a plain `if-changed` run keeps older encodes, so only it can keep a copy of one.
-    let keeps_older = vreq.on_existing == OnExisting::IfChanged && vreq.ev == EvScope::Off;
+    // Notes NS20, PC5: only `if-changed` keeps a twin. A copy of an older encode is kept only without `--ev`; one of a
+    // twin kept for a lower target alone also under `--ev`, which keeps that twin.
+    let keeps_copy = |older_encode: bool| {
+        vreq.on_existing == OnExisting::IfChanged && (!older_encode || vreq.ev == EvScope::Off)
+    };
     // Note PB3: an unreadable manifest fails the phase here, as it would the run below. Read as empty, it would hide the
     // files Vanilla encoded itself.
     let van_manifest = Manifest::at(&vreq.output_root);
@@ -1212,22 +1224,17 @@ fn run_phases(
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record, which the run judges against the twin's job
-                // when it is already a copy of a kept older twin (Note NS20).
+                // when it is already a copy of a kept twin (Notes NS20, PC5).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                if let (
-                    true,
-                    Currency::Kept {
-                        older_encode: true, ..
-                    },
-                    Some(sha),
-                ) = (keeps_older, now, &e.output_sha256)
-                {
-                    let twin = ResolvedJob {
-                        output: j.output.clone(),
-                        ..(*t).clone()
-                    };
-                    let kept = &mut vplan.kept_twins.0;
-                    kept.insert(j.output.clone(), (sha.clone(), twin));
+                if let (Currency::Kept { older_encode, .. }, Some(sha)) = (now, &e.output_sha256) {
+                    if keeps_copy(older_encode) {
+                        let twin = ResolvedJob {
+                            output: j.output.clone(),
+                            ..(*t).clone()
+                        };
+                        let kept = &mut vplan.kept_twins.0;
+                        kept.insert(j.output.clone(), (sha.clone(), twin));
+                    }
                 }
                 (now == Currency::Current && !own_stands(&j)).then(|| Copy {
                     job: j.clone(),
