@@ -704,17 +704,19 @@ struct Copy {
 /// `publish` replaces it only when it was present then and the copy's own record, or the scope, makes it ours: a file
 /// kept is listed in `sum.not_written` (and counted in `sum.skipped`), and the caller carries the list into the
 /// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
-/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published.
+/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published. `existing` is the
+/// reading of the records the copies were chosen by: a newer one could vouch for a file chosen without it (Note PB3).
 fn do_copies(
     copies: &[Copy],
+    existing: &BTreeMap<String, ManifestEntry>,
     req: &BatchRequest,
     rep: &Reporter,
     cancel: &CancelToken,
     sum: &mut BatchSummary,
 ) -> u32 {
     let root = &req.output_root;
+    crate::publish::before_copies(root);
     let manifest = Manifest::at(root);
-    let existing = manifest.read().unwrap_or_default();
     let mut copied = 0;
     for c in copies {
         let job = &c.job;
@@ -729,7 +731,7 @@ fn do_copies(
             sum.cancelled.push(job.input.clone());
             continue;
         }
-        let mine = output_record(&existing, root, &job.output);
+        let mine = output_record(existing, root, &job.output);
         // The destination's one metadata call: what is there, and its stamp. Only `NotFound` is absent; a failed query
         // is unknown (FS-C10).
         let (presence, dest_stamp) = match std::fs::metadata(&job.output) {
@@ -1162,15 +1164,22 @@ fn run_phases(
     }
     // Note NS20: only a plain `if-changed` run keeps older encodes, so only it can keep a copy of one.
     let keeps_older = vreq.on_existing == OnExisting::IfChanged && vreq.ev == EvScope::Off;
-    let own_records = (vreq.on_existing == OnExisting::IfChanged)
-        .then(|| Manifest::at(&vreq.output_root).read().unwrap_or_default());
+    // Note PB3: an unreadable manifest fails the phase here, as it would the run below. Read as empty, it would hide the
+    // files Vanilla encoded itself.
+    let van_manifest = Manifest::at(&vreq.output_root);
+    let van_records = match van_manifest.read() {
+        Ok(r) => r,
+        Err(e) => {
+            let e = format!("manifest {}: {e}", van_manifest.path().display());
+            failed(&mut s, Phase::Vanilla, EngineError::Fatal(e), &[]);
+            return Ok(s);
+        }
+    };
     // Note PB3: a file Vanilla encoded itself (its record is no copy) is the run's to judge while `if-changed` would keep
     // it. The run asks again, with ownership (Notes LY, NS20), so this decides only that the twin does not replace it.
     let own_stands = |j: &ResolvedJob| {
-        own_records
-            .as_ref()
-            .and_then(|r| output_record(r, &vreq.output_root, &j.output))
-            .is_some_and(|e| {
+        vreq.on_existing == OnExisting::IfChanged
+            && output_record(&van_records, &vreq.output_root, &j.output).is_some_and(|e| {
                 e.copied_from.is_none()
                     && matches!(
                         currency(e, j, &encoders, &bc6h, ev_covers(&vreq, e, j)),
@@ -1235,7 +1244,7 @@ fn run_phases(
     // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();
-    s.copied = do_copies(&copies, &vreq, &vrep, cancel, &mut vsum);
+    s.copied = do_copies(&copies, &van_records, &vreq, &vrep, cancel, &mut vsum);
     // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
     // then holds them, and `add` brings them into `vsum` once; when the run fails they come back, and the phase's
     // failure event lists them instead of a `batch_done`.

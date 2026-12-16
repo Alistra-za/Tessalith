@@ -784,12 +784,11 @@ fn a_current_independent_vanilla_encode_is_not_replaced_by_the_twin() {
         }
         let state = || (std::fs::read(van.join(CUP)).unwrap(), record(&van, CUP).raw);
         let before = state();
-        let s = also(
+        let (s, ev) = also(
             at_effort(request(&m, &loc), now),
             &spec(&loc, &[AlsoTarget::Vanilla]),
-        )
-        .0
-        .unwrap();
+        );
+        let s = s.unwrap();
         let case = format!("{own} {now} {aged}: {s:#?}");
         assert_eq!(phase(&s, Phase::Pbr).converted, 2, "{case}");
         if own != now {
@@ -807,7 +806,94 @@ fn a_current_independent_vanilla_encode_is_not_replaced_by_the_twin() {
             (u32::from(own != now), u32::from(aged)),
             "{case}"
         );
+        // Both files end as up to date in the run, `cup` with the reason it is kept.
+        assert_eq!(v.up_to_date, 2, "{case}");
+        let ended = |key: &str| -> Vec<&str> {
+            let key = format!("Mod Vanilla/{key}");
+            ev.iter()
+                .filter(|e| e.job.as_deref() == Some(&key))
+                .filter_map(|e| match &e.kind {
+                    EventKind::FileSkipped {
+                        kind: SkipKind::UpToDate,
+                        reason,
+                        ..
+                    } => Some(reason.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let why = match (own != now, aged) {
+            (true, _) => "kept: encoded at a higher quality target",
+            (_, true) => "kept: written by an older encode version (--ev re-encodes it)",
+            _ => "up to date",
+        };
+        assert_eq!(ended(CUP), [why], "{case}");
+        assert_eq!(ended(CUP_N), ["up to date"], "{case}");
     }
+}
+
+/// An Also export at a low effort over a Vanilla folder with an independent max encode, whose manifest is away when the
+/// export chooses its copies and back when the copies start. `as_folder`: a folder stands in its place, so it cannot be
+/// read; otherwise it is missing. Asserts that `cup` was not replaced.
+fn also_with_the_manifest_away(
+    as_folder: bool,
+) -> (tempfile::TempDir, std::path::PathBuf, AlsoSummary) {
+    let (d, m, loc) = project(cup);
+    let van = loc.join("Mod Vanilla");
+    export_vanilla_alone(&m, &loc, "max");
+    let before = std::fs::read(van.join(CUP)).unwrap();
+    let manifest = Manifest::at(&van).path().to_path_buf();
+    let aside = loc.join("manifest.aside");
+    std::fs::rename(&manifest, &aside).unwrap();
+    if as_folder {
+        std::fs::create_dir(&manifest).unwrap();
+    }
+    let _hook = engine::publish::on_before_copies(&van, move || {
+        if as_folder {
+            std::fs::remove_dir(&manifest).unwrap();
+        }
+        std::fs::rename(&aside, &manifest).unwrap();
+    });
+    let s = also(
+        at_effort(request(&m, &loc), "ultrafast"),
+        &spec(&loc, &[AlsoTarget::Vanilla]),
+    )
+    .0
+    .unwrap();
+    assert!(
+        std::fs::read(van.join(CUP)).unwrap() == before,
+        "the independent file was replaced: {s:#?}"
+    );
+    (d, van, s)
+}
+
+/// Note PB3: a Vanilla manifest that cannot be read fails the phase, as it fails a run. Catches it read as empty, which
+/// makes a copy of every job, and read again for the copies, whose record then lets them replace the file.
+#[test]
+fn an_unreadable_vanilla_manifest_fails_the_phase() {
+    let (_d, _, s) = also_with_the_manifest_away(true);
+    let (phase, text, _) = s.error.as_ref().expect("the phase fails");
+    assert_eq!(*phase, Phase::Vanilla);
+    assert!(text.contains("manifest.jsonl"), "{text}");
+    assert_ne!(s.exit_code(), 0);
+    assert_eq!(s.copied, 0, "{s:#?}");
+}
+
+/// Note PB3: records that another window writes after the copies are chosen do not vouch for its files: `cup` is kept and
+/// listed as a file this export has no record of. (`cup_n` holds the twin's bytes already, so it is adopted, Note LY.)
+/// Catches a second reading of the manifest for the copies.
+#[test]
+fn a_record_that_appears_before_the_copies_does_not_let_them_replace_its_file() {
+    let (_d, van, s) = also_with_the_manifest_away(false);
+    assert!(s.error.is_none(), "{s:#?}");
+    let kept: Vec<_> = phase(&s, Phase::Vanilla)
+        .not_written
+        .iter()
+        .map(|n| (n.path.clone(), n.reason.to_string()))
+        .collect();
+    let why = engine::publish::NotWrittenReason::Unrecorded.to_string();
+    assert_eq!(kept, [(van.join(CUP), why)]);
+    assert!(record(&van, CUP).copied_from.is_none());
 }
 
 /// Note PB3: an independent Vanilla file whose own verdict is stale is copied over as before. Catches every independent
