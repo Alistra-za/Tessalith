@@ -2824,7 +2824,39 @@ fn floors_follow_their_job() {
     .collect::<std::collections::BTreeSet<_>>()
     .into_iter()
     .collect();
-    let blocks: Vec<_> = seeds.iter().map(|&s| generated_peak(s)).collect();
+    let mut blocks: Vec<_> = seeds.iter().map(|&s| generated_peak(s)).collect();
+    // One bright texel puts a texel into a block's guard mask; the smooth sources have none.
+    let spiky: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, &b)| {
+            let mut b = b;
+            b.src[i % 16] = [0x5a00; 3];
+            b
+        })
+        .collect();
+    blocks.extend(spiky);
+    // The guard fixtures: blocks whose moves the guard refuses at a qualifying texel, so a wrong mask or wrong floors
+    // admit a move.
+    let guarded = hdr_cases()
+        .into_iter()
+        .chain(trial_repick_hdr_cases())
+        .filter(|c| {
+            [
+                "qualifying_",
+                "nonqualifying_",
+                "original_block_peak",
+                "trial_guard",
+                "trial_unity_guard",
+            ]
+            .iter()
+            .any(|p| c.name.starts_with(p))
+        })
+        .map(|c| PeakBlock {
+            base: c.base,
+            src: c.src,
+        });
+    blocks.extend(guarded);
     let band = PeakBand::own_peak(blocks);
     let floors: std::collections::BTreeSet<_> = band
         .blocks
@@ -2837,6 +2869,32 @@ fn floors_follow_their_job() {
         })
         .collect();
     assert!(floors.len() >= 15, "{} floors", floors.len());
+    // Blocks of one shape key differ in their mask, so a job that read the mask of the block at its place in the list
+    // would be told.
+    let as_blocks: Vec<_> = band
+        .blocks
+        .iter()
+        .map(|b| Block {
+            base: b.base,
+            src: b.src,
+            qmask: peak_qmask(&b.src),
+            keep: false,
+        })
+        .collect();
+    let target = paths().next().expect("a path");
+    let jobs = polish_jobs_on(Route::Peak, &as_blocks, &every(as_blocks.len()), target);
+    let mut masks = std::collections::BTreeMap::<(u8, u8), std::collections::BTreeSet<u16>>::new();
+    for j in &jobs {
+        masks
+            .entry((j.regions, j.part))
+            .or_default()
+            .insert(as_blocks[j.block as usize].qmask);
+    }
+    assert!(
+        masks.values().any(|m| m.len() >= 2),
+        "no shape key holds blocks of two masks: {masks:?}, masks {:?}",
+        as_blocks.iter().map(|b| b.qmask).collect::<Vec<_>>()
+    );
     check_peak_items(
         "floors",
         &[band],

@@ -410,7 +410,7 @@ pub struct Bc6hPolishJob {
     pub block: u32,
     /// The seed's place among the block's chosen ones, least error first.
     pub rank: u8,
-    /// Its seed slot (`rrefine::bc6h::oracle::chosen_seeds`).
+    /// Its seed slot (`rrefine::bc6h::oracle::chosen_seeds` on the value route, `chosen_seeds_hdr` on the peak route).
     pub slot: u8,
     pub regions: u8,
     pub part: u8,
