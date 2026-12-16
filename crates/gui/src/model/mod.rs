@@ -877,11 +877,29 @@ struct BatchOnce {
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
+    /// How many follow-ups waited when the batch began: those are older than its own.
+    older_follow: usize,
+    /// The textures, by lower-cased key, whose older weighting picks leave the queue with the batch (Note PB6).
+    overridden: HashSet<String>,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FOLLOW_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many waiting follow-ups this thread has compared with a newer choice.
+#[cfg(feature = "test-hooks")]
+pub fn follow_probes() -> usize {
+    FOLLOW_PROBES.with(std::cell::Cell::get)
+}
+
+/// Whether `f` is a waiting weighting pick of a texture `is` takes, by its lower-cased key.
+fn waiting_weighting(f: &history::Follow, is: impl Fn(&str) -> bool) -> bool {
+    #[cfg(feature = "test-hooks")]
+    FOLLOW_PROBES.with(|c| c.set(c.get() + 1));
+    matches!(f, history::Follow::Weighting { key, .. } if is(&key.to_lowercase()))
 }
 
 /// Tests (Note PB7): how many files' metadata the source check has read on this thread.
@@ -3979,6 +3997,8 @@ impl AppModel {
             landed: Default::default(),
             views: Default::default(),
             gone_dropped: false,
+            older_follow: self.follow.len(),
+            overridden: HashSet::new(),
         });
         if let Some(p) = self.project.as_mut() {
             p.hold();
@@ -4015,7 +4035,13 @@ impl AppModel {
     }
 
     fn release_batch(&mut self) {
-        self.batch_once = None;
+        if let Some(once) = (self.batch_once.take()).filter(|o| !o.overridden.is_empty()) {
+            let mut n = 0;
+            self.follow.retain(|(f, _)| {
+                n += 1;
+                n > once.older_follow || !waiting_weighting(f, |k| once.overridden.contains(k))
+            });
+        }
         if let Some(p) = self.project.as_mut() {
             p.release();
         }
@@ -5829,14 +5855,17 @@ impl AppModel {
     }
 
     /// Texture `key`'s weighting picks that wait for the full plan, taken off the queue: the user has since set the row
-    /// otherwise, and the last choice wins (Note PB6). Their steps keep them, for a Redo.
+    /// otherwise, and the last choice wins (Note PB6). Their steps keep them, for a Redo. In a batch they leave once, at
+    /// its end, and none is returned.
     pub(super) fn take_weighting(&mut self, key: &str) -> Vec<(history::Follow, String)> {
         let folded = key.to_lowercase();
+        if let Some(once) = &mut self.batch_once {
+            once.overridden.insert(folded);
+            return vec![];
+        }
         let (older, rest) = std::mem::take(&mut self.follow)
             .into_iter()
-            .partition(|(f, _)| {
-                matches!(f, history::Follow::Weighting { key, .. } if key.to_lowercase() == folded)
-            });
+            .partition(|(f, _)| waiting_weighting(f, |k| k == folded));
         self.follow = rest;
         older
     }
@@ -6628,7 +6657,11 @@ impl AppModel {
                 })
             };
             let was = own_pair(self);
-            let older = self.take_weighting(item_key);
+            let older = if self.batch {
+                vec![]
+            } else {
+                self.take_weighting(item_key)
+            };
             if hides {
                 let pick = history::Follow::Weighting {
                     key: item_key.to_string(),
@@ -6652,6 +6685,8 @@ impl AppModel {
             }
             if own_pair(self) == was {
                 self.follow.extend(older);
+            } else if self.batch {
+                self.take_weighting(item_key);
             }
             return;
         }

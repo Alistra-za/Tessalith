@@ -1559,3 +1559,81 @@ fn a_bulk_write_of_equal_values_compares_the_text_once() {
         assert_eq!((p.is_dirty(), p.user_dirty()), (!saved, !saved));
     }
 }
+
+/// Notes PB5, PB6: a bulk weighting pick, and a newer one over picks that still wait for the full plan, look at each
+/// waiting pick a fixed number of times, not once per texture. The newer pick wins on every texture, and Reset all
+/// settings leaves none waiting.
+#[test]
+fn a_bulk_weighting_pick_reads_the_waiting_ones_once() {
+    use sdc_gui::{model::follow_probes, worker::WorkerMsg};
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, keys) = bulk_project(
+            d.path(),
+            n,
+            "_d",
+            "[defaults]\nformat = \"bc7\"\nencoder.bc7_weights = \"alpha8\"\n",
+            Keyed::None,
+        );
+        const ROW: &str = "encoder.bc7_weights";
+        let set = |m: &mut AppModel, v: &str| {
+            let before = follow_probes();
+            m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!(v)));
+            follow_probes() - before
+        };
+        let own = |m: &AppModel| {
+            let p = m.project.as_ref().unwrap();
+            let mut all: Vec<_> = keys.iter().map(|k| p.file_value(k, ROW)).collect();
+            all.dedup();
+            all
+        };
+        let mut waits = |m: &mut AppModel| {
+            set(m, "alpha16");
+            idle(m);
+            m.hold_plan_results = true;
+            let first = set(m, "linear");
+            // Only the partial plan lands: the picks wait for the full one.
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while m.plan_wait() {
+                assert!(std::time::Instant::now() < end, "no partial plan");
+                m.poll();
+                for x in m.take_held() {
+                    if matches!(x, WorkerMsg::Partial { .. }) {
+                        m.handle_held(x);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            first
+        };
+        let settle = |m: &mut AppModel| {
+            m.hold_plan_results = false;
+            m.take_held();
+            m.replan();
+            idle(m);
+        };
+        let first = waits(&mut m);
+        let newer = set(&mut m, "alpha4");
+        settle(&mut m);
+        assert_eq!(own(&m), [Some(json!("alpha4"))], "{n}");
+        waits(&mut m);
+        let before = follow_probes();
+        m.reset_all_settings(&keys);
+        let reset = follow_probes() - before;
+        settle(&mut m);
+        assert_eq!(own(&m), [None], "{n}");
+        [first, newer, reset]
+    };
+    let (few, many) = (run(40), run(400));
+    println!("40 {few:?}, 400 {many:?}");
+    for (what, i) in [("pick", 0), ("newer pick", 1), ("reset all", 2)] {
+        assert!(
+            few[i] <= 2 * 40 && many[i] <= 2 * 400,
+            "{what}: {few:?}, {many:?}"
+        );
+    }
+    assert!(
+        many[1] >= 400 && many[2] >= 400,
+        "fixture: picks wait: {many:?}"
+    );
+}
