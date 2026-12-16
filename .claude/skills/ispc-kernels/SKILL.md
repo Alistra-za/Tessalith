@@ -27,7 +27,7 @@ Every layer names the export, and each must agree:
 2. `crates/encoders-sys/build.rs`: the name in `per_target`, which checks the dispatcher object and each target object for it.
 3. `crates/encoders-sys/shim/sdc_shim.cpp`: the per-target declarations (the `_sse2` and `_avx2` names), a C function whose `switch (target)` sends 0 to SSE2, 3 to AVX2 and anything else to ISPC's dispatcher (`IspcTarget` numbers, JB3), and a `static_assert` of each struct the Rust side mirrors (size and offsets, as for `bc6h_refine_probe`).
 4. `crates/encoders-sys/src/ffi.rs` and the safe wrapper beside the format's code (`src/bc6h.rs` for BC6H). The wrapper refuses bad buffer shapes before the call (`a_width_not_a_multiple_of_4_is_refused`, `a_short_band_is_refused` in `tests/bc6h_refine.rs`).
-5. A test that calls it on each path, and a stack check with the production items when the export keeps large arrays per lane: the refine's AVX-512 frame is 354,104 bytes inside a Rayon worker's 2 MiB stack (NN1), and `a_repick_band_runs_on_a_rayon_worker` runs the production re-pick on both routes.
+5. A test that calls it on each path, and a stack check with the production items when the export keeps large arrays per lane: the refine's deepest AVX-512 chain is 338,384 bytes (limit 393,216; PC1) inside a Rayon worker's 2 MiB stack (NN1), and `a_repick_band_runs_on_a_rayon_worker` runs the production re-pick on both routes.
 
 ## Exactness
 
