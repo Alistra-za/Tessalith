@@ -2617,6 +2617,70 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
     }
 }
 
+/// Note PC4 and the fast re-plan's rule (CODING_STANDARDS B3b): removing a varying alpha gives a Max data map the signed
+/// route, and its open preview's encode goes stale, after the partial plan on its own and after the full plan on its
+/// own. Catches a plan that keeps the opacity of the plan before, or leaves the open preview as it was.
+#[test]
+fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
+    use engine::encode::{route, Bc7Route};
+    use sdc_gui::model::preview::EncodedState;
+    const MAP: &str = "landscape/map.png";
+    let seen = |m: &AppModel| {
+        let job = m.item(MAP).unwrap().job.as_ref().unwrap();
+        (
+            route(job),
+            matches!(m.preview.encoded, EncodedState::Stale(_)),
+        )
+    };
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 4) as u8, 90, (40 + 2 * x) as u8])
+        })
+        .save(root.join(MAP))
+        .unwrap();
+        let mut m = fresh(d.path(), root);
+        m.edit_docs("A Max data map", None, true, |p, _| {
+            p.set_file_value(MAP, "subtype", &json!("generic_data"));
+            p.set_file_value(MAP, "encoder.effort", &json!("max"));
+            p.set_file_value(MAP, "alpha.policy", &json!("data"));
+        });
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.expand(MAP);
+        m.encode_now();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
+        assert_eq!(seen(&m), (Bc7Route::Std, false), "premise");
+        m.hold_plan_results = true;
+        m.edit_docs("Remove alpha", None, true, |p, _| {
+            p.set_file_value(MAP, "alpha.policy", &json!("remove"));
+        });
+        let (partials, full) = collect(&mut m, 1, 1);
+        let want = (Bc7Route::PdmSigned, true);
+        if partial_first {
+            deliver(&mut m, partials);
+            assert_eq!(seen(&m), want, "after the partial plan alone");
+            finish(&mut m, full);
+        } else {
+            deliver(&mut m, full);
+            // Under load the first full plan can land stale, as above: deliver full plans until one lands.
+            let end = Instant::now() + Duration::from_secs(60);
+            while seen(&m).0 != want.0 {
+                assert!(Instant::now() < end, "no full plan landed the edit");
+                m.poll();
+                let more = m.take_held().into_iter().filter(|x| !is_partial(x));
+                let more: Vec<_> = more.collect();
+                deliver(&mut m, more);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(seen(&m), want, "after the full plan alone");
+            finish(&mut m, partials);
+        }
+        assert_eq!(seen(&m), want, "settled");
+    }
+}
+
 #[test]
 fn either_plan_keeps_marked_storage_and_the_authored_landscape_pin() {
     use super::bc3_as_bc1::{opened as open_landscape, ROCK as LANDSCAPE};

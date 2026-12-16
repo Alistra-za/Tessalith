@@ -791,7 +791,14 @@ fn max_data_maps_with_surely_opaque_alpha_take_the_signed_estimate() {
         &'a [&'a str],
         AlphaPolicy,
     );
-    let rows: [Row; 13] = [
+    // Planned first on a stand-in whose alpha is 0.5: its own 255 is seen only in the assembled image.
+    let solid_specular = |p: &Path| {
+        pack_sources(p);
+        ImageBuffer::from_fn(64, 64, |x, y| Luma([solid(x, y)]))
+            .save(p.with_file_name("x_specular.png"))
+            .unwrap()
+    };
+    let rows: [Row; 14] = [
         (
             "rmaos RGB",
             PNG,
@@ -819,6 +826,13 @@ fn max_data_maps_with_surely_opaque_alpha_take_the_signed_estimate() {
             Box::new(pack_sources),
             &[],
             Remove,
+        ),
+        (
+            "rmaos packed, 255 specular",
+            "textures/a/x_roughness.png",
+            Box::new(solid_specular),
+            &[KEEP],
+            Data,
         ),
         (
             "rmaos varying, removed",
@@ -1206,8 +1220,49 @@ fn previewed(c: &Converted, max_size: u32) -> Vec<Vec<u8>> {
         .levels
 }
 
-/// Guard (Note PC4, Note NR2): a job with an RDO level keeps today's route, in the export and in the preview that skips
-/// the RDO step. Mutation: drop the RDO condition of `signed`.
+/// `c`'s payloads as the RDO search leaves the stock encode of each level: its result where that shrinks the LZ4 frame,
+/// else the stock bytes. The search parameters are written out here for an opaque map.
+fn rdo_reference(c: &Converted) -> Vec<Vec<u8>> {
+    let p = &c.job.profile;
+    assert_eq!(p.alpha.policy, AlphaPolicy::Remove, "premise");
+    let exact = p.alpha.exact_opaque;
+    let spec = bcrdo::Spec {
+        format: bcrdo::Format::Bc7,
+        lambda: engine::rdo::lambda(p).unwrap().1,
+        opaque_alpha_min: Some(if exact { 255 } else { 254 }),
+        cut: None,
+        exact_mask: p.encoder.channel_guard.mask() | u8::from(exact) << 3,
+        exact_alpha: false,
+    };
+    let dds = engine::dds::read_dds(&c.dds).unwrap();
+    let header = c.dds.len() - dds.data.len();
+    let frame = |b: &[u8]| lz4f::compress_entry(b, &mut Vec::new()).unwrap();
+    let inputs = engine::encode::encoder_inputs_for_test(&c.job);
+    let stock = expected(&c.job, Call::Stock);
+    assert_eq!(stock.len(), dds.levels.len());
+    (stock.into_iter().zip(&inputs).zip(&dds.levels))
+        .map(|((stock, (w, h, input)), (_, _, range))| {
+            let EncoderInput::Ldr(px) = input else {
+                panic!("BC7 is LDR")
+            };
+            let place = bcrdo::Place {
+                offset: header + range.start,
+                independent: c.dds.len() > lz4f::INDEPENDENT_ABOVE,
+            };
+            let mut searched = stock.clone();
+            bcrdo::apply_level(&mut searched, px, *w, *h, place, &spec, &|| false).unwrap();
+            if frame(&searched) < frame(&stock) {
+                searched
+            } else {
+                stock
+            }
+        })
+        .collect()
+}
+
+/// Guard (Note PC4, Note NR2): a job with an RDO level keeps today's route, in the preview that skips the RDO step and in
+/// the export, which writes the stock encode after the RDO search. Mutations: drop the RDO condition of `signed`; skip
+/// the RDO step for these maps.
 #[test]
 fn an_rdo_level_keeps_the_stock_estimate() {
     for (subtype, name) in [(RMAOS, "bc7e-r1-pdm"), (DATA, "bc7e-r1-std")] {
@@ -1217,10 +1272,11 @@ fn an_rdo_level_keeps_the_stock_estimate() {
             let c = at_max(PNG, &rgb_map(64, 64), &[subtype, &rdo]);
             assert!(engine::rdo::class(&c.job.profile).is_some(), "{what}");
             assert_eq!(c.encoders["bc7e_fixes"], name, "{what}");
-            assert!(
-                previewed(&c, u32::MAX) == expected(&c.job, Call::Stock),
-                "{what}"
-            );
+            let stock = expected(&c.job, Call::Stock);
+            assert!(previewed(&c, u32::MAX) == stock, "{what}");
+            let searched = rdo_reference(&c);
+            assert_ne!(searched, stock, "{what}: the search changes the fixture");
+            assert!(payloads(&c.dds) == searched, "{what}: the export");
         }
     }
 }

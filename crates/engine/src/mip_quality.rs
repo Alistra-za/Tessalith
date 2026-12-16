@@ -1328,7 +1328,7 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
 }
 
 /// Note PC4: the rebuild takes the job's signed route, so it matches the written DDS, and it asks the prepared levels
-/// as the export does: one texel of a level it does not compare is no longer opaque, and it says so.
+/// as the export does: one texel of any level is no longer opaque, and both say so. Catches a check of mip 0 alone.
 #[test]
 fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
     let dir = tempfile::tempdir().unwrap();
@@ -1368,20 +1368,36 @@ fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
         "the fixture tells the routes apart on a level the rebuild compares"
     );
 
-    let mut prep = prepared(&job);
-    let EncoderInput::Ldr(px) = &mut prep.inputs[0] else {
-        panic!("expected LDR")
-    };
-    px[9][3] = 254;
     let key = output_key(&out, &job.output);
     let records = Manifest::at(&out).read().unwrap();
     let record = output_record(&records, &out, &job.output).unwrap();
-    let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
-    assert!(
-        row.to_string()
-            .contains("source changed since planning; save it again and re-run"),
-        "{row}"
-    );
+    let changed = "source changed since planning; save it again and re-run";
+    for level in [0, 2] {
+        let mut prep = prepared(&job);
+        let EncoderInput::Ldr(px) = &mut prep.inputs[level] else {
+            panic!("expected LDR")
+        };
+        px[9][3] = 254;
+        let (cancel, rep) = (CancelToken::default(), reporter());
+        let route = crate::encode::route(&job);
+        let export = crate::pipeline::encode_levels(
+            &prep,
+            &job.profile,
+            route,
+            true,
+            &cancel,
+            &rep,
+            &key,
+            None,
+            None,
+        );
+        assert!(
+            matches!(&export, Err(FileError::Failed(_, e)) if e == changed),
+            "level {level}: the export's encode"
+        );
+        let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
+        assert!(row.to_string().contains(changed), "level {level}: {row}");
+    }
 }
 
 #[test]

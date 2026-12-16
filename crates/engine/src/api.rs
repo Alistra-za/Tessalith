@@ -10310,8 +10310,13 @@ mod tests {
                 |sets: &[&str], extra| a1_replan(dir.path(), &[sets, &[extra]].concat(), false).0;
             let mut uncovered = max_job.clone();
             uncovered.opaque_alpha = false;
-            let alpha16 = with(&max, "encoder.bc7_weights=alpha16");
-            let rdo = with(&max, "encoder.rdo=balanced");
+            let one_mip = with(&max, "mips.levels=none");
+            assert_eq!(crate::encode::route(&one_mip), Bc7Route::PdmSigned);
+            let balanced = [&max[..], &["encoder.rdo=balanced"]].concat();
+            let (_rdo_dir, rdo, rdo_rec) = a1_converted(&balanced, false);
+            assert_eq!(rdo_rec.rdo.as_deref(), Some(crate::rdo::RDO_ENCODE_ID));
+            let mut rdo_signed = rdo_rec.clone();
+            rdo_signed.encoders.as_mut().unwrap().bc7e_fixes = Some("bc7e-r2-pdm".into());
             assert_eq!(uncovered.profile, max_job.profile, "only the fact differs");
             assert_eq!(crate::encode::route(&uncovered).name(), old);
 
@@ -10374,8 +10379,9 @@ mod tests {
                     &uncovered,
                     [Current; 2],
                 ),
-                ("signed, an RDO level", max_rec.clone(), &rdo, [Stale; 2]),
-                ("another profile", max_rec.clone(), &alpha16, [Stale; 2]),
+                ("an RDO level", rdo_rec, &rdo, [Current; 2]),
+                ("signed, an RDO level", rdo_signed, &rdo, [Stale; 2]),
+                ("another profile", max_rec.clone(), &one_mip, [Stale; 2]),
                 ("r1-bogus", named("bc7e-r1-bogus"), &max_job, [Stale; 2]),
                 (
                     "r1-bogus, Default",
