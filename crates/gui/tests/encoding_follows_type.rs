@@ -737,3 +737,34 @@ fn reloading_only_the_sets_file_still_announces_a_new_set() {
         entry.action
     );
 }
+
+/// Notes NS12, BF, PB6: a file renamed only in case is the same texture, so its undone fix stays undone, also once
+/// nothing is left to Redo; a type that allows the pair, and back, still ends the hold. Catches a hold that misses the
+/// new spelling, and one that a new spelling makes last for ever.
+#[test]
+fn a_case_only_rename_keeps_an_undone_fix_undone() {
+    const RENAMED: &str = "landscape/Rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_with_an_invalid_pair(d.path());
+    m.undo();
+    let root = m.root.clone().unwrap();
+    std::fs::rename(root.join(HELD), root.join(RENAMED)).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item(RENAMED).is_some(), "premise: the new spelling");
+    let format = |m: &AppModel| m.project.as_ref().unwrap().file_value(RENAMED, "format");
+    assert_eq!(format(&m), Some(json!("bc7")), "no new fix");
+    assert!(m.can_redo(), "the fix is still on Redo");
+    m.set_field(OTHER, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    assert!(!m.can_redo());
+    m.replan();
+    idle(&mut m);
+    assert_eq!(format(&m), Some(json!("bc7")), "still held");
+    m.set_field(RENAMED, "subtype", json!("complex_grass"));
+    idle(&mut m);
+    assert!(m.history.follow_held.is_empty(), "another type ends it");
+    m.set_field(RENAMED, "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(format(&m), None, "a new judgement is fixed");
+}

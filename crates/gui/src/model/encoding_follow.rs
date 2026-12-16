@@ -8,7 +8,8 @@ use crate::project::ProjectDoc;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use std::collections::HashMap;
 
-/// Note NS12: what a fix judged, for the hold: a texture's key, resolved sub-type and requested pair.
+/// Note NS12: what a fix judged, for the hold: a texture's key, lower-cased as `[files]` keys compare (Note BF), its
+/// resolved sub-type and its requested pair.
 pub type Judged = (String, Subtype, (Format, ColorTag));
 
 /// What a cleanup did, waiting for the plan that shows the new formats.
@@ -138,7 +139,7 @@ impl AppModel {
             if list.is_empty() || list.contains(&e) {
                 continue;
             }
-            let judged = (i.key.clone(), st, e);
+            let judged = (i.key.to_lowercase(), st, e);
             if self.history.follow_held.contains(&judged) {
                 continue;
             }
@@ -185,13 +186,15 @@ impl AppModel {
         // Note NS12: with nothing left to Redo, a hold whose texture has another type or pair is spent. A texture with no
         // job (its file cannot be read now) has neither, so its hold stays.
         if self.history.redo.is_empty() && !self.history.follow_held.is_empty() {
-            let mut held = std::mem::take(&mut self.history.follow_held);
-            held.retain(|(k, st, pair)| {
-                self.item(k)
-                    .and_then(|i| i.job.as_ref())
-                    .is_none_or(|j| j.profile.subtype == *st && requested_pair(&j.profile) == *pair)
-            });
-            self.history.follow_held = held;
+            let mut now: HashMap<String, Vec<_>> = HashMap::new();
+            for i in &self.items {
+                if let Some(j) = &i.job {
+                    let judged = (j.profile.subtype, requested_pair(&j.profile));
+                    now.entry(i.key.to_lowercase()).or_default().push(judged);
+                }
+            }
+            let held = &mut self.history.follow_held;
+            held.retain(|(k, st, pair)| now.get(k).is_none_or(|l| l.contains(&(*st, *pair))));
         }
         let fixes = match self.project.as_ref().filter(|p| !p.read_only()) {
             Some(doc) if round <= 2 => self.format_fixes(doc, &base, prev.as_ref(), round),
