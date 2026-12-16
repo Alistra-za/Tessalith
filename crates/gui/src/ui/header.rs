@@ -595,10 +595,7 @@ fn also_items(
         let why = also::tick_off(model, on, busy);
         let mut now = on;
         let r = ui.add_enabled(why.is_none(), egui::Checkbox::new(&mut now, text));
-        let r = match &why {
-            Some(w) => r.on_disabled_hover_text(w),
-            None => r.on_hover_text(hover),
-        };
+        let r = super::off_or_tip(r, why.as_deref(), hover);
         if r.changed() {
             out = Some((t, now));
         }
@@ -1074,10 +1071,7 @@ fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: O
     let r = super::path_picker::menu(ui, &text, |ui| {
         let off = export_folder_off(model);
         let r = ui.add_enabled(off.is_none(), egui::Button::new("Choose export folder…"));
-        let r = match off {
-            Some(why) => r.on_disabled_hover_text(why),
-            None => r.on_hover_text("Choose where converted textures are written"),
-        };
+        let r = super::off_or_tip(r, off, "Choose where converted textures are written");
         choose = r.clicked();
         // A2: stat only while the menu is open.
         let state = model.export_folder_state();

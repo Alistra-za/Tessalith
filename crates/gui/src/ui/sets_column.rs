@@ -1164,10 +1164,7 @@ fn member_acts(
             if remove {
                 let off = model.sets_read_only_reason();
                 let b = ui.add_enabled(off.is_none(), egui::Button::new("Remove from set"));
-                let b = match &off {
-                    Some(why) => b.on_disabled_hover_text(why.as_str()),
-                    None => b,
-                };
+                let b = super::off_hover(b, off.as_deref());
                 if b.clicked() {
                     acts.push(Act::RemoveMember(v.id.clone(), mk.to_string()));
                     ui.close();
@@ -3994,10 +3991,7 @@ fn menu(
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
             let off = model.reveal_problem(mk);
             let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
-            let r = match &off {
-                Some(why) => r.on_disabled_hover_text(why),
-                None => r,
-            };
+            let r = super::off_hover(r, off.as_deref());
             if r.clicked() {
                 acts.push(Act::Bulk(MenuAction::ShowInExplorer(mk.clone())));
                 ui.close();
@@ -4800,10 +4794,7 @@ fn target_row(
             resp
         })
         .inner;
-    match why {
-        Some(w) => resp.on_disabled_hover_text(w),
-        None => resp,
-    }
+    super::off_hover(resp, why)
 }
 
 const TARGET_ROW: &str = "Target mod (read only; Export writes to the export folder)";

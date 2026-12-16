@@ -97,10 +97,7 @@ pub(crate) fn fills_job(h: &HelperReport, tails: Tails, style: &egui::Style) -> 
 
 /// The read-only reason on a disabled control's hover.
 fn why(r: egui::Response, ro: &Option<String>) -> egui::Response {
-    match ro {
-        Some(w) => r.on_disabled_hover_text(w),
-        None => r,
-    }
+    super::off_hover(r, ro.as_deref())
 }
 
 /// A combo in an exact-width (`w`) slot; `f` draws the options. Returns its response.

@@ -1380,10 +1380,7 @@ pub(super) fn group_submenu(
             crate::look::menu_button_036(ui, &head.label, |ui| {
                 for l in items {
                     let r = ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
-                    let r = match &l.disabled {
-                        Some(why) => r.on_disabled_hover_text(why),
-                        None => r,
-                    };
+                    let r = super::off_hover(r, l.disabled.as_deref());
                     if r.clicked() {
                         picked = Some(l.action.clone());
                         ui.close();
@@ -1392,11 +1389,7 @@ pub(super) fn group_submenu(
             })
         })
         .response;
-    let r = match &head.disabled {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r,
-    };
-    (r, picked)
+    (super::off_hover(r, head.disabled.as_deref()), picked)
 }
 
 /// F3a D4: a right-click menu drawn from `entries` under its count title; the members-of-kind entries go in a
@@ -1445,10 +1438,7 @@ pub(super) fn bulk_menu(
                         for l in &links {
                             let r =
                                 ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
-                            let r = match &l.disabled {
-                                Some(why) => r.on_disabled_hover_text(why),
-                                None => r,
-                            };
+                            let r = super::off_hover(r, l.disabled.as_deref());
                             if r.clicked() {
                                 picked = Some(l.action.clone());
                                 ui.close();

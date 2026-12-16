@@ -103,10 +103,7 @@ fn undecided_card(
             .then(|| "Pick a type from the list first".to_string())
     });
     let r = ui.add_enabled(off.is_none(), egui::Button::new(format!("Apply to {n}")));
-    let r = match &off {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r,
-    };
+    let r = super::off_hover(r, off.as_deref());
     let act = (r.clicked() && off.is_none())
         .then_some(chosen)
         .flatten()
@@ -148,10 +145,7 @@ fn reencode_row(
             .on_hover_text(
                 "Decode them and encode them again with this project's settings. Block-compressed files lose some quality.",
             );
-        let r = match &off {
-            Some(why) => r.on_disabled_hover_text(why),
-            None => r,
-        };
+        let r = super::off_hover(r, off.as_deref());
         if r.clicked() {
             acts.push(Act::Reencode(ok.clone()));
         }
