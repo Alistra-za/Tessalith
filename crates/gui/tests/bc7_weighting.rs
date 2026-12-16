@@ -749,7 +749,7 @@ fn every_pick_under_data_alpha_survives_the_alpha_changing() {
         assert_eq!(encode_params(&m, LEAF), LINEAR, "premise: held back");
         m
     };
-    let rows: [(&str, Own, (bool, Option<Bc7Weights>)); 2] = [
+    let rows = [
         (
             "linear",
             (Some(json!(false)), Some(json!("linear"))),

@@ -706,12 +706,7 @@ fn bulk_and_copy_handle_both_fields() {
 /// and keeps meaning it once the alpha is blend.
 #[test]
 fn every_bc1_pick_under_data_alpha_survives_the_alpha_changing() {
-    let rows: [(
-        &str,
-        (Option<Value>, Option<Value>),
-        bool,
-        Option<Bc1Weights>,
-    ); 3] = [
+    let rows = [
         (
             "channel",
             (Some(json!(false)), Some(json!("channel"))),
