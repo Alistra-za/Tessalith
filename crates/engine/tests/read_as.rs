@@ -196,6 +196,31 @@ fn two_aliases_onto_one_name_refuse_the_second() {
     );
 }
 
+/// Pin of existing behaviour: a file already in the project holds its name even when its output name drops a suffix
+/// (`_basecolor`), so the alias is refused and the aliased file keeps its own name.
+#[test]
+fn an_alias_onto_a_file_whose_output_name_drops_a_suffix_is_refused() {
+    let d = fixture("[inputs.\"armor/other.png\"]\nas = \"armor/wall_basecolor.png\"\n");
+    rgb(
+        &d.path().join("in"),
+        "armor/wall_basecolor.png",
+        [10, 20, 30],
+    );
+    let (p, events) = plan_events(req(&d));
+    assert_eq!(warnings(&events, Code::InAliasInvalid).len(), 1);
+    job(&p, "out/armor/other.dds");
+}
+
+/// Pin of existing behaviour: only files hold names, so a folder named like the alias does not refuse it.
+#[test]
+fn a_folder_named_like_the_alias_is_not_a_collision() {
+    let d = fixture("[inputs.\"armor/other.png\"]\nas = \"armor/folder.png\"\n");
+    std::fs::create_dir_all(d.path().join("in/armor/folder.png")).unwrap();
+    let (p, events) = plan_events(req(&d));
+    assert!(warnings(&events, Code::InAliasInvalid).is_empty());
+    job(&p, "out/armor/folder.dds");
+}
+
 #[test]
 fn a_key_that_matches_no_file_is_stale() {
     let d = fixture("[inputs.\"armor/gone.png\"]\nas = \"armor/gone_n.png\"\n");
