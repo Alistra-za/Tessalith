@@ -35,15 +35,9 @@ fn req(d: &TempDir) -> BatchRequest {
     r
 }
 
-fn plan_events(req: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "t");
-    let p = Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events;
 
 fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")

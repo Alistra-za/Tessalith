@@ -270,15 +270,9 @@ fn put_dds(dir: &Path, name: &str) {
     std::fs::write(p, b"DDS not a real texture").unwrap();
 }
 
-fn plan_req(req: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "generated-files");
-    let p = Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan_req;
 
 fn replaced<'a>(p: &'a Plan, name: &str) -> Option<&'a SkippedFile> {
     p.skipped.iter().find(|s| {
