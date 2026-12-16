@@ -11,7 +11,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 #[path = "../../bcenc/tests/support/gen.rs"]
 mod gen;
 
-#[path = "support/pins.rs"]
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 #[path = "encode/a1.rs"]

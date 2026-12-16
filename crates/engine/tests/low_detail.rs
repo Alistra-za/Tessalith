@@ -229,13 +229,9 @@ fn resize_half_writes_the_texture_at_half_size() {
     assert!(serde_json::to_value(&p).unwrap()["resize_floor"].is_null());
 }
 
-fn plan_of(r: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(NullSink), "t");
-    Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req as plan_of;
 
 fn job_of<'a>(p: &'a Plan, name: &str) -> &'a engine::policy::ResolvedJob {
     p.jobs

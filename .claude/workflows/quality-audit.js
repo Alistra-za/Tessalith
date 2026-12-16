@@ -136,7 +136,7 @@ const SECTIONS = [
     entry: 'CLI verbs -> exit codes and stdout/JSON; PGPatcher simulation (slots, matching, patch)' },
 ]
 // Test-only research harnesses (#[cfg(test)] modules of engine): left out of every section on purpose.
-const NOT_TRACED = ['crates/engine/src/kaiser_timing.rs', 'mip_compare.rs', 'mip_corpus.rs', 'mip_metrics.rs', 'mip_quality.rs', 'mip_render.rs', 'profile_fixture.rs']
+const NOT_TRACED = ['crates/engine/src/mip_compare.rs', 'mip_metrics.rs', 'mip_quality.rs', 'mip_render.rs', 'profile_fixture.rs']
 
 // Whole-repo sweeps: things no single section can see.
 const SWEEPS = [

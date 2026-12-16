@@ -1,12 +1,10 @@
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::Target;
-use engine::events::*;
 use engine::overrides::parse_set;
 use engine::policy::{JobStatus, ResolvedJob};
 use image::{ImageBuffer, Rgb};
 use std::path::Path;
-use std::sync::Arc;
 
 /// A `w`×`w` RGB PNG with no alpha at `dir/rel`.
 fn png(dir: &Path, rel: &str, w: u32) {
@@ -17,13 +15,9 @@ fn png(dir: &Path, rel: &str, w: u32) {
         .unwrap();
 }
 
-fn plan(req: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-    Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req as plan;
 
 fn job<'a>(p: &'a Plan, rel: &str) -> &'a ResolvedJob {
     p.jobs

@@ -104,13 +104,9 @@ fn request(dir: &Path, preset: Option<&str>, sets: &[&str]) -> BatchRequest {
     req
 }
 
-fn plan_req(req: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(NullSink), "cs-max");
-    Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req;
 
 fn plan(dir: &Path, preset: Option<&str>, sets: &[&str]) -> Plan {
     plan_req(request(dir, preset, sets))

@@ -332,14 +332,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::presets::PresetRegistry;
-
-    fn profile(st: Subtype) -> Profile {
-        PresetRegistry::builtin()
-            .unwrap()
-            .profile("cs-quality", Target::Cs, st)
-            .unwrap()
-    }
+    use crate::test_support::profile;
 
     #[test]
     fn preprocess_resizes_last_after_srgb_decode() {

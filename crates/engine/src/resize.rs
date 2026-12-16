@@ -301,40 +301,11 @@ mod tests {
     use crate::mips::tests::footprint_clamped;
     use crate::mips::{area_resample, build_chain};
     use crate::ops::{preprocess, Domain};
-    use crate::presets::PresetRegistry;
+    use crate::test_support::{profile, rnd_image, work};
 
-    fn profile(st: Subtype) -> Profile {
-        PresetRegistry::builtin()
-            .unwrap()
-            .profile("cs-quality", Target::Cs, st)
-            .unwrap()
-    }
-    fn work(img: Rgba32F, domain: Domain, alpha: bool) -> Work {
-        Work {
-            img,
-            alpha_present: alpha,
-            domain,
-            roughness_r_squared: false,
-            nonfinite_samples: 0,
-            source_coverage: None,
-        }
-    }
     fn close(a: f32, b: f64) -> bool {
         (f64::from(a) - b).abs() < 1e-6
     }
-    fn rnd_image(w: u32, h: u32, seed: u32) -> Rgba32F {
-        let mut seed = seed;
-        let mut rnd = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / 16_777_216.0
-        };
-        let mut img = Rgba32F::new(w, h, [0.0; 4]);
-        for p in &mut img.px {
-            *p = [rnd(), rnd(), rnd(), rnd()];
-        }
-        img
-    }
-
     /// A half-size job of set `set` measured from `rel`, with the warnings `check_profile` would leave.
     fn relative_job(set: &str, st: Subtype, rel: ResizeRelativeTo) -> crate::policy::ResolvedJob {
         use crate::codes::{Code, Warning};
