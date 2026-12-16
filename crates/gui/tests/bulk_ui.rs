@@ -1170,6 +1170,9 @@ fn popup_of(row: &str, m: AppModel, keys: Vec<String>) -> Vec<(String, bool)> {
         nodes.iter().all(|n| n.rect().max.x <= 1100.0),
         "{row}: an entry runs past the window"
     );
+    if field == "format" {
+        options_by_bpp(&h);
+    }
     let mut shown: Vec<(String, bool)> = nodes
         .iter()
         .map(|n| {

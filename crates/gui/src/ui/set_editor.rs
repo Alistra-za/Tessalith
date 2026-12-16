@@ -13,7 +13,7 @@ use crate::model::bottom::{
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
-    bpp_text, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
+    bpp, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
     landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
     PARALLAX_HOVER,
 };
@@ -1414,17 +1414,20 @@ fn row(
                                 // Note NC5: a format the source cannot take is shown off, with its reason.
                                 let alpha = i.analysis.as_ref().map(|a| a.alpha);
                                 let retype = model.retype_for(&i.key);
-                                for (e, label) in texture_encodings(
+                                let mut list = texture_encodings(
                                     model.target,
                                     job,
                                     i.analysis.as_deref(),
                                     retype != Retype::No,
-                                ) {
+                                );
+                                let bits = |f| bpp(f, Some(&job.profile));
+                                list.sort_by_cached_key(|((f, _), _)| bits(*f));
+                                for (e, label) in list {
                                     let st = job.profile.subtype;
                                     let b = super::settings_panel::format_button(
                                         choice == e,
                                         label,
-                                        bpp_text(e.0, Some(&job.profile)),
+                                        bits(e.0),
                                     );
                                     match format_option_lock(
                                         model.target,

@@ -361,6 +361,25 @@ pub fn format_option(label: &str, f: engine::config::Format) -> String {
     format!("{label} {bpp} bpp")
 }
 
+/// Note PA3: the options of the open Format list, top to bottom, which the bits per pixel they end with must rise over.
+pub fn options_by_bpp<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<String> {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut all: Vec<(f32, String)> = h
+        .query_all_by_label_contains(" bpp")
+        .map(|n| (n.rect().min.y, n.accesskit_node().label().unwrap()))
+        .collect();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let all: Vec<String> = all.into_iter().map(|(_, l)| l).collect();
+    let bpp = |l: &String| -> u32 {
+        let mut words = l.rsplit(' ');
+        assert_eq!(words.next(), Some("bpp"), "{l}");
+        words.next().unwrap().parse().unwrap()
+    };
+    assert!(all.len() > 2, "{all:?}");
+    assert!(all.is_sorted_by_key(bpp), "lowest first: {all:?}");
+    all
+}
+
 pub fn session() -> Arc<engine::session::Session> {
     Arc::new(engine::session::Session::new().unwrap())
 }

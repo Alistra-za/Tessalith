@@ -1143,6 +1143,7 @@ fn presets_keep_the_srgb_unorm_choice() {
         h.query_by_label_contains("BC1 · linear").is_none(),
         "bare names only"
     );
+    support::options_by_bpp(&h);
     h.get_by_label("BC1 4 bpp").click();
     h.run();
     let field = |h: &mut egui_kittest::Harness<'_, AppModel>, f: &str| {

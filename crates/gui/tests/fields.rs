@@ -112,23 +112,19 @@ fn bits_per_pixel_are_the_written_ones() {
         (Format::Rgba16f, 64),
     ];
     for (f, bits) in table {
-        assert_eq!(bpp_text(f, None), format!("{bits} bpp"), "{f:?}");
+        assert_eq!(bpp(f, None), bits, "{f:?}");
         for (policy, removed) in [(AlphaPolicy::Blend, false), (AlphaPolicy::Remove, true)] {
             let mut p = base.clone();
             p.alpha.policy = policy;
             let bits = if removed && f == Format::Bc3 { 4 } else { bits };
-            assert_eq!(
-                bpp_text(f, Some(&p)),
-                format!("{bits} bpp"),
-                "{f:?} {policy:?}"
-            );
+            assert_eq!(bpp(f, Some(&p)), bits, "{f:?} {policy:?}");
             p.format = f;
             resolve_bc3_storage(&mut p);
             p.mips.levels = MipLevels::Count(1);
             p.resize = ResizeMode::None;
             let e = sdc_gui::model::out_size::estimate((64, 32), &p);
             assert_eq!((e.width, e.height, e.mips), (64, 32, 1));
-            assert_eq!(e.chain_bytes * 8, 64 * 32 * bits, "{f:?} {policy:?}");
+            assert_eq!(e.chain_bytes * 8, 64 * 32 * bits as u64, "{f:?} {policy:?}");
         }
     }
 }
@@ -854,7 +850,7 @@ fn the_dropdown_offers_rgb8_where_rgba8_unorm_is_offered() {
     let reg = PresetRegistry::builtin().unwrap();
     assert_eq!(
         format_label(Format::Rgb8, ColorTag::Unorm),
-        "RGB8 · linear (24-bit, uncompressed)"
+        "RGB8 · linear (uncompressed)"
     );
     for t in [Target::Cs, Target::Vanilla] {
         for st in [

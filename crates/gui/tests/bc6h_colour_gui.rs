@@ -422,6 +422,50 @@ fn an_open_format_list_shows_the_bits_per_pixel() {
     }
 }
 
+/// Note PA3: a texture's own open lists run from the lowest bits per pixel to the highest, formats of one size in the
+/// engine's order. The engine lists RGBA8 and RGB8 before R8 and RG8.
+#[test]
+fn an_open_format_list_is_sorted_by_its_bits_per_pixel() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), None, &[]);
+    m.set_format(LO, Format::Rgba8, ColorTag::Unorm);
+    idle(&mut m);
+    m.set_field(LO, "alpha.policy", json!("remove"));
+    idle(&mut m);
+    let pair = |f, t| format_option(&format_label(f, t), f);
+    let want = |name: &dyn Fn(Format, ColorTag) -> String| {
+        [
+            (Format::Bc5, ColorTag::Unorm),
+            (Format::Bc6hUf16, ColorTag::NotApplicable),
+            (Format::Bc7, ColorTag::Unorm),
+            (Format::R8, ColorTag::Unorm),
+            (Format::Rg8, ColorTag::Unorm),
+            (Format::Rgb8, ColorTag::Unorm),
+            (Format::Rgba8, ColorTag::Unorm),
+            (Format::Rgba16f, ColorTag::NotApplicable),
+        ]
+        .map(|(f, t)| name(f, t))
+        .to_vec()
+    };
+    let over_4 = |mut all: Vec<String>| {
+        all.retain(|l| !l.ends_with(" 4 bpp"));
+        all
+    };
+    m.select_item(LO);
+    let mut h = harness(m);
+    open_format(&mut h);
+    let bare = |f, _| format_option(format_name(f), f);
+    assert_eq!(over_4(options_by_bpp(&h)), want(&bare));
+    let set = h.state().sets.iter().find(|s| s.key.ends_with("a/lo"));
+    let set = set.unwrap().key.clone();
+    h.state_mut().select_set(&set);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Diffuse format")
+        .click();
+    h.run();
+    assert_eq!(over_4(options_by_bpp(&h)), want(&pair));
+}
+
 /// P5: a texture with no source facts (a derived job's: the cache gives none) is not offered BC6H, with the P5 reason;
 /// an item with no job keeps `NO_SETTINGS` and draws no Format row.
 #[test]

@@ -546,8 +546,9 @@ pub fn format_name(format: Format) -> &'static str {
 }
 
 /// Note NZ7: the bits per pixel an open Format list shows beside `format`, of the DDS that is written: BC3 under a `p`
-/// whose alpha is removed is stored as BC1 (Note NH). `None` is a list that names no one profile (a bulk edit).
-pub fn bpp_text(format: Format, p: Option<&Profile>) -> String {
+/// whose alpha is removed is stored as BC1 (Note NH). `None` is a list that names no one profile (a bulk edit). It clones
+/// `p`: for an open list, not for a row.
+pub fn bpp(format: Format, p: Option<&Profile>) -> usize {
     let stored = p.map_or(format, |p| {
         let mut p = p.clone();
         p.format = format;
@@ -555,8 +556,7 @@ pub fn bpp_text(format: Format, p: Option<&Profile>) -> String {
         p.format
     });
     // 4x4 texels: one block, or 16 pixels.
-    let bits = stored.pixel_format(false).level_size(4, 4) * 8 / 16;
-    format!("{bits} bpp")
+    stored.pixel_format(false).level_size(4, 4) * 8 / 16
 }
 
 /// "BC7 · sRGB": the name and what the format stores.
@@ -575,7 +575,7 @@ pub fn format_label(format: Format, tag: ColorTag) -> String {
         Format::Bc6hUf16 => "half float".into(),
         Format::Rgba8 => format!("{space} (uncompressed)"),
         // Note FM38: written with a legacy header, which cannot carry the _SRGB tag, so always linear.
-        Format::Rgb8 => "linear (24-bit, uncompressed)".into(),
+        Format::Rgb8 => "linear (uncompressed)".into(),
         Format::R8 => "linear (one channel, uncompressed)".into(),
         Format::Rg8 => "linear (two channels, uncompressed)".into(),
         Format::Rgba16f => "half float (uncompressed)".into(),
