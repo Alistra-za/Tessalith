@@ -1189,7 +1189,6 @@ fn run_phases(
     // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
     // `textures` puts below the phase's folder.
     let pbr_out = &pbr_req.output_root;
-    let pbr_records = Manifest::at(pbr_out).read().unwrap_or_default();
     let encoders = EncoderVersions::current(crate::encode::Bc7Route::Std);
     let bc6h = crate::manifest::Bc6hMaxNames::current();
     let mut by_input: BTreeMap<&Path, Vec<&ResolvedJob>> = BTreeMap::new();
@@ -1201,14 +1200,18 @@ fn run_phases(
     let keeps_copy = |older_encode: bool| {
         vreq.on_existing == OnExisting::IfChanged && (!older_encode || vreq.ev == EvScope::Off)
     };
-    // Note PB3: an unreadable manifest fails the phase here, as it would the run below. Read as empty, it would hide the
-    // files Vanilla encoded itself.
-    let van_manifest = Manifest::at(&vreq.output_root);
-    let van_records = match van_manifest.read() {
+    // Note PB3: an unreadable manifest fails the phase here, before it writes. Read as empty, the Vanilla one would hide
+    // the files Vanilla encoded itself, and the PBR one the twins the PBR phase kept, whose copies would be encoded.
+    let records = |root: &Path| {
+        let m = Manifest::at(root);
+        m.read()
+            .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))
+    };
+    let read = records(pbr_out).and_then(|pbr| Ok((pbr, records(&vreq.output_root)?)));
+    let (pbr_records, van_records) = match read {
         Ok(r) => r,
         Err(e) => {
-            let e = format!("manifest {}: {e}", van_manifest.path().display());
-            failed(&mut s, Phase::Vanilla, EngineError::Fatal(e), &[]);
+            failed(&mut s, Phase::Vanilla, e, &[]);
             return Ok(s);
         }
     };

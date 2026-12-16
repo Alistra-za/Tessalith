@@ -1507,18 +1507,18 @@ fn copied_and_kept(req: &BatchRequest, sp: &AlsoSpec) -> (u32, [(u32, u32, u32);
     (s.copied, kept)
 }
 
-/// Review T9-01 (Note PC4): 3.5.0 exported a Max data map, then exported it again with `bc7_weights = linear`, which
-/// moves no byte: the twin took the new profile, and the copy's record kept the old one. A plain run on this engine
-/// keeps the older twin, and its copy with it: no file and no record changes, on every run. A covering `--ev` writes
-/// both, and a drop to Default then keeps both. Catches the copy judged by its own stale record, which encodes it.
-#[test]
-fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
-    let (_d, mut req, pbr, van) = an_exported_cup(&[
+/// `cup` at Max as a generic data map, as two 3.5.0 exports left it, with the request of the second: that one set
+/// `bc7_weights = linear`, which moves no byte, so the twin took the new profile and the copy's record kept the old one.
+fn two_3_5_0_exports() -> (
+    tempfile::TempDir,
+    BatchRequest,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (d, mut req, pbr, van) = an_exported_cup(&[
         "file:**/cup.png.subtype=generic_data",
         "file:**/cup.png.encoder.effort=max",
     ]);
-    let sp = sp_for(pbr.parent().unwrap());
-    let signed = std::fs::read(pbr.join(CUP)).unwrap();
     for folder in [&pbr, &van] {
         as_3_5_0_wrote(folder);
     }
@@ -1528,6 +1528,70 @@ fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
     });
     req.overrides
         .push(parse_set("file:**/cup.png.encoder.bc7_weights=linear").unwrap());
+    (d, req, pbr, van)
+}
+
+/// Keeps `path` open, shared with nobody, from the end of the first phase (its `batch_done`).
+#[cfg(windows)]
+struct LockOnPbrDone {
+    path: std::path::PathBuf,
+    held: std::sync::Mutex<Option<std::fs::File>>,
+    sink: VecSink,
+}
+
+#[cfg(windows)]
+impl EventSink for LockOnPbrDone {
+    fn emit(&self, ev: &EngineEvent) {
+        use std::os::windows::fs::OpenOptionsExt;
+        if matches!(ev.kind, EventKind::BatchDone { .. }) {
+            self.held.lock().unwrap().get_or_insert_with(|| {
+                let mut o = std::fs::File::options();
+                o.read(true).share_mode(0).open(&self.path).unwrap()
+            });
+        }
+        self.sink.emit(ev);
+    }
+}
+
+/// Review T9-10 (Note PC5): a PBR manifest another program holds when the Vanilla phase reads it again fails that phase
+/// by name before it writes anything. Catches an unreadable manifest read as empty, whose kept twins are then unknown.
+#[cfg(windows)]
+#[test]
+fn a_pbr_manifest_unreadable_in_the_vanilla_phase_fails_it() {
+    let (_d, req, pbr, van) = two_3_5_0_exports();
+    let state = || {
+        [&pbr, &van].map(|f| {
+            let log = std::fs::read(f.join("_sdc/manifest.jsonl")).unwrap();
+            (std::fs::read(f.join(CUP)).unwrap(), log)
+        })
+    };
+    let before = state();
+    let sink = Arc::new(LockOnPbrDone {
+        path: pbr.join("_sdc/manifest.jsonl"),
+        held: Default::default(),
+        sink: VecSink::default(),
+    });
+    let sp = sp_for(pbr.parent().unwrap());
+    let s = also_with(req, &sp, sink.clone(), &CancelToken::default()).unwrap();
+    sink.held.lock().unwrap().take().expect("premise: held");
+    assert!(state() == before, "no DDS and no record changes: {s:#?}");
+    let (phase, error, code) = s.error.expect("the phase fails");
+    assert_eq!((phase, code), (Phase::Vanilla, 3));
+    let named = pbr.join("_sdc").join("manifest.jsonl");
+    assert!(error.contains(&named.display().to_string()), "{error}");
+}
+
+/// Review T9-01 (Note PC4): 3.5.0 exported a Max data map, then exported it again with `bc7_weights = linear`, which
+/// moves no byte: the twin took the new profile, and the copy's record kept the old one. A plain run on this engine
+/// keeps the older twin, and its copy with it: no file and no record changes, on every run. A covering `--ev` writes
+/// both, and a drop to Default then keeps both. Catches the copy judged by its own stale record, which encodes it.
+#[test]
+fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
+    let (_d, mut req, pbr, van) = two_3_5_0_exports();
+    let sp = sp_for(pbr.parent().unwrap());
+    let mut signed = std::fs::read(pbr.join(CUP)).unwrap();
+    // What `as_3_5_0_wrote` changed.
+    *signed.last_mut().unwrap() ^= 0xff;
     let state = || {
         [&pbr, &van].map(|f| {
             let p = f.join(CUP);
