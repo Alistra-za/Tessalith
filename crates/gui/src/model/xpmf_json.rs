@@ -764,9 +764,6 @@ impl super::json_finish::Guarded for PendingXpmf {
     fn has_files(&self) -> bool {
         self.folders().any(|f| !f.files.is_empty())
     }
-    fn recorded(d: &crate::sets_doc::SetsDoc) -> BTreeMap<String, String> {
-        d.xpmf_shas()
-    }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,

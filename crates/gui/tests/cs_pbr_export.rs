@@ -501,7 +501,15 @@ fn relative_record(m: &mut AppModel, bytes: &[u8]) {
         "PBRTextureSets/LandscapeRock01.json".to_string(),
         engine::publish::sha256_hex(bytes),
     )]);
-    m.sets_doc.as_mut().unwrap().set_cs_pbr_shas(&old).unwrap();
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(
+            sdc_gui::sets_doc::HashTable::CsPbr,
+            &old,
+            &std::collections::BTreeSet::new(),
+        )
+        .unwrap();
 }
 
 /// Whether the export listed `f` as not written because nothing shows it is Tessalith's.

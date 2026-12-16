@@ -7616,6 +7616,7 @@ pub fn export_finished_text(result: &export::ExportResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sets_doc::HashTable;
     use engine::sets::OutputKey;
     use std::fmt::Write as _;
     use std::path::Path;
@@ -8392,7 +8393,11 @@ mod tests {
         let side = doc.sidecar_path();
         std::fs::create_dir_all(side.parent().unwrap()).unwrap();
         std::fs::write(&side, b"{not json").unwrap();
-        let written = doc.set_cs_pbr_shas(&[("a.json".to_string(), "1".to_string())].into());
+        let written = doc.record_table(
+            HashTable::CsPbr,
+            &[("a.json".to_string(), "1".to_string())].into(),
+            &BTreeSet::new(),
+        );
         assert!(m.note_side(written), "the document is read-only");
         assert_eq!(
             m.export.notes,
@@ -8504,7 +8509,7 @@ mod tests {
         let newer: BTreeMap<String, String> = [("a.json".to_string(), "NEW".to_string())].into();
         let mut other = SetsDoc::open(d.path());
         assert!(matches!(
-            other.set_cs_pbr_shas(&newer),
+            other.record_table(HashTable::CsPbr, &newer, &BTreeSet::new()),
             Ok(SideWrite::Written)
         ));
         let touched = ["a.json".to_string()].into();
@@ -8574,11 +8579,17 @@ mod tests {
         m.sets_doc = Some(SetsDoc::open(d.path()));
         let a: BTreeMap<String, String> = [("a.json".to_string(), "h".to_string())].into();
         let mut other = SetsDoc::open(d.path());
-        other.set_cs_pbr_shas(&a).unwrap();
+        other
+            .record_table(HashTable::CsPbr, &a, &BTreeSet::new())
+            .unwrap();
         // Another kind's write takes the other instance's CS PBR record into memory, not into the document.
         let doc = m.sets_doc.as_mut().unwrap();
-        doc.set_cm_json_shas(&[("c.json".to_string(), "3".to_string())].into())
-            .unwrap();
+        doc.record_table(
+            HashTable::ComplexMaterial,
+            &[("c.json".to_string(), "3".to_string())].into(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         doc.save(false).unwrap();
         assert_eq!(doc.cs_pbr_shas(), a, "guard: memory holds the record");
         assert!(!doc.is_dirty(), "guard");

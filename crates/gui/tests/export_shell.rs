@@ -5274,10 +5274,20 @@ fn a_cs_pbr_record_the_document_lacks_lists_the_document() {
     );
     let root = m.root.clone().unwrap();
     let mut other = SetsDoc::open(&root);
-    other.set_cs_pbr_shas(&[(key.clone(), sha)].into()).unwrap();
-    let doc = m.sets_doc.as_mut().unwrap();
-    doc.set_cs_skin_shas(&[("c.json".to_string(), "3".to_string())].into())
+    other
+        .record_table(
+            sdc_gui::sets_doc::HashTable::CsPbr,
+            &[(key.clone(), sha)].into(),
+            &std::collections::BTreeSet::new(),
+        )
         .unwrap();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.record_table(
+        sdc_gui::sets_doc::HashTable::CsSkin,
+        &[("c.json".to_string(), "3".to_string())].into(),
+        &std::collections::BTreeSet::new(),
+    )
+    .unwrap();
     doc.save(false).unwrap();
     let doc = m.sets_doc.as_ref().unwrap();
     assert!(

@@ -462,9 +462,6 @@ impl super::json_finish::Guarded for PendingCm {
     fn has_files(&self) -> bool {
         !self.files.is_empty()
     }
-    fn recorded(d: &crate::sets_doc::SetsDoc) -> BTreeMap<String, String> {
-        d.cm_json_shas()
-    }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,

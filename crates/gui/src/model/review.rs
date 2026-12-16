@@ -943,7 +943,7 @@ impl AppModel {
             let (Some(p), Some((d, r))) = (p, doc_preview) else {
                 return;
             };
-            let recorded = P::recorded(d);
+            let recorded = d.recorded_shas(P::TABLE);
             let mut settled = vec![];
             let (out, run) = plan_guarded(p, &recorded, approvals, written, json, &mut settled);
             *run_records |= run;

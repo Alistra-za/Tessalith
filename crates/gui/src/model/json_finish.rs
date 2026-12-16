@@ -4,7 +4,6 @@
 use super::export::{NotWrittenRow, RowKind};
 use super::review::JsonKind;
 use super::{also, AppModel};
-use crate::sets_doc::SetsDoc;
 use engine::also::Phase;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -183,7 +182,6 @@ pub(super) trait Guarded {
     /// the write back.
     const GATE: Option<Phase>;
     fn has_files(&self) -> bool;
-    fn recorded(d: &SetsDoc) -> BTreeMap<String, String>;
     /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
     /// written because it is not Tessalith's adds its row to `refused`. `done` gets each file whose publish step wrote
     /// or adopted it (FS-C61), the files whose records are asked of the sidecar (FS-C54).
@@ -266,7 +264,7 @@ impl AppModel {
             return;
         }
         let recorded = match self.sets_doc.as_ref() {
-            Some(d) => P::recorded(d),
+            Some(d) => d.recorded_shas(P::TABLE),
             None => return,
         };
         let export = &mut self.export;
