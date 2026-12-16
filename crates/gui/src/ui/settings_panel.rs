@@ -15,7 +15,7 @@ use crate::model::fields::{
     texture_format_choices, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
     BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD,
     EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
-    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER, PLAN_WAIT,
+    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{Decision, ItemKind, ItemStatus};
@@ -30,8 +30,8 @@ use crate::ui::group::{collapsing_group, GroupHead};
 use eframe::egui;
 use engine::codes::{Code, Warning};
 use engine::config::{
-    stores_two_channels, AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format,
-    GreenConvention, MipFilter, Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
+    AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format, GreenConvention, MipFilter,
+    Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
 use engine::policy::{offered, Provenance, ResolvedJob};
@@ -1044,10 +1044,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         OptionExtra {
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
                 .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
-                .or_else(|| {
-                    (cx.retype == Retype::Wait && stores_two_channels(pick))
-                        .then(|| PLAN_WAIT.into())
-                }),
+                .or_else(|| cx.retype.off(pick).map(String::from)),
             right: Some(crate::model::fields::bpp_text(pick, Some(p))),
         }
     };

@@ -62,9 +62,19 @@ pub(super) type TableAnswer = ((u64, u64), String, bool);
 pub enum Retype {
     /// It does not: the texture's own type decides what is listed and written.
     No,
-    /// It did by the last plan; the documents changed since, so the choice is off (`fields::PLAN_WAIT`).
-    Wait,
+    /// It did by the last plan, which the documents have left behind: the choice is off, with this reason.
+    Wait(&'static str),
     Yes,
+}
+
+impl Retype {
+    /// Why an open list shows format `f` off.
+    pub fn off(self, f: Format) -> Option<&'static str> {
+        match self {
+            Retype::Wait(why) if stores_two_channels(f) => Some(why),
+            _ => None,
+        }
+    }
 }
 
 impl super::AppModel {
@@ -82,7 +92,11 @@ impl super::AppModel {
         }
         // Another texture's edit can end the offer (its set's shader, a borrow), and only the full plan judges that.
         if self.plan_wait() || self.full_plan_pending() {
-            return Retype::Wait;
+            return Retype::Wait(super::fields::PLAN_WAIT);
+        }
+        // The jobs are then those of the plan before the failed one.
+        if self.plan_failed {
+            return Retype::Wait(super::sets::PLAN_AGAIN);
         }
         Retype::Yes
     }
@@ -152,6 +166,11 @@ impl super::AppModel {
             };
         };
         let p = &job.profile;
+        // A `pbr_normal` the landed plan does not know yet: whether it would be on Keep is not judged, so one texture
+        // takes no two-channel format until it lands. A batch leaves that to validation.
+        let new_normal = own == Some(Subtype::PbrNormal)
+            && p.subtype != Subtype::PbrNormal
+            && p.subtype.category() == Category::Normal;
         let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {
             "format" => serde_json::from_value::<(Format, ColorTag)>(value.clone())
@@ -174,7 +193,9 @@ impl super::AppModel {
         // settings) and the presets leave both to validation.
         let hidden = !self.batch
             && field == "format"
-            && pair.is_some_and(|e| super::fields::hides_format(job, e.0));
+            && pair.is_some_and(|e| {
+                super::fields::hides_format(job, e.0) || (new_normal && stores_two_channels(e.0))
+            });
         pair.is_none_or(|e| {
             !hidden
                 && allowed(st, self.target).contains(&e)

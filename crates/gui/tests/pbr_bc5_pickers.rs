@@ -324,6 +324,84 @@ fn a_two_channel_pick_waits_for_the_plan() {
     assert_eq!(file(m, N, "subtype"), Some(json!("normal")));
 }
 
+/// Note NZ1: a plan that failed for good leaves the jobs of the plan before it, so the retype stays off after the error
+/// is dismissed, until a plan lands.
+#[test]
+fn a_two_channel_pick_waits_after_a_failed_plan() {
+    use sdc_gui::model::format_rule::Retype;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain_normal(d.path(), Shader::AdvancedSkin, false);
+    assert_eq!(m.retype_for(N), Retype::Yes);
+    m.hold_plan_results = true;
+    m.set_shader(LENDER, Some(Shader::Default));
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            config: false,
+        }),
+    });
+    assert!(!m.plan_wait() && !m.full_plan_pending(), "premise: no plan");
+    assert!(m.dialog.is_some());
+    let text = m.project.as_ref().unwrap().text();
+    for dismissed in [false, true] {
+        if dismissed {
+            m.dialog = None;
+        }
+        m.set_format(N, Format::Bc5, ColorTag::Unorm);
+        m.set_field(N, "format", json!("rg8"));
+        assert_eq!(
+            m.project.as_ref().unwrap().text(),
+            text,
+            "dismissed {dismissed}"
+        );
+    }
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(LENDER))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&set);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    h.query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with(" format") && l.contains("ormal"))
+        })
+        .expect("the Normal slot's format")
+        .click();
+    h.step();
+    h.step();
+    let label = bc5_label();
+    let option = h.get_by_label(&label);
+    assert!(option.accesskit_node().is_disabled());
+    option.hover();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label("The plan must run again first.").is_some());
+}
+
+/// A document that already says `pbr_normal` over a landed plain `normal`: the base that type would have is not judged
+/// yet, so one texture takes no two-channel format until the plan lands. Other formats are written as before.
+#[test]
+fn a_two_channel_write_waits_for_the_plan_of_a_new_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_fields(d.path(), &[("mips.normal_base", "keep")]);
+    m.hold_plan_results = true;
+    m.set_field(N, "subtype", json!("pbr_normal"));
+    assert!(m.plan_wait());
+    m.set_format(N, Format::Rg8, ColorTag::Unorm);
+    m.set_field(N, "format", json!("bc5"));
+    assert_eq!(file(&m, N, "format"), None);
+    m.set_format(N, Format::Bc7, ColorTag::Unorm);
+    assert_eq!(file(&m, N, "format"), Some(json!("bc7")));
+}
+
 /// Note NZ2: an alpha that a swizzle fills from red is written, so the uncompressed pick is the format that keeps it.
 #[test]
 fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {

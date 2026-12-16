@@ -15,7 +15,7 @@ use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     bpp_text, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
     landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
-    PARALLAX_HOVER, PLAN_WAIT,
+    PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
@@ -32,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
-use engine::config::{stores_two_channels, AlphaPolicy, ColorTag, Format, RawMap, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
 use engine::policy::ResolvedJob;
@@ -1437,10 +1437,8 @@ fn row(
                                         landscape_bc1_lock(&job.profile, alpha, e.0)
                                             .map(String::from)
                                     })
-                                    .or_else(|| {
-                                        (retype == Retype::Wait && stores_two_channels(e.0))
-                                            .then(|| PLAN_WAIT.into())
-                                    }) {
+                                    .or_else(|| retype.off(e.0).map(String::from))
+                                    {
                                         Some(why) => {
                                             ui.add_enabled(false, b).on_disabled_hover_text(why);
                                         }

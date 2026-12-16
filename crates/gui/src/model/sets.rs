@@ -2987,12 +2987,15 @@ pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), St
     }
 }
 
+/// Why an edit that reads the plan is off when no plan runs but the plan on screen is out of date or failed.
+pub const PLAN_AGAIN: &str = "The plan must run again first.";
+
 /// The reason `wait` (`AppModel::pick_waits`) gives an edit that is no file pick.
 fn wait_text(wait: &str) -> &'static str {
     if wait == PICK_PLANNING {
         "Tessalith is still planning. Try again in a moment."
     } else {
-        "The plan must run again first."
+        PLAN_AGAIN
     }
 }
 
