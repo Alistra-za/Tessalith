@@ -2083,14 +2083,7 @@ fn combo_chrome(ui: &egui::Ui) -> f32 {
 
 /// `text`'s width in the `Button` font.
 fn button_text_w(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            egui::TextStyle::Button.resolve(ui.style()),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
+    super::text_width(ui, text, &egui::TextStyle::Button.resolve(ui.style()))
 }
 
 /// The width a combo wants to paint `text` in full: the text and the chrome.
@@ -2122,14 +2115,9 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
     super::paint_cached(ui.ctx(), key, || {
         let id = role.id();
         let text = if role == RawMap::Ao { "AO" } else { id };
-        let width = ui
-            .painter()
-            .layout_no_wrap(text.to_owned(), small, egui::Color32::PLACEHOLDER)
-            .size()
-            .x;
         Arc::new(RoleLabel {
             role,
-            width,
+            width: super::text_width(ui, text, &small),
             text: Arc::new(egui::RichText::new(text).small()),
             source: format!("{text} channel source"),
             fill: format!("{text} fill"),

@@ -6,6 +6,7 @@ use super::columns::{
 };
 use super::slot_commands::SlotCmdState;
 use super::status::{shared_stroke, Status};
+use super::text_width;
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{check_listed, counts_for, no_files_yet, scope_key, At, Flagged};
 use crate::model::bulk::{MenuAction, MenuEntry};
@@ -858,13 +859,6 @@ impl ShortTitles {
 /// The width of `text` in the small font, as a button or pill would paint it.
 fn small_width(ui: &egui::Ui, text: &str) -> f32 {
     text_width(ui, text, &egui::TextStyle::Small.resolve(ui.style()))
-}
-
-fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-        .size()
-        .x
 }
 
 /// The "⚠ n" button's text, shared by the button and the heading's width measure.

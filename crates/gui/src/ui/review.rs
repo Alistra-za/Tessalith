@@ -424,13 +424,7 @@ fn also_widths(ui: &egui::Ui, w: &Arc<ReviewWrites>, font: &egui::FontId) -> Arc
             return widths;
         }
     }
-    let color = ui.visuals().text_color();
-    let width = |s: &str| {
-        ui.painter()
-            .layout_no_wrap(s.to_string(), font.clone(), color)
-            .size()
-            .x
-    };
+    let width = |s: &str| super::text_width(ui, s, font);
     let widths: Arc<Vec<f32>> = Arc::new(
         w.labels
             .iter()

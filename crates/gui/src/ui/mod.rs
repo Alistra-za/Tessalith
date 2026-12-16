@@ -444,6 +444,14 @@ fn disabled_reason(r: egui::Response, why: &str) -> egui::Response {
     r.on_disabled_hover_text(why)
 }
 
+/// The width of `text` laid out on one line in `font`; the colour does not change it.
+pub(crate) fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
 /// The disabled hover with `off` as the reason; an enabled control keeps its hover. Unlike [`disabled_reason`] it sets
 /// no AccessKit description (Note NX8 keeps that to five controls).
 fn off_hover(r: egui::Response, off: Option<&str>) -> egui::Response {
