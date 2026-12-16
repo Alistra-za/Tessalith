@@ -420,6 +420,14 @@ mod mutation_cases {
                 }
             }
         }
+        assert!(!POLISH_FOURTH_VALUE.is_empty());
+        for &(name, seed) in POLISH_FOURTH_VALUE {
+            assert_ne!(
+                repick_variant(false, seed, None, knobs(8, 8, 4)),
+                repick_variant(false, seed, None, None),
+                "{name}: 4 polish sweeps"
+            );
+        }
         assert!(!POLISHED_ONLY_HDR.is_empty());
         for &(name, seed) in POLISHED_ONLY_HDR {
             assert_ne!(

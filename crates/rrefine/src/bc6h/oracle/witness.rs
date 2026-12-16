@@ -135,6 +135,14 @@ pub const PARTS_SEVEN_HDR: &[(&str, u32)] = &[
     ("parts_seven_hdr_114", 114),
     ("parts_seven_hdr_117", 117),
 ];
+/// Value blocks whose 0x18 bytes change when the re-pick polishes up to 4 sweeps instead of 3: `generated` seeds in
+/// order, the first four (the kernel's sweep limit, `the_sweep_limits_hold`).
+pub const POLISH_FOURTH_VALUE: &[(&str, u32)] = &[
+    ("polish_fourth_value_3", 3),
+    ("polish_fourth_value_6", 6),
+    ("polish_fourth_value_15", 15),
+    ("polish_fourth_value_21", 21),
+];
 pub const POLISHED_ONLY_HDR: &[(&str, u32)] = &[
     ("polished_only_hdr_42", 42),
     ("polished_only_hdr_117", 117),

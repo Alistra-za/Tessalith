@@ -6257,6 +6257,11 @@ mod tests {
         let mut small = png_job(d.path(), "b.png", (2, 8), Subtype::Diffuse);
         small.profile = j.profile.clone();
         assert_eq!(scratch(&small), 640 * 2);
+        // Hand value: 64 wide is 16 blocks a row, 4096 high is 1024 rows, so 16 workers hold 16 bands: 640 x 16 x 16.
+        // Both sizes are powers of two, so the profile does not resize them; swapping width and height gives 10,485,760.
+        let mut tall = png_job(d.path(), "c.png", (64, 4096), Subtype::Diffuse);
+        tall.profile = j.profile.clone();
+        assert_eq!(scratch(&tall), 163_840);
         small.profile.encoder.effort = Effort::Default;
         assert_eq!(scratch(&small), 0);
         j.profile.format = Format::Bc7;

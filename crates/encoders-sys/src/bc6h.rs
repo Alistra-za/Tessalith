@@ -799,7 +799,8 @@ fn call_kernel(
             });
         }
     });
-    // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` finds the end of the job list by them.
+    // One buffer per band. All ones, because `bc6h_refine_band_jobs_on` finds the end of the job list by them; the
+    // kernel does not need it, only that hook.
     let mut scratch =
         (!peak && run.items & 0x10 != 0).then(|| vec![u64::MAX; BC6H_SCRATCH_WORDS * blocks]);
     // SAFETY: `rgba_f16` holds 4 rows of `width` RGBA16F texels with row pitch `stride`, and the kernel reads 4 rows;
@@ -809,8 +810,9 @@ fn call_kernel(
     // (`refine_band` asserts it on the band these rows are, or are copied from), `qmask` holds one mask per block and
     // `value_src` is null; a given `probe` holds one 112-byte probe per block (the layout the shim asserts), and a
     // null one is not written (lengths asserted above); a given `scratch` holds the 80 words per block the kernel writes
-    // and reads, and with a null one it runs no pool; the offsets fit 32 bits (`band_geometry`); the shim number was
-    // validated by `forced` after `supported()`.
+    // and reads, and is given only where `value_src` (the value route) is not null, which its passes read; with a null
+    // one the kernel runs no pool; the offsets fit 32 bits (`band_geometry`); the shim number was validated by `forced`
+    // after `supported()`.
     unsafe {
         ffi::sdc_bc6h_refine(
             rgba_f16.as_ptr() as *const u16,

@@ -19,8 +19,8 @@ use encoders_sys::{
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
-    trial_repick_value_cases, value_cases, HdrCase, ValueCase, POLISHED_ONLY_HDR, REPICK_MOVER_HDR,
-    REPICK_MOVER_VALUE,
+    trial_repick_value_cases, value_cases, HdrCase, ValueCase, POLISHED_ONLY_HDR,
+    POLISH_FOURTH_VALUE, REPICK_MOVER_HDR, REPICK_MOVER_VALUE,
 };
 use rrefine::bc6h::oracle::{
     chosen_seeds, decode_block, guard_floors, hdr_error, refine_hdr_block_items,
@@ -2620,7 +2620,12 @@ fn every_mask_matches_rust() {
 
 /// `generated` seeds whose bytes change, under 0x10 and under 0x18, when a seed is polished by up to 4 sweeps instead
 /// of 3 (a search with rrefine's own knob over seeds in order, the first four).
-const FOURTH_POLISH_SWEEP_SEEDS: [u32; 4] = [3, 6, 15, 21];
+const FOURTH_POLISH_SWEEP_SEEDS: [u32; 4] = [
+    POLISH_FOURTH_VALUE[0].1,
+    POLISH_FOURTH_VALUE[1].1,
+    POLISH_FOURTH_VALUE[2].1,
+    POLISH_FOURTH_VALUE[3].1,
+];
 /// `generated` seeds whose joint search still accepts a move in a ninth sweep, under 0x08 and under 0x18 (the same
 /// search, the first four of each).
 const NINTH_SWEEP_SEEDS: [u32; 4] = [56, 360, 368, 927];
