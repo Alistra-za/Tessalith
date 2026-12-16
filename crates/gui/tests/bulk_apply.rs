@@ -1513,6 +1513,23 @@ fn the_note_of_new_sets_does_not_compare_every_pair() {
     assert!(many <= 11 * few, "{few} for 40, {many} for 400");
 }
 
+/// Notes NZ4, PB5: the set editor's rows find each texture's size tables by name, so 400 rows walk the `[files]` keys as
+/// often as 40. Catches a walk over every key for each row.
+#[test]
+fn the_size_of_each_row_walks_the_keys_once_for_all() {
+    let run = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let (m, keys) = bulk_project(d.path(), n, "_d", "", Keyed::Half);
+        let before = sdc_gui::project::key_walks();
+        for k in &keys {
+            m.row_owns(k);
+        }
+        sdc_gui::project::key_walks() - before
+    };
+    let (few, many) = (run(40), run(400));
+    assert_eq!(few, many, "for 40 and for 400");
+}
+
 /// Note PB5: a batch that leaves the text as it was compares it with the saved one once, like any other. Catches the flag
 /// put back through a second whole text.
 #[test]
