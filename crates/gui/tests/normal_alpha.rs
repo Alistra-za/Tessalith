@@ -5995,47 +5995,63 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
 #[test]
 fn a_displaced_normal_takes_the_lock_of_the_set_a_step_puts_it_in() {
     use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    // Moved in by an `add` line. The other case is a member by its name, displaced by an `_msn` that sorts before it.
     const SECOND: &str = "pbr/z_n.png";
     type Step = fn(&mut AppModel);
-    let steps: [(&str, bool, Step); 5] = [
-        ("a Move into an unlocked set", false, |m| {
+    let steps: [(&str, &str, bool, Step); 6] = [
+        ("a Move into an unlocked set", SECOND, false, |m| {
             let moved = m.drop_choice(SECOND, "armor/steel", DropChoice::Move);
             assert_eq!(moved, DropOutcome::Joined);
         }),
-        ("a Remove", false, |m| {
+        ("a Remove", SECOND, false, |m| {
             m.remove_member("pbr/iron", SECOND).unwrap()
         }),
-        ("Delete set", false, |m| assert!(m.delete_set("pbr/iron"))),
-        ("a Move into a locked set", true, |m| {
+        ("Delete set", SECOND, false, |m| {
+            assert!(m.delete_set("pbr/iron"))
+        }),
+        ("a Move into a locked set", SECOND, true, |m| {
             m.edit_docs("Move", None, true, |_, s| {
                 s.add_member("armor/bronze", SECOND)
             })
         }),
-        ("a Rename, which keeps the lock", true, |m| {
+        ("a Rename, which keeps the lock", SECOND, true, |m| {
+            m.rename_set("pbr/iron", "pbr/ferrum").unwrap()
+        }),
+        ("the same for a member by name", IRON_N, true, |m| {
             m.rename_set("pbr/iron", "pbr/ferrum").unwrap()
         }),
     ];
     let (mut got, mut want) = (vec![], vec![]);
-    for (what, kept, step) in steps {
+    for (what, file, kept, step) in steps {
         let d = tempfile::tempdir().unwrap();
         open_slot_files(d.path());
         let t = d.path().join("textures");
-        bumpy_n(&t.join(SECOND));
+        bumpy_n(&t.join(file));
         std::fs::copy(t.join("armor/steel.png"), t.join("armor/bronze.png")).unwrap();
+        let (add, shown) = if file == SECOND {
+            ("add = ['pbr/z_n.png']\n", IRON_N)
+        } else {
+            bumpy_n(&t.join("pbr/iron_msn.png"));
+            ("", "pbr/iron_msn.png")
+        };
         let mut m = open_saved_share(
             d.path(),
-            &format!("[files.'{SECOND}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n"),
+            &format!("[files.'{file}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n"),
             &format!(
-                "[project]\nauto_data = ['{SECOND}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\nadd = ['{SECOND}']\nlock = ['slot2']\n[[sets]]\nid = 'armor/bronze'\nlock = ['slot2']\n"
+                "[project]\nauto_data = ['{file}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\n{add}lock = ['slot2']\n[[sets]]\nid = 'armor/bronze'\nlock = ['slot2']\n"
             ),
         );
         settle(&mut m);
         assert!(m.slot_locked("pbr/iron", 2) && m.slot_locked("armor/bronze", 2));
-        assert_eq!(auto_data(&m), [SECOND], "premise");
+        assert_eq!(auto_data(&m), [file], "premise");
+        assert_eq!(normal_owner(&m, "pbr/iron").as_deref(), Some(shown));
+        let sets = sdc_gui::model::sets::set_views(&m);
+        let iron = sets.iter().find(|v| v.id == "pbr/iron").unwrap();
+        assert!(iron.members.iter().any(|k| k == file), "premise: {what}");
         step(&mut m);
         let state = |m: &AppModel| {
-            let data = held(m, SECOND, "alpha.policy") == Some(json!("data"));
-            (data, auto_data(m) == [SECOND])
+            let data = held(m, file, "alpha.policy") == Some(json!("data"));
+            (data, auto_data(m) == [file])
         };
         let in_the_step = state(&m);
         settle(&mut m);
