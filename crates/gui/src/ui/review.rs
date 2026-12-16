@@ -33,7 +33,7 @@ pub enum RowPick {
 
 pub fn apply(model: &mut AppModel, pick: RowPick) {
     match pick {
-        RowPick::Select(k) => model.select_item(&k),
+        RowPick::Select(k) => model.select_clicked(&k),
         RowPick::Decide(k, st) => model.decide_undecided_row(&k, st),
         RowPick::Answer(k, a) => model.answer_undecided_row(&k, a),
     }
@@ -266,6 +266,9 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         Some(rel) => format!("{NOT_CHOSEN_ROOT}\\{}", rel.display()),
         None => l.path.display().to_string(),
     };
+    if l.approved {
+        return format!("{path}: edited outside Tessalith; will be overwritten, as you chose");
+    }
     match (l.state, l.kind) {
         (DiskState::New, _) => format!("{path}: will be written"),
         (DiskState::Ours, _) => format!("{path}: will be replaced (written by Tessalith)"),
@@ -350,6 +353,25 @@ fn a_missing_footer_row_draws_an_empty_heading() {
         row.is_ok_and(|empty| empty),
         "missing footer row must be harmless to draw"
     );
+}
+
+/// Note LY9: an edited JSON the export's approval names reads as an overwrite for every kind, an unapproved one as kept.
+#[cfg(test)]
+#[test]
+fn an_approved_edited_json_says_it_will_be_overwritten() {
+    let line = |kind, approved| JsonLine {
+        kind,
+        path: "x.json".into(),
+        state: DiskState::Edited,
+        approved,
+    };
+    for kind in [JsonKind::PgPatcher, JsonKind::Xpmf] {
+        assert_eq!(
+            json_line_text(&line(kind, true), None),
+            "x.json: edited outside Tessalith; will be overwritten, as you chose"
+        );
+        assert!(!json_line_text(&line(kind, false), None).contains("overwritten"));
+    }
 }
 
 /// Index the cached groups directly so scrolling to the end of a large project lays out only visible paths.

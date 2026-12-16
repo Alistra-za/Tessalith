@@ -4698,8 +4698,8 @@ impl AppModel {
         }
     }
 
-    /// Select the texture whose output is `job_key`; the centre keeps showing whatever it shows. False when no item has
-    /// that output.
+    /// Select the texture whose output is `job_key`; a large preview of another texture closes (`select_clicked`).
+    /// False when no item has that output.
     pub fn select_job(&mut self, job_key: &str) -> bool {
         let Some(k) = self
             .items
@@ -4709,7 +4709,7 @@ impl AppModel {
         else {
             return false;
         };
-        self.select_item(&k);
+        self.select_clicked(&k);
         true
     }
 
@@ -5415,6 +5415,20 @@ impl AppModel {
         self.nav.reveal_field = None;
     }
 
+    /// A click-through to a texture (Files list, Problems, Review's name link): the centre draws the expanded texture
+    /// first, so the preview of another texture closes (Note IN12). Restores and walks keep `select_item`.
+    pub fn select_clicked(&mut self, key: &str) {
+        self.close_other_preview(key);
+        self.select_item(key);
+    }
+
+    /// Close the large preview unless it shows `key`.
+    pub fn close_other_preview(&mut self, key: &str) {
+        if self.expanded.as_deref().is_some_and(|e| e != key) {
+            self.collapse();
+        }
+    }
+
     /// Go to on a Problems row (after `select_item(key)`): ask the centre to focus `field`, and force its group open
     /// (`panel_forced` rule 3). The latch's `seen` is set whenever it is rewritten, or `observe_panel_selection` would
     /// take the write for a new selection and reset it.
@@ -5746,13 +5760,18 @@ impl AppModel {
         if !fields::weighting_options(row).iter().any(|o| o.0 == w) {
             return;
         }
-        let Some(profile) = self
-            .item(item_key)
-            .and_then(|i| i.job.as_ref())
-            .map(|j| j.profile.clone())
-        else {
+        let Some(job) = self.item(item_key).and_then(|i| i.job.as_ref()) else {
             return;
         };
+        let profile = job.profile.clone();
+        // Data alpha switches an inherited Perceptual off in the resolved profile only; it returns when the alpha stops
+        // being data. `perceptual = false` must then be written, so the pick sees the inherited value (Note PB6).
+        let held = !profile.encoder.perceptual
+            && profile.alpha.policy == engine::config::AlphaPolicy::Data
+            && job
+                .provenance
+                .get("encoder.perceptual")
+                .is_some_and(|p| !matches!(p, engine::policy::Provenance::Builtin));
         let current = !(changed || self.full_plan_pending() || self.plan_failed);
         let k = item_key.to_string();
         let label = format!("Change {}", bulk::field_label(row));
@@ -5760,11 +5779,17 @@ impl AppModel {
             let own_p = p.file_value(&k, "encoder.perceptual");
             let own_w = p.file_value(&k, row);
             // The weighting the texture already has, with no Perceptual over it: an equal pick is no edit.
-            if current && !profile.encoder.perceptual && own_w == Some(json!(w)) {
+            if current
+                && !profile.encoder.perceptual
+                && own_w == Some(json!(w))
+                && (!held || own_p == Some(json!(false)))
+            {
                 return;
             }
             let hides = own_p == Some(json!(true)) || own_w.as_ref().is_some_and(|v| v != "linear");
-            let shown = (current && !hides).then_some(&profile);
+            let mut inherited = profile.clone();
+            inherited.encoder.perceptual |= held;
+            let shown = (current && !hides).then_some(&inherited);
             let writes = fields::weighting_writes(row, &w, shown, own_p.as_ref(), own_w.as_ref());
             for (f, v) in [("encoder.perceptual", writes.0), (row, writes.1)] {
                 match v {

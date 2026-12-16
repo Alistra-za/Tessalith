@@ -1119,6 +1119,38 @@ fn shots() {
     }
 }
 
+/// Note NW5: the key index holds the helper, so the failed recipe's Problems row points at its own set and names the
+/// file, not at the helper's. Control: a failure of the helper's own set still points at the texture.
+#[test]
+fn a_failed_recipe_row_under_a_shared_key_points_at_its_own_set() {
+    use sdc_gui::model::bottom::{problems, At};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ab(d.path());
+    let base = m.items.clone();
+    let helper = m.item(AO).expect("the helper").clone();
+    let b = view(&m, B);
+    assert!(helper.set_key.is_some() && helper.set_key != Some(b.key.clone()));
+    let mut row_of = |set: Option<String>| {
+        let mut failed = helper.clone();
+        failed.kind = ItemKind::Image;
+        failed.status = ItemStatus::Failed("boom".into());
+        failed.set_key = set;
+        m.items = base.iter().cloned().chain([failed]).collect();
+        m.invalidate_views();
+        let rows = problems(&m);
+        let row = rows.iter().find(|p| p.text.contains("boom")).unwrap();
+        (row.at.clone(), row.text.clone())
+    };
+    let (at, text) = row_of(Some(b.key.clone()));
+    assert!(
+        matches!(&at, At::Set { key, .. } if *key == b.key),
+        "{at:?}"
+    );
+    assert!(text.contains(AO), "{text}");
+    let (at, _) = row_of(helper.set_key.clone());
+    assert!(matches!(&at, At::Texture(k) if k == AO), "{at:?}");
+}
+
 /// Note NW5: a failed recipe whose first source is another set's helper shows under its own set, and the helper's own
 /// item does not take its place in the de-duplication.
 #[test]
