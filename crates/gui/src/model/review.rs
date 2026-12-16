@@ -928,67 +928,50 @@ impl AppModel {
         }
         let written = |p: &Path| produced.may_read_output(p);
         // `finish_guarded` for each kind: written only with a project document, and recorded when the record moves.
-        fn guarded<P: Guarded>(
-            p: Option<&P>,
-            doc_preview: Option<(
-                &crate::sets_doc::SetsDoc,
-                &mut crate::sets_doc::RecordPreview,
-            )>,
-            approvals: &json_finish::Approvals,
-            written: &dyn Fn(&Path) -> bool,
-            json: &mut Vec<(PathBuf, bool)>,
-            saves: &mut bool,
-            run_records: &mut bool,
-        ) {
-            let (Some(p), Some((d, r))) = (p, doc_preview) else {
-                return;
-            };
-            let recorded = d.recorded_shas(P::TABLE);
-            let mut settled = vec![];
-            let (out, run) = plan_guarded(p, &recorded, approvals, written, json, &mut settled);
-            *run_records |= run;
-            // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
-            let touched = recorded_keys(&out, &settled);
-            let changes = d.table_changes(P::TABLE, &out, &touched);
-            *saves |= preview_record(r, &changes, out != recorded);
+        struct Guards<'a> {
+            doc: Option<&'a crate::sets_doc::SetsDoc>,
+            preview: Option<&'a mut crate::sets_doc::RecordPreview>,
+            approvals: &'a json_finish::Approvals,
+            written: &'a dyn Fn(&Path) -> bool,
+            json: &'a mut Vec<(PathBuf, bool)>,
+            saves: &'a mut bool,
+            run_records: &'a mut bool,
         }
-        guarded(
-            prep.cs.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.cm.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.xpmf.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.skin.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-
+        impl Guards<'_> {
+            fn run<P: Guarded>(&mut self, p: Option<&P>) {
+                let (Some(p), Some(d), Some(r)) = (p, self.doc, self.preview.as_deref_mut()) else {
+                    return;
+                };
+                let recorded = d.recorded_shas(P::TABLE);
+                let mut settled = vec![];
+                let (out, run) = plan_guarded(
+                    p,
+                    &recorded,
+                    self.approvals,
+                    self.written,
+                    self.json,
+                    &mut settled,
+                );
+                *self.run_records |= run;
+                // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
+                let touched = recorded_keys(&out, &settled);
+                let changes = d.table_changes(P::TABLE, &out, &touched);
+                *self.saves |= preview_record(r, &changes, out != recorded);
+            }
+        }
+        let mut g = Guards {
+            doc,
+            preview: preview.as_mut(),
+            approvals: &approvals,
+            written: &written,
+            json: &mut json,
+            saves: &mut saves,
+            run_records: &mut run_records,
+        };
+        g.run(prep.cs.as_ref());
+        g.run(prep.cm.as_ref());
+        g.run(prep.xpmf.as_ref());
+        g.run(prep.skin.as_ref());
         let mut writes = ReviewWrites::default();
         let mut outputs: Vec<Output> = written_items()
             .filter_map(|(item, job)| {
