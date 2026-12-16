@@ -144,7 +144,7 @@ impl AppModel {
 
     /// Set (or with `None` remove) key `key` of `[sets.cm]`. Drags of one key merge into one undo step.
     pub fn set_cm_value(&mut self, set: &str, key: &str, v: Option<Json>) {
-        let merge = Some(format!("{set}:cm:{key}"));
+        let merge = super::history::merge_key(v.as_ref(), format!("{set}:cm:{key}"));
         let k = key.to_string();
         self.cm_edit(set, &format!("Change {key}"), merge, move |d, s| {
             d.set_cm_value(s, &k, v)

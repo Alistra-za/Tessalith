@@ -61,6 +61,12 @@ pub enum Follow {
     },
 }
 
+/// Note PB9: the merge key of an edit that sets `key` to `v`. Numbers and text merge while they change; a true or false
+/// is one click, so a step of its own (with no key on it, a reset after it cannot join it either).
+pub(super) fn merge_key(v: Option<&serde_json::Value>, key: String) -> Option<String> {
+    (!v.is_some_and(serde_json::Value::is_boolean)).then_some(key)
+}
+
 impl Follow {
     /// Whether the follow-up writes to a texture whose key `same` accepts.
     pub fn writes_to(&self, same: impl Fn(&str) -> bool) -> bool {
