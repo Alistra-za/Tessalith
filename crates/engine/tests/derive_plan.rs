@@ -58,18 +58,9 @@ fn request(inputs: &Path, out: &Path, target: Target) -> BatchRequest {
     r
 }
 
-fn plan(r: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let p = Engine::new()
-        .unwrap()
-        .plan(
-            r,
-            &Reporter::new(sink.clone(), "t"),
-            &CancelToken::default(),
-        )
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan;
 
 fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")

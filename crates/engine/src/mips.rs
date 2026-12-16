@@ -719,7 +719,7 @@ fn bake_coat(level: &mut Rgba32F, acc: &Rgba32F, clamp_t: f64) {
 pub(crate) mod tests {
     use super::*;
     use crate::ops::preprocess;
-    use crate::presets::PresetRegistry;
+    use crate::test_support::{profile, rnd_image, work};
 
     /// `raw` with RGB clamped per texel to the footprint bounds of `src` at `raw`'s size (the production Kaiser clamp,
     /// Note NQ3, as a reference); alpha untouched.
@@ -729,23 +729,6 @@ pub(crate) mod tests {
             clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
         }
         raw
-    }
-
-    fn profile(st: Subtype) -> Profile {
-        PresetRegistry::builtin()
-            .unwrap()
-            .profile("cs-quality", Target::Cs, st)
-            .unwrap()
-    }
-    fn work(img: Rgba32F, domain: Domain, alpha: bool) -> Work {
-        Work {
-            img,
-            alpha_present: alpha,
-            domain,
-            roughness_r_squared: false,
-            nonfinite_samples: 0,
-            source_coverage: None,
-        }
     }
 
     fn coat(img: Rgba32F) -> (Work, Profile) {
@@ -1655,20 +1638,6 @@ pub(crate) mod tests {
         let c = build_chain(&w, &p);
         assert_eq!((c[0].px[0][0], c[0].px[1][0]), (0.0, 8.0));
         assert!(close(c[1].px[0][0], 4.0));
-    }
-
-    /// A `w`×`h` image of LCG noise in [0, 1) on every channel.
-    fn rnd_image(w: u32, h: u32, seed: u32) -> Rgba32F {
-        let mut seed = seed;
-        let mut rnd = || {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 8) as f32 / 16_777_216.0
-        };
-        let mut img = Rgba32F::new(w, h, [0.0; 4]);
-        for p in &mut img.px {
-            *p = [rnd(), rnd(), rnd(), rnd()];
-        }
-        img
     }
 
     #[test]

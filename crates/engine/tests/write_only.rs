@@ -40,13 +40,9 @@ fn request(d: &TempDir, only: Option<&[&str]>) -> BatchRequest {
     r
 }
 
-fn plan(r: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-    Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req as plan;
 
 /// Run `p`, returning the summary and every event.
 fn run(p: Plan) -> (BatchSummary, Vec<EngineEvent>) {

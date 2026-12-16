@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-// The engine's pin harness; `test_dir` resolves against this crate, so the pins are under `tests/pins`.
-#[path = "../../engine/tests/support/pins.rs"]
+// bcenc's pin harness; `test_dir` resolves against this crate, so the pins are under `tests/pins`.
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 /// One test's sandbox: `in/textures/a/` (inputs), `out/` (outputs) and `appdata/` (the user config home).

@@ -63,15 +63,9 @@ fn req(dir: &Path, sets: &[&str]) -> BatchRequest {
     r
 }
 
-fn plan(r: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "t");
-    let p = Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan;
 
 fn job<'a>(p: &'a Plan, tail: &str) -> &'a ResolvedJob {
     p.jobs

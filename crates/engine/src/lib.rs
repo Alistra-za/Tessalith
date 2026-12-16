@@ -26,15 +26,11 @@ pub mod grass;
 pub mod group;
 pub mod helper;
 pub use texcore::image;
-#[cfg(test)]
-mod kaiser_timing;
 pub use texcore::load;
 pub mod manifest;
 pub(crate) mod migrate;
 #[cfg(test)]
 mod mip_compare;
-#[cfg(test)]
-mod mip_corpus;
 #[cfg(test)]
 mod mip_metrics;
 #[cfg(test)]
@@ -63,4 +59,6 @@ pub mod shader;
 pub mod skeleton;
 pub mod suggest;
 pub(crate) mod sysmem;
+#[cfg(test)]
+mod test_support;
 pub mod validate;

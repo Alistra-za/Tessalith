@@ -23,7 +23,7 @@ mod rdo_support;
 // The encode-input hook in run_target is process-wide.
 static FIXTURE_ENCODE: Mutex<()> = Mutex::new(());
 
-#[path = "support/pins.rs"]
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 use pins::{expect, Pins};

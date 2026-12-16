@@ -717,7 +717,7 @@ fn score_job(job: &ResolvedJob, out_root: &Path) -> JobScore {
     score_record(job, &key, &record.raw, prepare_job)
 }
 
-/// The seeded ranking key of `key`: SHA-256 of the seed and the key (the corpus builder orders by it too).
+/// The seeded ranking key of `key`: SHA-256 of the seed and the key.
 pub(crate) fn sample_rank(seed: u64, key: &str) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     Sha256::new()

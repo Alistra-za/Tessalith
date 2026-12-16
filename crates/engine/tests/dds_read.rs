@@ -5,7 +5,7 @@ use engine::encode::{encode_level, EncodeCtx};
 use engine::presets::PresetRegistry;
 use engine::quantize::EncoderInput;
 
-#[path = "support/pins.rs"]
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 use pins::{expect, Pins, Streams};

@@ -3,11 +3,9 @@
 //! Every test plans and reads where the jobs write.
 use engine::api::*;
 use engine::config::Target;
-use engine::events::*;
 use engine::sets::OutputKey;
 use image::{ImageBuffer, Rgb};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 fn png(p: &Path) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -23,13 +21,9 @@ fn request(root: &Path, export: &Path) -> BatchRequest {
     req
 }
 
-fn plan(req: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(VecSink::default()), new_batch_id());
-    Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req as plan;
 
 /// Where the planned jobs write, sorted.
 fn outputs(req: BatchRequest) -> Vec<PathBuf> {

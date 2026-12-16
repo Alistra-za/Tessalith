@@ -317,17 +317,10 @@ pub(crate) fn decode_peak(path: &std::path::Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Format, NormalBase, Profile, Subtype, Target};
+    use crate::config::{Format, NormalBase, Profile, Subtype};
     use crate::mips::{build_chain, build_chain_with};
     use crate::ops::preprocess;
-    use crate::presets::PresetRegistry;
-
-    fn profile(st: Subtype) -> Profile {
-        PresetRegistry::builtin()
-            .unwrap()
-            .profile("cs-quality", Target::Cs, st)
-            .unwrap()
-    }
+    use crate::test_support::profile;
 
     /// An encoded normal map whose unit-length texels change direction from texel to texel.
     fn bumpy(w: u32) -> Rgba32F {

@@ -31,13 +31,9 @@ fn request(dir: &Path, target: Target, sets: &[&str], allow: &[Code]) -> BatchRe
     req
 }
 
-fn plan(req: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(NullSink), "gloss");
-    Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req as plan;
 
 /// Plan and run; the events.
 fn convert(req: BatchRequest) -> Vec<EngineEvent> {
