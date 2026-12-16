@@ -10,6 +10,7 @@ use sdc_gui::model::bottom::{problems, BottomTab, Level};
 use sdc_gui::model::review::{DiskState, JsonKind};
 use sdc_gui::model::*;
 use serde_json::json;
+use std::path::PathBuf;
 use std::time::Duration;
 use support::*;
 
@@ -881,9 +882,12 @@ fn reads_other_files(dir: &std::path::Path) -> AppModel {
     let cube = m.items.iter().find(|i| i.key.contains("chrome"));
     let cube = cube.expect("the cube's item").key.clone();
     m.set_field(&cube, "subtype", json!("cubemap"));
+    m.set_field("a/wall.png", "subtype", json!("diffuse"));
+    m.set_field("a/wall.png", "alpha.policy", json!("blend"));
     idle(&mut m);
     decide_all(&mut m);
     idle(&mut m);
+    assert_eq!(m.undecided(), 0, "fixture: every output is written");
     m
 }
 
@@ -921,6 +925,48 @@ fn review_notices_a_changed_helper_and_cube_face() {
         let mut m = reads_other_files(d.path());
         m.open_review();
         assert!(m.review_gate().is_ok(), "{what}: {:?}", m.review_gate());
+        // Each file once, though the normal is an input of its own and the roughness map's too.
+        let named: Vec<PathBuf> = m
+            .items
+            .iter()
+            .filter_map(|i| i.job.as_ref())
+            .flat_map(|j| {
+                let packed = j.pack.iter().flat_map(|p| &p.sources).map(|s| &s.path);
+                let faces = j.cube.iter().flat_map(|c| &c.sources).map(|s| &s.path);
+                let own = j.pack.is_none().then_some(&j.input);
+                own.into_iter()
+                    .chain(packed)
+                    .chain(faces)
+                    .chain(j.fill.iter().map(|f| &f.source.path))
+                    .chain(j.bake.iter().map(|b| &b.normal))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let distinct: std::collections::HashSet<&PathBuf> = named.iter().collect();
+        assert!(distinct.len() < named.len(), "fixture: a shared source");
+        let reads = source_reads();
+        assert_eq!(m.check_sources(), 0, "{what}");
+        assert_eq!(source_reads() - reads, distinct.len(), "{what}");
+        let output =
+            |m: &AppModel, key: &str| m.item(key).unwrap().job.as_ref().unwrap().output.clone();
+        let readers: Vec<PathBuf> = m
+            .items
+            .iter()
+            .filter(|i| {
+                let j = i.job.as_ref();
+                j.is_some_and(|j| j.fill.is_some() || j.cube.is_some() || j.bake.is_some())
+            })
+            .map(|i| output(&m, &i.key))
+            .collect();
+        assert_eq!(readers.len(), 3, "fixture: one reader for each row");
+        let all_written = |m: &AppModel| {
+            let s = m.export.summary.as_ref().expect("an export ran");
+            assert_eq!(s.failed, 0, "{what}");
+            for f in &readers {
+                assert!(f.is_file(), "{what}: {}", f.display());
+            }
+        };
         let mut reader = None;
         if let Some((file, reads)) = change {
             let path = m.root.as_ref().unwrap().join(file);
@@ -952,7 +998,7 @@ fn review_notices_a_changed_helper_and_cube_face() {
             .collect();
         idle(&mut m);
         let Some(reader) = reader else {
-            assert!(exported(&m), "{what}: the first press exports");
+            all_written(&m);
             assert_eq!(flagged, [""; 0], "{what}");
             continue;
         };
@@ -964,7 +1010,7 @@ fn review_notices_a_changed_helper_and_cube_face() {
         assert!(m.items.iter().all(|i| !i.changed_on_disk), "{what}");
         m.export_from_review();
         idle(&mut m);
-        assert!(exported(&m), "{what}: the press on the new list exports");
-        assert!(dds_under(&d.path().join("export")) > 0, "{what}");
+        all_written(&m);
+        assert!(output(&m, &reader).is_file(), "{what}: its reader");
     }
 }

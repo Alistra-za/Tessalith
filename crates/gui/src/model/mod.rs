@@ -873,6 +873,17 @@ struct BatchOnce {
     claims: Option<shared_alpha::DataClaims>,
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB7): how many files' metadata the source check has read on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn source_reads() -> usize {
+    SOURCE_READS.with(std::cell::Cell::get)
+}
+
 /// Every file `item`'s job reads, with the stamp the plan took: its pack's sources or its input, the helper its alpha is
 /// filled from, a cube's faces and the normal it bakes from.
 fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
@@ -4143,7 +4154,12 @@ impl AppModel {
         // Many jobs can name one file (a set's normal): its stamp is read once.
         let mut on_disk: HashMap<&Path, Option<SourceStamp>> = HashMap::new();
         let mut differs = |path, planned: SourceStamp| {
-            *on_disk.entry(path).or_insert_with(|| SourceStamp::of(path)) != Some(planned)
+            let now = on_disk.entry(path).or_insert_with(|| {
+                #[cfg(feature = "test-hooks")]
+                SOURCE_READS.with(|c| c.set(c.get() + 1));
+                SourceStamp::of(path)
+            });
+            *now != Some(planned)
         };
         let mut changed: HashSet<&Path> = HashSet::new();
         for (path, planned) in self.items.iter().flat_map(planned_sources) {
