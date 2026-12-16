@@ -41,6 +41,7 @@ The 3D view renders with Direct3D 11 and the Community Shaders shader files buil
 - **The PGPatcher simulation** needs the `cs` target and a PBR set. Other sets show their plain textures.
 - **A real mesh needs a scan** ([Mod scanning](Mod-Scanning.md)). "No scanned mesh uses this diffuse" means the scan found none. Meshes from Skyrim LE aren't drawn, and a built-in shape can't match an entry's match keys, so it shows plain textures.
 - **Your JSON wins** over other mods' PGPatcher configs.
+- **A BC5 or RG8 normal** shows with its blue rebuilt in a PBR or Advanced Skin set, as [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips) does. If a shape of the mesh reads the same normal through a shader that doesn't rebuild it, every shape shows it as stored, which looks too dark. <!-- D:PB8 -->
 - **Large textures** are previewed at a capped size ("Preview at N px, export writes full size").
 - **These Community Shaders features are off:** Light Limit Fix, Skylighting, Screen-Space Shadows, Subsurface Scattering, Image-Based Lighting, Physical Sky, Wetness, Cloud Shadows, terrain effects, water, fog, Volumetric Shadows.
 - **PBR grass** is drawn with the object PBR shader, so it can look different from in game ([PBR grass](PBR-Landscape.md#pbr-grass)). The exported files aren't affected.

@@ -46,7 +46,7 @@ While a text field has the keyboard, only **Ctrl+K**, **Ctrl+S** and **Esc** act
 
 - **Ctrl+S**, **Save**, the header's review or export button and Review's **Export** finish the edit and keep what you typed before carrying out the action.
 - **Esc** in a field that commits when you leave it (a name, a match path) cancels the edit.
-- No shortcut acts while a dialog, a menu or a box is open. A key whose action is off, such as Ctrl+Z with nothing to undo, does nothing.
+- No shortcut acts while a dialog, a menu or a box is open. A question from the Sets column blocks them in Textures only: in Meshes and Archives they work, and the question is still there when you return. <!-- D:PB9 --> A key whose action is off, such as Ctrl+Z with nothing to undo, does nothing.
 
 ### All shortcuts
 
