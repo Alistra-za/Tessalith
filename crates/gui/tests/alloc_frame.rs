@@ -319,6 +319,25 @@ fn a_settled_create_page_with_its_outcome_stays_within_its_allocation_budget() {
     );
 }
 
+/// [`app_harness::quiet`], then frames until the Create page's folder count has landed: the app polls it with a later
+/// repaint, which `quiet` does not wait for, and the frame it lands in builds the sentences.
+fn quiet_counted(h: &mut app_harness::H) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    app_harness::quiet(h);
+    while matches!(
+        h.state().archives.survey_shown(),
+        sdc_gui::model::archives::SurveyShown::Counting(_)
+    ) {
+        assert!(
+            std::time::Instant::now() < end,
+            "the folder count never landed"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    app_harness::quiet(h);
+}
+
 /// The Create tab in the light theme with Options open (four text boxes with painted edges, the page's own style
 /// override): a settled frame is not dearer than the dark one by a style clone per field (T22-05).
 #[test]
@@ -344,7 +363,7 @@ fn a_settled_light_create_page_with_options_stays_within_its_allocation_budget()
         dest: Some(tmp.path().join("Mod packed")),
         ..CreateDraft::default()
     };
-    app_harness::quiet(&mut h);
+    quiet_counted(&mut h);
     assert!(
         h.query_by_role_and_label(Role::TextInput, "Split archives at")
             .is_some(),
@@ -427,7 +446,7 @@ fn a_settled_wide_create_result_stays_within_its_allocation_budget() {
             left_out: LeftOut::default(),
         }),
     );
-    app_harness::quiet(&mut h);
+    quiet_counted(&mut h);
     for text in ["Wrote Mod1.esp", "Removed Old.bsa"] {
         assert!(
             h.query_by_label_contains(text).is_some(),
