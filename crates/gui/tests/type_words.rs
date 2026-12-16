@@ -3,7 +3,7 @@ mod support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use image::{ImageBuffer, Rgb};
-use sdc_gui::model::AppModel;
+use sdc_gui::model::{Answer, AppModel};
 use std::path::Path;
 use std::time::Duration;
 use support::*;
@@ -66,7 +66,7 @@ fn two_bumps(dir: &Path) -> (AppModel, String, String) {
     let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
     idle(&mut m);
     let (a, b) = (key_of(&m, "a_bump.png"), key_of(&m, "b_bump.png"));
-    m.decide_undecided_row(&a, engine::config::Subtype::Height);
+    m.decide(&a, Answer::Subtype(engine::config::Subtype::Height));
     idle(&mut m);
     (m, a, b)
 }
@@ -88,7 +88,7 @@ fn the_card_shows_likely_buttons() {
     .map(|name| key_of(&m, name));
     m.prefs.sort = sdc_gui::model::texture_view::SortKey::Name;
     // a's written type is every other `_bump` file's likely type.
-    m.decide_undecided_row(&a, Subtype::Height);
+    m.decide(&a, Answer::Subtype(Subtype::Height));
     idle(&mut m);
     m.search = "keep".into();
     for k in [&b, &d] {
@@ -138,7 +138,7 @@ fn bulk_and_problems_type_answers_keep_the_selection() {
     ]
     .map(|name| key_of(&m, name));
     m.prefs.sort = sdc_gui::model::texture_view::SortKey::Name;
-    m.decide_undecided_row(&a, Subtype::Height);
+    m.decide(&a, Answer::Subtype(Subtype::Height));
     idle(&mut m);
     let written = |m: &AppModel, k: &str| m.project.as_ref().unwrap().file_value(k, "subtype");
     // A Problems row: b's Set type… picks Height; c would be next.

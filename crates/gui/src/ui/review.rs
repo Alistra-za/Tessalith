@@ -34,8 +34,8 @@ pub enum RowPick {
 pub fn apply(model: &mut AppModel, pick: RowPick) {
     match pick {
         RowPick::Select(k) => model.select_clicked(&k),
-        RowPick::Decide(k, st) => model.decide_undecided_row(&k, st),
-        RowPick::Answer(k, a) => model.answer_undecided_row(&k, a),
+        RowPick::Decide(k, st) => model.decide(&k, Answer::Subtype(st)),
+        RowPick::Answer(k, a) => model.decide(&k, a),
     }
 }
 

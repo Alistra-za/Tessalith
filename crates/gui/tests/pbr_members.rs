@@ -425,7 +425,7 @@ fn accept_all_keeps_the_pbr_follow_for_a_member_decided_on_a_stale_plan() {
     m.export_clicked();
     assert!(m.review.is_some(), "{:?}", m.dialog);
     // The row's decision re-plans; Accept all runs before that plan lands, so `N` still shows `normal`.
-    m.decide_undecided_row(DIFFUSE, Subtype::PbrAlbedo);
+    m.decide(DIFFUSE, Answer::Subtype(Subtype::PbrAlbedo));
     m.accept_all_suggestions();
     idle(&mut m);
     assert_eq!(subtype(&m, N), Some(json!("pbr_normal")));

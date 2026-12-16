@@ -1233,7 +1233,7 @@ fn views_by_key(
 }
 
 /// "1 texture", "3 textures".
-fn textures(n: usize) -> String {
+pub(super) fn textures(n: usize) -> String {
     format!("{n} texture{}", if n == 1 { "" } else { "s" })
 }
 

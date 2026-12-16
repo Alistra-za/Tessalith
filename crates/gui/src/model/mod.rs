@@ -1111,7 +1111,7 @@ pub struct AppModel {
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
     review_writes_cache: std::cell::RefCell<Option<review::WritesCache>>,
     currency: review::Currency,
-    /// E7 (test hook): the list Review showed when it opened (`open_review` takes it; `start_export_pass` takes
+    /// E7 (test hook): the list Review showed when it opened (`open_review` takes it; `start_export_pass_with` takes
     /// `review`, so it cannot live there).
     #[cfg(feature = "test-hooks")]
     review_writes_open: std::cell::RefCell<Option<Arc<review::ReviewWrites>>>,
@@ -2335,7 +2335,7 @@ impl AppModel {
         } else if clicked {
             // A Review Export that waited beside the click is dropped with its approvals.
             self.intent_dropped(continued.is_some_and(|c| c.carries_intent()));
-            // Note HF10: through `export_go`; the scope stays (an overwrite's is its own).
+            // Note HF10: through `export_go_with`; the scope stays (an overwrite's is its own).
             self.export_go_with(intent);
         } else if let Some(how) = continued {
             // A plan may still be in flight, or sources changed during the wait: the same front half as Review's
@@ -3339,7 +3339,7 @@ impl AppModel {
         }
         // Note HF9: a plain Export is the whole project, whatever Review was opened for.
         self.set_scope(None);
-        self.export_go();
+        self.export_go_with(None);
     }
 
     /// E3: the header's Export (and the palette's): the whole project, then `export_decided`. A click run at once.
@@ -3435,7 +3435,7 @@ impl AppModel {
     /// focused field, Note FC8, runs before `actions::keys`' modal guard) is dropped with the warning, before anything
     /// is armed, queued or opened and before any scope changes. True when it dropped the click. The first step of
     /// every function that can arm, queue or start a texture export: `header_export_clicked`, `export_sets`,
-    /// `export_from_review`, `export_clicked` and `export_go`, `export_decided`, `write_gate`, and `deliver_queued`
+    /// `export_from_review`, `export_clicked` and `export_go_with`, `export_decided`, `write_gate`, and `deliver_queued`
     /// for what waited for a landing.
     pub(super) fn dialog_drops_click(&mut self) -> bool {
         if self.dialog.is_none() {
@@ -3575,7 +3575,7 @@ impl AppModel {
         if self.export_stopped() {
             return;
         }
-        self.start_export_pass();
+        self.start_export_pass_with(None);
     }
 
     /// E3: the answer of the last settled plan, kept while a plan is pending so the header label never flips
@@ -3605,12 +3605,8 @@ impl AppModel {
             self.hold_settled();
         }
     }
-    /// `export_clicked` for the scope as it is (Export set / group keeps theirs).
-    fn export_go(&mut self) {
-        self.export_go_with(None);
-    }
-
-    /// `export_go` carrying an overwrite intent (Note LY): its scope is applied first, then the intent goes as a value
+    /// `export_clicked` for the scope as it is (Export set / group keeps theirs), carrying an overwrite intent (Note LY)
+    /// when there is one: its scope is applied first, then the intent goes as a value
     /// into the continuation that runs: the queued delivery, Review, the export's start, or with no project the NIF
     /// edits alone (`overwrite_nifs_only`). Every other return drops it.
     fn export_go_with(&mut self, intent: Option<ExportIntent>) {
@@ -3650,7 +3646,7 @@ impl AppModel {
         self.export_checks_with(intent);
     }
 
-    /// Note LY, Note GH8: an overwrite with no project open. There is no texture run (`start_export_pass` needs a
+    /// Note LY, Note GH8: an overwrite with no project open. There is no texture run (`start_export_pass_with` needs a
     /// project), so it goes to the NIF edits alone, as Review's Export does there (`run_continue`): `app.rs` gives the
     /// approvals to the open NIF edit as Overwrite answers for the hashes the rows showed and, only when one is its
     /// own export path, exports it at once (`nif_overwrite_started`).
@@ -3741,7 +3737,7 @@ impl AppModel {
     }
 
     /// Ruling 3b-F21: why a From another set pick may not store a member's path now, or `None`. It waits on what Export
-    /// waits on before it checks anything: a full plan or a scan-database read out (`full_plan_pending`, `export_go`)
+    /// waits on before it checks anything: a full plan or a scan-database read out (`full_plan_pending`, `export_go_with`)
     /// and a plan that is not the one for these sets (`inputs_unsettled`, `export_stopped`). It also waits after a
     /// plan failed for good (`plan_failed`), as Export does: the items are then the plan before it. A running
     /// plan or read reads "Planning…" (`PICK_PLANNING`); the other two say the plan must run again (`PICK_PLAN_AGAIN`,
@@ -3825,18 +3821,6 @@ impl AppModel {
             Decision::Subtype { suggested } => Some(*suggested),
             _ => None,
         })
-    }
-
-    /// One undecided row in Review: decide `key` as `st`. The row leaves the list when the plan that follows shows
-    /// the texture decided (it may ask something else next). R2: deciding the last row never exports.
-    pub fn decide_undecided_row(&mut self, key: &str, st: Subtype) {
-        self.decide(key, Answer::Subtype(st));
-    }
-
-    /// A row's inline answer that is not a sub-type (alpha meaning, an acknowledgement). The row
-    /// leaves the list when the plan that follows shows the texture decided.
-    pub fn answer_undecided_row(&mut self, key: &str, answer: Answer) {
-        self.decide(key, answer);
     }
 
     /// "Accept all suggestions": decide every listed texture that has a suggestion as that suggestion, as one undo
@@ -4056,8 +4040,8 @@ impl AppModel {
                     self.intent_dropped(carried);
                     return;
                 }
-                // Note GH8: no project means no texture run (`start_export_pass` needs one): the NIF export is due now,
-                // and Review closes as `start_export_pass` closes it, keeping its NIF answers for that export.
+                // Note GH8: no project means no texture run (`start_export_pass_with` needs one): the NIF export is due now,
+                // and Review closes as `start_export_pass_with` closes it, keeping its NIF answers for that export.
                 if self.root.is_none() {
                     match self.review_gate() {
                         Ok(_) => {
@@ -4220,12 +4204,8 @@ impl AppModel {
         Some(req)
     }
 
-    /// Save first, then consume Re-encode once the pass has its request.
-    fn start_export_pass(&mut self) {
-        self.start_export_pass_with(None);
-    }
-
-    /// `start_export_pass` with the overwrite intent of this export (Note LY). Its approvals are used only while the
+    /// Save first, then consume Re-encode once the pass has its request. The overwrite intent of this export (Note
+    /// LY) is `intent`: its approvals are used only while the
     /// project is the one the list was made for, read before the save (a save moves the documents' revisions).
     fn start_export_pass_with(&mut self, intent: Option<ExportIntent>) {
         let overwrite = self.approved_scope(intent.as_ref());
@@ -6685,7 +6665,9 @@ impl AppModel {
         });
     }
 
-    /// A confirmation writes the value explicitly, or adds the code to the file's `allow` (M3a spec §5.2).
+    /// A confirmation writes the value explicitly, or adds the code to the file's `allow` (M3a spec §5.2). From an
+    /// undecided row in Review (a sub-type, an alpha meaning, an acknowledgement) the row leaves the list when the plan
+    /// that follows shows the texture decided (it may ask something else next). R2: deciding the last row never exports.
     pub fn decide(&mut self, item_key: &str, answer: Answer) {
         if let Answer::Subtype(st) = answer {
             return self.edit_subtype("Decide", item_key, Some(st));

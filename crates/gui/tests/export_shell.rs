@@ -3993,7 +3993,7 @@ enum Entry {
     ExportGroup,
     /// Export N sets, the sets menu's entry.
     ExportNSets,
-    /// The legacy model entry `export_clicked` (`export_go`).
+    /// The legacy model entry `export_clicked` (`export_go_with`).
     Legacy,
 }
 
