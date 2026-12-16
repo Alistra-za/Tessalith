@@ -700,6 +700,41 @@ fn a_plain_textures_weighting_pick_writes_no_extra_key() {
     }
 }
 
+/// Note PB6: data alpha holds an inherited Perceptual back, so the row shows no Perceptual to override. A pick writes
+/// `perceptual = false` with the weights anyway, and they still apply when the alpha later stops being data. Controls:
+/// a texture with no Perceptual inherited, under data alpha or not, gets the weights alone.
+#[test]
+fn a_pick_under_data_alpha_overrides_the_perceptual_it_holds_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_with(d.path(), "target = \"vanilla\"\n");
+    const LEAF: &str = "landscape/leaf.png";
+    m.set_field(LEAF, "alpha.policy", json!("data"));
+    idle(&mut m);
+    m.set_field(LEAF, "format", json!("bc7"));
+    idle(&mut m);
+    assert_eq!(encode_params(&m, LEAF), LINEAR, "premise: held back");
+    m.set_field(LEAF, WEIGHTING, json!("alpha4"));
+    idle(&mut m);
+    assert_eq!(own(&m, LEAF), (Some(json!(false)), Some(json!("alpha4"))));
+    m.set_field(LEAF, "alpha.policy", json!("blend"));
+    idle(&mut m);
+    assert_eq!(encode_params(&m, LEAF), (false, Some(Bc7Weights::Alpha4)));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready(d.path());
+    // A plain texture, and a normal map under data alpha: no Perceptual is held back, so no `perceptual` key.
+    for (key, policy) in [(ROCK, "blend"), (NORMAL, "data")] {
+        m.set_field(key, "alpha.policy", json!(policy));
+        idle(&mut m);
+        m.set_field(key, "format", json!("bc7"));
+        idle(&mut m);
+        assert!(!encode_params(&m, key).0, "premise: nothing inherited");
+        m.set_field(key, WEIGHTING, json!("alpha4"));
+        idle(&mut m);
+        assert_eq!(own(&m, key), (None, Some(json!("alpha4"))), "{key}");
+    }
+}
+
 /// Note PB6: Copy of the alpha policy and Alpha x16: leaf's data alpha holds the built-in Perceptual back, and the copied
 /// policy brings it in. The row at the click cannot show that, so the copied weighting overrides it.
 #[test]
