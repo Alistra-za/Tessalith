@@ -3935,6 +3935,9 @@ impl Engine {
                 };
                 drop(admitted);
                 job.source = old.source;
+                // Judged above, on the file and its readers; the fill changes neither.
+                job.read_by_non_pbr = old.read_by_non_pbr;
+                job.offer = old.offer;
                 job.warnings
                     .extend(c.size_warning(job.profile.subtype).cloned());
                 job.warnings.extend(picks.get(&job.set_key).and_then(|p| {

@@ -206,6 +206,24 @@ fn reopened(dir: &Path, edit: impl Fn(String) -> String) -> AppModel {
     m
 }
 
+/// `with_fields` under alpha `policy`, its alpha filled by a specular helper.
+fn filled(dir: &Path, policy: &str) -> AppModel {
+    use engine::helper::{AlphaTarget, FillTarget};
+    const SPEC: &str = "landscape/rock01_specular.png";
+    let mut m = with_fields(dir, &[("alpha.policy", policy)]);
+    image::GrayImage::from_fn(64, 64, |x, _| image::Luma([(x * 4) as u8]))
+        .save(dir.join("textures").join(SPEC))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    m.set_helper_fills(SPEC, Some(vec![FillTarget::Alpha(AlphaTarget::N)]));
+    idle(&mut m);
+    let j = m.item(N).unwrap().job.as_ref().unwrap();
+    assert!(j.fill.is_some(), "premise: the helper fills it");
+    assert_eq!(j.profile.subtype, Subtype::Normal);
+    m
+}
+
 /// Both types' own Normal base, from the project's sub-type tables.
 fn with_bases(dir: &Path, normal: &str, pbr_normal: &str) -> AppModel {
     reopened(dir, |t| {
@@ -349,7 +367,7 @@ fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {
 #[test]
 fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() {
     type Case = (&'static str, fn(&Path) -> AppModel, bool);
-    let cases: [Case; 12] = [
+    let cases: [Case; 15] = [
         (
             "skin",
             |d| plain_normal(d, Shader::AdvancedSkin, false),
@@ -420,6 +438,18 @@ fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() 
             |d| with_bases(d, "keep", "renormalize"),
             true,
         ),
+        // A specular helper fills the alpha, which Remove drops again.
+        ("helper fill, removed", |d| filled(d, "remove"), true),
+        ("helper fill, kept", |d| filled(d, "data"), false),
+        (
+            "helper fill, removed, lent to a Default set",
+            |d| {
+                let mut m = filled(d, "remove");
+                lend_to(&mut m, Shader::Default, true);
+                m
+            },
+            false,
+        ),
     ];
     for (name, make, offers) in cases {
         let d = tempfile::tempdir().unwrap();
@@ -427,17 +457,17 @@ fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() 
         let d = tempfile::tempdir().unwrap();
         assert_eq!(card_offers_bc5(make(d.path())), offers, "card, {name}");
         // The write guard agrees with the offer, through either setter.
-        for bare in [false, true] {
+        for (bare, format) in [(false, Format::Bc5), (true, Format::Rg8)] {
             let d = tempfile::tempdir().unwrap();
             let mut m = make(d.path());
             if bare {
-                m.set_field(N, "format", json!("rg8"));
+                m.set_field(N, "format", json!(format));
             } else {
-                m.set_format(N, Format::Rg8, ColorTag::Unorm);
+                m.set_format(N, format, ColorTag::Unorm);
             }
             idle(&mut m);
             let want = if offers {
-                (Some(json!("rg8")), Some(json!("pbr_normal")))
+                (Some(json!(format)), Some(json!("pbr_normal")))
             } else {
                 (None, Some(json!("normal")))
             };
