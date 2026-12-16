@@ -1076,6 +1076,34 @@ fn a_files_key_for_a_derived_m_applies_and_matches() {
     );
 }
 
+/// The same key written with the output's file name (`steel_m.png`, the first source's extension) applies and matches.
+#[test]
+fn a_files_key_with_a_derived_ms_file_name_applies_and_matches() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(
+        &inputs,
+        "textures/pbr/arm",
+        Some([128, 255, 255, 255]),
+        false,
+    );
+    let (p, ev) = cs_then(DeriveMode::Cm, &inputs, d.path(), |r, _| {
+        let mut cfg = engine::presets::ConfigFile::default();
+        cfg.files.insert(
+            "textures/pbr/arm/steel_m.png".into(),
+            serde_json::json!({ "alpha": { "threshold": 150 } }),
+        );
+        r.project_config_inline = Some(cfg);
+    });
+    let m = out_job(&p, "textures/arm/steel_m.dds").unwrap();
+    assert_eq!(m.profile.alpha.threshold, 150);
+    assert!(
+        !event_codes(&ev).contains(&Code::CfgFileUnmatched),
+        "{:?}",
+        event_codes(&ev)
+    );
+}
+
 /// Review M4: `admit_all`'s failure arms. A derived candidate that panics at Resolve and one whose source fails to
 /// decode each fail alone (`FailedFile` at the stage reached); so does a packed recipe that panics at Load.
 #[test]

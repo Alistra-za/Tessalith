@@ -4,7 +4,9 @@ mod support;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, ColorTag, Format, Subtype, Target};
 use engine::presets::AlphaContent;
-use sdc_gui::model::fields::{landscape_bc1_lock, LANDSCAPE_BC1_LOCK};
+use sdc_gui::model::fields::{
+    landscape_bc1_lock, LANDSCAPE_BC1_LOCK, LANDSCAPE_BC1_SWIZZLE_LOCK, NO_SOURCE_FACTS,
+};
 use sdc_gui::model::{format_rule, AppModel};
 use sdc_gui::settings::GuiSettings;
 use std::time::Duration;
@@ -73,8 +75,29 @@ fn landscape_bc1_is_offered_and_locked_by_alpha() {
     let none = with(AlphaContent::None, 0);
     let lock = |j: &_, a: Option<&_>| landscape_bc1_lock(j, a, Format::Bc1);
     assert_eq!(lock(&job, Some(&varying)), Some(LANDSCAPE_BC1_LOCK));
-    assert_eq!(lock(&job, None), Some(LANDSCAPE_BC1_LOCK));
+    // The hover names the cause: an unread source, a swizzled alpha, and Cutout or Blend over any alpha.
+    assert_eq!(lock(&job, None), Some(NO_SOURCE_FACTS));
     assert_eq!(lock(&job, Some(&none)), None);
+    let mut swizzled = job.clone();
+    swizzled.profile.channels.swizzle = Some("rgbr".into());
+    assert_eq!(
+        lock(&swizzled, Some(&varying)),
+        Some(LANDSCAPE_BC1_SWIZZLE_LOCK)
+    );
+    for policy in [AlphaPolicy::Cutout, AlphaPolicy::Blend] {
+        let mut j = job.clone();
+        j.profile.alpha.policy = policy;
+        assert_eq!(
+            lock(&j, Some(&none)),
+            Some(LANDSCAPE_BC1_LOCK),
+            "{policy:?}"
+        );
+        assert_eq!(
+            lock(&j, None),
+            Some(LANDSCAPE_BC1_LOCK),
+            "{policy:?} unread"
+        );
+    }
     // A speckled alpha is not empty: the lock and validation both refuse BC1.
     assert_eq!(
         lock(&job, item.analysis.as_deref()),
@@ -182,6 +205,20 @@ fn the_landscape_bc1_lock_agrees_with_the_engine() {
         let lock = landscape_bc1_lock(job, item.analysis.as_deref(), Format::Bc1);
         if lock.is_none() == raised {
             apart.push(format!("{at}: lock {lock:?}, engine raised {raised}"));
+        }
+        if at == "data red 255 rgbr" {
+            // Pins the one difference (Note NZ2, intended): the own picker holds back a swizzled lane through
+            // `alpha_is_gone`, though the lock is open and the engine takes BC1.
+            let mut j = job.clone();
+            j.profile.format = Format::Bc7;
+            let all = sdc_gui::model::fields::texture_encodings(
+                Target::Cs,
+                &j,
+                item.analysis.as_deref(),
+                false,
+            );
+            assert!(lock.is_none() && !raised, "premise");
+            assert!(!all.iter().any(|((f, _), _)| *f == Format::Bc1), "{all:?}");
         }
         let unread = landscape_bc1_lock(job, None, Format::Bc1);
         assert_eq!(unread.is_none(), *policy == "remove", "{at}: unread");

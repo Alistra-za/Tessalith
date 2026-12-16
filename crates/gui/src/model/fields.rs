@@ -242,25 +242,42 @@ pub fn weighting_option_lock(target: Target, p: &Profile, v: &str) -> Option<&'s
     }
 }
 
+/// The hover when Alpha is Cutout or Blend, or Data over an alpha that is not empty (Note NR5).
 pub const LANDSCAPE_BC1_LOCK: &str =
-    "Landscape BC1 needs Alpha set to Remove, or an alpha that is empty or all white";
+    "Landscape BC1 needs Alpha set to Remove, or to Data with an alpha that is empty or all white";
+/// The hover when Data holds and a swizzle makes the alpha, and it is not empty.
+pub const LANDSCAPE_BC1_SWIZZLE_LOCK: &str =
+    "The swizzle makes the alpha. Landscape BC1 needs Alpha set to Remove, or an alpha that is empty or all white";
 
 /// Note NR5: why BC1 cannot be picked for the landscape diffuse `job`: its alpha is the snow mask, so BC1 needs it
 /// removed or the written alpha gone, the engine's own test (`policy::alpha_gone`, which FMT-LANDSCAPE-BC1 reads, so
 /// a swizzle's alpha is judged by its colour lane). `alpha_is_gone` is not used: it holds back an alpha from elsewhere,
 /// but a helper fills only a diffuse, albedo or skin albedo (`helper::plan::accepts`) and a recipe is no landscape
-/// diffuse, so only a swizzle can reach this type. An unread source (`analysis` `None`) is locked unless removed.
+/// diffuse, so only a swizzle can reach this type. The reason names the cause: the policy, the swizzle, or (Data, an
+/// unread source, `analysis` `None`) `NO_SOURCE_FACTS`; an unread source is locked unless the alpha is removed.
 pub fn landscape_bc1_lock(
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
     pick: Format,
 ) -> Option<&'static str> {
     let p = &job.profile;
-    (p.subtype == Subtype::LandscapeDiffuse
-        && pick == Format::Bc1
-        && p.alpha.policy != AlphaPolicy::Remove
-        && !analysis.is_some_and(|a| engine::policy::alpha_gone(p, a)))
-    .then_some(LANDSCAPE_BC1_LOCK)
+    if p.subtype != Subtype::LandscapeDiffuse
+        || pick != Format::Bc1
+        || p.alpha.policy == AlphaPolicy::Remove
+        || analysis.is_some_and(|a| engine::policy::alpha_gone(p, a))
+    {
+        return None;
+    }
+    let swizzled = p
+        .channels
+        .swizzle
+        .as_deref()
+        .is_some_and(|s| s.chars().nth(3) != Some('a'));
+    Some(match (p.alpha.policy, analysis) {
+        (AlphaPolicy::Data, None) => NO_SOURCE_FACTS,
+        (AlphaPolicy::Data, Some(_)) if swizzled => LANDSCAPE_BC1_SWIZZLE_LOCK,
+        _ => LANDSCAPE_BC1_LOCK,
+    })
 }
 
 /// Note NC5 (P5): why BC6H is not offered on a colour map whose source Tessalith has no facts for yet (no plan has
