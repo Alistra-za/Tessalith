@@ -9,6 +9,25 @@
 - The **Size** list of a set row shows the texture's own steps, each size once, and selects the size that is written. A pick also sets **Relative to** to the texture itself, and **↺** clears both. Neither touches a `[files]` table that also matches another texture.
 - Slot names in the set editor, its menus and messages no longer carry the file ending: "Normal", not "Normal _n". Only an empty row shows its slot number, such as "Height (slot 4)", and every empty row that has a game slot does.
 - The Meshes tab names slots 3 and 8 of a True PBR shape as the set editor does: **Emissive** and **Subsurface / Coat diffuse**.
+- Alpha made by a swizzle (`channels.swizzle`) counts in the alpha checks. A format that can't store it, such as RGB8 or BC5, is blocked with `LOSS-ALPHA-DATA` instead of dropping it without a word; the file already exported stays. A swizzle that makes **Data** alpha fully opaque (`rgb1`) no longer blocks those formats.
+- A helper whose fill turns its target into a cubemap (through a preset rule) fails that file with the reason. 3.5.0 wrote a flat texture. Set the target's type, or remove the helper.
+- An Also export keeps a Vanilla file that was encoded on its own and is still up to date, for example one at a higher **Effort**. It used to copy the PBR file over it.
+- An Also export whose Vanilla manifest can't be read stops before it copies anything, and a dry run fails too. The dry run used to succeed.
+- Bulk edits on big projects are much faster. On 10,000 textures a **Format** pick takes about half a second instead of 34 to 50 seconds, and a type change to PBR under a second instead of minutes. The plan that follows takes its usual time.
+- A BC7 or BC1/BC3 weighting you pick is saved as you picked it. It could fall back to the preset's or rule's weighting when you saved, undid another edit or picked again before the plan had finished, after a failed plan, or when two files shared one `[files]` entry. A **Linear** picked over another weighting of the texture's own stays set until you click **↺**.
+- A step you make while Tessalith is still fixing a format, such as **Mark as intended**, keeps its own undo step.
+- A rename that only changes upper or lower case no longer brings back a format fix you undid, nor stops one half-way.
+- Reloading `sdc-project.toml` alone keeps the formats a preset switch still has to set, and still announces a set your last type choice made.
+- **Review** notices a changed alpha helper, cube face or baked normal. It plans again and writes nothing until you press **Export** again.
+- The 3D set preview shows a BC5 or RG8 normal with its blue rebuilt, as Community Shaders' `dev` build does, instead of too dark.
+- Moves, shares, **Replace**, **Fill from names…**, **Delete set** and the other edits that can change a shared slot wait until the plan has finished, so a share can't end up on the wrong file. A project with no shared slots waits only for shares and replacements.
+- A refused drop of a shared chip says why in a dialog, and no refused drop opens on top of an error dialog.
+- Dropping a file on the set it is already in, or one an Undo has taken away, is refused with the reason. **New group…** no longer saves a set that an Undo took away.
+- **Fill from names…** fills only what its dialog shows: when the files changed meanwhile it shows the new list first, and it says so when nothing is left to fill.
+- Every on or off click on a set's settings is an undo step of its own. Off and on again used to be one step.
+- Pinning a set's Normal slot also keeps the alpha setting of a second normal in that set.
+- A Diffuse slot linked to a Complex grass texture is named "Complex grass".
+- Shortcuts work in Meshes and Archives while a question from the Sets column waits in Textures.
 
 ## 3.5.0
 
