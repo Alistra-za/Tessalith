@@ -78,7 +78,7 @@ use engine::presets::{default_preset_for, ConfigFile, PresetRegistry};
 use engine::session::{Session, Thumbnail};
 use items::*;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -866,6 +866,27 @@ struct BatchOnce {
     entries: Vec<BTreeMap<String, serde_json::Value>>,
     /// Set by the batch's first Data pick.
     claims: Option<shared_alpha::DataClaims>,
+}
+
+/// Every file `item`'s job reads, with the stamp the plan took: its pack's sources or its input, the helper its alpha is
+/// filled from, a cube's faces and the normal it bakes from.
+fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
+    item.job.iter().flat_map(|job| {
+        let pack = job.pack.iter().flat_map(|pk| &pk.sources);
+        let input = job
+            .pack
+            .is_none()
+            .then_some((job.input.as_path(), job.source));
+        let faces = job.cube.iter().flat_map(|c| &c.sources);
+        input
+            .into_iter()
+            .chain(
+                pack.chain(job.fill.iter().map(|f| &f.source))
+                    .map(|s| (s.path.as_path(), s.stamp)),
+            )
+            .chain(faces.map(|s| (s.path.as_path(), s.stamp)))
+            .chain(job.bake.iter().map(|b| (b.normal.as_path(), b.stamp)))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4074,9 +4095,9 @@ impl AppModel {
         }
     }
 
-    /// Mark every item whose source file differs from the stamp the plan took (or, for a DDS input, from the stamp
-    /// taken when it was listed). A packed output is checked against each of its sources, and a raw source feeding
-    /// one is flagged with it. Returns the number of items flagged.
+    /// Mark every item with a source file that differs from the stamp the plan took (`planned_sources`; for a DDS input,
+    /// from the stamp taken when it was listed). A raw source feeding such an item is flagged with it.
+    /// Returns the number of items flagged.
     pub fn check_sources(&mut self) -> usize {
         let (n, hand_edited) = self.read_sources();
         if hand_edited {
@@ -4114,40 +4135,30 @@ impl AppModel {
             self.ignored_by_plan = false;
             self.refresh_banner();
         }
-        let mut changed_paths: std::collections::HashSet<PathBuf> = Default::default();
-        for item in &self.items {
-            let Some(job) = &item.job else {
-                continue;
-            };
-            let stamps: Vec<(&std::path::Path, Option<SourceStamp>)> = match &job.pack {
-                Some(pk) => pk
-                    .sources
-                    .iter()
-                    .map(|s| (s.path.as_path(), s.stamp))
-                    .collect(),
-                None => vec![(job.input.as_path(), job.source)],
-            };
-            for (path, planned) in stamps {
-                if planned.is_some_and(|p| SourceStamp::of(path) != Some(p)) {
-                    changed_paths.insert(path.to_path_buf());
-                }
+        // Many jobs can name one file (a set's normal): its stamp is read once.
+        let mut on_disk: HashMap<&Path, Option<SourceStamp>> = HashMap::new();
+        let mut differs = |path, planned: SourceStamp| {
+            *on_disk.entry(path).or_insert_with(|| SourceStamp::of(path)) != Some(planned)
+        };
+        let mut changed: HashSet<&Path> = HashSet::new();
+        for (path, planned) in self.items.iter().flat_map(planned_sources) {
+            if planned.is_some_and(|p| differs(path, p)) {
+                changed.insert(path);
             }
         }
-        let mut n = 0;
-        for item in &mut self.items {
-            let dds_changed = item
-                .stamp
-                .is_some_and(|s| SourceStamp::of(&item.input) != Some(s));
-            item.changed_on_disk = dds_changed
-                || changed_paths.contains(&item.input)
-                || item.job.as_ref().is_some_and(|j| {
-                    j.pack.as_ref().is_some_and(|pk| {
-                        pk.sources.iter().any(|s| changed_paths.contains(&s.path))
-                    })
-                });
-            n += usize::from(item.changed_on_disk);
+        let flags: Vec<bool> = self
+            .items
+            .iter()
+            .map(|i| {
+                i.stamp.is_some_and(|s| differs(&i.input, s))
+                    || changed.contains(i.input.as_path())
+                    || planned_sources(i).any(|(path, _)| changed.contains(path))
+            })
+            .collect();
+        for (item, flag) in self.items.iter_mut().zip(&flags) {
+            item.changed_on_disk = *flag;
         }
-        (n, hand_edited)
+        (flags.into_iter().filter(|f| *f).count(), hand_edited)
     }
 
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.

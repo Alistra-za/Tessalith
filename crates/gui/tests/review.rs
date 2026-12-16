@@ -851,3 +851,120 @@ fn a_foreign_output_is_listed_under_not_tessaliths() {
     h.get_by_label("Not Tessalith's");
     assert!(h.query_by_label("Protected").is_none());
 }
+
+/// A filled diffuse, a six-file cube and a PBR set whose `_rmaos` bakes from its normal, all decided.
+fn reads_other_files(dir: &std::path::Path) -> AppModel {
+    use image::{ImageBuffer, Luma, Rgb};
+    let a = dir.join("textures/a");
+    std::fs::create_dir_all(&a).unwrap();
+    for n in ["wall", "rock"] {
+        colour(&a.join(format!("{n}.png")), 90);
+    }
+    let ramp = |x: u32, _| Luma([(x * 4) as u8]);
+    ImageBuffer::from_fn(64, 64, ramp)
+        .save(a.join("wall_opacity.png"))
+        .unwrap();
+    for (i, f) in ["px", "nx", "py", "ny", "pz", "nz"].iter().enumerate() {
+        ImageBuffer::from_pixel(16, 16, Rgb([30 + 40 * i as u8, 20, 10]))
+            .save(a.join(format!("chrome_e_{f}.png")))
+            .unwrap();
+    }
+    ImageBuffer::from_fn(64, 64, |x, _| {
+        Rgb([if x % 2 == 0 { 204u8 } else { 51 }, 128, 230])
+    })
+    .save(a.join("rock_n.png"))
+    .unwrap();
+    ImageBuffer::from_pixel(64, 64, Rgb([100u8, 0, 255]))
+        .save(a.join("rock_rmaos.png"))
+        .unwrap();
+    let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
+    let cube = m.items.iter().find(|i| i.key.contains("chrome"));
+    let cube = cube.expect("the cube's item").key.clone();
+    m.set_field(&cube, "subtype", json!("cubemap"));
+    idle(&mut m);
+    decide_all(&mut m);
+    idle(&mut m);
+    m
+}
+
+/// Notes NW8, PB7: a file an output reads besides its own input (an alpha helper, a later cube face, the normal a
+/// roughness map bakes from) changes behind an open Review. The press writes nothing and says why, and a press over the
+/// new list exports. With nothing changed the first press exports. Catches a check of each job's input alone.
+#[test]
+fn review_notices_a_changed_helper_and_cube_face() {
+    type Reads = fn(&engine::policy::ResolvedJob) -> Vec<&std::path::Path>;
+    const NOTICE: &str = "The plan changed. Check the list and press Export again.";
+    let rows: [(&str, Option<(&str, Reads)>); 4] = [
+        (
+            "an alpha helper",
+            Some(("a/wall_opacity.png", |j| {
+                j.fill.iter().map(|f| f.source.path.as_path()).collect()
+            })),
+        ),
+        (
+            "the third face of a cube",
+            Some(("a/chrome_e_py.png", |j| {
+                let faces = j.cube.iter().flat_map(|c| &c.sources);
+                faces.map(|s| s.path.as_path()).collect()
+            })),
+        ),
+        (
+            "a baked normal",
+            Some(("a/rock_n.png", |j| {
+                j.bake.iter().map(|b| b.normal.as_path()).collect()
+            })),
+        ),
+        ("nothing", None),
+    ];
+    for (what, change) in rows {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = reads_other_files(d.path());
+        m.open_review();
+        assert!(m.review_gate().is_ok(), "{what}: {:?}", m.review_gate());
+        let mut reader = None;
+        if let Some((file, reads)) = change {
+            let path = m.root.as_ref().unwrap().join(file);
+            let read_by = |i: &&items::TextureItem| {
+                i.job
+                    .as_ref()
+                    .is_some_and(|j| reads(j).contains(&path.as_path()))
+            };
+            let item = m.items.iter().find(read_by);
+            reader = Some(
+                item.unwrap_or_else(|| panic!("fixture: {what}"))
+                    .key
+                    .clone(),
+            );
+            let was = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let mut img = image::open(&path).unwrap();
+            img.invert();
+            img.save(&path).unwrap();
+            let f = std::fs::File::options().write(true).open(&path).unwrap();
+            f.set_modified(was + Duration::from_secs(10)).unwrap();
+        }
+        let exported = |m: &AppModel| m.export.summary.is_some();
+        m.export_from_review();
+        let flagged: Vec<String> = m
+            .items
+            .iter()
+            .filter(|i| i.changed_on_disk)
+            .map(|i| i.key.clone())
+            .collect();
+        idle(&mut m);
+        let Some(reader) = reader else {
+            assert!(exported(&m), "{what}: the first press exports");
+            assert_eq!(flagged, [""; 0], "{what}");
+            continue;
+        };
+        assert!(!exported(&m), "{what}: nothing is written");
+        assert_eq!(dds_under(&d.path().join("export")), 0, "{what}");
+        assert_eq!(m.status_note.as_deref(), Some(NOTICE), "{what}");
+        assert!(m.messages.entries().any(|e| e.text == NOTICE), "{what}");
+        assert!(flagged.contains(&reader), "{what}: {flagged:?}");
+        assert!(m.items.iter().all(|i| !i.changed_on_disk), "{what}");
+        m.export_from_review();
+        idle(&mut m);
+        assert!(exported(&m), "{what}: the press on the new list exports");
+        assert!(dds_under(&d.path().join("export")) > 0, "{what}");
+    }
+}
