@@ -5399,7 +5399,8 @@ impl AppModel {
             v => v,
         };
         let (s_id, k) = (set.to_string(), key.to_string());
-        let merge = Some(format!("{set}:{key}"));
+        // Note PB9: a switch turned on is one click, never part of the edit before it.
+        let merge = (v != Some(Value::Bool(true))).then(|| format!("{set}:{key}"));
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
             d.set_value(&s_id, &k, v)
         });

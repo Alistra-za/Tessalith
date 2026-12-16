@@ -1341,3 +1341,47 @@ fn texture_set_ticks_start_subsurface_and_fuzz_visible() {
     assert_eq!(e["subsurface_color"], json!([1.0, 1.0, 1.0]));
     assert_eq!(e["subsurface_opacity"], json!(1.0));
 }
+
+/// Note PB9: a switch turned on is a step of its own. With both companions held as tables the second click writes no
+/// fill, so it is a lone edit of the same key as the first; one Undo gives the text from right before it. Turning
+/// the switch on plans no more than before.
+#[test]
+fn switching_a_feature_off_and_on_gives_two_undo_steps() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        format!(
+            "[[sets]]\nid = \"{SET}\"\nemissive_color = {{ r = 0.2, g = 0.3, b = 0.4 }}\n\
+             emissive_scale = {{ x = 0.5 }}\nemissive = true\n"
+        ),
+    )
+    .unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    let text = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+    let on = text(&m);
+    let mut h = panel(m);
+    let steps = h.state().history.undo.len();
+    let plans = h.state().generation();
+    tick(&mut h, "Emissive");
+    assert_eq!(stored(h.state(), "emissive"), None);
+    let off = text(h.state());
+    tick(&mut h, "Emissive");
+    assert_eq!(
+        text(h.state()),
+        on,
+        "premise: the second click fills nothing"
+    );
+    assert_eq!(
+        h.state().generation(),
+        plans,
+        "a material switch plans nothing"
+    );
+    h.state_mut().undo();
+    assert_eq!(text(h.state()), off, "one Undo takes back the second click");
+    assert_eq!(
+        h.state().history.undo.len(),
+        steps + 1,
+        "the first click is left"
+    );
+}
