@@ -240,6 +240,17 @@ pub struct AlsoLabel {
     pub hover: String,
 }
 
+/// What a Review Export press approved of the NIF edit, carried to the write after the texture run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReviewedNif {
+    /// Every file the write may touch.
+    pub(crate) paths: Vec<PathBuf>,
+    /// Note IV2: `AppModel::nif_edit_rev` at the press; the write refuses an edit changed since.
+    pub(crate) rev: Option<u64>,
+    /// The data path of the NIF it writes; `None` when Review listed none to write.
+    pub(crate) nif: Option<String>,
+}
+
 impl ReviewWrites {
     pub(crate) fn nif_paths(&self) -> Vec<PathBuf> {
         self.also_updated
@@ -1504,6 +1515,12 @@ impl AppModel {
             .collect()
     }
 
+    /// Note IV: the NIF rows and the revision of the edit they list, always together.
+    pub(crate) fn take_nif_review(&mut self, meshes: &super::meshes::MeshesModel) {
+        self.set_nif_review_rows(meshes.nif_review_rows());
+        self.nif_edit_rev = meshes.nif_edit_rev();
+    }
+
     /// Note FC5: the NIF edits Review lists, handed over by `app.rs` each frame.
     pub fn set_nif_review_rows(&mut self, rows: Vec<super::meshes::NifReviewRow>) {
         // Ruling 3c-49: `review_writes`' key reads this revision, not the rows.
@@ -1547,8 +1564,17 @@ impl AppModel {
         self.nif_answer_request = Some((path.to_string(), choice, sha256));
     }
 
-    /// After Review's texture run and its zips, hand the app the NIF paths approved at the press.
-    pub(crate) fn take_reviewed_nif_export(&mut self) -> Option<Vec<PathBuf>> {
+    /// Note IV2: the NIF edit Review's rows show now, approved for the files `paths`.
+    pub(super) fn reviewed_nif(&self, paths: Vec<PathBuf>) -> ReviewedNif {
+        ReviewedNif {
+            paths,
+            rev: self.nif_edit_rev,
+            nif: (self.nif_rows.iter().find(|r| nif_row_written(r))).map(|r| r.path.clone()),
+        }
+    }
+
+    /// After Review's texture run and its zips, hand the app the NIF edit approved at the press.
+    pub(crate) fn take_reviewed_nif_export(&mut self) -> Option<ReviewedNif> {
         self.nif_export_due.take()
     }
 

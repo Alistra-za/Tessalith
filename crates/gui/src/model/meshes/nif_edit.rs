@@ -8,6 +8,7 @@ use super::pg_entries::{
 };
 use super::worklist::{NifProblem, NifTab};
 use super::{db_err, texture_sources, MeshesModel, ScanTarget};
+use crate::model::review::ReviewedNif;
 use crate::model::viewport3d::{read_file, Clock, Content, FileSource};
 use modscan::mo2::Instance;
 use modscan::store::{PathCopy, ShapeView, KIND_BSA};
@@ -302,6 +303,12 @@ pub const NIF_UNANSWERED: &str =
     "the file on disk was not written by Tessalith: answer Keep or Overwrite on its row";
 pub const NIF_KEPT: &str = "you kept the file on disk";
 pub const NIF_CHANGED_SINCE: &str = "changed on disk since you answered";
+/// Note IV2: the edit is not the one Review showed when its Export was pressed.
+pub const NIF_EDITED_SINCE: &str =
+    "the edit changed after you pressed Export. Open Review again to export it.";
+/// Note IV2: the edit Review showed is no longer there to write.
+pub const NIF_GONE_SINCE: &str =
+    "the edit was closed or undone after you pressed Export, so it was not exported.";
 /// Ruling E6-N: the installed NIF is not the one the export record names (a partial export, or a NIF replaced since);
 /// Export this NIF repairs it, so this is its hover while it is on.
 pub const NIF_NOT_RECORDED: &str =
@@ -1741,7 +1748,7 @@ impl NifEdit {
     fn write_out(
         &mut self,
         overwrite: Option<[u8; 32]>,
-        approved: Option<&[PathBuf]>,
+        approved: Option<&ReviewedNif>,
         reviewed_backups: &mut HashMap<String, PathBuf>,
     ) -> ExportOutcome {
         let Some(record_path) = self.record_path.clone() else {
@@ -1763,7 +1770,7 @@ impl NifEdit {
             return ExportOutcome::Blocked(why);
         }
         let move_aside = reviewed_backups.get(&self.data_path).map(PathBuf::as_path);
-        if approved.is_some_and(|files| {
+        if approved.is_some_and(|ReviewedNif { paths: files, .. }| {
             !files.contains(&self.export_path)
                 || !files.contains(&record_path)
                 || move_aside.is_some_and(|p| !files.iter().any(|f| f == p))
@@ -1780,6 +1787,10 @@ impl NifEdit {
                             .is_some_and(|k| !files.contains(&k.backup.path))))
         }) {
             return ExportOutcome::Blocked("Export would write files that Review did not list for this NIF. Open Review again.".into());
+        }
+        // Note IV2: after the source was read again above, which moves `rev` too.
+        if approved.is_some_and(|a| a.rev != Some(self.rev)) {
+            return ExportOutcome::Blocked(NIF_EDITED_SINCE.into());
         }
         if approved.is_none() && !needed_save && self.draft_unsaved() {
             return ExportOutcome::Blocked(
@@ -4105,15 +4116,23 @@ impl MeshesModel {
         self.edit_changed(before);
     }
 
-    /// Note GD2: one row per NIF with pending edits (today the open edit only), for the Review. Reads the export
-    /// path's state from disk when the edit revision, ownership, expected hashes or file metadata change.
-    pub fn nif_review_rows(&self) -> Vec<NifReviewRow> {
+    /// The edit Review lists (today the open edit only).
+    fn reviewed_edit(&self) -> Option<&NifEdit> {
         // a session no save works for has its row too, with that reason, even when it equals the last export (E6-C)
-        let Some(e) = self
-            .edit
+        self.edit
             .as_ref()
             .filter(|e| e.switch_failed || e.pending())
-        else {
+    }
+
+    /// Note IV: the revision of the edit Review lists. Its row names only the files, so a changed op leaves it equal.
+    pub(crate) fn nif_edit_rev(&self) -> Option<u64> {
+        self.reviewed_edit().map(|e| e.rev)
+    }
+
+    /// Note GD2: one row per NIF with pending edits (`reviewed_edit`), for the Review. Reads the export
+    /// path's state from disk when the edit revision, ownership, expected hashes or file metadata change.
+    pub fn nif_review_rows(&self) -> Vec<NifReviewRow> {
+        let Some(e) = self.reviewed_edit() else {
             return vec![];
         };
         let mut blocked = e.blocked.clone();
@@ -4381,7 +4400,7 @@ impl MeshesModel {
 
     pub(crate) fn export_reviewed_nif_edits(
         &mut self,
-        approved: Option<&[PathBuf]>,
+        approved: Option<&ReviewedNif>,
     ) -> Result<usize, String> {
         let keep_snapshot = self.move_asides_frozen && approved.is_none();
         if self.move_asides_frozen {
@@ -4394,7 +4413,7 @@ impl MeshesModel {
 
     fn write_reviewed_nif_edits(
         &mut self,
-        approved: Option<&[PathBuf]>,
+        approved: Option<&ReviewedNif>,
         keep_snapshot: bool,
     ) -> Result<usize, String> {
         self.foreign_cache.take(); // check again at write time
@@ -4431,6 +4450,16 @@ impl MeshesModel {
         let (mut written, mut skipped) = (0, vec![]);
         if let Some((path, why)) = &refused {
             skipped.push(format!("{path}: {why}"));
+        }
+        // Note IV2: the approved edit has no row any more, so the loop below would pass over it in silence. One still
+        // open as approved has nothing left to write (its file was put back on disk).
+        if let Some((a, nif)) = approved.and_then(|a| Some((a, a.nif.as_ref()?))) {
+            let refused = refused.as_ref().map(|(path, _)| path);
+            let as_approved =
+                (self.edit.as_ref()).is_some_and(|e| e.data_path == *nif && a.rev == Some(e.rev));
+            if refused != Some(nif) && !as_approved && rows.iter().all(|r| r.path != *nif) {
+                skipped.push(format!("{nif}: {NIF_GONE_SINCE}"));
+            }
         }
         for r in rows {
             if refused.as_ref().is_some_and(|(p, _)| *p == r.path) {

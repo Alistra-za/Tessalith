@@ -16062,6 +16062,345 @@ fn the_footers_review_opens_review() {
     );
 }
 
+/// Review open under the NIF editor with `typed` in slot 1's field, not committed; `None` leaves the path as it is, with
+/// the field focused. The window is tall enough to draw the field above the open Review.
+fn review_over_a_slot_field(
+    project: bool,
+    typed: Option<&str>,
+) -> ([tempfile::TempDir; 2], AppH, std::path::PathBuf) {
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let model = if project {
+        support::opened(&t.path().join("mod"))
+    } else {
+        let mut m = sdc_gui::model::AppModel::new(
+            sdc_gui::settings::GuiSettings::default(),
+            None,
+            support::session(),
+        );
+        m.set_export_folder(t.path().join("out"));
+        m
+    };
+    let (d, mut h) = in_the_meshes_view_sized(model, 1, egui::vec2(1400.0, 1800.0));
+    let (_, out_path, _) = nif_out(&h);
+    let (shape, _) = lit_shape(h.state().meshes.edit.as_ref().unwrap());
+    h.state_mut().meshes.select_edit(Selection::Shape(shape));
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    let field = "Diffuse path (slot 1)";
+    h.get_by_role_and_label(AkRole::TextInput, field).focus();
+    h.run_steps(1);
+    if let Some(typed) = typed {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_role_and_label(AkRole::TextInput, field)
+            .type_text(typed);
+        h.run_steps(1);
+        assert!(
+            !has_path(&h.state().meshes, typed),
+            "guard: not committed before the press"
+        );
+    }
+    ([t, d], h, out_path)
+}
+
+/// A pointer press and release on Review's Export, in one frame or two, then frames until an export it started ended.
+fn click_reviews_export(h: &mut AppH, one_frame: bool) {
+    let text = h.state().model.review_button_text();
+    let pos = h
+        .get_by_role_and_label(AkRole::Button, &text)
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        if !one_frame {
+            h.step();
+        }
+    }
+    h.run_steps(4);
+    let start = Instant::now();
+    while h.state().model.export.running.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(120));
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+/// Note NW8: the press on Review's Export commits the slot path being typed. Review never showed that edit, so the press
+/// writes nothing and says so; the next press exports it.
+#[test]
+fn a_press_that_commits_a_slot_path_never_exports_it() {
+    for (project, one_frame) in [(true, false), (true, true), (false, false), (false, true)] {
+        let what = format!("project {project}, one frame {one_frame}");
+        let typed = "textures\\typed.dds";
+        let (_d, mut h, out) = review_over_a_slot_field(project, Some(typed));
+        click_reviews_export(&mut h, one_frame);
+        assert!(
+            has_path(&h.state().meshes, typed),
+            "{what}: the press committed the path"
+        );
+        assert!(
+            !out.exists(),
+            "{what}: a path Review never showed was written"
+        );
+        let m = &h.state().model;
+        assert!(
+            m.review.is_some() && m.export.summary.is_none(),
+            "{what}: nothing ran"
+        );
+        assert!(
+            m.status_line.contains("press Export again"),
+            "{what}: {}",
+            m.status_line
+        );
+        click_reviews_export(&mut h, one_frame);
+        let bytes = std::fs::read(&out).expect("the second press exports");
+        assert!(bytes.windows(typed.len()).any(|w| w == typed.as_bytes()));
+    }
+}
+
+/// Note NW8 (control): a focused slot path left as it was costs no extra press.
+#[test]
+fn a_press_over_an_unchanged_slot_path_exports() {
+    for (project, one_frame) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (_d, mut h, out) = review_over_a_slot_field(project, None);
+        click_reviews_export(&mut h, one_frame);
+        assert!(
+            out.is_file(),
+            "project {project}, one frame {one_frame}: {}",
+            h.state().model.status_line
+        );
+    }
+}
+
+/// Note IV: a press waiting for a scan-finished read is checked against the NIF edit as it is when the read lands, also
+/// one changed since the last frame handed it over.
+#[test]
+fn a_press_waiting_for_a_scan_read_sees_a_nif_edit_made_meanwhile() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    let m = &mut h.state_mut().model;
+    let _read = support::scan_read_pending(m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits for the read");
+    // The read's answer is in the channel before the next frame polls.
+    std::thread::sleep(Duration::from_millis(500));
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    let start = Instant::now();
+    while h.state().model.votes_pending() || h.state().model.export.running.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(120));
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    assert!(
+        !out_path.exists(),
+        "an edit Review never showed was written"
+    );
+    let m = &h.state().model;
+    assert!(m.review.is_some() && m.export.summary.is_none());
+    assert!(m.status_line.contains("press Export again"));
+}
+
+/// Frames until Review's Export, its run and the NIF export after it have ended.
+fn finish_reviews_export(h: &mut AppH) {
+    frames_until(h, |h| {
+        let m = &h.state().model;
+        m.review.is_none() && m.export.running.is_none() && !m.export_queued()
+    });
+}
+
+/// The one "NIF edits skipped" line, in Messages and in the export's notes.
+fn nif_skip_line(h: &AppH) -> String {
+    let m = &h.state().model;
+    let starts = |t: &str| t.starts_with("NIF edits skipped: ");
+    let lines: Vec<_> = m.messages.entries().filter(|e| starts(&e.text)).collect();
+    assert_eq!(lines.len(), 1, "one line says the NIF was skipped");
+    assert!(m.export.notes.contains(&lines[0].text), "in the notes too");
+    lines[0].text.clone()
+}
+
+/// Note IV2: a NIF edit changed while the texture run goes is not written at its end: Review never showed it. The
+/// textures stand, a line says to review the NIF again, and the next Review exports it.
+#[test]
+fn a_nif_edit_made_during_the_texture_run_is_not_written() {
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let (_d, mut h) = in_the_meshes_view(support::opened_chosen_decided(t.path()), 1);
+    let (path, out_path, reviewed) = nif_out(&h);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    finish_reviews_export(&mut h);
+    assert!(
+        !out_path.exists(),
+        "an edit Review never showed was written"
+    );
+    let summary = h.state().model.export.summary.as_ref();
+    assert_eq!(summary.map(|s| s.converted), Some(4), "the textures stand");
+    let line = nif_skip_line(&h);
+    assert!(
+        line.contains(&path) && line.contains("changed after you pressed Export"),
+        "{line}"
+    );
+    let (_, _, out) = nif_out(&h);
+    assert_ne!(out, reviewed, "guard: the edit changed");
+    export_from_review(&mut h);
+    assert!(holds(&out_path, &out), "the next Review exports it");
+}
+
+/// Note IV2: with no project there is no run, and the write waits one frame: an Undo made before it is not written.
+#[test]
+fn an_undo_before_the_no_project_write_is_not_written() {
+    app_data();
+    let t = tempfile::tempdir().unwrap();
+    let mut model = sdc_gui::model::AppModel::new(
+        sdc_gui::settings::GuiSettings::default(),
+        None,
+        support::session(),
+    );
+    model.set_export_folder(t.path().join("out"));
+    let (_d, mut h) = in_the_meshes_view(model, 1);
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    let out_path = nif_out(&h).1;
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(h.state_mut().meshes.edit.as_mut().unwrap().undo());
+    assert!(
+        h.state().meshes.edit.as_ref().unwrap().pending(),
+        "guard: an edit is left"
+    );
+    h.run_steps(4);
+    assert!(
+        !out_path.exists(),
+        "an undone edit Review never showed was written"
+    );
+    let line = nif_skip_line(&h);
+    assert!(line.contains("changed after you pressed Export"), "{line}");
+}
+
+/// Note IV2: the NIF Review listed was closed while the texture run went, so there is nothing to write: a line says it.
+#[test]
+fn a_nif_closed_during_the_texture_run_is_said_to_be_skipped() {
+    let (_t, _d, mut h) = review_app();
+    let out_path = nif_out(&h).1;
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    h.state_mut().meshes.close_edit();
+    finish_reviews_export(&mut h);
+    assert!(!out_path.exists());
+    let line = nif_skip_line(&h);
+    assert!(line.contains("closed or undone"), "{line}");
+}
+
+/// Note IV1: the NIF's file on disk went away while Export was held down, which makes its "Keep" row one that would be
+/// written. Review showed it as kept at the press, so the release writes nothing.
+#[test]
+fn a_kept_nif_removed_while_export_is_held_is_not_written() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_label("Keep the edited file").click();
+    h.run_steps(4);
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].answer,
+        Some(GuardChoice::KeepTheirs)
+    );
+    let text = h.state().model.review_button_text();
+    let pos = h
+        .get_by_role_and_label(AkRole::Button, &text)
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // One frame each: egui takes no click from a button held longer than 0.8 s.
+    h.event(button(true));
+    h.step();
+    std::fs::remove_file(&out_path).unwrap();
+    h.step();
+    assert_eq!(
+        h.state().model.nif_review_rows()[0].foreign,
+        None,
+        "guard: the row would be written now"
+    );
+    h.event(button(false));
+    h.run_steps(4);
+    frames_until(&mut h, |h| h.state().model.export.running.is_none());
+    assert!(
+        !out_path.exists(),
+        "a NIF Review showed as kept was written"
+    );
+    let m = &h.state().model;
+    assert!(
+        m.review.is_some() && m.status_line.contains("press Export again"),
+        "{}",
+        m.status_line
+    );
+}
+
+/// Note IV2: the NIF Review would repair was put back while the texture run went. The edit is open and unchanged, so
+/// nothing says it was closed or undone.
+#[test]
+fn a_nif_repaired_during_the_texture_run_is_not_called_closed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, out) = nif_out(&h);
+    export_from_review(&mut h);
+    assert!(holds(&out_path, &out), "guard: exported");
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().meshes.refresh_export_record();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_label("Overwrite it").click();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::write(&out_path, &out).unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, &out));
+    let m = &h.state().model;
+    assert!(
+        !m.messages
+            .entries()
+            .any(|e| e.text.contains("closed or undone")),
+        "an open, unchanged edit was called closed or undone"
+    );
+}
+
 /// Note GF9: a cancelled run takes its Overwrite answer with it: the reopened Review asks again, and an Export
 /// without a new answer leaves the foreign file as it is.
 #[test]

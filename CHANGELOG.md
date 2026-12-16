@@ -53,7 +53,7 @@
 
 ### GUI
 
-- **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. Leaving a focused field from Review takes two presses. Known limit: a source added on disk while Review is open can still change what the export writes.
+- **Review writes only what it lists.** If the plan, a source or `sdc.toml` changed when you press **Export**, nothing is written: check the list and press **Export** again. Leaving a focused field from Review, a NIF field included, takes two presses. A NIF edit you change or close while the textures are still exporting is skipped, with a message. Known limit: a source added on disk while Review is open can still change what the export writes.
 - **Copy and paste with other programs.** The Copy buttons, Ctrl+C, Ctrl+X and Ctrl+V in text fields, and **Copy image** in the 3D view use the Windows clipboard. If Windows refuses a copy, nothing says so.
 - **Slot rows show and set more.** The set editor's columns are now Slot, File, Size, Alpha and Format.
   - The new **Size** dropdown shows the size a texture is written at and lists the size each Resize value gives.
