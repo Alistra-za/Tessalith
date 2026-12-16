@@ -2474,16 +2474,8 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
             let Some(rel) = renamed_output(&from, name, v.tails()) else {
                 continue;
             };
-            let k = if item.kind == ItemKind::Packed {
-                let Some(suffix) = recipe_suffix(item) else {
-                    continue;
-                };
-                OutputKey::Packed {
-                    set: v.id.clone(),
-                    suffix,
-                }
-            } else {
-                OutputKey::File(item.key.clone())
+            let Some(k) = member_output_key(v, item) else {
+                continue;
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
             out.push((k, super::export_rel_in(prefix, &rel)));
