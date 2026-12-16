@@ -59,4 +59,6 @@ pub mod shader;
 pub mod skeleton;
 pub mod suggest;
 pub(crate) mod sysmem;
+#[cfg(test)]
+mod test_support;
 pub mod validate;
