@@ -769,6 +769,8 @@ impl OutputMemo {
 pub struct RowOwn {
     /// `resize` or `resize_relative_to`: the size reset clears both (`AppModel::clear_own_size`).
     pub resize: bool,
+    /// A size pick would change nothing (`out_size::SIZE_SHARED`).
+    pub size_shared: bool,
     pub alpha: bool,
 }
 
@@ -1053,8 +1055,7 @@ pub struct AppModel {
     /// Ruling 3b-F24: the From another set rows' settled check (`settled_wait`) and the key it was computed under.
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
     retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
-    /// `row_owns` by item, and the `sdc.toml` revision it was read at.
-    own_cache: std::cell::RefCell<(u64, std::collections::HashMap<String, RowOwn>)>,
+    own_cache: std::cell::RefCell<out_size::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
@@ -6339,50 +6340,64 @@ impl AppModel {
     }
 
     /// Which of the set editor's resets have something to remove from `item`'s own `[files]` entry. The rows ask on
-    /// every frame and a lookup can walk every key, so each item is looked up once per `sdc.toml` revision.
+    /// every frame and a lookup can walk every key, so each item is looked up once per plan and `sdc.toml` revision.
     pub fn row_owns(&self, item: &str) -> RowOwn {
         let Some(doc) = &self.project else {
             return RowOwn::default();
         };
         let mut cache = self.own_cache.borrow_mut();
-        if cache.0 != doc.rev() {
-            *cache = (doc.rev(), Default::default());
+        let rev = (self.items_rev(), doc.rev());
+        if cache.rev != rev {
+            *cache = out_size::OwnCache {
+                rev,
+                ..Default::default()
+            };
         }
-        if let Some(own) = cache.1.get(item) {
+        if let Some(own) = cache.rows.get(item) {
             return *own;
         }
+        let size = self.size_tables(item, &cache.inputs);
         let own = RowOwn {
-            resize: ["resize", "resize_relative_to"]
-                .iter()
-                .any(|f| doc.file_value(item, f).is_some()),
+            resize: size.own.iter().any(|t| out_size::sizes(doc, t)),
+            size_shared: size.write.is_none(),
             alpha: doc.file_value(item, "alpha.policy").is_some(),
         };
-        cache.1.insert(item.to_string(), own);
+        cache.rows.insert(item.to_string(), own);
         own
     }
 
     /// Note PA4: the slot row's size, a step of the texture's own: `resize`, and `resize_relative_to = "self"` where the
-    /// texture is measured from a slot, in one step.
+    /// texture is measured from a slot, in one step. Nothing where a shared table decides the size (`size_tables`).
     pub fn set_own_size(&mut self, item: &str, mode: ResizeMode) {
+        let Some(k) = self.size_tables(item, &Default::default()).write else {
+            return;
+        };
         let relative = self
             .item(item)
             .and_then(|i| i.job.as_ref())
             .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
-        let k = item.to_string();
         self.edit(&field_step_label("Change", "resize"), move |d| {
-            d.set_file_value(&k, "resize", &json!(mode));
+            d.set_exact_file_value(&k, "resize", &json!(mode));
             if relative {
-                d.set_file_value(&k, "resize_relative_to", &json!(ResizeRelativeTo::Own));
+                d.set_exact_file_value(&k, "resize_relative_to", &json!(ResizeRelativeTo::Own));
             }
         });
     }
 
-    /// Note PA4: the slot row's size reset: the inherited size, and what it is measured from, apply again.
+    /// Note PA4: the slot row's size reset: the inherited size, and what it is measured from, apply again. It clears the
+    /// texture's own tables alone.
     pub fn clear_own_size(&mut self, item: &str) {
-        let k = item.to_string();
+        let own = self.size_tables(item, &Default::default()).own;
         self.edit(&field_step_label("Reset", "resize"), move |d| {
-            d.clear_file_value(&k, "resize");
-            d.clear_file_value(&k, "resize_relative_to");
+            for t in &own {
+                for f in out_size::SIZE_FIELDS {
+                    // Asked by its exact name: a table the first clear emptied is gone, and a lookup would find another's.
+                    let held = d.has_file_key(t).then(|| d.file_value(t, f)).flatten();
+                    if let Some(v) = held {
+                        d.clear_exact_file_value(t, f, &v);
+                    }
+                }
+            }
         });
     }
 

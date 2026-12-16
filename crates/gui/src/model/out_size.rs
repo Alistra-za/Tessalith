@@ -1,7 +1,10 @@
 //! Item 22 (DECISIONS AG118-AG120): the size of the DDS a job writes, from the engine's own size rules
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
-use crate::model::AppModel;
+use super::shared_alpha::{input_matches, InputMatch};
+use crate::model::items::ItemKind;
+use crate::model::{AppModel, RowOwn};
+use crate::project::ProjectDoc;
 use engine::config::{Format, Profile, ResizeMode};
 use engine::dds::{resolve_header, ResolvedHeader};
 use engine::policy::ResolvedJob;
@@ -246,7 +249,76 @@ impl SizeCache {
     }
 }
 
+/// The fields a slot row's size pick writes and its reset clears (Note PA4).
+pub(super) const SIZE_FIELDS: [&str; 2] = ["resize", "resize_relative_to"];
+
+/// Why a size pick is off where `AppModel::size_tables` has no table to write.
+pub const SIZE_SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+
+/// Whether the `[files]` table spelled exactly `table` sets a size.
+pub(super) fn sizes(doc: &ProjectDoc, table: &str) -> bool {
+    SIZE_FIELDS
+        .iter()
+        .any(|f| doc.file_value(table, f).is_some())
+}
+
+/// `AppModel::input_matches`, read on first use.
+type Inputs = std::cell::OnceCell<HashMap<String, InputMatch>>;
+
+/// `AppModel::row_owns` by item, at one items and `sdc.toml` revision.
+#[derive(Default)]
+pub(super) struct OwnCache {
+    pub rev: (u64, u64),
+    pub rows: HashMap<String, RowOwn>,
+    pub inputs: Inputs,
+}
+
+/// The `[files]` tables a texture's size is read from and written to (Note PA4).
+pub(super) struct SizeTables {
+    /// Those that match this texture alone.
+    pub own: Vec<String>,
+    /// The one a pick writes, in its exact spelling; `None` where a shared table would still decide the size.
+    pub write: Option<String>,
+}
+
 impl AppModel {
+    /// The one answer a size pick, its reset and `row_owns` share. The engine applies every table that matches a texture
+    /// in key order, so the last one decides; a packed output also matches by its virtual file name. A pick writes the
+    /// last table that is the texture's own, else a new one.
+    pub(super) fn size_tables(&self, item: &str, inputs: &Inputs) -> SizeTables {
+        let mut out = SizeTables {
+            own: vec![],
+            write: None,
+        };
+        let (Some(doc), Some(i)) = (&self.project, self.item(item)) else {
+            return out;
+        };
+        let ext = (i.kind == ItemKind::Packed)
+            .then(|| i.job.as_ref()?.game_path.rsplit_once('.'))
+            .flatten();
+        let full = ext.map_or_else(|| i.key.clone(), |(_, ext)| format!("{}.{ext}", i.key));
+        let forms = engine::overrides::KeyForms::of(&full);
+        let mut all = doc.file_keys();
+        all.retain(|k| forms.matches(k));
+        all.sort();
+        let alone = |k: &String| {
+            let inputs = inputs.get_or_init(|| input_matches(self, &self.cube_face_keys()));
+            matches!(
+                inputs.get(&k.to_lowercase()),
+                Some(InputMatch::Full(_) | InputMatch::Stem)
+            )
+        };
+        out.own = all.iter().filter(|k| alone(k)).cloned().collect();
+        let new = || [i.key.clone(), full.clone()].into_iter().find(&alone);
+        out.write = out
+            .own
+            .last()
+            .cloned()
+            .or_else(new)
+            .filter(|w| !all.iter().any(|k| k > w && sizes(doc, k)));
+        out
+    }
+
     /// Note PA4: the size item `key` would be written at with `resize = mode` measured from its own size, and the rest of
     /// its settings as planned; `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
     /// not for a row.

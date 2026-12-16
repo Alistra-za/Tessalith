@@ -440,6 +440,127 @@ fn a_listed_size_is_the_size_of_the_written_file() {
     }
 }
 
+/// Writes `value` into the `[files]` table spelled exactly `table`, and plans it.
+fn write(m: &mut AppModel, table: &str, field: &str, value: serde_json::Value) {
+    let p = m.project.as_mut().unwrap();
+    p.set_exact_file_value(table, field, &value);
+    m.replan();
+    idle(m);
+}
+
+fn packed(m: &AppModel, end: &str) -> String {
+    let i = m.items.iter().find(|i| i.key.ends_with(end));
+    i.unwrap_or_else(|| panic!("no {end}")).key.clone()
+}
+
+/// A packed output's key has no extension, so the dot in `rock.v2_rmaos` is part of its name: the table of `rock` is
+/// another texture's, which the reset neither shows nor clears.
+#[test]
+fn a_packed_size_reset_leaves_another_textures_table_alone() {
+    const OTHER: &str = "landscape/rock";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    for n in ["rock.v2.png", "rock.v2_roughness.png", "rock.png"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 90, 90]))
+            .save(d.path().join("textures/landscape").join(n))
+            .unwrap();
+    }
+    m.replan();
+    idle(&mut m);
+    let set = m.sets.iter().find(|s| s.key.ends_with("landscape/rock.v2"));
+    let set = set.expect("the set").key.clone();
+    m.set_shader(&set, Some(engine::shader::Shader::Pbr));
+    idle(&mut m);
+    let pack = packed(&m, "rock.v2_rmaos");
+    write(&mut m, OTHER, "resize_relative_to", json!("slot2"));
+    assert!(!m.row_owns(&pack).resize, "another texture's setting");
+    write(&mut m, &pack, "resize", json!("half"));
+    assert!(m.row_owns(&pack).resize);
+    let text = |m: &AppModel| m.project.as_ref().unwrap().exact_file_entry_text(OTHER);
+    let before = text(&m);
+    assert!(before.is_some());
+    m.clear_own_size(&pack);
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    assert_eq!(
+        m.project.as_ref().unwrap().exact_file_entry_text(&pack),
+        None
+    );
+    assert!(!m.row_owns(&pack).resize);
+}
+
+/// The engine also reads a packed output's table under its virtual file name, after the one without the extension: a
+/// pick and the reset reach the table that decides.
+#[test]
+fn a_packed_size_pick_beats_its_full_name_table() {
+    use engine::config::ResizeMode;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::GrayImage::from_pixel(512, 512, image::Luma([120]))
+        .save(d.path().join("textures/landscape/rock01_roughness.png"))
+        .unwrap();
+    image::GrayImage::from_pixel(512, 512, image::Luma([200]))
+        .save(d.path().join("textures/landscape/rock01_ao.png"))
+        .unwrap();
+    let pack = packed(&m, "rock01_rmaos");
+    let full = format!("{pack}.png");
+    write(&mut m, &pack, "resize_floor", json!(32));
+    write(&mut m, &full, "resize", json!("quarter"));
+    assert_eq!(planned(&mut m, &pack), "128×128", "premise");
+    assert!(m.row_owns(&pack).resize);
+    m.set_own_size(&pack, ResizeMode::Half);
+    idle(&mut m);
+    assert_eq!(planned(&mut m, &pack), "256×256");
+    m.export_clicked();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(&mut m);
+    assert_eq!(written(&m, &pack), (256, 256));
+    m.clear_own_size(&pack);
+    idle(&mut m);
+    assert_eq!(planned(&mut m, &pack), "512×512");
+    assert!(!m.row_owns(&pack).resize);
+}
+
+/// The engine applies `[files]` tables in key order, so a lower-case table that two textures share comes after the own
+/// table of `Big.png`: a pick would change nothing, and is off with the reason.
+#[test]
+fn a_size_that_a_shared_table_decides_is_off_with_the_reason() {
+    const BIG: &str = "landscape/Big.png";
+    const WHY: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    for n in ["Big.png", "big.tga"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
+            .save(d.path().join("textures/landscape").join(n))
+            .unwrap();
+    }
+    m.save().unwrap();
+    let toml = d.path().join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = format!(
+        "{text}\n[files.\"landscape/big\"]\nresize = \"none\"\nsubtype = \"diffuse\"\n\
+         [inputs.\"landscape/big.tga\"]\nas = \"pbr/copper.tga\"\n"
+    );
+    std::fs::write(&toml, text).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert!(m.item("landscape/big.tga").is_some(), "premise: two inputs");
+    let set = m.item(BIG).unwrap().set_key.clone().expect("its set");
+    m.select_set(&set);
+    let before = m.project.as_ref().unwrap().text();
+    m.set_own_size(BIG, engine::config::ResizeMode::Half);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+    assert!(!m.row_owns(BIG).resize, "the shared table is not its own");
+    let mut h = harness_at(m, 1600.0);
+    let c = combo(&h, "Diffuse size");
+    assert!(c.accesskit_node().is_disabled());
+    c.hover();
+    h.run_steps(3);
+    h.get_by_label(WHY);
+}
+
 /// A pack whose canvas the plan does not know shows no size, never the first source's.
 #[test]
 fn a_pack_of_unknown_size_lists_plain_labels() {

@@ -20,7 +20,7 @@ use crate::model::fields::{
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
-use crate::model::out_size::{human, SizeEst};
+use crate::model::out_size::{human, SizeEst, SIZE_SHARED};
 use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
@@ -1622,9 +1622,13 @@ fn size_cell(
     acts: &mut Vec<Act>,
 ) {
     let p = &job.profile;
-    let off = no_effect_reason(p, "resize")
+    let own = model.row_owns(&i.key);
+    let reset_off = no_effect_reason(p, "resize")
         .map(String::from)
         .or_else(|| model.fix_off());
+    let off = reset_off
+        .clone()
+        .or_else(|| own.size_shared.then(|| SIZE_SHARED.to_string()));
     let dims = size.map(|e| (e.width, e.height));
     let key = button_fit_key(ui).with(("slot-size", dims));
     let (text, want) = match dims {
@@ -1675,10 +1679,10 @@ fn size_cell(
     if let Some(mode) = picked {
         acts.push(Act::Resize(i.key.clone(), mode));
     }
-    if model.row_owns(&i.key).resize
+    if own.resize
         && cell_reset(
             ui,
-            off.as_deref(),
+            reset_off.as_deref(),
             || format!("Reset {} size", slot.label()),
             "Go back to the inherited size",
         )

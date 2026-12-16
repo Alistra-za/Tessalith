@@ -262,14 +262,17 @@ pub(super) fn rows(m: &AppModel, views: &[SetView]) -> Vec<(String, Result<Strin
 }
 
 #[derive(Clone, Copy)]
-enum InputMatch {
+pub(super) enum InputMatch {
     Full(Option<Subtype>),
     Stem,
     Multiple,
 }
 
 /// How each folded table key matches the landed inputs. Item keys keep the real name after an input alias.
-fn input_matches(m: &AppModel, cubes: &[(String, Vec<String>)]) -> HashMap<String, InputMatch> {
+pub(super) fn input_matches(
+    m: &AppModel,
+    cubes: &[(String, Vec<String>)],
+) -> HashMap<String, InputMatch> {
     let mut matches = HashMap::new();
     let mut add = |key: &str, subtype| {
         let (full, stem) = forms(key);
