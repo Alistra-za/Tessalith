@@ -1192,24 +1192,49 @@ fn rerecord(folder: &Path, key: &str, f: impl Fn(&mut ManifestRecord)) {
     Manifest::at(folder).append(&rec).unwrap();
 }
 
-/// Note PC5: a twin with other bytes at the same size and time is copied again. Catches a copy judged by sources and
-/// file stamps alone.
+/// Note PC5: a twin with other bytes at the same size and time is copied again, whatever its format. Catches a copy
+/// judged by sources and file stamps alone, and a hash compared only on BC7.
 #[test]
 fn a_copy_of_a_rewritten_twin_is_copied_again() {
+    for format in ["bc7", "bc1"] {
+        let (_d, req, pbr, van) = an_exported_cup(&[&format!("file:**/cup.png.format={format}")]);
+        assert_eq!(record(&pbr, CUP).raw["profile"]["format"], format);
+        let bytes = edit_in_place(&pbr.join(CUP));
+        let sha = engine::publish::sha256_hex(&bytes);
+        rerecord(&pbr, CUP, |r| r.output_sha256 = Some(sha.clone()));
+        assert_eq!(
+            record(&van, CUP).copied_from,
+            engine::policy::SourceStamp::of(&pbr.join(CUP)),
+            "the twin's stamp is the one the copy recorded"
+        );
+        let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+        assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+        assert_eq!(s.copied, 1, "{format}, cup only: {s:#?}");
+        assert!(std::fs::read(van.join(CUP)).unwrap() == bytes, "{format}");
+        assert_eq!(record(&van, CUP).output_sha256, Some(sha), "{format}");
+    }
+}
+
+/// Note PC5: a copy without a recorded hash beside a twin with one is adopted once, which records the hash. Catches
+/// hashes compared only when both records have one.
+#[test]
+fn a_hashless_copy_of_a_hashed_twin_is_adopted_once() {
     let (_d, req, pbr, van) = an_exported_cup(&[]);
-    let bytes = edit_in_place(&pbr.join(CUP));
-    let sha = engine::publish::sha256_hex(&bytes);
-    rerecord(&pbr, CUP, |r| r.output_sha256 = Some(sha.clone()));
-    assert_eq!(
-        record(&van, CUP).copied_from,
-        engine::policy::SourceStamp::of(&pbr.join(CUP)),
-        "the twin's stamp is the one the copy recorded"
-    );
-    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
-    assert_eq!(phase(&s, Phase::Pbr).converted, 0, "the twin is current");
+    let sp = sp_for(pbr.parent().unwrap());
+    let sha = record(&van, CUP).output_sha256;
+    assert!(sha.is_some());
+    let stamp = engine::policy::SourceStamp::of(&van.join(CUP));
+    rerecord(&van, CUP, |r| r.output_sha256 = None);
+    let s = also(req.clone(), &sp).0.unwrap();
     assert_eq!(s.copied, 1, "cup only: {s:#?}");
-    assert!(std::fs::read(van.join(CUP)).unwrap() == bytes);
-    assert_eq!(record(&van, CUP).output_sha256, Some(sha));
+    assert_eq!(record(&van, CUP).output_sha256, sha);
+    assert_eq!(
+        engine::policy::SourceStamp::of(&van.join(CUP)),
+        stamp,
+        "adopted, not written"
+    );
+    let s = also(req, &sp).0.unwrap();
+    assert_eq!(s.copied, 0, "{s:#?}");
 }
 
 /// The reasons of the skips reported for the Vanilla copy of `cup`.
