@@ -1,5 +1,6 @@
 //! Pure field logic for the settings panel (M3a spec §2.4): labels, options, locks, provenance.
 use engine::config::*;
+use engine::pack::ChannelSource;
 use engine::policy::{JobStatus, Need, Provenance, ResolvedJob};
 use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
@@ -546,8 +547,9 @@ pub fn format_name(format: Format) -> &'static str {
 }
 
 /// Note NZ7: the bits per pixel an open Format list shows beside `format`, of the DDS that is written: BC3 under a `p`
-/// whose alpha is removed is stored as BC1 (Note NH). `None` is a list that names no one profile (a bulk edit).
-pub fn bpp_text(format: Format, p: Option<&Profile>) -> String {
+/// whose alpha is removed is stored as BC1 (Note NH). `None` is a list that names no one profile (a bulk edit). It clones
+/// `p`: for an open list, not for a row.
+pub fn bpp(format: Format, p: Option<&Profile>) -> usize {
     let stored = p.map_or(format, |p| {
         let mut p = p.clone();
         p.format = format;
@@ -555,8 +557,7 @@ pub fn bpp_text(format: Format, p: Option<&Profile>) -> String {
         p.format
     });
     // 4x4 texels: one block, or 16 pixels.
-    let bits = stored.pixel_format(false).level_size(4, 4) * 8 / 16;
-    format!("{bits} bpp")
+    stored.pixel_format(false).level_size(4, 4) * 8 / 16
 }
 
 /// "BC7 · sRGB": the name and what the format stores.
@@ -575,12 +576,20 @@ pub fn format_label(format: Format, tag: ColorTag) -> String {
         Format::Bc6hUf16 => "half float".into(),
         Format::Rgba8 => format!("{space} (uncompressed)"),
         // Note FM38: written with a legacy header, which cannot carry the _SRGB tag, so always linear.
-        Format::Rgb8 => "linear (24-bit, uncompressed)".into(),
+        Format::Rgb8 => "linear (uncompressed)".into(),
         Format::R8 => "linear (one channel, uncompressed)".into(),
         Format::Rg8 => "linear (two channels, uncompressed)".into(),
         Format::Rgba16f => "half float (uncompressed)".into(),
     };
     format!("{} · {what}", format_name(format))
+}
+
+/// Note PA6: what a closed Format dropdown shows of [`format_label`]: the name and the space, without the description in
+/// brackets, so one long description does not widen the column.
+pub fn closed_format_label(format: Format, tag: ColorTag) -> String {
+    let mut l = format_label(format, tag);
+    l.truncate(l.find(" (").unwrap_or(l.len()));
+    l
 }
 
 /// Appended to the label of a current value a picker keeps although the engine does not allow it.
@@ -617,10 +626,17 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
 }
 
 /// Whether the written alpha can hold more than the source's own: a swizzle fills it from a colour channel or with 0
-/// (`ops::swizzle`), or a helper does (Note DY). The analysis says nothing about such an alpha.
+/// (`ops::swizzle`), or a helper does (Note DY): of a loose texture (`fill`) or of a packed output, where it is the A
+/// channel's source. The analysis says nothing about such an alpha.
 fn alpha_from_elsewhere(job: &ResolvedJob) -> bool {
     let lane = job.profile.channels.swizzle.as_deref();
-    job.fill.is_some() || lane.is_some_and(|s| !matches!(s.chars().nth(3), Some('a' | '1')))
+    let packed = job
+        .pack
+        .as_ref()
+        .is_some_and(|p| matches!(p.channels[3], ChannelSource::Source { .. }));
+    job.fill.is_some()
+        || packed
+        || lane.is_some_and(|s| !matches!(s.chars().nth(3), Some('a' | '1')))
 }
 
 /// Note NZ1: whether the facts of the plain `normal` `job` let a pick of BC5 or RG8 make it a `pbr_normal`: its set's
@@ -644,9 +660,10 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
 }
 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
-/// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out and the uncompressed colour
-/// format that does not fit (`uncompressed_colour`). The current format stays listed. An offer, not a validity rule: the
-/// write guard and the bulk and Presets lists do not read it.
+/// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out, the uncompressed colour
+/// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
+/// a `data` alpha is kept, and no BC3 where the alpha is gone, unless BC1 cannot be picked in its place. A colour type
+/// gets no format of one or two channels (Note PA5). The current format stays listed. An offer, not a validity rule: the write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
     job: &ResolvedJob,
@@ -661,28 +678,38 @@ pub fn texture_encodings(
         p.subtype
     };
     let mut all = options_as(st, target, p);
-    let colour = uncompressed_colour(job, &all, analysis);
+    let gone = alpha_is_gone(job, analysis);
+    let colour = uncompressed_colour(p, &all, gone);
+    let bc1_locked = landscape_bc1_lock(p, analysis.map(|a| a.alpha), Format::Bc1).is_some();
     all.retain(|((f, _), _)| {
-        *f == cur
-            || !(hides_format(job, *f) || matches!(f, Format::Rgba8 | Format::Rgb8) && *f != colour)
+        let unfit = match f {
+            Format::Rgba8 | Format::Rgb8 => *f != colour,
+            Format::Bc1 => !gone && p.alpha.policy == AlphaPolicy::Data,
+            Format::Bc3 => gone && !bc1_locked,
+            Format::Bc4 | Format::Bc5 | Format::R8 | Format::Rg8 => {
+                p.subtype.category() == Category::Color
+            }
+            _ => false,
+        };
+        *f == cur || !(unfit || hides_format(job, *f))
     });
     all
 }
 
-/// Note NZ2: the one uncompressed colour format worth offering for `job`, of those in `list`: RGB8 where it loses
-/// nothing, else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA; an unread source and an alpha from elsewhere count as
-/// kept), no `_SRGB` tag (FM38) and no DX10 header.
-fn uncompressed_colour(
-    job: &ResolvedJob,
-    list: &[((Format, ColorTag), String)],
-    analysis: Option<&engine::analyse::Analysis>,
-) -> Format {
-    let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
+/// Whether nothing is lost by a format without alpha (`policy::alpha_gone`). An unread source counts as an alpha kept,
+/// and so does one from elsewhere unless it is removed (Note NZ2).
+fn alpha_is_gone(job: &ResolvedJob, analysis: Option<&engine::analyse::Analysis>) -> bool {
     let p = &job.profile;
-    let gone = analysis.is_some_and(|a| {
+    analysis.is_some_and(|a| {
         p.alpha.policy == AlphaPolicy::Remove
             || (engine::policy::alpha_gone(p, a) && !alpha_from_elsewhere(job))
-    });
+    })
+}
+
+/// Note NZ2: the one uncompressed colour format worth offering under `p`, of those in `list`: RGB8 where it loses
+/// nothing, else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA), no `_SRGB` tag (FM38) and no DX10 header.
+fn uncompressed_colour(p: &Profile, list: &[((Format, ColorTag), String)], gone: bool) -> Format {
+    let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
     let srgb = p.color.tag == ColorTag::Srgb
         || (has(Format::Rgba8, ColorTag::Srgb) && !has(Format::Rgba8, ColorTag::Unorm));
     if gone && !srgb && p.header != HeaderForm::Dx10 && has(Format::Rgb8, ColorTag::Unorm) {

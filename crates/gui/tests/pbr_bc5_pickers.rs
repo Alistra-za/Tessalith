@@ -274,6 +274,34 @@ fn a_two_channel_pick_never_retypes_the_other_normal_of_a_shared_table() {
     assert_eq!(m.project.as_ref().unwrap().text(), text);
 }
 
+/// Note PA4: a size pick on one normal of a shared table writes a table of its own, and the reset clears that one alone.
+#[test]
+fn a_size_pick_leaves_the_other_normal_of_a_shared_table_alone() {
+    use engine::config::ResizeMode;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shared_stem(d.path());
+    let stem = N.strip_suffix(".png").unwrap();
+    let p = m.project.as_mut().unwrap();
+    p.set_exact_file_value(stem, "resize", &json!("half"));
+    m.replan();
+    idle(&mut m);
+    let mode = |m: &AppModel, k: &str| m.item(k).unwrap().job.as_ref().unwrap().profile.resize;
+    let modes = |m: &AppModel| (mode(m, N), mode(m, TWIN));
+    assert_eq!(modes(&m), (ResizeMode::Half, ResizeMode::Half), "premise");
+    assert!(!m.row_owns(N).resize && !m.row_owns(TWIN).resize);
+    let shared = m.project.as_ref().unwrap().text();
+    m.clear_own_size(N);
+    assert_eq!(m.project.as_ref().unwrap().text(), shared);
+    m.set_own_size(N, ResizeMode::Quarter);
+    idle(&mut m);
+    assert_eq!(modes(&m), (ResizeMode::Quarter, ResizeMode::Half));
+    assert!(m.row_owns(N).resize && !m.row_owns(TWIN).resize);
+    m.clear_own_size(N);
+    idle(&mut m);
+    assert_eq!(modes(&m), (ResizeMode::Half, ResizeMode::Half));
+    assert_eq!(m.project.as_ref().unwrap().text(), shared);
+}
+
 /// Note NZ1: while a plan is out the set may no longer rebuild Z, so the pick that would retype the normal is off with
 /// the reason and the write guard refuses it.
 #[test]

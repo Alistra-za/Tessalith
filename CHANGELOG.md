@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The channel names of a packed row (`_rmaos`, `_rfaos`) stand in the Alpha column, and the source dropdowns line up under **Format**. Long file names get the freed width.
+- A closed **Format** dropdown of a set row shows only the format and its space, such as "BC4 · linear"; the full text is in the list and on hover.
+- Every open **Format** list is sorted by bits per pixel, lowest first. RGB8 reads "RGB8 · linear (uncompressed)".
+- A texture's own **Format** list leaves out BC1 while it keeps data alpha, and BC3 where BC1 does the same job. A colour texture's list also leaves out BC4, BC5, R8 and RG8. A format it already has stays listed.
+- The **Size** list of a set row shows the texture's own steps, each size once, and selects the size that is written. A pick also sets **Relative to** to the texture itself, and **↺** clears both. Neither touches a `[files]` table that also matches another texture.
 - The Meshes tab names slots 3 and 8 of a True PBR shape as the set editor does: **Emissive** and **Subsurface / Coat diffuse**.
 
 ## 3.5.0

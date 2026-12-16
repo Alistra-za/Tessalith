@@ -64,9 +64,8 @@ pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
 }
 
 /// Note FM44: sets every job's `resize_reference` from its `resize_relative_to`, once the plan's jobs are final.
-/// `source` is a job's source size (a packed or derived job's sources' common size). A slot is read when it is not the
-/// map's own slot (relative to itself is the self rule). Without a `resize` mode the reference goes only to
-/// `OfferFacts::size_reference`, and nothing is warned. With no single map in
+/// `source` is a job's source size (a packed or derived job's sources' common size). A slot is read only with a
+/// `resize` mode and when it is not the map's own slot (relative to itself is the self rule); with no single map in
 /// the slot the reference is `[0, 0]`, the map is resized from its own size and gets RESIZE-NO-REFERENCE. A relative
 /// job's DIM-RESIZED is recomputed; a `self` job's warnings are left as `check_profile` made them.
 /// `kept` is each set's skipped `.dds` colour member (set key, header size; Note NS19): it is the slot-1 map of a set
@@ -79,9 +78,9 @@ pub(crate) fn plan_references(
     use crate::codes::{Code, Warning};
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
-        p.resize_relative_to
-            .slot()
-            .filter(|&n| p.subtype != Subtype::Cubemap && p.subtype.txst_slot() != Some(n))
+        p.resize_relative_to.slot().filter(|&n| {
+            !p.resize.is_none() && p.subtype != Subtype::Cubemap && p.subtype.txst_slot() != Some(n)
+        })
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
     if jobs.iter().any(|j| slot_of(&j.profile).is_some()) {
@@ -115,8 +114,6 @@ pub(crate) fn plan_references(
         })
         .collect();
     for (j, r) in jobs.iter_mut().zip(refs) {
-        j.offer.size_reference = r.map(|(w, h, _)| (w, h));
-        let r = r.filter(|_| !j.profile.resize.is_none());
         j.profile.resize_reference = r.map(|(w, h, _)| (w, h));
         let Some((w, h, maps)) = r else {
             continue;
@@ -391,7 +388,8 @@ mod tests {
         for (n, j) in jobs.iter().enumerate() {
             let i = n as u32 / 2;
             let want = if i == 7 || i == 8 { 0 } else { side(i) };
-            assert_eq!(j.offer.size_reference, Some((want, want)), "{}", j.set_key);
+            let got = j.profile.resize_reference;
+            assert_eq!(got, Some((want, want)), "{}", j.set_key);
             let none = (j.warnings.iter())
                 .find(|w| w.code == crate::codes::Code::ResizeNoReference)
                 .map(|w| w.data["maps"].clone());

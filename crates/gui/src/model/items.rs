@@ -175,6 +175,8 @@ pub struct Producer {
     pub sources: Vec<String>,
     pub game_key: Option<String>,
     pub output_key: engine::sets::OutputKey,
+    /// A packed output's `virtual_key`.
+    pub(super) virtual_key: Option<String>,
     game_path: String,
 }
 
@@ -251,6 +253,15 @@ fn packed_key(root: &Path, job: &ResolvedJob, kind: RecipeKind) -> String {
         .rsplit_once('/')
         .map_or(String::new(), |(d, _)| format!("{d}/"));
     format!("{dir}{}", files_stem(job, kind))
+}
+
+/// The file name a packed output with item key `key` also has for the engine's `[files]` match (`pack::plan::virtual_input`):
+/// the key with its first source's extension.
+pub(super) fn virtual_key(key: &str, job: &ResolvedJob) -> String {
+    match job.game_path.rsplit_once('.') {
+        Some((_, ext)) => format!("{key}.{ext}"),
+        None => key.to_string(),
+    }
 }
 
 pub fn decisions_of(job: &ResolvedJob) -> Vec<Decision> {
@@ -393,6 +404,7 @@ impl PlanView {
                         |p| p.sources.iter().map(|s| key_of(root, &s.path)).collect(),
                     ),
                     output_key: producer_key,
+                    virtual_key: packed.then(|| virtual_key(&key, job)),
                     game_path: job.game_path.clone(),
                     game_key: None,
                 });
@@ -610,6 +622,15 @@ impl PlanView {
                 EventKind::Warning(w) if w.code == Code::InUnreadable => unreadable.push(w.clone()),
                 _ => {}
             }
+        }
+        // The engine applies a table under a packed output's virtual name, but leaves that name out of this check.
+        if !unmatched.is_empty() {
+            let names: std::collections::HashSet<String> = producers
+                .values()
+                .flatten()
+                .filter_map(|p| Some(p.virtual_key.as_ref()?.to_lowercase()))
+                .collect();
+            unmatched.retain(|k| !names.contains(&k.to_lowercase()));
         }
         PlanView {
             producers,

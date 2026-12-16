@@ -13,9 +13,9 @@ use crate::model::bottom::{
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
-    bpp_text, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
-    landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
-    PARALLAX_HOVER,
+    bpp, channel_text, closed_format_label, field_hidden, field_lock, field_view, format_label,
+    format_option_lock, landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings,
+    BC3_STORAGE_LABEL, PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
@@ -32,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
-use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
 use engine::policy::ResolvedJob;
@@ -46,9 +46,10 @@ use std::sync::Arc;
 pub const PGP_LOCK_UNWRITTEN: &str = "lock stored, not written (no PGPatcher entry)";
 
 /// Notes FB2, NZ3: the centre's floor while the 2D set editor is shown, so its slot rows fit without clipping: Slot
-/// `SLOT_W`, thumbnail 56, File at `FILE_MIN`, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 245 (an RMAOS row's fill
-/// rows with a ↺), Status 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin, with a few pixels to
-/// spare (`slot_size::rows_min_is_what_the_fullest_rows_need`). A 1024 px window gives the centre no more than this.
+/// `SLOT_W`, thumbnail 56, Size `SIZE_MIN`, Alpha `ALPHA_W`, Format about 155 (an RMAOS row's fill lines with a ↺), Status
+/// 8, six gaps, the scroll bar reserve and the centre panel's 16 px of margin leave File about 145 px, of which a longer
+/// format value takes what it needs down to `FILE_MIN` (`slot_size::rows_min_leaves_room_for_the_file_names`). A 1024 px
+/// window gives the centre no more than this.
 pub const ROWS_MIN: f32 = 724.0;
 
 /// Note JI5: the slot row's alpha dropdown, wide enough for `Cutout + Blend` (the longest `alpha_label`) uncut plus
@@ -62,8 +63,8 @@ pub const SIZE_MIN: f32 = 92.0;
 
 /// Note NZ3: the Slot column's title width in narrow rows: a longer title takes a second line.
 const SLOT_W: f32 = 108.0;
-/// The width of the rows from which no title wraps and the size combo has its full width: what the fullest rows need
-/// with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
+/// The width of the rows from which no title wraps and the size combo has its full width. The fullest rows then still
+/// give File more than `FILE_MIN` with the longest title, pinned ("🔒 Subsurface / Coat diffuse (slot 8)"), on one line.
 const WIDE_ROWS: f32 = 830.0;
 
 const THUMB: f32 = 56.0;
@@ -89,8 +90,8 @@ enum Act {
     /// Note JI5: the diffuse slot row's alpha type (item key, type), and its reset.
     Alpha(String, AlphaPolicy),
     ClearAlpha(String),
-    /// Note NZ4: the slot row's size (item key, `resize` value), and its reset.
-    Resize(String, Value),
+    /// Notes NZ4, PA4: the slot row's size (item key, the step of its own size), and its reset.
+    Resize(String, ResizeMode),
     ClearResize(String),
     /// "Enable parallax" on a complex `_m` (DECISIONS AH2).
     Parallax(String, bool),
@@ -378,8 +379,8 @@ pub fn draw(
             Act::Format(k, f, t) => model.set_format(&k, f, t),
             Act::Alpha(k, p) => model.set_alpha(&k, p),
             Act::ClearAlpha(k) => model.clear_alpha(&k),
-            Act::Resize(k, v) => model.set_field(&k, "resize", v),
-            Act::ClearResize(k) => model.clear_field(&k, "resize"),
+            Act::Resize(k, mode) => model.set_own_size(&k, mode),
+            Act::ClearResize(k) => model.clear_own_size(&k),
             Act::Parallax(k, on) => model.set_field(&k, "alpha.parallax", serde_json::json!(on)),
             Act::ParallaxReset(k) => model.clear_field(&k, "alpha.parallax"),
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
@@ -1314,10 +1315,19 @@ fn row(
         .rect
         .width();
 
+    let fills = own_job
+        .filter(|(i, _)| i.kind == ItemKind::Packed)
+        .map(|(i, _)| fill_rows(model, &i.key))
+        .unwrap_or_default();
+    let names_w = names_width(ui, &fills);
     let alpha_w = ui
         .vertical(|ui| {
             if let Some((i, job)) = own_job.filter(|_| slot == SlotKind::Diffuse) {
                 alpha_cell(ui, model, v, (i, job), acts);
+            }
+            // A packed output is never the Diffuse, so its channel names have the cell to themselves (Note PA2).
+            if !fills.is_empty() {
+                ui.allocate_space(egui::vec2(names_w + NAME_GAP - SPACING, 0.0));
             }
         })
         .response
@@ -1387,16 +1397,21 @@ fn row(
             // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
             // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
             let key = button_fit_key(ui).with(("slot-format", current, marked));
-            let (value, want) = super::paint_cached(ui.ctx(), key, || {
+            // `full`: what the hover gives where the closed text leaves something out (Note PA6).
+            let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
                 #[cfg(feature = "test-hooks")]
                 super::paint_counts::Work::Format.built();
-                let text = if marked {
-                    std::borrow::Cow::Borrowed(BC3_STORAGE_LABEL)
+                let (text, full) = if marked {
+                    (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
                 } else {
-                    std::borrow::Cow::Owned(format_label(current.0, current.1))
+                    (
+                        closed_format_label(current.0, current.1),
+                        format_label(current.0, current.1),
+                    )
                 };
                 let want = combo_want(ui, &text);
-                (Arc::new(egui::RichText::new(text)), want)
+                let text = Arc::new(egui::RichText::new(text));
+                (text, want, Arc::<str>::from(full))
             });
             // Its cell's slack: the column is `format_base` wide whatever this combo does.
             let slack = (room.format_base - COMBO_W).max(0.0);
@@ -1414,17 +1429,22 @@ fn row(
                                 // Note NC5: a format the source cannot take is shown off, with its reason.
                                 let alpha = i.analysis.as_ref().map(|a| a.alpha);
                                 let retype = model.retype_for(&i.key);
-                                for (e, label) in texture_encodings(
+                                let mut list: Vec<_> = texture_encodings(
                                     model.target,
                                     job,
                                     i.analysis.as_deref(),
                                     retype != Retype::No,
-                                ) {
+                                )
+                                .into_iter()
+                                .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                                .collect();
+                                list.sort_by_key(|x| x.0);
+                                for (bits, e, label) in list {
                                     let st = job.profile.subtype;
                                     let b = super::settings_panel::format_button(
                                         choice == e,
                                         label,
-                                        bpp_text(e.0, Some(&job.profile)),
+                                        bits,
                                     );
                                     match format_option_lock(
                                         model.target,
@@ -1454,21 +1474,21 @@ fn row(
                     })
                     .inner;
                 let r = super::name_input(r, &format!("{} format", slot.label()));
-                // A value the row has no room for is cut: its full text is on hover (rule 3.4), and on a disabled
-                // combo it leads the reason's line (as the pickers' hover does).
-                if w + 0.01 < want {
+                // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
+                // disabled combo it leads the reason's line (as the pickers' hover does).
+                if w + 0.01 < want || value.text() != &*full {
                     // what the hover shows, for a screen reader too (final wave Group 5)
                     ui.ctx()
-                        .accesskit_node_builder(r.id, |b| b.set_description(value.text()));
+                        .accesskit_node_builder(r.id, |b| b.set_description(&*full));
                     let why = lock.as_deref();
                     r.on_hover_ui(|ui| {
-                        ui.label(value.clone());
+                        ui.label(&*full);
                     })
                     .on_disabled_hover_ui(|ui| {
                         if let Some(why) = why {
-                            ui.label(format!("{}\n{why}", value.text()));
+                            ui.label(format!("{full}\n{why}"));
                         } else {
-                            ui.label(value.clone());
+                            ui.label(&*full);
                         }
                     });
                 }
@@ -1478,8 +1498,9 @@ fn row(
             if choice != current {
                 acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
             }
-            if i.kind == ItemKind::Packed {
-                let used = packed_controls(ui, model, i, toml_read_only.as_deref(), acts);
+            if !fills.is_empty() {
+                let why = toml_read_only.as_deref();
+                let used = packed_controls(ui, model, &i.key, (fills, names_w), why, acts);
                 other_w = other_w.max(used);
             }
         })
@@ -1595,8 +1616,8 @@ fn cell_reset(
         .clicked()
 }
 
-/// Note NZ4: the size the texture is written at, as a combo of the `resize` values, each with the size it gives. It
-/// writes what the texture panel's Resize row writes, and waits and locks for the same reasons. The caller sets its width
+/// Notes NZ4, PA4: the size the texture is written at, as a combo of the steps of the texture's own size. It writes the
+/// texture panel's Resize and Relative to, and waits and locks for the same reasons as Resize. The caller sets its width
 /// (`spacing.combo_width`).
 fn size_cell(
     ui: &mut egui::Ui,
@@ -1608,9 +1629,11 @@ fn size_cell(
     acts: &mut Vec<Act>,
 ) {
     let p = &job.profile;
-    let off = no_effect_reason(p, "resize")
+    let own = model.row_owns(&i.key);
+    let reset_off = no_effect_reason(p, "resize")
         .map(String::from)
         .or_else(|| model.fix_off());
+    let off = reset_off.clone().or_else(|| own.size_off.map(String::from));
     let dims = size.map(|e| (e.width, e.height));
     let key = button_fit_key(ui).with(("slot-size", dims));
     let (text, want) = match dims {
@@ -1636,7 +1659,7 @@ fn size_cell(
                     .selected_text(text)
                     .width(w)
                     .truncate()
-                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job))
+                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job, dims))
                     .response
             })
             .inner;
@@ -1658,13 +1681,13 @@ fn size_cell(
             }
         }
     });
-    if let Some(value) = picked {
-        acts.push(Act::Resize(i.key.clone(), value));
+    if let Some(mode) = picked {
+        acts.push(Act::Resize(i.key.clone(), mode));
     }
-    if model.row_owns(&i.key).resize
+    if own.resize
         && cell_reset(
             ui,
-            off.as_deref(),
+            reset_off.as_deref(),
             || format!("Reset {} size", slot.label()),
             "Go back to the inherited size",
         )
@@ -1677,44 +1700,50 @@ fn size_text((w, h): (u32, u32)) -> String {
     format!("{w}×{h}")
 }
 
-/// The open size list: every `resize` value with the size it gives here. A value that gives the same size as one above
-/// it stays a choice and says so: the two part again when the source or the size floor changes. A value the engine
-/// refuses is off with its reason. The pick, when it is not the current value.
+/// The open size list (Note PA4): the steps of the texture's own size, each size once, by the smallest reduction that
+/// gives it. `now`, the size the plan writes, is the selected one; measured from another slot it can lie below Eighth,
+/// and then it gets an entry of its own. With `now` unknown every step is listed by name, and one is selected only where
+/// `resize` is measured from the texture itself. A value the engine refuses is off with its reason; while it is the
+/// current one, it is the selected entry, so that None can be picked to end the refusal. The pick, when it is not the
+/// current size.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
     key: &str,
     job: &ResolvedJob,
-) -> Option<Value> {
+    now: Option<(u32, u32)>,
+) -> Option<ResizeMode> {
+    let p = &job.profile;
     let mut picked = None;
-    let mut above: Vec<((u32, u32), &str)> = vec![];
+    let mut sizes: Vec<(u32, u32)> = vec![];
+    let refused = model.resize_refused(key, p.resize).is_some();
     for (mode, name) in RESIZE_OPTIONS {
+        let dims = model.resized_to(key, mode);
+        let twin = dims.is_some_and(|d| sizes.contains(&d));
+        let on = match (now, dims) {
+            _ if refused => p.resize == mode,
+            (Some(now), Some(d)) => d == now && !twin,
+            _ => p.resize == mode && p.resize_relative_to == ResizeRelativeTo::Own,
+        };
+        sizes.extend(dims);
         if let Some(why) = model.resize_refused(key, mode) {
-            let b = egui::Button::selectable(job.profile.resize == mode, name);
+            let b = egui::Button::selectable(on, name);
             ui.add_enabled(false, b).on_disabled_hover_text(why);
             continue;
         }
-        let dims = model.resized_to(key, mode);
+        if twin {
+            continue;
+        }
         let text = dims.map_or_else(
             || name.to_string(),
             |d| format!("{name} · {}", size_text(d)),
         );
-        let on = job.profile.resize == mode;
-        let r = ui.selectable_label(on, text);
-        let twin = dims.and_then(|d| above.iter().find(|(o, _)| *o == d));
-        let r = match twin {
-            Some((_, other)) => r.on_hover_text(format!(
-                "Gives the same size as {other} here. The longer side does not go under {} px.",
-                job.profile.resize_floor
-            )),
-            None => r,
-        };
-        if r.clicked() && !on {
-            picked = Some(serde_json::json!(mode));
+        if ui.selectable_label(on, text).clicked() && !on {
+            picked = Some(mode);
         }
-        if let (None, Some(d)) = (twin, dims) {
-            above.push((d, name));
-        }
+    }
+    if let Some(d) = now.filter(|d| !refused && !sizes.is_empty() && !sizes.contains(d)) {
+        let _ = ui.selectable_label(true, size_text(d));
     }
     picked
 }
@@ -2147,11 +2176,13 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
 ///
 /// Ruling A2-3 (probe P2d): the channel lines are drawn in a child that is not bounded by the Format column, so the
 /// pickers keep their width at the floor. Format is the last control column (Note NZ3): the cell takes the lines' whole
-/// width, which keeps them clear of the Status dot. Returns that width.
+/// width, which keeps them clear of the Status dot. The channel names, `names_w` wide, stand left of the cell (Note
+/// PA2). Returns the cell's width.
 fn packed_controls(
     ui: &mut egui::Ui,
     model: &AppModel,
-    item: &TextureItem,
+    key: &str,
+    (rows, names_w): (Vec<FillRow>, f32),
     why: Option<&str>,
     acts: &mut Vec<Act>,
 ) -> f32 {
@@ -2164,7 +2195,15 @@ fn packed_controls(
                 .max_rect(egui::Rect::from_min_size(top, egui::vec2(2000.0, 2000.0)))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        fill_controls(&mut lines, model, &item.key, why, acts);
+        fill_controls(
+            &mut lines,
+            model,
+            key,
+            rows,
+            Names::Left(names_w),
+            why,
+            acts,
+        );
         let used = lines.min_rect();
         cell_w = used.width();
         ui.allocate_space(used.size());
@@ -2179,6 +2218,12 @@ fn packed_controls(
 /// 126.1 px of combo (26.0 of arrow and padding); a pixel of fit margin and a few of rule 3.7's make 130. A longer
 /// name is cut at the front (`front_cut`), full on hover.
 const SOURCE_W: f32 = 130.0;
+/// Note PA2: the number box of a "value" line, and its picker, which leaves the box the rest of `SOURCE_W`, so both
+/// kinds of line end at one x. The box is egui's own width for a `DragValue`, which holds "255".
+const FILL_W: f32 = 40.0;
+const VALUE_W: f32 = SOURCE_W - SPACING - FILL_W;
+/// Between a channel name and its picker, where the names stand left of the column (Note PA2).
+const NAME_GAP: f32 = 6.0;
 
 /// `channel_helpers` of `packed`, cached by the items' revision (review M1: an open popup draws every frame).
 fn cached_helpers(
@@ -2241,10 +2286,11 @@ fn source_picker(
         )
     });
     let h = ui.spacing().interact_size.y;
+    let w = if current.is_some() { SOURCE_W } else { VALUE_W };
     let r = ui
-        .allocate_ui(egui::vec2(SOURCE_W, h), |ui| {
+        .allocate_ui(egui::vec2(w, h), |ui| {
             egui::ComboBox::from_id_salt(("fill-source", packed, &label.id))
-                .width(SOURCE_W)
+                .width(w)
                 .truncate()
                 .selected_text(painted)
                 .show_ui_036(ui, |ui| {
@@ -2304,38 +2350,58 @@ fn source_picker(
     }
 }
 
-/// One row per channel that a fill can stand in for: its role, the source picker (Note DY18), and while the channel
-/// has no source a value box with a reset.
-fn fill_controls(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    key: &str,
-    why: Option<&str>,
-    acts: &mut Vec<Act>,
-) {
-    let rows = fill_rows(model, key);
-    ui.spacing_mut().item_spacing.x = SPACING;
-    // Ruling A2-3: every line starts with a role label of the width of the output's widest, so its pickers share an x.
-    let lab_w = rows
-        .iter()
+/// The width of the widest channel name of `rows`.
+fn names_width(ui: &egui::Ui, rows: &[FillRow]) -> f32 {
+    rows.iter()
         .map(|r| match r {
             FillRow::FromFile { role, .. } | FillRow::Value { role, .. } => {
                 role_label(ui, *role).width
             }
         })
         .fold(0.0f32, f32::max)
-        .ceil();
+        .ceil()
+}
+
+/// Where `fill_controls` draws the channel names.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// At the start of each line, in one width, so the pickers share an x (ruling A2-3).
+    Inline,
+    /// Right-aligned `NAME_GAP` left of the lines, outside the `Ui`: the caller keeps `names_width`, given here, free.
+    Left(f32),
+}
+
+/// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
+/// DY18), and while the channel has no source a value box with a reset.
+fn fill_controls(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    key: &str,
+    rows: Vec<FillRow>,
+    names: Names,
+    why: Option<&str>,
+    acts: &mut Vec<Act>,
+) {
+    ui.spacing_mut().item_spacing.x = SPACING;
+    let lab_w = match names {
+        Names::Inline => names_width(ui, &rows),
+        Names::Left(w) => w,
+    };
     // The label is drawn in a child of its own rect (a `scope_builder` advanced the cursor again, probe P2d).
     let role_cell = |ui: &mut egui::Ui, label: &RoleLabel| {
-        let (r, _) = ui.allocate_exact_size(
-            egui::vec2(lab_w, ui.spacing().interact_size.y),
-            egui::Sense::hover(),
-        );
-        let mut cell = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(r)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
+        let size = egui::vec2(lab_w, ui.spacing().interact_size.y);
+        let (r, align) = match names {
+            Names::Inline => {
+                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                (r, egui::Layout::left_to_right(egui::Align::Center))
+            }
+            Names::Left(_) => {
+                let right_top = ui.max_rect().left_top() - egui::vec2(NAME_GAP, 0.0);
+                let r = egui::Rect::from_min_size(right_top - egui::vec2(lab_w, 0.0), size);
+                (r, egui::Layout::right_to_left(egui::Align::Center))
+            }
+        };
+        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(align));
         cell.label(label.text.clone());
     };
     for row in rows {
@@ -2406,8 +2472,11 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
             .as_ref()
             .filter(|j| !field_hidden(&j.profile, "alpha.parallax"))
             .and_then(|j| field_view(model.target, j, "alpha.parallax"));
-        let fills = item.kind == ItemKind::Packed && !fill_rows(model, &item.key).is_empty();
-        if parallax.is_none() && !fills {
+        let fills = match item.kind {
+            ItemKind::Packed => fill_rows(model, &item.key),
+            _ => vec![],
+        };
+        if parallax.is_none() && fills.is_empty() {
             continue;
         }
         ui.add_space(6.0);
@@ -2437,8 +2506,9 @@ fn unslotted_packed(ui: &mut egui::Ui, model: &AppModel, v: &SetView, acts: &mut
                     }
                 });
             }
-            if fills {
-                fill_controls(ui, model, &item.key, why.as_deref(), acts)
+            if !fills.is_empty() {
+                let why = why.as_deref();
+                fill_controls(ui, model, &item.key, fills, Names::Inline, why, acts)
             }
         })
         .response
@@ -2608,7 +2678,8 @@ mod tests {
                 super::packed_controls(
                     ui,
                     &m,
-                    m.item(key).unwrap(),
+                    key,
+                    (crate::model::pack_fills::fill_rows(&m, key), 60.0),
                     Some("read-only fill"),
                     &mut vec![],
                 );

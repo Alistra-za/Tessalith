@@ -112,23 +112,19 @@ fn bits_per_pixel_are_the_written_ones() {
         (Format::Rgba16f, 64),
     ];
     for (f, bits) in table {
-        assert_eq!(bpp_text(f, None), format!("{bits} bpp"), "{f:?}");
+        assert_eq!(bpp(f, None), bits, "{f:?}");
         for (policy, removed) in [(AlphaPolicy::Blend, false), (AlphaPolicy::Remove, true)] {
             let mut p = base.clone();
             p.alpha.policy = policy;
             let bits = if removed && f == Format::Bc3 { 4 } else { bits };
-            assert_eq!(
-                bpp_text(f, Some(&p)),
-                format!("{bits} bpp"),
-                "{f:?} {policy:?}"
-            );
+            assert_eq!(bpp(f, Some(&p)), bits, "{f:?} {policy:?}");
             p.format = f;
             resolve_bc3_storage(&mut p);
             p.mips.levels = MipLevels::Count(1);
             p.resize = ResizeMode::None;
             let e = sdc_gui::model::out_size::estimate((64, 32), &p);
             assert_eq!((e.width, e.height, e.mips), (64, 32, 1));
-            assert_eq!(e.chain_bytes * 8, 64 * 32 * bits, "{f:?} {policy:?}");
+            assert_eq!(e.chain_bytes * 8, 64 * 32 * bits as u64, "{f:?} {policy:?}");
         }
     }
 }
@@ -854,7 +850,7 @@ fn the_dropdown_offers_rgb8_where_rgba8_unorm_is_offered() {
     let reg = PresetRegistry::builtin().unwrap();
     assert_eq!(
         format_label(Format::Rgb8, ColorTag::Unorm),
-        "RGB8 · linear (24-bit, uncompressed)"
+        "RGB8 · linear (uncompressed)"
     );
     for t in [Target::Cs, Target::Vanilla] {
         for st in [
@@ -1392,6 +1388,158 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
         }
     }
     assert!(three > 0 && four > 0, "both were met: {three} {four}");
+}
+
+/// Note PA1: which of BC1 and BC3 a texture's own pickers offer, over every type that takes them. BC1 is out where a kept
+/// `data` alpha would be lost, BC3 where the alpha is gone and BC1 can be picked; the stored format is always in.
+#[test]
+fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
+    use engine::presets::AlphaContent;
+    use sdc_gui::model::fields::{landscape_bc1_lock, texture_encodings};
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let item = m.item("landscape/rock01.png").unwrap();
+    let none = item.analysis.as_deref().unwrap();
+    assert_eq!(none.alpha, AlphaContent::None);
+    let mut full = none.clone();
+    full.alpha = AlphaContent::Constant255;
+    full.alpha_hist.eq255 = u64::from(full.width) * u64::from(full.height);
+    let mut varying = none.clone();
+    varying.alpha = AlphaContent::Varying;
+    varying.alpha_hist.eq255 = 0;
+    use AlphaPolicy::*;
+    // (policy, analysis, swizzle, BC1 offered, BC3 offered)
+    let table = [
+        (Remove, Some(none), None, true, false),
+        (Remove, Some(&varying), None, true, false),
+        (Remove, None, None, true, true),
+        (Data, Some(none), None, true, false),
+        (Data, Some(&full), None, true, false),
+        (Data, Some(&varying), None, false, true),
+        (Data, None, None, false, true),
+        (Data, Some(none), Some("rgbr"), false, true),
+        (Cutout, Some(&varying), None, true, true),
+        (Blend, Some(&varying), None, true, true),
+        (CutoutBlend, Some(&varying), None, true, true),
+    ];
+    let reg = PresetRegistry::builtin().unwrap();
+    let mut types = 0;
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let allowed = sdc_gui::model::format_rule::allowed(st, target);
+            let has = |f: Format| allowed.iter().any(|p| p.0 == f);
+            // A grey map and complex grass take neither, so BC3 is never hidden where it would stay BC3 (Note NH).
+            assert_eq!(has(Format::Bc1), has(Format::Bc3), "{target:?} {st:?}");
+            if !has(Format::Bc3) {
+                continue;
+            }
+            types += 1;
+            for (policy, analysis, swizzle, bc1, bc3) in table {
+                let at = format!("{target:?} {st:?} {policy:?} {swizzle:?}");
+                let mut job = item.job.clone().unwrap();
+                job.shader = None;
+                job.profile = reg.base_profile(target, st);
+                job.profile.alpha.policy = policy;
+                job.profile.channels.swizzle = swizzle.map(Into::into);
+                let offered = |job: &engine::policy::ResolvedJob, f: Format| {
+                    let all = texture_encodings(target, job, analysis, false);
+                    all.iter().any(|((x, _), _)| *x == f)
+                };
+                let bc7 = allowed.iter().find(|p| p.0 == Format::Bc7).unwrap();
+                (job.profile.format, job.profile.color.tag) = *bc7;
+                let alpha = analysis.map(|a| a.alpha);
+                // The empty alpha of a complex material is written as 0, which BC1 cannot store.
+                let zero = st == Subtype::ComplexMaterial && policy == Data;
+                // A landscape's alpha of exactly 255 keeps the grey BC1 and its reason, so BC3 stays to be picked.
+                let locked = landscape_bc1_lock(&job.profile, alpha, Format::Bc1).is_some();
+                let want = (bc1 && !zero, bc3 || zero || (bc1 && locked));
+                let got = (offered(&job, Format::Bc1), offered(&job, Format::Bc3));
+                assert_eq!(got, want, "{at}");
+                for f in [Format::Bc1, Format::Bc3] {
+                    job.profile.format = f;
+                    assert!(offered(&job, f), "{at}: the stored {f:?} stays listed");
+                }
+            }
+        }
+    }
+    assert!(types > 10, "{types}");
+}
+
+/// Note PA1: a helper assigned to a packed map's alpha counts as an alpha kept, also an all-white one; the recipe's own opaque
+/// default does not.
+#[test]
+fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
+    use engine::presets::AlphaContent;
+    use sdc_gui::model::{fields::texture_encodings, AppModel};
+    let d = tempfile::tempdir().unwrap();
+    const AO: &str = "landscape/rock01_ao.png";
+    let mut m = pbr_opened_plain(d.path());
+    image::GrayImage::from_pixel(64, 64, image::Luma([255]))
+        .save(d.path().join("textures").join(AO))
+        .unwrap();
+    m.replan();
+    let idle = |m: &mut AppModel| assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let pack = m.items.iter().find(|i| i.key.ends_with("rock01_rmaos"));
+    let pack = pack.expect("the packed output").key.clone();
+    m.set_field(&pack, "alpha.policy", serde_json::json!("data"));
+    idle(&mut m);
+    let offered = |m: &AppModel| {
+        let i = m.item(&pack).unwrap();
+        let a = i.analysis.as_deref().unwrap();
+        assert_eq!(a.alpha, AlphaContent::Constant255, "premise");
+        let all = texture_encodings(Target::Cs, i.job.as_ref().unwrap(), Some(a), false);
+        [Format::Bc1, Format::Bc3].map(|f| all.iter().any(|((x, _), _)| *x == f))
+    };
+    assert_eq!(offered(&m), [true, false], "the default specular");
+    m.set_channel_helper(&pack, 3, Some(AO));
+    idle(&mut m);
+    assert_eq!(offered(&m), [false, true], "a white helper");
+    m.set_field(&pack, "alpha.policy", serde_json::json!("remove"));
+    idle(&mut m);
+    assert_eq!(offered(&m), [true, false], "removed all the same");
+}
+
+/// Note PA5: a colour texture's own pickers leave out the formats that keep one or two channels. Every other type keeps
+/// them, and so do the stored format and the list of a profile alone (bulk, Presets).
+#[test]
+fn a_colour_texture_is_not_offered_one_or_two_channels() {
+    use engine::config::Category;
+    use sdc_gui::model::fields::texture_encodings;
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let item = m.item("landscape/rock01.png").unwrap();
+    let reg = PresetRegistry::builtin().unwrap();
+    let (mut colour, mut other) = (0, 0);
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let mut job = item.job.clone().unwrap();
+            job.shader = None;
+            job.profile = reg.base_profile(target, st);
+            let was = job.profile.format;
+            for f in [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8] {
+                let of =
+                    |all: Vec<((Format, ColorTag), String)>| all.iter().any(|((x, _), _)| *x == f);
+                let a = item.analysis.as_deref();
+                let offered = |job: &engine::policy::ResolvedJob| {
+                    of(texture_encodings(target, job, a, false))
+                };
+                job.profile.format = was;
+                let keeps = st.category() != Category::Color;
+                assert!(keeps || was != f, "{st:?} is {f:?} by default");
+                if was == f || !of(encoding_options(target, &job.profile)) {
+                    continue;
+                }
+                *(if keeps { &mut other } else { &mut colour }) += 1;
+                // Note NZ1 and IP3 judge a normal's.
+                if st.category() != Category::Normal {
+                    assert_eq!(offered(&job), keeps, "{target:?} {st:?} {f:?}");
+                }
+                job.profile.format = f;
+                assert!(offered(&job), "{target:?} {st:?}: the stored {f:?}");
+            }
+        }
+    }
+    assert!(colour > 0 && other > 0, "both were met: {colour} {other}");
 }
 
 /// Note NZ1: a `pbr_normal`'s list is a plain normal's plus the two-channel formats, so the pick that retypes is the

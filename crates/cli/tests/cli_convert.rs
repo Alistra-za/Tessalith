@@ -845,6 +845,36 @@ fn an_8_bit_bc6h_colour_prints_the_reason() {
     assert!(!fx.dds("textures/a/wall.dds").exists());
 }
 
+/// Note PB1: an alpha that a swizzle takes from red is refused in RGB8, which cannot store it, and nothing is written.
+#[test]
+fn a_swizzled_alpha_in_rgb8_is_refused() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    let run = |swizzle: &str| {
+        fx.convert(&[
+            "--set",
+            "subtype=diffuse",
+            "--set",
+            "format=rgb8",
+            "--set",
+            swizzle,
+            "--set",
+            "alpha.policy=data",
+        ])
+    };
+    let o = run("channels.swizzle=rgbr");
+    assert_eq!(code(&o), 1, "{}", text(&o.stderr));
+    assert!(
+        text(&o.stderr).contains("FMT-RGB8-ALPHA"),
+        "{}",
+        text(&o.stderr)
+    );
+    assert!(!fx.dds("textures/a/wall.dds").exists());
+    let o = run("channels.swizzle=rgb1");
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert!(fx.dds("textures/a/wall.dds").exists());
+}
+
 /// Note LZ2: Kaiser on BC6H for an image above 1 uses tent, and the console says so in one Info line with the input's
 /// path and the peak (hand value: the fixture peaks at 4). The CLI shows Info only for named codes, so a dropped code
 /// would pass every engine test.

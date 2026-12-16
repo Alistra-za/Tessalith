@@ -772,10 +772,10 @@ fn field_row(
                 .map(egui::RichText::new),
             |v| super::settings_panel::OptionExtra {
                 off: None,
-                right: (field == "format")
+                bpp: (field == "format")
                     .then(|| serde_json::from_value(v[0].clone()).ok())
                     .flatten()
-                    .map(|f| crate::model::fields::bpp_text(f, Some(p))),
+                    .map(|f| crate::model::fields::bpp(f, Some(p))),
             },
         );
         (v, c.labelled_by(l.id))

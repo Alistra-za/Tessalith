@@ -1675,10 +1675,12 @@ fn suffix_set(
     m
 }
 
-/// Rulings A2-1…A2-4 (probe P2d): every channel picker of an output has one x and the width `SOURCE_W`, paints one
-/// text that egui did not elide, ending in the file's whole `_suffix.png` (the whole name, or "…" and its end), or
-/// "value"; and no control ends past the visible centre.
-fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>) {
+/// Rulings A2-1…A2-4 (probe P2d), Note PA2: every channel picker of an output has one x, paints one text that egui did
+/// not elide, ending in the file's whole `_suffix.png` (the whole name, or "…" and its end), or "value"; a file's picker
+/// is 130 px wide and a value's 86, with its 40 px box 4 px after it and its reset 4 px after that; and no control ends
+/// past the visible centre. In a slot row (`row`) the pickers start where the format combos do and the names end 6 px
+/// left of them, clear of the other cells; under the rows the names start the lines.
+fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>, row: bool) {
     let vis = sdc_gui::ui::centre_rect(&h.ctx)
         .unwrap()
         .intersect(h.ctx.content_rect());
@@ -1698,11 +1700,69 @@ fn pickers_line_up(tag: &str, h: &Harness<'static, AppModel>) {
             "{tag}: {name} at x {}, the first at {x0}",
             r.min.x
         );
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let role = name.strip_suffix(" channel source").unwrap();
+        let w = if value == "Source: value" {
+            86.0
+        } else {
+            130.0
+        };
+        assert!(near(r.width(), w), "{tag}: {name} is {} wide", r.width());
+        let one = |kind: Role, label: &str| {
+            let mut all = h.query_all_by_role(kind).filter(|n| {
+                n.accesskit_node().label().as_deref() == Some(label)
+                    || n.value().as_deref() == Some(label)
+            });
+            let found = all.next().map(|n| n.rect());
+            assert!(all.next().is_none(), "{tag}: one {label}");
+            found
+        };
+        let text = one(Role::Label, role).unwrap_or_else(|| panic!("{tag}: the name {role}"));
         assert!(
-            (r.width() - 130.0).abs() < 0.5,
-            "{tag}: {name} is {} wide",
-            r.width()
+            (text.center().y - r.center().y).abs() <= 1.5,
+            "{tag}: {role} {text:?}"
         );
+        if row {
+            assert!(
+                near(text.max.x, x0 - 6.0),
+                "{tag}: {role} {text:?}, pickers at {x0}"
+            );
+            let formats = h.query_all_by_role(Role::ComboBox).filter(|n| {
+                let l = n.accesskit_node().label().unwrap_or_default();
+                l.ends_with(" format")
+            });
+            let formats: Vec<f32> = formats.map(|n| n.rect().min.x).collect();
+            assert!(
+                !formats.is_empty() && formats.iter().all(|x| near(*x, x0)),
+                "{tag}: {formats:?}"
+            );
+            for kind in [Role::ComboBox, Role::Button, Role::Image] {
+                for n in h.query_all_by_role(kind) {
+                    assert!(
+                        !n.rect().intersects(text),
+                        "{tag}: {role} {text:?} under {:?}",
+                        n.rect()
+                    );
+                }
+            }
+        } else {
+            assert!(
+                text.max.x <= x0 - 3.5,
+                "{tag}: {role} {text:?}, pickers at {x0}"
+            );
+        }
+        let fill = one(Role::SpinButton, &format!("{role} fill"));
+        assert_eq!(fill.is_some(), value == "Source: value", "{tag}: {role}");
+        if let Some(f) = fill {
+            assert!(
+                near(f.min.x, x0 + 90.0) && near(f.max.x, x0 + 130.0),
+                "{tag}: {role} {f:?}"
+            );
+            assert!(!painted_cut(h, f), "{tag}: {role} box");
+        }
+        if let Some(reset) = one(Role::Button, &format!("Reset {role} fill")) {
+            assert!(near(reset.min.x, x0 + 134.0), "{tag}: {role} {reset:?}");
+        }
         assert!(
             r.max.x <= vis.max.x + 0.5,
             "{tag}: {name} ends past the centre"
@@ -1772,7 +1832,7 @@ fn source_pickers_line_up_and_show_the_suffix() {
                 );
                 h.get_by_role_and_label(Role::ComboBox, "fuzz channel source");
             }
-            pickers_line_up(&format!("{w} {sfx:?}"), &h);
+            pickers_line_up(&format!("{w} {sfx:?}"), &h, true);
         }
         // The worst line: Confirm shows (an RGBA diffuse) and three Value lines with Reset (probe P2a: the centre's
         // right edge at 1025.3, 1.3 px past the 1024 window, before this task).
@@ -1786,14 +1846,16 @@ fn source_pickers_line_up_and_show_the_suffix() {
         let mut m = suffix_set(d.path(), &["roughness"], Never);
         m.decide(DIFFUSE, sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo));
         idle(&mut m);
+        // 255, the widest value; an edit of each channel gives it its reset.
         for role in [RawMap::Metallic, RawMap::Ao, RawMap::Specular] {
-            m.set_pack_fill(RMAOS, role, Some(200));
+            m.set_pack_fill(RMAOS, role, Some(255));
             idle(&mut m);
         }
         let mut h = editor_at(m, w, hgt);
         settle(&mut h);
         h.get_by_label("Slot confirm alpha");
-        pickers_line_up(&format!("{w} Confirm + 3 Reset"), &h);
+        h.get_by_label("Reset metallic fill");
+        pickers_line_up(&format!("{w} Confirm + 3 Reset"), &h, true);
         // One more frame moves nothing (Review Focus 5).
         let rects = |h: &Harness<'static, AppModel>| -> Vec<egui::Rect> {
             h.query_all_by_role(Role::ComboBox)
@@ -1826,7 +1888,7 @@ fn source_pickers_line_up_and_show_the_suffix() {
         support::complex_material(&mut m, "m/rock01");
         let mut h = editor_at(m, w, hgt);
         settle(&mut h);
-        pickers_line_up(&format!("{w} vanilla complex _m"), &h);
+        pickers_line_up(&format!("{w} vanilla complex _m"), &h, false);
     }
 }
 
@@ -1864,8 +1926,7 @@ fn a_read_only_picker_hover_holds_the_name_and_the_reason() {
     h.get_by_label(&want);
 }
 
-/// A PBR rock01 with a height map: its `_p` row's format combo reads "BC4 · linear (one channel)", longer than the
-/// 96 px combo.
+/// A PBR rock01 with a height map, whose `_p` row is BC4.
 fn bc4_set(dir: &Path) -> AppModel {
     let mut m = suffix_set(dir, &["p"], engine::policy::AcceptSuggestions::None);
     let key = m
@@ -1930,10 +1991,10 @@ fn bc4_combos(h: &Harness<'static, AppModel>) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-/// Review F3 (controller ruling 1: at 1280 every format value reads in full): the long BC4 value is whole at 1280 and
-/// 1536, where the row has the room, and painted as the AccessKit value says.
+/// Note PA6: a closed Format dropdown shows the format and its space, so BC4 is no wider than BC7, and the description
+/// the open list gives is on hover and in the accessible description.
 #[test]
-fn a_long_format_value_reads_in_full_at_1280_and_1536() {
+fn a_closed_format_leaves_its_description_to_the_hover() {
     for w in [1280.0, 1536.0] {
         let d = tempfile::tempdir().unwrap();
         let mut h = editor_at(bc4_set(d.path()), w, 900.0);
@@ -1941,8 +2002,8 @@ fn a_long_format_value_reads_in_full_at_1280_and_1536() {
         let combos = bc4_combos(&h);
         assert!(!combos.is_empty(), "{w}: a BC4 format combo");
         for (value, r) in combos {
-            assert_eq!(value, BC4_VALUE, "{w}");
-            assert!(r.width() > 96.0, "{w}: the combo widened ({r:?})");
+            assert_eq!(value, "BC4 · linear", "{w}");
+            assert!((r.width() - 96.0).abs() <= 0.5, "{w}: {r:?}");
             assert!(!painted_cut(&h, r), "{w}: {value} reads in full ({r:?})");
             assert_eq!(painted_in(&h, r), value, "{w}: painted as it is valued");
             h.ctx.global_style_mut(|s| {
@@ -1951,17 +2012,18 @@ fn a_long_format_value_reads_in_full_at_1280_and_1536() {
             });
             h.hover_at(r.center());
             h.run_steps(4);
-            assert!(
-                h.query_by_role_and_label(Role::Label, &value).is_none(),
-                "uncut value needs no tooltip"
-            );
+            h.get_by_role_and_label(Role::Label, BC4_VALUE);
         }
+        let described = h
+            .query_all_by_role(Role::ComboBox)
+            .any(|n| n.accesskit_node().description().as_deref() == Some(BC4_VALUE));
+        assert!(described, "{w}");
     }
 }
 
-/// At the editor floor the full R8 value is available on hover, including the reason on a disabled combo.
+/// At the editor floor the R8 value reads whole, and its full text is on hover, with the reason on a disabled combo.
 #[test]
-fn a_cut_format_value_has_its_full_text_on_hover() {
+fn a_format_value_has_its_full_text_on_hover() {
     const VALUE: &str = "R8 · linear (one channel, uncompressed)";
     const NAME: &str = "Height format";
     let d = tempfile::tempdir().unwrap();
@@ -1988,6 +2050,11 @@ fn a_cut_format_value_has_its_full_text_on_hover() {
         engine::config::Format::R8,
         engine::config::ColorTag::Unorm,
     );
+    m.set_format(
+        DIFFUSE,
+        engine::config::Format::Rgba16f,
+        engine::config::ColorTag::NotApplicable,
+    );
     idle(&mut m);
     let mut h = editor_at(m, 1239.0, 900.0);
     h.ctx.global_style_mut(|s| {
@@ -2010,6 +2077,15 @@ fn a_cut_format_value_has_its_full_text_on_hover() {
         centre(&h)
     );
     h.get_by_label("Slot confirm alpha");
+    // The widest closed value: wider than `COMBO_W`, whole and on one line.
+    let wide = h.get_by_role_and_label(Role::ComboBox, "Diffuse format");
+    assert_eq!(wide.value().as_deref(), Some("RGBA16F · half float"));
+    let r = wide.rect();
+    assert!(
+        r.width() > 97.0 && (r.height() - 19.0).abs() <= 0.5,
+        "{r:?}"
+    );
+    assert!(!painted_cut(&h, r), "{r:?}");
     for locked in [false, true] {
         let expected = if locked {
             h.state_mut()
@@ -2024,9 +2100,9 @@ fn a_cut_format_value_has_its_full_text_on_hover() {
         h.get_by_label(NAME).scroll_to_me();
         h.run_steps(4);
         let combo = h.get_by_label(NAME);
-        assert_eq!(combo.value().as_deref(), Some(VALUE));
+        assert_eq!(combo.value().as_deref(), Some("R8 · linear"));
         assert!(
-            painted_cut(&h, combo.rect()),
+            !painted_cut(&h, combo.rect()),
             "R8 at the floor, locked {locked}: {:?}",
             combo.rect()
         );
