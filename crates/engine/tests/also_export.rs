@@ -837,7 +837,12 @@ fn a_current_independent_vanilla_encode_is_not_replaced_by_the_twin() {
 /// read; otherwise it is missing. Asserts that `cup` was not replaced.
 fn also_with_the_manifest_away(
     as_folder: bool,
-) -> (tempfile::TempDir, std::path::PathBuf, AlsoSummary) {
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    AlsoSummary,
+    Vec<EngineEvent>,
+) {
     let (d, m, loc) = project(cup);
     let van = loc.join("Mod Vanilla");
     export_vanilla_alone(&m, &loc, "max");
@@ -854,29 +859,50 @@ fn also_with_the_manifest_away(
         }
         std::fs::rename(&aside, &manifest).unwrap();
     });
-    let s = also(
+    let (s, ev) = also(
         at_effort(request(&m, &loc), "ultrafast"),
         &spec(&loc, &[AlsoTarget::Vanilla]),
-    )
-    .0
-    .unwrap();
+    );
+    let s = s.unwrap();
     assert!(
         std::fs::read(van.join(CUP)).unwrap() == before,
         "the independent file was replaced: {s:#?}"
     );
-    (d, van, s)
+    (d, van, s, ev)
 }
 
 /// Note PB3: a Vanilla manifest that cannot be read fails the phase, as it fails a run. Catches it read as empty, which
-/// makes a copy of every job, and read again for the copies, whose record then lets them replace the file.
+/// makes a copy of every job, read again for the copies, whose record then lets them replace the file, and a failure
+/// that loses the finished PBR phase.
 #[test]
 fn an_unreadable_vanilla_manifest_fails_the_phase() {
-    let (_d, _, s) = also_with_the_manifest_away(true);
-    let (phase, text, _) = s.error.as_ref().expect("the phase fails");
-    assert_eq!(*phase, Phase::Vanilla);
+    let (_d, van, s, ev) = also_with_the_manifest_away(true);
+    let (failed, text, _) = s.error.as_ref().expect("the phase fails");
+    assert_eq!(*failed, Phase::Vanilla);
     assert!(text.contains("manifest.jsonl"), "{text}");
-    assert_ne!(s.exit_code(), 0);
+    assert_eq!(s.exit_code(), 3);
     assert_eq!(s.copied, 0, "{s:#?}");
+    assert_eq!(s.phases.len(), 1, "{s:#?}");
+    assert_eq!(phase(&s, Phase::Pbr).converted, 2, "{s:#?}");
+    let pbr = van.with_file_name("Mod PBR");
+    for key in [CUP, CUP_N] {
+        let written = engine::publish::sha256_hex(&std::fs::read(pbr.join(key)).unwrap());
+        assert_eq!(record(&pbr, key).raw["output_sha256"], written, "{key}");
+    }
+    let told: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == engine::codes::Code::AlsoPhaseFailed => {
+                Some(w.message.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("Vanilla") && told[0].contains("manifest.jsonl"),
+        "{told:?}"
+    );
 }
 
 /// Note PB3: records that another window writes after the copies are chosen do not vouch for its files: `cup` is kept and
@@ -884,7 +910,7 @@ fn an_unreadable_vanilla_manifest_fails_the_phase() {
 /// Catches a second reading of the manifest for the copies.
 #[test]
 fn a_record_that_appears_before_the_copies_does_not_let_them_replace_its_file() {
-    let (_d, van, s) = also_with_the_manifest_away(false);
+    let (_d, van, s, _) = also_with_the_manifest_away(false);
     assert!(s.error.is_none(), "{s:#?}");
     let kept: Vec<_> = phase(&s, Phase::Vanilla)
         .not_written
