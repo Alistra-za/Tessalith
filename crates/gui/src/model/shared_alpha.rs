@@ -10,7 +10,7 @@
 //! Note row.
 use super::bottom::{problems, At, Fix};
 use super::normal_follow::tangent;
-use super::sets::{lock_refusal, own_fills, views, SetView, SlotFill, SlotKind};
+use super::sets::{lock_refusal, own_fills, slot_of, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
@@ -24,17 +24,16 @@ use std::sync::Arc;
 
 /// From the views (rebuilt when the sets document changed) and the last plan, by folded set id: the sets shown
 /// (`known`), each set's automatic shader (a chosen one is read from the documents), its own Normal-slot file before
-/// any borrow (`own_n`, the set resolver's own fills, N8-b), those with a locked owning slot, the files with no job
-/// or a kept DDS (`inert`), the files the last plan planned `data` (review 1 Minor 7), the files whose analysis is known and
-/// whose alpha does not vary (`flat`, N-39), the sets whose view holds no file (`memberless`), those of them read
-/// while no plan is out (`empty`, N-40), and whether a plan is out (`plan_out`).
+/// any borrow (`own_n`, the set resolver's own fills, N8-b), the files with no job or a kept DDS (`inert`), the files
+/// the last plan planned `data` (review 1 Minor 7), the files whose analysis is known and whose alpha does not vary
+/// (`flat`, N-39), the sets whose view holds no file (`memberless`), those of them read while no plan is out (`empty`,
+/// N-40), and whether a plan is out (`plan_out`).
 #[derive(Default)]
 pub(super) struct Facts {
     plan_out: bool,
     known: BTreeSet<String>,
     auto: BTreeMap<String, Shader>,
     own_n: BTreeMap<String, String>,
-    locked: BTreeSet<String>,
     inert: BTreeSet<String>,
     planned_data: BTreeSet<String>,
     flat: BTreeSet<String>,
@@ -68,9 +67,6 @@ pub(super) fn facts(m: &AppModel) -> Facts {
         }
         // N8-b: the set's own file, not the displayed slot, which shows a borrow line in place of it.
         if let Some(SlotFill::Own { item }) = own_fills(m, &v.members).get(&SlotKind::Normal) {
-            if v.locks.contains(&2) {
-                f.locked.insert(item.clone());
-            }
             match m
                 .item(item)
                 .filter(|i| !i.kept_dds())
@@ -400,7 +396,8 @@ pub(super) fn subtype_write_guard(
 }
 
 /// A step's starting point (N-33), read before the step: the owner normals regular sets shared, the sub-type each
-/// owner's Normal-slot file held, the sets with no file (`empty`), the slot-2 borrow targets (`targets`, N8-b), and
+/// owner's Normal-slot file held, the sets with no file (`empty`), the slot-2 borrow targets (`targets`, N8-b),
+/// the sets with slot 2 locked (`locked`, PB9), and
 /// for N8-f: whether the views' members are what the documents say (`fresh`), the sets document's membership fields
 /// (`members`, N8-r) and the `[inputs]` aliases (`aliases`).
 pub(super) struct Before {
@@ -408,6 +405,7 @@ pub(super) struct Before {
     sub: BTreeMap<String, Option<Value>>,
     empty: BTreeSet<String>,
     targets: BTreeSet<String>,
+    locked: BTreeSet<String>,
     fresh: bool,
     members: Membership,
     aliases: BTreeMap<String, String>,
@@ -502,6 +500,50 @@ fn touched(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
     out
 }
 
+/// Note PB9: every normal, those its slot does not show too, that the last plan has in a set with slot 2 locked. Only a
+/// line the step wrote with the file's full key changes that: `no_set` ends the lock, an `add` gives the lock of the set
+/// it is in. Nothing else is worked out: a lock kept too long ends with the next edit, one lost takes the user's alpha.
+fn locked_normals(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
+    let (was, now, entries) = (&b.members, membership(s), s.entries());
+    // A Rename or Delete set takes an id away: its lines under a new id are not written by the step.
+    let renamed = was.entries.keys().any(|id| !now.entries.contains_key(id));
+    let mut named: HashMap<String, bool> = now
+        .no_set
+        .difference(&was.no_set)
+        .map(|k| (k.to_lowercase(), false))
+        .collect();
+    for (id, lines) in &now.entries {
+        let old = was.entries.get(id);
+        if old == Some(lines) || (old.is_none() && renamed) {
+            continue;
+        }
+        let first = entries.iter().find(|e| fold_id(&e.id) == *id);
+        let locked = first.is_some_and(|e| e.lock.contains(&2));
+        let old: HashSet<&String> = old.into_iter().flatten().flat_map(|l| &l.add).collect();
+        let added = lines.iter().flat_map(|l| &l.add);
+        named.extend(
+            added
+                .filter(|f| !old.contains(f))
+                .map(|f| (f.to_lowercase(), locked)),
+        );
+    }
+    let mut normals = BTreeSet::new();
+    for v in views(m).iter() {
+        // A set whose entry the step took away (Rename, Delete set) has the lock it had.
+        let id = fold_id(&v.id);
+        let stays =
+            v.locks.contains(&2) || (b.locked.contains(&id) && !now.entries.contains_key(&id));
+        for k in &v.members {
+            if named.get(&k.to_lowercase()).copied().unwrap_or(stays)
+                && m.item(k).and_then(slot_of) == Some(SlotKind::Normal)
+            {
+                normals.insert(k.clone());
+            }
+        }
+    }
+    normals
+}
+
 /// N8-r: whether the step took a file out of no set. It rejoins a set the views cannot name (its automatic set, which
 /// the engine finds by name and alias, or a Move's target), so, as for an alias, no set is known in the step.
 fn rejoins(b: &Before, s: &SetsDoc) -> bool {
@@ -546,6 +588,11 @@ pub(super) fn before(m: &AppModel, pre: &Tables) -> Option<Before> {
         sub,
         empty: f.empty.clone(),
         targets,
+        locked: views(m)
+            .iter()
+            .filter(|v| v.locks.contains(&2))
+            .map(|v| fold_id(&v.id))
+            .collect(),
         fresh,
         members: membership(s),
         aliases: aliases(p),
@@ -813,6 +860,7 @@ fn changes(
     let inputs = std::cell::LazyCell::new(|| input_matches(m, &m.cube_face_keys()));
     let gone: BTreeSet<String> = f.empty.intersection(&b.empty).cloned().collect();
     let sh = shared_into_regular(&f, s, &normal_borrows(s), &gone, &b.targets, touched);
+    let held = locked_normals(m, b, s);
     let (now, unsure) = (&sh.out, &sh.unsure);
     // N8-a, N8-j, N8-o: alpha is read as Task 6 reads it, from every `[files]` table that matches the file, through the
     // step's one index of the document after the edit; each file asks two lookups.
@@ -823,7 +871,7 @@ fn changes(
         // normal is not an owner normal, whatever slot the last plan put it in.
         let free = !f.inert.contains(k)
             && !f.flat.contains(k)
-            && !f.locked.contains(k)
+            && !held.contains(k)
             && tables.alpha(k).is_empty()
             && tables.typed_normal(k);
         if free && !already_data(&f, b.sub.get(k), tables, k) {
@@ -835,7 +883,7 @@ fn changes(
             }
         }
     }
-    let (locked, now_f, unsure_f) = (all_forms(&f.locked), all_forms(now), all_forms(unsure));
+    let (locked, now_f, unsure_f) = (all_forms(&held), all_forms(now), all_forms(unsure));
     for k in &start {
         // N8-e: only the `data` the share step wrote: the table spelled exactly as the entry (every entry left in
         // `start` holds it); a `data` in any other table is the user's.

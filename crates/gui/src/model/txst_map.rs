@@ -389,6 +389,8 @@ struct Written<'a> {
     item: &'a str,
     /// The output's slot kind (`slot_of`); `None` for an output that fills no slot (a complex `_m`).
     kind: Option<SlotKind>,
+    /// The shader of set `from`.
+    shader: Option<Shader>,
 }
 
 /// Review E1 (Task 15a): every planned output of every set (each member that writes a file of its own, the members
@@ -410,6 +412,7 @@ fn written_outputs<'a>(m: &'a AppModel, views: &'a [SetView]) -> HashMap<String,
                     short: &v.short,
                     item,
                     kind: slot_of(it),
+                    shader: v.shader.as_ref().map(|p| p.shader),
                 });
             }
         }
@@ -442,7 +445,8 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
             (1..=LAST_GAME_SLOT)
                 .filter_map(|n| {
                     let path = slot_string(&v.settings, n).filter(|p| !p.is_empty())?;
-                    let (from, from_short, item, kind) = match written.get(&slot_path_key(path)) {
+                    let source = written.get(&slot_path_key(path));
+                    let (from, from_short, item, kind) = match source {
                         Some(w) => (
                             Some(w.from.to_string()),
                             Some(w.short.to_string()),
@@ -456,7 +460,9 @@ fn set_links(m: &AppModel, views: &mut [SetView]) {
                     let row = kind
                         .filter(|k| k.game_slot() == Some(n))
                         .or_else(|| link_row_kind(v, n));
-                    let source = kind.and(item.as_deref()).and_then(|k| m.item(k));
+                    let source = source
+                        .filter(|w| w.kind.is_some())
+                        .and_then(|w| Some((m.item(w.item)?, w.shader)));
                     let title = row.map_or("", |row| v.link_title(row, source));
                     Some((
                         n,
