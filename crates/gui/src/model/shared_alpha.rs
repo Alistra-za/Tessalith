@@ -396,7 +396,8 @@ pub(super) fn subtype_write_guard(
 }
 
 /// A step's starting point (N-33), read before the step: the owner normals regular sets shared, the sub-type each
-/// owner's Normal-slot file held, the sets with no file (`empty`), the slot-2 borrow targets (`targets`, N8-b), and
+/// owner's Normal-slot file held, the sets with no file (`empty`), the slot-2 borrow targets (`targets`, N8-b),
+/// the sets with slot 2 locked (`locked`, PB9), and
 /// for N8-f: whether the views' members are what the documents say (`fresh`), the sets document's membership fields
 /// (`members`, N8-r) and the `[inputs]` aliases (`aliases`).
 pub(super) struct Before {
@@ -404,6 +405,7 @@ pub(super) struct Before {
     sub: BTreeMap<String, Option<Value>>,
     empty: BTreeSet<String>,
     targets: BTreeSet<String>,
+    locked: BTreeSet<String>,
     fresh: bool,
     members: Membership,
     aliases: BTreeMap<String, String>,
@@ -498,67 +500,43 @@ fn touched(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
     out
 }
 
-/// Note PB9: every normal, those its slot does not show too, of the sets that lock slot 2 once the step is done. The
-/// views keep the last plan's members, so a file whose lines the step changed is judged by the set they name now (none
-/// when it went to no set), and a renamed set's other files by its new entry.
+/// Note PB9: every normal, those its slot does not show too, that the last plan has in a set with slot 2 locked. Only a
+/// line the step wrote with the file's full key changes that: `no_set` ends the lock, an `add` gives the lock of the set
+/// it is in. Nothing else is worked out: a lock kept too long ends with the next edit, one lost takes the user's alpha.
 fn locked_normals(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
-    let mut seen = HashSet::new();
-    // An id's first entry holds its lock, as the views read it.
-    let locks: HashSet<String> = s
-        .entries()
-        .iter()
-        .map(|e| (fold_id(&e.id), e.lock.contains(&2)))
-        .filter(|(id, locked)| seen.insert(id.clone()) && *locked)
-        .map(|(id, _)| id)
-        .collect();
-    if locks.is_empty() {
-        return BTreeSet::new();
-    }
-    let (was, now) = (&b.members, membership(s));
-    let lines = |m: &Membership, of: fn(&Lines) -> &[String]| -> HashSet<(String, String)> {
-        let rows = m
-            .entries
-            .iter()
-            .flat_map(|(id, l)| l.iter().map(move |l| (id, l)));
-        rows.flat_map(|(id, l)| of(l).iter().map(|f| (f.to_lowercase(), id.clone())))
-            .collect()
-    };
-    // `SetsDoc::add_member` writes an `add` line, or lifts the set's own `remove` line. The `add` is the last word: it
-    // also lifts the `remove` lines of other sets.
-    let lifted = &lines(was, |l| &l.remove) - &lines(&now, |l| &l.remove);
-    let added = &lines(&now, |l| &l.add) - &lines(was, |l| &l.add);
-    let joined: HashMap<String, String> = lifted.into_iter().chain(added).collect();
-    let out: HashSet<String> = now
+    let (was, now, entries) = (&b.members, membership(s), s.entries());
+    // A Rename or Delete set takes an id away: its lines under a new id are not written by the step.
+    let renamed = was.entries.keys().any(|id| !now.entries.contains_key(id));
+    let mut named: HashMap<String, bool> = now
         .no_set
         .difference(&was.no_set)
-        .map(|k| k.to_lowercase())
+        .map(|k| (k.to_lowercase(), false))
         .collect();
-    let first_name = |l: &Vec<Lines>| {
-        l.iter()
-            .find_map(|l| l.renamed_from.as_deref().map(fold_id))
-    };
-    let entry_now = |id: String| -> String {
-        let before = was.entries.get(&id);
-        if before == now.entries.get(&id) {
-            return id;
+    for (id, lines) in &now.entries {
+        let old = was.entries.get(id);
+        if old == Some(lines) || (old.is_none() && renamed) {
+            continue;
         }
-        let first = before.and_then(first_name).unwrap_or(id);
-        let mut renamed = now
-            .entries
-            .iter()
-            .filter(|(_, l)| first_name(l).as_ref() == Some(&first));
-        renamed.next().map_or(first.clone(), |(id, _)| id.clone())
-    };
+        let first = entries.iter().find(|e| fold_id(&e.id) == *id);
+        let locked = first.is_some_and(|e| e.lock.contains(&2));
+        let old: HashSet<&String> = old.into_iter().flatten().flat_map(|l| &l.add).collect();
+        let added = lines.iter().flat_map(|l| &l.add);
+        named.extend(
+            added
+                .filter(|f| !old.contains(f))
+                .map(|f| (f.to_lowercase(), locked)),
+        );
+    }
     let mut normals = BTreeSet::new();
     for v in views(m).iter() {
-        let stays = locks.contains(&entry_now(fold_id(&v.id)));
+        // A set whose entry the step took away (Rename, Delete set) has the lock it had.
+        let id = fold_id(&v.id);
+        let stays =
+            v.locks.contains(&2) || (b.locked.contains(&id) && !now.entries.contains_key(&id));
         for k in &v.members {
-            let (full, stem) = forms(k);
-            let keys = || std::iter::once(&full).chain(&stem);
-            let to = keys().find_map(|f| joined.get(f));
-            let locked =
-                !keys().any(|f| out.contains(f)) && to.map_or(stays, |to| locks.contains(to));
-            if locked && m.item(k).and_then(slot_of) == Some(SlotKind::Normal) {
+            if named.get(&k.to_lowercase()).copied().unwrap_or(stays)
+                && m.item(k).and_then(slot_of) == Some(SlotKind::Normal)
+            {
                 normals.insert(k.clone());
             }
         }
@@ -610,6 +588,11 @@ pub(super) fn before(m: &AppModel, pre: &Tables) -> Option<Before> {
         sub,
         empty: f.empty.clone(),
         targets,
+        locked: views(m)
+            .iter()
+            .filter(|v| v.locks.contains(&2))
+            .map(|v| fold_id(&v.id))
+            .collect(),
         fresh,
         members: membership(s),
         aliases: aliases(p),

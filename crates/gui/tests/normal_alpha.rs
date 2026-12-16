@@ -5990,15 +5990,21 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
     }
 }
 
-/// Review 9b-1 (Note PB9): the step that takes a displaced normal out of its locked set judges it by the set it is in
-/// afterwards, right away: no later edit may come before a save.
+/// Reviews 9b-1, 9b-8 (Note PB9): a step that names a displaced normal, by a Move or a Remove, judges it by the set it
+/// puts it in, right away: no later edit may come before a save. A step that does not name it leaves it its lock.
 #[test]
 fn a_displaced_normal_takes_the_lock_of_the_set_a_step_puts_it_in() {
     use sdc_gui::model::sets::{DropChoice, DropOutcome};
     // Moved in by an `add` line. The other case is a member by its name, displaced by an `_msn` that sorts before it.
     const SECOND: &str = "pbr/z_n.png";
+    const FROM_UNLOCKED: &str = "a Move from an unlocked set into a locked one";
     type Step = fn(&mut AppModel);
-    let steps: [(&str, &str, bool, Step); 6] = [
+    let steps: [(&str, &str, bool, Step); 7] = [
+        (FROM_UNLOCKED, SECOND, true, |m| {
+            m.edit_docs("Move", None, true, |_, s| {
+                s.add_member("armor/bronze", SECOND)
+            })
+        }),
         ("a Move into an unlocked set", SECOND, false, |m| {
             let moved = m.drop_choice(SECOND, "armor/steel", DropChoice::Move);
             assert_eq!(moved, DropOutcome::Joined);
@@ -6034,15 +6040,18 @@ fn a_displaced_normal_takes_the_lock_of_the_set_a_step_puts_it_in() {
             bumpy_n(&t.join("pbr/iron_msn.png"));
             ("", "pbr/iron_msn.png")
         };
+        let locked = what != FROM_UNLOCKED;
+        let lock = if locked { "lock = ['slot2']\n" } else { "" };
         let mut m = open_saved_share(
             d.path(),
             &format!("[files.'{file}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n"),
             &format!(
-                "[project]\nauto_data = ['{file}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\n{add}lock = ['slot2']\n[[sets]]\nid = 'armor/bronze'\nlock = ['slot2']\n"
+                "[project]\nauto_data = ['{file}']\n[[sets]]\nid = 'pbr/iron'\nshader = 'pbr'\n{add}{lock}[[sets]]\nid = 'armor/bronze'\nlock = ['slot2']\n"
             ),
         );
         settle(&mut m);
-        assert!(m.slot_locked("pbr/iron", 2) && m.slot_locked("armor/bronze", 2));
+        assert_eq!(m.slot_locked("pbr/iron", 2), locked, "premise");
+        assert!(m.slot_locked("armor/bronze", 2), "premise");
         assert_eq!(auto_data(&m), [file], "premise");
         assert_eq!(normal_owner(&m, "pbr/iron").as_deref(), Some(shown));
         let sets = sdc_gui::model::sets::set_views(&m);
@@ -6059,4 +6068,94 @@ fn a_displaced_normal_takes_the_lock_of_the_set_a_step_puts_it_in() {
         want.push((what, (kept, kept), (kept, kept)));
     }
     assert_eq!(got, want, "(data, listed) in the step, and after its plan");
+}
+
+/// Reviews 9b-4, 9b-5 (Note PB9): a step on another file or set takes no lock from a normal it does not name by its full
+/// key: one whose stem is the moved file's name, one that shares a stem with an extension-less `add` line of a renamed
+/// set, and one a renamed set's old `remove` line names.
+#[test]
+fn a_step_that_does_not_name_a_locked_normal_keeps_its_alpha() {
+    type Step = fn(&mut AppModel);
+    struct Case {
+        what: &'static str,
+        files: &'static [&'static str],
+        /// The locked normal, the name it is read as, and its set.
+        normal: &'static str,
+        read_as: Option<&'static str>,
+        set: &'static str,
+        sets: &'static str,
+        step: Step,
+    }
+    let cases = [
+        Case {
+            what: "a Move of the file its stem names",
+            files: &["wall.png", "steel.png", "plank.png", "wall_n.png"],
+            normal: OTHER_WALL_N,
+            read_as: Some("test/steel_n.tga"),
+            set: "test/steel",
+            sets: "",
+            step: |m| {
+                use sdc_gui::model::sets::{DropChoice, DropOutcome};
+                let moved = m.drop_choice(WALL_N, "test/plank", DropChoice::Move);
+                assert_eq!(moved, DropOutcome::Joined);
+            },
+        },
+        Case {
+            what: "a Rename of a set whose add line has no extension",
+            files: &["wall.png", "brick.png", "z_n.png"],
+            normal: "test/z_n.tga",
+            read_as: Some("test/brick_n.tga"),
+            set: "test/brick",
+            sets: "[[sets]]\nid = 'test/wall'\nadd = ['test/z_n']\n",
+            step: |m| m.rename_set("test/wall", "test/panel").unwrap(),
+        },
+        Case {
+            what: "a Rename of a set with an old remove line",
+            files: &["wall.png"],
+            normal: WALL_N,
+            read_as: None,
+            set: "test/wall_n",
+            sets: "[[sets]]\nid = 'test/wall'\nremove = ['test/wall_n.png']\n",
+            step: |m| m.rename_set("test/wall", "test/panel").unwrap(),
+        },
+    ];
+    let mut lost = vec![];
+    for c in cases {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("textures/test");
+        std::fs::create_dir_all(&t).unwrap();
+        for f in c.files {
+            if f.contains("_n") {
+                bumpy_n(&t.join(f));
+            } else {
+                colour(&t.join(f), 90);
+            }
+        }
+        let k = c.normal;
+        bumpy_n(&d.path().join("textures").join(k));
+        let mut files = format!("[files.'{k}']\nsubtype = 'pbr_normal'\nalpha.policy = 'data'\n");
+        if let Some(a) = c.read_as {
+            let _ = write!(files, "[inputs.'{k}']\nas = '{a}'\n");
+        }
+        let mut m = open_saved_share(
+            d.path(),
+            &files,
+            &format!(
+                "[project]\nauto_data = ['{k}']\n{}[[sets]]\nid = '{}'\nlock = ['slot2']\n",
+                c.sets, c.set
+            ),
+        );
+        settle(&mut m);
+        let what = c.what;
+        assert_eq!(normal_owner(&m, c.set).as_deref(), Some(k), "{what}");
+        assert!(m.slot_locked(c.set, 2), "premise: {what}");
+        assert_eq!(auto_data(&m), [k], "premise: {what}");
+        (c.step)(&mut m);
+        settle(&mut m);
+        assert_eq!(normal_owner(&m, c.set).as_deref(), Some(k), "{what}");
+        if held(&m, k, "alpha.policy") != Some(json!("data")) || auto_data(&m) != [k] {
+            lost.push(what);
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
