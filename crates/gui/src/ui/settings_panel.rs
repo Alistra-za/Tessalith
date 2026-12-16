@@ -601,6 +601,14 @@ pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> eg
     }
 }
 
+/// A list option: with its bits per pixel for a format, plain otherwise.
+fn option_button<'a>(selected: bool, label: String, bpp: Option<usize>) -> egui::Button<'a> {
+    match bpp {
+        Some(bpp) => format_button(selected, label, bpp),
+        None => egui::Button::selectable(selected, label),
+    }
+}
+
 /// What an open list adds to one option: the reason it is off (Note NC5: the texture panel's Format row), and a format's
 /// bits per pixel (Note NZ7), which order the list.
 #[derive(Default)]
@@ -650,10 +658,7 @@ pub(super) fn combo_locked(
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
             let mut row = |(v, label): &(Value, String), OptionExtra { off, bpp }: OptionExtra| {
-                let button = |on: bool| match bpp {
-                    Some(bpp) => format_button(on, label.clone(), bpp),
-                    None => egui::Button::selectable(on, label),
-                };
+                let button = |on: bool| option_button(on, label.clone(), bpp);
                 // A null value is a non-selectable group heading.
                 if v.is_null() {
                     ui.label(egui::RichText::new(label).weak());
@@ -902,11 +907,7 @@ pub(super) fn reach_combo(
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
                 let selected = !mixed && v == current;
-                let button = match bpp {
-                    Some(bpp) => format_button(selected, text, bpp),
-                    None => egui::Button::selectable(selected, text),
-                };
-                let r = ui.add_enabled(on, button);
+                let r = ui.add_enabled(on, option_button(selected, text, bpp));
                 let hover = if is_weighting(field) {
                     weighting_options(field)
                         .iter()
@@ -1000,8 +1001,7 @@ pub(super) fn editor(
             let id = egui::Id::unique((key, field));
             weighting_combo(ui, id, target, &job.profile, f, mixed)
         }
-        field if checkbox_hover(field).is_some() => {
-            let hover = checkbox_hover(field).flatten();
+        field if let Some(hover) = checkbox_hover(field) => {
             let mut b = f.value.as_bool().unwrap_or(false);
             let mut r = ui.add(egui::Checkbox::new(&mut b, "").indeterminate(mixed));
             if let Some(h) = hover {

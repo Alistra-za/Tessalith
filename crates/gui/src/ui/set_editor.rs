@@ -1160,10 +1160,7 @@ fn row(
         t
     };
     // Note GI (X16): CS does not draw the projected detail normal in this build.
-    let landscape = v
-        .shader
-        .as_ref()
-        .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape));
+    let landscape = crate::model::xpmf_json::is_landscape(v);
     if slot == SlotKind::DetailNormal && landscape {
         t.clone().on_hover_text(DETAIL_NORMAL_HOVER);
     }

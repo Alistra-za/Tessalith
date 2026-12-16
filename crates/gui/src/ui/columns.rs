@@ -3,7 +3,7 @@ use super::thumbs::ThumbCache;
 use crate::look::Combo036 as _;
 use crate::model::bulk::{MenuAction, MenuEntry};
 use crate::model::items::{ItemKind, ItemStatus, TextureItem};
-use crate::model::texture_view::{ColumnPrefs, FilterOptions, SetFilter, SortKey};
+use crate::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
 use crate::model::AppModel;
 use eframe::egui;
 use engine::events::RecipeStatus;
@@ -966,45 +966,6 @@ fn value_combo(
     }
 }
 
-/// The combos of the filter row, by position.
-const COMBOS: usize = 4;
-
-fn combo_at(ui: &mut egui::Ui, model: &mut AppModel, o: &FilterOptions, n: usize) {
-    match n {
-        0 => value_combo(
-            ui,
-            ("Filter by type", "Filter by type"),
-            "Only textures of this type (the types in this folder)",
-            &mut model.filter.subtype,
-            &o.subtypes,
-            str::to_string,
-        ),
-        1 => value_combo(
-            ui,
-            ("Output format", "Output format filter"),
-            "Only textures that will be written in this DDS format",
-            &mut model.filter.format,
-            &o.formats,
-            str::to_uppercase,
-        ),
-        2 => pick(
-            ui,
-            ("Set membership", "Set membership filter"),
-            "Only textures in a set of more than one texture, or only those that are not",
-            &mut model.filter.set,
-            &SetFilter::ALL.map(|s| (s, s.label().to_string())),
-        ),
-        _ => pick(
-            ui,
-            ("Sort", "Sort order"),
-            "Order of the tiles. Source size lists the largest first; Status lists errors, warnings, undecided, \
-             then the rest. Ties go by name.",
-            &mut model.prefs.sort,
-            &SortKey::ALL.map(|s| (s, s.label().to_string())),
-        ),
-    }
-}
-
 /// The filter pills with their counts, the Filter ▾ popup and the tile buttons, in one wrapped row (A6, R16).
 fn filter_row(ui: &mut egui::Ui, model: &mut AppModel) {
     let c = model.filter_counts();
@@ -1156,12 +1117,46 @@ const POPUP_COMBO_WIDTH: f32 = 220.0;
 /// exact-width slot (AG124: `ComboBox::width` is only a minimum and a truncated combo takes all the room left).
 fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
     let o = model.filter_options();
-    let height = ui.spacing().interact_size.y;
-    for n in 0..COMBOS {
-        ui.allocate_ui(egui::vec2(POPUP_COMBO_WIDTH, height), |ui| {
-            combo_at(ui, model, &o, n)
-        });
-    }
+    let slot = egui::vec2(POPUP_COMBO_WIDTH, ui.spacing().interact_size.y);
+    ui.allocate_ui(slot, |ui| {
+        value_combo(
+            ui,
+            ("Filter by type", "Filter by type"),
+            "Only textures of this type (the types in this folder)",
+            &mut model.filter.subtype,
+            &o.subtypes,
+            str::to_string,
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        value_combo(
+            ui,
+            ("Output format", "Output format filter"),
+            "Only textures that will be written in this DDS format",
+            &mut model.filter.format,
+            &o.formats,
+            str::to_uppercase,
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        pick(
+            ui,
+            ("Set membership", "Set membership filter"),
+            "Only textures in a set of more than one texture, or only those that are not",
+            &mut model.filter.set,
+            &SetFilter::ALL.map(|s| (s, s.label().to_string())),
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        pick(
+            ui,
+            ("Sort", "Sort order"),
+            "Order of the tiles. Source size lists the largest first; Status lists errors, warnings, undecided, \
+             then the rest. Ties go by name.",
+            &mut model.prefs.sort,
+            &SortKey::ALL.map(|s| (s, s.label().to_string())),
+        )
+    });
 }
 
 pub(super) fn status_text(s: RecipeStatus) -> (&'static str, Option<egui::Color32>) {

@@ -1295,11 +1295,7 @@ fn folded_row(
             )
         });
         let remove = match off {
-            Some(why) => {
-                ui.ctx()
-                    .accesskit_node_builder(remove.id, |n| n.set_description(why.as_str()));
-                remove.on_disabled_hover_text(why)
-            }
+            Some(why) => super::disabled_reason(remove, &why),
             None => remove.on_hover_text("Remove from set"),
         };
         if remove.clicked() {
@@ -4179,28 +4175,15 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
         // The foreground dialog draws later this frame. Leave its input (including Escape) for it.
         return;
     }
-    if matches!(st.pending, Some(Pending::Rename { .. })) {
-        rename_modal(ctx, model, st);
-        return;
-    }
-    if matches!(
-        st.pending,
-        Some(Pending::RenameGroup { .. } | Pending::NewGroup { .. })
-    ) {
-        group_name_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::FillNames { .. })) {
-        fill_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::MoveTo { .. })) {
-        move_to_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::MapTarget(_))) {
-        map_target_modal(ctx, model, st);
-        return;
+    match st.pending {
+        Some(Pending::Rename { .. }) => return rename_modal(ctx, model, st),
+        Some(Pending::RenameGroup { .. } | Pending::NewGroup { .. }) => {
+            return group_name_modal(ctx, model, st);
+        }
+        Some(Pending::FillNames { .. }) => return fill_modal(ctx, model, st),
+        Some(Pending::MoveTo { .. }) => return move_to_modal(ctx, model, st),
+        Some(Pending::MapTarget(_)) => return map_target_modal(ctx, model, st),
+        _ => {}
     }
     let Some(p) = st.pending.clone() else { return };
     use super::dialogs::Role;
@@ -4301,9 +4284,7 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
                         r = r.on_hover_text(DEFAULT_HOVER);
                     }
                     if let Some(why) = refusal {
-                        ui.ctx()
-                            .accesskit_node_builder(r.id, |b| b.set_description(why.as_str()));
-                        r.on_disabled_hover_text(why.as_str());
+                        super::disabled_reason(r, why.as_str());
                     } else if r.clicked() {
                         answer = Some(ModalAnswer::Choice(c));
                     }
