@@ -1587,7 +1587,7 @@ fn a_bulk_weighting_pick_reads_the_waiting_ones_once() {
             all.dedup();
             all
         };
-        let mut waits = |m: &mut AppModel| {
+        let waits = |m: &mut AppModel| {
             set(m, "alpha16");
             idle(m);
             m.hold_plan_results = true;
