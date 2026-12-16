@@ -4239,7 +4239,7 @@ impl Engine {
                 j.offer.canvas = canvas(j, known(&j.input), &known);
             }
         }
-        crate::resize::plan_references(&mut jobs, &kept_refs, |j| {
+        crate::resize::plan_references(&mut jobs, kept_refs, |j| {
             let own = known(&j.input);
             match &j.cube {
                 Some(c) => own.map(|d| {

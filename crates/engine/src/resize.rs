@@ -73,7 +73,7 @@ pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
 /// with no slot-1 job.
 pub(crate) fn plan_references(
     jobs: &mut [crate::policy::ResolvedJob],
-    kept: &[(String, Option<(u32, u32)>)],
+    kept: impl IntoIterator<Item = (String, Option<(u32, u32)>)>,
     source: impl Fn(&crate::policy::ResolvedJob) -> Option<(u32, u32)>,
 ) {
     use crate::codes::{Code, Warning};
@@ -91,6 +91,11 @@ pub(crate) fn plan_references(
             }
         }
     }
+    // By set key: how many kept files stand for slot 1, and the size of the first (read only when it is the only one).
+    let mut kept_in: HashMap<String, (usize, Option<(u32, u32)>)> = HashMap::new();
+    for (set, dims) in kept {
+        kept_in.entry(set).or_insert((0, dims)).0 += 1;
+    }
     let refs: Vec<Option<(u32, u32, usize)>> = jobs
         .iter()
         .map(|j| {
@@ -100,15 +105,13 @@ pub(crate) fn plan_references(
                 .map_or(&[][..], Vec::as_slice);
             // Note NS19: a kept `.dds` colour member stands for slot 1 only when no job is in it, so a PNG beside a
             // kept DDS keeps its own reference.
-            let kept: Vec<_> = kept
-                .iter()
-                .filter(|(k, _)| n == 1 && maps.is_empty() && *k == j.set_key)
-                .collect();
-            Some(match (maps, &kept[..]) {
-                ([one], _) => source(one).map_or((0, 0, 1), |(w, h)| (w, h, 1)),
-                ([], [(_, d)]) => d.map_or((0, 0, 1), |(w, h)| (w, h, 1)),
-                _ => (0, 0, maps.len() + kept.len()),
-            })
+            let (count, size) = match maps {
+                [one] => (1, source(one)),
+                [] if n == 1 => kept_in.get(&j.set_key).copied().unwrap_or((0, None)),
+                _ => (maps.len(), None),
+            };
+            let (w, h) = size.filter(|_| count == 1).unwrap_or((0, 0));
+            Some((w, h, count))
         })
         .collect();
     for (j, r) in jobs.iter_mut().zip(refs) {
@@ -335,52 +338,80 @@ mod tests {
         img
     }
 
+    /// A half-size job of set `set` measured from `rel`, with the warnings `check_profile` would leave.
+    fn relative_job(set: &str, st: Subtype, rel: ResizeRelativeTo) -> crate::policy::ResolvedJob {
+        use crate::codes::{Code, Warning};
+        let mut profile = profile(st);
+        profile.resize = ResizeMode::Half;
+        profile.resize_floor = 16;
+        profile.resize_relative_to = rel;
+        let input = crate::discover::InputFile {
+            path: "a.png".into(),
+            rel: "a.png".into(),
+            game_path: "a".into(),
+            output: "a.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let status = crate::policy::JobStatus::Ready;
+        crate::policy::ResolvedJob {
+            warnings: vec![
+                Warning::new(Code::DimResized, "from check_profile"),
+                Warning::new(Code::DimNpot, "after it"),
+            ],
+            ..crate::policy::ResolvedJob::from_input(&input, set, profile, status)
+        }
+    }
+
+    /// Note NS19 at project size: each kept `.dds` is read once for the plan, however many jobs are measured from slot
+    /// 1, and each set gets its own file's size. Two kept files in a set, or one whose size is unknown, give none.
+    #[test]
+    fn kept_references_are_read_once_per_plan() {
+        const SETS: u32 = 1000;
+        let slot1 = ResizeRelativeTo::Slot1;
+        let mut jobs: Vec<_> = (0..SETS)
+            .flat_map(|i| {
+                let set = format!("x/{i}");
+                [Subtype::Normal, Subtype::Rmaos].map(|st| relative_job(&set, st, slot1))
+            })
+            .collect();
+        let reads = std::cell::Cell::new(0);
+        let side = |i: u32| 64 + i;
+        let kept = (0..SETS)
+            .map(|i| (format!("x/{i}"), (i != 7).then(|| (side(i), side(i)))))
+            .chain([("x/8".to_string(), Some((32, 32)))])
+            .inspect(|_| reads.set(reads.get() + 1));
+        let sizes = std::cell::Cell::new(0);
+        plan_references(&mut jobs, kept, |_| {
+            sizes.set(sizes.get() + 1);
+            Some((2048, 2048))
+        });
+        assert_eq!(reads.get(), SETS + 1);
+        assert_eq!(sizes.get(), jobs.len(), "each job's own size, once");
+        for (n, j) in jobs.iter().enumerate() {
+            let i = n as u32 / 2;
+            let want = if i == 7 || i == 8 { 0 } else { side(i) };
+            assert_eq!(j.offer.size_reference, Some((want, want)), "{}", j.set_key);
+            let none = (j.warnings.iter())
+                .find(|w| w.code == crate::codes::Code::ResizeNoReference)
+                .map(|w| w.data["maps"].clone());
+            let maps = (want == 0).then(|| serde_json::json!(i - 6));
+            assert_eq!(none, maps, "{}", j.set_key);
+        }
+    }
+
     /// Note FM44: `plan_references` leaves a `self` job's warnings alone, even when its source size (a packed job's
     /// common size, a cube's cell) differs from what `check_profile` measured; only a relative job's DIM-RESIZED is
     /// recomputed.
     #[test]
     fn a_self_jobs_dim_resized_is_left_alone() {
-        use crate::codes::{Code, Warning};
-        let job = |st: Subtype, rel: ResizeRelativeTo| {
-            let mut profile = profile(st);
-            profile.resize = ResizeMode::Half;
-            profile.resize_floor = 16;
-            profile.resize_relative_to = rel;
-            crate::policy::ResolvedJob {
-                input: "a.png".into(),
-                output: "a.dds".into(),
-                game_path: "a".into(),
-                set_key: "x/a".into(),
-                profile,
-                provenance: Default::default(),
-                suggestions: vec![],
-                warnings: vec![
-                    Warning::new(Code::DimResized, "from check_profile"),
-                    Warning::new(Code::DimNpot, "after it"),
-                ],
-                status: crate::policy::JobStatus::Ready,
-                suffix_alias: None,
-                source: None,
-                pack: None,
-                bake: None,
-                derive: None,
-                shader: None,
-                cube: None,
-                fill: None,
-                unknown_suffix: false,
-                format_from_preset: false,
-                bc1_alpha_before_storage: None,
-                read_by_non_pbr: false,
-                hdr_source: false,
-                offer: Default::default(),
-            }
-        };
+        use crate::codes::Code;
         let mut jobs = vec![
-            job(Subtype::Rmaos, ResizeRelativeTo::Own),
-            job(Subtype::Normal, ResizeRelativeTo::Slot6),
+            relative_job("x/a", Subtype::Rmaos, ResizeRelativeTo::Own),
+            relative_job("x/a", Subtype::Normal, ResizeRelativeTo::Slot6),
         ];
         let before = jobs[0].warnings.clone();
-        plan_references(&mut jobs, &[], |_| Some((2048, 2048)));
+        plan_references(&mut jobs, [], |_| Some((2048, 2048)));
         assert_eq!(jobs[0].warnings, before);
         assert_eq!(jobs[0].profile.resize_reference, None);
         // The relative job in the same pass is recomputed: its DIM-RESIZED now names the source size.
