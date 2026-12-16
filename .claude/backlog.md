@@ -9,6 +9,7 @@ How it is kept:
 
 | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|
+| 2026-12-15 | 3.5 set rows (2026-12-15) | r1 R2, engine side | The engine's loss checks (`FMT-RGB8-ALPHA` and the data-alpha check) read the source's alpha, so an alpha made by `channels.swizzle` is dropped without a warning by RGB8 or a two-channel format set through bulk, Presets, the CLI or a stored value. Ruled not for 3.5.0: the fix changes an engine verdict, so it needs an `encode_version` decision (Note DM). | Critical, edge case | crates/engine/src/policy.rs (`alpha_gone`, `check_profile_with`) | open |
 | 2026-12-15 | 3.7 lean (2026-12-12) | final-r2 1 | Select the palette's "Nothing matches." text while its field keeps the keyboard, then Ctrl+A and Ctrl+C: the label's text replaces the query on the clipboard. The clear runs only when a field takes the keyboard. | Important, edge case | crates/gui/src/app.rs (`was_typing`), crates/gui/src/ui/actions.rs:863 | open |
 | 2026-12-15 | 3.7 lean (2026-12-12) | final-r2 2 | Select a dialog's text, then Tab from a button to a number field, Ctrl+A and Ctrl+C all within one frame: the label's text is copied. | Important, edge case | crates/gui/src/app.rs (`was_typing`), crates/gui/src/ui/marker_dialog.rs:52 | open |
 | 2026-12-15 | 3.7 lean (2026-12-12) | t1-12 2 | When Windows refuses the clipboard, Ctrl+X still removes the text and nothing says the copy failed (egui's behaviour; Ctrl+Z restores the text). | Minor, edge case | crates/gui/Cargo.toml (eframe `clipboard`) | open |

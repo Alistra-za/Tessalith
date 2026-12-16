@@ -59,7 +59,7 @@
   - The new **Size** dropdown shows the size a texture is written at and lists the size each Resize value gives.
   - **Match on this** stands beside the slot's name, and **Confirm** and **↺** stand under their dropdown.
 - **BC5 and RG8 on the normals of PBR and Advanced Skin sets.** Picking one makes a *Normal map* a *PBR normal*. Both need Community Shaders' `dev` build.
-  - They are not offered where the normal keeps an alpha, its base level is Keep, or a set whose shader reads Z directly shares it.
+  - They are not offered where the normal keeps an alpha, its base level as a *PBR normal* would be Keep, or a set whose shader reads Z directly shares it.
 - A texture's **Format** lists show one uncompressed colour format beside the one set: RGB8 where it loses nothing, else RGBA8 (alpha kept, sRGB or a DX10 header).
 - An open **Format** list shows the bits per pixel of each format, such as "BC7 8 bpp" or "RGBA16F 64 bpp".
 - An empty slot 3 reads "Emissive" in a PBR set and "Skin" in an Advanced Skin set, and slot 8 of a PBR set reads "Subsurface / Coat diffuse".
