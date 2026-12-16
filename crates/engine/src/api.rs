@@ -1367,6 +1367,39 @@ pub(crate) fn encode_current(e: &ManifestEntry, now: &str) -> bool {
     e.encode_version.as_deref() == Some(now)
 }
 
+/// Whether what `e` records of its encode (`rec` is its `encoders`) is older than today's for an output of profile `p`:
+/// the encode version, the encoder tags that apply to the format, `bc1_model` and `rdo` (Note JA2).
+pub(crate) fn older_encode_tags(
+    e: &ManifestEntry,
+    rec: &EncoderVersions,
+    p: &Profile,
+    encoders: &EncoderVersions,
+) -> bool {
+    // The rgbcx patches change the BC1 colour block (BC1, BC3) and the BC4 blocks (BC3 alpha, BC4, BC5), so other
+    // formats ignore the tag.
+    let format = p.format;
+    let rgbcx = matches!(
+        format,
+        Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
+    );
+    // Note NL4: encoder tags are compared by name, the part before any `@sha256:`.
+    fn name(tag: &Option<String>) -> Option<&str> {
+        tag.as_deref().map(tag_name)
+    }
+    !encode_current(e, encode_version(p.subtype))
+        || (&rec.bc7enc_rdo, &rec.ispctc) != (&encoders.bc7enc_rdo, &encoders.ispctc)
+        || name(&rec.bc7e_patch) != name(&encoders.bc7e_patch)
+        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
+        // (Note LU2).
+        || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
+        || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
+        // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
+        || (format == Format::Bc7 && bc7e_fixes_route(rec.bc7e_fixes.as_deref()).is_none())
+        || (matches!(format, Format::Bc1 | Format::Bc3)
+            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
+        || e.rdo.as_deref() != crate::rdo::lambda(p).map(|_| crate::rdo::RDO_ENCODE_ID)
+}
+
 /// Whether `req`'s `--ev` scope covers the output of `job` recorded by `e`: the `ev` argument of [`currency`]. Only
 /// `OnExisting::IfChanged` reads the scope (Note JA). `mips` reads the record's `validation.levels`, the written
 /// file's header mip count (`ValidationSummary::levels`); a record without it is in scope. `rdo` uses both the job
@@ -1923,30 +1956,8 @@ fn currency_with(
     {
         return Currency::Stale;
     }
-    // The rgbcx patches change the BC1 colour block (BC1, BC3) and the BC4 blocks (BC3 alpha, BC4, BC5), so other
-    // formats ignore the tag.
     let format = job.profile.format;
-    let rgbcx = matches!(
-        format,
-        Format::Bc1 | Format::Bc3 | Format::Bc4 | Format::Bc5
-    );
-    // Note NL4: encoder tags are compared by name, the part before any `@sha256:`.
-    fn name(tag: &Option<String>) -> Option<&str> {
-        tag.as_deref().map(tag_name)
-    }
-    // The bc7e kernel changes only BC7 bytes, so other formats ignore `bc7e_fixes` (Note LR, NL4).
-    let route = (format == Format::Bc7).then(|| bc7e_fixes_route(rec.bc7e_fixes.as_deref()));
-    let older_encode = !encode_current(e, encode_version(job.profile.subtype))
-        || (&rec.bc7enc_rdo, &rec.ispctc) != (&encoders.bc7enc_rdo, &encoders.ispctc)
-        || name(&rec.bc7e_patch) != name(&encoders.bc7e_patch)
-        // The ISPC compiler builds only the bc7e (BC7) and ISPC TC (BC6H) objects, so other formats ignore the tag
-        // (Note LU2).
-        || (matches!(format, Format::Bc6hUf16 | Format::Bc7) && rec.ispc != encoders.ispc)
-        || (rgbcx && name(&rec.rgbcx_patch) != name(&encoders.rgbcx_patch))
-        || route == Some(None)
-        || (matches!(format, Format::Bc1 | Format::Bc3)
-            && e.bc1_model.as_deref() != Some(BC1_ENCODE_ID))
-        || e.rdo.as_deref() != crate::rdo::lambda(&job.profile).map(|_| crate::rdo::RDO_ENCODE_ID);
+    let older_encode = older_encode_tags(e, rec, &job.profile, encoders);
     if older_encode && ev {
         return Currency::Stale;
     }
@@ -1956,7 +1967,8 @@ fn currency_with(
     // Note NL4 (A1-C17): one comparison, at the effort the record was written at, so a pure effort drop keeps a
     // weighted output as a lower target, while a shader pick, terrain path or route-table change is stale even when
     // the effort dropped too.
-    if route
+    if (format == Format::Bc7)
+        .then(|| bc7e_fixes_route(rec.bc7e_fixes.as_deref()))
         .flatten()
         .is_some_and(|suffix| suffix != route_at(job, targets.recorded_effort).suffix())
     {

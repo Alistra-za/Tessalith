@@ -2,8 +2,8 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    report_not_written, scoped, BatchRequest, BatchSummary, CancelToken, Currency, Engine,
-    EngineError, LowDetailMode, OnExisting, Plan, Presence,
+    older_encode_tags, report_not_written, scoped, BatchRequest, BatchSummary, CancelToken,
+    Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
@@ -20,7 +20,7 @@ use crate::manifest::{
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
-use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome};
+use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MemberMap, Shader};
 use std::collections::{BTreeMap, BTreeSet};
@@ -698,6 +698,21 @@ struct Copy {
     twin_output: PathBuf,
 }
 
+/// Note PC5: whether the copy's record `e` holds what a later run judges it by as a copy made now would: the twin's
+/// profile hash, today's encode version and encoder tags, and on BC7 this job's route. A twin encoded again to the same
+/// bytes moves them. Beside a twin whose record has no hash only the route is asked.
+fn records_the_encode(e: &ManifestEntry, c: &Copy, encoders: &EncoderVersions) -> bool {
+    let p = &c.job.profile;
+    let rec = e.encoders.as_ref();
+    (p.format != Format::Bc7
+        || rec.is_some_and(|r| {
+            bc7e_fixes_route(r.bc7e_fixes.as_deref()) == Some(route(&c.job).suffix())
+        }))
+        && (c.twin.output_sha256.is_none()
+            || (e.profile_sha256 == c.twin.profile_sha256
+                && rec.is_some_and(|r| !older_encode_tags(e, r, p, encoders))))
+}
+
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
 /// record, under `on_existing` and the request's overwrite scope (Note LY). The destination is observed once: one
 /// metadata call at the stamp lookup and, after the skip and up-to-date checks, one hash before the twin is read.
@@ -706,9 +721,12 @@ struct Copy {
 /// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
 /// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published. `existing` is the
 /// reading of the records the copies were chosen by: a newer one could vouch for a file chosen without it (Note PB3).
+/// `encoders` is today's names. A copy whose record alone is out of date (Note PC5) takes the same path: its bytes are
+/// proved equal and adopted, its record is written again, and it counts as up to date (Note NS20).
 fn do_copies(
     copies: &[Copy],
     existing: &BTreeMap<String, ManifestEntry>,
+    encoders: &EncoderVersions,
     req: &BatchRequest,
     rep: &Reporter,
     cancel: &CancelToken,
@@ -743,6 +761,15 @@ fn do_copies(
             emit(EventKind::FileSkipped { kind, code, reason });
             sum.skipped += 1;
         };
+        let up_to_date = |sum: &mut BatchSummary| {
+            sum.up_to_date += 1;
+            emit(EventKind::FileSkipped {
+                kind: SkipKind::UpToDate,
+                code: None,
+                reason: "up to date".into(),
+            });
+        };
+        let mut refresh = false;
         if dest_stamp.is_some() {
             match req.on_existing {
                 OnExisting::Skip => {
@@ -764,24 +791,16 @@ fn do_copies(
                             && e.copied_from.is_some()
                             && e.copied_from == SourceStamp::of(&c.twin_output)
                             && e.output_stamp == dest_stamp
-                            // Note PC5: a twin encoded again can keep its size and time, so the copy's record must
-                            // also hold the twin's hash and, on BC7, the encoder name a copy made now gets.
+                            // Note PC5: a twin encoded again can keep its size and time.
                             && (c.twin.output_sha256.is_none()
                                 || e.output_sha256 == c.twin.output_sha256)
-                            && (job.profile.format != Format::Bc7
-                                || e.encoders.as_ref().is_some_and(|rec| {
-                                    bc7e_fixes_route(rec.bc7e_fixes.as_deref())
-                                        == Some(route(job).suffix())
-                                }))
                     }) =>
                 {
-                    sum.up_to_date += 1;
-                    emit(EventKind::FileSkipped {
-                        kind: SkipKind::UpToDate,
-                        code: None,
-                        reason: "up to date".into(),
-                    });
-                    continue;
+                    if mine.is_some_and(|e| records_the_encode(e, c, encoders)) {
+                        up_to_date(sum);
+                        continue;
+                    }
+                    refresh = true;
                 }
                 _ => {}
             }
@@ -911,6 +930,10 @@ fn do_copies(
                 cleanup_after_failure(&job.output, Some((&kind, &sha256))),
             );
             fail(sum, Stage::Write, format!("manifest: {e}{kept}"));
+            continue;
+        }
+        if refresh && kind == Written::Adopted {
+            up_to_date(sum);
             continue;
         }
         emit(EventKind::FileDone {
@@ -1251,7 +1274,15 @@ fn run_phases(
     // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();
-    s.copied = do_copies(&copies, &van_records, &vreq, &vrep, cancel, &mut vsum);
+    s.copied = do_copies(
+        &copies,
+        &van_records,
+        &encoders,
+        &vreq,
+        &vrep,
+        cancel,
+        &mut vsum,
+    );
     // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
     // then holds them, and `add` brings them into `vsum` once; when the run fails they come back, and the phase's
     // failure event lists them instead of a `batch_done`.
