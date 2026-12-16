@@ -1978,10 +1978,15 @@ pub fn landscape_bc1_alpha_ok(policy: AlphaPolicy, alpha: AlphaContent) -> bool 
 /// `remove`, or a `data` alpha that is written as 255 everywhere ([`written_alpha`]; such a format decodes alpha as
 /// 255). A complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
 pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
+    written_alpha_gone(p, &written_alpha(p, a))
+}
+
+/// [`alpha_gone`] for a [`written_alpha`] already judged.
+fn written_alpha_gone(p: &Profile, written: &WrittenAlpha) -> bool {
     p.alpha.policy == AlphaPolicy::Remove
         || (p.alpha.policy == AlphaPolicy::Data
             && p.subtype != Subtype::ComplexMaterial
-            && written_alpha(p, a).empty)
+            && written.empty)
 }
 
 /// The alpha `p`'s conversion writes, as [`written_alpha`] judges it.
@@ -1997,8 +2002,19 @@ struct WrittenAlpha {
 /// source's: LOSS-ALPHA-DATA then asks about the alpha the policy drops. Runs once per file on every plan, so it reads
 /// stored statistics only.
 fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
+    use crate::config::CubeLayout;
+    // shortcut: the statistics of a cross-layout cube cover its unused cells, which are never written, so its swizzled
+    // alpha is not judged: only the source's alpha is, and a swizzled one can be lost without a word. Keep statistics of
+    // the faces alone when a user meets it. (A cross imports only at a cross's own aspect ratio, `cube::layout::cells`.)
+    let cross = p.subtype == Subtype::Cubemap
+        && matches!(
+            crate::cube::layout::detect(a.width, a.height),
+            Some(CubeLayout::Hcross | CubeLayout::Vcross)
+        );
     let letter = match &p.channels.swizzle {
-        Some(s) if p.alpha.policy != AlphaPolicy::Remove => s.chars().nth(3).unwrap_or('0'),
+        Some(s) if p.alpha.policy != AlphaPolicy::Remove && !cross => {
+            s.chars().nth(3).unwrap_or('0')
+        }
         _ => 'a',
     };
     let made = |varying, empty| WrittenAlpha {
@@ -2511,8 +2527,8 @@ fn check_profile_with(
     }
     let hdr = p.format.is_hdr();
     // Note FM39: the profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does.
-    let alpha_gone = alpha_gone(p, a);
     let written = written_alpha(p, a);
+    let alpha_gone = written_alpha_gone(p, &written);
     // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
     let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag, alpha_gone);
     w.extend(encoding);
@@ -2682,7 +2698,7 @@ fn check_profile_with(
         if st != Subtype::PbrNormal || lost_data {
             add(
                 LossAlphaData,
-                "non-constant alpha would be discarded".into(),
+                "alpha that is not fully opaque would be discarded".into(),
             );
         }
     }

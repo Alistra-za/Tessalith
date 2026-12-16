@@ -4402,6 +4402,50 @@ fn a_swizzled_alpha_on_bc6h_is_a_named_loss() {
         assert_eq!(alpha_losses(&j), [Code::LossAlphaData], "{bit_depth}");
         assert_eq!(codes(&j).contains(&Code::FmtBc6hSource), fault);
     }
+    let j = run_info(
+        Target::Cs,
+        "textures/a/x.png",
+        None,
+        &[],
+        channel_ramp(0, 0.0),
+        &RGB8_SRC,
+        &[
+            "subtype=diffuse",
+            "format=bc6h_uf16",
+            "color.tag=n/a",
+            "channels.swizzle=rgbr",
+            "alpha.policy=data",
+        ],
+        &[Code::FmtBc6hSource],
+    );
+    assert_eq!(
+        j.status,
+        JobStatus::Blocked {
+            codes: vec![Code::LossAlphaData]
+        },
+        "allowing the depth does not allow the loss"
+    );
+}
+
+/// LOSS-ALPHA-DATA's text is true of an alpha that varies and of one that is 0 everywhere.
+#[test]
+fn the_alpha_loss_text_fits_a_constant_alpha_too() {
+    for swizzle in ["rgbr", "rgb0"] {
+        let j = swizzled(
+            channel_ramp(0, 0.0),
+            &RGB8_SRC,
+            "diffuse",
+            "rgb8",
+            swizzle,
+            Some("data"),
+            &[],
+        );
+        assert_eq!(
+            warning(&j, Code::LossAlphaData).message,
+            "alpha that is not fully opaque would be discarded",
+            "{swizzle}"
+        );
+    }
 }
 
 /// Note PB1: `1` in the fourth place writes an opaque alpha, so a varying source alpha is the user's to leave out.
@@ -4543,7 +4587,7 @@ fn a_red_that_is_white_makes_an_empty_alpha() {
 /// Note PB1: the soft share comes from the source alpha's histogram, so it is judged only where that alpha is written.
 #[test]
 fn the_one_bit_warning_reads_the_source_alpha_only_when_it_is_written() {
-    for (swizzle, warns) in [("rgb1", false), ("rgba", true)] {
+    for (swizzle, warns) in [("rgb1", false), ("rgb0", false), ("rgba", true)] {
         let j = swizzled(
             channel_ramp(3, 0.0),
             &RGBA8,

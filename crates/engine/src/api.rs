@@ -6684,19 +6684,21 @@ mod tests {
     fn a_job_that_becomes_blocked_gives_up_its_output_path() {
         let dir = tempfile::tempdir().unwrap();
         let t = dir.path().join("textures");
-        for name in ["a/a_fuzz.png", "b/z.png"] {
+        for (name, blue) in [("a/a_fuzz.png", 90), ("b/z.png", 200)] {
             let p = t.join(name);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             image::RgbImage::from_fn(64, 64, |x, y| {
-                image::Rgb([(x * 4) as u8, (y * 4) as u8, 90])
+                image::Rgb([(x * 4) as u8, (y * 4) as u8, blue])
             })
             .save(p)
             .unwrap();
         }
         let engine = Engine::new().unwrap();
         let rep = Reporter::new(Arc::new(crate::events::VecSink::default()), "t");
-        let writers = |swizzle: &str| -> Vec<String> {
-            let mut r = BatchRequest::new(vec![t.clone()], dir.path().join("out"), Target::Cs);
+        // The exact files written, and the source the record of `a_f.dds` names.
+        let written = |swizzle: &str| {
+            let out = dir.path().join(format!("out-{swizzle}"));
+            let mut r = BatchRequest::new(vec![t.clone()], out.clone(), Target::Cs);
             r.recursive = true;
             r.overrides = [
                 "file:**/a_fuzz.png.subtype=pbr_fuzz",
@@ -6711,14 +6713,26 @@ mod tests {
                 crate::sets::OutputKey::File("b/z.png".into()),
                 "textures/a/a_f.dds".into(),
             );
-            let p = engine.plan(r, &rep, &Default::default()).unwrap();
-            p.ready_jobs()
-                .filter(|j| j.output.ends_with("a_f.dds"))
-                .map(|j| j.input.file_name().unwrap().to_string_lossy().into_owned())
-                .collect()
+            let cancel = Default::default();
+            let root = {
+                let p = engine.plan(r, &rep, &cancel).unwrap();
+                let root = p.request.output_root.clone();
+                assert_eq!(engine.run(p, &rep, &cancel).unwrap().converted, 1);
+                root
+            };
+            let dds: Vec<PathBuf> = ["a/a_f.dds", "a/a_fuzz.dds", "b/z.dds"]
+                .map(|f| out.join("textures").join(f))
+                .into_iter()
+                .filter(|p| p.exists())
+                .collect();
+            assert_eq!(dds, [out.join("textures/a/a_f.dds")]);
+            let records = Manifest::at(&root).read().unwrap();
+            assert_eq!(records.len(), 1);
+            records.into_values().next().unwrap().source_sha256
         };
-        assert_eq!(writers("rgb1"), ["a_fuzz.png"]);
-        assert_eq!(writers("rgbr"), ["z.png"]);
+        let sha = |name: &str| crate::manifest::sha256_file(&t.join(name)).unwrap();
+        assert_eq!(written("rgb1"), sha("a/a_fuzz.png"));
+        assert_eq!(written("rgbr"), sha("b/z.png"));
     }
 
     #[test]

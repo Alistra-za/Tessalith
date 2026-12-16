@@ -813,6 +813,55 @@ fn a_face_whose_red_makes_a_varying_alpha_blocks_the_cube() {
     );
 }
 
+/// Note PB1: the unused cells of a cross are never written, so they do not make its swizzled alpha varying. A strip has
+/// no such cell: one face's varying red blocks it. Catches the whole image's red judged for a cross.
+#[test]
+fn the_unused_cells_of_a_cross_do_not_block_it() {
+    let white_red = || std::array::from_fn(|_| Rgba32F::new(32, 32, [1.0, 0.25, 0.75, 1.0]));
+    let black_padding = |mut img: Rgba32F| {
+        for px in img.px.iter_mut().filter(|p| p[0] != 1.0) {
+            *px = [0.0, 0.0, 0.0, 1.0];
+        }
+        img
+    };
+    let mut one_varies: [Rgba32F; 6] = white_red();
+    for (i, px) in one_varies[2].px.iter_mut().enumerate() {
+        px[0] = (i % 32) as f32 / 31.0;
+    }
+    for (what, img, blocked) in [
+        ("hcross", black_padding(hcross(&white_red())), false),
+        ("vcross", black_padding(vcross(&white_red(), true)), false),
+        ("hstrip", hstrip(&white_red()), false),
+        ("hstrip, +Y varies", hstrip(&one_varies), true),
+        ("vstrip, +Y varies", vstrip(&one_varies), true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("in/textures/a/sky.png");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        png8(&img).save(&p).unwrap();
+        for (format, code) in [("rgb8", Code::FmtRgb8Alpha), ("bc1", Code::FmtBc1Alpha)] {
+            let pl = plan(
+                d.path(),
+                &[
+                    "subtype=cubemap",
+                    &format!("format={format}"),
+                    "alpha.policy=data",
+                    "channels.swizzle=rgbr",
+                ],
+            );
+            let j = job(&pl, "sky.dds");
+            assert_eq!(
+                matches!(&j.status, JobStatus::Blocked { codes } if codes.contains(&code)),
+                blocked,
+                "{what} {format}: {:?} {:?}",
+                j.status,
+                j.warnings
+            );
+            assert_eq!(j.status == JobStatus::Ready, !blocked, "{what} {format}");
+        }
+    }
+}
+
 #[test]
 fn face_status_is_merged() {
     let d = tempfile::tempdir().unwrap();
