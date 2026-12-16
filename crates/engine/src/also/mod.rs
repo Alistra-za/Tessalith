@@ -1230,11 +1230,13 @@ fn run_phases(
     let mut copies = vec![];
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
-        // Note HF9: a set outside the run is neither copied nor written (`run` drops its jobs too).
-        if vreq
-            .write_only
-            .as_ref()
-            .is_some_and(|w| !w.contains(&j.set_key))
+        // Note HF9: a set outside the run is neither copied nor written (`run` drops its jobs too), and its twin vouches
+        // for no other source of the same output (Note PC5).
+        if vplan.no_set_sets.contains(&j.set_key)
+            || vreq
+                .write_only
+                .as_ref()
+                .is_some_and(|w| !w.contains(&j.set_key))
         {
             continue;
         }

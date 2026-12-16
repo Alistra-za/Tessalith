@@ -1581,6 +1581,41 @@ fn a_pbr_manifest_unreadable_in_the_vanilla_phase_fails_it() {
     assert!(error.contains(&named.display().to_string()), "{error}");
 }
 
+/// Review T9-11 (Note PC5): a `cup.png` taken out of the sets lends no kept twin to a `cup.tga` that now writes the same
+/// `cup.dds`. The TGA's PBR write fails, so the PNG's file and record stay there; the Vanilla output is the TGA's encode.
+/// Catches an excluded job whose old twin vouches for the copy, which is then kept as up to date.
+#[cfg(windows)]
+#[test]
+fn an_excluded_file_lends_no_twin_to_another_source() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, mut req, pbr, van) = two_3_5_0_exports();
+    let dir = d.path().join("mods/Mod/textures/clutter");
+    image::RgbImage::from_fn(16, 16, |x, y| {
+        image::Rgb([(y * 16) as u8, 200, (x * 9) as u8])
+    })
+    .save(dir.join("cup.tga"))
+    .unwrap();
+    req.overrides
+        .push(parse_set("file:**/cup.tga.subtype=generic_data").unwrap());
+    req.set_edits = vec![engine::sets::SetEdit::NoSet {
+        file: "textures/clutter/cup.png".into(),
+    }];
+    assert!(req.write_only.is_none(), "premise");
+    let old = std::fs::read(van.join(CUP)).unwrap();
+    let sha = |name: &str| engine::publish::sha256_hex(&std::fs::read(dir.join(name)).unwrap());
+    // Shared for reading only, so the PBR output can be judged but not replaced.
+    let mut shared = std::fs::File::options();
+    let held = shared.read(true).share_mode(1).open(pbr.join(CUP)).unwrap();
+    let s = also(req, &sp_for(pbr.parent().unwrap())).0.unwrap();
+    drop(held);
+    assert_eq!(phase(&s, Phase::Pbr).failed, 1, "premise: {s:#?}");
+    assert_eq!(record(&pbr, CUP).source_sha256, sha("cup.png"), "premise");
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.converted, v.kept_older_encode), (1, 0), "{s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() != old);
+    assert_eq!(record(&van, CUP).source_sha256, sha("cup.tga"));
+}
+
 /// Review T9-01 (Note PC4): 3.5.0 exported a Max data map, then exported it again with `bc7_weights = linear`, which
 /// moves no byte: the twin took the new profile, and the copy's record kept the old one. A plain run on this engine
 /// keeps the older twin, and its copy with it: no file and no record changes, on every run. A covering `--ev` writes
