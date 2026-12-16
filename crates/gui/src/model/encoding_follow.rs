@@ -119,6 +119,8 @@ impl AppModel {
         round: u8,
     ) -> Vec<(String, Verdict, String, Judged)> {
         let mut lists: HashMap<Subtype, Vec<(Format, ColorTag)>> = HashMap::new();
+        let fixed = prev.map_or(&[][..], |p| &p.fixed);
+        let fixed: HashMap<&str, &Fixed> = fixed.iter().map(|f| (f.key.as_str(), f)).collect();
         let mut out = vec![];
         for i in &self.items {
             let Some(j) = &i.job else { continue };
@@ -132,7 +134,7 @@ impl AppModel {
             if self.history.follow_held.contains(&judged) {
                 continue;
             }
-            let earlier = prev.and_then(|p| p.fixed.iter().find(|f| f.key == i.key));
+            let earlier = fixed.get(i.key.as_str());
             let ex = explicit(doc, &i.key);
             if round == 2 && (earlier.is_none_or(|f| f.pinned) || ex) {
                 continue;
@@ -214,7 +216,10 @@ impl AppModel {
         self.batch_merge = folds(self)
             .then(|| self.history.undo.last().and_then(|last| last.merge.clone()))
             .flatten();
-        self.batch = true;
+        self.begin_batch();
+        let places: HashMap<String, usize> = (pending.fixed.iter().enumerate())
+            .map(|(n, f)| (f.key.clone(), n))
+            .collect();
         let mut judged = Vec::new();
         for (k, v, head, j) in fixes {
             judged.push(j);
@@ -230,8 +235,8 @@ impl AppModel {
                 }
                 Verdict::Keep => continue,
             };
-            match pending.fixed.iter_mut().find(|f| f.key == k) {
-                Some(f) => f.pinned = pinned,
+            match places.get(&k) {
+                Some(&n) => pending.fixed[n].pinned = pinned,
                 None => pending.fixed.push(Fixed {
                     key: k,
                     head,
@@ -239,7 +244,8 @@ impl AppModel {
                 }),
             }
         }
-        self.batch = false;
+        self.end_writes(&[]);
+        self.release_batch();
         let merge = self.batch_merge.take();
         let follow = self.follows_of(merge.as_deref());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());

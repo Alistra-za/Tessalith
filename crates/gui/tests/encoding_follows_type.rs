@@ -600,3 +600,69 @@ fn a_cleared_format_is_an_info_row_with_undo() {
         "the undo restored it"
     );
 }
+
+/// The work of the settled plan that fixes `n` textures (Note PB5): cube scans, document comparisons, `[files]` walks.
+/// Half of them have an entry spelled in another case.
+fn cleanup_work(n: usize) -> [usize; 3] {
+    use std::fmt::Write;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("many")).unwrap();
+    let mut toml = String::new();
+    for i in 0..n {
+        image::RgbImage::from_pixel(8, 8, image::Rgb([i as u8, 90, 40]))
+            .save(root.join(format!("many/t{i:03}.png")))
+            .unwrap();
+        let name = if i % 2 == 0 { "t" } else { "T" };
+        writeln!(toml, "[files.\"many/{name}{i:03}.png\"]\n{INVALID}").unwrap();
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let settings = sdc_gui::settings::GuiSettings::default();
+    let mut m = AppModel::new(settings, None, support::session());
+    m.hold_plan_results = true;
+    m.open_folder(root);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    let counts = |m: &AppModel| {
+        [
+            m.cube_scans(),
+            sdc_gui::project::doc_texts(),
+            sdc_gui::project::key_walks(),
+        ]
+    };
+    // The first plans of an open can start another for their own inputs; the one that settles runs the cleanup.
+    let work = 'settled: loop {
+        m.poll();
+        for x in m.take_held() {
+            let before = counts(&m);
+            m.handle_held(x);
+            if m.undo_label() == Some("Encoding follows type") {
+                let after = counts(&m);
+                break 'settled std::array::from_fn(|i| after[i] - before[i]);
+            }
+        }
+        assert!(std::time::Instant::now() < end, "no plan settled");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    m.hold_plan_results = false;
+    let last = m.history.undo.last().unwrap();
+    assert_eq!(last.auto_fixed.len(), n);
+    assert!(
+        !last.after.sdc_toml.contains("format"),
+        "every one is fixed"
+    );
+    idle(&mut m);
+    work
+}
+
+/// Note PB5: the cleanup of a whole project scans for cubes once, compares each document's text once and walks the
+/// `[files]` keys as often for 400 textures as for 40.
+#[test]
+fn a_cleanup_of_many_textures_does_its_project_wide_work_once() {
+    let (few, many) = (cleanup_work(40), cleanup_work(400));
+    println!("40 {few:?}, 400 {many:?}");
+    for [cubes, texts, walks] in [few, many] {
+        assert_eq!(cubes, 1, "40 {few:?}, 400 {many:?}");
+        assert!(texts <= 2, "40 {few:?}, 400 {many:?}");
+        assert_eq!(walks, few[2], "40 {few:?}, 400 {many:?}");
+    }
+}

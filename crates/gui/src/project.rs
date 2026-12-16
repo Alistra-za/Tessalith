@@ -57,6 +57,10 @@ pub(crate) struct TomlFile {
     pub(crate) error: Option<String>,
     /// Changes with every edit, restore and reload, from one counter for every document (DECISIONS Note Y7).
     pub(crate) rev: u64,
+    /// A batch is writing (Note PB5): `touch` leaves the text comparison to `release`.
+    held: bool,
+    /// An edit since `hold` waits for that comparison.
+    compare_due: bool,
 }
 
 // Counts `TomlFile::touch` calls on this thread, for the tests that pin one touch per edit (Note NS6).
@@ -108,8 +112,30 @@ impl TomlFile {
         #[cfg(test)]
         TOUCHES.with(|n| n.set(n.get() + 1));
         self.dirty = true;
-        self.update_user_dirty(&self.text());
+        if self.held {
+            self.compare_due = true;
+        } else {
+            self.compare_text();
+        }
         self.rev = crate::sets_doc::next_rev();
+    }
+
+    /// Note PB5: until `release`, each edit moves `dirty` and `rev` but `user_dirty` keeps its old value.
+    pub(crate) fn hold(&mut self) {
+        self.held = true;
+    }
+
+    pub(crate) fn release(&mut self) {
+        self.held = false;
+        if std::mem::take(&mut self.compare_due) {
+            self.compare_text();
+        }
+    }
+
+    fn compare_text(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        DOC_TEXTS.with(|c| c.set(c.get() + 1));
+        self.update_user_dirty(&self.text());
     }
 
     pub(crate) fn read_only(&self) -> bool {
@@ -342,7 +368,14 @@ pub struct ProjectDoc {
     export_cache: std::cell::RefCell<(Option<u64>, ExportConfig)>,
     /// The `[inputs]` (key, alias) pairs by lower-cased key, by `rev` (Note NW3: every tile asks on each frame).
     alias_cache: std::cell::RefCell<(Option<u64>, AliasIndex)>,
+    /// The `[files]` keys of `f.doc`, built by the first lookup that has no exact match (Note PB5). Not keyed by `rev`:
+    /// `apply_writes` adds and removes keys several times before one `touch`. So `entry_mut_as` and `drop_entry` keep it
+    /// in step, and whatever replaces `f.doc` drops it.
+    key_index: std::cell::RefCell<Option<KeyIndex>>,
 }
+
+/// Lower-cased key to its spellings, in document order.
+type KeyIndex = HashMap<String, Vec<String>>;
 
 type AliasIndex = HashMap<String, Vec<(String, String)>>;
 
@@ -460,6 +493,29 @@ fn find_file_key(files: &dyn TableLike, key: &str) -> Option<String> {
     by(&lower).or_else(|| by(without_ext(&lower)?))
 }
 
+/// `find_file_key` through `index`, which must be the index of the document `files` is in.
+fn indexed_file_key(
+    index: &std::cell::RefCell<Option<KeyIndex>>,
+    files: &dyn TableLike,
+    key: &str,
+) -> Option<String> {
+    if files.contains_key(key) {
+        return Some(key.to_owned());
+    }
+    let mut index = index.borrow_mut();
+    let index = index.get_or_insert_with(|| {
+        walked();
+        let mut all = KeyIndex::new();
+        for (k, _) in files.iter() {
+            all.entry(k.to_lowercase()).or_default().push(k.to_owned());
+        }
+        all
+    });
+    let lower = key.to_lowercase();
+    let first = |form: &str| index.get(form)?.first().cloned();
+    first(&lower).or_else(|| first(without_ext(&lower)?))
+}
+
 impl ProjectDoc {
     pub(crate) fn from_snapshot(text: &str) -> Option<Self> {
         Some(Self {
@@ -471,6 +527,7 @@ impl ProjectDoc {
             type_alpha_edit: None,
             export_cache: Default::default(),
             alias_cache: Default::default(),
+            key_index: Default::default(),
         })
     }
 
@@ -487,6 +544,7 @@ impl ProjectDoc {
             type_alpha_edit: None,
             export_cache: Default::default(),
             alias_cache: Default::default(),
+            key_index: Default::default(),
         };
         d.check();
         d
@@ -497,6 +555,7 @@ impl ProjectDoc {
         self.stash = None;
         self.type_alpha_edit = None;
         self.f.reload();
+        self.drop_key_index();
         self.check();
     }
 
@@ -524,6 +583,7 @@ impl ProjectDoc {
         match self.stash.take() {
             Some((doc, dirty)) => {
                 self.f.doc = doc;
+                self.drop_key_index();
                 self.f.dirty = dirty;
                 self.f.error = None;
                 self.f.rev = crate::sets_doc::next_rev();
@@ -550,6 +610,7 @@ impl ProjectDoc {
     pub fn set_error(&mut self, message: &str) {
         self.f.error = Some(format!("{}: {message}", self.f.path.display()));
         let doc = std::mem::take(&mut self.f.doc);
+        self.drop_key_index();
         self.stash = Some((
             doc,
             std::mem::take(&mut self.f.dirty) || self.type_alpha_edit.is_some(),
@@ -665,6 +726,20 @@ impl ProjectDoc {
     /// alone: its edits never happened.
     pub fn restore(&mut self, text: &str) {
         self.f.restore(text);
+        self.drop_key_index();
+    }
+
+    /// `f.doc` was replaced.
+    fn drop_key_index(&mut self) {
+        self.key_index.take();
+    }
+
+    /// `TomlFile::hold`, around a batch's writes.
+    pub(crate) fn hold(&mut self) {
+        self.f.hold();
+    }
+    pub(crate) fn release(&mut self) {
+        self.f.release();
     }
 
     /// Crash recovery marks only the type and alpha values it restores differently from disk.
@@ -836,13 +911,15 @@ impl ProjectDoc {
 
     /// The existing table a picker edit to `key` would write.
     pub(crate) fn file_table_key(&self, key: &str) -> Option<String> {
-        find_file_key(self.files()?, key)
+        indexed_file_key(&self.key_index, self.files()?, key)
     }
 
     /// The entry for `key`, matched the way the engine matches (case-insensitively), as a table or inline table.
     fn entry(&self, key: &str) -> Option<&dyn TableLike> {
         let files = self.files()?;
-        files.get(&find_file_key(files, key)?)?.as_table_like()
+        files
+            .get(&indexed_file_key(&self.key_index, files, key)?)?
+            .as_table_like()
     }
 
     /// The entry for `key`, created as `[files."<key>"]` when no spelling of it exists yet. `None` when `[files]`
@@ -876,8 +953,16 @@ impl ProjectDoc {
             t.set_implicit(true);
             Item::Table(t)
         })?;
-        let found = resolve.then(|| find_file_key(files, key)).flatten();
+        let found = resolve
+            .then(|| indexed_file_key(&self.key_index, files, key))
+            .flatten();
         let name = found.unwrap_or_else(|| key.to_owned());
+        if let Some(index) = self.key_index.get_mut() {
+            if !files.contains_key(&name) {
+                let same = index.entry(name.to_lowercase()).or_default();
+                same.push(name.clone());
+            }
+        }
         sub_table(files, &name, || {
             let mut t = Table::new();
             if let Some(l) = lead {
@@ -897,12 +982,17 @@ impl ProjectDoc {
         else {
             return false;
         };
-        let Some(name) = find_file_key(files, key) else {
+        let Some(name) = indexed_file_key(&self.key_index, files, key) else {
             return false;
         };
         let Some(gone) = files.remove(&name) else {
             return false;
         };
+        if let Some(index) = self.key_index.get_mut() {
+            if let Some(same) = index.get_mut(&name.to_lowercase()) {
+                same.retain(|k| *k != name);
+            }
+        }
         let removed_type_alpha = gone.get("subtype").is_some()
             || gone.get("alpha").and_then(|a| a.get("policy")).is_some();
         // Note FC1: the comments `entry_mut` put in front of the only entry go back to the document's trailing text.
@@ -933,6 +1023,10 @@ impl ProjectDoc {
 
     /// For a disabled Problems fix, show the setting the user wrote even while the engine rejects the document.
     pub(crate) fn snapshot_file_value(&self, key: &str, field: &str) -> Option<Json> {
+        if !self.blamed() {
+            return self.file_value(key, field);
+        }
+        // The index is the live document's, not the stashed one's.
         let files = self.snapshot_doc().get("files")?.as_table_like()?;
         let entry = files.get(&find_file_key(files, key)?)?.as_table_like()?;
         field_value(entry, field)
@@ -1397,6 +1491,13 @@ impl ProjectDoc {
 thread_local! {
     static KEY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static ALIAS_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DOC_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one.
+#[cfg(feature = "test-hooks")]
+pub fn doc_texts() -> usize {
+    DOC_TEXTS.with(std::cell::Cell::get)
 }
 
 /// Tests (Note NW3): how many times this thread has read a document's `[inputs]` keys.
@@ -1411,8 +1512,8 @@ fn alias_walked() {
 }
 
 /// Tests (Note JS7, N8-o, N8-s): how many times this thread has walked a document's `[files]` keys: a `file_keys` call,
-/// or a `[files]` key lookup's pass that missed the exact spelling and compared every key. `[inputs]` lookups are not
-/// counted.
+/// the key index built by a lookup that missed the exact spelling, or a pass over a blamed document's keys. `[inputs]`
+/// lookups are not counted.
 #[cfg(feature = "test-hooks")]
 pub fn key_walks() -> usize {
     KEY_WALKS.with(std::cell::Cell::get)
@@ -1480,5 +1581,182 @@ pub(crate) fn write_error(path: &Path, e: std::io::Error) -> SaveError {
         SaveError::ReadOnlyFlag
     } else {
         SaveError::Io(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const KEYS: [&str; 12] = [
+        "a/rock.png",
+        "A/Rock.PNG",
+        "a/ROCK.png",
+        "a/rock",
+        "a/ROCK",
+        "a/leaf.png",
+        "a/LEAF.tga",
+        "a/leaf",
+        "b.c/stone",
+        "b.C/STONE.png",
+        "a/\u{c4}rz_n.png",
+        "a/\u{e4}rz_N",
+    ];
+
+    /// Every lookup through the index answers as a walk over the keys does, in the live document and in the one a blame
+    /// holds.
+    #[track_caller]
+    fn same_as_a_walk(p: &ProjectDoc, after: &str) {
+        let walked = |doc: &DocumentMut, key: &str| {
+            let files = doc.get("files")?.as_table_like()?;
+            let name = find_file_key(files, key)?;
+            let depth = field_value(files.get(&name)?.as_table_like()?, "mips.levels");
+            Some((name, depth))
+        };
+        for key in KEYS {
+            let live = walked(&p.f.doc, key);
+            let name = live.as_ref().map(|(name, _)| name.clone());
+            assert_eq!(
+                p.file_table_key(key),
+                name,
+                "{key} after {after}\n{}",
+                p.text()
+            );
+            let depth = live.and_then(|(_, depth)| depth);
+            assert_eq!(
+                p.file_value(key, "mips.levels"),
+                depth,
+                "{key} after {after}"
+            );
+            let shown = walked(p.snapshot_doc(), key).and_then(|(_, depth)| depth);
+            assert_eq!(
+                p.snapshot_file_value(key, "mips.levels"),
+                shown,
+                "{key} after {after}, as blamed"
+            );
+        }
+    }
+
+    /// Note PB5: the key index follows every write that adds or removes a key, each single one of an `apply_writes` call
+    /// too (no `touch` between them), and goes with a document that is replaced. Catches a key not added or removed in
+    /// it, one keyed on `rev`, and a blame that keeps the index of the document it took away.
+    #[test]
+    fn the_key_index_answers_as_the_walk_did() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc.toml"),
+            "[files.\"a/ROCK.png\"]\nmips.levels = 1\n[files.\"a/Rock.png\"]\nmips.levels = 2\n",
+        )
+        .unwrap();
+        let mut p = ProjectDoc::open(d.path());
+        let mut texts = vec![p.text()];
+        let mut seed = 7u64;
+        let mut pick = |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let mut seen = BTreeSet::new();
+        for step in 0..3_000u32 {
+            let (key, level) = (KEYS[pick(KEYS.len())], json!(step % 9));
+            let what = match pick(13) {
+                0 | 1 => {
+                    p.set_file_value(key, "mips.levels", &level);
+                    "set"
+                }
+                2 | 3 => {
+                    p.set_exact_file_value(key, "mips.levels", &level);
+                    "exact set"
+                }
+                4 => {
+                    p.clear_file_value(key, "mips.levels");
+                    "clear"
+                }
+                5 => {
+                    let held = p.file_value(key, "mips.levels").unwrap_or(level);
+                    p.clear_exact_file_value(key, "mips.levels", &held);
+                    "exact clear"
+                }
+                6 => {
+                    p.remove_file_entry(key);
+                    "remove"
+                }
+                7 | 8 => {
+                    for _ in 0..3 {
+                        let write = AutoWrite {
+                            key: KEYS[pick(KEYS.len())].into(),
+                            field: "mips.levels",
+                            value: if pick(2) == 0 {
+                                Json::Null
+                            } else {
+                                level.clone()
+                            },
+                            only_if: None,
+                        };
+                        let only_if = p.file_value(&write.key, write.field);
+                        p.apply_writes(&[AutoWrite { only_if, ..write }]);
+                        same_as_a_walk(&p, "one automatic write");
+                    }
+                    "automatic writes"
+                }
+                9 => {
+                    let text = texts[pick(texts.len())].clone();
+                    p.restore_snapshot(&text);
+                    "undo"
+                }
+                10 => {
+                    p.reload();
+                    "reload"
+                }
+                11 => {
+                    p.set_error("refused");
+                    "set_error"
+                }
+                _ => {
+                    p.unblame();
+                    "unblame"
+                }
+            };
+            seen.insert(what);
+            if !p.read_only() && texts.len() < 50 {
+                texts.push(p.text());
+            }
+            same_as_a_walk(&p, what);
+            // Half of the runs after a blame lift it at once, so most steps write.
+            if p.read_only() && pick(2) == 0 {
+                p.unblame();
+                same_as_a_walk(&p, "unblame");
+            }
+        }
+        assert_eq!(seen.len(), 10, "{seen:?}");
+    }
+
+    /// Note PB5: a hold delays only the comparison with the saved text: each write still moves `rev`, which the caches
+    /// read, and `dirty`.
+    #[test]
+    fn a_hold_moves_rev_on_each_write_and_compares_at_its_release() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = ProjectDoc::open(d.path());
+        p.hold();
+        let start = doc_texts();
+        let mut rev = p.rev();
+        for level in 1..4 {
+            p.set_file_value("a/rock.png", "mips.levels", &json!(level));
+            assert!(p.rev() > rev && p.is_dirty());
+            rev = p.rev();
+        }
+        assert_eq!(doc_texts() - start, 0);
+        assert!(!p.user_dirty(), "not compared yet");
+        p.release();
+        assert_eq!(doc_texts() - start, 1);
+        assert!(p.user_dirty());
+        p.release();
+        assert_eq!(doc_texts() - start, 1, "nothing to compare");
+        p.hold();
+        p.clear_file_value("a/rock.png", "mips.levels");
+        p.release();
+        assert!(!p.user_dirty(), "the text is the saved one again");
     }
 }

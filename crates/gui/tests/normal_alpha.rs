@@ -5866,3 +5866,64 @@ fn a_users_remove_in_a_matching_stem_table_gets_no_row() {
     );
     assert_eq!(keep_rows(&m, IRON_N), 0);
 }
+
+/// One bulk Data pick over `n` listed normals, every second of them at Data already: the `auto_data` reads it made.
+fn bulk_data_pick(n: usize) -> usize {
+    use sdc_gui::model::bulk::BulkOp;
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures");
+    std::fs::create_dir_all(t.join("many")).unwrap();
+    let keys: Vec<String> = (0..n).map(|i| format!("many/w{i:03}_n.png")).collect();
+    let mut toml = String::new();
+    for (i, k) in keys.iter().enumerate() {
+        ImageBuffer::from_fn(8, 8, |x, y| Rgba([128u8, 128, 255, (x * 30 + y) as u8]))
+            .save(t.join(k))
+            .unwrap();
+        let alpha = if i % 2 == 0 { "data" } else { "remove" };
+        let _ = write!(
+            toml,
+            "[files.\"{k}\"]\nsubtype = \"normal\"\nalpha.policy = \"{alpha}\"\n\n"
+        );
+    }
+    std::fs::write(t.join("sdc.toml"), toml).unwrap();
+    let list: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
+    let listing = format!("[project]\nauto_data = [{}]\n", list.join(", "));
+    std::fs::write(t.join("sdc-project.toml"), listing).unwrap();
+    let mut m = opened_as_the_app(t, d.path().join("export"));
+    settle(&mut m);
+    assert_eq!(auto_data(&m), keys, "precondition: every one is listed");
+    let texts = |m: &AppModel| {
+        (
+            m.project.as_ref().unwrap().text(),
+            m.sets_doc.as_ref().unwrap().text(),
+        )
+    };
+    let (before, steps) = (texts(&m), m.history.undo.len());
+    let start = sdc_gui::sets_doc::auto_data_reads();
+    m.apply_bulk_edit(&keys, "alpha.policy", BulkOp::Set(json!("data")));
+    let reads = sdc_gui::sets_doc::auto_data_reads() - start;
+    let report = m.bulk.report.clone().unwrap();
+    assert!(
+        report.ends_with(&format!("written to {n} of {n}")),
+        "{report}"
+    );
+    assert!(auto_data(&m).is_empty(), "every pick is the user's now");
+    for k in &keys {
+        assert_eq!(held(&m, k, "alpha.policy"), Some(json!("data")), "{k}");
+    }
+    assert_eq!(m.history.undo.len(), steps + 1);
+    settle(&mut m);
+    m.undo();
+    assert_eq!(texts(&m), before, "one Undo restores values and list");
+    settle(&mut m);
+    reads
+}
+
+/// Notes N-34, PB5: a bulk Data pick makes every listed normal the user's, those that held Data already too, and reads
+/// the listing as often for 400 as for 40. Catches a claim of only the tables that gained Data: the follow-on then
+/// clears the others, which no set shares.
+#[test]
+fn a_bulk_data_pick_claims_every_listed_normal_at_once() {
+    let (few, many) = (bulk_data_pick(40), bulk_data_pick(400));
+    assert_eq!(few, many, "auto_data reads for 40 and for 400 normals");
+}

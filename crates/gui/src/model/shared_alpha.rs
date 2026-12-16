@@ -851,11 +851,24 @@ pub(super) fn listed_without_data(pre: &Tables, s: &SetsDoc) -> Vec<String> {
         .collect()
 }
 
-/// A user's write claims only the exact table that gained Data. A same-value pick is handled by `data_pick_unlists`.
-pub(super) fn unlist_user_data(without_data: &[String], post: &Tables, s: &mut SetsDoc) {
+/// The Data picks of one batch (Note PB5): `auto_data` as the first pick found it, and the listed tables picked since.
+pub(super) struct DataClaims {
+    listed: HashSet<String>,
+    pub(super) picked: HashSet<String>,
+}
+
+/// A user's write claims only the exact table that gained Data, and each one in `picked` that holds it: a same-value pick
+/// claims too (`data_pick_unlists`).
+pub(super) fn unlist_user_data(
+    without_data: &[String],
+    picked: &HashSet<String>,
+    post: &Tables,
+    s: &mut SetsDoc,
+) {
     let data = Some(json!("data"));
     let mine: HashSet<&String> = without_data
         .iter()
+        .chain(picked)
         .filter(|e| post.exact_alpha(e) == data)
         .collect();
     if mine.is_empty() {
@@ -957,13 +970,34 @@ impl AppModel {
         }
     }
 
-    /// Claim the listed table the picker writes, including when it already holds Data.
+    /// Claim the listed table the picker writes, including when it already holds Data. In a batch the list is rewritten once,
+    /// at its end (`end_writes`).
     pub(super) fn data_pick_unlists(&mut self, label: &str, key: &str) -> bool {
         let (Some(p), Some(s)) = (&self.project, &self.sets_doc) else {
             return false;
         };
+        if p.read_only() || s.read_only() {
+            return false;
+        }
+        if let Some(batch) = self.batch_once.as_mut() {
+            let claims = batch.claims.get_or_insert_with(|| DataClaims {
+                listed: s.auto_data().into_iter().collect(),
+                picked: HashSet::new(),
+            });
+            if claims.listed.is_empty() {
+                return false;
+            }
+            let Some(table) = p.file_table_key(key).filter(|t| claims.listed.contains(t)) else {
+                return false;
+            };
+            claims.picked.insert(table.clone());
+            self.edit_docs(label, None, true, |p, _| {
+                p.set_exact_file_value(&table, "alpha.policy", &json!("data"));
+            });
+            return true;
+        }
         let mut list = s.auto_data();
-        if list.is_empty() || p.read_only() || s.read_only() {
+        if list.is_empty() {
             return false;
         }
         let Some(table) = p.file_table_key(key).filter(|t| list.contains(t)) else {

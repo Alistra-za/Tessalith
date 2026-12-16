@@ -856,6 +856,18 @@ type VoteInputs = (
     cs_pbr::Stamp,
 );
 
+/// Six-file cube items, each with the `[files]` keys of its other five faces (`cube_face_keys`).
+type CubeFaces = Vec<(String, Vec<String>)>;
+
+/// What a batch reads of the whole project once (`AppModel::begin_batch`).
+struct BatchOnce {
+    cubes: CubeFaces,
+    /// Each cube item's own entry as the batch found it, in `cubes` order.
+    entries: Vec<BTreeMap<String, serde_json::Value>>,
+    /// Set by the batch's first Data pick.
+    claims: Option<shared_alpha::DataClaims>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutomaticStep {
     FuzzSwitch,
@@ -1088,12 +1100,18 @@ pub struct AppModel {
     pub batch_preset: String,
     /// While set, `edit_docs` changes the documents but neither records a step nor re-plans.
     batch: bool,
+    /// What the batch read of the whole project at its start (Note PB5), from `begin_batch` to `release_batch`: longer
+    /// than `batch`, as the shared-alpha step after the writes reads the cubes too.
+    batch_once: Option<BatchOnce>,
     /// Note NF4: the history merge key of the step a batch records, when a write inside it queued a follow-up
     /// (`follow_key`); every follow-up of the batch carries it, so each joins the batch's one step.
     batch_merge: Option<String>,
     /// (texture, field) of each format or tag write the write guard refused inside a batch, so a bulk or copy report
     /// counts what landed (Note IP3).
     batch_refused: Vec<(String, String)>,
+    /// Note PB5 (test hook): how many times the plan's items were scanned for six-file cubes.
+    #[cfg(feature = "test-hooks")]
+    cube_scans: std::cell::Cell<usize>,
     /// Note JS7 (N-33, N-37, N8-h): the fuzz switch and crash restore skip the shared-alpha follow-on
     /// and unlisting. History distinguishes the automatic subtype switch from a recovery of other fields.
     automatic_step: Option<AutomaticStep>,
@@ -1363,7 +1381,8 @@ pub struct AppModel {
     /// The sub-types before the plan chain in flight (`settle_types` compares them with the final pass).
     type_base: Option<std::collections::HashMap<String, Subtype>>,
     /// Type choices waiting for the plan that settles them: the settled plan says which made a new set (E8).
-    pending_new_sets: Vec<new_set_note::NewSetNote>,
+    /// Each item's place in the order they were made.
+    pending_new_sets: std::collections::HashMap<String, usize>,
     /// The folder the pending choices were made in and every card ID listed before the first of them.
     carded_before: Option<(PathBuf, Vec<String>)>,
     /// A user step started the chain in flight: its cleanup folds into that step.
@@ -1570,8 +1589,11 @@ impl AppModel {
             ignored_keys: vec![],
             batch_preset: String::new(),
             batch: false,
+            batch_once: None,
             batch_merge: None,
             batch_refused: vec![],
+            #[cfg(feature = "test-hooks")]
+            cube_scans: Default::default(),
             automatic_step: None,
             selection: Selection::None,
             multi: Default::default(),
@@ -1711,7 +1733,7 @@ impl AppModel {
             auto_replans: 0,
             type_pending: None,
             type_base: None,
-            pending_new_sets: vec![],
+            pending_new_sets: Default::default(),
             carded_before: None,
             type_cause: false,
             type_cleaned: false,
@@ -3869,17 +3891,12 @@ impl AppModel {
                 )
             })
             .unwrap_or_default();
-        self.batch = true;
+        self.begin_batch();
         self.batch_merge = None;
         self.batch_refused.clear();
         f(self);
-        self.batch = false;
         let merge = self.batch_merge.take();
-        let mut post = None;
-        if let (Some(h), Some(p), Some(s)) = (&held, self.project.as_mut(), self.sets_doc.as_mut())
-        {
-            shared_alpha::unlist_user_data(h, post.insert(shared_alpha::Tables::of(p)), s);
-        }
+        let post = self.end_writes(held.as_deref().unwrap_or_default());
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         // N8-d: equal text leaves any leftover data for the next user edit, even if a setter moved a revision.
         if let (Some(b), Some(p)) = (
@@ -3889,6 +3906,7 @@ impl AppModel {
             let post = post.unwrap_or_else(|| shared_alpha::Tables::of(p));
             self.follow_shared(b, &post);
         }
+        self.release_batch();
         let Some(files_edit) =
             self.record_step(label, merge.clone(), before, dirty, previous_type_alpha)
         else {
@@ -3901,6 +3919,62 @@ impl AppModel {
         };
         self.replan_after_edit(files_edit);
         true
+    }
+
+    /// The start of every batch (Note PB5): the cube list and the cubes' own entries are read once, and the documents
+    /// hold their text comparison. The caller keeps its own merge key, refusals and dirty handling, and calls
+    /// `end_writes` and `release_batch` on every way out.
+    fn begin_batch(&mut self) {
+        let cubes = self.cube_face_keys();
+        let entries = self.project.as_ref().map_or_else(Vec::new, |p| {
+            cubes.iter().map(|(k, _)| p.entry_fields(k)).collect()
+        });
+        self.batch_once = Some(BatchOnce {
+            cubes,
+            entries,
+            claims: None,
+        });
+        if let Some(p) = self.project.as_mut() {
+            p.hold();
+        }
+        if let Some(s) = self.sets_doc.as_mut() {
+            s.hold();
+        }
+        self.batch = true;
+    }
+
+    /// After a batch's last write: each cube's changes go to its other five faces (DT31), and the user's Data leaves
+    /// `auto_data` (`without_data`: the listed tables without it before the batch). Returns the index of the project
+    /// document when that needed one.
+    fn end_writes(&mut self, without_data: &[String]) -> Option<shared_alpha::Tables> {
+        self.batch = false;
+        let (Some(once), Some(p), Some(s)) = (
+            self.batch_once.as_mut(),
+            self.project.as_mut(),
+            self.sets_doc.as_mut(),
+        ) else {
+            return None;
+        };
+        for ((k, others), b) in once.cubes.iter().zip(&once.entries) {
+            p.copy_entry_changes(k, b, others);
+        }
+        let picked = once.claims.take().map(|c| c.picked).unwrap_or_default();
+        if without_data.is_empty() && picked.is_empty() {
+            return None;
+        }
+        let post = shared_alpha::Tables::of(p);
+        shared_alpha::unlist_user_data(without_data, &picked, &post, s);
+        Some(post)
+    }
+
+    fn release_batch(&mut self) {
+        self.batch_once = None;
+        if let Some(p) = self.project.as_mut() {
+            p.release();
+        }
+        if let Some(s) = self.sets_doc.as_mut() {
+            s.release();
+        }
     }
 
     fn run_continue(&mut self, how: Continue) {
@@ -5382,11 +5456,17 @@ impl AppModel {
         }
     }
 
-    /// Each six-file cube item's key with the `[files]` keys of its other five faces, from the plan's cube sources.
-    fn cube_face_keys(&self) -> Vec<(String, Vec<String>)> {
+    /// Each six-file cube item's key with the `[files]` keys of its other five faces, from the plan's cube sources. In a
+    /// batch, the list it read at its start: no write changes the landed plan.
+    fn cube_face_keys(&self) -> CubeFaces {
+        if let Some(once) = &self.batch_once {
+            return once.cubes.clone();
+        }
         let Some(root) = self.root.as_deref() else {
             return vec![];
         };
+        #[cfg(feature = "test-hooks")]
+        self.cube_scans.set(self.cube_scans.get() + 1);
         self.items
             .iter()
             .filter_map(|i| {
@@ -5397,6 +5477,12 @@ impl AppModel {
                 })
             })
             .collect()
+    }
+
+    /// Tests (Note PB5): how many times this model has scanned its items for six-file cubes.
+    #[cfg(feature = "test-hooks")]
+    pub fn cube_scans(&self) -> usize {
+        self.cube_scans.get()
     }
 
     /// Every edit goes through here (spec §7.2): run `f` on both documents, record one undo step when anything
@@ -5410,6 +5496,10 @@ impl AppModel {
         replan: bool,
         f: impl FnOnce(&mut ProjectDoc, &mut crate::sets_doc::SetsDoc),
     ) {
+        // A batch copies the faces' changes once, at its end (`end_writes`).
+        if self.batch {
+            return self.record_doc_edit(label, merge, replan, f);
+        }
         // DT31: a six-file cube's faces must resolve alike (CUBE-FACES), so whatever an edit does to the item's own
         // entry (its +X face) is repeated on the other five face entries, inside the same step.
         let cubes = self.cube_face_keys();
@@ -5477,7 +5567,7 @@ impl AppModel {
         let mut post = None;
         if let Some(h) = &held {
             let t = post.insert(shared_alpha::Tables::of(p));
-            shared_alpha::unlist_user_data(h, t, s);
+            shared_alpha::unlist_user_data(h, &Default::default(), t, s);
         }
         // N8-d: the content, not the revision: a write of the value already held changes nothing to follow.
         let changed = start.is_some() && Self::snapshot_of(Some(p), Some(s)) != before;
@@ -5717,7 +5807,7 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<PinLine> = vec![];
-        self.batch = true;
+        self.begin_batch();
         for f in follow {
             match f {
                 history::Follow::Weighting { key: k, row, pick } => {
@@ -5763,7 +5853,8 @@ impl AppModel {
                 }
             }
         }
-        self.batch = false;
+        self.end_writes(&[]);
+        self.release_batch();
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {

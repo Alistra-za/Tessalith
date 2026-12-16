@@ -842,6 +842,17 @@ thread_local! {
     pub(crate) static AUTO_NORMAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static AUTO_DATA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PB5): how many times this thread has read a whole `auto_data` list.
+#[cfg(feature = "test-hooks")]
+pub fn auto_data_reads() -> usize {
+    AUTO_DATA_READS.with(std::cell::Cell::get)
+}
+
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
         let mut d = SetsDoc {
@@ -1195,6 +1206,14 @@ impl SetsDoc {
 
     pub fn text(&self) -> String {
         self.f.text()
+    }
+
+    /// `TomlFile::hold`, around a batch's writes.
+    pub(crate) fn hold(&mut self) {
+        self.f.hold();
+    }
+    pub(crate) fn release(&mut self) {
+        self.f.release();
     }
 
     /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only.
@@ -1940,6 +1959,8 @@ impl SetsDoc {
     /// Note JS7 (N-10, N-27): the owner normals the share step wrote `alpha.policy = "data"` on; one that no longer
     /// holds `data` is the user's. `[project] auto_data`.
     pub fn auto_data(&self) -> Vec<String> {
+        #[cfg(feature = "test-hooks")]
+        AUTO_DATA_READS.with(|c| c.set(c.get() + 1));
         strings(self.f.doc.get("project").and_then(|p| p.get("auto_data")))
     }
     pub fn set_auto_data(&mut self, keys: &[String]) {

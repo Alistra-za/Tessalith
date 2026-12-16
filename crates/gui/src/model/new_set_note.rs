@@ -8,12 +8,6 @@ use super::{labels, sets, AppModel};
 use engine::config::Subtype;
 use serde_json::Value;
 
-/// One type choice waiting for the settled plan.
-#[derive(Debug, Clone)]
-pub(super) struct NewSetNote {
-    item: String,
-}
-
 /// The one line for `ids` (plan order) when two or more cards are new.
 fn several_line(ids: &[&str]) -> String {
     match ids {
@@ -51,10 +45,9 @@ impl AppModel {
         if let (Some(root), Some(cards)) = (self.root.clone(), cards) {
             self.carded_before.get_or_insert((root, cards));
         }
-        if self.carded_before.is_some() && !self.pending_new_sets.iter().any(|n| n.item == item) {
-            self.pending_new_sets.push(NewSetNote {
-                item: item.to_string(),
-            });
+        if self.carded_before.is_some() && !self.pending_new_sets.contains_key(item) {
+            let place = self.pending_new_sets.len();
+            self.pending_new_sets.insert(item.to_string(), place);
         }
     }
 
@@ -80,12 +73,14 @@ impl AppModel {
         if pending.is_empty() || self.root.as_ref() != Some(&root) {
             return;
         }
+        let mut pending: Vec<(String, usize)> = pending.into_iter().collect();
+        pending.sort_unstable_by_key(|(_, place)| *place);
         // The type each item has now; one that no longer has an explicit choice (a reset) is dropped.
         let chosen: Vec<(String, Subtype)> = pending
             .into_iter()
-            .filter_map(|n| {
-                let st = serde_json::from_value(self.own_subtype(&n.item)?).ok()?;
-                Some((n.item, st))
+            .filter_map(|(item, _)| {
+                let st = serde_json::from_value(self.own_subtype(&item)?).ok()?;
+                Some((item, st))
             })
             .collect();
         let views = sets::views(self);
