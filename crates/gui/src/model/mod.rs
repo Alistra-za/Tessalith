@@ -769,8 +769,8 @@ impl OutputMemo {
 pub struct RowOwn {
     /// `resize` or `resize_relative_to`: the size reset clears both (`AppModel::clear_own_size`).
     pub resize: bool,
-    /// A size pick would change nothing (`out_size::SIZE_SHARED`).
-    pub size_shared: bool,
+    /// Why a size pick is off (`out_size::SizeTables::write`).
+    pub size_off: Option<&'static str>,
     pub alpha: bool,
 }
 
@@ -6359,7 +6359,7 @@ impl AppModel {
         let size = self.size_tables(item, &cache.inputs);
         let own = RowOwn {
             resize: size.own.iter().any(|t| out_size::sizes(doc, t)),
-            size_shared: size.write.is_none(),
+            size_off: size.write.err(),
             alpha: doc.file_value(item, "alpha.policy").is_some(),
         };
         cache.rows.insert(item.to_string(), own);
@@ -6367,9 +6367,9 @@ impl AppModel {
     }
 
     /// Note PA4: the slot row's size, a step of the texture's own: `resize`, and `resize_relative_to = "self"` where the
-    /// texture is measured from a slot, in one step. Nothing where a shared table decides the size (`size_tables`).
+    /// texture is measured from a slot, in one step. Nothing where `size_tables` has no table to write.
     pub fn set_own_size(&mut self, item: &str, mode: ResizeMode) {
-        let Some(k) = self.size_tables(item, &Default::default()).write else {
+        let Ok(k) = self.size_tables(item, &Default::default()).write else {
             return;
         };
         let relative = self

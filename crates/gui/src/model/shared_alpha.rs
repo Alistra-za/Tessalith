@@ -286,15 +286,16 @@ pub(super) fn input_matches(
         }
     };
     for item in &m.items {
-        let subtype = item.job.as_ref().map(|j| j.profile.subtype);
-        // A packed item's key is already its virtual stem. Resolve also matches its full virtual filename.
-        if item.kind == super::ItemKind::Packed {
-            if let Some((_, ext)) = item.job.as_ref().and_then(|j| j.game_path.rsplit_once('.')) {
-                add(&format!("{}.{ext}", item.key), subtype);
-                continue;
-            }
+        if item.kind != super::ItemKind::Packed {
+            add(&item.key, item.job.as_ref().map(|j| j.profile.subtype));
         }
-        add(&item.key, subtype);
+    }
+    // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
+    // item. No packed type is a normal, the only sub-type the readers ask for.
+    for p in m.producers.values().flatten() {
+        if let Some(name) = &p.virtual_key {
+            add(name, None);
+        }
     }
     // A six-face cube has one item for all six physical inputs.
     for (_, faces) in cubes {

@@ -547,30 +547,129 @@ fn a_packed_size_pick_beats_its_full_name_table() {
     assert!(!m.row_owns(&pack).resize);
 }
 
+const BIG: &str = "landscape/Big.png";
+
+/// `Big.png` and an aliased `big.tga`, which share the table `landscape/big`, with `size` in it.
+fn big(dir: &Path, size: &str) -> AppModel {
+    let mut m = rock(dir);
+    for n in ["Big.png", "big.tga"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
+            .save(dir.join("textures/landscape").join(n))
+            .unwrap();
+    }
+    append(
+        &mut m,
+        dir,
+        &format!(
+            "[files.\"landscape/big\"]\n{size}\nsubtype = \"diffuse\"\n\
+             [inputs.\"landscape/big.tga\"]\nas = \"pbr/copper.tga\"\n"
+        ),
+    );
+    assert!(m.item("landscape/big.tga").is_some(), "premise: two inputs");
+    m
+}
+
+/// Adds `more` to the saved `sdc.toml` and opens it again.
+fn append(m: &mut AppModel, dir: &Path, more: &str) {
+    m.save().unwrap();
+    let toml = dir.join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n{more}")).unwrap();
+    m.reload_documents();
+    idle(m);
+}
+
+/// A later shared table stops a pick only where it overrides what the pick writes: a `resize`, or a reference other than
+/// the texture itself.
+#[test]
+fn a_shared_table_that_only_says_self_leaves_the_size_to_be_picked() {
+    use engine::config::ResizeMode;
+    for (size, taken) in [
+        ("resize_relative_to = \"self\"", true),
+        ("resize_relative_to = \"slot2\"", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = big(d.path(), size);
+        m.set_own_size(BIG, ResizeMode::Half);
+        idle(&mut m);
+        let got = m.item(BIG).unwrap().job.as_ref().unwrap().profile.resize;
+        assert_eq!(got == ResizeMode::Half, taken, "{size}");
+    }
+}
+
+/// A packed output whose name a source also has answers to no `[files]` name of its own, and there is no table to send
+/// the user to.
+#[test]
+fn a_size_with_no_table_name_of_its_own_names_no_table() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    let at = |n: &str| d.path().join("textures/landscape").join(n);
+    for n in ["rock01_roughness.png", "rock01_ao.png"] {
+        std::fs::remove_file(at(n)).unwrap();
+    }
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([120, 0, 200, 255]))
+        .save(at("rock01_rmaos.png"))
+        .unwrap();
+    image::GrayImage::from_fn(64, 64, |x, _| image::Luma([(x * 4) as u8]))
+        .save(at("rock01_specular.png"))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    let pack = packed(&m, "rock01_rmaos");
+    assert!(m.item(&format!("{pack}.png")).is_some(), "premise");
+    let before = m.project.as_ref().unwrap().text();
+    m.set_own_size(&pack, engine::config::ResizeMode::Half);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+    let mut h = harness_at(m, 1600.0);
+    let c = combo(&h, "RMAOS size");
+    assert!(c.accesskit_node().is_disabled());
+    c.hover();
+    h.run_steps(3);
+    h.get_by_label("sdc.toml has no name for this texture alone, so a size set here would change another texture too.");
+}
+
+/// A pick that has to write the virtual file name leaves a setting that counts: Problems does not offer it for removal as
+/// one that names no file.
+#[test]
+fn a_size_written_under_the_virtual_name_is_no_unmatched_entry() {
+    use engine::config::{ResizeMode, Subtype};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    image::RgbImage::from_pixel(64, 64, image::Rgb([120, 0, 200]))
+        .save(d.path().join("textures/landscape/rock01_rmaos.tga"))
+        .unwrap();
+    append(
+        &mut m,
+        d.path(),
+        "[inputs.\"landscape/rock01_rmaos.tga\"]\nas = \"pbr/copper_rmaos.tga\"\n",
+    );
+    let pack = packed(&m, "rock01_rmaos");
+    let twin = m.item("landscape/rock01_rmaos.tga").expect("premise");
+    assert_eq!(twin.job.as_ref().unwrap().profile.subtype, Subtype::Rmaos);
+    m.set_own_size(&pack, ResizeMode::Half);
+    idle(&mut m);
+    let full = format!("{pack}.png");
+    let held = |m: &AppModel| m.project.as_ref().unwrap().exact_file_entry_text(&full);
+    assert!(held(&m).is_some_and(|t| t.contains("half")), "{full}");
+    let got = m.item(&pack).unwrap().job.as_ref().unwrap().profile.resize;
+    assert_eq!(got, ResizeMode::Half);
+    assert_eq!(m.unmatched_keys, Vec::<String>::new());
+    write(
+        &mut m,
+        "landscape/nothing_rmaos.png",
+        "resize",
+        json!("half"),
+    );
+    assert_eq!(m.unmatched_keys, ["landscape/nothing_rmaos.png"]);
+}
+
 /// The engine applies `[files]` tables in key order, so a lower-case table that two textures share comes after the own
 /// table of `Big.png`: a pick would change nothing, and is off with the reason.
 #[test]
 fn a_size_that_a_shared_table_decides_is_off_with_the_reason() {
-    const BIG: &str = "landscape/Big.png";
     const WHY: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
     let d = tempfile::tempdir().unwrap();
-    let mut m = rock(d.path());
-    for n in ["Big.png", "big.tga"] {
-        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 80, 70]))
-            .save(d.path().join("textures/landscape").join(n))
-            .unwrap();
-    }
-    m.save().unwrap();
-    let toml = d.path().join("textures/sdc.toml");
-    let text = std::fs::read_to_string(&toml).unwrap();
-    let text = format!(
-        "{text}\n[files.\"landscape/big\"]\nresize = \"none\"\nsubtype = \"diffuse\"\n\
-         [inputs.\"landscape/big.tga\"]\nas = \"pbr/copper.tga\"\n"
-    );
-    std::fs::write(&toml, text).unwrap();
-    m.reload_documents();
-    idle(&mut m);
-    assert!(m.item("landscape/big.tga").is_some(), "premise: two inputs");
+    let mut m = big(d.path(), "resize = \"none\"");
     let set = m.item(BIG).unwrap().set_key.clone().expect("its set");
     m.select_set(&set);
     let before = m.project.as_ref().unwrap().text();
@@ -683,19 +782,17 @@ fn complex_grass_lists_only_the_sizes_the_engine_takes() {
     assert_eq!(on.as_deref(), Some("None · 64×128"));
 }
 
-/// A refused Half measured from a larger map leaves the grass at its own size, the size None gives: None can still be
-/// picked, which ends the refusal.
-#[test]
-fn a_refused_size_leaves_none_to_be_picked() {
+const GRASS: &str = "plants/g.png";
+
+/// Complex grass `w` wide whose Half, refused, is measured from a normal of side `near`, and its set selected.
+fn refused_grass(dir: &Path, w: u32, near: u32) -> AppModel {
     use sdc_gui::model::Answer;
-    const GRASS: &str = "plants/g.png";
     const NEAR: &str = "plants/g_n.png";
-    let d = tempfile::tempdir().unwrap();
-    crate::complex_grass::grass_png(&d.path().join("textures").join(GRASS), 64);
-    image::RgbImage::from_pixel(512, 512, image::Rgb([128, 128, 255]))
-        .save(d.path().join("textures").join(NEAR))
+    crate::complex_grass::grass_png(&dir.join("textures").join(GRASS), w);
+    image::RgbImage::from_pixel(near, near, image::Rgb([128, 128, 255]))
+        .save(dir.join("textures").join(NEAR))
         .unwrap();
-    let mut m = opened(d.path());
+    let mut m = opened(dir);
     m.decide(NEAR, Answer::Subtype(engine::config::Subtype::Normal));
     idle(&mut m);
     let set = sdc_gui::model::sets::views(&m)
@@ -713,23 +810,39 @@ fn a_refused_size_leaves_none_to_be_picked() {
         m.set_field(GRASS, f, v);
         idle(&mut m);
     }
-    let refused = |m: &AppModel| {
-        let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
-        job.warnings
-            .iter()
-            .any(|w| w.message.contains("at its own size"))
-    };
     let p = &m.item(GRASS).unwrap().job.as_ref().unwrap().profile;
-    assert_eq!(p.resize_reference, Some((512, 512)), "premise");
-    let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
-    assert!(
-        refused(&m),
-        "premise: {:?} {:?}",
-        job.warnings,
-        job.profile.resize
-    );
-    assert_eq!(planned(&mut m, GRASS), "64×128", "premise");
+    assert_eq!(p.resize_reference, Some((near, near)), "premise");
+    assert!(refused(&m), "premise");
     m.select_set(&set.key);
+    m
+}
+
+fn refused(m: &AppModel) -> bool {
+    let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
+    job.warnings
+        .iter()
+        .any(|w| w.message.contains("at its own size"))
+}
+
+/// Measured from a small map, the refused Half gives a size below Eighth: that size is no entry beside the selected Half.
+#[test]
+fn a_refused_size_is_the_one_selected_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = refused_grass(d.path(), 1024, 64);
+    assert_eq!(planned(&mut m, GRASS), "32×64", "premise");
+    let mut h = harness_at(m, 1600.0);
+    let (all, on) = listed(&mut h, "Diffuse size");
+    assert_eq!(all, ["None · 1024×2048", "Half", "Quarter", "Eighth"]);
+    assert_eq!(on.as_deref(), Some("Half"));
+}
+
+/// A refused Half measured from a larger map leaves the grass at its own size, the size None gives: None can still be
+/// picked, which ends the refusal.
+#[test]
+fn a_refused_size_leaves_none_to_be_picked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = refused_grass(d.path(), 64, 512);
+    assert_eq!(planned(&mut m, GRASS), "64×128", "premise");
     let mut h = harness_at(m, 1600.0);
     assert_eq!(pick(&mut h, "Diffuse size", "None · 64×128"), 1);
     assert_eq!(own(h.state(), GRASS), Some(json!("none")));

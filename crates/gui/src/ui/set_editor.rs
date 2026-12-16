@@ -20,7 +20,7 @@ use crate::model::fields::{
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
-use crate::model::out_size::{human, SizeEst, SIZE_SHARED};
+use crate::model::out_size::{human, SizeEst};
 use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
@@ -1633,9 +1633,7 @@ fn size_cell(
     let reset_off = no_effect_reason(p, "resize")
         .map(String::from)
         .or_else(|| model.fix_off());
-    let off = reset_off
-        .clone()
-        .or_else(|| own.size_shared.then(|| SIZE_SHARED.to_string()));
+    let off = reset_off.clone().or_else(|| own.size_off.map(String::from));
     let dims = size.map(|e| (e.width, e.height));
     let key = button_fit_key(ui).with(("slot-size", dims));
     let (text, want) = match dims {
@@ -1744,7 +1742,7 @@ fn size_options(
             picked = Some(mode);
         }
     }
-    if let Some(d) = now.filter(|d| !sizes.is_empty() && !sizes.contains(d)) {
+    if let Some(d) = now.filter(|d| !refused && !sizes.is_empty() && !sizes.contains(d)) {
         let _ = ui.selectable_label(true, size_text(d));
     }
     picked

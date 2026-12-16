@@ -342,6 +342,51 @@ fn borrowing_from_a_hidden_pack_owner_lends_the_resolved_file() {
     assert!(output.is_file());
 }
 
+/// Note PA4: the packed output of E comes from A's shared AO, so it answers to the names of A's, though no row shows it: a
+/// size on A's row would be E's too. The pick is off and there is no reset.
+#[test]
+fn a_hidden_pack_keeps_its_size_from_a_pick_on_the_shown_one() {
+    const TABLE: &str = "textures/a/cape_rmaos.png";
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_packs(dir.path(), true, true);
+    let p = m.project.as_mut().unwrap();
+    p.set_exact_file_value(TABLE, "resize", &json!("half"));
+    p.set_exact_file_value(TABLE, "resize_floor", &json!(16));
+    m.replan();
+    settle(&mut m);
+    let pack = TABLE.strip_suffix(".png").unwrap();
+    let text = m.project.as_ref().unwrap().text();
+    m.set_own_size(pack, engine::config::ResizeMode::Quarter);
+    settle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+    m.clear_own_size(pack);
+    settle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+    assert!(!m.row_owns(pack).resize, "E's setting too");
+    let outputs: Vec<_> = [A, E]
+        .map(|id| {
+            let set = cape_view(&m, id).key;
+            let own = m.producers[&set]
+                .iter()
+                .find(|p| p.kind == Some(SlotKind::Rmaos));
+            own.expect("its packed output").output.clone()
+        })
+        .to_vec();
+    assert_ne!(outputs[0], outputs[1]);
+    fresh_document(&mut m, "cape");
+    for o in &outputs {
+        let dds = engine::dds::read_dds(&std::fs::read(o).unwrap()).unwrap();
+        assert_eq!((dds.width, dds.height), (32, 32), "{o:?}");
+    }
+    let set = cape_view(&m, A).key;
+    m.select_set(&set);
+    let mut h = harness(m);
+    h.run_steps(4);
+    let size = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "RMAOS size");
+    assert!(size.accesskit_node().is_disabled());
+    assert!(h.query_by_label("Reset RMAOS size").is_none());
+}
+
 #[test]
 fn a_borrowed_warning_targets_its_slot_when_the_fill_is_absent() {
     let dir = tempfile::tempdir().unwrap();

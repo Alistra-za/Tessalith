@@ -2,10 +2,10 @@
 //! (`resize::target_dims`, `mips::level_count`, `DdsPixelFormat::level_size`, `resolve_header`). A compressed
 //! size is also its video memory, so the totals are labelled "≈ VRAM".
 use super::shared_alpha::{input_matches, InputMatch};
-use crate::model::items::ItemKind;
+use crate::model::items::{virtual_key, ItemKind};
 use crate::model::{AppModel, RowOwn};
 use crate::project::ProjectDoc;
-use engine::config::{Format, Profile, ResizeMode};
+use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
 use engine::dds::{resolve_header, ResolvedHeader};
 use engine::policy::ResolvedJob;
 use std::collections::HashMap;
@@ -252,14 +252,24 @@ impl SizeCache {
 /// The fields a slot row's size pick writes and its reset clears (Note PA4).
 pub(super) const SIZE_FIELDS: [&str; 2] = ["resize", "resize_relative_to"];
 
-/// Why a size pick is off where `AppModel::size_tables` has no table to write.
-pub const SIZE_SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+/// Why a size pick is off where a shared table would still decide the size after it.
+const SIZE_SHARED: &str = "A [files] table in sdc.toml that also matches another texture decides this size. Change it there.";
+/// Why a size pick is off where every name of the texture is another's too.
+const SIZE_NO_NAME: &str = "sdc.toml has no name for this texture alone, so a size set here would change another texture too.";
 
 /// Whether the `[files]` table spelled exactly `table` sets a size.
 pub(super) fn sizes(doc: &ProjectDoc, table: &str) -> bool {
     SIZE_FIELDS
         .iter()
         .any(|f| doc.file_value(table, f).is_some())
+}
+
+/// Whether `table`, applied after a size pick's, would change what the pick gives.
+fn beats_pick(doc: &ProjectDoc, table: &str) -> bool {
+    doc.file_value(table, "resize").is_some()
+        || doc
+            .file_value(table, "resize_relative_to")
+            .is_some_and(|v| v != serde_json::json!(ResizeRelativeTo::Own))
 }
 
 /// `AppModel::input_matches`, read on first use.
@@ -277,8 +287,8 @@ pub(super) struct OwnCache {
 pub(super) struct SizeTables {
     /// Those that match this texture alone.
     pub own: Vec<String>,
-    /// The one a pick writes, in its exact spelling; `None` where a shared table would still decide the size.
-    pub write: Option<String>,
+    /// The one a pick writes, in its exact spelling, or why there is none.
+    pub write: Result<String, &'static str>,
 }
 
 impl AppModel {
@@ -288,16 +298,18 @@ impl AppModel {
     pub(super) fn size_tables(&self, item: &str, inputs: &Inputs) -> SizeTables {
         let mut out = SizeTables {
             own: vec![],
-            write: None,
+            write: Err(SIZE_NO_NAME),
         };
         let (Some(doc), Some(i)) = (&self.project, self.item(item)) else {
             return out;
         };
-        let ext = (i.kind == ItemKind::Packed)
-            .then(|| i.job.as_ref()?.game_path.rsplit_once('.'))
-            .flatten();
-        let full = ext.map_or_else(|| i.key.clone(), |(_, ext)| format!("{}.{ext}", i.key));
+        let full = match &i.job {
+            Some(j) if i.kind == ItemKind::Packed => virtual_key(&i.key, j),
+            _ => i.key.clone(),
+        };
         let forms = engine::overrides::KeyForms::of(&full);
+        // shortcut: copies every key, once per row and revision; use the key index of `project.rs` once
+        // feat/3.6-docs-model is merged.
         let mut all = doc.file_keys();
         all.retain(|k| forms.matches(k));
         all.sort();
@@ -315,7 +327,15 @@ impl AppModel {
             .last()
             .cloned()
             .or_else(new)
-            .filter(|w| !all.iter().any(|k| k > w && sizes(doc, k)));
+            .ok_or(SIZE_NO_NAME)
+            .and_then(|w| {
+                let lost = all.iter().any(|k| *k > w && beats_pick(doc, k));
+                if lost {
+                    Err(SIZE_SHARED)
+                } else {
+                    Ok(w)
+                }
+            });
         out
     }
 
