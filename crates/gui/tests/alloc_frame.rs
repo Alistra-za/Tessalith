@@ -154,6 +154,7 @@ fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
             dds: Arc::new(Vec::new()),
             ms: 123.0,
             rdo_skipped,
+            rebuilt: None,
         }))
     };
     let ordinary = state(false);

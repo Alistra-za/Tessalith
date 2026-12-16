@@ -838,6 +838,7 @@ fn fp_of(entry: Option<EntryInput>, sig: &str) -> SetFingerprint {
         label: "x/rock".into(),
         landscape: false,
         grass: false,
+        rebuilds_z: false,
         entry,
         prefix: Some(r"textures\pbr\x\rock".into()),
         members: vec![MemberSlot {
@@ -2733,5 +2734,201 @@ fn a_refused_alias_leaves_the_match_key_on_the_file_name() {
         e["match1"],
         serde_json::json!(r"landscape\rock01.dds"),
         "{e}"
+    );
+}
+
+// ---- Note PB8: a two-channel normal is served with its blue rebuilt where the game's shader rebuilds it ----
+
+/// The normal the pushed built-in scene serves: its memory id and the blue of every texel of every mip.
+fn served_normal(s: &SetPreview) -> (u64, Vec<u8>) {
+    let Some(Content::Builtin {
+        material, textures, ..
+    }) = s.v3.content()
+    else {
+        panic!("{:?}", s.v3.content())
+    };
+    let path = &material.slots[1].norm;
+    let Some(FileSource::Memory { id, bytes }) = textures.get(path) else {
+        panic!("{path}: {:?}", textures.get(path))
+    };
+    let f = engine::dds::read_dds(bytes).unwrap();
+    assert!(f.levels.len() > 2, "a whole mip chain");
+    let blue = f.levels.iter().flat_map(|(w, h, r)| {
+        engine::decode::decode_level_rgba(f.format, *w, *h, &f.data[r.clone()]).unwrap()
+    });
+    (*id, blue.map(|p| (p[2] * 255.0).round() as u8).collect())
+}
+
+/// `no_albedo_pair` with both normals tilted by (0.6, 0) and written as `format`.
+fn tilted_pair(dir: &Path, format: engine::config::Format) -> AppModel {
+    let mut m = no_albedo_pair(dir);
+    for n in ["wall_n.png", "leaf_n.png"] {
+        image::RgbImage::from_pixel(64, 64, image::Rgb([204, 128, 230]))
+            .save(dir.join("textures/arch").join(n))
+            .unwrap();
+        m.set_format(
+            &format!("arch/{n}"),
+            format,
+            engine::config::ColorTag::Unorm,
+        );
+    }
+    m.replan();
+    idle_for(&mut m);
+    m
+}
+
+fn select(m: &mut AppModel, id: &str) {
+    m.select_target(sdc_gui::model::SetTarget::Id(id.into()));
+}
+
+/// z = sqrt(1 - 0.6²) = 0.8, stored as 0.5 + 0.5 * 0.8 = 0.9: code 230.
+#[test]
+fn a_two_channel_normal_gets_its_blue_back() {
+    use engine::config::Format;
+    use engine::shader::Shader;
+    let mut dark = vec![];
+    for format in [Format::Bc5, Format::Rg8] {
+        for case in ["own", "borrowed", "linked", "advanced skin"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = tilted_pair(d.path(), format);
+            let item = match case {
+                "borrowed" => {
+                    m.edit_docs("t", None, true, |_, s| {
+                        s.set_borrow("arch/wall", 2, Some("arch/leaf"))
+                    });
+                    "arch/leaf_n.png"
+                }
+                "linked" => {
+                    let path = member_game_path(&m, "arch/leaf_n.png").unwrap();
+                    m.set_json_value("arch/wall", "slot2", Some(json!(path)));
+                    "arch/leaf_n.png"
+                }
+                "advanced skin" => {
+                    m.set_shader("arch/wall", Some(Shader::AdvancedSkin));
+                    "arch/wall_n.png"
+                }
+                _ => "arch/wall_n.png",
+            };
+            idle_for(&mut m);
+            select(&mut m, "arch/wall");
+            let mut s = SetPreview::new(None, DEFAULT_CAP);
+            for mode in [PreviewMode::Encoded, PreviewMode::Source] {
+                s.set_mode(mode);
+                run(&mut s, &m);
+                let slot = &s.enc.members[&SlotKind::Normal].slot;
+                assert_eq!(slot.item, item, "premise, {case}");
+                let job = m.item(item).unwrap().job.as_ref().unwrap();
+                assert_eq!(job.profile.format, format, "premise, {case}");
+                let (_, blue) = served_normal(&s);
+                if !blue.iter().all(|b| b.abs_diff(230) <= 3) {
+                    dark.push((format, case, mode, blue[0]));
+                }
+            }
+        }
+    }
+    assert!(dark.is_empty(), "blue not rebuilt: {dark:?}");
+}
+
+/// The borrowing set's own pick decides, not the lender's: a Default set reads the stored blue of a PBR set's normal.
+#[test]
+fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
+    use engine::config::{Format, Subtype};
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), Format::Bc5);
+    m.decide(
+        "arch/wall.png",
+        sdc_gui::model::Answer::Subtype(Subtype::Diffuse),
+    );
+    m.set_shader("arch/wall", Some(Shader::Default));
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("arch/wall", 2, Some("arch/leaf"))
+    });
+    idle_for(&mut m);
+    select(&mut m, "arch/wall");
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    run(&mut s, &m);
+    let e = s.enc.members[&SlotKind::Normal]
+        .state
+        .shown()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        s.enc.members[&SlotKind::Normal].slot.item,
+        "arch/leaf_n.png",
+        "premise"
+    );
+    assert!(
+        e.rebuilt.is_some(),
+        "the copy exists; the set's pick refuses it"
+    );
+    let (id, blue) = served_normal(&s);
+    assert_eq!((id, blue[0]), (e.id, 0));
+}
+
+#[test]
+fn other_formats_are_passed_on_unchanged() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), Format::Bc7);
+    select(&mut m, "arch/wall");
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    run(&mut s, &m);
+    let normal = |s: &SetPreview| {
+        s.enc.members[&SlotKind::Normal]
+            .state
+            .shown()
+            .unwrap()
+            .clone()
+    };
+    let e = normal(&s);
+    assert!(e.rebuilt.is_none(), "BC7 stores its blue");
+    assert_eq!(served_normal(&s).0, e.id);
+    // A model-space normal is read as stored, whatever its format.
+    let i = m
+        .items
+        .iter()
+        .position(|i| i.key == "arch/wall_n.png")
+        .unwrap();
+    let profile = &mut m.items[i].job.as_mut().unwrap().profile;
+    (profile.subtype, profile.format) = (Subtype::Msn, Format::Bc5);
+    m.invalidate_views();
+    run(&mut s, &m);
+    let e = normal(&s);
+    let f = engine::dds::read_dds(&e.dds).unwrap();
+    assert_eq!(f.format, engine::dds::DdsPixelFormat::Bc5, "premise");
+    assert!(e.rebuilt.is_none(), "a model-space normal");
+    // A DDS input: its own bytes, whatever its format.
+    let file = d.path().join("kept_n.dds");
+    let level = |w: u32| engine::image::Rgba32F::new(w, w, [0.8, 0.5, 0.0, 1.0]);
+    std::fs::write(
+        &file,
+        uncompressed_dds(&[level(4), level(2), level(1)], false, false).unwrap(),
+    )
+    .unwrap();
+    let item = &mut m.items[i];
+    item.kind = ItemKind::Dds;
+    item.input = file;
+    item.job.as_mut().unwrap().profile.subtype = Subtype::PbrNormal;
+    m.invalidate_views();
+    run(&mut s, &m);
+    let e = normal(&s);
+    assert_eq!(engine::dds::read_dds(&e.dds).unwrap().width, 4, "premise");
+    assert!(e.rebuilt.is_none(), "a DDS input is passed on");
+}
+
+/// A pick-only change of a set without a PGPatcher entry: equal members, so only `rebuilds_z` tells them apart.
+#[test]
+fn a_pick_that_reads_blue_another_way_reloads_the_scene() {
+    let d = default_block();
+    let a = fp_of(None, "s1");
+    let mut b = a.clone();
+    b.rebuilds_z = true;
+    assert_eq!(
+        classify(Some(&a), &b, &d),
+        Delta {
+            reload: true,
+            ..Default::default()
+        }
     );
 }
