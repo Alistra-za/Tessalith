@@ -4185,6 +4185,10 @@ impl AppModel {
     ) -> Result<DropPlan, String> {
         #[cfg(feature = "test-hooks")]
         DROP_PRECHECKS.with(|n| n.set(n.get() + 1));
+        // An Undo can take a duplicate back while its dialog waits: with no item there is no slot to check.
+        if self.item(item).is_none() {
+            return Err(format!("{item} is gone"));
+        }
         if !self.sets_editable() {
             return Err(READ_ONLY.into());
         }

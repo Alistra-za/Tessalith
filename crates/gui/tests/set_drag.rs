@@ -3261,3 +3261,40 @@ fn a_refusal_waits_until_the_error_dialog_closes() {
     h.run();
     assert_eq!(h.state().1.drops.pending, None);
 }
+
+/// Review 9b-7: the Choice dialog can outlive its file, when an Undo in another view takes a duplicate back. No answer
+/// writes a line for it, and Redo stays.
+#[test]
+fn a_choice_for_a_file_an_undo_took_back_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, normal) = leaf_borrows_normal(d.path());
+    let odd = key_of(&m, "odd.png");
+    let other = m.drop_new_set(&odd).unwrap();
+    idle(&mut m);
+    m.edit_docs("Create recipient", None, true, |_, s| {
+        s.create_set("landscape/recipient")
+    });
+    idle(&mut m);
+    assert_eq!(
+        m.drop_choice(&normal, &other, DropChoice::Duplicate),
+        DropOutcome::Joined
+    );
+    idle(&mut m);
+    let base = other.rsplit('/').next().unwrap();
+    let copy = key_of(&m, &format!("{base}_normal.png"));
+    m.undo();
+    idle(&mut m);
+    assert!(m.item(&copy).is_none(), "premise");
+    let before = documents(&m);
+    let redo = m.history.redo.len();
+    assert!(redo > 0, "premise");
+    for choice in [DropChoice::Move, DropChoice::Share, DropChoice::Duplicate] {
+        assert_eq!(
+            m.drop_choice(&copy, "landscape/recipient", choice),
+            DropOutcome::Refused(format!("{copy} is gone")),
+            "{choice:?}"
+        );
+    }
+    assert_eq!(documents(&m), before);
+    assert_eq!(m.history.redo.len(), redo);
+}
