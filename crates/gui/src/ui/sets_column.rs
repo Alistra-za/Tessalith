@@ -4565,7 +4565,15 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         let done = match st.pending.clone() {
             Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
             Some(Pending::NewGroup { ids, text, .. }) => {
-                model.move_to_group(&ids, GroupTarget::New(text))
+                // An Undo in another view can take a set away while the dialog waits.
+                let views = crate::model::sets::views(model);
+                let gone = ids
+                    .iter()
+                    .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
+                match gone {
+                    Some(i) => Err(format!("the set {i} is gone")),
+                    None => model.move_to_group(&ids, GroupTarget::New(text)),
+                }
             }
             _ => return,
         };
