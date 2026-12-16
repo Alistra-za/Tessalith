@@ -45,8 +45,8 @@ When you set BC3 and remove alpha, **Format** shows **BC1 (from BC3)**. The pick
 
 **Format** here and on the [set editor's rows](GUI-Set-Editor.md#slot-rows) lists what the texture's type takes ([formats and mips](Texture-Types.md#formats-and-mips)), less what doesn't fit this texture. The format it has now always stays listed. The open list shows each format's bits per pixel on the right; BC3 reads 4 bpp while the alpha is removed, because it is stored as BC1. <!-- D:NZ7 -->
 
-- **RGB8 or RGBA8, not both.** You get RGB8 when the alpha is dropped or empty, because it stores the same picture in three quarters of the size. You get RGBA8 when the alpha is kept or the file is tagged sRGB, which RGB8 can't store. <!-- D:NZ2 -->
-- **BC5 and RG8 on a *Normal map*.** They are listed in a PBR or Advanced Skin set, and picking one also changes the type to *PBR normal*, in the same undo step. They are missing while the normal keeps an alpha that varies, because neither stores it, and while a set with another shader shares the normal, because that shader would read it wrong. Both need [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips). <!-- D:NZ1 -->
+- **RGB8 or RGBA8, not both.** RGB8 when the alpha is dropped or empty: the same picture in three quarters of the size. RGBA8 when the alpha is kept or the file is tagged sRGB, which RGB8 can't store. <!-- D:NZ2 -->
+- **BC5 and RG8 on a *Normal map*.** Listed in a PBR or Advanced Skin set; picking one also changes the type to *PBR normal*, in the same undo step. Not listed while the normal keeps an alpha that varies (neither stores it) or a set with another shader shares it (that shader would read it wrong). Both need [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips). <!-- D:NZ1 -->
 
 Bulk edits and Presets list every format the type takes, and never change the type.
 

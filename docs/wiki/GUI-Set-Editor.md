@@ -33,9 +33,7 @@ One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A fi
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 
-**Size** shows the pixels the texture is written at. Its list has the values of [**Resize**](GUI-Texture-Panel.md#resize-and-size-floor), each with the size it gives this texture, and **↺** goes back to the inherited value. Two values can give the same size, because halving stops at the size floor; the second says so on hover. Linked and borrowed rows have no dropdowns: change those textures in their own set. <!-- D:NZ4 -->
-
-**Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed).
+**Size** is the size written; its list shows what each [**Resize**](GUI-Texture-Panel.md#resize-and-size-floor) value gives, and **↺** restores the inherited value. **Format** lists [what fits this texture](GUI-Texture-Panel.md#which-formats-are-listed). Change a linked or borrowed texture in its own set. <!-- D:NZ4 -->
 
 When you borrow the **Normal** slot, [your roughness bake uses the highest-priority normal](Texture-Packing.md#variance-and-gloss-bake) your shader accepts from the lending set. The slot can show a different file.
 
@@ -45,7 +43,7 @@ Remove the share or the own file, or drop the borrow. If a mesh or another mod u
 
 - Landscape sets add **Projected noise** and **Detail normal**. They aren't PGPatcher slots: [PBR Landscape](PBR-Landscape.md).
 - Slot 7 holds the set's `_cnr` or `_f`. With both, the row turns red, lists each with a ✕ to take one out, and export warns "_cnr and _f both use slot 7", because PGPatcher has one slot 7. A `_g` and an `_sk` on slot 3 clash the same way.
-- An empty slot 3 is named for the map your shader reads: **Emissive** in a PBR set, **Skin** in an Advanced Skin set, both until a shader is picked. You can drop either kind on it. <!-- D:NZ5 -->
+- An empty slot 3 reads **Emissive** in a PBR set and **Skin** in an Advanced Skin set; either kind can be dropped on it. <!-- D:NZ5 -->
 - Slot 8 of a PBR set reads **Subsurface / Coat diffuse**. A `_coat` in it reads **Coat colour + strength**. <!-- D:NZ6 -->
 - A complex `_m` has no row. Its **Enable parallax** box sits under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
 
