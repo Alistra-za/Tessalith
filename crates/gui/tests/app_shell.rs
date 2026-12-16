@@ -4878,3 +4878,69 @@ fn leaving_the_page_cancels_the_survey() {
     ));
     assert_eq!(h.state().archives.surveys_started(), 1);
 }
+
+/// Review 9b-2: a set box waits in Textures while another view has the window (a close asked under a running extract
+/// goes to Archives). The shortcuts work in a view that does not draw it, and it is still there on the way back.
+fn refusal_left_in_textures(archives: bool) {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Job;
+    use sdc_gui::ui::archives::CLOSE_QUESTION;
+    use sdc_gui::ui::sets_column::Pending;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(&d.path().join("project")));
+    app_harness::settle(&mut h, 3);
+    let mut release = None;
+    if archives {
+        archive_open(&mut h, small_archive(d.path()));
+        release = Some(held_extract(&mut h, d.path().join("out")));
+        header::set_archives_view(&h.ctx, false);
+    }
+    let refused = Some(Pending::Refused("why".into()));
+    h.state_mut().state.drops.pending = refused.clone();
+    h.run_steps(2);
+    h.get_by_label("Can't do that");
+    if archives {
+        close_event(&mut h);
+        h.run_steps(2);
+        h.get_by_label(CLOSE_QUESTION);
+        support::widget(&h, Role::Button, "Keep going").click();
+    } else {
+        header::set_meshes_view(&h.ctx, true);
+    }
+    h.run_steps(3);
+    assert_eq!(archives_on(&h), archives, "premise");
+    assert_eq!(header::meshes_view_active(&h.ctx), !archives, "premise");
+    assert!(h.query_by_label(CLOSE_QUESTION).is_none());
+    assert!(h.query_by_label("Can't do that").is_none());
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(2);
+    assert!(
+        h.state().model.nav.palette.is_some(),
+        "Ctrl+K, archives: {archives}"
+    );
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().model.nav.palette.is_none(), "premise");
+    header::set_archives_view(&h.ctx, false);
+    header::set_meshes_view(&h.ctx, false);
+    h.run_steps(2);
+    assert_eq!(h.state().state.drops.pending, refused);
+    h.get_by_label("Can't do that");
+    if let Some(release) = release {
+        release.send(()).unwrap();
+        step_until(&mut h, "the job's end", |a| {
+            matches!(a.archives.job, Job::Extracted { .. })
+        });
+    }
+}
+
+#[test]
+fn a_refusal_left_in_textures_blocks_no_keys_in_archives() {
+    refusal_left_in_textures(true);
+}
+
+#[test]
+fn a_refusal_left_in_textures_blocks_no_keys_in_meshes() {
+    refusal_left_in_textures(false);
+}
