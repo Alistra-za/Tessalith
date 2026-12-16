@@ -19,7 +19,7 @@ Readiness stays above the slot rows as you scroll. See [what counts against Read
 
 Click a reason to go to its fix:
 
-- **A missing map** reads "no {slot} (Assign…)". The editor switches to 2D if it shows 3D, then scrolls to that slot row and outlines it, as [Go to set](GUI-Problems.md#go-to-set) does, and puts the keyboard on its **Assign…**. A slot named with its own brackets reads "no Emissive, slot 3 (Assign…)". <!-- D:JO7 -->
+- **A missing map** reads "no {slot} (Assign…)". The editor switches to 2D if it shows 3D, then scrolls to that slot row and outlines it, as [Go to set](GUI-Problems.md#go-to-set) does, and puts the keyboard on its **Assign…**. Slots 3 and 7, and slot 8 of a PBR set, add their number: "no Emissive, slot 3 (Assign…)". <!-- D:JO7 -->
 - **Any other reason** unhides its kind and opens its row. Focus can land on an action, the row, or neither. [Keyboard focus in Problems](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 - **+k more in Problems** shows the hidden kinds among this set's reasons again, then opens the [ordinary set filter](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 
@@ -29,7 +29,7 @@ In 2D, **Output files** lists planned DDS files from this set’s slots and memb
 
 ## Slot rows
 
-One row per PGPatcher slot the set's shader uses, in slot order, at most 8. A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
+One row per PGPatcher slot the set's shader uses, in slot order, at most 8. An empty row adds its slot number, such as "Height (slot 4)"; **Skin wet**, **Skin detail**, **Projected noise** and **Detail normal** have none. A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 

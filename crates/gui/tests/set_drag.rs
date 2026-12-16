@@ -2005,7 +2005,7 @@ fn a_borrow_drop_uses_the_keyless_cards_document_id() {
     h.run();
     let before = documents(&h.state().0);
     drag_normal(&mut h, leaf, other, egui::Modifiers::NONE);
-    let why = format!("{other}'s Normal _n is linked to {path}: Unlink it first.");
+    let why = format!("{other}'s Normal is linked to {path}: Unlink it first.");
     refused_in_the_dialog(&h, &why);
     assert_eq!(h.state().0.status_line, why);
     assert_eq!(documents(&h.state().0), before);

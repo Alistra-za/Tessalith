@@ -4975,7 +4975,7 @@ fn a_grass_diffuse_card_is_titled_complex_grass() {
             Some(Shader::ComplexGrass),
             SlotNames::Other
         ),
-        "Normal _n"
+        "Normal"
     );
 }
 
@@ -5164,10 +5164,103 @@ fn one_card_per_pgpatcher_slot_and_the_slot_7_card_holds_cnr_or_f() {
     }
     for names in [SlotNames::Pbr, SlotNames::PbrUnpicked, SlotNames::Other] {
         assert_eq!(
-            slot_label(SlotKind::Fuzz, "x/rock01_f.png", names),
-            SLOT7_CARD
+            card_title(SlotKind::Fuzz, "x/rock01_f.png", None, names),
+            "Coat normal / Fuzz"
         );
-        assert_eq!(slot_label(SlotKind::Coat, "", names), SLOT7_CARD);
+        assert_eq!(
+            slot_label(SlotKind::Coat, names),
+            "Coat normal / Fuzz (slot 7)"
+        );
+    }
+}
+
+/// Owner, 2026-12-16 ("hide (slot#) for filled textures and show it consistently for unfilled textures"): every row's
+/// title, filled and empty, in every kind of set. The file endings are gone, a filled row has no number, and an empty
+/// one always has the game's slot; the maps the game has no slot for show none.
+#[test]
+fn a_filled_row_is_its_name_and_an_empty_one_adds_its_game_slot() {
+    use engine::shader::{Shader, ShaderOrigin, ShaderPick};
+    use SlotKind::*;
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let base = views(&m).iter().find(|v| v.id == ROCK).unwrap().clone();
+    const EIGHT: [&str; 2] = [
+        "Subsurface / Coat diffuse",
+        "Subsurface / Coat diffuse (slot 8)",
+    ];
+    const TINT: [&str; 2] = ["Subsurface", "Subsurface (slot 8)"];
+    const RMAOS: [&str; 2] = ["RMAOS", "RMAOS (slot 6)"];
+    const THREE: [&str; 2] = ["Emissive / Skin", "Emissive / Skin (slot 3)"];
+    for (shader, pbr, three, six, eight) in [
+        (
+            Some(Shader::Pbr),
+            true,
+            ["Emissive", "Emissive (slot 3)"],
+            RMAOS,
+            EIGHT,
+        ),
+        (
+            Some(Shader::PbrLandscape),
+            true,
+            ["Emissive", "Emissive (slot 3)"],
+            RMAOS,
+            EIGHT,
+        ),
+        (
+            Some(Shader::AdvancedSkin),
+            false,
+            ["Skin", "Skin (slot 3)"],
+            ["RFAOS", "RFAOS (slot 6)"],
+            TINT,
+        ),
+        (Some(Shader::Default), false, THREE, RMAOS, TINT),
+        (Some(Shader::Landscape), false, THREE, RMAOS, TINT),
+        (None, true, THREE, RMAOS, EIGHT),
+        (None, false, THREE, RMAOS, TINT),
+    ] {
+        let mut v = base.clone();
+        v.shader = shader.map(|shader| ShaderPick {
+            shader,
+            provenance: ShaderOrigin::Set,
+            wanted: None,
+        });
+        v.shader_choice = None;
+        v.pbr = pbr;
+        v.rfaos = shader == Some(Shader::AdvancedSkin);
+        for (kind, file, [filled, empty]) in [
+            (Diffuse, "x/a.png", ["Diffuse", "Diffuse (slot 1)"]),
+            (Normal, "x/a_n.png", ["Normal", "Normal (slot 2)"]),
+            (Emissive, "x/a_g.png", ["Emissive", three[1]]),
+            (SkinSk, "x/a_sk.png", ["Skin", three[1]]),
+            // A typed path no set writes: nothing says which of the slot's maps it is.
+            (Emissive, "", three),
+            (Height, "x/a_p.png", ["Height", "Height (slot 4)"]),
+            (Rmaos, "x/a_rmaos", six),
+            (
+                Coat,
+                "x/a_cnr.png",
+                ["Coat normal / Fuzz", "Coat normal / Fuzz (slot 7)"],
+            ),
+            (
+                Fuzz,
+                "x/a_f.png",
+                ["Coat normal / Fuzz", "Coat normal / Fuzz (slot 7)"],
+            ),
+            (Subsurface, "x/a_s.png", eight),
+            (
+                Subsurface,
+                "x/a_coat.png",
+                ["Coat colour + strength", eight[1]],
+            ),
+            (ProjectedNoise, "x/a_noise.png", ["Projected noise"; 2]),
+            (DetailNormal, "x/a_detail.png", ["Detail normal"; 2]),
+            (SkinWet, "x/a_wet.png", ["Skin wet"; 2]),
+            (SkinDetail, "x/a_detail_n.png", ["Skin detail"; 2]),
+        ] {
+            let at = format!("{kind:?} {file:?} in {shader:?}, pbr {pbr}");
+            assert_eq!(v.row_title(kind, Some(file)), filled, "{at}");
+            assert_eq!(v.row_title(kind, None), empty, "{at}");
+        }
     }
 }
 
@@ -5182,31 +5275,37 @@ fn shared_slot_cards_are_named_by_the_shader() {
     let unpicked = SlotNames::of(None, true);
     let other = SlotNames::of(Some(Shader::Default), false);
     assert_eq!(SlotNames::of(Some(Shader::PbrLandscape), true), pbr);
-    const EIGHT: &str = "Subsurface / Coat diffuse (slot 8)";
+    const EIGHT: [&str; 2] = [
+        "Subsurface / Coat diffuse",
+        "Subsurface / Coat diffuse (slot 8)",
+    ];
     for (names, three, eight) in [
         (pbr, "Emissive (slot 3)", EIGHT),
-        (skin, "Skin (slot 3)", "Subsurface _s"),
+        (skin, "Skin (slot 3)", ["Subsurface"; 2]),
         (unpicked, "Emissive / Skin (slot 3)", EIGHT),
-        (other, "Emissive / Skin (slot 3)", "Subsurface _s"),
+        (other, "Emissive / Skin (slot 3)", ["Subsurface"; 2]),
     ] {
         for kind in [SlotKind::Emissive, SlotKind::SkinSk] {
-            assert_eq!(slot_label(kind, "", names), three, "{names:?}");
+            assert_eq!(slot_label(kind, names), three, "{names:?}");
         }
         assert_eq!(
-            slot_label(SlotKind::Emissive, "x/rock01_g.png", names),
-            "Emissive _g"
+            card_title(SlotKind::Emissive, "x/rock01_g.png", None, names),
+            "Emissive"
         );
         assert_eq!(
-            slot_label(SlotKind::SkinSk, "x/rock01_sk.png", names),
-            "Skin _sk"
+            card_title(SlotKind::SkinSk, "x/rock01_sk.png", None, names),
+            "Skin"
         );
-        for key in ["", "x/rock01_s.png"] {
-            assert_eq!(
-                slot_label(SlotKind::Subsurface, key, names),
-                eight,
-                "{names:?}"
-            );
-        }
+        assert_eq!(
+            card_title(SlotKind::Subsurface, "x/rock01_s.png", None, names),
+            eight[0],
+            "{names:?}"
+        );
+        assert_eq!(
+            slot_label(SlotKind::Subsurface, names),
+            eight[1],
+            "{names:?}"
+        );
     }
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
@@ -5214,20 +5313,17 @@ fn shared_slot_cards_are_named_by_the_shader() {
         (
             Shader::Pbr,
             [
-                (SlotKind::Coat, "a Coat _cnr or Fuzz _f"),
-                (SlotKind::Emissive, "a Emissive _g"),
-                (
-                    SlotKind::Subsurface,
-                    "a Subsurface _s or Coat diffuse _coat",
-                ),
+                (SlotKind::Coat, "a Coat normal or Fuzz map"),
+                (SlotKind::Emissive, "a Emissive map"),
+                (SlotKind::Subsurface, "a Subsurface or Coat diffuse map"),
             ],
         ),
         (
             Shader::AdvancedSkin,
             [
-                (SlotKind::Coat, "a Coat _cnr or Fuzz _f"),
-                (SlotKind::Emissive, "a Skin _sk"),
-                (SlotKind::Subsurface, "a Subsurface _s"),
+                (SlotKind::Coat, "a Coat normal or Fuzz map"),
+                (SlotKind::Emissive, "a Skin map"),
+                (SlotKind::Subsurface, "a Subsurface map"),
             ],
         ),
     ] {
@@ -5261,14 +5357,14 @@ fn a_sets_places_agree_on_its_slot_names() {
             Shader::AdvancedSkin,
             Subtype::PbrAlbedo,
             "Skin",
-            "Subsurface _s",
+            "Subsurface",
         ),
         // A skin albedo: the set writes no PGPatcher entry.
         (
             Shader::AdvancedSkin,
             Subtype::SkinAlbedo,
             "Skin",
-            "Subsurface _s",
+            "Subsurface",
         ),
     ] {
         m.decide("landscape/rock01.png", Answer::Subtype(diffuse));
@@ -5280,7 +5376,7 @@ fn a_sets_places_agree_on_its_slot_names() {
             .unwrap()
             .clone();
         for title in [
-            v.slot_label(SlotKind::Emissive, ""),
+            v.slot_label(SlotKind::Emissive),
             v.row_title(SlotKind::SkinSk, None),
         ] {
             assert_eq!(title, format!("{three} (slot 3)"), "{shader:?}");
@@ -5299,11 +5395,8 @@ fn a_sets_places_agree_on_its_slot_names() {
         };
         assert_eq!(third, [want], "{shader:?}");
         assert_eq!(v.slot_text(SlotKind::Subsurface), eight, "{shader:?}");
-        assert!(v.slot_label(SlotKind::Subsurface, "").starts_with(eight));
-        assert_eq!(
-            v.row_title(SlotKind::Subsurface, Some("x/a_s.png")),
-            v.slot_label(SlotKind::Subsurface, "")
-        );
+        assert!(v.slot_label(SlotKind::Subsurface).starts_with(eight));
+        assert_eq!(v.row_title(SlotKind::Subsurface, Some("x/a_s.png")), eight);
         assert_eq!(v.json, diffuse == Subtype::PbrAlbedo);
         assert_eq!(v.slot_name(3), three, "{shader:?} {diffuse:?}");
         assert_eq!(v.slot_name(8), eight, "{shader:?} {diffuse:?}");

@@ -2059,7 +2059,7 @@ fn reason(v: &sets::SetView, p: &Problem, drawn: &[sets::SlotKind]) -> Reason {
             if drawn.contains(kind) =>
         {
             Reason {
-                text: format!("no {} (Assign…)", unnested(v.slot_label(*kind, ""))),
+                text: format!("no {} (Assign…)", unnested(&v.slot_label(*kind))),
                 full: None,
                 go: ReasonGo::Slot(*kind),
             }

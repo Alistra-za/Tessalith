@@ -1963,7 +1963,7 @@ fn a_long_format_value_reads_in_full_at_1280_and_1536() {
 #[test]
 fn a_cut_format_value_has_its_full_text_on_hover() {
     const VALUE: &str = "R8 · linear (one channel, uncompressed)";
-    const NAME: &str = "Height _p format";
+    const NAME: &str = "Height format";
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("m");
     std::fs::create_dir_all(&dir).unwrap();

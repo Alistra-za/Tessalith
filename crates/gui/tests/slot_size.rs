@@ -105,7 +105,7 @@ fn the_size_combo_lists_each_size_and_writes_resize() {
     let mut h = harness_at(rock(d.path()), 1600.0);
     let size = "Diffuse size";
     assert_eq!(combo(&h, size).value().as_deref(), Some("2048×1024"));
-    combo(&h, "Normal _n size");
+    combo(&h, "Normal size");
     combo(&h, size).click();
     h.run();
     for l in ["None · 2048×1024", "Half · 1024×512", "Quarter · 512×256"] {
@@ -155,7 +155,7 @@ fn every_listed_size_is_what_the_pick_gives() {
         }
         let mut h = harness_at(m, 1600.0);
         let listed = |h: &mut Harness<'static, AppModel>| -> Vec<String> {
-            combo(h, "Normal _n size").click();
+            combo(h, "Normal size").click();
             h.run();
             let all = modes
                 .map(|(_, name)| {
@@ -165,7 +165,7 @@ fn every_listed_size_is_what_the_pick_gives() {
                         .unwrap()
                 })
                 .to_vec();
-            combo(h, "Normal _n size").click();
+            combo(h, "Normal size").click();
             h.run();
             all
         };

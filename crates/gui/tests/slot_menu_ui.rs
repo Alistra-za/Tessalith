@@ -87,7 +87,7 @@ fn slot_names_follow_the_set_editors_cards() {
         for k in SlotKind::ALL {
             // The XPMF maps have no PGPatcher slot, so no Match/Slot name (Note GI).
             let Some(n) = k.slot_number() else { continue };
-            let card = slot_label(k, "", names);
+            let card = slot_label(k, names);
             let name = slot_name(Some(names), n);
             assert!(card.starts_with(name), "{card} vs {name}");
         }

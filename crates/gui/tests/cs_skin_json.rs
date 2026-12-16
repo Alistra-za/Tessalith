@@ -161,8 +161,8 @@ fn wet_and_detail_have_slots_9_and_10() {
     assert_eq!(sdc_gui::model::sets::LAST_GAME_SLOT, 8);
     assert_eq!(SlotKind::SkinWet.suffix(), "wet");
     assert_eq!(SlotKind::SkinDetail.suffix(), "detail_n");
-    assert_eq!(SlotKind::SkinWet.label(), "Skin wet _wet");
-    assert_eq!(SlotKind::SkinDetail.label(), "Skin detail _detail_n");
+    assert_eq!(SlotKind::SkinWet.label(), "Skin wet");
+    assert_eq!(SlotKind::SkinDetail.label(), "Skin detail");
     assert_eq!(SlotKind::ALL.len(), 13);
 }
 
@@ -461,12 +461,12 @@ fn wet_and_detail_cards_only_in_advanced_skin_sets() {
     m.select_set(&plain_key);
     let mut h = harness(m);
     h.run();
-    assert_eq!(h.query_all_by_label("Skin wet _wet").count(), 0);
-    assert_eq!(h.query_all_by_label("Skin detail _detail_n").count(), 0);
+    assert_eq!(h.query_all_by_label("Skin wet").count(), 0);
+    assert_eq!(h.query_all_by_label("Skin detail").count(), 0);
     h.state_mut().select_set(&skin_key);
     h.run();
-    h.get_by_label("Skin wet _wet");
-    h.get_by_label("Skin detail _detail_n");
+    h.get_by_label("Skin wet");
+    h.get_by_label("Skin detail");
 }
 
 // ---- Task 5: the `.csskin.json` writer ----
@@ -1226,7 +1226,7 @@ fn a_host_without_the_texture_gets_an_amber_row() {
         &m,
         &a,
         Level::Warning,
-        &format!("No file matches Skin wet _wet from {b} (it has none)"),
+        &format!("No file matches Skin wet from {b} (it has none)"),
     );
 }
 

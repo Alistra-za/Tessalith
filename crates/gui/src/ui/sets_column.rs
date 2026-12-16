@@ -5451,7 +5451,7 @@ mod tests {
         h.run();
         h.run();
         h.get_by_label(
-            "Normal _n (empty)\nPBR normal: the link to p\\x.dds supplies the Normal _n slot, so a/n.png is not written here",
+            "Normal (empty)\nPBR normal: the link to p\\x.dds supplies the Normal slot, so a/n.png is not written here",
         );
     }
 

@@ -378,16 +378,12 @@ fn the_editor_of_a_shared_set_has_rows_for_its_maps_only() {
     m.select_set(&key);
     let mut h = harness(m, 1100.0);
     h.run();
-    for label in [
-        "Normal _n",
-        "Skin _sk",
-        "Skin wet _wet",
-        "Skin detail _detail_n",
-    ] {
+    for label in ["Normal", "Skin", "Skin wet", "Skin detail"] {
         support::slot_rect(&h, label);
     }
-    assert_eq!(h.query_all_by_label("Diffuse").count(), 0);
-    assert_eq!(h.query_all_by_label("RMAOS").count(), 0);
+    for label in ["Diffuse", "Diffuse (slot 1)", "RMAOS", "RFAOS (slot 6)"] {
+        assert_eq!(h.query_all_by_label(label).count(), 0, "{label}");
+    }
 }
 
 // ---- Task 4: a mapped set writes to its record's paths ----
@@ -1211,6 +1207,10 @@ fn a_borrow_asks_before_replacing_a_record_only_normal() {
             path: RECORD_NORMAL
         }
     );
+    // A record's texture fills the row: its title has no slot number.
+    let v = view(&m, RECORD_DEST);
+    let file = slot_shown(&v, SlotKind::Normal);
+    assert_eq!(v.row_title(SlotKind::Normal, file.file()), "Normal");
     m.replace_borrow(
         LENT_NORMAL,
         LENDER,
@@ -1264,7 +1264,7 @@ fn a_borrow_asks_before_replacing_a_record_only_normal() {
         matches!(slot_shown(&view(&m, RECORD_DEST), SlotKind::Normal), SlotShown::Linked(l) if l.path == path)
     );
     let after = docs(&m);
-    let why = format!("{RECORD_DEST}'s Normal _n is linked to {path}: Unlink it first.");
+    let why = format!("{RECORD_DEST}'s Normal is linked to {path}: Unlink it first.");
     assert_eq!(
         m.replace_borrow(
             LENT_NORMAL,

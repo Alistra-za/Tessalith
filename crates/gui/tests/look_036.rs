@@ -191,7 +191,7 @@ fn cobble_set_editor(d: &std::path::Path) -> Harness<'static, AppModel> {
     app(m, egui::vec2(1600.0, 900.0))
 }
 
-/// S1 of the egui 0.37 doc shots: the PBR set's Height _p format combo ("BC4 · linear (one channel)") is one line and
+/// S1 of the egui 0.37 doc shots: the PBR set's Height format combo ("BC4 · linear (one channel)") is one line and
 /// wider than `COMBO_W`, so the Format column keeps its 0.36.2 width and place.
 #[test]
 fn the_set_editors_long_format_combo_is_one_line() {

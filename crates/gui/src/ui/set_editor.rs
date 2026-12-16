@@ -570,7 +570,7 @@ fn outputs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     #[cfg(feature = "test-hooks")]
                     super::paint_counts::Work::OutputLine.built();
                     let label = kind.map_or_else(
-                        || member_name.unwrap_or("File"),
+                        || member_name.unwrap_or("File").into(),
                         |k| v.row_title(k, Some(item)),
                     );
                     let rel = abs.strip_prefix(root.as_path()).unwrap_or(abs);
@@ -1097,10 +1097,10 @@ fn row(
     }
     let top = ui.cursor().min;
     let locked = slot.slot_number().is_some_and(|n| v.locks.contains(&n));
-    let title = v.row_title(slot, fill.item());
     // Review E1: what the exported JSON carries. A linked texture belongs to the other set, so a `Linked` row has no
     // item: no thumbnail, format, alpha or status of its own, and no row to reveal.
     let shown = slot_shown(v, slot);
+    let title = v.row_title(slot, shown.file());
     let (item_key, borrowed) = match fill {
         _ if matches!(shown, SlotShown::Linked(_)) => (None, None),
         SlotFill::Own { item } => (Some(item.clone()), None),
@@ -1345,7 +1345,7 @@ fn row(
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
                         r.enabled(),
-                        format!("Unlink {}", v.slot_label(slot, "")),
+                        format!("Unlink {}", v.slot_label(slot)),
                     )
                 });
                 if r.clicked() {
@@ -1362,7 +1362,7 @@ fn row(
                     .push_id(assign_id, |ui| {
                         crate::look::menu_button_036(ui, "Assign…", |ui| {
                             // C14: the slot label once ("Emissive (slot 3)").
-                            bulk_menu(ui, v.slot_label(slot, ""), &model.slot_menu(&v.id, slot))
+                            bulk_menu(ui, &v.slot_label(slot), &model.slot_menu(&v.id, slot))
                         })
                     })
                     .inner;
@@ -1567,7 +1567,7 @@ fn match_flag(
     // Audit lead 17: a read-only sdc-project.toml is the reason.
     let refused = model.sets_read_only_reason();
     // The Diffuse and Normal toggles are told apart by the slot (egui-ui-rules 8.4).
-    let name = || format!("{MATCH_ON_THIS} ({})", v.slot_label(slot, ""));
+    let name = || format!("{MATCH_ON_THIS} ({})", v.slot_label(slot));
     if flag(
         ui,
         refused.is_none(),
@@ -1838,7 +1838,7 @@ fn linked_cell(
                         egui::WidgetInfo::labeled(
                             egui::Role::Link,
                             true,
-                            format!("Open set {short} ({})", v.slot_label(kind, "")),
+                            format!("Open set {short} ({})", v.slot_label(kind)),
                         )
                     });
                     ui.ctx().accesskit_node_builder(r.id, |b| {
@@ -1908,7 +1908,7 @@ fn cleared_cell(
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             r.enabled(),
-            format!("Use {name} for {}", v.slot_label(kind, "")),
+            format!("Use {name} for {}", v.slot_label(kind)),
         )
     });
     if r.clicked() {
@@ -2007,7 +2007,7 @@ fn slot_menu(
         return;
     }
     resp.context_menu(|ui| {
-        if let Some(a) = bulk_menu(ui, v.slot_label(slot, ""), &model.slot_menu(&v.id, slot)) {
+        if let Some(a) = bulk_menu(ui, &v.slot_label(slot), &model.slot_menu(&v.id, slot)) {
             acts.push(Act::Slot(a));
         }
     });

@@ -195,7 +195,7 @@ fn an_empty_slot_with_no_match_elsewhere_disables_from_another_set() {
         (
             MenuAction::FromAnotherSet,
             "From another set",
-            Some("no other set has a Height _p")
+            Some("no other set has a Height map")
         )
     );
     assert!(!menu

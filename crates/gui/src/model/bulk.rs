@@ -2609,7 +2609,7 @@ impl AppModel {
             disabled: off.clone().or_else(|| {
                 links.is_empty().then(|| {
                     format!(
-                        "no other set has a {}",
+                        "no other set has a {} map",
                         super::sets::slot_kinds_label(kind, v.slot_names())
                     )
                 })
@@ -2714,7 +2714,7 @@ impl AppModel {
                 disabled: off.clone().or_else(|| {
                     links.is_empty().then(|| {
                         format!(
-                            "no other set has a {}",
+                            "no other set has a {} map",
                             super::sets::slot_kinds_label(kind, v.slot_names())
                         )
                     })
@@ -2736,7 +2736,7 @@ impl AppModel {
                 let l = v.linked.get(&n)?;
                 let from = l.from_short.as_deref()?;
                 let file = l.path.rsplit('\\').next().unwrap_or(&l.path);
-                let label = v.slot_label(l.row?, "");
+                let label = v.slot_label(l.row?);
                 Some(format!("{label} of {}: {file} (from set {from})", v.short))
             });
         if let Some(t) = text {

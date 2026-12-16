@@ -159,7 +159,7 @@ fn the_generate_entries_are_gone() {
     select_rock(&mut m);
     let mut h = harness(m);
     h.run();
-    slot_rect(&h, "Height _p"); // positive control: the editor drew the row
+    slot_rect(&h, "Height"); // positive control: the editor drew the row
     for l in ENTRIES {
         assert!(
             h.query_all_by_label(l).next().is_none(),
@@ -192,7 +192,7 @@ fn a_generated_file_is_a_plain_row() {
     }
     let mut h = harness(m);
     h.run();
-    let row = slot_rect(&h, "Height _p");
+    let row = slot_rect(&h, "Height");
     assert!(h
         .query_all_by_label_contains("Generated from")
         .next()
@@ -259,7 +259,7 @@ fn a_generated_file_beside_a_real_height_is_replaced_quietly() {
     select_rock(&mut m);
     let mut h = harness(m);
     h.run();
-    let row = slot_rect(&h, "Height _p");
+    let row = slot_rect(&h, "Height");
     let file = h
         .query_all_by_label("rock01_p.png")
         .map(|n| n.rect())
