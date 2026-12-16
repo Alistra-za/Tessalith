@@ -904,6 +904,15 @@ fn job_dims_by(
     own: Option<(u32, u32)>,
     read: &dyn Fn(&Path) -> Option<(u32, u32)>,
 ) -> Option<(u32, u32)> {
+    canvas(job, own, read).or(own)
+}
+
+/// `OfferFacts::canvas` of `job`.
+fn canvas(
+    job: &ResolvedJob,
+    own: Option<(u32, u32)>,
+    read: &dyn Fn(&Path) -> Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
     let mut paths: Vec<&Path> = vec![];
     paths.extend(
         job.pack
@@ -924,9 +933,7 @@ fn job_dims_by(
         .iter()
         .filter_map(|&p| if p == job.input { own } else { read(p) })
         .collect();
-    crate::pack::common_size(&dims)
-        .filter(|_| dims.len() == paths.len())
-        .or(own)
+    crate::pack::common_size(&dims).filter(|_| dims.len() == paths.len())
 }
 
 /// What `mips::footprint_bounds(src, dst)` holds (Note LX4): the row-pass min and max images (dst width x src
@@ -4162,8 +4169,8 @@ impl Engine {
             });
             false
         });
-        // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
-        // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
+        // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative size of a
+        // non-cube map (with or without a `resize`: `OfferFacts::size_reference`), no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
         // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
         // does and it is no cube or array.
         let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
@@ -4171,8 +4178,7 @@ impl Engine {
             let p = &j.profile;
             if p.subtype.txst_slot() == Some(1) {
                 has_slot1.insert(j.set_key.clone());
-            } else if !p.resize.is_none()
-                && p.resize_relative_to.slot() == Some(1)
+            } else if p.resize_relative_to.slot() == Some(1)
                 && p.subtype != crate::config::Subtype::Cubemap
             {
                 wants.insert(j.set_key.clone());
@@ -4225,6 +4231,11 @@ impl Engine {
                 .flatten();
             kept_refs.push((k.clone(), dims));
         }
+        for j in &mut jobs {
+            if j.assembled() {
+                j.offer.canvas = canvas(j, known(&j.input), &known);
+            }
+        }
         crate::resize::plan_references(&mut jobs, &kept_refs, |j| {
             let own = known(&j.input);
             match &j.cube {
@@ -4232,7 +4243,7 @@ impl Engine {
                     let s = crate::cube::layout::source_cell(c.layout, d);
                     (s, s)
                 }),
-                None => job_dims_by(j, own, &known),
+                None => j.offer.canvas.or(own),
             }
         });
         let ctx = ResolveCtx {

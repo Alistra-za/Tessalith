@@ -181,6 +181,148 @@ fn every_listed_size_is_what_the_pick_gives() {
     }
 }
 
+/// (width, height) in the header of the DDS `item` was written as.
+fn written(m: &AppModel, item: &str) -> (u32, u32) {
+    let out = &m.item(item).unwrap().job.as_ref().unwrap().output;
+    let b = std::fs::read(out).unwrap_or_else(|e| panic!("{out:?}: {e}"));
+    let f = engine::dds::read_dds(&b).unwrap();
+    (f.width, f.height)
+}
+
+/// What the list says for `item` is the size in the header of the file written after the pick, where the size does not
+/// come from the item's own file alone: a pack of unequal sources, and a `resize_relative_to` slot with no map, a kept
+/// `.dds` and a cube (whose faces count, not its file).
+#[test]
+fn a_listed_size_is_the_size_of_the_written_file() {
+    use engine::config::{ResizeMode, Subtype};
+    use sdc_gui::model::Answer;
+    const ALONE: &str = "arch/alone_n.png";
+    const KEPT: &str = "arch/kept_n.png";
+    const METAL: &str = "arch/metal_n.png";
+    const CUBE: &str = "arch/metal_e.png";
+    let d = tempfile::tempdir().unwrap();
+    let t = d.path().join("textures/arch");
+    std::fs::create_dir_all(&t).unwrap();
+    for n in ["alone_n.png", "kept_n.png", "metal_n.png"] {
+        image::RgbImage::from_pixel(256, 256, image::Rgb([128, 128, 255]))
+            .save(t.join(n))
+            .unwrap();
+    }
+    image::RgbImage::from_fn(384, 64, |x, _| image::Rgb([(x % 256) as u8, 9, 9]))
+        .save(t.join("metal_e.png"))
+        .unwrap();
+    let desc = engine::dds::DdsDesc {
+        width: 128,
+        height: 128,
+        format: engine::config::Format::Bc1,
+        srgb: false,
+        header: engine::dds::ResolvedHeader::Legacy,
+    };
+    let data = vec![[0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0].repeat(32 * 32)];
+    std::fs::write(
+        t.join("kept.dds"),
+        engine::dds::dds_bytes(&desc, &data).unwrap(),
+    )
+    .unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    for (n, side, v) in [
+        ("rock01_roughness.png", 256, 120),
+        ("rock01_ao.png", 512, 200),
+    ] {
+        image::GrayImage::from_pixel(side, side, image::Luma([v]))
+            .save(d.path().join("textures/landscape").join(n))
+            .unwrap();
+    }
+    m.replan();
+    idle(&mut m);
+    let pack = m
+        .items
+        .iter()
+        .find(|i| i.key.ends_with("rock01_rmaos"))
+        .expect("the packed output")
+        .key
+        .clone();
+    m.decide(CUBE, Answer::Subtype(Subtype::Cubemap));
+    idle(&mut m);
+    m.set_field(CUBE, "cubemap.layout", json!("hstrip"));
+    idle(&mut m);
+    for (k, slot) in [(ALONE, "slot1"), (KEPT, "slot1"), (METAL, "slot5")] {
+        m.decide(k, Answer::Subtype(Subtype::Normal));
+        idle(&mut m);
+        m.set_field(k, "resize_relative_to", json!(slot));
+        idle(&mut m);
+    }
+    let all = [pack.as_str(), ALONE, KEPT, METAL];
+    for k in all {
+        m.set_field(k, "resize_floor", json!(32));
+        idle(&mut m);
+        let j = m.item(k).unwrap().job.as_ref().unwrap();
+        assert_eq!(j.status, engine::policy::JobStatus::Ready, "{k}");
+    }
+    // The header reader has landed: `size_of` is what the closed row shows.
+    let closed = |m: &mut AppModel, k: &str| {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(e) = m.size_of(k) {
+                return (e.width, e.height);
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "{k}: no size");
+            idle(m);
+        }
+    };
+    let listed: Vec<_> = all
+        .iter()
+        .map(|k| {
+            closed(&mut m, k);
+            [ResizeMode::None, ResizeMode::Half].map(|mode| m.resized_to(k, mode))
+        })
+        .collect();
+    // 512 halves; 256 halves on its own; half of 128 is 64; half of a 64 px face is 32.
+    let want = [(512, 256), (256, 128), (256, 64), (256, 32)]
+        .map(|(none, half)| [Some((none, none)), Some((half, half))]);
+    assert_eq!(listed, want);
+    for (i, mode) in ["none", "half"].into_iter().enumerate() {
+        for k in all {
+            m.set_field(k, "resize", json!(mode));
+            idle(&mut m);
+        }
+        m.export_clicked();
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        idle(&mut m);
+        for (k, l) in all.iter().zip(&listed) {
+            assert_eq!(Some(written(&m, k)), l[i], "{k} {mode}");
+            assert_eq!(Some(closed(&mut m, k)), l[i], "{k} {mode}, the closed row");
+        }
+    }
+}
+
+/// A pack whose canvas the plan does not know shows no size, never the first source's.
+#[test]
+fn a_pack_of_unknown_size_lists_plain_labels() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    let pack = m
+        .items
+        .iter()
+        .find(|i| i.key.ends_with("rock01_rmaos"))
+        .unwrap()
+        .key
+        .clone();
+    assert!(m.size_of(&pack).is_some());
+    let i = m.items.iter_mut().find(|i| i.key == pack).unwrap();
+    i.job.as_mut().unwrap().offer.canvas = None;
+    m.invalidate_views();
+    assert_eq!(m.size_of(&pack), None);
+    let mut h = harness_at(m, 1600.0);
+    combo(&h, "RMAOS size").click();
+    h.run();
+    for l in ["None", "Half", "Quarter", "Eighth"] {
+        assert!(h.query_all_by_label(l).count() >= 1, "{l}");
+    }
+}
+
 /// The combo is off while the plan runs and on a read-only `sdc.toml`, with the texture panel's reasons.
 #[test]
 fn the_size_combo_waits_and_locks_as_the_texture_panel_does() {

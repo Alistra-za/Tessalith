@@ -186,6 +186,9 @@ impl SizeCache {
     fn build(&mut self, m: &AppModel, key: &str) -> Option<SizeEst> {
         let item = m.item(key)?;
         let job = item.job.as_ref()?;
+        if job.assembled() {
+            return Some(estimate_job(job.offer.canvas?, &job.profile, None));
+        }
         let src = &job.input;
         let stamp = job.source.map(|s| (s.size, s.mtime_ns));
         let k = (src.clone(), stamp);
@@ -213,6 +216,15 @@ impl SizeCache {
         ))
     }
 
+    /// The size of the image `job` encodes, as far as it is known now; it asks for no read.
+    fn source_of(&self, job: &ResolvedJob) -> Option<(u32, u32)> {
+        if job.assembled() {
+            return job.offer.canvas;
+        }
+        let k = (job.input.clone(), job.source.map(|s| (s.size, s.mtime_ns)));
+        self.dims.get(&k).copied().flatten()
+    }
+
     /// Sum over `keys` (items without an estimate count as 0) and how many had none.
     pub fn total<'a>(
         &mut self,
@@ -232,39 +244,16 @@ impl SizeCache {
 
 impl AppModel {
     /// Note NZ4: the size item `key` would be written at with `resize = mode` and the rest of its settings as planned;
-    /// `None` while a source size it needs is unread. It reads no file and clones the profile: for an open list, not
-    /// for a row.
+    /// `None` while its source size is unread or not known. It reads no file and clones the profile: for an open list,
+    /// not for a row.
     pub fn resized_to(&self, key: &str, mode: ResizeMode) -> Option<(u32, u32)> {
-        let dims = |j: &ResolvedJob| {
-            let k = (j.input.clone(), j.source.map(|s| (s.size, s.mtime_ns)));
-            self.sizes.dims.get(&k).copied().flatten()
-        };
         let job = self.item(key)?.job.as_ref()?;
+        let dims = self.sizes.source_of(job)?;
         let mut p = job.profile.clone();
-        // The plan resolves `resize_reference` only for a texture that has a `resize` (`resize::plan_references`).
-        if mode.is_none() {
-            p.resize_reference = None;
-        } else if p.resize.is_none() {
-            let slot = p.resize_relative_to.slot();
-            if let Some(n) = slot.filter(|n| p.subtype.txst_slot() != Some(*n)) {
-                let mut maps = self
-                    .items
-                    .iter()
-                    .filter_map(|i| i.job.as_ref())
-                    .filter(|j| {
-                        j.set_key == job.set_key && j.profile.subtype.txst_slot() == Some(n)
-                    });
-                p.resize_reference = match (maps.next(), maps.next()) {
-                    (Some(one), None) => Some(dims(one)?),
-                    (Some(_), Some(_)) => Some((0, 0)),
-                    // A kept `.dds` can stand for slot 1 (Note NS19), and only the plan knows its size.
-                    (None, _) if n == 1 => return None,
-                    (None, _) => Some((0, 0)),
-                };
-            }
-        }
+        // As `resize::plan_references` plans it: a map without a `resize` has no reference.
+        p.resize_reference = job.offer.size_reference.filter(|_| !mode.is_none());
         p.resize = mode;
-        let e = estimate_job(dims(job)?, &p, job.cube.as_ref());
+        let e = estimate_job(dims, &p, job.cube.as_ref());
         Some((e.width, e.height))
     }
 

@@ -1764,6 +1764,12 @@ pub struct OfferFacts {
     /// Note NZ1: this plain `normal` would not keep its base level as a `pbr_normal` (`judge_retype`). False where the
     /// planner did not judge it, so an unjudged job is never offered the retype.
     pub unit_as_pbr_normal: bool,
+    /// The common size the sources of a packed, derived or filled job are brought to (Note FM30). `None` for a job with
+    /// one source, and where a source's size is unknown or the sizes do not fit each other.
+    pub canvas: Option<(u32, u32)>,
+    /// The size `resize_relative_to` measures from, whatever `resize` is now (`resize::plan_references`): `None` where
+    /// the map is measured from itself, `(0, 0)` where its slot has no single map.
+    pub size_reference: Option<(u32, u32)>,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -1805,6 +1811,11 @@ impl ResolvedJob {
             hdr_source: false,
             offer: Default::default(),
         }
+    }
+
+    /// Whether the encoder input is built from more than `input`, so its size is `OfferFacts::canvas`.
+    pub fn assembled(&self) -> bool {
+        self.pack.is_some() || self.derive.is_some() || self.fill.is_some()
     }
 
     /// Note GY1: an unknown suffix, alone in its set, with no type assigned: unresolved, no suggestion, no set card.

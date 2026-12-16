@@ -13,6 +13,7 @@ use crate::mips;
 use crate::ops::Work;
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 pub use texcore::image::pot_dims;
 
@@ -63,8 +64,9 @@ pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
 }
 
 /// Note FM44: sets every job's `resize_reference` from its `resize_relative_to`, once the plan's jobs are final.
-/// `source` is a job's source size (a packed or derived job's sources' common size). A slot is read only with a
-/// `resize` mode and when it is not the map's own slot (relative to itself is the self rule); with no single map in
+/// `source` is a job's source size (a packed or derived job's sources' common size). A slot is read when it is not the
+/// map's own slot (relative to itself is the self rule). Without a `resize` mode the reference goes only to
+/// `OfferFacts::size_reference`, and nothing is warned. With no single map in
 /// the slot the reference is `[0, 0]`, the map is resized from its own size and gets RESIZE-NO-REFERENCE. A relative
 /// job's DIM-RESIZED is recomputed; a `self` job's warnings are left as `check_profile` made them.
 /// `kept` is each set's skipped `.dds` colour member (set key, header size; Note NS19): it is the slot-1 map of a set
@@ -75,29 +77,34 @@ pub(crate) fn plan_references(
     source: impl Fn(&crate::policy::ResolvedJob) -> Option<(u32, u32)>,
 ) {
     use crate::codes::{Code, Warning};
+    // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
+    let slot_of = |p: &Profile| {
+        p.resize_relative_to
+            .slot()
+            .filter(|&n| p.subtype != Subtype::Cubemap && p.subtype.txst_slot() != Some(n))
+    };
+    let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
+    if jobs.iter().any(|j| slot_of(&j.profile).is_some()) {
+        for j in jobs.iter() {
+            if let Some(n) = j.profile.subtype.txst_slot() {
+                in_slot.entry((&j.set_key, n)).or_default().push(j);
+            }
+        }
+    }
     let refs: Vec<Option<(u32, u32, usize)>> = jobs
         .iter()
         .map(|j| {
-            let p = &j.profile;
-            let n = p.resize_relative_to.slot()?;
-            // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
-            if p.resize.is_none()
-                || p.subtype == Subtype::Cubemap
-                || p.subtype.txst_slot() == Some(n)
-            {
-                return None;
-            }
-            let maps: Vec<_> = jobs
-                .iter()
-                .filter(|o| o.set_key == j.set_key && o.profile.subtype.txst_slot() == Some(n))
-                .collect();
+            let n = slot_of(&j.profile)?;
+            let maps = in_slot
+                .get(&(j.set_key.as_str(), n))
+                .map_or(&[][..], Vec::as_slice);
             // Note NS19: a kept `.dds` colour member stands for slot 1 only when no job is in it, so a PNG beside a
             // kept DDS keeps its own reference.
             let kept: Vec<_> = kept
                 .iter()
                 .filter(|(k, _)| n == 1 && maps.is_empty() && *k == j.set_key)
                 .collect();
-            Some(match (&maps[..], &kept[..]) {
+            Some(match (maps, &kept[..]) {
                 ([one], _) => source(one).map_or((0, 0, 1), |(w, h)| (w, h, 1)),
                 ([], [(_, d)]) => d.map_or((0, 0, 1), |(w, h)| (w, h, 1)),
                 _ => (0, 0, maps.len() + kept.len()),
@@ -105,6 +112,8 @@ pub(crate) fn plan_references(
         })
         .collect();
     for (j, r) in jobs.iter_mut().zip(refs) {
+        j.offer.size_reference = r.map(|(w, h, _)| (w, h));
+        let r = r.filter(|_| !j.profile.resize.is_none());
         j.profile.resize_reference = r.map(|(w, h, _)| (w, h));
         let Some((w, h, maps)) = r else {
             continue;
