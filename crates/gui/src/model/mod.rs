@@ -5933,8 +5933,8 @@ impl AppModel {
     /// (`Follow::PresetPin::step`), as the undo stack now stands. The pins of the latest switch on the stack are queued
     /// for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no longer on the stack
     /// (undone) drops its pins. Note NC12: with no switch on the stack, the last switch history evicted
-    /// (`History::evicted_switch`) is the latest, so eviction never drops the active switch's pins; an older evicted
-    /// switch's held pins are dropped. A pin that already ran is in neither list, so an undone pin step is never
+    /// (`History::evicted_switch`) is the latest, so neither eviction nor a reload of `sdc-project.toml` alone (Note PB6)
+    /// drops the active switch's pins; an older evicted switch's held pins are dropped. A pin that already ran is in neither list, so an undone pin step is never
     /// written again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is
     /// on top and still takes merges, else as a step of its own (`follow_step`).
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
@@ -7431,7 +7431,7 @@ impl AppModel {
                     self.reset_type_follow();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
-                    self.history.clear();
+                    self.history.clear_keeping_switch();
                     self.refresh_banner();
                     self.replan();
                 }

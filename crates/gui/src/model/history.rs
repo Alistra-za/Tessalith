@@ -102,8 +102,9 @@ pub struct History {
     pub retype_untouched: Vec<(String, serde_json::Value)>,
     /// A deliberate Undo of a shader follow survives the replan it starts.
     pub(super) normal_followed: std::collections::HashSet<String>,
-    /// Note NC12: the step id of the last preset switch the `LIMIT` pushed off the undo stack. With no switch left on
-    /// the stack it is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
+    /// Note NC12: the step id of the last preset switch that left the undo stack while still in force: the `LIMIT` pushed
+    /// it off, or a reload of `sdc-project.toml` alone cleared the stack (Note PB6). With no switch left on the stack it
+    /// is the switch in force, so its unsettled pins still apply (`AppModel::requeue_pins`).
     pub evicted_switch: Option<String>,
     /// Note NS12: what undone auto-fix steps judged; the follow skips a texture whose key, type and pair are here.
     /// Part of the history so every reset (open, reload) drops it.
@@ -231,6 +232,16 @@ impl History {
         self.normal_followed.clear();
         self.evicted_switch = None;
         self.follow_held.clear();
+    }
+    /// `clear` for a reload of `sdc-project.toml` alone (Note PB6): the preset switch in force is in `sdc.toml`, which
+    /// stays, so its waiting pins still apply.
+    pub(super) fn clear_keeping_switch(&mut self) {
+        let on_stack = self.undo.iter().rev().find_map(Command::switch_step);
+        let switch = on_stack
+            .map(str::to_string)
+            .or_else(|| self.evicted_switch.take());
+        self.clear();
+        self.evicted_switch = switch;
     }
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()

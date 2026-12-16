@@ -666,3 +666,45 @@ fn a_cleanup_of_many_textures_does_its_project_wide_work_once() {
         assert_eq!(walks, few[2], "40 {few:?}, 400 {many:?}");
     }
 }
+
+/// Writes `text` over `sdc-project.toml` behind the app's back and takes it, as the changed-on-disk question does.
+fn take_sets_file(m: &mut AppModel, text: &str) {
+    std::fs::write(m.root.as_ref().unwrap().join("sdc-project.toml"), text).unwrap();
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), text, "taken");
+}
+
+/// Note PB6: the switch to a preset with BC6H diffuses pins the 8-bit file's old format, but waits while a step is on
+/// Redo. Taking a changed `sdc-project.toml` then clears the history, not the switch, which is in `sdc.toml`: the pin
+/// is written. Catches a reload that forgets the switch, after which the file stays blocked.
+#[test]
+fn reloading_only_the_sets_file_keeps_a_held_preset_pin() {
+    use sdc_gui::model::items::ItemStatus;
+    const LO: &str = "a/lo.png";
+    const HDR: &str =
+        "schema_version = 1\nid = \"hdr\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
+[subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = super::bc6h_colour_gui::project_in(
+        d.path(),
+        Some("preset = \"cs-compact\"\n"),
+        &[("hdr", HDR)],
+        |a| support::colour(&a.join("lo.png"), 90),
+        support::session(),
+    );
+    let format = |m: &AppModel| m.item(LO).unwrap().job.as_ref().unwrap().profile.format;
+    assert_eq!(format(&m), Format::Bc1, "premise");
+    m.set_preset(Some("hdr".into()));
+    m.set_field(LO, "mips.levels", json!(4));
+    m.undo();
+    idle(&mut m);
+    let status = |m: &AppModel| m.item(LO).unwrap().status.clone();
+    assert_eq!(format(&m), Format::Bc6hUf16, "premise: the pin waits");
+    assert_ne!(status(&m), ItemStatus::Ready, "premise: the pin waits");
+    take_sets_file(&mut m, "[project]\njson_name = \"other\"\n");
+    idle(&mut m);
+    assert_eq!(status(&m), ItemStatus::Ready);
+    assert_eq!(format(&m), Format::Bc1);
+    let own = m.project.as_ref().unwrap().file_value(LO, "format");
+    assert_eq!(own, Some(json!("bc1")));
+}
