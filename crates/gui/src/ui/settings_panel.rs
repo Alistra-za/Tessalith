@@ -15,8 +15,9 @@ use crate::model::fields::{
     texture_format_choices, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
     BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD,
     EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
-    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
+    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER, PLAN_WAIT,
 };
+use crate::model::format_rule::Retype;
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
     bc3_custom_label, effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL,
@@ -29,8 +30,8 @@ use crate::ui::group::{collapsing_group, GroupHead};
 use eframe::egui;
 use engine::codes::{Code, Warning};
 use engine::config::{
-    AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format, GreenConvention, MipFilter,
-    Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
+    stores_two_channels, AlphaPolicy, ColorTag, CubeLayout, CubeStyle, FaceFlip, Format,
+    GreenConvention, MipFilter, Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
 use engine::policy::{offered, Provenance, ResolvedJob};
@@ -1027,7 +1028,8 @@ pub(super) fn editor(
 fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
     use serde::Deserialize as _;
     let p = &cx.job.profile;
-    let options: Options = texture_format_choices(cx.target, cx.job, cx.analysis)
+    let retypes = cx.retype != Retype::No;
+    let options: Options = texture_format_choices(cx.target, cx.job, cx.analysis, retypes)
         .into_iter()
         .map(|(e, label)| (json!(e), label))
         .collect();
@@ -1041,7 +1043,11 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         };
         OptionExtra {
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
-                .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from)),
+                .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
+                .or_else(|| {
+                    (cx.retype == Retype::Wait && stores_two_channels(pick))
+                        .then(|| PLAN_WAIT.into())
+                }),
             right: Some(crate::model::fields::bpp_text(pick, Some(p))),
         }
     };
@@ -1092,6 +1098,8 @@ pub struct Ctx<'a> {
     pub facts: Option<(engine::image::SourceInfo, engine::presets::AlphaContent)>,
     /// The item's analysis, which the Format row's offer reads (Note NZ).
     pub analysis: Option<&'a engine::analyse::Analysis>,
+    /// What a two-channel pick in the Format row does (Note NZ1).
+    pub retype: Retype,
 }
 
 /// What a field row asks of the model.
@@ -2826,6 +2834,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     .item(key)
                     .and_then(|i| Some((i.source?, i.analysis.as_ref()?.alpha))),
                 analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
+                retype: model.retype_for(key),
             };
             match &status {
                 ItemStatus::Skipped(r) => {

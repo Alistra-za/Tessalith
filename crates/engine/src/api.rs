@@ -3570,7 +3570,7 @@ impl Engine {
                 && !with_f
                 && !bc5_depends_on_picks
             {
-                if read_elsewhere {
+                if read_elsewhere || crate::policy::may_retype(&ctx, &old) {
                     let split = split_for((set, f));
                     let facts = FileFacts {
                         input: f,
@@ -3580,7 +3580,10 @@ impl Engine {
                         analysis: &a,
                         info: &info,
                     };
-                    crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut old);
+                    if read_elsewhere {
+                        crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut old);
+                    }
+                    crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);
@@ -3605,6 +3608,7 @@ impl Engine {
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
                 }
+                crate::policy::judge_retype(&ctx, &facts, &mut job);
                 job
             }));
             match r {
@@ -6089,6 +6093,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            offer: Default::default(),
         }
     }
 
@@ -6328,6 +6333,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            offer: Default::default(),
         };
         let texels = 48 * 40;
         // `mips.levels = "none"` keeps the 48x40 size (Note FM29).
@@ -8537,6 +8543,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            offer: Default::default(),
         };
         assert_eq!(job0.profile.format, Format::Bc7);
         std::fs::write(&job0.output, b"dds").unwrap();
@@ -9287,6 +9294,7 @@ mod tests {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                offer: Default::default(),
             });
         }
         std::fs::create_dir_all(root.join("_sdc")).unwrap();
@@ -9533,6 +9541,7 @@ mod tests {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                offer: Default::default(),
             });
         }
         std::fs::create_dir_all(root.join("_sdc")).unwrap();
@@ -9624,6 +9633,7 @@ mod tests {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            offer: Default::default(),
         };
         std::fs::write(&job.output, b"dds").unwrap();
         let mut was = job.profile.clone();

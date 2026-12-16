@@ -1349,7 +1349,9 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
             let has = |f: Format| !grey && allowed.iter().any(|p| p.0 == f);
             // (policy, analysis, whether the alpha is gone)
             for (policy, analysis, gone) in [
-                (AlphaPolicy::Remove, None, true),
+                (AlphaPolicy::Remove, Some(opaque), true),
+                // An unread source is never known to lose nothing.
+                (AlphaPolicy::Remove, None, false),
                 (AlphaPolicy::Blend, Some(opaque), false),
                 (AlphaPolicy::Data, None, false),
                 // Note FM39: an empty `data` alpha, except the complex material's, which is written as 0.
@@ -1366,7 +1368,7 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
                     job.profile.alpha.policy = policy;
                     job.profile.header = header;
                     assert!(!matches!(job.profile.format, Format::Rgba8 | Format::Rgb8));
-                    let offered: Vec<Format> = texture_encodings(target, &job, analysis)
+                    let offered: Vec<Format> = texture_encodings(target, &job, analysis, false)
                         .into_iter()
                         .map(|((f, _), _)| f)
                         .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))

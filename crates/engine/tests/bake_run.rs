@@ -81,6 +81,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         bc1_alpha_before_storage: None,
         read_by_non_pbr: false,
         hdr_source: false,
+        offer: Default::default(),
     };
     Plan {
         request,

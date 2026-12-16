@@ -156,6 +156,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
                 hdr_source: false,
+                offer: Default::default(),
             }),
         },
         EventKind::Progress {

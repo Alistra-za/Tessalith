@@ -181,13 +181,175 @@ fn plain_normal(dir: &Path, shader: Shader, alpha: bool) -> AppModel {
     m
 }
 
+/// `plain_normal` under Advanced Skin, opaque, with `fields` written to `N`.
+fn with_fields(dir: &Path, fields: &[(&str, &str)]) -> AppModel {
+    let mut m = plain_normal(dir, Shader::AdvancedSkin, false);
+    for (f, v) in fields {
+        m.set_field(N, f, json!(v));
+        idle(&mut m);
+    }
+    m
+}
+
+/// `plain_normal` saved, its `sdc.toml` passed through `edit` and the folder opened again.
+fn reopened(dir: &Path, edit: impl Fn(String) -> String) -> AppModel {
+    let mut m = plain_normal(dir, Shader::AdvancedSkin, false);
+    m.save().unwrap();
+    let toml = dir.join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, edit(text)).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let j = m.item(N).unwrap().job.as_ref().unwrap();
+    assert_eq!(j.profile.subtype, Subtype::Normal);
+    assert_eq!(j.shader.as_ref().unwrap().shader, Shader::AdvancedSkin);
+    m
+}
+
+/// Both types' own Normal base, from the project's sub-type tables.
+fn with_bases(dir: &Path, normal: &str, pbr_normal: &str) -> AppModel {
+    reopened(dir, |t| {
+        format!(
+            "{t}\n[subtypes.normal.mips]\nnormal_base = \"{normal}\"\n\
+             [subtypes.pbr_normal.mips]\nnormal_base = \"{pbr_normal}\"\n"
+        )
+    })
+}
+
+const TWIN: &str = "landscape/rock01_normal.tga";
+
+/// `N`'s table written without the extension, so it is also the table of `TWIN`, a normal with a varying alpha that an
+/// alias puts in another set.
+fn shared_stem(dir: &Path) -> AppModel {
+    let m = reopened(dir, |t| {
+        // Not before: without the alias the two files are one output.
+        let twin = dir.join("textures").join(TWIN);
+        std::fs::create_dir_all(twin.parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgba([128u8, 128, 255, (x * 4) as u8]))
+            .save(&twin)
+            .unwrap();
+        let key = format!("[files.\"{N}\"]");
+        assert!(t.contains(&key), "{t}");
+        let stem = N.strip_suffix(".png").unwrap();
+        format!(
+            "{}\n[inputs.\"{TWIN}\"]\nas = \"pbr/copper_n.tga\"\n",
+            t.replace(&key, &format!("[files.\"{stem}\"]"))
+        )
+    });
+    let j = m.item(TWIN).unwrap().job.as_ref().unwrap();
+    assert_eq!(j.profile.subtype, Subtype::Normal);
+    m
+}
+
+/// Note NZ1: a pick on one normal leaves the other normal of a shared table alone: its type and its alpha.
+#[test]
+fn a_two_channel_pick_never_retypes_the_other_normal_of_a_shared_table() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shared_stem(d.path());
+    let twin = |m: &AppModel| m.item(TWIN).unwrap().job.as_ref().unwrap().profile.clone();
+    let before = twin(&m);
+    assert_ne!(before.alpha.policy, AlphaPolicy::Remove);
+    let text = m.project.as_ref().unwrap().text();
+    m.set_format(N, Format::Rg8, ColorTag::Unorm);
+    idle(&mut m);
+    assert_eq!(twin(&m), before);
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+}
+
+/// Note NZ1: while a plan is out the set may no longer rebuild Z, so the pick that would retype the normal is off with
+/// the reason and the write guard refuses it.
+#[test]
+fn a_two_channel_pick_waits_for_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain_normal(d.path(), Shader::AdvancedSkin, false);
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(LENDER))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&set);
+    m.hold_plan_results = true;
+    m.set_shader(LENDER, Some(Shader::Default));
+    assert!(m.plan_wait());
+    let text = m.project.as_ref().unwrap().text();
+    m.set_format(N, Format::Bc5, ColorTag::Unorm);
+    m.set_field(N, "format", json!("rg8"));
+    assert_eq!(m.project.as_ref().unwrap().text(), text, "refused");
+
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    let combo = h
+        .query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with(" format") && l.contains("ormal"))
+        })
+        .expect("the Normal slot's format");
+    combo.click();
+    h.step();
+    h.step();
+    let label = bc5_label();
+    let option = h.get_by_label(&label);
+    assert!(option.accesskit_node().is_disabled());
+    option.hover();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(h.query_by_label("Wait for the plan to finish").is_some());
+
+    let m = h.state_mut();
+    m.hold_plan_results = false;
+    idle(m);
+    assert_eq!(file(m, N, "format"), None);
+    assert_eq!(file(m, N, "subtype"), Some(json!("normal")));
+}
+
+/// Note NZ2: an alpha that a swizzle fills from red is written, so the uncompressed pick is the format that keeps it.
+#[test]
+fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_fields(
+        d.path(),
+        &[("alpha.policy", "data"), ("channels.swizzle", "rgbr")],
+    );
+    image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([(96 + x) as u8, 128, 240]))
+        .save(d.path().join("textures").join(N))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    let i = m.item(N).unwrap();
+    let job = i.job.as_ref().unwrap();
+    let offered: Vec<Format> =
+        sdc_gui::model::fields::texture_encodings(m.target, job, i.analysis.as_deref(), false)
+            .into_iter()
+            .map(|((f, _), _)| f)
+            .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
+            .collect();
+    assert_eq!(offered, [Format::Rgba8]);
+    let output = job.output.clone();
+    m.set_format(N, Format::Rgba8, ColorTag::Unorm);
+    idle(&mut m);
+    m.export_clicked();
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle(&mut m);
+    let bytes = std::fs::read(&output).expect("the normal was written");
+    let dds = engine::dds::read_dds(&bytes).unwrap();
+    let top = &dds.data[dds.levels[0].2.clone()];
+    let alpha: std::collections::BTreeSet<u8> = top.iter().skip(3).step_by(4).copied().collect();
+    assert!(alpha.len() > 8, "the alpha came from red: {alpha:?}");
+}
+
 /// Note NZ1 (owner: "bc5 is unselectable on the shared advanced skin normal set"): a plain `normal` is offered BC5 and
 /// RG8 where a `pbr_normal` may take them and no alpha is lost: not under a shader that reads Z directly, not while a
 /// varying alpha is kept, and not when a Default set borrows it.
 #[test]
 fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() {
     type Case = (&'static str, fn(&Path) -> AppModel, bool);
-    let cases: [Case; 6] = [
+    let cases: [Case; 12] = [
         (
             "skin",
             |d| plain_normal(d, Shader::AdvancedSkin, false),
@@ -223,6 +385,40 @@ fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() 
                 m
             },
             false,
+        ),
+        // The second normal would take the type from the table the two share.
+        ("shared table", |d| shared_stem(d), false),
+        // The alpha lane reads red, so the written alpha is not the source's.
+        (
+            "alpha from red",
+            |d| with_fields(d, &[("alpha.policy", "data"), ("channels.swizzle", "rgbr")]),
+            false,
+        ),
+        (
+            "alpha from red, removed",
+            |d| {
+                with_fields(
+                    d,
+                    &[("alpha.policy", "remove"), ("channels.swizzle", "rgbr")],
+                )
+            },
+            true,
+        ),
+        (
+            "alpha set to one",
+            |d| with_fields(d, &[("alpha.policy", "data"), ("channels.swizzle", "bgr1")]),
+            true,
+        ),
+        // The base that counts is the one the texture would have as a `pbr_normal`.
+        (
+            "pbr_normal keeps",
+            |d| with_bases(d, "renormalize", "keep"),
+            false,
+        ),
+        (
+            "only normal keeps",
+            |d| with_bases(d, "keep", "renormalize"),
+            true,
         ),
     ];
     for (name, make, offers) in cases {

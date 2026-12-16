@@ -15,8 +15,9 @@ use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     bpp_text, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
     landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
-    PARALLAX_HOVER,
+    PARALLAX_HOVER, PLAN_WAIT,
 };
+use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
@@ -31,7 +32,7 @@ use crate::model::txst_map::record_fill_blocked;
 use crate::model::AppModel;
 use crate::pgp::prefix::{active_matches, lock_key, match_toggle, pgp_locked, slot_match_path};
 use eframe::egui;
-use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, Target};
+use engine::config::{stores_two_channels, AlphaPolicy, ColorTag, Format, RawMap, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
 use engine::policy::ResolvedJob;
@@ -1412,9 +1413,13 @@ fn row(
                             .show_ui_036(ui, |ui| {
                                 // Note NC5: a format the source cannot take is shown off, with its reason.
                                 let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                                for (e, label) in
-                                    texture_encodings(model.target, job, i.analysis.as_deref())
-                                {
+                                let retype = model.retype_for(&i.key);
+                                for (e, label) in texture_encodings(
+                                    model.target,
+                                    job,
+                                    i.analysis.as_deref(),
+                                    retype != Retype::No,
+                                ) {
                                     let st = job.profile.subtype;
                                     let b = super::settings_panel::format_button(
                                         choice == e,
@@ -1431,6 +1436,10 @@ fn row(
                                     .or_else(|| {
                                         landscape_bc1_lock(&job.profile, alpha, e.0)
                                             .map(String::from)
+                                    })
+                                    .or_else(|| {
+                                        (retype == Retype::Wait && stores_two_channels(e.0))
+                                            .then(|| PLAN_WAIT.into())
                                     }) {
                                         Some(why) => {
                                             ui.add_enabled(false, b).on_disabled_hover_text(why);

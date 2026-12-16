@@ -1753,6 +1753,17 @@ pub struct ResolvedJob {
     /// as it was.
     #[serde(skip)]
     pub hdr_source: bool,
+    /// Planner facts for the GUI's choices. Not serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub offer: OfferFacts,
+}
+
+/// What a choice not made yet would give, for a picker to show without rebuilding the plan. It changes no output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OfferFacts {
+    /// Note NZ1: this plain `normal` would not keep its base level as a `pbr_normal` (`judge_retype`). False where the
+    /// planner did not judge it, so an unjudged job is never offered the retype.
+    pub unit_as_pbr_normal: bool,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -1792,6 +1803,7 @@ impl ResolvedJob {
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
+            offer: Default::default(),
         }
     }
 
@@ -3327,6 +3339,27 @@ pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut Re
     } else {
         JobStatus::Blocked { codes: blocking }
     };
+}
+
+/// Note NZ1: `OfferFacts::unit_as_pbr_normal` of a cs plain `normal` in a set whose picked shader rebuilds Z; any other
+/// job is left alone. `ctx` holds the final picks. The base is the one every layer gives a `pbr_normal` at this path,
+/// since a format pick that retypes the file writes no base of its own.
+pub fn judge_retype(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
+    if !may_retype(ctx, job) {
+        return;
+    }
+    job.offer.unit_as_pbr_normal = layered_profile_with(ctx, f, Subtype::PbrNormal, false, None)
+        .is_ok_and(|l| l.0.mips.normal_base != NormalBase::Keep);
+}
+
+/// Whether `judge_retype` judges `job`, for a caller that builds the facts only then.
+pub fn may_retype(ctx: &ResolveCtx, job: &ResolvedJob) -> bool {
+    job.profile.subtype == Subtype::Normal
+        && ctx.target == Target::Cs
+        && ctx
+            .shaders
+            .get(&job.set_key)
+            .is_some_and(|p| p.shader.rebuilds_bc5_normal_z())
 }
 
 #[cfg(test)]

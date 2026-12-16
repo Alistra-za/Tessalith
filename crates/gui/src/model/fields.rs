@@ -594,6 +594,9 @@ pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag),
     options_as(p.subtype, target, p)
 }
 
+/// Why an edit that reads the plan is off while one is out.
+pub const PLAN_WAIT: &str = "Wait for the plan to finish";
+
 /// [`encoding_options`] with the list of sub-type `st` in place of `p`'s own.
 fn options_as(st: Subtype, target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
     let cur = requested_pair(p);
@@ -613,40 +616,52 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
     p.mips.normal_base == NormalBase::Keep && p.subtype.needs_unit_base(format)
 }
 
-/// Note NZ1: whether BC5 and RG8 are offered on the plain `normal` `job`, a pick of which makes it a `pbr_normal`: its
-/// set's shader rebuilds Z, no set whose shader does not reads it (`read_by_non_pbr`, set on every sub-type), and no
-/// alpha is lost. No shader pick or an unread source is no offer.
+/// Whether the written alpha can hold more than the source's own: a swizzle fills it from a colour channel or with 0
+/// (`ops::swizzle`), or a helper does (Note DY). The analysis says nothing about such an alpha.
+fn alpha_from_elsewhere(job: &ResolvedJob) -> bool {
+    let lane = job.profile.channels.swizzle.as_deref();
+    job.fill.is_some() || lane.is_some_and(|s| !matches!(s.chars().nth(3), Some('a' | '1')))
+}
+
+/// Note NZ1: whether the facts of the plain `normal` `job` let a pick of BC5 or RG8 make it a `pbr_normal`: its set's
+/// shader rebuilds Z, no set whose shader does not reads it (`read_by_non_pbr`, set on every sub-type), it would not be
+/// on Keep as that type, and no alpha is lost. No shader pick or an unread source is no offer. The pickers and the write
+/// guard ask `AppModel::retype_for`, which also reads the documents.
 pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) -> bool {
     let p = &job.profile;
     p.subtype == Subtype::Normal
         && p.target == Target::Cs
         && !job.read_by_non_pbr
+        && job.offer.unit_as_pbr_normal
         && job
             .shader
             .as_ref()
             .is_some_and(|s| s.shader.rebuilds_bc5_normal_z())
-        && (p.alpha.policy == AlphaPolicy::Remove
-            || alpha.is_some_and(|a| a != AlphaContent::Varying))
+        && alpha.is_some_and(|a| {
+            p.alpha.policy == AlphaPolicy::Remove
+                || (a != AlphaContent::Varying && !alpha_from_elsewhere(job))
+        })
 }
 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
-/// two-channel pairs of `retypes_for_two_channels`, less what `hides_format` leaves out and the uncompressed colour
+/// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out and the uncompressed colour
 /// format that does not fit (`uncompressed_colour`). The current format stays listed. An offer, not a validity rule: the
 /// write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
+    retypes: bool,
 ) -> Vec<((Format, ColorTag), String)> {
     let p = &job.profile;
     let cur = requested_pair(p).0;
-    let st = if retypes_for_two_channels(job, analysis.map(|a| a.alpha)) {
+    let st = if retypes {
         Subtype::PbrNormal
     } else {
         p.subtype
     };
     let mut all = options_as(st, target, p);
-    let colour = uncompressed_colour(p, &all, analysis);
+    let colour = uncompressed_colour(job, &all, analysis);
     all.retain(|((f, _), _)| {
         *f == cur
             || !(hides_format(job, *f) || matches!(f, Format::Rgba8 | Format::Rgb8) && *f != colour)
@@ -654,17 +669,19 @@ pub fn texture_encodings(
     all
 }
 
-/// Note NZ2: the one uncompressed colour format worth offering for `p`, of those in `list`: RGB8 where it loses nothing,
-/// else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA; an unread source counts as kept), no `_SRGB` tag (FM38) and no
-/// DX10 header.
+/// Note NZ2: the one uncompressed colour format worth offering for `job`, of those in `list`: RGB8 where it loses
+/// nothing, else RGBA8. RGB8 stores no alpha (FMT-RGB8-ALPHA; an unread source and an alpha from elsewhere count as
+/// kept), no `_SRGB` tag (FM38) and no DX10 header.
 fn uncompressed_colour(
-    p: &Profile,
+    job: &ResolvedJob,
     list: &[((Format, ColorTag), String)],
     analysis: Option<&engine::analyse::Analysis>,
 ) -> Format {
     let has = |f, t| list.iter().any(|(e, _)| *e == (f, t));
-    let gone = analysis.map_or(p.alpha.policy == AlphaPolicy::Remove, |a| {
-        engine::policy::alpha_gone(p, a)
+    let p = &job.profile;
+    let gone = analysis.is_some_and(|a| {
+        p.alpha.policy == AlphaPolicy::Remove
+            || (engine::policy::alpha_gone(p, a) && !alpha_from_elsewhere(job))
     });
     let srgb = p.color.tag == ColorTag::Srgb
         || (has(Format::Rgba8, ColorTag::Srgb) && !has(Format::Rgba8, ColorTag::Unorm));
@@ -679,9 +696,13 @@ fn uncompressed_colour(
 /// BC5 or RG8 on a `pbr_normal` read by a shader that does not rebuild Z from it (`Shader::rebuilds_bc5_normal_z`): its
 /// own set's, or a borrower's through a shared Normal slot (`read_by_non_pbr`, Note NP3). Runs per Format
 /// option on every frame, so it reads flags on the job only. The Presets editor has no set, so it uses the
-/// profile-only rule.
+/// profile-only rule. A plain `normal` takes a two-channel format only as a `pbr_normal`, whose base
+/// `retypes_for_two_channels` has judged, so its own base hides none.
 pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
     let p = &job.profile;
+    if p.subtype == Subtype::Normal && stores_two_channels(format) {
+        return false;
+    }
     keeps_length(p, format)
         || (p.subtype == Subtype::PbrNormal
             && stores_two_channels(format)
@@ -711,10 +732,11 @@ pub fn texture_format_choices(
     target: Target,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
+    retypes: bool,
 ) -> Vec<((Format, ColorTag), String)> {
     one_per_format(
         requested_pair(&job.profile),
-        &texture_encodings(target, job, analysis),
+        &texture_encodings(target, job, analysis, retypes),
     )
 }
 

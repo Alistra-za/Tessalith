@@ -54,9 +54,56 @@ pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(For
     pair_for(&list, f, cur.1)
 }
 
+/// `alone_in_its_table`'s last answer: the items and `sdc.toml` revisions, the item, the answer.
+pub(super) type TableAnswer = ((u64, u64), String, bool);
+
+/// Note NZ1: whether a pick of BC5 or RG8 on one texture also makes it a `pbr_normal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retype {
+    /// It does not: the texture's own type decides what is listed and written.
+    No,
+    /// It did by the last plan; the documents changed since, so the choice is off (`fields::PLAN_WAIT`).
+    Wait,
+    Yes,
+}
+
 impl super::AppModel {
-    /// Note NZ1: whether writing format `f` on `item` alone also makes it a `pbr_normal`: its picker offers the
-    /// two-channel formats only with that type. Never in a batch (bulk, Copy settings, the settle cleanup).
+    /// The one rule the open Format lists and the write guard ask. The type is written only to a table that names
+    /// this input alone (`shared_alpha::safe_subtype_write`), or a second texture would change type too. An open
+    /// list asks on every frame, so that answer is kept while the items and the document stay the same.
+    pub fn retype_for(&self, item: &str) -> Retype {
+        let reads = self.item(item).is_some_and(|i| {
+            i.job.as_ref().is_some_and(|j| {
+                super::fields::retypes_for_two_channels(j, i.analysis.as_ref().map(|a| a.alpha))
+            })
+        });
+        if !reads || !self.alone_in_its_table(item) {
+            return Retype::No;
+        }
+        // Another texture's edit can end the offer (its set's shader, a borrow), and only the full plan judges that.
+        if self.plan_wait() || self.full_plan_pending() {
+            return Retype::Wait;
+        }
+        Retype::Yes
+    }
+
+    fn alone_in_its_table(&self, item: &str) -> bool {
+        let Some(doc) = self.project.as_ref().map(crate::project::ProjectDoc::rev) else {
+            return false;
+        };
+        let revs = (self.items_rev(), doc);
+        if let Some((r, k, safe)) = &*self.retype_cache.borrow() {
+            if *r == revs && k == item {
+                return *safe;
+            }
+        }
+        let safe = super::shared_alpha::safe_subtype_write(self)(item);
+        *self.retype_cache.borrow_mut() = Some((revs, item.to_string(), safe));
+        safe
+    }
+
+    /// Note NZ1: whether writing format `f` on `item` alone also makes it a `pbr_normal`. Never in a batch (bulk, Copy
+    /// settings, the settle cleanup).
     pub(super) fn format_retypes(&self, item: &str, f: Format) -> bool {
         if self.batch || !stores_two_channels(f) {
             return false;
@@ -67,12 +114,7 @@ impl super::AppModel {
             .as_ref()
             .and_then(|d| d.file_value(item, "subtype"))
             .is_some_and(|v| v != serde_json::json!(Subtype::Normal));
-        !retyped
-            && self.item(item).is_some_and(|i| {
-                i.job.as_ref().is_some_and(|j| {
-                    super::fields::retypes_for_two_channels(j, i.analysis.as_ref().map(|a| a.alpha))
-                })
-            })
+        !retyped && self.retype_for(item) == Retype::Yes
     }
 
     /// The write guard (Note JG2): false when writing `field` = `value` on `item` would leave a (format, tag) pair its

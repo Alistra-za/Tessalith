@@ -1042,6 +1042,7 @@ pub struct AppModel {
     whole_views: std::cell::RefCell<ViewCache>,
     /// Ruling 3b-F24: the From another set rows' settled check (`settled_wait`) and the key it was computed under.
     pick_cache: std::cell::RefCell<Option<(PickKey, Option<&'static str>)>>,
+    retype_cache: std::cell::RefCell<Option<format_rule::TableAnswer>>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
@@ -1533,6 +1534,7 @@ impl AppModel {
             views: Default::default(),
             whole_views: Default::default(),
             pick_cache: Default::default(),
+            retype_cache: Default::default(),
             review_json_cache: Default::default(),
             review_writes_cache: Default::default(),
             currency: Default::default(),

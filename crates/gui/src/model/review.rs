@@ -1399,7 +1399,7 @@ impl AppModel {
     pub fn fix_off(&self) -> Option<String> {
         self.toml_read_only_reason().or_else(|| {
             self.plan_wait()
-                .then(|| "Wait for the plan to finish".to_string())
+                .then(|| super::fields::PLAN_WAIT.to_string())
         })
     }
 

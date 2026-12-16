@@ -93,6 +93,7 @@ fn plan_with(
         bc1_alpha_before_storage: None,
         read_by_non_pbr: false,
         hdr_source: false,
+        offer: Default::default(),
     };
     Plan {
         request,
