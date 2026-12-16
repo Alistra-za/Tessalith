@@ -657,3 +657,43 @@ fn a_mark_before_the_cleanup_keeps_its_own_step() {
     idle(&mut m);
     assert_eq!((own(&m, SK, "format"), marks(&m)), (None, 1));
 }
+
+/// Notes BF, PB6: a file renamed only in case between the two rounds is the same texture: the second round still pins the
+/// best format, under the new spelling, and the note names the format the texture got. Catches a pending fix looked up by
+/// its old spelling.
+#[test]
+fn a_case_only_rename_between_the_rounds_is_still_cleaned_up() {
+    const NOW: &str = "landscape/Body_sk.png";
+    for (toml, second) in [
+        (TWO_ROUNDS, true),
+        (
+            "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\n",
+            false,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = support::mod_folder(d.path());
+        image::ImageBuffer::from_fn(32, 32, |x, _| image::Luma([100u8 + x as u8]))
+            .save(root.join(SK))
+            .unwrap();
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+        m.accept = engine::policy::AcceptSuggestions::None;
+        m.hold_plan_results = true;
+        m.open_folder(root.clone());
+        land_until(&mut m, |m| m.can_undo());
+        std::fs::rename(root.join(SK), root.join(NOW)).unwrap();
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+        assert!(m.item(NOW).is_some(), "premise: the new spelling");
+        assert_eq!(own(&m, NOW, "format"), second.then(|| json!("bc4")));
+        let (note, _) = m.encoding_note.clone().expect("the cleanup's note");
+        let end = if second {
+            "format set to BC4"
+        } else {
+            "format reset to the default (BC4"
+        };
+        assert!(note.contains(end), "{note}");
+    }
+}

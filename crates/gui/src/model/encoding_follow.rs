@@ -129,7 +129,9 @@ impl AppModel {
     ) -> Vec<(String, Verdict, String, Judged)> {
         let mut lists: HashMap<Subtype, Vec<(Format, ColorTag)>> = HashMap::new();
         let fixed = prev.map_or(&[][..], |p| &p.fixed);
-        let fixed: HashMap<&str, &Fixed> = fixed.iter().map(|f| (f.key.as_str(), f)).collect();
+        // Notes BF, PB6: a file renamed only in case since the first round is the same texture.
+        let fixed: HashMap<String, &Fixed> =
+            fixed.iter().map(|f| (f.key.to_lowercase(), f)).collect();
         let mut out = vec![];
         for i in &self.items {
             let Some(j) = &i.job else { continue };
@@ -143,7 +145,7 @@ impl AppModel {
             if self.history.follow_held.contains(&judged) {
                 continue;
             }
-            let earlier = fixed.get(i.key.as_str());
+            let earlier = fixed.get(&judged.0);
             let ex = explicit(doc, &i.key);
             if round == 2 && (earlier.is_none_or(|f| f.pinned) || ex) {
                 continue;
@@ -152,11 +154,10 @@ impl AppModel {
                 .map(|f| f.head.clone())
                 .unwrap_or_else(|| match base.get(&i.key) {
                     Some(&old) if old != st => {
-                        format!("{}: {} → {}", i.name, type_name(old), type_name(st))
+                        format!("{} → {}", type_name(old), type_name(st))
                     }
                     _ => format!(
-                        "{}: {} is not valid for {}",
-                        i.name,
+                        "{} is not valid for {}",
                         format_label(e.0, e.1),
                         type_name(st)
                     ),
@@ -225,7 +226,7 @@ impl AppModel {
             .flatten();
         self.begin_batch();
         let places: HashMap<String, usize> = (pending.fixed.iter().enumerate())
-            .map(|(n, f)| (f.key.clone(), n))
+            .map(|(n, f)| (f.key.to_lowercase(), n))
             .collect();
         let mut judged = Vec::new();
         for (k, v, head, j) in fixes {
@@ -242,8 +243,11 @@ impl AppModel {
                 }
                 Verdict::Keep => continue,
             };
-            match places.get(&k) {
-                Some(&n) => pending.fixed[n].pinned = pinned,
+            match places.get(&k.to_lowercase()) {
+                Some(&n) => {
+                    pending.fixed[n].key = k;
+                    pending.fixed[n].pinned = pinned;
+                }
                 None => pending.fixed.push(Fixed {
                     key: k,
                     head,
@@ -296,12 +300,18 @@ impl AppModel {
 
     /// The Problems note: one texture's line, or a count with every line listed.
     fn set_type_note(&mut self, p: Pending) {
+        let items: HashMap<String, &super::TextureItem> = self
+            .items
+            .iter()
+            .map(|i| (i.key.to_lowercase(), i))
+            .collect();
         let lines: Vec<String> = p
             .fixed
             .iter()
             .map(|f| {
-                let now = self
-                    .item(&f.key)
+                let item = items.get(&f.key.to_lowercase());
+                let name = item.map_or(f.key.as_str(), |i| i.name.as_str());
+                let now = item
                     .and_then(|i| i.job.as_ref())
                     .map(|j| {
                         let (format, tag) = requested_pair(&j.profile);
@@ -310,11 +320,11 @@ impl AppModel {
                     .unwrap_or_else(|| "the type's".into());
                 if f.pinned {
                     format!(
-                        "{}; format set to {now}, the best this type allows.",
+                        "{name}: {}; format set to {now}, the best this type allows.",
                         f.head
                     )
                 } else {
-                    format!("{}; format reset to the default ({now}).", f.head)
+                    format!("{name}: {}; format reset to the default ({now}).", f.head)
                 }
             })
             .collect();
