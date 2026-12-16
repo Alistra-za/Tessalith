@@ -58,7 +58,7 @@ These patterns are the ones that caught real layout and safety bugs in Tessalith
       h.query_all_by_label(label).map(|n| n.rect()).min_by(|a, b| a.min.x.total_cmp(&b.min.x)).unwrap()
   }
   ```
-- **Pick one of several buttons by the row it's in:** filter `query_all_by_label("Assign…")` by the y-range of the "Height _p" row.
+- **Pick one of several buttons by the row it's in:** filter `query_all_by_label("Assign…")` by the y-range of the "Height (slot 4)" row.
 - **A TextEdit's hint is a placeholder, not a label.** Find the box by `Role::TextInput`, or by its name. A `query_by_label("Search").is_none()` assertion passes even when the box is there (kittest 0.5.0 `filter.rs:147-160` matches the label, or a Label's value). [B3 pre K21; E37 T11]
 - **A combo's selected text is its value, not its name** ("Sub-type: Any"). egui 0.37 gives an unlabelled combo no name, so the app must name it, and the test finds it by role and name: `h.get_by_role_and_label(Role::ComboBox, "Sort order")`. To match the value, use `h.get_by_value("Sub-type: Any")` (kittest 0.5.0 `query.rs:210-219`), or `query_all_by_value(..)` filtered by role. [B3 task 3.3; E37 T2]
 - **Painted widgets need `widget_info` before tests can find them at all** (letters, dots, icon toggles). Pass an `egui::Role` (`WidgetType` is a deprecated alias in 0.37). [B3 pre K11]

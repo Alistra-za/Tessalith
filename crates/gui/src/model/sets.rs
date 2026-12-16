@@ -889,7 +889,7 @@ impl SetView {
         }
     }
 
-    /// The title of the editor's row for `slot` (owner, 2026-12-16). Showing `file` (`SlotShown::file`) it is the name
+    /// The title of the editor's row for `slot` (Note PA7). Showing `file` (`SlotShown::file`) it is the name
     /// alone: `card_title`, and `slot_text` for the Rmaos slot. An empty row (`None`) adds the game's slot number. The
     /// Output files lines use it too, so a file has one name in both places (final wave Group 2).
     pub fn row_title(&self, slot: SlotKind, file: Option<&str>) -> Cow<'static, str> {

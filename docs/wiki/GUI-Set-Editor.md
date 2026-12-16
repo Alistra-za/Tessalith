@@ -29,7 +29,7 @@ In 2D, **Output files** lists planned DDS files from this set’s slots and memb
 
 ## Slot rows
 
-One row per PGPatcher slot the set's shader uses, in slot order, at most 8. An empty row adds its slot number, such as "Height (slot 4)"; **Skin wet**, **Skin detail**, **Projected noise** and **Detail normal** have none. A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
+One row per PGPatcher slot the set's shader uses, in slot order, at most 8. An empty row adds its slot number, such as "Height (slot 4)"; **Skin wet**, **Skin detail**, **Projected noise** and **Detail normal** have none. <!-- D:PA7 --> A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. A value cut short in a narrow window shows in full on hover. <!-- D:JR4,NZ3 -->
 
