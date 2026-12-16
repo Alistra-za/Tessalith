@@ -639,21 +639,33 @@ pub struct Plan {
     pub kept_twins: KeptTwins,
 }
 
-/// Note NS20: Vanilla output -> the `output_sha256` its PBR twin's record holds and the twin's job with that Vanilla
-/// output, for twins `if-changed` kept as an older encode (a run without `--ev`) or for a lower target alone (Note PC5).
+/// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
+/// Vanilla output, for twins `if-changed` kept as an older encode (a run without `--ev`) or for a lower target alone (Note PC5).
 /// Only the engine can fill it.
 #[derive(Default)]
-pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (String, ResolvedJob)>);
+pub struct KeptTwins(pub(crate) BTreeMap<PathBuf, (ManifestEntry, ResolvedJob)>);
 
 impl Plan {
-    /// Note NS20: the job `job`'s record is judged against. A copy's record is its twin's (Note CN33), so a copy of a
-    /// kept twin is judged as the twin; every other record as `job` itself.
-    fn judged_as<'a>(&'a self, job: &'a ResolvedJob, e: &ManifestEntry) -> &'a ResolvedJob {
+    /// Note NS20: the record and the job that decide the currency of `job`'s recorded output. A copy of a kept twin, by
+    /// its output hash and its sources, is judged by the twin's: the twin can be recorded again for the same bytes, and
+    /// the copy's own record then names an encode it would be stale by (Note PC5). Every other output is judged by its
+    /// own. Whether the file is still the one recorded is always the copy's own record's to say (`look_at`).
+    fn judged_as<'a>(
+        &'a self,
+        job: &'a ResolvedJob,
+        e: &'a ManifestEntry,
+    ) -> (&'a ManifestEntry, &'a ResolvedJob) {
         self.kept_twins
             .0
             .get(&job.output)
-            .filter(|(sha, _)| e.copied_from.is_some() && e.output_sha256.as_ref() == Some(sha))
-            .map_or(job, |(_, twin)| twin)
+            .filter(|(twin, _)| {
+                e.copied_from.is_some()
+                    && e.output_sha256.is_some()
+                    && e.output_sha256 == twin.output_sha256
+                    && e.source_sha256 == twin.source_sha256
+                    && e.sources == twin.sources
+            })
+            .map_or((e, job), |(twin, as_twin)| (twin, as_twin))
     }
 
     fn scoped_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
@@ -1548,14 +1560,16 @@ fn classify_ready_jobs<'a>(
     })
 }
 
-/// One recorded output's look and `if-changed` verdict, from one metadata call (spec C5).
+/// One recorded output's look and `if-changed` verdict, from one metadata call (spec C5). `e` is the output's own
+/// record, which its file is checked against; `judged` (`Plan::judged_as`) decides the currency.
 fn look_at(
     e: &ManifestEntry,
-    job: &ResolvedJob,
+    judged: (&ManifestEntry, &ResolvedJob),
     req: &BatchRequest,
     encoders: &EncoderVersions,
     bc6h: &Bc6hMaxNames,
 ) -> (Look, Currency) {
+    let (record, job) = judged;
     let m = match std::fs::metadata(&job.output) {
         Ok(m) => m,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -1579,7 +1593,10 @@ fn look_at(
             judged => (Look::Judged(judged), Currency::Stale),
         };
     }
-    (Look::Unread, stamp_matched(e, job, req, encoders, bc6h))
+    (
+        Look::Unread,
+        stamp_matched(record, job, req, encoders, bc6h),
+    )
 }
 
 /// The `if-changed` verdict of a recorded output whose stamp matches its record's (`Stale` under the other modes); the
