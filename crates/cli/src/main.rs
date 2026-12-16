@@ -137,14 +137,20 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for n in &sum.sets {
             err!("{}: {}", n.id, n.why);
         }
+        for n in &sum.helper_lines {
+            err!("{n}");
+        }
         // After the last phase: the list is final (spec C7).
         not_written::print(&sum.combined().not_written, hint);
         return Ok(sum.exit_code());
     }
     let rep = reporter(a.batch.json, a.validate);
-    let result = engine
-        .plan(req, &rep, &cancel)
-        .and_then(|plan| engine.run(plan, &rep, &cancel));
+    let result = engine.plan(req, &rep, &cancel).and_then(|plan| {
+        for n in engine::helper::report::skipped_lines(&plan.helpers) {
+            err!("{n}");
+        }
+        engine.run(plan, &rep, &cancel)
+    });
     if let Some((dir, rec)) = &profile {
         rec.write_and_note(dir, &rep.batch, true);
     }

@@ -61,6 +61,8 @@ pub struct AlsoSummary {
     pub sets: Vec<SetNote>,
     pub folders: [PathBuf; 3],
     pub notes: Vec<String>,
+    /// The PBR plan's `helper::report::skipped_lines`, for the CLI; `notes` also show in the GUI.
+    pub helper_lines: Vec<String>,
     /// A cancel stopped the export after this phase.
     pub cancelled_after: Option<Phase>,
     /// The phase an engine error stopped (the PBR run, CN56; the Vanilla or CM plan or run), its message and its exit
@@ -1116,12 +1118,14 @@ fn run_phases(
         sets: vec![],
         folders: folders.clone(),
         notes: vec![],
+        helper_lines: vec![],
         cancelled_after: None,
         error: None,
     };
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
     let pbr_plan = engine.plan_cached(pbr_req.clone(), rep, cancel, cache)?;
+    s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
     if pbr_plan.target != Target::Cs {
         return Err(EngineError::Usage(
             "Also export needs the cs mode: the PBR folder is the cs export".into(),
@@ -1456,6 +1460,7 @@ mod tests {
             sets: vec![],
             folders: [top.to_path_buf(), Default::default(), Default::default()],
             notes: vec![],
+            helper_lines: vec![],
             cancelled_after: None,
             error: None,
         };
