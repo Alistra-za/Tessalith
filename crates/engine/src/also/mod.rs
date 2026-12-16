@@ -1128,7 +1128,8 @@ fn run_phases(
         return Ok(s);
     }
 
-    // Vanilla phase: derived jobs for the PBR sets; every other job copied from its cs twin when that is current.
+    // Vanilla phase: derived jobs for the PBR sets; every other job copied from its cs twin when that is current, unless
+    // its own encode still stands (Note PB3).
     let vrep = Reporter::new(
         recorder(
             1,
@@ -1161,6 +1162,22 @@ fn run_phases(
     }
     // Note NS20: only a plain `if-changed` run keeps older encodes, so only it can keep a copy of one.
     let keeps_older = vreq.on_existing == OnExisting::IfChanged && vreq.ev == EvScope::Off;
+    let own_records = (vreq.on_existing == OnExisting::IfChanged)
+        .then(|| Manifest::at(&vreq.output_root).read().unwrap_or_default());
+    // Note PB3: a file Vanilla encoded itself (its record is no copy) is the run's to judge while `if-changed` would keep
+    // it. The run asks again, with ownership (Notes LY, NS20), so this decides only that the twin does not replace it.
+    let own_stands = |j: &ResolvedJob| {
+        own_records
+            .as_ref()
+            .and_then(|r| output_record(r, &vreq.output_root, &j.output))
+            .is_some_and(|e| {
+                e.copied_from.is_none()
+                    && matches!(
+                        currency(e, j, &encoders, &bc6h, ev_covers(&vreq, e, j)),
+                        Currency::Current | Currency::Kept { .. }
+                    )
+            })
+    };
     let mut copies = vec![];
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
@@ -1203,7 +1220,7 @@ fn run_phases(
                     let kept = &mut vplan.kept_twins.0;
                     kept.insert(j.output.clone(), (sha.clone(), twin));
                 }
-                (now == Currency::Current).then(|| Copy {
+                (now == Currency::Current && !own_stands(&j)).then(|| Copy {
                     job: j.clone(),
                     twin: e.clone(),
                     twin_output: t.output.clone(),

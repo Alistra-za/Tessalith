@@ -743,6 +743,148 @@ fn a_vanilla_output_encoded_beside_a_kept_twin_stays_current() {
     assert_eq!((v.converted, v.kept_older_encode), (0, 0), "{s:#?}");
 }
 
+/// `r` with the diffuse's BC7 effort set.
+fn at_effort(mut r: BatchRequest, effort: &str) -> BatchRequest {
+    r.overrides
+        .push(parse_set(&format!("subtype:diffuse.encoder.effort={effort}")).unwrap());
+    r
+}
+
+/// Encodes `m` into the Vanilla folder with a vanilla export of its own, so its records are no copies.
+fn export_vanilla_alone(m: &Path, loc: &Path, effort: &str) {
+    let mut r = at_effort(request(m, loc), effort);
+    r.target = Some(Target::Vanilla);
+    r.set_export(loc.join("Mod Vanilla"));
+    r.skip_root = Some(loc.to_path_buf());
+    let engine = Engine::new().unwrap();
+    let rep = Reporter::new(Arc::new(VecSink::default()), "vanilla");
+    let cancel = CancelToken::default();
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    let s = engine.run(plan, &rep, &cancel).unwrap();
+    assert_eq!((s.converted, s.exit_code()), (2, 0), "{s:#?}");
+    let own = record(&loc.join("Mod Vanilla"), CUP);
+    assert!(own.copied_from.is_none(), "encoded on its own");
+}
+
+/// Note PB3: a Vanilla file that an export of its own wrote, and that its own record still calls up to date or kept, is
+/// not replaced by the PBR twin: encoded at a higher effort, at the same one, or by an older encode version without
+/// `--ev`. Catches the twin copied over every file whose record is no copy.
+#[test]
+fn a_current_independent_vanilla_encode_is_not_replaced_by_the_twin() {
+    for (own, now, aged) in [
+        ("max", "ultrafast", false),
+        ("ultrafast", "ultrafast", false),
+        ("ultrafast", "ultrafast", true),
+    ] {
+        let (_d, m, loc) = project(cup);
+        let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+        export_vanilla_alone(&m, &loc, own);
+        if aged {
+            age(&van, CUP);
+        }
+        let state = || (std::fs::read(van.join(CUP)).unwrap(), record(&van, CUP).raw);
+        let before = state();
+        let s = also(
+            at_effort(request(&m, &loc), now),
+            &spec(&loc, &[AlsoTarget::Vanilla]),
+        )
+        .0
+        .unwrap();
+        let case = format!("{own} {now} {aged}: {s:#?}");
+        assert_eq!(phase(&s, Phase::Pbr).converted, 2, "{case}");
+        if own != now {
+            assert!(
+                std::fs::read(pbr.join(CUP)).unwrap() != before.0,
+                "the fixture's efforts write different bytes"
+            );
+        }
+        assert!(state() == before, "{case}");
+        assert_eq!(s.copied, 0, "{case}");
+        let v = phase(&s, Phase::Vanilla);
+        assert_eq!((v.converted, v.failed, v.skipped), (0, 0, 0), "{case}");
+        assert_eq!(
+            (v.kept_lower_target, v.kept_older_encode),
+            (u32::from(own != now), u32::from(aged)),
+            "{case}"
+        );
+    }
+}
+
+/// Note PB3: an independent Vanilla file whose own verdict is stale is copied over as before. Catches every independent
+/// record kept without its verdict: the run then encodes the job, and the record is no copy.
+#[test]
+fn an_independent_vanilla_encode_that_is_not_current_is_copied_over() {
+    for case in ["source", "date", "effort", "ev"] {
+        let (_d, m, loc) = project(cup);
+        let (pbr, van) = (loc.join("Mod PBR"), loc.join("Mod Vanilla"));
+        export_vanilla_alone(&m, &loc, "ultrafast");
+        let mut req = at_effort(
+            request(&m, &loc),
+            if case == "effort" { "max" } else { "ultrafast" },
+        );
+        match case {
+            "source" => png(
+                &m.join("textures/clutter/cup.png"),
+                16,
+                16,
+                [250, 10, 10, 255],
+            ),
+            "date" => {
+                let f = std::fs::File::options()
+                    .write(true)
+                    .open(van.join(CUP))
+                    .unwrap();
+                let was = f.metadata().unwrap().modified().unwrap();
+                f.set_modified(was + std::time::Duration::from_secs(5))
+                    .unwrap();
+            }
+            "ev" => {
+                age(&van, CUP);
+                req.ev = engine::ev_scope::EvScope::All;
+            }
+            _ => {}
+        }
+        let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        assert!(record(&van, CUP).copied_from.is_some(), "{case}: {s:#?}");
+        assert!(
+            std::fs::read(van.join(CUP)).unwrap() == std::fs::read(pbr.join(CUP)).unwrap(),
+            "{case}"
+        );
+    }
+}
+
+/// Note PB3: only `if-changed` keeps an independent Vanilla file. Catches the verdict asked under every mode.
+#[test]
+fn re_encode_everything_still_copies_over_it() {
+    for mode in [OnExisting::Reencode, OnExisting::Overwrite] {
+        let (_d, m, loc) = project(cup);
+        export_vanilla_alone(&m, &loc, "max");
+        let mut req = at_effort(request(&m, &loc), "ultrafast");
+        req.on_existing = mode;
+        let s = also(req, &spec(&loc, &[AlsoTarget::Vanilla])).0.unwrap();
+        assert_eq!(s.copied, 2, "{mode:?}: {s:#?}");
+        let copy = record(&loc.join("Mod Vanilla"), CUP);
+        assert!(copy.copied_from.is_some(), "{mode:?}");
+    }
+}
+
+/// Note PB3: a deleted file has nothing to keep, whatever its record says. Catches a verdict without the output's stamp.
+#[test]
+fn a_missing_independent_file_is_copied_again() {
+    let (_d, m, loc) = project(cup);
+    let van = loc.join("Mod Vanilla");
+    export_vanilla_alone(&m, &loc, "ultrafast");
+    std::fs::remove_file(van.join(CUP)).unwrap();
+    let s = also(
+        at_effort(request(&m, &loc), "ultrafast"),
+        &spec(&loc, &[AlsoTarget::Vanilla]),
+    )
+    .0
+    .unwrap();
+    assert!(van.join(CUP).exists());
+    assert!(record(&van, CUP).copied_from.is_some(), "{s:#?}");
+}
+
 const MUG: &str = "textures/clutter/mug.dds";
 
 /// `mug`, whose alpha an assigned opacity checker fills. Half of the checker is 0 and half 255, so inverting it changes
