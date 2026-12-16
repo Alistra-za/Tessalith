@@ -1465,6 +1465,38 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
     assert!(types > 10, "{types}");
 }
 
+/// Note PA1: a file that feeds a packed map's alpha counts as an alpha kept, also an all-white one; the recipe's own opaque
+/// default does not.
+#[test]
+fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
+    use engine::presets::AlphaContent;
+    use sdc_gui::model::{fields::texture_encodings, AppModel};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    let idle = |m: &mut AppModel| assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let pack = m.items.iter().find(|i| i.key.ends_with("rock01_rmaos"));
+    let pack = pack.expect("the packed output").key.clone();
+    m.set_field(&pack, "alpha.policy", serde_json::json!("data"));
+    idle(&mut m);
+    let offered = |m: &AppModel| {
+        let i = m.item(&pack).unwrap();
+        let a = i.analysis.as_deref().unwrap();
+        assert_eq!(a.alpha, AlphaContent::Constant255, "premise");
+        let all = texture_encodings(Target::Cs, i.job.as_ref().unwrap(), Some(a), false);
+        [Format::Bc1, Format::Bc3].map(|f| all.iter().any(|((x, _), _)| *x == f))
+    };
+    assert_eq!(offered(&m), [true, false], "the default specular");
+    image::GrayImage::from_pixel(64, 64, image::Luma([255]))
+        .save(d.path().join("textures/landscape/rock01_specular.png"))
+        .unwrap();
+    m.replan();
+    idle(&mut m);
+    assert_eq!(offered(&m), [false, true], "a white helper");
+    m.set_field(&pack, "alpha.policy", serde_json::json!("remove"));
+    idle(&mut m);
+    assert_eq!(offered(&m), [true, false], "removed all the same");
+}
+
 /// Note NZ1: a `pbr_normal`'s list is a plain normal's plus the two-channel formats, so the pick that retypes is the
 /// only entry the plain type refuses.
 #[test]

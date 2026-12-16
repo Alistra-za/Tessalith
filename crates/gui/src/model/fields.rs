@@ -1,5 +1,6 @@
 //! Pure field logic for the settings panel (M3a spec §2.4): labels, options, locks, provenance.
 use engine::config::*;
+use engine::pack::ChannelSource;
 use engine::policy::{JobStatus, Need, Provenance, ResolvedJob};
 use engine::presets::AlphaContent;
 use engine::suggest::Confidence;
@@ -617,10 +618,17 @@ pub fn keeps_length(p: &Profile, format: Format) -> bool {
 }
 
 /// Whether the written alpha can hold more than the source's own: a swizzle fills it from a colour channel or with 0
-/// (`ops::swizzle`), or a helper does (Note DY). The analysis says nothing about such an alpha.
+/// (`ops::swizzle`), or a helper does (Note DY): of a loose texture (`fill`) or of a packed output, where it is the A
+/// channel's source. The analysis says nothing about such an alpha.
 fn alpha_from_elsewhere(job: &ResolvedJob) -> bool {
     let lane = job.profile.channels.swizzle.as_deref();
-    job.fill.is_some() || lane.is_some_and(|s| !matches!(s.chars().nth(3), Some('a' | '1')))
+    let packed = job
+        .pack
+        .as_ref()
+        .is_some_and(|p| matches!(p.channels[3], ChannelSource::Source { .. }));
+    job.fill.is_some()
+        || packed
+        || lane.is_some_and(|s| !matches!(s.chars().nth(3), Some('a' | '1')))
 }
 
 /// Note NZ1: whether the facts of the plain `normal` `job` let a pick of BC5 or RG8 make it a `pbr_normal`: its set's
