@@ -1159,6 +1159,8 @@ fn poll_until(v: &mut Viewport3d, what: &str, done: impl Fn(&Viewport3d) -> bool
     }
 }
 
+/// `poll_until` with the panel drawn meanwhile. Steps, not `run()`: a decode that is out past `SPINNER_DELAY` shows the
+/// spinner, which never goes idle.
 fn poll_until_h(
     h: &mut Harness<'static, Viewport3d>,
     what: &str,
@@ -1166,11 +1168,12 @@ fn poll_until_h(
 ) {
     let t = Instant::now();
     while !done(h.state()) {
+        h.step();
         h.state_mut().poll();
-        h.run();
         assert!(t.elapsed() < Duration::from_secs(20), "timed out: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+    h.run();
 }
 
 fn open_view_menu(h: &mut Harness<'static, Viewport3d>) {
@@ -1337,8 +1340,13 @@ fn a_pick_that_lands_after_another_background_choice_keeps_that_choice() {
         open_view_menu(&mut h);
         // The decode starts as the picker's answer would start it; the user acts before it lands.
         h.state_mut().load_hdri(a.clone(), true);
+        // As on a busy machine, where the decode outlasts the spinner's delay. Only `poll` takes the decode.
+        h.state_mut()
+            .show_spinner(Instant::now() - 2 * v3::SPINNER_DELAY);
         h.get_by_label(action).click();
-        h.run();
+        h.run_steps(2);
+        assert!(h.state().hdri_decoding(), "{action}: the decode is out");
+        h.get_by_label("Working");
         poll_until_h(&mut h, "the file is loaded", |v| v.hdri_file().is_some());
         assert_eq!(
             h.state().look.mode,
