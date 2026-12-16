@@ -82,7 +82,7 @@ Right-click a slot row, or a member chip on a card. **Show in Explorer** there s
 
 The set's shader and maps pick the packed map, `_rmaos` or `_rfaos`; the row's title shows which. A `packing.recipe` in `sdc.toml` can change that ([Clear recipe](GUI-Problems.md#clear-recipe)). <!-- D:JR10 -->
 
-Under a packed output's **Format**, each editable channel has a source picker: a helper, or **value** with a number box. Its name stands in the Alpha column. <!-- D:PA2 --> A long file name is cut at the front, so you can still read its suffix, and the full name shows on hover. <!-- D:JR4 --> Picking a helper adds the channel to that helper's `helper.fills` and takes it off the others, as one undo step ([Packing PBR maps](Texture-Packing.md#helper-textures)). **Value** uses the channel's `packing.fill.*` with a **Reset**; it is greyed when the channel's file feeds it by name. The engine still decides: a pick that can't fill the channel shows the helper as not used, with the reason.
+Under a packed output's **Format**, each editable channel has a source picker: a helper, or **value** with a number box. In a slot row its name stands in the Alpha column. <!-- D:PA2 --> A long file name is cut at the front, so you can still read its suffix, and the full name shows on hover. <!-- D:JR4 --> Picking a helper adds the channel to that helper's `helper.fills` and takes it off the others, as one undo step ([Packing PBR maps](Texture-Packing.md#helper-textures)). **value** uses the channel's `packing.fill.*` with a **Reset**; it is greyed when the channel's file feeds it by name. The engine still decides: a pick that can't fill the channel shows the helper as not used, with the reason.
 
 ## Also export tab
 

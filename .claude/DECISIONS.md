@@ -11,7 +11,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 
 - Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, NF, NC, NE, LY, NH, LP, NG, NK, NM, NN, IP, NP, IR, NQ, NR, NS, NU, NW, NX, NZ, PA
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW, NX
-- Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX
+- Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX, PA
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, NF, NC, NE, NH, LP, LY, NG, NK, NM, NL, NN, NR, NS
 - Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE, NU
