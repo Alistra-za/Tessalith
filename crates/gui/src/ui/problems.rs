@@ -426,11 +426,7 @@ fn notes_pill(f: &Option<ProblemsFilter>) -> (bool, Option<ProblemsFilter>) {
 /// A button with a hover, disabled with `off` as its hover (rule 1.2: the fix in place).
 fn button(ui: &mut egui::Ui, text: &str, tip: &str, off: Option<&str>) -> bool {
     let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
-    match off {
-        Some(why) => b.on_disabled_hover_text(why),
-        None => b.on_hover_text(tip),
-    }
-    .clicked()
+    super::off_or_tip(b, off, tip).clicked()
 }
 
 /// Review E2: **Mark as intended** on a problem row, **Undo mark** on an intended one, named for the row (rule 8.4)
@@ -450,11 +446,8 @@ fn mark_button(ui: &mut egui::Ui, p: &Problem, off: Option<&str>) -> Option<Act>
         let name = format!("{text}: {}", row_name(p));
         egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), name)
     });
-    let b = match off {
-        Some(why) => b.on_disabled_hover_text(why),
-        None => b.on_hover_text(tip),
-    };
-    b.clicked()
+    super::off_or_tip(b, off, tip)
+        .clicked()
         .then(|| Act::Mark(key.clone(), !p.intended, row_name(p)))
 }
 
@@ -472,11 +465,7 @@ fn click_only_button(
     }
     let by_key = r.has_focus()
         && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    let r = match off {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r.on_hover_text(tip),
-    };
-    r.clicked() && !by_key
+    super::off_or_tip(r, off, tip).clicked() && !by_key
 }
 
 /// What the button of `fix`, one of the row `p`'s fixes, asks for this frame (Note FC3), or `None`. Most ask for the
@@ -632,13 +621,12 @@ fn fix_click(
             let name = format!("{REBUILD_Z} for {file}");
             let b = ui.add_enabled(off.is_none(), egui::Button::new(REBUILD_Z));
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name));
-            match off {
-                Some(why) => b.on_disabled_hover_text(why),
-                None => b.on_hover_text(
-                    "Rebuild the blue (Z) channel from red and green for this file (channels.reconstruct_z). \
-                     Only for normal maps: it replaces the file's blue channel.",
-                ),
-            }
+            super::off_or_tip(
+                b,
+                off,
+                "Rebuild the blue (Z) channel from red and green for this file (channels.reconstruct_z). \
+                 Only for normal maps: it replaces the file's blue channel.",
+            )
             .clicked()
         }
         Fix::OpenFolder(path) => button(ui, "Open folder", &path.display().to_string(), None),
@@ -772,11 +760,7 @@ fn fix_click(
             let why = off.or_else(|| table.as_ref().err().map(String::as_str));
             let b = ui.add_enabled(why.is_none(), egui::Button::new("Keep alpha"));
             b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, why.is_none(), name));
-            match why {
-                Some(why) => b.on_disabled_hover_text(why),
-                None => b.on_hover_text(KEEP_ALPHA_HOVER),
-            }
-            .clicked()
+            super::off_or_tip(b, why, KEEP_ALPHA_HOVER).clicked()
         }
         // Note FC14: the hover names the file it rewrites, since the skipped one may be the original.
         Fix::RemoveAliases(file, id) => click_only_button(
@@ -857,10 +841,7 @@ fn unmatched_buttons(
                             b.widget_info(|| {
                                 egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &name)
                             });
-                            let b = match off {
-                                Some(why) => b.on_disabled_hover_text(why),
-                                None => b.on_hover_text("Remove this entry from sdc.toml"),
-                            };
+                            let b = super::off_or_tip(b, off, "Remove this entry from sdc.toml");
                             if b.clicked() {
                                 pick = Some((*k).clone());
                             }

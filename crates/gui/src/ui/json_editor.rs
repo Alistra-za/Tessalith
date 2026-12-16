@@ -895,10 +895,7 @@ fn add_set_key_menu(
             let r = ui
                 .add_enabled(reason.is_none(), egui::Button::new(key_label(k)))
                 .on_hover_text(format!("{} ({})", k.label, k.key));
-            let r = match reason {
-                Some(why) => r.on_disabled_hover_text(why),
-                None => r,
-            };
+            let r = super::off_hover(r, reason.as_deref());
             if r.clicked() {
                 match start_value(k) {
                     Some(val) => acts.push(Act::Edit(

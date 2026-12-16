@@ -90,10 +90,7 @@ fn all_sets(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
         let name = format!("All sets: {}", text.replacen("Also", "also", 1));
         let enabled = r.enabled();
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, now, &name));
-        let r = match &why {
-            Some(w) => r.on_disabled_hover_text(w),
-            None => r.on_hover_text(hover),
-        };
+        let r = super::off_or_tip(r, why.as_deref(), hover);
         if r.changed() {
             acts.push(Act::Tick(t, now));
         }

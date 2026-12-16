@@ -3,7 +3,7 @@ use super::thumbs::ThumbCache;
 use crate::look::Combo036 as _;
 use crate::model::bulk::{MenuAction, MenuEntry};
 use crate::model::items::{ItemKind, ItemStatus, TextureItem};
-use crate::model::texture_view::{ColumnPrefs, FilterOptions, SetFilter, SortKey};
+use crate::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
 use crate::model::AppModel;
 use eframe::egui;
 use engine::events::RecipeStatus;
@@ -861,18 +861,7 @@ fn helper_row(
                 |ui| {
                     let (r, _) = ui
                         .allocate_exact_size(egui::Vec2::splat(HELPER_THUMB), egui::Sense::hover());
-                    match thumbs.get(ui.ctx(), item) {
-                        Some(t) => egui::Image::new(&t)
-                            .fit_to_exact_size(r.size())
-                            .paint_at(ui, r),
-                        None => {
-                            ui.painter().rect_filled(
-                                r,
-                                2.0,
-                                ui.visuals().widgets.noninteractive.weak_bg_fill,
-                            );
-                        }
-                    }
+                    thumbs.paint(ui, Some(item), r, 2.0);
                     ui.add(egui::Label::new(&item.name).truncate());
                 },
                 |ui| {
@@ -974,45 +963,6 @@ fn value_combo(
     pick(ui, name, hover, &mut now, &options);
     if now != current.as_deref() {
         *current = now.map(str::to_string);
-    }
-}
-
-/// The combos of the filter row, by position.
-const COMBOS: usize = 4;
-
-fn combo_at(ui: &mut egui::Ui, model: &mut AppModel, o: &FilterOptions, n: usize) {
-    match n {
-        0 => value_combo(
-            ui,
-            ("Filter by type", "Filter by type"),
-            "Only textures of this type (the types in this folder)",
-            &mut model.filter.subtype,
-            &o.subtypes,
-            str::to_string,
-        ),
-        1 => value_combo(
-            ui,
-            ("Output format", "Output format filter"),
-            "Only textures that will be written in this DDS format",
-            &mut model.filter.format,
-            &o.formats,
-            str::to_uppercase,
-        ),
-        2 => pick(
-            ui,
-            ("Set membership", "Set membership filter"),
-            "Only textures in a set of more than one texture, or only those that are not",
-            &mut model.filter.set,
-            &SetFilter::ALL.map(|s| (s, s.label().to_string())),
-        ),
-        _ => pick(
-            ui,
-            ("Sort", "Sort order"),
-            "Order of the tiles. Source size lists the largest first; Status lists errors, warnings, undecided, \
-             then the rest. Ties go by name.",
-            &mut model.prefs.sort,
-            &SortKey::ALL.map(|s| (s, s.label().to_string())),
-        ),
     }
 }
 
@@ -1167,12 +1117,46 @@ const POPUP_COMBO_WIDTH: f32 = 220.0;
 /// exact-width slot (AG124: `ComboBox::width` is only a minimum and a truncated combo takes all the room left).
 fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
     let o = model.filter_options();
-    let height = ui.spacing().interact_size.y;
-    for n in 0..COMBOS {
-        ui.allocate_ui(egui::vec2(POPUP_COMBO_WIDTH, height), |ui| {
-            combo_at(ui, model, &o, n)
-        });
-    }
+    let slot = egui::vec2(POPUP_COMBO_WIDTH, ui.spacing().interact_size.y);
+    ui.allocate_ui(slot, |ui| {
+        value_combo(
+            ui,
+            ("Filter by type", "Filter by type"),
+            "Only textures of this type (the types in this folder)",
+            &mut model.filter.subtype,
+            &o.subtypes,
+            str::to_string,
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        value_combo(
+            ui,
+            ("Output format", "Output format filter"),
+            "Only textures that will be written in this DDS format",
+            &mut model.filter.format,
+            &o.formats,
+            str::to_uppercase,
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        pick(
+            ui,
+            ("Set membership", "Set membership filter"),
+            "Only textures in a set of more than one texture, or only those that are not",
+            &mut model.filter.set,
+            &SetFilter::ALL.map(|s| (s, s.label().to_string())),
+        )
+    });
+    ui.allocate_ui(slot, |ui| {
+        pick(
+            ui,
+            ("Sort", "Sort order"),
+            "Order of the tiles. Source size lists the largest first; Status lists errors, warnings, undecided, \
+             then the rest. Ties go by name.",
+            &mut model.prefs.sort,
+            &SortKey::ALL.map(|s| (s, s.label().to_string())),
+        )
+    });
 }
 
 pub(super) fn status_text(s: RecipeStatus) -> (&'static str, Option<egui::Color32>) {
@@ -1255,18 +1239,7 @@ pub(super) fn member(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(MEMBER, MEMBER), egui::Sense::click_and_drag());
     if ui.is_rect_visible(rect) {
-        match thumbs.get(ui.ctx(), item) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    2.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, Some(item), rect, 2.0);
         let color = if selected {
             ui.visuals().selection.stroke.color
         } else {
@@ -1380,10 +1353,7 @@ pub(super) fn group_submenu(
             crate::look::menu_button_036(ui, &head.label, |ui| {
                 for l in items {
                     let r = ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
-                    let r = match &l.disabled {
-                        Some(why) => r.on_disabled_hover_text(why),
-                        None => r,
-                    };
+                    let r = super::off_hover(r, l.disabled.as_deref());
                     if r.clicked() {
                         picked = Some(l.action.clone());
                         ui.close();
@@ -1392,11 +1362,7 @@ pub(super) fn group_submenu(
             })
         })
         .response;
-    let r = match &head.disabled {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r,
-    };
-    (r, picked)
+    (super::off_hover(r, head.disabled.as_deref()), picked)
 }
 
 /// F3a D4: a right-click menu drawn from `entries` under its count title; the members-of-kind entries go in a
@@ -1445,10 +1411,7 @@ pub(super) fn bulk_menu(
                         for l in &links {
                             let r =
                                 ui.add_enabled(l.disabled.is_none(), egui::Button::new(&l.label));
-                            let r = match &l.disabled {
-                                Some(why) => r.on_disabled_hover_text(why),
-                                None => r,
-                            };
+                            let r = super::off_hover(r, l.disabled.as_deref());
                             if r.clicked() {
                                 picked = Some(l.action.clone());
                                 ui.close();

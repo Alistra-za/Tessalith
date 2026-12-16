@@ -47,6 +47,29 @@ impl ThumbCache {
         Some(self.cached(ctx, &item.key, item.thumb.as_ref()?, item.alpha_is_data()))
     }
 
+    /// `item`'s thumbnail fitted into `rect`, or a grey block with corner `radius` when it has none. The caller guards
+    /// with `is_rect_visible` where it needs to.
+    pub fn paint(
+        &mut self,
+        ui: &egui::Ui,
+        item: Option<&TextureItem>,
+        rect: egui::Rect,
+        radius: f32,
+    ) {
+        match item.and_then(|i| self.get(ui.ctx(), i)) {
+            Some(t) => egui::Image::new(&t)
+                .fit_to_exact_size(rect.size())
+                .paint_at(ui, rect),
+            None => {
+                ui.painter().rect_filled(
+                    rect,
+                    radius,
+                    ui.visuals().widgets.noninteractive.weak_bg_fill,
+                );
+            }
+        }
+    }
+
     /// The texture of `t` under `id`: kept while the same thumbnail is drawn with the same `opaque` flag, uploaded
     /// again for a new one. `opaque` draws the alpha as 255, for a thumbnail whose alpha is data and not opacity.
     fn cached(
