@@ -5929,11 +5929,12 @@ fn a_bulk_data_pick_claims_every_listed_normal_at_once() {
 }
 
 /// Note PB9 (fix b): `pbr/iron` holds two normals, and the second, which no slot shows, is listed. With slot 2 locked
-/// an unrelated edit leaves its `data` and its entry alone; without the lock the same edit clears both.
+/// an unrelated edit leaves its `data` and its entry alone; without the lock the same edit clears both. The lock
+/// counts too when only the fast re-plan of an edit has landed before it.
 #[test]
 fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
     const SECOND: &str = "pbr/z_n.png";
-    for locked in [true, false] {
+    for (locked, fast) in [(true, false), (false, false), (true, true)] {
         let d = tempfile::tempdir().unwrap();
         open_slot_files(d.path());
         bumpy_n(&d.path().join("textures").join(SECOND));
@@ -5952,6 +5953,16 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
         let iron = sets.iter().find(|v| v.id == "pbr/iron").unwrap();
         assert!(iron.members.iter().any(|k| k == SECOND), "premise");
         assert_eq!(auto_data(&m), [SECOND], "premise");
+        if fast {
+            let (partial, _) =
+                held_format_edit(&mut m, "armor/steel.png", engine::config::Format::Bc7);
+            m.handle_held(partial);
+            assert!(
+                !m.plan_wait() && m.full_plan_pending(),
+                "premise: only the partial landed"
+            );
+            m.hold_plan_results = false;
+        }
         m.edit_docs("Unrelated", None, true, |_, s| {
             s.create_set("armor/unrelated")
         });
@@ -5959,8 +5970,12 @@ fn a_displaced_normal_of_a_locked_set_keeps_its_alpha() {
         assert_eq!(
             held(&m, SECOND, "alpha.policy"),
             locked.then(|| json!("data")),
-            "locked: {locked}"
+            "locked: {locked}, fast: {fast}"
         );
-        assert_eq!(auto_data(&m).len(), usize::from(locked), "locked: {locked}");
+        assert_eq!(
+            auto_data(&m).len(),
+            usize::from(locked),
+            "locked: {locked}, fast: {fast}"
+        );
     }
 }

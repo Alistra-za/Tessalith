@@ -1556,3 +1556,36 @@ pub fn bar_clearance(is_set_card: bool, track: eframe::egui::Rect, bar_width: f3
         track.max.x - bar_width
     }
 }
+
+/// Gives texture `key` the format `f` with the plan results held: that edit's partial and its full plan, neither landed
+/// yet, so a test can land each on its own.
+pub fn held_format_edit(
+    m: &mut AppModel,
+    key: &str,
+    f: engine::config::Format,
+) -> (sdc_gui::worker::WorkerMsg, sdc_gui::worker::WorkerMsg) {
+    use sdc_gui::worker::WorkerMsg;
+    m.hold_plan_results = true;
+    m.set_format(key, f, engine::config::ColorTag::Unorm);
+    let seq = m.edit_seq;
+    assert!(seq > m.applied_seq, "the edit of {key} plans");
+    let (mut partial, mut full) = (None, None);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while partial.is_none() || full.is_none() {
+        assert!(
+            std::time::Instant::now() < end,
+            "plan messages did not arrive"
+        );
+        m.poll();
+        let now = m.generation();
+        for x in m.take_held() {
+            match x {
+                WorkerMsg::Partial { seq: s, .. } if s == seq => partial = Some(x),
+                WorkerMsg::Planned { generation, .. } if generation == now => full = Some(x),
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    (partial.unwrap(), full.unwrap())
+}

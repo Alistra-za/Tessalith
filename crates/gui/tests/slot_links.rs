@@ -5277,6 +5277,17 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
         Some(TUFT),
         "premise"
     );
+    let (partial, full) = held_format_edit(&mut m, TUFT, engine::config::Format::Bc7);
+    for (msg, fast) in [(partial, true), (full, false)] {
+        m.handle_held(msg);
+        assert!(!m.plan_wait(), "premise");
+        assert_eq!(m.full_plan_pending(), fast, "premise");
+        assert_eq!(
+            view(&m, LEAF).linked[&1].title,
+            "Complex grass",
+            "fast: {fast}"
+        );
+    }
     select_set(&mut m, LEAF);
     let h = harness(m);
     titled_row(&h, "Complex grass");
