@@ -281,10 +281,10 @@ impl Encoded {
     }
 
     /// The bytes a path is served and their memory id: the rebuilt copy where `rebuilt` and there is one.
-    fn served(&self, rebuilt: bool) -> DdsCopy {
+    fn served(&self, rebuilt: bool) -> (u64, &Arc<Vec<u8>>) {
         match &self.rebuilt {
-            Some(copy) if rebuilt => copy.clone(),
-            _ => (self.id, self.dds.clone()),
+            Some((id, dds)) if rebuilt => (*id, dds),
+            _ => (self.id, &self.dds),
         }
     }
 }
@@ -712,6 +712,29 @@ fn rebuilt_paths<'a>(
     }
     rebuilt.retain(|p| !stored.contains(p));
     rebuilt
+}
+
+/// The member each path is served from, the one choice for scene loads, the texture mirror and swaps. On a path served
+/// rebuilt, the member with a rebuilt copy: a second slot can name the normal's output and has only the stored one.
+/// Otherwise the later member with bytes on show, as in `memory_sources`.
+fn path_owners<'a>(
+    members: &'a BTreeMap<SlotKind, Member>,
+    rebuilt: &HashSet<String>,
+) -> HashMap<&'a str, &'a Member> {
+    let rank = |m: &Member, p: &str| match m.state.shown() {
+        None => 0,
+        Some(e) if e.rebuilt.is_some() && rebuilt.contains(p) => 2,
+        Some(_) => 1,
+    };
+    let mut out: HashMap<&str, &Member> = HashMap::new();
+    for m in members.values() {
+        for p in &m.slot.paths {
+            if out.get(p.as_str()).is_none_or(|o| rank(m, p) >= rank(o, p)) {
+                out.insert(p, m);
+            }
+        }
+    }
+    out
 }
 
 fn same_bytes(a: &MemberSlot, b: &MemberSlot) -> bool {
@@ -2592,16 +2615,13 @@ impl SetPreview {
     }
 
     /// Serves the rebuilt copies. After `apply_xpmf_textures`: the game does not rebuild a projected normal (Note IP1),
-    /// so the layer keeps the stored one. Later members win a shared path, as in `memory_sources`.
+    /// so the layer keeps the stored one.
     fn serve_rebuilt(&self, textures: &mut HashMap<String, FileSource>) {
-        for m in self.enc.members.values() {
-            let Some(e) = m.state.shown() else {
-                continue;
-            };
-            let (id, bytes) = e.served(true);
-            for p in m.slot.paths.iter().filter(|p| self.rebuilt.contains(*p)) {
+        for (p, m) in path_owners(&self.enc.members, &self.rebuilt) {
+            if let (true, Some(e)) = (self.rebuilt.contains(p), m.state.shown()) {
+                let (id, bytes) = e.served(true);
                 let bytes = bytes.clone();
-                textures.insert(p.clone(), FileSource::Memory { id, bytes });
+                textures.insert(p.to_owned(), FileSource::Memory { id, bytes });
             }
         }
     }
@@ -2636,14 +2656,12 @@ impl SetPreview {
         self.tex_sent.clear();
         self.tex_active.clear();
         let mode = self.enc.mode();
-        for m in self.enc.members.values() {
-            for p in &m.slot.paths {
-                // A path without bytes on show may still be loaded from the game's copy, under the same label.
-                self.tex_active.insert(p.clone(), mode);
-                if let Some(e) = m.state.shown() {
-                    let (id, _) = e.served(self.rebuilt.contains(p));
-                    self.tex_sent.insert((p.clone(), mode), id);
-                }
+        for (p, m) in path_owners(&self.enc.members, &self.rebuilt) {
+            // A path without bytes on show may still be loaded from the game's copy, under the same label.
+            self.tex_active.insert(p.to_owned(), mode);
+            if let Some(e) = m.state.shown() {
+                let (id, _) = e.served(self.rebuilt.contains(p));
+                self.tex_sent.insert((p.to_owned(), mode), id);
             }
         }
     }
@@ -2660,43 +2678,40 @@ impl SetPreview {
         let mode = self.enc.mode();
         let other = mode.other();
         let ab = self.enc.ab_active();
-        // Later members win a shared path, as in `memory_sources`.
-        let mut want: HashMap<(String, PreviewMode), DdsCopy> = HashMap::new();
-        let mut paths: Vec<String> = vec![];
+        let owners = path_owners(&self.enc.members, &self.rebuilt);
+        let mut want: Vec<(String, PreviewMode, u64, &Arc<Vec<u8>>)> = vec![];
         let mut stale: Vec<(String, PreviewMode)> = vec![];
-        for m in self.enc.members.values() {
-            for p in &m.slot.paths {
-                paths.push(p.clone());
-                let served = |e: &Encoded| e.served(self.rebuilt.contains(p));
-                if let EncState::Fresh(e) = &m.state {
-                    want.insert((p.clone(), mode), served(e));
+        for (&p, m) in &owners {
+            let rebuilt = self.rebuilt.contains(p);
+            if let EncState::Fresh(e) = &m.state {
+                let (id, dds) = e.served(rebuilt);
+                want.push((p.to_owned(), mode, id, dds));
+            }
+            match (&m.alt, ab) {
+                (Some(e), true) => {
+                    let (id, dds) = e.served(rebuilt);
+                    want.push((p.to_owned(), other, id, dds));
                 }
-                match (&m.alt, ab) {
-                    (Some(e), true) => {
-                        want.insert((p.clone(), other), served(e));
-                    }
-                    // A stale copy goes, unless it is the one on screen (a flip before the new mode landed keeps
-                    // showing the old picture until it does).
-                    _ if self.tex_sent.contains_key(&(p.clone(), other))
-                        && self.tex_active.get(p) != Some(&other) =>
-                    {
-                        stale.push((p.clone(), other))
-                    }
-                    _ => {}
+                // A stale copy goes, unless it is the one on screen (a flip before the new mode landed keeps
+                // showing the old picture until it does).
+                _ if self.tex_sent.contains_key(&(p.to_owned(), other))
+                    && self.tex_active.get(p) != Some(&other) =>
+                {
+                    stale.push((p.to_owned(), other))
                 }
+                _ => {}
             }
         }
-        // Another member sharing the path may hold the copy: never drop what is also wanted.
-        stale.retain(|k| !want.contains_key(k));
         let mut flip: HashSet<String> = HashSet::new();
-        for ((p, label), (id, dds)) in want.iter().filter(|(k, _)| k.1 == mode) {
-            if self.tex_sent.get(&(p.clone(), *label)) == Some(id) {
+        for (p, label, id, dds) in want.iter().filter(|w| w.1 == mode) {
+            let sent = self.tex_sent.get(&(p.clone(), *label));
+            if sent == Some(id) {
                 continue;
             }
-            let is_new = !self.tex_sent.contains_key(&(p.clone(), *label));
+            let is_new = sent.is_none();
             if !self
                 .v3
-                .swap_texture(p.clone(), dds.clone(), variant_of(*label))
+                .swap_texture(p.clone(), Arc::clone(dds), variant_of(*label))
             {
                 return false;
             }
@@ -2707,7 +2722,7 @@ impl SetPreview {
                 flip.insert(p.clone());
             }
         }
-        for ((p, label), (id, dds)) in want.iter().filter(|(k, _)| k.1 == other) {
+        for (p, label, id, dds) in want.iter().filter(|w| w.1 == other) {
             if !self.tex_sent.contains_key(&(p.clone(), mode))
                 || self.tex_sent.get(&(p.clone(), *label)) == Some(id)
             {
@@ -2716,7 +2731,7 @@ impl SetPreview {
             // Not required: refused now, tried again on the next frame.
             if self
                 .v3
-                .swap_texture(p.clone(), dds.clone(), variant_of(*label))
+                .swap_texture(p.clone(), Arc::clone(dds), variant_of(*label))
             {
                 self.tex_sent.insert((p.clone(), *label), *id);
             }
@@ -2729,7 +2744,7 @@ impl SetPreview {
                 self.tex_sent.remove(&key);
             }
         }
-        for p in paths {
+        for p in owners.into_keys().map(str::to_owned) {
             if !self.tex_sent.contains_key(&(p.clone(), mode)) {
                 continue;
             }
@@ -3144,7 +3159,7 @@ mod tests {
         })
     }
 
-    fn loaded(materials: Vec<MaterialState>) -> Arc<LoadedNif> {
+    fn loaded(id: i64, materials: Vec<MaterialState>) -> Arc<LoadedNif> {
         let shapes = materials
             .into_iter()
             .enumerate()
@@ -3157,7 +3172,7 @@ mod tests {
             })
             .collect();
         Arc::new(LoadedNif {
-            load_copy_id: 1,
+            load_copy_id: id,
             nif_path: r"meshes\x\rock.nif".into(),
             parsed: ParsedNif {
                 shapes,
@@ -3194,15 +3209,19 @@ mod tests {
             prefix: None,
             members: vec![slot.clone()],
         });
-        s.candidates = Candidates::Ready(vec![Candidate {
-            load_copy_id: 1,
-            copy_id: 1,
-            nif_path: r"meshes\x\rock.nif".into(),
+        let candidate = |id, nif_path: &str| Candidate {
+            load_copy_id: id,
+            copy_id: id,
+            nif_path: nif_path.into(),
             origin: "m".into(),
             le_mesh: false,
             derived: false,
             shapes: vec![],
-        }]);
+        };
+        s.candidates = Candidates::Ready(vec![
+            candidate(1, r"meshes\x\rock.nif"),
+            candidate(2, r"meshes\x\boulder.nif"),
+        ]);
         s.enc.members.insert(
             SlotKind::Normal,
             Member {
@@ -3220,7 +3239,7 @@ mod tests {
                 alt_err: false,
             },
         );
-        s.nif = Some(loaded(materials));
+        s.nif = Some(loaded(1, materials));
         s.push_scene();
         s
     }
@@ -3368,13 +3387,14 @@ mod tests {
                 (s, cmds)
             };
             let (mut s, _cmds) = start(pbr());
-            s.nif = Some(loaded(vec![shape(0, MSN, SLSF2_TRUE_PBR)]));
-            s.choose(MeshChoice::Nif(1));
+            s.nif = Some(loaded(2, vec![shape(0, MSN, SLSF2_TRUE_PBR)]));
+            s.choose(MeshChoice::Nif(2));
             poll(&mut s);
+            assert_eq!(s.on_screen, Some(Shown::Nif(2)), "premise");
             assert_eq!(served(&s), STORED[i], "another mesh, {mode:?}");
             // A material change that names the same paths, so no new slot pushes the scene.
             let (mut s, _cmds) = start(pbr());
-            s.nif = Some(loaded(vec![shape(0, MSN, SLSF2_TRUE_PBR)]));
+            s.nif = Some(loaded(1, vec![shape(0, MSN, SLSF2_TRUE_PBR)]));
             s.apply_materials();
             poll(&mut s);
             assert_eq!(served(&s), STORED[i], "a material change, {mode:?}");
@@ -3422,21 +3442,82 @@ mod tests {
         assert_eq!(served(&s), 11);
     }
 
-    /// The A/B flip on a loaded scene sends the other mode's rebuilt bytes; what the scene holds is not sent again.
-    #[test]
-    fn a_flip_on_a_loaded_scene_swaps_in_the_rebuilt_copy() {
-        let mut s = on_mesh(true, vec![shape(0, 0, SLSF2_TRUE_PBR)]);
-        let cmds = load(&mut s);
-        assert!(s.sync_textures());
-        assert_eq!(cmds.try_iter().count(), 0, "the scene holds these bytes");
-        s.set_mode(PreviewMode::Source);
-        let sent: Vec<Vec<u8>> = cmds
-            .try_iter()
+    /// A typed `slot4` that names the normal's own output: the Height member serves `N` too, has only stored copies
+    /// (30 and 40) and comes after the normal.
+    fn add_height(s: &mut SetPreview) {
+        let stored = |id| {
+            let mut e = Arc::into_inner(encoded(id)).unwrap();
+            e.rebuilt = None;
+            Arc::new(e)
+        };
+        let normal = &s.enc.members[&SlotKind::Normal];
+        let height = Member {
+            slot: MemberSlot {
+                kind: SlotKind::Height,
+                ..normal.slot.clone()
+            },
+            state: EncState::Fresh(stored(30)),
+            source: normal.source.clone(),
+            due: None,
+            token: 0,
+            cap: normal.cap,
+            mode: normal.mode,
+            cancel: None,
+            alt: Some(stored(40)),
+            alt_token: 0,
+            alt_cancel: None,
+            alt_err: false,
+        };
+        s.enc.members.insert(SlotKind::Height, height);
+        s.push_scene();
+    }
+
+    /// The bytes sent for `N` since the last call.
+    fn swapped(cmds: &Receiver<V3Cmd>) -> Vec<Vec<u8>> {
+        cmds.try_iter()
             .filter_map(|c| match c {
                 V3Cmd::SwapTexture { path, bytes, .. } if path == N => Some(bytes.to_vec()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(sent, [vec![21]]);
+            .collect()
+    }
+
+    /// The A/B flip on a loaded scene sends the other mode's rebuilt bytes; what the scene holds is not sent again. The
+    /// same with a second slot that names the normal's output (review 8-1).
+    #[test]
+    fn a_flip_on_a_loaded_scene_swaps_in_the_rebuilt_copy() {
+        for second_slot in [false, true] {
+            let mut s = on_mesh(true, vec![shape(0, 0, SLSF2_TRUE_PBR)]);
+            if second_slot {
+                add_height(&mut s);
+            }
+            assert_eq!(served(&s), REBUILT[0], "second slot: {second_slot}");
+            let cmds = load(&mut s);
+            assert!(s.sync_textures());
+            assert_eq!(
+                swapped(&cmds),
+                Vec::<Vec<u8>>::new(),
+                "the scene holds these"
+            );
+            s.set_mode(PreviewMode::Source);
+            assert_eq!(swapped(&cmds), [vec![21]], "second slot: {second_slot}");
+            // The normal encodes again while the other slot's copy is done: the old picture stays.
+            let normal = s.enc.members.get_mut(&SlotKind::Normal).unwrap();
+            normal.state = EncState::Stale(normal.state.shown().cloned());
+            assert!(s.sync_textures());
+            assert_eq!(swapped(&cmds), Vec::<Vec<u8>>::new(), "nothing new to show");
+        }
+    }
+
+    /// Where the path is served as stored, the later slot wins it, as before.
+    #[test]
+    fn a_shared_path_served_as_stored_goes_to_the_later_slot() {
+        let mut s = on_mesh(true, vec![shape(0, MSN, SLSF2_TRUE_PBR)]);
+        add_height(&mut s);
+        assert_eq!(served(&s), 30);
+        let cmds = load(&mut s);
+        assert!(s.sync_textures());
+        s.set_mode(PreviewMode::Source);
+        assert_eq!(swapped(&cmds), [vec![40]]);
     }
 }
