@@ -364,3 +364,39 @@ fn a_fill_dialog_whose_list_changed_shows_it_before_it_writes() {
     idle(&mut h.state_mut().0);
     assert_eq!(normal(&h.state().0).as_deref(), Some("a/wall_n.png"));
 }
+
+/// Review 9a-7: the dialog opens while its one file is already on its way into the set. Once that lands nothing is left,
+/// so Fill says so and offers only OK.
+#[test]
+fn a_fill_dialog_whose_list_emptied_only_closes() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("textures/a");
+    colour(&a.join("wall.png"), 90);
+    flat(&a.join("wall_n.png"));
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.remove_member(SET, "a/wall_n.png").unwrap();
+    idle(&mut m);
+    assert_eq!(
+        m.drop_choice("a/wall_n.png", SET, DropChoice::Move),
+        DropOutcome::Joined
+    );
+    assert!(m.full_plan_pending(), "premise: no plan in between");
+    let mut h = harness(m);
+    open(&mut h);
+    assert!(
+        matches!(&h.state().1.drops.pending, Some(Pending::FillNames { rows, .. }) if rows.len() == 1),
+        "premise"
+    );
+    idle(&mut h.state_mut().0);
+    let before = h.state().0.sets_doc.as_ref().unwrap().text();
+    h.key_press(eframe::egui::Key::Enter);
+    h.run();
+    h.get_by_label("Nothing is left to fill. No other file in a/wall's folder has its base name and a suffix Tessalith knows.");
+    assert!(h.query_by_label("Fill").is_none());
+    assert!(h.query_by_label("Cancel").is_none());
+    h.get_by_label("OK").click();
+    h.run();
+    assert!(h.state().1.drops.pending.is_none());
+    assert_eq!(h.state().0.sets_doc.as_ref().unwrap().text(), before);
+}

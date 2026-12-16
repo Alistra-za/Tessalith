@@ -2720,9 +2720,7 @@ pub fn draw(
             Act::FillNames(set) => {
                 let rows = fill_proposals(model, &set);
                 st.pending = Some(if rows.is_empty() {
-                    Pending::Refused(format!(
-                        "No other file in {set}'s folder has its base name and a suffix Tessalith knows."
-                    ))
+                    Pending::Refused(no_proposals(&set))
                 } else {
                     Pending::FillNames {
                         set,
@@ -4387,6 +4385,11 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
     };
 }
 
+/// Why Fill from names has nothing to offer set `set`.
+fn no_proposals(set: &str) -> String {
+    format!("No other file in {set}'s folder has its base name and a suffix Tessalith knows.")
+}
+
 /// What Fill from names says when Fill found other rows than it had shown.
 const FILL_CHANGED: &str =
     "The list changed while this was open. Check the unticked rows, then Fill again.";
@@ -4394,7 +4397,7 @@ const FILL_CHANGED: &str =
 /// Item 18: Fill from names. A row per file with its slot; a filled slot says what it replaces and a blocked row
 /// (a locked slot) cannot be ticked. Esc or Cancel closes, Enter or Fill applies the ticked rows as one step. Ticks
 /// are typed state, so a click outside does nothing (AG11). Fill writes only what the dialog showed: a plan can land under
-/// it, and then the new rows are shown, each changed one unticked.
+/// it, and then the new rows are shown, each changed one unticked, or a refusal when none is left.
 fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let Some(Pending::FillNames {
         set,
@@ -4449,6 +4452,11 @@ fn fill_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     }
     if clicked == Some(1) || keys.enter {
         let now = fill_proposals(model, set);
+        if now.is_empty() {
+            let why = format!("Nothing is left to fill. {}", no_proposals(set));
+            st.pending = Some(Pending::Refused(why));
+            return;
+        }
         if now != *rows {
             *ticks = now
                 .iter()
