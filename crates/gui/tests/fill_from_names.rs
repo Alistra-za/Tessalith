@@ -171,6 +171,7 @@ fn open(h: &mut Harness<'static, (AppModel, State)>) {
         set: SET.into(),
         ticks: vec![true; p.len()],
         rows: p,
+        changed: false,
     });
     h.run();
     h.run();
@@ -204,39 +205,51 @@ fn the_dialog_lists_rows_esc_cancels_and_enter_applies() {
     assert!(!mem.contains(&"a/wall_g.png".to_string()));
 }
 
-/// Note PB9: a/wall shares its normal from a/brick, whose file is on its way there. Filling a/wall before that plan
-/// lands would leave the line beside the new file, so it waits; then the line fills the slot, and the fill replaces it.
-#[test]
-fn fill_from_names_waits_while_the_lender_gains_a_file() {
-    use sdc_gui::model::sets::{DropChoice, DropOutcome, SlotFill};
-    let d = tempfile::tempdir().unwrap();
-    let a = d.path().join("textures/a");
+/// a/wall shares its normal from a/brick, whose own normal is on its way there: that plan is still out, so a/wall's
+/// slot looks empty.
+fn the_lender_gains_a_file(dir: &std::path::Path) -> AppModel {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let a = dir.join("textures/a");
     for n in ["wall", "brick"] {
         colour(&a.join(format!("{n}.png")), 90);
         flat(&a.join(format!("{n}_n.png")));
     }
-    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
     m.remove_member(SET, "a/wall_n.png").unwrap();
     idle(&mut m);
+    if members(&m).contains(&"a/wall_g.png".to_string()) {
+        m.remove_member(SET, "a/wall_g.png").unwrap();
+        idle(&mut m);
+    }
     m.remove_member("a/brick", "a/brick_n.png").unwrap();
     m.edit_docs("t", None, true, |_, s| {
         s.set_borrow(SET, 2, Some("a/brick"))
     });
     idle(&mut m);
-    let normal = |m: &AppModel| {
-        let views = set_views(m);
-        let v = views.iter().find(|v| v.id == SET).unwrap();
-        v.slots
-            .get(&SlotKind::Normal)
-            .and_then(SlotFill::item)
-            .map(str::to_string)
-    };
     assert_eq!(normal(&m), None, "premise: the lender has no normal");
     assert_eq!(
         m.drop_choice("a/brick_n.png", "a/brick", DropChoice::Move),
         DropOutcome::Joined
     );
     assert!(m.full_plan_pending(), "premise: no plan in between");
+    m
+}
+
+/// The normal a/wall shows.
+fn normal(m: &AppModel) -> Option<String> {
+    let views = set_views(m);
+    let v = views.iter().find(|v| v.id == SET).unwrap();
+    let fill = v.slots.get(&SlotKind::Normal);
+    fill.and_then(sdc_gui::model::sets::SlotFill::item)
+        .map(str::to_string)
+}
+
+/// Note PB9: filling a/wall before that plan lands would leave the line beside the new file, so it waits; then the line
+/// fills the slot, and the fill replaces it.
+#[test]
+fn fill_from_names_waits_while_the_lender_gains_a_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = the_lender_gains_a_file(d.path());
     let before = m.sets_doc.as_ref().unwrap().text();
     let fill = |m: &mut AppModel| m.fill_from_names(SET, &["a/wall_n.png".into()]);
     assert_eq!(
@@ -249,4 +262,105 @@ fn fill_from_names_waits_while_the_lender_gains_a_file() {
     assert_eq!(fill(&mut m), Ok(1));
     idle(&mut m);
     assert_eq!(normal(&m).as_deref(), Some("a/wall_n.png"));
+}
+
+/// Review 9a-1: the same setup, with another set's normal duplicated into a/wall. The slot looks empty, so Duplicate
+/// would not ask Replace and the line would cover the copy once the lender has its file: it waits, and copies nothing.
+#[test]
+fn a_duplicate_into_a_sharing_slot_waits_while_the_lender_gains_a_file() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome, SlotFill};
+    let d = tempfile::tempdir().unwrap();
+    flat(&d.path().join("textures/a/plank_n.png"));
+    let mut m = the_lender_gains_a_file(d.path());
+    let files = || {
+        let mut f: Vec<_> = std::fs::read_dir(d.path().join("textures/a"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        f.sort();
+        f
+    };
+    let before = (m.sets_doc.as_ref().unwrap().text(), files());
+    let duplicate = |m: &mut AppModel| m.drop_choice("a/plank_n.png", SET, DropChoice::Duplicate);
+    assert_eq!(
+        duplicate(&mut m),
+        DropOutcome::Refused("Tessalith is still planning. Try again in a moment.".into())
+    );
+    assert_eq!((m.sets_doc.as_ref().unwrap().text(), files()), before);
+    idle(&mut m);
+    assert_eq!(
+        duplicate(&mut m),
+        DropOutcome::AskReplace {
+            kind: SlotKind::Normal,
+            existing: SlotFill::Borrowed {
+                from: "a/brick".into(),
+                item: "a/brick_n.png".into()
+            }
+        }
+    );
+}
+
+/// Review 9a-4: the dialog opens while the lender's plan is out, so its row replaces nothing. The plan lands under it.
+/// Fill then writes nothing: the rows are drawn again, the changed one unticked and the other tick kept, with a line
+/// that says so. The next Fill applies what the dialog shows.
+#[test]
+fn a_fill_dialog_whose_list_changed_shows_it_before_it_writes() {
+    const CHANGED: &str =
+        "The list changed while this was open. Check the unticked rows, then Fill again.";
+    let d = tempfile::tempdir().unwrap();
+    colour(&d.path().join("textures/a/wall_g.png"), 90);
+    let mut h = harness(the_lender_gains_a_file(d.path()));
+    let ticks = |h: &Harness<'static, (AppModel, State)>| match &h.state().1.drops.pending {
+        Some(Pending::FillNames { rows, ticks, .. }) => rows
+            .iter()
+            .zip(ticks)
+            .map(|(r, t)| (r.name.clone(), r.replaces.clone(), *t))
+            .collect::<Vec<_>>(),
+        p => panic!("{p:?}"),
+    };
+    open(&mut h);
+    let row = |name: &str, replaces: Option<&str>, tick| {
+        (name.to_string(), replaces.map(str::to_string), tick)
+    };
+    assert_eq!(
+        ticks(&h),
+        [row("wall_g.png", None, true), row("wall_n.png", None, true)],
+        "premise"
+    );
+    idle(&mut h.state_mut().0);
+    assert_eq!(normal(&h.state().0).as_deref(), Some("a/brick_n.png"));
+    let before = h.state().0.sets_doc.as_ref().unwrap().text();
+    h.key_press(eframe::egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().0.sets_doc.as_ref().unwrap().text(), before);
+    h.get_by_label(CHANGED);
+    h.get_by_label_contains("replaces brick_n.png");
+    let shown = [
+        row("wall_g.png", None, true),
+        row("wall_n.png", Some("brick_n.png"), false),
+    ];
+    assert_eq!(ticks(&h), shown);
+    let tick_all_and_fill = |h: &mut Harness<'static, (AppModel, State)>| {
+        if let Some(Pending::FillNames { ticks, .. }) = &mut h.state_mut().1.drops.pending {
+            ticks.fill(true);
+        }
+        h.run();
+        h.key_press(eframe::egui::Key::Enter);
+        h.run();
+    };
+    // a/wall owns the file it shared: the row reads the same, but Fill would now take the file out of the set.
+    let m = &mut h.state_mut().0;
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow(SET, 2, None);
+        s.add_member(SET, "a/brick_n.png");
+    });
+    idle(m);
+    let before = m.sets_doc.as_ref().unwrap().text();
+    tick_all_and_fill(&mut h);
+    assert_eq!(h.state().0.sets_doc.as_ref().unwrap().text(), before);
+    assert_eq!(ticks(&h), shown);
+    tick_all_and_fill(&mut h);
+    assert!(h.state().1.drops.pending.is_none());
+    idle(&mut h.state_mut().0);
+    assert_eq!(normal(&h.state().0).as_deref(), Some("a/wall_n.png"));
 }

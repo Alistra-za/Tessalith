@@ -1345,7 +1345,15 @@ fn click_replace(h: &mut H, copy: &str) {
         .click();
     h.run();
     idle(&mut h.state_mut().0);
-    assert_eq!(h.state().1.drops.pending, None);
+}
+
+/// Review 9a-3: a refused share stays on screen until it is read; a plan's status text cannot cover it.
+fn refused_in_the_dialog(h: &H, why: &str) {
+    assert_eq!(
+        h.state().1.drops.pending,
+        Some(Pending::Refused(why.into()))
+    );
+    h.get_by_label("Can't do that");
 }
 
 /// Note JW4 (spec A6, "Replace still asks"): a shared chip dropped on a card whose slot is filled opens Replace in the
@@ -1439,15 +1447,13 @@ fn replacing_before_the_source_move_lands_keeps_both_documents_and_undo() {
     h.get_by_role_and_label(Role::Button, &format!("Replace {name}"))
         .click();
     h.run();
-    assert_eq!(h.state().1.drops.pending, None);
+    let why = "Tessalith is still planning. Try again in a moment.";
+    refused_in_the_dialog(&h, why);
     let m = &mut h.state_mut().0;
     assert!(m.full_plan_pending(), "the harness has not polled the move");
     assert_eq!(
         (m.status_line.as_str(), documents(m)),
-        (
-            "Tessalith is still planning. Try again in a moment.",
-            before.clone()
-        )
+        (why, before.clone())
     );
     assert_eq!(
         m.drop_borrow(&normal, ROCK, &other),
@@ -1500,7 +1506,7 @@ fn retyping_the_shared_normal_to_height_while_replace_is_open_keeps_both_slots()
     h.get_by_role_and_label(Role::Button, &format!("Replace {path}"))
         .click();
     h.run();
-    assert_eq!(h.state().1.drops.pending, None);
+    refused_in_the_dialog(&h, "The destination slot changed. Drag the chip again.");
     assert_eq!(
         (h.state().0.status_line.as_str(), documents(&h.state().0)),
         ("The destination slot changed. Drag the chip again.", before)
@@ -1944,6 +1950,7 @@ fn a_borrow_replace_click_refuses_a_now_owned_file() {
     assert_eq!(normal_fill(&h.state().0, recipient), own);
     let before = documents(&h.state().0);
     click_replace(&mut h, &copy);
+    refused_in_the_dialog(&h, "The destination slot changed. Drag the chip again.");
     assert_eq!(
         h.state().0.status_line,
         "The destination slot changed. Drag the chip again."
@@ -1998,11 +2005,9 @@ fn a_borrow_drop_uses_the_keyless_cards_document_id() {
     h.run();
     let before = documents(&h.state().0);
     drag_normal(&mut h, leaf, other, egui::Modifiers::NONE);
-    assert_eq!(h.state().1.drops.pending, None);
-    assert_eq!(
-        h.state().0.status_line,
-        format!("{other}'s Normal _n is linked to {path}: Unlink it first.")
-    );
+    let why = format!("{other}'s Normal _n is linked to {path}: Unlink it first.");
+    refused_in_the_dialog(&h, &why);
+    assert_eq!(h.state().0.status_line, why);
     assert_eq!(documents(&h.state().0), before);
 }
 
@@ -3178,5 +3183,43 @@ fn a_copy_error_keeps_the_remembered_answer_and_shows_the_reason() {
         matches!(&h.state().1.drops.pending, Some(Pending::Refused(why)) if why.starts_with("could not copy"))
     );
     assert_eq!(h.state().1.drops.last_choice, Some(DropChoice::Duplicate));
+    assert_eq!(documents(&h.state().0), before);
+}
+
+/// Review 9a-3: the app polls before it draws, so a plan can land between a refused chip drop and the next frame and
+/// put its own text in the status line. The refusal is still on screen.
+#[test]
+fn a_refused_chip_drop_outlives_the_plan_that_lands_next() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, leaf, normal, _, _) = filled_normal(d.path());
+    let mut m = m;
+    m.edit_docs("Create recipient", None, true, |_, s| {
+        s.create_set("landscape/recipient")
+    });
+    idle(&mut m);
+    let mut h = harness(m);
+    h.run();
+    h.state_mut().0.hold_plan_results = true;
+    h.state_mut()
+        .0
+        .edit_docs("Move the source", None, true, |_, s| {
+            s.create_set("landscape/new_lender");
+            s.add_member("landscape/new_lender", &normal);
+        });
+    h.run();
+    let before = documents(&h.state().0);
+    drag_normal(&mut h, &leaf, "landscape/recipient", egui::Modifiers::NONE);
+    let m = &mut h.state_mut().0;
+    assert!(m.full_plan_pending(), "premise");
+    m.hold_plan_results = false;
+    m.replan();
+    idle(m);
+    let why = "Tessalith is still planning. Try again in a moment.";
+    assert_ne!(
+        m.status_line, why,
+        "premise: the plan wrote the status line"
+    );
+    h.run();
+    refused_in_the_dialog(&h, why);
     assert_eq!(documents(&h.state().0), before);
 }

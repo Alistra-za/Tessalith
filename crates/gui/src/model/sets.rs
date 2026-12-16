@@ -4147,9 +4147,20 @@ impl AppModel {
             DropChoice::Move => self.share_wait()?,
             // The line it writes names the file's set, and the last plan says which that is.
             DropChoice::Share => self.landed_wait()?,
-            DropChoice::Duplicate => {}
+            // A slot with a borrow line can look empty until its lender's file lands; the line would then cover the copy.
+            DropChoice::Duplicate => {
+                let n = slot.and_then(SlotKind::slot_number);
+                if n.is_some_and(|n| self.borrow_line(&target.id, n).is_some()) {
+                    self.landed_wait()?;
+                }
+            }
         }
         let from = self.set_of_item(item).map(|f| f.id);
+        // Asked again here: the file can join `target` while the dialog is open, and a Replace would then take it out.
+        if from.as_deref().is_some_and(|f| same_id(f, &target.id)) {
+            let name = self.item(item).map_or(item, |i| i.name.as_str());
+            return Err(format!("{name} is already in {}", target.id));
+        }
         let share_from = (choice == DropChoice::Share)
             .then_some(from.as_deref())
             .flatten();
@@ -5616,6 +5627,8 @@ pub struct FillProposal {
     pub slot: SlotKind,
     /// The file name of what fills that slot now.
     pub replaces: Option<String>,
+    /// What fills it: two files, or an own and a shared one, can have the same name.
+    pub occupant: Option<SlotFill>,
     /// Why the row cannot be ticked: "locked" for a locked slot, else the move's own refusal.
     pub blocked: Option<String>,
 }
@@ -5662,7 +5675,8 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         .into_iter()
         .filter_map(|i| {
             let slot = slot_of(i)?;
-            let replaces = v.slots.get(&slot).and_then(SlotFill::item).map(name_of);
+            let occupant = v.slots.get(&slot).cloned();
+            let replaces = occupant.as_ref().and_then(SlotFill::item).map(name_of);
             let blocked = if slot.slot_number().is_some_and(|n| v.locks.contains(&n)) {
                 Some("locked".to_string())
             } else if !taken.insert(slot) {
@@ -5683,6 +5697,7 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
                 name: i.name.clone(),
                 slot,
                 replaces,
+                occupant,
                 blocked,
             })
         })

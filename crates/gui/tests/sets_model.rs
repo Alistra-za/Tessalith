@@ -5995,6 +5995,15 @@ fn moves_in_a_project_without_shared_slots_do_not_wait() {
     }
 }
 
+/// Set `id` shows its own file `item` as its normal.
+fn owns(m: &sdc_gui::model::AppModel, id: &str, item: &str) {
+    assert_eq!(
+        view(&set_views(m), id).slots.get(&SlotKind::Normal),
+        Some(&SlotFill::Own { item: item.into() }),
+        "{id}"
+    );
+}
+
 /// Note PB9: no plan is out and none is coming, although the inputs differ from the last plan's. Every edit of a shared
 /// slot goes through: a wait would never end.
 #[test]
@@ -6029,12 +6038,23 @@ fn an_idle_project_never_waits() {
     let (mut m, normal, _) = idle_unsettled(d.path(), false);
     let (_, to_odd) = TAKE_OUTS[0];
     refused.extend(to_odd(&mut m, "", &normal).map(|why| ("move", why)));
+    idle(&mut m);
+    owns(&m, "landscape/odd", &normal);
+    reads_rock02(&m, "landscape/leaf");
 
     let d = tempfile::tempdir().unwrap();
     let (mut m, normal, _) = idle_unsettled(d.path(), true);
-    if let DropOutcome::Refused(why) = m.drop_choice(&normal, "landscape/leaf", DropChoice::Share) {
-        refused.push(("share", why));
+    match m.drop_choice(&normal, "landscape/leaf", DropChoice::Share) {
+        DropOutcome::Joined => {}
+        DropOutcome::Refused(why) => refused.push(("share", why)),
+        other => panic!("{other:?}"),
     }
+    idle(&mut m);
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 2).as_deref(),
+        Some("landscape/rock01")
+    );
+    assert_eq!(normal_of(&m, "landscape/leaf"), Some(normal));
 
     let d = tempfile::tempdir().unwrap();
     let (mut m, normal, n02) = idle_unsettled(d.path(), false);
@@ -6052,6 +6072,13 @@ fn an_idle_project_never_waits() {
         &own,
     );
     refused.extend(done.err().map(|why| ("replace", why)));
+    idle(&mut m);
+    owns(&m, "landscape/rock02", &normal);
+    assert_ne!(
+        m.set_of_item_probe(&n02).map(|v| v.id).as_deref(),
+        Some("landscape/rock02"),
+        "the old normal left"
+    );
 
     let d = tempfile::tempdir().unwrap();
     let (mut m, _, n02) = idle_unsettled(d.path(), false);
@@ -6062,6 +6089,12 @@ fn an_idle_project_never_waits() {
         Err(why) => refused.push(("drag", why)),
     }
     assert!(refused.is_empty(), "{refused:?}");
+    idle(&mut m);
+    assert_eq!(
+        borrow_of(&m, "landscape/odd", 2).as_deref(),
+        Some("landscape/rock02")
+    );
+    reads_rock02(&m, "landscape/odd");
 
     // The sets themselves changed since the last plan: the drag plans first, and works after it.
     let d = tempfile::tempdir().unwrap();
@@ -6139,4 +6172,43 @@ fn a_refused_delete_says_so() {
     assert_eq!(m.remove_missing(gone, &Missing::NoFilesLeft), Ok(()));
     idle(&mut m);
     assert!(set_views(&m).iter().all(|v| v.id != gone));
+}
+
+/// Review 9a-2: rock01's normal moves into odd, and the choice for the same drag is answered once that plan has
+/// landed. odd owns the file by then, so no answer takes it out again.
+#[test]
+fn a_choice_for_a_file_already_in_the_set_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), false, true);
+    let normal = key_of(&m, "rock01_normal.png");
+    let (_, to_odd) = TAKE_OUTS[0];
+    assert_eq!(to_odd(&mut m, "", &normal), None);
+    assert_eq!(
+        m.drop_on_set(&normal, "landscape/odd"),
+        DropOutcome::AskChoice {
+            from: "landscape/rock01".into()
+        },
+        "premise: the cards still show the old owner"
+    );
+    idle(&mut m);
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let why = "rock01_normal.png is already in landscape/odd";
+    let own = SlotFill::Own {
+        item: normal.clone(),
+    };
+    for choice in [DropChoice::Move, DropChoice::Share, DropChoice::Duplicate] {
+        assert_eq!(
+            m.choice_refused(&normal, "landscape/odd", choice)
+                .as_deref(),
+            Some(why),
+            "{choice:?}"
+        );
+        assert_eq!(
+            m.drop_replace(&normal, "landscape/odd", choice, SlotKind::Normal, &own),
+            Err(why.into()),
+            "{choice:?}"
+        );
+    }
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    owns(&m, "landscape/odd", &normal);
 }
