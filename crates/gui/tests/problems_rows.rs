@@ -1084,7 +1084,8 @@ fn a_read_only_project_offers_no_removal() {
     }
 }
 
-/// The plan messages parked by `hold_plan_results`: (partials, full plans).
+/// The plan messages parked by `hold_plan_results`, once this edit's partial and full plan are there: (partials, the
+/// rest). An older edit's partial can land late, after `wait_idle`.
 fn held(
     m: &mut AppModel,
 ) -> (
@@ -1097,11 +1098,13 @@ fn held(
     loop {
         m.poll();
         got.extend(m.take_held());
-        let p = got
+        let partial = got
             .iter()
-            .filter(|x| matches!(x, WorkerMsg::Partial { .. }))
-            .count();
-        if p >= 1 && got.len() > p {
+            .any(|x| matches!(x, WorkerMsg::Partial { seq, .. } if *seq == m.edit_seq));
+        let planned = got.iter().any(
+            |x| matches!(x, WorkerMsg::Planned { generation, .. } if *generation == m.generation()),
+        );
+        if partial && planned {
             return got
                 .into_iter()
                 .partition(|x| matches!(x, WorkerMsg::Partial { .. }));
