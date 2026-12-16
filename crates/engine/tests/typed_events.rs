@@ -66,6 +66,7 @@ fn file_planned_round_trips_as_a_typed_job() {
     {
         assert_eq!(e.schema, 2);
         let text = serde_json::to_string(e).unwrap();
+        assert!(!text.contains("opaque_alpha"), "{text}");
         let back: EngineEvent = serde_json::from_str(&text).unwrap();
         // The planner's opacity fact is not written, so a job read back has it off (Note PC4); the rest is equal.
         let mut read = e.clone();

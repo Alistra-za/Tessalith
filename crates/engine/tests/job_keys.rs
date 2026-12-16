@@ -116,6 +116,7 @@ fn file_planned_keeps_its_job_object_beside_the_job_key() {
     let v = serde_json::to_value(planned).unwrap();
     assert!(v["job"].is_object(), "{v}");
     assert!(v["job_key"].is_string(), "{v}");
+    assert!(v["job"].get("opaque_alpha").is_none(), "{v}");
     // The planner's opacity fact is not written, so a job read back has it off (Note PC4); the rest is equal.
     let mut read = planned.clone();
     let EventKind::FilePlanned { job } = &mut read.kind else {

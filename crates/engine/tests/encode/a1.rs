@@ -1018,6 +1018,16 @@ fn everything_else_keeps_its_encode() {
 
     let c = at_max(PNG, &rgb_map(64, 64), &["subtype=skin_rfaos"]);
     assert_kept("skin_rfaos", &c, Remove, "bc7e-r1-pdm");
+    // The fact is the assembled image's, not that of the opaque stand-in a pack is first planned on.
+    let with_specular = |p: &Path| {
+        pack_sources(p);
+        ImageBuffer::from_fn(64, 64, |x, y| Luma([varying_alpha(x, y)]))
+            .save(p.with_file_name("x_specular.png"))
+            .unwrap()
+    };
+    let c = at_max("textures/a/x_roughness.png", &with_specular, &[]);
+    assert_eq!(c.job.profile.subtype, Subtype::Rmaos);
+    assert_kept("packed, varying specular", &c, Data, "bc7e-r1-pdm");
     let c = at_max(
         "textures/a/x_m.png",
         &rgba_map(64, 64, varying_alpha),

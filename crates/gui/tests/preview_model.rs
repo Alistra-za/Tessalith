@@ -1116,6 +1116,16 @@ fn one_route_everywhere() {
         dds.levels.iter().map(level).collect()
     };
     assert_eq!(payloads(&cli.output), signed, "the CLI");
+    let root = cli.output.ancestors().find(|a| a.join("_sdc").is_dir());
+    let records = engine::manifest::Manifest::at(root.unwrap())
+        .read()
+        .unwrap();
+    let names: Vec<_> = records
+        .iter()
+        .filter(|(key, _)| key.ends_with("c.dds"))
+        .map(|(_, r)| r.raw["encoders"]["bc7e_fixes"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["bc7e-r2-pdm"], "the CLI's record");
     assert_eq!(payloads(&job(&m, A).output), signed, "the GUI's export");
 
     m.apply_bulk_edit(&[A.to_string()], EFFORT, BulkOp::Set(json!("default")));
