@@ -1865,11 +1865,7 @@ fn stores_alpha(p: &Profile) -> bool {
     matches!(
         p.format,
         Format::Bc3 | Format::Bc7 | Format::Rgba8 | Format::Rgba16f
-    ) || (p.bc1_one_bit_alpha()
-        && matches!(
-            p.alpha.policy,
-            AlphaPolicy::Cutout | AlphaPolicy::Blend | AlphaPolicy::CutoutBlend
-        ))
+    ) || (p.bc1_one_bit_alpha() && p.alpha_tested())
 }
 
 /// Spec §4.3 rule 5: content that contradicts the decided sub-type. Reported, never blocking.
@@ -3489,6 +3485,36 @@ pub fn may_retype(ctx: &ResolveCtx, job: &ResolvedJob) -> bool {
 mod tests {
     use super::*;
 
+    /// Pin of existing behaviour: `stores_alpha` for BC1 is 1-bit alpha under `cutout`, `blend` or `cutout_blend`
+    /// (Note FM), whatever way it is spelt, over every policy x `bc1_alpha` x format.
+    #[test]
+    fn stores_alpha_over_the_whole_policy_flag_format_product() {
+        let registry = PresetRegistry::builtin().unwrap();
+        let mut p = registry.base_profile(Target::Cs, Subtype::Diffuse);
+        for policy in [
+            AlphaPolicy::Cutout,
+            AlphaPolicy::CutoutBlend,
+            AlphaPolicy::Blend,
+            AlphaPolicy::Data,
+            AlphaPolicy::Remove,
+        ] {
+            for bc1_alpha in [false, true] {
+                for format in [Format::Bc1, Format::Bc3, Format::Bc5, Format::Rgba8] {
+                    p.alpha.policy = policy;
+                    p.encoder.bc1_alpha = bc1_alpha;
+                    p.format = format;
+                    let want = matches!(format, Format::Bc3 | Format::Rgba8)
+                        || (format == Format::Bc1
+                            && bc1_alpha
+                            && matches!(
+                                policy,
+                                AlphaPolicy::Cutout | AlphaPolicy::Blend | AlphaPolicy::CutoutBlend
+                            ));
+                    assert_eq!(stores_alpha(&p), want, "{policy:?} {bc1_alpha} {format:?}");
+                }
+            }
+        }
+    }
     /// Note PC4: each lane `channels.swizzle` can write to alpha, judged by its exact values, and by the stored ones for
     /// an EXR read straight. Catches another lane read, only one end of the range read, and 255 taken as a code.
     #[test]
