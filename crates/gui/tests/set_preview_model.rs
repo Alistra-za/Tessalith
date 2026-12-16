@@ -3029,6 +3029,7 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
         for mode in [PreviewMode::Source, PreviewMode::Encoded] {
             t.s.set_mode(mode);
             settled(&mut t, &path, &mut drawn);
+            assert_eq!(drawn.active, variant_of(mode), "the first {mode:?}");
         }
         for (format, rebuilt) in [
             (Format::Bc5, true),
