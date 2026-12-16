@@ -883,6 +883,9 @@ fn do_copies(
                     continue;
                 }
             };
+        // Note PC5: a program holding the file open for writing leaves the proof without a stamp. The one read before the
+        // proof is the recorded one, and a write after it moves the file's own.
+        let stamp = stamp.or(dest_stamp.filter(|_| refresh && kind == Written::Adopted));
         let mut raw = c.twin.raw.clone();
         let fields = raw
             .as_object_mut()

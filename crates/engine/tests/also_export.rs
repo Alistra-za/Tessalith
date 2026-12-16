@@ -1360,6 +1360,40 @@ fn a_copy_follows_a_twin_re_encoded_to_the_same_bytes() {
     );
 }
 
+/// Note PC5: a program that holds the copy open for writing, sharing reads, keeps the adoption from reading a stamp. The
+/// refresh keeps the recorded one, which already matches, so the next run has nothing to do and a lower target later
+/// keeps the Max file. Catches a refresh that drops the stamp: it repeats on every run, and the copy is encoded lower.
+#[cfg(windows)]
+#[test]
+fn a_refresh_beside_an_idle_writer_keeps_the_stamp() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let first = timeless(record(&van, CUP).raw);
+    let max = std::fs::read(van.join(CUP)).unwrap();
+    rerecord(&van, CUP, |r| r.encoders.bc7e_patch = None);
+    // std shares reads, writes and deletes.
+    let writer = std::fs::File::options()
+        .write(true)
+        .open(van.join(CUP))
+        .unwrap();
+    also(req.clone(), &sp).0.unwrap();
+    let refreshed = record(&van, CUP).raw;
+    assert_eq!(timeless(refreshed.clone()), first);
+    let s = also(req.clone(), &sp).0.unwrap();
+    assert_eq!(s.copied, 0, "{s:#?}");
+    assert_eq!(record(&van, CUP).raw, refreshed, "nothing left to refresh");
+    drop(writer);
+    req.overrides
+        .push(parse_set("file:**/cup.png.encoder.effort=default").unwrap());
+    let s = also(req, &sp).0.unwrap();
+    let v = phase(&s, Phase::Vanilla);
+    assert_eq!((v.converted, v.kept_lower_target), (0, 1), "{s:#?}");
+    assert!(std::fs::read(van.join(CUP)).unwrap() == max);
+}
+
 /// Note PC5: a copy edited in place is not the bytes its record names, so its record is not refreshed: the file is kept
 /// and listed. Catches a refresh that trusts the stamp.
 #[test]
