@@ -91,6 +91,13 @@ impl AppModel {
     /// Forget the cleanup state: an undo, redo, open or reload restores a state as it was, and a note or pending
     /// cleanup of before no longer applies. Its plan still runs the rule (Note JG3).
     pub(super) fn reset_type_follow(&mut self) {
+        self.reset_cleanup();
+        self.forget_new_sets();
+    }
+
+    /// `reset_type_follow` for a reload of `sdc-project.toml` alone (Note PB6): the type choices are in `sdc.toml`, so the
+    /// settled plan still says which sets they made.
+    pub(super) fn reset_cleanup(&mut self) {
         self.encoding_note = None;
         // Note NC5: so is a preset switch's note of the formats it kept.
         self.pin_note = None;
@@ -98,7 +105,6 @@ impl AppModel {
         self.type_base = None;
         self.type_cause = false;
         self.type_cleaned = false;
-        self.forget_new_sets();
     }
 
     /// A user edit recorded a step and re-plans: a cleanup on its settled plan folds into that step.

@@ -708,3 +708,32 @@ fn reloading_only_the_sets_file_keeps_a_held_preset_pin() {
     let own = m.project.as_ref().unwrap().file_value(LO, "format");
     assert_eq!(own, Some(json!("bc1")));
 }
+
+/// Note PB6: a type choice is in `sdc.toml`, so taking a changed `sdc-project.toml` before its plan lands still says
+/// which set the choice made.
+#[test]
+fn reloading_only_the_sets_file_still_announces_a_new_set() {
+    use sdc_gui::model::messages::EntryAction;
+    const TEETH: &str = "actors/teeth_albedo2.png";
+    let d = tempfile::tempdir().unwrap();
+    support::colour(&d.path().join("textures").join(TEETH), 90);
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.decide(TEETH, sdc_gui::model::Answer::Subtype(Subtype::Diffuse));
+    m.save().unwrap();
+    take_sets_file(&mut m, "[project]\njson_name = \"other\"\n");
+    idle(&mut m);
+    let entry = m
+        .messages
+        .entries()
+        .find(|e| e.text.contains("New set"))
+        .expect("the new set is announced");
+    assert_eq!(
+        entry.text,
+        "teeth_albedo2.png is now Diffuse. New set actors/teeth_albedo2 (1 texture)."
+    );
+    assert!(
+        matches!(&entry.action, Some(EntryAction::ShowSet { id, .. }) if id == "actors/teeth_albedo2"),
+        "{:?}",
+        entry.action
+    );
+}

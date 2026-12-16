@@ -7428,7 +7428,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
-                    self.reset_type_follow();
+                    self.reset_cleanup();
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.history.clear_keeping_switch();
