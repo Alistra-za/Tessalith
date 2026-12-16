@@ -118,7 +118,7 @@ struct bc7e_compress_block_params {
     struct $anon1 m_alpha_settings;
     bool m_endpoint_search;
     bool m_refine_partitions;
-    bool m_unused4;
+    bool m_signed_partitions;
     bool m_unused5;
     float m_flat_tolerance;
     uint32_t m_exact_mask;

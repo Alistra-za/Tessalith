@@ -228,6 +228,7 @@ fn band_tune(p: &Profile) -> Bc7Tune {
         exact_constants: (mask != 0).then_some(mask),
         flat_tolerance: (e.bc7_flat_tolerance == engine::config::Bc7FlatTolerance::Data)
             .then_some(encoders_sys::Bc7FlatTolerance::Data),
+        signed_partitions: false,
     }
 }
 

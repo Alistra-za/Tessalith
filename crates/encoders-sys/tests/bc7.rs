@@ -365,6 +365,7 @@ fn exact_constants_keep_a_flat_channel() {
                 weights: None,
                 flat_tolerance: Some(Bc7FlatTolerance::Data),
                 exact_constants: Some(0b010),
+                signed_partitions: false,
             };
             for target in paths() {
                 let mut out = vec![0u8; blocks.len()];
@@ -1278,6 +1279,7 @@ fn exact_constants_keep_every_masked_channel() {
                     weights: None,
                     flat_tolerance: Some(Bc7FlatTolerance::Data),
                     exact_constants: Some(mask),
+                    signed_partitions: false,
                 };
                 for target in paths() {
                     let mut out = vec![0u8; blocks.len()];
@@ -2508,6 +2510,7 @@ fn weighted_blocks_equal_singleton_tuned_calls() {
                         weights: None,
                         flat_tolerance,
                         exact_constants,
+                        signed_partitions: false,
                     };
                     for target in paths() {
                         let alone: Vec<[u8; 16]> = pool
@@ -2601,6 +2604,7 @@ fn chunked_calls_write_the_whole_batch_bytes() {
         weights: Some([3, 5, 7, 11]),
         flat_tolerance: Some(Bc7FlatTolerance::Data),
         exact_constants: None,
+        signed_partitions: false,
     };
     let mut bad = vec![];
     for level in [Bc7Level::Basic, Bc7Level::Veryslow] {
@@ -2731,4 +2735,321 @@ macro_rules! weighted_range_refused {
 weighted_range_refused! {
     weighted_calls_refuse_zero: 1, 1, 0;
     weighted_calls_refuse_65536: 2, 3, 65536;
+}
+
+/// bc7e-r2's tests run at Max, the level the engine will set the flag at.
+const R2: Bc7Params = Bc7Params {
+    level: Bc7Level::Max,
+    ..U5
+};
+
+const SIGNED: encoders_sys::Bc7Tune = encoders_sys::Bc7Tune {
+    weights: None,
+    flat_tolerance: None,
+    exact_constants: None,
+    signed_partitions: true,
+};
+
+/// An opaque block whose subset `s` of two-subset partition `part` holds the eight colours `lines[s]`, in texel order,
+/// starting over in a subset of more than eight texels.
+fn two_lines(part: usize, lines: [[[i32; 3]; 8]; 2]) -> [[u8; 4]; 16] {
+    let mut next = [0usize; 2];
+    std::array::from_fn(|t| {
+        let s = PARTITION2[part][t] as usize;
+        let c = lines[s][next[s] % 8];
+        next[s] += 1;
+        [c[0] as u8, c[1] as u8, c[2] as u8, 255]
+    })
+}
+
+/// Two lines along which R rises while G falls, each with its own slope, and B stays.
+fn opposed_lines() -> [[[i32; 3]; 8]; 2] {
+    [
+        std::array::from_fn(|k| [10 + 10 * k as i32, 45 - 5 * k as i32, 10]),
+        std::array::from_fn(|k| [140 + 6 * k as i32, 110 - 9 * k as i32, 70]),
+    ]
+}
+
+/// `n` times the covariances R-G, R-B and G-B of `px`, and the ranges of R, G and B.
+fn covariances(px: &[[i32; 3]]) -> ([i32; 3], [i32; 3]) {
+    let sum = |f: &dyn Fn(&[i32; 3]) -> i32| px.iter().map(f).sum::<i32>();
+    let cov = |a: usize, b: usize| {
+        px.len() as i32 * sum(&|p| p[a] * p[b]) - sum(&|p| p[a]) * sum(&|p| p[b])
+    };
+    let range = |c: usize| {
+        let v = px.iter().map(|p| p[c]);
+        v.clone().max().unwrap() - v.min().unwrap()
+    };
+    (
+        [cov(0, 1), cov(0, 2), cov(1, 2)],
+        [range(0), range(1), range(2)],
+    )
+}
+
+/// The covariance with the leader (the widest range, ties to R, then G) of each other channel that varies, over every
+/// subset of every partition that modes 0 to 3 rank.
+fn leader_covariances(block: &[[u8; 4]; 16]) -> Vec<i32> {
+    let mut out = vec![];
+    for (table, subsets) in [(&PARTITION2, 2), (&PARTITION3, 3)] {
+        for part in table {
+            for s in 0..subsets {
+                let px: Vec<[i32; 3]> = (0..16)
+                    .filter(|&t| part[t] == s)
+                    .map(|t| std::array::from_fn(|c| block[t][c].into()))
+                    .collect();
+                let ([rg, rb, gb], [r, g, b]) = covariances(&px);
+                let others = if r >= g && r >= b {
+                    [(g, rg), (b, rb)]
+                } else if g >= b {
+                    [(r, rg), (b, gb)]
+                } else {
+                    [(r, rb), (g, gb)]
+                };
+                out.extend(others.iter().filter(|o| o.0 > 0).map(|o| o.1));
+            }
+        }
+    }
+    out
+}
+
+fn squared_error(out: &[u8; 16], block: &[[u8; 4]; 16]) -> u32 {
+    let d = decode(out);
+    let texels = d.iter().zip(block);
+    texels
+        .flat_map(|(d, s)| (0..3).map(|c| u32::from(d[c].abs_diff(s[c])).pow(2)))
+        .sum()
+}
+
+/// With the flag the block is encoded with partition `part`, without it with another one, on every path: the right
+/// partition reaches the shortlist only when its estimate runs along the expected diagonals.
+fn only_the_flag_finds(part: usize, block: &[[u8; 4]; 16]) {
+    for target in paths() {
+        let on = tuned_block(block, R2, SIGNED, target);
+        let off = tuned_block(block, R2, encoders_sys::Bc7Tune::default(), target);
+        assert_ne!(block_subsets(&off), PARTITION2[part], "{target:?}: off");
+        assert_eq!(block_subsets(&on), PARTITION2[part], "{target:?}: on");
+    }
+}
+
+fn the_flag_changes_nothing(block: &[[u8; 4]; 16]) {
+    for target in paths() {
+        let on = tuned_block(block, R2, SIGNED, target);
+        let off = tuned_block(block, R2, encoders_sys::Bc7Tune::default(), target);
+        assert_eq!(on, off, "{target:?}");
+    }
+}
+
+/// bc7e-r2: where R rises as G falls, the plain estimate's line crosses the subset on the wrong diagonal and the
+/// partition the block was built from is not refined. The signed estimate finds it.
+#[test]
+fn a_signed_estimate_finds_the_opposed_partition() {
+    for part in [13, 26, 35] {
+        let block = two_lines(part, opposed_lines());
+        for target in paths() {
+            let on = tuned_block(&block, R2, SIGNED, target);
+            let off = tuned_block(&block, R2, encoders_sys::Bc7Tune::default(), target);
+            let (e_on, e_off) = (squared_error(&on, &block), squared_error(&off, &block));
+            assert!(
+                e_on < e_off,
+                "partition {part} {target:?}: {e_on} with the flag, {e_off} without"
+            );
+        }
+    }
+}
+
+/// Hand values, with k = 0..7, sum k = 28 and sum k * k = 140. Subset 0 (slopes 10 and -5):
+/// `8 * -50 * 140 + 280 * 140 = -16800`; subset 1 (6 and -9): `8 * -54 * 140 + 168 * 252 = -18144`. R has the wider range
+/// in subset 0, so G's two endpoints swap there; G has it in subset 1, so R's do. Swapping only one of the two would
+/// leave the channel flat on the line.
+#[test]
+fn a_negative_covariance_flips_the_channel() {
+    let lines = opposed_lines();
+    assert_eq!(covariances(&lines[0]), ([-16800, 0, 0], [70, 35, 0]));
+    assert_eq!(covariances(&lines[1]), ([-18144, 0, 0], [42, 63, 0]));
+    only_the_flag_finds(58, &two_lines(58, lines));
+}
+
+/// A covariance of exactly zero keeps today's diagonal. Subset 1 of partition 17 holds texels 1, 2, 3 and 7, whose R and
+/// G both vary: `4 * 60200 - 560 * 430 = 0`. No subset of any partition has a covariance below zero, so no other
+/// candidate may move either.
+#[test]
+fn a_zero_covariance_flips_nothing() {
+    let rg: [[u8; 2]; 16] = [
+        [150, 130],
+        [140, 130],
+        [140, 20],
+        [150, 140],
+        [140, 20],
+        [150, 140],
+        [150, 140],
+        [130, 140],
+        [150, 150],
+        [140, 140],
+        [150, 140],
+        [150, 140],
+        [140, 130],
+        [150, 140],
+        [150, 150],
+        [150, 140],
+    ];
+    let block = rg.map(|[r, g]| [r, g, 60, 255]);
+    let subset = [1, 2, 3, 7].map(|t: usize| [rg[t][0].into(), rg[t][1].into(), 60]);
+    assert_eq!(covariances(&subset), ([0, 0, 0], [20, 120, 0]));
+    let covs = leader_covariances(&block);
+    assert!(covs.iter().all(|&c| c >= 0), "a negative covariance");
+    assert!(covs.contains(&0), "no zero covariance");
+    the_flag_changes_nothing(&block);
+}
+
+/// R, G and B never fall along one curve, so every covariance of every subset is zero or above (Chebyshev's sum
+/// inequality) and today's line is the right one everywhere.
+#[test]
+fn channels_that_rise_together_flip_nothing() {
+    let block: [[u8; 4]; 16] = std::array::from_fn(|t| {
+        let i = (7 * t as i32 + 4) % 16;
+        let (r, g, b) = ((20 * i).min(160), 15 * (i - 5).max(0), 30 * (i - 10).max(0));
+        [10 + r as u8, 10 + g as u8, 10 + b as u8, 255]
+    });
+    let covs = leader_covariances(&block);
+    assert!(covs.iter().all(|&c| c >= 0), "a negative covariance");
+    assert!(covs.iter().any(|&c| c > 0));
+    the_flag_changes_nothing(&block);
+}
+
+/// One eight-colour pattern in both subsets: subset 0 from (10, 10, 10), subset 1 from `base`.
+fn shifted_twice(pattern: [[i32; 3]; 8], base: [i32; 3]) -> [[[i32; 3]; 8]; 2] {
+    [[10; 3], base].map(|b| pattern.map(|p| std::array::from_fn(|c| p[c] + b[c])))
+}
+
+/// R and G tie for the widest range (70) and B is opposed to R alone, so the leader decides: R leads a tie, and B
+/// flips. With G leading nothing would. Hand values: `8 * 10600 - 280 * 240 = 17600` (R-G),
+/// `8 * 3250 - 280 * 140 = -13200` (R-B), `8 * 4300 - 240 * 140 = 800` (G-B).
+#[test]
+fn red_leads_a_tie_with_green() {
+    let pattern = [
+        [0, 20, 35],
+        [10, 0, 20],
+        [20, 50, 30],
+        [30, 40, 25],
+        [40, 0, 10],
+        [50, 10, 5],
+        [60, 50, 0],
+        [70, 70, 15],
+    ];
+    assert_eq!(covariances(&pattern), ([17600, -13200, 800], [70, 70, 35]));
+    only_the_flag_finds(62, &two_lines(62, shifted_twice(pattern, [120, 70, 60])));
+}
+
+/// Signs no line can satisfy: G rises with R and B rises with G, but B falls as R rises. Each channel follows the
+/// leader R alone, so only B flips; compared with the channel before it, B would not. Hand values:
+/// `8 * 5600 - 280 * 150 = 2800` (R-G), `8 * 4300 - 280 * 140 = -4800` (R-B), `8 * 2850 - 150 * 140 = 1800` (G-B).
+#[test]
+fn contradicting_signs_follow_the_leader() {
+    let pattern = [
+        [0, 10, 10],
+        [10, 30, 35],
+        [20, 10, 20],
+        [30, 10, 5],
+        [40, 40, 25],
+        [50, 0, 30],
+        [60, 30, 15],
+        [70, 20, 0],
+    ];
+    assert_eq!(covariances(&pattern), ([2800, -4800, 1800], [70, 40, 35]));
+    only_the_flag_finds(28, &two_lines(28, shifted_twice(pattern, [130, 130, 110])));
+}
+
+/// Mode 7 keeps its own estimate, so a block with alpha writes the same bytes with the flag, also beside opaque blocks
+/// that do change in the same gang.
+#[test]
+fn blocks_with_alpha_ignore_the_flag() {
+    let px: Vec<[u8; 4]> = (0..64)
+        .flat_map(|part| {
+            let opaque = two_lines(part, opposed_lines());
+            let mut alpha = opaque;
+            for (t, c) in alpha.iter_mut().enumerate() {
+                c[3] = 240 - 10 * t as u8;
+            }
+            [alpha, opaque]
+        })
+        .flatten()
+        .collect();
+    for target in paths() {
+        let on = tuned_on(&px, R2, SIGNED, target);
+        let off = tuned_on(&px, R2, encoders_sys::Bc7Tune::default(), target);
+        let mut mode7 = 0;
+        for (i, (on, off)) in on.chunks(16).zip(off.chunks(16)).step_by(2).enumerate() {
+            assert_eq!(on, off, "{target:?}: alpha block {i}");
+            mode7 += usize::from(off[0].trailing_zeros() == 7);
+        }
+        assert!(mode7 > 32, "{target:?}: mode 7 won only {mode7} blocks");
+    }
+}
+
+/// A tune with the flag false writes the plain call's bytes at every level, on blocks the flag would change.
+#[test]
+fn the_flag_off_writes_the_plain_bytes() {
+    let px: Vec<[u8; 4]> = (0..64)
+        .flat_map(|part| two_lines(part, opposed_lines()))
+        .collect();
+    let off = encoders_sys::Bc7Tune {
+        signed_partitions: false,
+        ..SIGNED
+    };
+    for level in LEVELS {
+        for target in paths() {
+            let p = Bc7Params { level, ..U5 };
+            assert!(
+                tuned_on(&px, p, off, target) == raw_on(&px, p, target),
+                "{level:?} {target:?}"
+            );
+        }
+    }
+}
+
+/// The calls that refuse `Bc7Tune::signed_partitions`, even with no block to encode.
+mod the_wrapper_refuses_the_flag {
+    use super::{Bc7Params, R2, SIGNED};
+    use encoders_sys::{bc7e_compress_blocks_tuned, bc7e_compress_blocks_weighted, Bc7Tune};
+
+    fn weights(w: [u32; 4]) {
+        let tune = Bc7Tune {
+            weights: Some(w),
+            ..SIGNED
+        };
+        bc7e_compress_blocks_tuned(&[], &mut [], R2, tune);
+    }
+
+    #[test]
+    #[should_panic(expected = "signed_partitions is linear only")]
+    fn with_perceptual() {
+        let p = Bc7Params {
+            perceptual: true,
+            ..R2
+        };
+        bc7e_compress_blocks_tuned(&[], &mut [], p, SIGNED);
+    }
+
+    #[test]
+    #[should_panic(expected = "signed_partitions needs equal R, G and B weights")]
+    fn with_another_green_weight() {
+        weights([1, 2, 1, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "signed_partitions needs equal R, G and B weights")]
+    fn with_another_blue_weight() {
+        weights([1, 1, 2, 1]);
+    }
+
+    #[test]
+    fn but_not_with_another_alpha_weight() {
+        weights([1, 1, 1, 16]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Bc7Tune::signed_partitions is refused")]
+    fn through_the_weighted_entry() {
+        bc7e_compress_blocks_weighted(&[], &mut [], R2, SIGNED, &[]);
+    }
 }

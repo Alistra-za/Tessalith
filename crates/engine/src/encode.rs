@@ -224,6 +224,7 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
             crate::config::Bc7FlatTolerance::Default => None,
             crate::config::Bc7FlatTolerance::Data => Some(encoders_sys::Bc7FlatTolerance::Data),
         },
+        signed_partitions: false,
     };
     (t != Bc7Tune::default()).then_some(t)
 }
