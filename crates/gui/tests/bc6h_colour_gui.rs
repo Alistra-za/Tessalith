@@ -431,11 +431,8 @@ fn an_open_format_list_is_sorted_by_its_bits_per_pixel() {
     let pair = |f, t| format_option(&format_label(f, t), f);
     let want = |name: &dyn Fn(Format, ColorTag) -> String| {
         [
-            (Format::Bc5, ColorTag::Unorm),
             (Format::Bc6hUf16, ColorTag::NotApplicable),
             (Format::Bc7, ColorTag::Unorm),
-            (Format::R8, ColorTag::Unorm),
-            (Format::Rg8, ColorTag::Unorm),
             (Format::Rgb8, ColorTag::Unorm),
             (Format::Rgba8, ColorTag::Unorm),
             (Format::Rgba16f, ColorTag::NotApplicable),

@@ -1497,6 +1497,48 @@ fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
     assert_eq!(offered(&m), [true, false], "removed all the same");
 }
 
+/// Note PA5: a colour texture's own pickers leave out the formats that keep one or two channels. Every other type keeps
+/// them, and so do the stored format and the list of a profile alone (bulk, Presets).
+#[test]
+fn a_colour_texture_is_not_offered_one_or_two_channels() {
+    use engine::config::Category;
+    use sdc_gui::model::fields::texture_encodings;
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let item = m.item("landscape/rock01.png").unwrap();
+    let reg = PresetRegistry::builtin().unwrap();
+    let (mut colour, mut other) = (0, 0);
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let mut job = item.job.clone().unwrap();
+            job.shader = None;
+            job.profile = reg.base_profile(target, st);
+            let was = job.profile.format;
+            for f in [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8] {
+                let of =
+                    |all: Vec<((Format, ColorTag), String)>| all.iter().any(|((x, _), _)| *x == f);
+                let a = item.analysis.as_deref();
+                let offered = |job: &engine::policy::ResolvedJob| {
+                    of(texture_encodings(target, job, a, false))
+                };
+                job.profile.format = was;
+                if was == f || !of(encoding_options(target, &job.profile)) {
+                    continue;
+                }
+                let keeps = st.category() != Category::Color;
+                *(if keeps { &mut other } else { &mut colour }) += 1;
+                // Note NZ1 and IP3 judge a normal's.
+                if st.category() != Category::Normal {
+                    assert_eq!(offered(&job), keeps, "{target:?} {st:?} {f:?}");
+                }
+                job.profile.format = f;
+                assert!(offered(&job), "{target:?} {st:?}: the stored {f:?}");
+            }
+        }
+    }
+    assert!(colour > 0 && other > 0, "both were met: {colour} {other}");
+}
+
 /// Note NZ1: a `pbr_normal`'s list is a plain normal's plus the two-channel formats, so the pick that retypes is the
 /// only entry the plain type refuses.
 #[test]
