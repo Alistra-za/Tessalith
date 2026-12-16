@@ -2753,15 +2753,10 @@ fn check_profile_with(
     // Complex grass (design §3.5, §3.7, §4; rulings R1, R4, R7, R9).
     if st == Subtype::ComplexGrass {
         // The format and tag half is `encoding_warnings`'s; one CFG-INVALID either way.
-        if !grass_encoding_bad(p.format, p.color.tag)
-            && crate::resize::shrink((a.width, a.height), p.resize, p.resize_floor)
-                != (a.width, a.height)
-        {
-            add(
-                CfgInvalid,
-                "complex_grass is written as BC7 UNORM at its own size (resize would have to run on each half)"
-                    .into(),
-            );
+        if !grass_encoding_bad(p.format, p.color.tag) {
+            if let Some(why) = resize_refusal(p, (a.width, a.height), p.resize) {
+                add(CfgInvalid, why.into());
+            }
         }
         match &a.grass {
             Some(g) if a.is_pot => {
@@ -3361,6 +3356,17 @@ pub fn judge_retype(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
     }
     job.offer.unit_as_pbr_normal = layered_profile_with(ctx, f, Subtype::PbrNormal, false, None)
         .is_ok_and(|l| l.0.mips.normal_base != NormalBase::Keep);
+}
+
+/// Why `resize = mode` is CFG-INVALID on a `src`-sized source under `p`, or `None`: complex grass is never shrunk.
+pub fn resize_refusal(
+    p: &Profile,
+    src: (u32, u32),
+    mode: crate::config::ResizeMode,
+) -> Option<&'static str> {
+    (p.subtype == Subtype::ComplexGrass
+        && crate::resize::shrink(src, mode, p.resize_floor) != src)
+        .then_some("complex_grass is written as BC7 UNORM at its own size (resize would have to run on each half)")
 }
 
 /// Whether `judge_retype` judges `job`, for a caller that builds the facts only then.

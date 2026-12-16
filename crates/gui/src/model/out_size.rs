@@ -257,6 +257,14 @@ impl AppModel {
         Some((e.width, e.height))
     }
 
+    /// Why the engine refuses `resize = mode` on item `key` (`policy::resize_refusal`). With the source size unread it
+    /// is judged as one far over the size floor.
+    pub fn resize_refused(&self, key: &str, mode: ResizeMode) -> Option<&'static str> {
+        let job = self.item(key)?.job.as_ref()?;
+        let src = self.sizes.source_of(job).unwrap_or((u32::MAX, u32::MAX));
+        engine::policy::resize_refusal(&job.profile, src, mode)
+    }
+
     /// The estimate of item `key`, cached by plan revision.
     pub fn size_of(&mut self, key: &str) -> Option<SizeEst> {
         let mut c = std::mem::take(&mut self.sizes);

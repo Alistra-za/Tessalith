@@ -1688,8 +1688,8 @@ fn size_text((w, h): (u32, u32)) -> String {
 }
 
 /// The open size list: every `resize` value with the size it gives here. A value that gives the same size as one above
-/// it stays a choice and says so: the two part again when the source or the size floor changes. The pick, when it is not
-/// the current value.
+/// it stays a choice and says so: the two part again when the source or the size floor changes. A value the engine
+/// refuses is off with its reason. The pick, when it is not the current value.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -1699,6 +1699,11 @@ fn size_options(
     let mut picked = None;
     let mut above: Vec<((u32, u32), &str)> = vec![];
     for (mode, name) in RESIZE_OPTIONS {
+        if let Some(why) = model.resize_refused(key, mode) {
+            let b = egui::Button::selectable(job.profile.resize == mode, name);
+            ui.add_enabled(false, b).on_disabled_hover_text(why);
+            continue;
+        }
         let dims = model.resized_to(key, mode);
         let text = dims.map_or_else(
             || name.to_string(),

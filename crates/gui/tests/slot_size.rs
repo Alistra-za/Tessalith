@@ -323,6 +323,82 @@ fn a_pack_of_unknown_size_lists_plain_labels() {
     }
 }
 
+/// Complex grass is written at its own size: a value that would shrink it is off with the engine's reason and no size,
+/// and None and the reset stay, so a `resize` set elsewhere can be undone here.
+#[test]
+fn complex_grass_lists_only_the_sizes_the_engine_takes() {
+    const GRASS: &str = "plants/g.png";
+    const WHY: &str = "complex_grass is written as BC7 UNORM at its own size (resize would have to run on each half)";
+    let d = tempfile::tempdir().unwrap();
+    crate::complex_grass::grass_png(&d.path().join("textures").join(GRASS), 64);
+    let mut m = opened(d.path());
+    let set = sdc_gui::model::sets::views(&m)
+        .iter()
+        .find(|v| v.members.iter().any(|k| k == GRASS))
+        .expect("the set")
+        .clone();
+    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass));
+    idle(&mut m);
+    // 64x128: one halving stays at the floor, so Half, Quarter and Eighth all shrink it once.
+    for (f, v) in [("resize_floor", json!(64)), ("resize", json!("half"))] {
+        m.set_field(GRASS, f, v);
+        idle(&mut m);
+    }
+    let job = m.item(GRASS).unwrap().job.as_ref().unwrap();
+    assert!(
+        job.warnings.iter().any(|w| w.message == WHY),
+        "premise: the engine refuses it: {:?}",
+        job.warnings
+    );
+    m.select_set(&set.key);
+    let mut h = harness_at(m, 1600.0);
+    combo(&h, "Diffuse size").click();
+    h.run();
+    for l in ["Half", "Quarter", "Eighth"] {
+        let n = h
+            .query_all_by_label(l)
+            .find(|n| n.accesskit_node().role() == Role::Button)
+            .unwrap_or_else(|| panic!("{l} is listed"));
+        assert!(n.accesskit_node().is_disabled(), "{l}");
+        n.hover();
+        h.run_steps(3);
+        h.get_by_label(WHY);
+    }
+    h.get_by_label("None · 64×128").click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(GRASS, "resize"),
+        Some(json!("none"))
+    );
+    idle(h.state_mut());
+    h.run_steps(3);
+    h.get_by_label("Reset Diffuse size").click();
+    h.run();
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(GRASS, "resize"),
+        None
+    );
+    // Over the floor nothing shrinks, so nothing is refused.
+    idle(h.state_mut());
+    h.state_mut().set_field(GRASS, "resize_floor", json!(512));
+    idle(h.state_mut());
+    h.run_steps(3);
+    combo(&h, "Diffuse size").click();
+    h.run();
+    assert!(!h
+        .get_by_label("Half · 64×128")
+        .accesskit_node()
+        .is_disabled());
+}
+
 /// The combo is off while the plan runs and on a read-only `sdc.toml`, with the texture panel's reasons.
 #[test]
 fn the_size_combo_waits_and_locks_as_the_texture_panel_does() {

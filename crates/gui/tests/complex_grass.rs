@@ -24,7 +24,7 @@ mod support;
 use std::time::Duration;
 
 /// A `w` x `2w` grass PNG (as the engine tests' `grass`): top colour with cutout dots, bottom unit normals, alpha 12.
-fn grass_png(path: &std::path::Path, w: u32) {
+pub(crate) fn grass_png(path: &std::path::Path, w: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     image::ImageBuffer::from_fn(w, 2 * w, |x, y| {
         if y < w {
