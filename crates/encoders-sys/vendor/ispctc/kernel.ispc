@@ -4607,7 +4607,12 @@ inline int bc6r_hdr_select(double &e, const double s[], const double pp[], int l
     return best;
 }
 
-// rrefine's fold (metric.rs) of 16 HDR texel errors: ((0 + e0) + e1) + ... + e15.
+// rrefine's fold (metric.rs) of 16 HDR texel errors: ((0 + e0) + e1) + ... + e15. Neither this fold nor the texel's
+// chain of 39 squares carries a barrier: only the squares do. The order of each compiled sum is one fixed chain per
+// target, read in the assembly and pinned bit for bit against rrefine by the_base_error_is_summed_in_rusts_order
+// (tests/bc6h_refine.rs) for the pick pass's base error, the winners' errors and the guard floors; a regeneration that
+// changes an order shows there. The seed pass's base error and the block pass's fresh error are not observable from
+// outside; their assembly was read when this note was written (Note PC2).
 inline double bc6r_hdr_fold(const double terr[16])
 {
     double acc = 0;

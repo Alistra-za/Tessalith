@@ -477,6 +477,45 @@ pub fn bc6h_refine_band_final_jobs_on(
         .collect()
 }
 
+/// Test only. The bits of a peak block's base error as the pick pass sums it, of its state's error (the winner's, or the
+/// base's), and of its 16 guard floors and max floor as the seed pass left them; all zero where the call gets no scratch
+/// or the block is not live.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bc6hStateError {
+    pub base: u64,
+    pub state: u64,
+    pub floors: [u32; 17],
+}
+
+/// Test only. `bc6h_refine_band_probe_on`, returning each block's `Bc6hStateError` in raster order (record 0's error
+/// words and record 8's in the kernel's scratch).
+#[cfg(feature = "test-hooks")]
+pub fn bc6h_refine_band_state_errors_on(
+    rgba_f16: &[[u16; 4]],
+    width: u32,
+    out: &mut [u8],
+    refine: Bc6hRefine<'_>,
+    items: u32,
+    target: IspcTarget,
+) -> Vec<Bc6hStateError> {
+    let (order, scratch) = recorded_scratch(rgba_f16, width, out, refine, items, target);
+    let n = order.len();
+    let mut errors = vec![Bc6hStateError::default(); n];
+    if !scratch.is_empty() {
+        // kernel.ispc: the floors follow the records and the two lists, 71 words a block.
+        let words = |w: usize| (scratch[w / 2] >> (32 * (w % 2))) as u32;
+        for (kb, &raster) in order.iter().enumerate() {
+            errors[raster as usize] = Bc6hStateError {
+                base: scratch[7 * (9 * kb) + 5],
+                state: scratch[7 * (9 * kb + 8) + 5],
+                floors: std::array::from_fn(|i| words(2 * 71 * n + 17 * kb + i)),
+            };
+        }
+    }
+    errors
+}
+
 /// Test only. One entry of the polish pool's first job list: a chosen seed of a block that re-picks.
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

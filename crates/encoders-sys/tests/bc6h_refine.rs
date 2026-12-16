@@ -14,9 +14,9 @@ use encoders_sys::{
     bc6h_band_key, bc6h_band_order, bc6h_band_permuted_flags, bc6h_compress_rows_on,
     bc6h_metric_probe_on, bc6h_record_kernel_calls, bc6h_refine_band,
     bc6h_refine_band_final_jobs_on, bc6h_refine_band_jobs_on, bc6h_refine_band_on,
-    bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, ispc_target, Bc6hBandOrder,
-    Bc6hLevel, Bc6hMetricProbeInputs, Bc6hPolishJob, Bc6hRefine, Bc6hRefineItems, Bc6hRefineProbe,
-    IspcTarget, BC6H_TONE_ROWS,
+    bc6h_refine_band_probe_on, bc6h_refine_band_probe_order_on, bc6h_refine_band_state_errors_on,
+    ispc_target, Bc6hBandOrder, Bc6hLevel, Bc6hMetricProbeInputs, Bc6hPolishJob, Bc6hRefine,
+    Bc6hRefineItems, Bc6hRefineProbe, IspcTarget, BC6H_TONE_ROWS,
 };
 use rrefine::bc6h::oracle::witness::{
     association_blocks, generated, hdr_cases, random_block, trial_repick_hdr_cases,
@@ -3325,4 +3325,237 @@ fn a_short_qmask_is_refused() {
 fn a_short_tone_table_is_refused() {
     let (rgba, _) = one_block();
     refuse_peak(&rgba, &tone_table()[..BC6H_TONE_ROWS - 1], &[0], &[true]);
+}
+
+/// The 624 squared tone differences of one texel, exposures outer and channels inner (`Hdr::texel`'s order).
+fn texel_terms(s: &Rgb, d: &Rgb) -> [f64; 39] {
+    let tones = tone_table();
+    let mut terms = [0.0; 39];
+    for x in 0..13 {
+        for c in 0..3 {
+            let diff = tones[usize::from(s[c])][x] - tones[usize::from(d[c])][x];
+            terms[3 * x + c] = diff * diff;
+        }
+    }
+    terms
+}
+
+/// A block's error summed in an order other than `Hdr::block`'s: `Flat` runs one sum over all 624 terms (the texel sums
+/// folded into the outer sum), `Tree` adds the 16 texel sums as a balanced tree.
+#[derive(Clone, Copy)]
+enum SumOrder {
+    Flat,
+    Tree,
+    /// The texels folded from the last to the first.
+    Reversed,
+    /// The channels of every texel added blue first.
+    Channels,
+}
+
+fn other_order_error(src: &[Rgb; 16], dec: &[Rgb; 16], order: SumOrder) -> f64 {
+    match order {
+        SumOrder::Flat => {
+            let mut acc = 0.0;
+            for t in 0..16 {
+                for term in texel_terms(&src[t], &dec[t]) {
+                    acc += term;
+                }
+            }
+            acc
+        }
+        SumOrder::Reversed => {
+            let mut acc = 0.0;
+            for t in (0..16).rev() {
+                let mut texel = 0.0;
+                for term in texel_terms(&src[t], &dec[t]) {
+                    texel += term;
+                }
+                acc += texel;
+            }
+            acc
+        }
+        SumOrder::Channels => {
+            let mut acc = 0.0;
+            for t in 0..16 {
+                let mut texel = 0.0;
+                let terms = texel_terms(&src[t], &dec[t]);
+                for x in 0..13 {
+                    for c in (0..3).rev() {
+                        texel += terms[3 * x + c];
+                    }
+                }
+                acc += texel;
+            }
+            acc
+        }
+        SumOrder::Tree => {
+            let mut level: Vec<f64> = (0..16)
+                .map(|t| {
+                    let mut acc = 0.0;
+                    for term in texel_terms(&src[t], &dec[t]) {
+                        acc += term;
+                    }
+                    acc
+                })
+                .collect();
+            while level.len() > 1 {
+                level = level.chunks(2).map(|p| p[0] + p[1]).collect();
+            }
+            level[0]
+        }
+    }
+}
+
+/// Blocks whose 16 texel errors differ by orders of magnitude, with one large among small at each of the 16 places in
+/// turn: the source is the base's decode, each texel moved by a few ulps at a scale of its own, the block's turn texel
+/// moved far.
+fn order_sensitive_blocks(count: usize, salt: u64) -> Vec<Block> {
+    let mut state = salt.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut blocks = Vec::new();
+    while blocks.len() < count {
+        let i = blocks.len();
+        let base = random_block(next(), (i % 14) as u8);
+        let Some(dec) = decode_block(&base) else {
+            continue;
+        };
+        let mut src = dec;
+        for (t, texel) in src.iter_mut().enumerate() {
+            for half in texel.iter_mut() {
+                let r = next();
+                let h = u32::from(*half);
+                let h = if t == i % 16 {
+                    (h + 0x0600 + (r % 0x300) as u32) % 0x7bff
+                } else {
+                    let step = 1 + (r >> 8) as u32 % (1 << (r % 9));
+                    if r & 1 == 0 {
+                        (h + step).min(0x7bff)
+                    } else {
+                        h.saturating_sub(step)
+                    }
+                };
+                *half = h as u16;
+            }
+        }
+        // A bright texel puts texels into the guard mask, so the floors are sums of two luminances.
+        if i % 2 == 0 {
+            src[(i / 2 + 5) % 16] = [0x5a00 + (next() % 0x100) as u16, 0x5900, 0x5b00];
+        }
+        blocks.push(Block {
+            base,
+            qmask: peak_qmask(&src),
+            src,
+            keep: false,
+        });
+    }
+    blocks
+}
+
+/// The peak route's base error and state error, bit for bit against `Hdr::block` (Note PC2). The kernel sums a block's
+/// 16 texel errors in several places and the compiler may add in any order under fast-math; each place has one order per
+/// target, which this fixes: the pick pass's sum of the base's error (record 0), and the error of the state a pass leaves
+/// in record 8, whose chain of accepted moves runs through the polish's and the final sweeps' sums (`bc6r_hdr_fold`).
+/// Where the blocks differ from `Hdr::block` under another order, the check is shown to be able to see it.
+#[test]
+fn the_base_error_is_summed_in_rusts_order() {
+    let blocks = order_sensitive_blocks(20_000, 7);
+    let live: Vec<usize> = (0..blocks.len())
+        .filter(|&k| !reserved(&blocks[k].base))
+        .collect();
+    assert_eq!(live.len(), blocks.len());
+    let decs: Vec<[Rgb; 16]> = blocks
+        .iter()
+        .map(|b| decode_block(&b.base).unwrap())
+        .collect();
+    let want: Vec<f64> = (0..blocks.len())
+        .map(|k| hdr_error(&blocks[k].src, &decs[k]))
+        .collect();
+    // The first two move the whole sum, so most blocks show them; the others move one step of it.
+    for (name, order, share) in [
+        ("flat", SumOrder::Flat, 2),
+        ("tree", SumOrder::Tree, 2),
+        ("reversed", SumOrder::Reversed, 4),
+        ("channels", SumOrder::Channels, 4),
+    ] {
+        let differ = (0..blocks.len())
+            .filter(|&k| {
+                other_order_error(&blocks[k].src, &decs[k], order).to_bits() != want[k].to_bits()
+            })
+            .count();
+        println!("ORDER {name} blocks={} differ={differ}", blocks.len());
+        assert!(
+            differ * share > blocks.len(),
+            "the {name} order differs on only {differ} blocks"
+        );
+    }
+    let spread = |size: usize, items: u32| {
+        for target in paths() {
+            let (mut base_bits, mut written, mut checked) = (0, 0, 0);
+            for (b, chunk) in blocks[..size].chunks(250).enumerate() {
+                let srcs: Vec<_> = chunk.iter().map(|b| b.src).collect();
+                let (rgba, width) = band_of(&srcs);
+                let peak = mip_peak(&rgba, width);
+                let qmask: Vec<_> = chunk.iter().map(|b| b.qmask).collect();
+                let no_repick = vec![false; chunk.len()];
+                let refine = Bc6hRefine::Peak {
+                    tones: tone_table(),
+                    mip_peak: peak,
+                    qmask: &qmask,
+                    no_repick: &no_repick,
+                };
+                let bases: Vec<u8> = chunk.iter().flat_map(|b| b.base).collect();
+                let mut out = bases.clone();
+                let errors =
+                    bc6h_refine_band_state_errors_on(&rgba, width, &mut out, refine, items, target);
+                for (k, e) in errors.iter().enumerate() {
+                    let at = b * 250 + k;
+                    base_bits += usize::from(e.base == want[at].to_bits());
+                    checked += 1;
+                    assert_eq!(
+                        e.base,
+                        want[at].to_bits(),
+                        "{target:?} items {items:#x} block {at}: the base error is {} for Rust's {}",
+                        f64::from_bits(e.base),
+                        want[at]
+                    );
+                    let (floors, max_floor) =
+                        guard_floors(&chunk[k].src, &decs[at], chunk[k].qmask, peak);
+                    let want_floors: [u32; 17] = std::array::from_fn(|i| {
+                        if i < 16 {
+                            floors[i].to_bits()
+                        } else {
+                            max_floor.to_bits()
+                        }
+                    });
+                    assert_eq!(
+                        e.floors, want_floors,
+                        "{target:?} items {items:#x} block {at}: the guard floors"
+                    );
+                    let mut now = [0; 16];
+                    now.copy_from_slice(&out[16 * k..16 * k + 16]);
+                    if now != chunk[k].base {
+                        written += 1;
+                        let dec = decode_block(&now).unwrap();
+                        assert_eq!(
+                            e.state,
+                            hdr_error(&chunk[k].src, &dec).to_bits(),
+                            "{target:?} items {items:#x} block {at}: the state's error"
+                        );
+                    }
+                }
+            }
+            println!("STATE {target:?} items {items:#x} blocks={checked} base_equal={base_bits} written_checked={written}");
+            assert!(
+                written >= size / 20,
+                "{target:?} items {items:#x}: only {written} blocks written"
+            );
+        }
+    };
+    spread(20_000, 0x10);
+    spread(4_000, 0x1a);
 }
