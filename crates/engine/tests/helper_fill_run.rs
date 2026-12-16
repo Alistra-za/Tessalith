@@ -770,6 +770,46 @@ fn an_enlarged_target_warns_only_when_it_is_a_colour_map() {
     assert!(bad.is_empty(), "wrong diagnostic: {bad:?}");
 }
 
+/// Note PB1: cubes are planned before the fills, so a fill that turns its target into a `cubemap` would be written as a
+/// flat 2D texture, and a swizzle on it would lose its alpha. The file fails and says why, with a swizzle or without.
+#[test]
+fn a_filled_target_that_becomes_a_cubemap_is_refused() {
+    let mut published = vec![];
+    for channels in ["", ", channels = { swizzle = \"rgbr\" }"] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_fn(128, 96, |x, _| Rgb([(x * 2) as u8, 60, 90]))
+            .save(at(d.path(), "x.png"))
+            .unwrap();
+        ImageBuffer::from_pixel(128, 96, Luma([255u8]))
+            .save(at(d.path(), "x_opacity.png"))
+            .unwrap();
+        toml(
+            d.path(),
+            &format!(
+                "{OPACITY_ASSIGNED}[[rules]]\nmatch = {{ glob = \"**/x.png\", alpha = \"constant255\" }}\nsubtype = \"cubemap\"\noverrides = {{ format = \"rgb8\", alpha = {{ policy = \"data\" }}{channels} }}\n"
+            ),
+        );
+        let p = plan(d.path(), Target::Cs, &[]);
+        let failed = p.failed.clone();
+        let (s, _) = run(p);
+        if let Ok(b) = std::fs::read(out(d.path(), "x.dds")) {
+            let f = read_dds(&b).unwrap();
+            published.push((channels, f.format, f.width, f.height, f.is_cubemap));
+            continue;
+        }
+        assert_eq!((s.converted, s.failed), (0, 1), "{s:#?}");
+        let [e] = &failed[..] else {
+            panic!("one failure: {failed:#?}")
+        };
+        assert!(e.path.ends_with("x.png"), "{e:?}");
+        assert!(
+            e.error.contains("x_opacity.png") && e.error.contains("cubemap"),
+            "{e:?}"
+        );
+    }
+    assert!(published.is_empty(), "published: {published:?}");
+}
+
 /// Smallest red code of mip 0 of a written DDS.
 fn min_red(d: &Path, name: &str) -> u8 {
     let f = read_dds(&std::fs::read(out(d, name)).unwrap()).unwrap();

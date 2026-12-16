@@ -587,10 +587,12 @@ pub(super) fn combo_for(
     })
 }
 
-/// An entry of an open Format list: `bpp` (`fields::bpp_text`) at its right edge, weak unless it is the selected one,
-/// and in its accessible name.
-pub(super) fn format_button<'a>(selected: bool, label: String, bpp: String) -> egui::Button<'a> {
+/// An entry of an open Format list: `bpp` (`fields::bpp`) at its right edge, weak unless it is the selected one, and in
+/// its accessible name. Every such list is drawn lowest `bpp` first (Note PA3), by a stable sort where it is drawn: a
+/// list's own order chooses formats (`format_rule::pair_for`, `best`).
+pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> egui::Button<'a> {
     let b = egui::Button::selectable(selected, label);
+    let bpp = format!("{bpp} bpp");
     // Weak text is unreadable on the selection colour.
     if selected {
         b.right_text(bpp)
@@ -599,12 +601,12 @@ pub(super) fn format_button<'a>(selected: bool, label: String, bpp: String) -> e
     }
 }
 
-/// What an open list adds to one option: the reason it is off (Note NC5: the texture panel's Format row), and the text
-/// at its right edge (Note NZ7).
+/// What an open list adds to one option: the reason it is off (Note NC5: the texture panel's Format row), and a format's
+/// bits per pixel (Note NZ7), which order the list.
 #[derive(Default)]
 pub(super) struct OptionExtra {
     pub off: Option<String>,
-    pub right: Option<String>,
+    pub bpp: Option<usize>,
 }
 
 /// [`combo_for`] with an `OptionExtra` per option: one that is off is drawn disabled with its reason on hover. `extra`
@@ -647,10 +649,9 @@ pub(super) fn combo_locked(
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
-            for (v, label) in options {
-                let OptionExtra { off, right } = extra(v);
-                let button = |on: bool| match right {
-                    Some(right) => format_button(on, label.clone(), right),
+            let mut row = |(v, label): &(Value, String), OptionExtra { off, bpp }: OptionExtra| {
+                let button = |on: bool| match bpp {
+                    Some(bpp) => format_button(on, label.clone(), bpp),
                     None => egui::Button::selectable(on, label),
                 };
                 // A null value is a non-selectable group heading.
@@ -678,6 +679,13 @@ pub(super) fn combo_locked(
                         picked = Some(v.clone());
                     }
                 }
+            };
+            if field == "format" {
+                let mut rows: Vec<_> = options.iter().map(|o| (o, extra(&o.0))).collect();
+                rows.sort_by_key(|(_, x)| x.bpp);
+                rows.into_iter().for_each(|(o, x)| row(o, x));
+            } else {
+                options.iter().for_each(|o| row(o, extra(&o.0)));
             }
         })
         .response;
@@ -868,7 +876,7 @@ pub(super) fn reach_combo(
     total: usize,
     (mixed, busy, rung_hover): (bool, bool, RungHover),
 ) -> (Option<Value>, egui::Response) {
-    use crate::model::fields::{bpp_text, format_name};
+    use crate::model::fields::{bpp, format_name};
     use serde::Deserialize as _;
     let shown = if mixed {
         egui::RichText::new("— mixed").weak()
@@ -890,14 +898,10 @@ pub(super) fn reach_combo(
     let r = egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
-            for (label, v, k) in reach {
+            let mut row = |(label, v, k): &(String, Value, usize), bpp: Option<usize>| {
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
                 let selected = !mixed && v == current;
-                let bpp = (field == "format")
-                    .then(|| Format::deserialize(v).ok())
-                    .flatten()
-                    .map(|f| bpp_text(f, None));
                 let button = match bpp {
                     Some(bpp) => format_button(selected, text, bpp),
                     None => egui::Button::selectable(selected, text),
@@ -926,7 +930,7 @@ pub(super) fn reach_combo(
                     if on && r.clicked() && v != current {
                         picked = Some(v.clone());
                     }
-                    continue;
+                    return;
                 }
                 // An entry that reaches nothing stays off after the plan too, so waiting is no reason for it.
                 let r = match (on, hover) {
@@ -938,6 +942,14 @@ pub(super) fn reach_combo(
                 if on && r.clicked() && v != current {
                     picked = Some(v.clone());
                 }
+            };
+            if field == "format" {
+                let bits = |v| Format::deserialize(v).ok().map(|f| bpp(f, None));
+                let mut rows: Vec<_> = reach.iter().map(|r| (r, bits(&r.1))).collect();
+                rows.sort_by_key(|r| r.1);
+                rows.into_iter().for_each(|(r, b)| row(r, b));
+            } else {
+                reach.iter().for_each(|r| row(r, None));
             }
         })
         .response;
@@ -1045,7 +1057,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
                 .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
                 .or_else(|| cx.retype.off(pick).map(String::from)),
-            right: Some(crate::model::fields::bpp_text(pick, Some(p))),
+            bpp: Some(crate::model::fields::bpp(pick, Some(p))),
         }
     };
     let id = egui::Id::unique((cx.key, f.field));

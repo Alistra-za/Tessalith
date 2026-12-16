@@ -1767,9 +1767,6 @@ pub struct OfferFacts {
     /// The common size the sources of a packed, derived or filled job are brought to (Note FM30). `None` for a job with
     /// one source, and where a source's size is unknown or the sizes do not fit each other.
     pub canvas: Option<(u32, u32)>,
-    /// The size `resize_relative_to` measures from, whatever `resize` is now (`resize::plan_references`): `None` where
-    /// the map is measured from itself, `(0, 0)` where its slot has no single map.
-    pub size_reference: Option<(u32, u32)>,
 }
 
 /// Note GY1: the reason of a file that waits for a type (`suggest::unknown_suffix`).
@@ -1969,19 +1966,88 @@ pub fn bc6h_source_fault(
 /// Note NR5: whether a landscape diffuse with alpha `policy` and a source whose alpha class is `alpha` can be BC1: the
 /// alpha is removed, or the source has none. Only `AlphaContent::None` is certainly empty: `Constant255` also covers
 /// near-opaque and speckled alpha, which FM39's exact test (`check_profile`) refuses, so a picker built on this never
-/// offers what validation would block.
+/// offers what validation would block, except where `channels.swizzle` makes the alpha (Note PB1), which this cannot see.
 pub fn landscape_bc1_alpha_ok(policy: AlphaPolicy, alpha: AlphaContent) -> bool {
     policy == AlphaPolicy::Remove || (policy == AlphaPolicy::Data && alpha == AlphaContent::None)
 }
 
 /// Note FM39: whether `a`'s alpha is gone before `p`'s encode, so a format without alpha loses nothing: policy
-/// `remove`, or a `data` alpha that is absent or 255 everywhere (such a format decodes alpha as 255). A complex material
-/// is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
+/// `remove`, or a `data` alpha that is written as 255 everywhere ([`written_alpha`]; such a format decodes alpha as
+/// 255). A complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
 pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
+    written_alpha_gone(p, &written_alpha(p, a))
+}
+
+/// [`alpha_gone`] for a [`written_alpha`] already judged.
+fn written_alpha_gone(p: &Profile, written: &WrittenAlpha) -> bool {
     p.alpha.policy == AlphaPolicy::Remove
         || (p.alpha.policy == AlphaPolicy::Data
-            && alpha_empty(a)
-            && p.subtype != Subtype::ComplexMaterial)
+            && p.subtype != Subtype::ComplexMaterial
+            && written.empty)
+}
+
+/// The alpha `p`'s conversion writes, as [`written_alpha`] judges it.
+struct WrittenAlpha {
+    varying: bool,
+    /// 255 everywhere, or no alpha at all.
+    empty: bool,
+    /// The lane is the source's own alpha, so the alpha histogram describes it.
+    source: bool,
+}
+
+/// Note PB1: the alpha lane after `channels.swizzle` (`ops::swizzle`: a missing letter is 0). Under `remove` it is the
+/// source's: LOSS-ALPHA-DATA then asks about the alpha the policy drops. Runs once per file on every plan, so it reads
+/// stored statistics only.
+fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
+    use crate::config::CubeLayout;
+    // shortcut: the statistics of a cross-layout cube cover its unused cells, which are never written, so its swizzled
+    // alpha is not judged: only the source's alpha is, and a swizzled one can be lost without a word. Keep statistics of
+    // the faces alone when a user meets it. (A cross imports only at a cross's own aspect ratio, `cube::layout::cells`.)
+    let cross = p.subtype == Subtype::Cubemap
+        && matches!(
+            crate::cube::layout::detect(a.width, a.height),
+            Some(CubeLayout::Hcross | CubeLayout::Vcross)
+        );
+    let letter = match &p.channels.swizzle {
+        Some(s) if p.alpha.policy != AlphaPolicy::Remove && !cross => {
+            s.chars().nth(3).unwrap_or('0')
+        }
+        _ => 'a',
+    };
+    let made = |varying, empty| WrittenAlpha {
+        varying,
+        empty,
+        source: false,
+    };
+    let c = match letter {
+        'a' => {
+            return WrittenAlpha {
+                varying: a.alpha == AlphaContent::Varying,
+                empty: alpha_empty(a),
+                source: true,
+            }
+        }
+        'r' => 0,
+        'g' => 1,
+        'b' => 2,
+        // A format without alpha decodes 255, so a 0 everywhere is lost as a varying alpha is.
+        '0' => return made(true, false),
+        _ => return made(false, true),
+    };
+    let (min, nonfinite) = match a.exr_stored {
+        Some(s) if p.alpha.exr_straight => (s.min[c], s.nonfinite[c]),
+        _ => (a.channels[c].min, a.nonfinite[c]),
+    };
+    // The minimum leaves NaN and -inf out, and Preprocess writes them as 0.
+    // shortcut: +inf is written as opaque, but the counts do not tell it from NaN, so it blocks too. Count it apart when
+    // a user meets it.
+    if nonfinite > 0 {
+        return made(true, false);
+    }
+    made(
+        crate::analyse::is_low_alpha(min),
+        crate::analyse::code8(min) == 255,
+    )
 }
 
 fn alpha_empty(a: &Analysis) -> bool {
@@ -2458,7 +2524,8 @@ fn check_profile_with(
     }
     let hdr = p.format.is_hdr();
     // Note FM39: the profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does.
-    let alpha_gone = alpha_gone(p, a);
+    let written = written_alpha(p, a);
+    let alpha_gone = written_alpha_gone(p, &written);
     // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
     let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag, alpha_gone);
     w.extend(encoding);
@@ -2520,7 +2587,9 @@ fn check_profile_with(
                 )
             };
             add(FmtBc1Alpha, msg);
-        } else if a.alpha == AlphaContent::Varying {
+        } else if written.source && written.varying {
+            // shortcut: the soft share of an alpha read from a colour channel is not judged: those channels have no
+            // histogram. Add one when a user meets it.
             let n = (u64::from(a.width) * u64::from(a.height)).max(1);
             let soft = n.saturating_sub(a.alpha_hist.eq0 + a.alpha_hist.eq255);
             if soft as f64 / n as f64 > BC1_SOFT_ALPHA_SHARE {
@@ -2612,11 +2681,12 @@ fn check_profile_with(
     // A grayscale map that picks A (`channels.grayscale_source = "a"`) packs the alpha as its data (Note FM36).
     let alpha_is_data =
         p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A;
-    // Note NC2 (P6): FMT-BC6H-SOURCE names the alpha too, so one cause raises one code.
-    if a.alpha == AlphaContent::Varying
+    // Note NC2 (P6): FMT-BC6H-SOURCE names a source alpha too, so one cause raises one code; it does not speak for an
+    // alpha a swizzle makes (Note PB1).
+    if written.varying
         && !explicit_remove
         && !alpha_is_data
-        && bc6h_fault.is_none()
+        && !bc6h_fault.as_ref().is_some_and(|f| f.alpha)
         && (p.alpha.policy == AlphaPolicy::Remove || !stores_alpha(p))
     {
         // A PBR normal's vanilla specular alpha is dropped silently (no code), except an explicit `data` that BC5
@@ -2625,7 +2695,7 @@ fn check_profile_with(
         if st != Subtype::PbrNormal || lost_data {
             add(
                 LossAlphaData,
-                "non-constant alpha would be discarded".into(),
+                "alpha that is not fully opaque would be discarded".into(),
             );
         }
     }
