@@ -5821,7 +5821,6 @@ pub(crate) fn item_output_key_in(
     Some(OutputKey::Packed { set, suffix })
 }
 
-/// `build_views`'s sort as it was before `sort_by_saved_order`: a linear `same_id` lookup per comparison.
 /// Remove the copy a Duplicate wrote when no undo step will own it, only while it still has the bytes written
 /// (`remove_if`). The text says where a file that stays is, or `None` when there is nothing to tell: it is gone, or
 /// was never there.
@@ -5897,6 +5896,7 @@ mod copy_tests {
 mod order_tests {
     use super::*;
 
+    /// `build_views`'s sort as it was before `sort_by_saved_order`: a linear `same_id` lookup per comparison.
     fn linear_sort(views: &mut [SetView], order: &[String]) {
         let pos = |v: &SetView| {
             order
