@@ -2869,6 +2869,20 @@ fn a_negative_covariance_flips_the_channel() {
     only_the_flag_finds(58, &two_lines(58, lines));
 }
 
+/// One channel flips in both subsets, so the partition is lost without that flip alone: G where R has the wider range,
+/// R where the two are swapped. The second line's slopes 9 and -6 give `8 * -54 * 140 + 252 * 168 = -18144`.
+#[test]
+fn each_flip_is_needed_on_its_own() {
+    let red_leads: [[[i32; 3]; 8]; 2] = [
+        opposed_lines()[0],
+        std::array::from_fn(|k| [140 + 9 * k as i32, 110 - 6 * k as i32, 70]),
+    ];
+    assert_eq!(covariances(&red_leads[1]), ([-18144, 0, 0], [63, 42, 0]));
+    only_the_flag_finds(58, &two_lines(58, red_leads));
+    let green_leads = red_leads.map(|line| line.map(|[r, g, b]| [g, r, b]));
+    only_the_flag_finds(58, &two_lines(58, green_leads));
+}
+
 /// A covariance of exactly zero keeps today's diagonal. Subset 1 of partition 17 holds texels 1, 2, 3 and 7, whose R and
 /// G both vary: `4 * 60200 - 560 * 430 = 0`. No subset of any partition has a covariance below zero, so no other
 /// candidate may move either.
@@ -2921,46 +2935,107 @@ fn shifted_twice(pattern: [[i32; 3]; 8], base: [i32; 3]) -> [[[i32; 3]; 8]; 2] {
     [[10; 3], base].map(|b| pattern.map(|p| std::array::from_fn(|c| p[c] + b[c])))
 }
 
+/// R and G tie for the widest range (70); B falls as R rises and rises with G.
+const TIED: [[i32; 3]; 8] = [
+    [0, 20, 35],
+    [10, 0, 20],
+    [20, 50, 30],
+    [30, 40, 25],
+    [40, 0, 10],
+    [50, 10, 5],
+    [60, 50, 0],
+    [70, 70, 15],
+];
+
 /// R and G tie for the widest range (70) and B is opposed to R alone, so the leader decides: R leads a tie, and B
 /// flips. With G leading nothing would. Hand values: `8 * 10600 - 280 * 240 = 17600` (R-G),
 /// `8 * 3250 - 280 * 140 = -13200` (R-B), `8 * 4300 - 240 * 140 = 800` (G-B).
 #[test]
 fn red_leads_a_tie_with_green() {
-    let pattern = [
-        [0, 20, 35],
-        [10, 0, 20],
-        [20, 50, 30],
-        [30, 40, 25],
-        [40, 0, 10],
-        [50, 10, 5],
-        [60, 50, 0],
-        [70, 70, 15],
-    ];
-    assert_eq!(covariances(&pattern), ([17600, -13200, 800], [70, 70, 35]));
-    only_the_flag_finds(62, &two_lines(62, shifted_twice(pattern, [120, 70, 60])));
+    assert_eq!(covariances(&TIED), ([17600, -13200, 800], [70, 70, 35]));
+    only_the_flag_finds(62, &two_lines(62, shifted_twice(TIED, [120, 70, 60])));
 }
+
+/// The channels of `TIED` moved on by one: G and B tie, and R is opposed to G alone. G leads, so R flips; with B
+/// leading nothing would.
+#[test]
+fn green_leads_a_tie_with_blue() {
+    let pattern = TIED.map(|[r, g, b]| [b, r, g]);
+    assert_eq!(covariances(&pattern), ([-13200, 800, 17600], [35, 70, 70]));
+    only_the_flag_finds(62, &two_lines(62, shifted_twice(pattern, [60, 120, 70])));
+}
+
+/// G rises with R and B rises with G, but B falls as R, the widest, rises.
+const CONTRADICTING: [[i32; 3]; 8] = [
+    [0, 10, 10],
+    [10, 30, 35],
+    [20, 10, 20],
+    [30, 10, 5],
+    [40, 40, 25],
+    [50, 0, 30],
+    [60, 30, 15],
+    [70, 20, 0],
+];
 
 /// Signs no line can satisfy: G rises with R and B rises with G, but B falls as R rises. Each channel follows the
 /// leader R alone, so only B flips; compared with the channel before it, B would not. Hand values:
 /// `8 * 5600 - 280 * 150 = 2800` (R-G), `8 * 4300 - 280 * 140 = -4800` (R-B), `8 * 2850 - 150 * 140 = 1800` (G-B).
 #[test]
 fn contradicting_signs_follow_the_leader() {
-    let pattern = [
-        [0, 10, 10],
-        [10, 30, 35],
-        [20, 10, 20],
-        [30, 10, 5],
-        [40, 40, 25],
-        [50, 0, 30],
-        [60, 30, 15],
-        [70, 20, 0],
-    ];
-    assert_eq!(covariances(&pattern), ([2800, -4800, 1800], [70, 40, 35]));
-    only_the_flag_finds(28, &two_lines(28, shifted_twice(pattern, [130, 130, 110])));
+    let covs = covariances(&CONTRADICTING);
+    assert_eq!(covs, ([2800, -4800, 1800], [70, 40, 35]));
+    let block = two_lines(28, shifted_twice(CONTRADICTING, [130, 130, 110]));
+    only_the_flag_finds(28, &block);
 }
 
-/// Mode 7 keeps its own estimate, so a block with alpha writes the same bytes with the flag, also beside opaque blocks
-/// that do change in the same gang.
+/// `CONTRADICTING` with its channels reordered so that B leads: first R is the one opposed to it, then G.
+#[test]
+fn blue_leads_when_its_range_is_widest() {
+    let red_flips = CONTRADICTING.map(|[r, g, b]| [b, g, r]);
+    let covs = covariances(&red_flips);
+    assert_eq!(covs, ([1800, -4800, 2800], [35, 40, 70]));
+    let block = two_lines(28, shifted_twice(red_flips, [110, 130, 130]));
+    only_the_flag_finds(28, &block);
+
+    let green_flips = CONTRADICTING.map(|[r, g, b]| [g, b, r]);
+    let covs = covariances(&green_flips);
+    assert_eq!(covs, ([1800, 2800, -4800], [40, 35, 70]));
+    let block = two_lines(28, shifted_twice(green_flips, [130, 110, 130]));
+    only_the_flag_finds(28, &block);
+}
+
+/// Equal weights above 1 take the estimate's weighted branch. G lies off both lines, so the block's partition has an
+/// error of its own, and it leads the list only when the branch scores B: without B, others rank before it. B leads and
+/// R flips: `8 * 3360 - 140 * 336 = -20160`.
+#[test]
+fn equal_weights_score_every_channel() {
+    let pattern = [
+        [0, 6, 84],
+        [5, 24, 72],
+        [10, 18, 60],
+        [15, 18, 48],
+        [20, 24, 36],
+        [25, 0, 24],
+        [30, 24, 12],
+        [35, 12, 0],
+    ];
+    assert_eq!(covariances(&pattern), ([-120, -20160, 288], [35, 24, 84]));
+    let block = two_lines(55, shifted_twice(pattern, [10, 10, 70]));
+    let tune = |signed_partitions| encoders_sys::Bc7Tune {
+        weights: Some([2; 4]),
+        signed_partitions,
+        ..SIGNED
+    };
+    for target in paths() {
+        let on = tuned_block(&block, R2, tune(true), target);
+        let off = tuned_block(&block, R2, tune(false), target);
+        assert_ne!(block_subsets(&off), PARTITION2[55], "{target:?}: off");
+        assert_eq!(block_subsets(&on), PARTITION2[55], "{target:?}: on");
+    }
+}
+
+/// Mode 7 keeps its own estimate, so a block with alpha writes the same bytes with the flag. The opaque blocks beside it
+/// in the gang still take the signed estimate: each writes what it writes alone.
 #[test]
 fn blocks_with_alpha_ignore_the_flag() {
     let px: Vec<[u8; 4]> = (0..64)
@@ -2977,12 +3052,20 @@ fn blocks_with_alpha_ignore_the_flag() {
     for target in paths() {
         let on = tuned_on(&px, R2, SIGNED, target);
         let off = tuned_on(&px, R2, encoders_sys::Bc7Tune::default(), target);
-        let mut mode7 = 0;
-        for (i, (on, off)) in on.chunks(16).zip(off.chunks(16)).step_by(2).enumerate() {
-            assert_eq!(on, off, "{target:?}: alpha block {i}");
-            mode7 += usize::from(off[0].trailing_zeros() == 7);
+        let (mut mode7, mut changed) = (0, 0);
+        for (i, (on, off)) in on.chunks(16).zip(off.chunks(16)).enumerate() {
+            if i % 2 == 0 {
+                assert_eq!(on, off, "{target:?}: alpha block {i}");
+                mode7 += usize::from(off[0].trailing_zeros() == 7);
+            } else {
+                let block = px[16 * i..][..16].try_into().unwrap();
+                let alone = tuned_block(block, R2, SIGNED, target);
+                assert_eq!(on, alone, "{target:?}: opaque block {i}");
+                changed += usize::from(on != off);
+            }
         }
         assert!(mode7 > 32, "{target:?}: mode 7 won only {mode7} blocks");
+        assert!(changed > 0, "{target:?}: the flag changed no opaque block");
     }
 }
 

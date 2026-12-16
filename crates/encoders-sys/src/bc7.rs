@@ -201,9 +201,10 @@ pub struct Bc7Tune {
     /// R, G and B (LR17).
     pub exact_constants: Option<u8>,
     /// bc7e-r2: rank partitions for modes 0 to 3 on a line whose signs follow each subset's channel covariances, so a
-    /// channel that falls as another rises is ranked on its own diagonal. `false` writes the bytes the plain call
-    /// writes. Only a level that ranks more than one partition reads it, and only on an opaque block; mode 7 never
-    /// does. The call must be linear with equal R, G and B weights, and the weighted entry refuses it.
+    /// channel that falls as another rises is ranked on its own diagonal. `false` keeps the level's own estimate; the
+    /// other overrides still apply. Only a level that ranks more than one partition reads it, and only on an opaque
+    /// block; mode 7 never does. The call must be linear with equal R, G and B weights, and the weighted entry refuses
+    /// it.
     pub signed_partitions: bool,
 }
 
