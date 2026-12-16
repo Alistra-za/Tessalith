@@ -13,9 +13,9 @@ use crate::model::bottom::{
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
-    bpp, channel_text, field_hidden, field_lock, field_view, format_label, format_option_lock,
-    landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings, BC3_STORAGE_LABEL,
-    PARALLAX_HOVER,
+    bpp, channel_text, closed_format_label, field_hidden, field_lock, field_view, format_label,
+    format_option_lock, landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings,
+    BC3_STORAGE_LABEL, PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
@@ -1397,16 +1397,21 @@ fn row(
             // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
             // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
             let key = button_fit_key(ui).with(("slot-format", current, marked));
-            let (value, want) = super::paint_cached(ui.ctx(), key, || {
+            // `full`: what the hover gives where the closed text leaves something out (Note PA6).
+            let (value, want, full) = super::paint_cached(ui.ctx(), key, || {
                 #[cfg(feature = "test-hooks")]
                 super::paint_counts::Work::Format.built();
-                let text = if marked {
-                    std::borrow::Cow::Borrowed(BC3_STORAGE_LABEL)
+                let (text, full) = if marked {
+                    (BC3_STORAGE_LABEL.to_string(), BC3_STORAGE_LABEL.to_string())
                 } else {
-                    std::borrow::Cow::Owned(format_label(current.0, current.1))
+                    (
+                        closed_format_label(current.0, current.1),
+                        format_label(current.0, current.1),
+                    )
                 };
                 let want = combo_want(ui, &text);
-                (Arc::new(egui::RichText::new(text)), want)
+                let text = Arc::new(egui::RichText::new(text));
+                (text, want, Arc::<str>::from(full))
             });
             // Its cell's slack: the column is `format_base` wide whatever this combo does.
             let slack = (room.format_base - COMBO_W).max(0.0);
@@ -1467,21 +1472,21 @@ fn row(
                     })
                     .inner;
                 let r = super::name_input(r, &format!("{} format", slot.label()));
-                // A value the row has no room for is cut: its full text is on hover (rule 3.4), and on a disabled
-                // combo it leads the reason's line (as the pickers' hover does).
-                if w + 0.01 < want {
+                // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
+                // disabled combo it leads the reason's line (as the pickers' hover does).
+                if w + 0.01 < want || value.text() != &*full {
                     // what the hover shows, for a screen reader too (final wave Group 5)
                     ui.ctx()
-                        .accesskit_node_builder(r.id, |b| b.set_description(value.text()));
+                        .accesskit_node_builder(r.id, |b| b.set_description(&*full));
                     let why = lock.as_deref();
                     r.on_hover_ui(|ui| {
-                        ui.label(value.clone());
+                        ui.label(&*full);
                     })
                     .on_disabled_hover_ui(|ui| {
                         if let Some(why) = why {
-                            ui.label(format!("{}\n{why}", value.text()));
+                            ui.label(format!("{full}\n{why}"));
                         } else {
-                            ui.label(value.clone());
+                            ui.label(&*full);
                         }
                     });
                 }

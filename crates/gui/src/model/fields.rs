@@ -584,6 +584,14 @@ pub fn format_label(format: Format, tag: ColorTag) -> String {
     format!("{} · {what}", format_name(format))
 }
 
+/// Note PA6: what a closed Format dropdown shows of [`format_label`]: the name and the space, without the description in
+/// brackets, so one long description does not widen the column.
+pub fn closed_format_label(format: Format, tag: ColorTag) -> String {
+    let mut l = format_label(format, tag);
+    l.truncate(l.find(" (").unwrap_or(l.len()));
+    l
+}
+
 /// Appended to the label of a current value a picker keeps although the engine does not allow it.
 pub const NOT_VALID: &str = " (not valid for this map)";
 

@@ -1926,8 +1926,7 @@ fn a_read_only_picker_hover_holds_the_name_and_the_reason() {
     h.get_by_label(&want);
 }
 
-/// A PBR rock01 with a height map: its `_p` row's format combo reads "BC4 · linear (one channel)", longer than the
-/// 96 px combo.
+/// A PBR rock01 with a height map, whose `_p` row is BC4.
 fn bc4_set(dir: &Path) -> AppModel {
     let mut m = suffix_set(dir, &["p"], engine::policy::AcceptSuggestions::None);
     let key = m
@@ -1992,10 +1991,10 @@ fn bc4_combos(h: &Harness<'static, AppModel>) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-/// Review F3 (controller ruling 1: at 1280 every format value reads in full): the long BC4 value is whole at 1280 and
-/// 1536, where the row has the room, and painted as the AccessKit value says.
+/// Note PA6: a closed Format dropdown shows the format and its space, so BC4 is no wider than BC7, and the description
+/// the open list gives is on hover and in the accessible description.
 #[test]
-fn a_long_format_value_reads_in_full_at_1280_and_1536() {
+fn a_closed_format_leaves_its_description_to_the_hover() {
     for w in [1280.0, 1536.0] {
         let d = tempfile::tempdir().unwrap();
         let mut h = editor_at(bc4_set(d.path()), w, 900.0);
@@ -2003,8 +2002,8 @@ fn a_long_format_value_reads_in_full_at_1280_and_1536() {
         let combos = bc4_combos(&h);
         assert!(!combos.is_empty(), "{w}: a BC4 format combo");
         for (value, r) in combos {
-            assert_eq!(value, BC4_VALUE, "{w}");
-            assert!(r.width() > 96.0, "{w}: the combo widened ({r:?})");
+            assert_eq!(value, "BC4 · linear", "{w}");
+            assert!((r.width() - 96.0).abs() <= 0.5, "{w}: {r:?}");
             assert!(!painted_cut(&h, r), "{w}: {value} reads in full ({r:?})");
             assert_eq!(painted_in(&h, r), value, "{w}: painted as it is valued");
             h.ctx.global_style_mut(|s| {
@@ -2013,17 +2012,18 @@ fn a_long_format_value_reads_in_full_at_1280_and_1536() {
             });
             h.hover_at(r.center());
             h.run_steps(4);
-            assert!(
-                h.query_by_role_and_label(Role::Label, &value).is_none(),
-                "uncut value needs no tooltip"
-            );
+            h.get_by_role_and_label(Role::Label, BC4_VALUE);
         }
+        let described = h
+            .query_all_by_role(Role::ComboBox)
+            .any(|n| n.accesskit_node().description().as_deref() == Some(BC4_VALUE));
+        assert!(described, "{w}");
     }
 }
 
-/// At the editor floor the full R8 value is available on hover, including the reason on a disabled combo.
+/// At the editor floor the R8 value reads whole, and its full text is on hover, with the reason on a disabled combo.
 #[test]
-fn a_cut_format_value_has_its_full_text_on_hover() {
+fn a_format_value_has_its_full_text_on_hover() {
     const VALUE: &str = "R8 · linear (one channel, uncompressed)";
     const NAME: &str = "Height _p format";
     let d = tempfile::tempdir().unwrap();
@@ -2086,9 +2086,9 @@ fn a_cut_format_value_has_its_full_text_on_hover() {
         h.get_by_label(NAME).scroll_to_me();
         h.run_steps(4);
         let combo = h.get_by_label(NAME);
-        assert_eq!(combo.value().as_deref(), Some(VALUE));
+        assert_eq!(combo.value().as_deref(), Some("R8 · linear"));
         assert!(
-            painted_cut(&h, combo.rect()),
+            !painted_cut(&h, combo.rect()),
             "R8 at the floor, locked {locked}: {:?}",
             combo.rect()
         );
