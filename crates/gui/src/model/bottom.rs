@@ -943,9 +943,19 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             }
             _ => continue,
         };
+        // Note NW5: a failed recipe and another set's helper can share one key, and the key index holds the helper, so a
+        // click on the texture would open that one. The row then points at the recipe's own set and names the file.
+        let shadowed = i.set_key.as_ref().filter(|s| {
+            m.item(&i.key)
+                .is_some_and(|found| found.set_key.as_ref() != Some(*s))
+        });
+        let (at, text) = match shadowed.and_then(|s| views.iter().find(|v| v.key == **s)) {
+            Some(v) => (set_at(&v.key, &v.id), format!("{}: {text}", i.key)),
+            None => (At::Texture(i.key.clone()), text),
+        };
         out.push(Problem {
             also,
-            ..row(Level::Blocks, At::Texture(i.key.clone()), text, None)
+            ..row(Level::Blocks, at, text, None)
         });
     }
     for i in m
