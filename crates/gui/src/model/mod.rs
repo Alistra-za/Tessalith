@@ -5801,6 +5801,19 @@ impl AppModel {
         wrote
     }
 
+    /// Texture `key`'s weighting picks that wait for the full plan, taken off the queue: the user has since set the row
+    /// otherwise, and the last choice wins (Note PB6). Their steps keep them, for a Redo.
+    pub(super) fn take_weighting(&mut self, key: &str) -> Vec<(history::Follow, String)> {
+        let folded = key.to_lowercase();
+        let (older, rest) = std::mem::take(&mut self.follow)
+            .into_iter()
+            .partition(|(f, _)| {
+                matches!(f, history::Follow::Weighting { key, .. } if key.to_lowercase() == folded)
+            });
+        self.follow = rest;
+        older
+    }
+
     /// One step's follow-ups (`follow`), written as one snapshot. While that step is still the top one (`key` is its
     /// merge key) they fold into it, as the encoding cleanup folds (no push, so a Redo stack behind it stays); after
     /// another edit they are a step of their own. True when anything changed.
@@ -5949,9 +5962,9 @@ impl AppModel {
     /// for the settled plan; an earlier switch's are held until an Undo returns to it; a switch no longer on the stack
     /// (undone) drops its pins. Note NC12: with no switch on the stack, the last switch history evicted
     /// (`History::evicted_switch`) is the latest, so neither eviction nor a reload of `sdc-project.toml` alone (Note PB6)
-    /// drops the active switch's pins; an older evicted switch's held pins are dropped. A pin that already ran is in neither list, so an undone pin step is never
-    /// written again. A queued pin is written only with the Redo stack empty: into its switch's step when that step is
-    /// on top and still takes merges, else as a step of its own (`follow_step`).
+    /// drops the active switch's pins; an older evicted switch's held pins are dropped. A pin that already ran is in
+    /// neither list, so an undone pin step is never written again. A queued pin is written only with the Redo stack empty:
+    /// into its switch's step when that step is on top and still takes merges, else as a step of its own (`follow_step`).
     fn requeue_pins(&mut self, mut pins: Vec<(history::Follow, String)>) {
         pins.append(&mut self.held_pins);
         let switches: Vec<String> = self
@@ -6588,6 +6601,7 @@ impl AppModel {
                 })
             };
             let was = own_pair(self);
+            let older = self.take_weighting(item_key);
             if hides {
                 let pick = history::Follow::Weighting {
                     key: item_key.to_string(),
@@ -6608,6 +6622,9 @@ impl AppModel {
                 if let Some(i) = self.follow.iter().rposition(ours) {
                     self.follow.remove(i);
                 }
+            }
+            if own_pair(self) == was {
+                self.follow.extend(older);
             }
             return;
         }
@@ -6659,6 +6676,9 @@ impl AppModel {
                 key: item_key.to_string(),
             };
             self.follow.push((reset, merge.clone()));
+        }
+        if fields::is_weighting(field) {
+            self.take_weighting(item_key);
         }
         let k = item_key.to_string();
         let f = field.to_string();

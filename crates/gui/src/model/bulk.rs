@@ -1823,6 +1823,7 @@ impl AppModel {
                 {
                     m.clear_field(k, "subtype");
                 }
+                m.take_weighting(k);
                 let k = (*k).clone();
                 m.edit("Reset all settings", move |p| {
                     let allow = p.allow(&k);

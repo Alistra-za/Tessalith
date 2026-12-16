@@ -419,3 +419,93 @@ fn bulk_and_copy_handle_both_fields() {
     idle(&mut m);
     assert_eq!(own(&m, &leaf), (Some(json!(true)), None));
 }
+
+/// Note PB6: Linear over an own weighting waits for the full plan to show what was inherited. What the user does to the
+/// row meanwhile wins: another pick, the row's reset and Reset all settings stay as made when that plan lands, and when it
+/// fails and a later one lands. Undo and Redo of the first pick still complete it. Catches a waiting pick that is written
+/// over a newer one.
+#[test]
+fn a_newer_weighting_pick_wins_over_one_that_waits() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    type Newer = fn(&mut AppModel);
+    let rows: [(&str, Newer, Option<Value>, Bc7Weights); 3] = [
+        (
+            "another pick",
+            |m| m.set_field(ROCK, WEIGHTING, json!("alpha4")),
+            Some(json!("alpha4")),
+            Bc7Weights::Alpha4,
+        ),
+        (
+            "reset",
+            |m| m.clear_field(ROCK, WEIGHTING),
+            None,
+            Bc7Weights::Alpha8,
+        ),
+        (
+            "reset all",
+            |m| m.reset_all_settings(&[ROCK.to_string()]),
+            None,
+            Bc7Weights::Alpha8,
+        ),
+    ];
+    for (what, newer, want, encoded) in rows {
+        for fails in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = ready_with(d.path(), "[defaults]\nencoder.bc7_weights = \"alpha8\"\n");
+            m.set_field(ROCK, "format", json!("bc7"));
+            idle(&mut m);
+            m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+            idle(&mut m);
+            let steps = m.history.undo.len();
+            m.hold_plan_results = true;
+            m.set_field(ROCK, WEIGHTING, json!("linear"));
+            // Only the partial plan lands: the row can be edited again while the full plan is out.
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            let mut full = vec![];
+            while m.plan_wait() {
+                assert!(std::time::Instant::now() < end, "no partial plan");
+                m.poll();
+                for x in m.take_held() {
+                    match x {
+                        WorkerMsg::Partial { .. } => m.handle_held(x),
+                        _ => full.push(x),
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                encode_params(&m, ROCK),
+                (false, Some(Bc7Weights::Alpha8)),
+                "premise: the inherited one shows"
+            );
+            if fails {
+                m.handle_held(WorkerMsg::Planned {
+                    generation: m.generation(),
+                    result: Err(PlanFailure {
+                        message: "the plan failed".into(),
+                        config: false,
+                    }),
+                });
+                m.dialog = None;
+            }
+            newer(&mut m);
+            m.hold_plan_results = false;
+            for x in full {
+                m.sender().send(x).unwrap();
+            }
+            m.replan();
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK), (None, want.clone()), "{what}, {fails}");
+            assert_eq!(encode_params(&m, ROCK), (false, Some(encoded)), "{what}");
+            let newer_steps = m.history.undo.len() - steps - 1;
+            for _ in 0..=newer_steps {
+                m.undo();
+            }
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK).1, Some(json!("alpha16")), "{what}: undone");
+            m.redo();
+            idle(&mut m);
+            assert_eq!(own(&m, ROCK).1, Some(json!("linear")), "{what}: redone");
+        }
+    }
+}
