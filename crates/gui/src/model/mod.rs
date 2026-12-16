@@ -4709,7 +4709,7 @@ impl AppModel {
         else {
             return false;
         };
-        self.select_item(&k);
+        self.select_clicked(&k);
         true
     }
 
@@ -5413,6 +5413,20 @@ impl AppModel {
         // Review E10: a Go to set the set editor has not drawn yet ends here, so it never fires later.
         self.nav.reveal_slot = None;
         self.nav.reveal_field = None;
+    }
+
+    /// A click-through to a texture (Files list, Problems, Review's name link): the centre draws the expanded texture
+    /// first, so the preview of another texture closes (Note IN12). Restores and walks keep `select_item`.
+    pub fn select_clicked(&mut self, key: &str) {
+        self.close_other_preview(key);
+        self.select_item(key);
+    }
+
+    /// Close the large preview unless it shows `key`.
+    pub fn close_other_preview(&mut self, key: &str) {
+        if self.expanded.as_deref().is_some_and(|e| e != key) {
+            self.collapse();
+        }
     }
 
     /// Go to on a Problems row (after `select_item(key)`): ask the centre to focus `field`, and force its group open
