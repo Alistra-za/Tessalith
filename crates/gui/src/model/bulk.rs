@@ -1557,8 +1557,12 @@ impl AppModel {
         self.dialog = Some(Dialog::CopySettings { from, to, fields });
     }
 
-    /// Writes the copy plans onto `to` whose field `is_field` takes, judged once more beside every other write the copy
-    /// makes there (`verdict_beside`), become the Skip it names. A texture the plan locked has no Write cell left.
+    /// Turns each Write cell of a field `is_field` accepts into the Skip `verdict_beside` names, judging it beside the
+    /// copy's other writes on that texture.
+    ///
+    /// A texture in a locked slot has no Write cell to judge: `plan_bulk_edit` skips all its cells, and the retry loop
+    /// in `apply_copy_settings` keeps its locked filter so it never turns one back into Write. Do not remove that
+    /// filter.
     fn rejudge(&self, writes: &mut [CopyWrite], to: &[String], is_field: impl Fn(&str) -> bool) {
         for (n, k) in to.iter().enumerate() {
             let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
@@ -1575,6 +1579,7 @@ impl AppModel {
             }
         }
     }
+
     /// F3a D4: write each of `fields`, valued as in `from`'s `[files]` entry, to every texture of `to` it applies
     /// to, as one step (Note Z5).
     pub fn apply_copy_settings(&mut self, from: &str, to: &[String], fields: &[String]) {

@@ -1476,10 +1476,9 @@ fn lock_slot_of(m: &mut AppModel, key: &str) {
     idle(m);
 }
 
-/// Pin of existing behaviour, taken before `apply_copy_settings`' two re-judge loops became one helper: the first
-/// skips a texture in a locked slot and the second does not, which changes nothing because the plan already holds every
-/// cell of such a texture at Skip. A locked BC3 and a locked BC1 target take none of format, weighting or 1-bit alpha.
-/// Catches a re-judge that flips a locked texture's cell to Write (as the retry loop would without its filter).
+/// A locked BC3 and a locked BC1 target take none of format, weighting or 1-bit alpha from a copy, while an unlocked BC1
+/// target beside them takes the weighting. Catches the retry loop of `apply_copy_settings` losing its locked filter (the
+/// locked cells flip to Write), and a re-judge that skips every cell (the unlocked one is not written).
 #[test]
 fn copy_leaves_locked_bc1_and_bc3_targets_alone() {
     const FIELDS: [&str; 5] = [
@@ -1490,11 +1489,15 @@ fn copy_leaves_locked_bc1_and_bc3_targets_alone() {
         "encoder.perceptual",
     ];
     let d = tempfile::tempdir().unwrap();
+    const MOSS: &str = "landscape/moss.png";
+    let root = mod_folder(d.path());
+    std::fs::copy(root.join(LEAF), root.join(MOSS)).unwrap();
     let mut m = packed_in(d.path(), Format::Bc1);
     m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
     idle(&mut m);
     as_packed(&mut m, ODD, Format::Bc1);
     as_packed(&mut m, LEAF, Format::Bc1);
+    as_packed(&mut m, MOSS, Format::Bc1);
     m.set_field(ODD, "encoder.bc1_alpha", json!(true));
     idle(&mut m);
     m.set_field(ODD, "alpha.policy", json!("data"));
@@ -1516,7 +1519,7 @@ fn copy_leaves_locked_bc1_and_bc3_targets_alone() {
     assert_eq!(formats, [Format::Bc3, Format::Bc1], "premise");
     m.apply_copy_settings(
         ROCK,
-        &[ODD.to_string(), LEAF.to_string()],
+        &[ODD.to_string(), LEAF.to_string(), MOSS.to_string()],
         &[
             "format".into(),
             BC1_WEIGHTING.into(),
@@ -1531,5 +1534,14 @@ fn copy_leaves_locked_bc1_and_bc3_targets_alone() {
         "nor re-formatted"
     );
     let report = m.bulk.report.clone().unwrap_or_default();
-    assert!(report.contains("ocked"), "{report}");
+    assert_eq!(
+        own(&m, MOSS).1,
+        Some(json!("channel")),
+        "the unlocked target takes it: {report}"
+    );
+    let why = sdc_gui::model::sets::SLOT_LOCKED;
+    assert!(
+        report.contains(&format!("locked on 2 of 3: {why}")),
+        "{report}"
+    );
 }
