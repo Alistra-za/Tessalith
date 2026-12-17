@@ -1,6 +1,6 @@
 # BC7: bc7e tuning, the `max` level and alpha weights
 
-BC7 studies of Tessalith's encoder settings: whether bc7e has quality left above `veryslow` (2026-10-18, commit 65c6db00), which became the `max` level; [whether BC7 with a higher alpha weight can replace BC3](#bc7-alpha-weights-against-bc3-2026-10-21) for delicate alpha (2026-10-21, commit dbf54808), which became the *BC7 weighting* options; and bc7e patch 0005 (2026-11-23 to 2026-11-25): [its kernel fixes](#kernel-fixes-patch-0005-2026-11-25-note-lr), [the per-type flat tolerance and channel guard](#per-type-tuning-flat-tolerance-and-the-channel-guard-2026-11-23-note-lr), [×16 on colour and the alpha weights again](#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr) and [the estimators' precision](#estimator-precision-2026-11-23-note-lr); [per-block direction weights for normal maps](#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl) (2026-12-05 and 06, Note NL) is the last section. The encoder comparison they build on is [BCn encoders by format](encoder-benchmark.md#bc7).
+BC7 studies of Tessalith's encoder settings: whether bc7e has quality left above `veryslow` (2026-10-18, commit 65c6db00), which became the `max` level; [whether BC7 with a higher alpha weight can replace BC3](#bc7-alpha-weights-against-bc3-2026-10-21) for delicate alpha (2026-10-21, commit dbf54808), which became the *BC7 weighting* options; and bc7e patch 0005 (2026-11-23 to 2026-11-25): [its kernel fixes](#kernel-fixes-patch-0005-2026-11-25-note-lr), [the per-type flat tolerance and channel guard](#per-type-tuning-flat-tolerance-and-the-channel-guard-2026-11-23-note-lr), [×16 on colour and the alpha weights again](#x16-on-colour-and-the-alpha-weights-again-2026-11-24-note-lr) and [the estimators' precision](#estimator-precision-2026-11-23-note-lr); [per-block direction weights for normal maps](#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl) (2026-12-05 and 06, Note NL) is the next one, and [the signed partition estimate at Max](#the-signed-partition-estimate-at-max-2026-12-16-note-pc) (2026-12-16, Note PC) is the last section. The encoder comparison they build on is [BCn encoders by format](encoder-benchmark.md#bc7).
 
 Every table from Method to the alpha weights study measured bc7e before patch 0005. The patch 0005 sections measure the encoder Tessalith ships.
 
@@ -868,3 +868,40 @@ Time (head over baseline, median of 5 rounds): the whole chain 1.050x (rounds 1.
 - `VERDICT: NR1 time FAIL 1.050x`
 
 Separately, a sweep of 80,040 random opaque blocks under unequal weights found the stock kernel already writes different whole blocks on AVX2 and SSE2 (38 at basic, 3 at veryslow), and more on AVX-512. That is the ISPC rule in CLAUDE.md, not a defect (Note NR10).
+
+## The signed partition estimate at Max (2026-12-16, Note PC)
+
+At Max, bc7e ranks the partitions of modes 0 to 3 by a cheap estimate and refines only the best few. The estimate scores each subset on the line from the low corner of its colour box to the high one, which is the wrong diagonal where one channel rises as another falls (a height map in `_rmaos`, a rough and an AO channel that move against each other). The right partition can then miss the shortlist. The signed estimate gives each channel whose covariance with the widest channel is negative the opposite corners. It runs only at Max, on `_rmaos` and generic data with alpha that is opaque for certain, and nothing else changes: [Note PC](../../.claude/DECISIONS.md) (PC3 and PC4). Linux VM (i9-13900K under Wine 11.0), AVX2, mip 0, effort Max, RDO off, unless a path is named; the image sets are the planner's own families (`rmaos_opaque`, `data_real`).
+
+**The study: the ceiling (2026-12-15).** What refining every partition would give, which a better estimate cannot beat. 278 images, 17,170,432 blocks; mean change in dB over Max, pooled over the channels scored:
+
+| Set | Images | Change [95 %] |
+|---|---|---|
+| `rmaos_opaque` | 24 | +0.249 [+0.189, +0.315] |
+| `rmaos_spec` (alpha holds specular) | 24 | +0.023 [+0.015, +0.033] |
+| `data_real` | 100 | +0.186 [+0.161, +0.211] |
+| `dataa_real` (alpha is data) | 100 | +0.023 [+0.019, +0.027] |
+
+The gain is on maps without alpha. No image got worse, and no block had a larger error. Blocks whose channels oppose each other improve 1.7 to 4.6 times as often as those that do not; that fits the signed line and does not prove it (it was looked at after the results).
+
+**The trial: the tuning result (2026-12-16).** The signed estimate on a kernel copy, on the images the estimate was tuned on. The gate was at least 60 % of the ceiling of those images.
+
+| Set | Images | Change | R / G / B | Ceiling | Share |
+|---|---|---|---|---|---|
+| `rmaos_opaque` | 11 | **+0.2274 dB** | +0.2322 / +0.1177 / +0.2375 | +0.2598 | 87.5 % |
+| `data_real` | 49 | **+0.1597 dB** | +0.1018 / +0.1495 / +0.2396 | +0.1797 | 88.9 % |
+
+18.5 % and 22.3 % of the blocks changed, 15.5 % and 19.7 % got better, 1.6 % and 1.5 % got worse. No image lost. One worker, 21 images, new over Max: 0.9976 and 0.9978 (limit 1.05).
+
+**Held out from tuning, through the engine.** The shipped route, 13 and 51 images that the estimate was not tuned on, planned as `cs-max`:
+
+| Set | Images | Change | R / G / B | Ceiling | Share | Worst image |
+|---|---|---|---|---|---|---|
+| `rmaos_opaque` | 13 | **+0.2189 dB** | +0.2003 / +0.1299 / +0.2541 | +0.2407 | 90.9 % | +0.0331 |
+| `data_real` | 51 | **+0.1719 dB** | +0.1286 / +0.1664 / +0.2429 | +0.1918 | 89.6 % | -0.0016 (`Metal049A_Metal_Rough_Disp`) |
+
+At mip 2 the change is +0.1774 dB on `_rmaos` and +0.2147 on data. On the PC (AMD), SSE2, AVX2 and AVX-512 give about +0.219 and +0.172 dB, and the worst image is -0.0032 dB on AVX-512; those are reported, not gated.
+
+**Time and bytes.** The whole chain of 43 images, one worker, in both orders: new over old 0.9961 and 0.9959 (limit 1.05); the controls on Max and on Default timed within 0.6 % of 1.0 (1.0057 and 1.0050, 1.0008 and 1.0026). Nothing else changes: 119 of 119 paired outputs, 480 of 480 raw kernel calls and 154 of 154 whole chains at Max are equal on the PC's SSE2, AVX2 and AVX-512. With the flag set the kernel writes the trial's payloads on all 60 tuning images (Intel, AVX2).
+
+**Not covered.** Mips other than 0 and 2, RDO on, the engine run on an Intel CPU's SSE2 and AVX-512, `skin_rfaos` (it has no images and takes the stock route), and what a better estimate than signs would recover: the ceiling leaves 9 to 12 % of the gain on the table, and a ranking by the covariance matrix's main axis was designed and never built.

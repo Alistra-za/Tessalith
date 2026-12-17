@@ -1141,6 +1141,45 @@ The owner's limit was 5× 3.3's Max per route, so both routes take the re-pick.
 
 **Fixtures.** Of the 106 identity and RDO fixtures, only the two Max BC6H ones (`max_value`, `max_peak`) change, on forced SSE2, AVX2 and AVX-512 alike, each to the Rust reference from that path's own base. The other 104 keep their bytes, and so do the 118 goldens.
 
+#### The polish pool and the final sweeps (2026-12-16, Note PC)
+
+Max spends most of its time in two loops, the re-pick's polish and the final sweeps, and a gang of 8 (AVX2) or 16 (AVX-512) lanes runs them badly: every lane holds a different block, with its own region count and partition, so the lanes wait for the slowest. The kernel now lists each band's jobs, sorts them by shape (33 keys) and runs one shape at a time, so a gang's lanes do the same moves. The output bytes do not change. What it does and the rules it keeps: [Note PC](../../.claude/DECISIONS.md) (PC1 and PC2).
+
+**The study: where the time goes (the ceiling).** Linux VM (i9-13900K under Wine 11.0), forced AVX2, one worker, whole bands: 4 per in-range image (115 images, 66,304 blocks) and 8 per HDR image (18 images, 36,864 blocks), on 3.5.0's kernel. "Divergence" is the time of the shipped kernel over the time of the same blocks run as one shape (8 copies in a gang).
+
+| Part | In range: share of Max, divergence | HDR: share of Max, divergence |
+|---|---|---|
+| Re-pick's polish | 49.2 %, 2.20 | 31.0 %, 2.43 |
+| Final sweeps | 19.1 %, 2.07 | 47.5 %, 1.86 |
+| Partition ranking and seed preparation | 23.8 %, 1.1 | 17.7 %, 1.0 to 1.5 |
+
+With no divergence in the polish alone the ceiling was 27 % of Max in range and 18 % on HDR (derived). The shares leave out the mip peak, the masks and the input preparation, which were not timed.
+
+**The trial: four arms (the tuning result).** The same VM, bands and one worker, on copies of the kernel outside the vendor folder. `group` sorts after the re-pick, `pool` pools the polish, `group+s` and `pool+s` add the final sweeps. Time over shipped Max, the two orders:
+
+| Path, route | `group` | `pool` | `group+s` | `pool+s` |
+|---|---|---|---|---|
+| AVX2, in range | 0.832, 0.832 | 0.782, 0.782 | 0.814, 0.813 | **0.713, 0.714** |
+| AVX2, HDR | 0.882, 0.883 | 0.837, 0.838 | 0.860, 0.860 | **0.684, 0.684** |
+| SSE2, in range | 0.865, 0.864 | 0.826, 0.826 | 0.853, 0.853 | **0.778, 0.778** |
+| SSE2, HDR | 0.911, 0.910 | 0.872, 0.872 | 0.894, 0.895 | **0.750, 0.751** |
+
+Every arm wrote production's bytes on every timed block. `pool+s` was chosen on the VM's AVX2 and SSE2 times by the plan's rule. **The AVX2 HDR control missed its limit:** the base encode took about 1 % longer in the first order than in the last in all four batches (0.9895 and 0.9897 against 0.99). The cause is unknown. It was accepted by ruling, because the base encode is 3 % of Max on HDR, so 1 % of it moves an arm's ratio by about 0.0003 (derived), the shipped arm's two orders agree within 0.1 %, and every arm clears 0.95 by 0.067 or more. On AVX-512 only the trial kernel was run, on a busy PC (mostly 80 to 100 % load), all arms back to back, 9 repetitions in each of two orders. It was a veto and nothing else: `pool+s` passed its limits (0.90 in range, 0.95 on HDR) and stopped on neither. Its ratios are noisy and no speed, and they are the trial kernel's, not the shipped kernel's.
+
+**The shipped kernel (the production timing).** Same VM, forced AVX2, one worker, the whole corpus (115 in-range and 18 HDR images), the time of the base encode plus the refine, the commit before the pool against the pool, in both orders.
+
+| | In range | HDR |
+|---|---|---|
+| Shipped kernel over the commit before, worse order (limit 0.90, 0.95) | **0.7110** | **0.6842** |
+| The two orders | 0.7107, 0.7110 | 0.6840, 0.6842 |
+| Controls: the same commit against itself | 1.0001 and 1.0005 | 1.0003 and 1.0005 |
+
+So Max takes about 30 % less time. The shipped kernel was not timed on SSE2 or AVX-512; the SSE2 and AVX-512 rows above are the trial's.
+
+**Same bytes.** On the 133 corpus images (2,531,328 in-range and 589,824 HDR blocks) the kernel and the Rust refine write the same blocks, and the commit before and the pool write the same base and payload hashes, on the PC's SSE2, AVX2 and AVX-512 (AMD) and the VM's AVX2 and SSE2 (Intel). 121 of 121 identity and RDO fixtures write the same DDS and payload on the PC's three paths.
+
+**Cancel and memory.** One 4096 in-range mip, 16 workers, base and head alternating on the PC, which was busy: these figures compare the two builds and are no speed. Peak commit rises by 10.06 MB (9.52 to 10.49 over 5 runs; limit 11.01 MB). A cancel during the whole-mip scan is unchanged (head over base 1.040, limit 1.10). **A cancel during the refine pass missed its limit:** the median wait was 1.039 of a mean band's time (0.4618 s against 0.4445 s, 15 runs), where the limit was 1.0. It was accepted by ruling and the rule was not changed: the wait is shorter in seconds than before (median 0.46 against 0.59, worst 0.72 against 0.90), because the bands are shorter, and a cancel waits for the slowest of the 16 running bands, not a mean one.
+
 #### Trial history
 
 The frozen Rust trial `rt-71319d8b` included L8q (the ISPC-only HDR Max control) and guard-aware re-indexing on as historical comparison arms. In the Task 4.6 AMD AVX-512 trial on the Ryzen 7 9800X3D, HDR `0x0A` gained +0.0001 dB mPSNR against AVX2 across the four HDR arms with the same peak-texel failure counts. In-range `0x08` was within 0.0035 dB. Payloads differed on every image. AVX-512 was reported outside the parity gate.
