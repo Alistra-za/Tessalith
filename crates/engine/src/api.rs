@@ -3982,6 +3982,7 @@ impl Engine {
                 };
                 // The retry limit pairs the job with a later analysis than the one it was resolved on.
                 job.opaque_alpha = crate::policy::alpha_surely_opaque(&job.profile, &a);
+                // Mirrors opaque_alpha so the fact follows the job that is exported; unobservable while both analyses of one fill agree on the profile and on source alpha.
                 job.data_alpha = crate::policy::alpha_is_data(&job.profile, &a);
                 drop(admitted);
                 // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
