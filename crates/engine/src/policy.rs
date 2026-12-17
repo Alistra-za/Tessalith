@@ -1758,8 +1758,8 @@ pub struct ResolvedJob {
     /// stays as it was.
     #[serde(skip)]
     pub opaque_alpha: bool,
-    /// Note PC6: [`alpha_is_data`] of the profile and the analysis the job was planned on, which the BC7 route will read.
-    /// False on a job that did not come from planning. Not serialised: the JSON stays as it was.
+    /// Note PC6: [`alpha_is_data`] of the profile and the analysis the job was planned on, which the BC7 route
+    /// will read. False on a job that did not come from planning. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub data_alpha: bool,
     /// Planner facts for the GUI's choices. Not serialised: the JSON stays as it was.
@@ -2085,9 +2085,9 @@ pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
     !p.coverage_enabled() && nonfinite == 0 && min == 1.0 && max == 1.0
 }
 
-/// Note PC6: whether the alpha a job writes can hold data: policy `data`, not a complex material's alpha 0 (`ops::complex_alpha_zero`)
-/// and not a lane written as the letter `0`, the two constant-0 alphas the planner knows of. Any other alpha counts, a
-/// constant one too. Runs once per file on every plan, so it reads stored statistics only.
+/// Note PC6: whether the alpha a job writes can hold data: policy `data`, not a complex material's alpha 0
+/// (`ops::complex_alpha_zero`) and not a lane written as the letter `0`, the two constant-0 alphas the planner knows
+/// of. Any other alpha counts, a constant one too. Runs once per file on every plan, so it reads stored statistics only.
 pub fn alpha_is_data(p: &Profile, a: &Analysis) -> bool {
     p.alpha.policy == AlphaPolicy::Data
         && !crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None)
@@ -3531,6 +3531,7 @@ mod tests {
             }
         }
     }
+
     /// Note PC6: `alpha_is_data` is the policy and the two constant-0 alphas the planner knows of, nothing about the
     /// texels. Catches a policy other than `data` taken, a swizzle `0` or a parallax-off complex material let in, a
     /// source alpha read where none was stored, and a constant or non-finite alpha left out.
@@ -3539,8 +3540,8 @@ mod tests {
         use crate::analyse::analyse;
         use crate::image::{Rgba32F, SourceInfo};
         let registry = PresetRegistry::builtin().unwrap();
-        let answer = |subtype, alpha: f32, has_alpha: bool, change: &dyn Fn(&mut Profile)| {
-            let (v, w) = ([0.5, 0.5, 0.5, alpha], [0.5, 0.5, 0.5, 0.25]);
+        let answer = |subtype, alpha: [f32; 2], has_alpha: bool, change: &dyn Fn(&mut Profile)| {
+            let (v, w) = ([0.5, 0.5, 0.5, alpha[0]], [0.5, 0.5, 0.5, alpha[1]]);
             let px = vec![v, w, w, w];
             let info = SourceInfo {
                 bit_depth: 32,
@@ -3562,8 +3563,8 @@ mod tests {
             change(&mut p);
             alpha_is_data(&p, &a)
         };
-        let generic = |alpha, change: &dyn Fn(&mut Profile)| {
-            answer(Subtype::GenericData, alpha, true, change)
+        let generic = |alpha: f32, change: &dyn Fn(&mut Profile)| {
+            answer(Subtype::GenericData, [alpha, 0.25], true, change)
         };
         assert!(generic(1.0, &|_| {}), "varying alpha, no swizzle");
         for policy in [
@@ -3587,7 +3588,7 @@ mod tests {
             assert_eq!(got, want, "{swizzle}");
         }
         let complex = |has_alpha, parallax| {
-            answer(Subtype::ComplexMaterial, 0.5, has_alpha, &|p| {
+            answer(Subtype::ComplexMaterial, [0.5, 0.25], has_alpha, &|p| {
                 p.alpha.parallax = parallax
             })
         };
@@ -3597,13 +3598,13 @@ mod tests {
             complex(true, Some(true)),
             "parallax on, with a source alpha"
         );
+        for v in [0.5, 1.0] {
+            let constant = answer(Subtype::GenericData, [v, v], true, &|_| {});
+            assert!(constant, "a constant alpha of {v} is data by the rule");
+        }
         assert!(
             generic(f32::NAN, &|_| {}),
             "one non-finite texel is not a constant 0"
-        );
-        assert!(
-            generic(0.5, &|_| {}),
-            "a constant alpha below 255 is data by the rule"
         );
     }
 

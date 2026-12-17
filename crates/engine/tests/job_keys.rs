@@ -124,6 +124,43 @@ fn file_planned_keeps_its_job_object_beside_the_job_key() {
         unreachable!("chosen by its kind")
     };
     assert!(std::mem::take(&mut job.opaque_alpha), "an RGB source");
-    assert!(!job.data_alpha, "a job planned with alpha removed");
     assert_eq!(serde_json::from_value::<EngineEvent>(v).unwrap(), read);
+}
+
+/// Note PC6: a planned job with data in alpha has the fact on; read back from its JSON it has it off.
+#[test]
+fn a_planned_data_alpha_job_reads_back_with_the_fact_off() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("in");
+    std::fs::create_dir_all(&r).unwrap();
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        image::Rgba([x as u8 * 4, y as u8 * 4, 90, x as u8 * 3])
+    })
+    .save(r.join("iron.png"))
+    .unwrap();
+    let mut req = BatchRequest::new(vec![r], d.path().join("out"), Target::Cs);
+    req.overrides = [
+        "file:iron.png.subtype=generic_data",
+        "file:iron.png.alpha.policy=data",
+    ]
+    .map(|s| parse_set(s).unwrap())
+    .to_vec();
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let plan = Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap();
+    assert!(plan.jobs[0].data_alpha, "planned with the fact on");
+    let planned = sink
+        .take()
+        .into_iter()
+        .find(|e| kind(e) == "file_planned")
+        .unwrap();
+    let back: EngineEvent =
+        serde_json::from_value(serde_json::to_value(&planned).unwrap()).unwrap();
+    let EventKind::FilePlanned { job } = &back.kind else {
+        unreachable!("chosen by its kind")
+    };
+    assert!(!job.data_alpha);
 }
