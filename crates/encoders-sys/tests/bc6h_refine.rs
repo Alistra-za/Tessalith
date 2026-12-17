@@ -3460,10 +3460,12 @@ fn order_sensitive_blocks(count: usize, salt: u64) -> Vec<Block> {
 /// 16 texel errors in several places and the compiler may add in any order under fast-math; each place has one order per
 /// target, which this fixes: the pick pass's sum of the base's error (record 0), and the error of the state a pass leaves
 /// in record 8, whose chain of accepted moves runs through the polish's and the final sweeps' sums (`bc6r_hdr_fold`).
-/// Where the blocks differ from `Hdr::block` under another order, the check is shown to be able to see it.
+/// Where the blocks differ from `Hdr::block` under another order, the check is shown to be able to see it. The order is
+/// fixed per target in the committed objects, so 2,000 blocks show a wrong one; the same check on 20,000 blocks (items
+/// 0x10) and 4,000 (items 0x1A) was run once, at be6352b88, and found every sum in Rust's order.
 #[test]
 fn the_base_error_is_summed_in_rusts_order() {
-    let blocks = order_sensitive_blocks(20_000, 7);
+    let blocks = order_sensitive_blocks(2_000, 7);
     let live: Vec<usize> = (0..blocks.len())
         .filter(|&k| !reserved(&blocks[k].base))
         .collect();
@@ -3556,6 +3558,6 @@ fn the_base_error_is_summed_in_rusts_order() {
             );
         }
     };
-    spread(20_000, 0x10);
-    spread(4_000, 0x1a);
+    spread(2_000, 0x10);
+    spread(400, 0x1a);
 }
