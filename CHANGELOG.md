@@ -28,6 +28,14 @@
 - Pinning a set's Normal slot also keeps the alpha setting of a second normal in that set.
 - A Diffuse slot linked to a Complex grass texture is named "Complex grass".
 - Shortcuts work in Meshes and Archives while a question from the Sets column waits in Textures.
+- Clicking another texture in **Files**, on a Problems row, on Review's name link or on a Textures tile now shows that texture. It used to select it behind the large preview of the texture you had open.
+- Review says "will be overwritten, as you chose" for an edited JSON you ticked under **Not written** and chose to overwrite. It said the file would be kept.
+- A weighting you pick on a texture whose alpha is **Data**, such as **Alpha x4**, stays set when you change the alpha later. The preset's **Perceptual** used to come back over it.
+- A failed recipe that shares a file with another set's helper opens its own set from Problems, not the helper's.
+- A landscape diffuse with **Data** alpha that is empty or all white can take **BC1**. It was greyed out. Bulk edits no longer set BC1 where a swizzle makes the alpha vary, since the export refuses that.
+- A `[files]` table named after a packed output's file, such as `rock_rmaos.png`, is no longer reported as matching no file.
+- A project with no crash-recovery record no longer warns that "crash edits were not restored" when a file or folder next to it can't be read.
+- `sdc convert` says on stderr why a hand-set helper fill target got no job, as `helper <file>: <target> not filled: <reason>`. A target listed twice is planned once.
 
 ## 3.5.0
 
