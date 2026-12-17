@@ -2713,7 +2713,8 @@ fn equal_errors_take_the_lower_slot() {
     }
 }
 
-/// Bands whose last gang is partly filled, with one re-picked block among 16 and with none.
+/// Bands whose last gang is partly filled, with one re-picked block among 16 and with none, and a 4-block band whose
+/// blocks are all kept (value route) or all reserved modes: no job enters either pool.
 #[test]
 fn small_and_sparse_bands_match_rust() {
     for (route, items) in [(Route::Value, 0x18), (Route::Peak, 0x1a)] {
@@ -2725,6 +2726,16 @@ fn small_and_sparse_bands_match_rust() {
         let one: Vec<_> = (0..16).map(|k| k != 2).collect();
         check_one_band("sparse", &blocks, &one, route, items);
         check_one_band("none", &blocks, &[true; 16], route, items);
+        let mut reserved: Vec<_> = (0..4).map(mover).collect();
+        for b in &mut reserved {
+            b.base[0] = (b.base[0] & !0x1f) | RESERVED_FIELDS[1];
+        }
+        check_one_band("all reserved", &reserved, &every(4), route, items);
+        if matches!(route, Route::Value) {
+            let mut kept: Vec<_> = (0..4).map(mover).collect();
+            kept.iter_mut().for_each(|b| b.keep = true);
+            check_one_band("all kept", &kept, &every(4), route, items);
+        }
     }
 }
 
@@ -2812,7 +2823,7 @@ fn a_reserved_mode_and_a_kept_block_keep_their_bytes() {
 }
 
 /// The production re-pick on both routes and every path in a thread with a 512 KiB stack, the wrapper and the kernel's
-/// helpers included (the kernel's own chain is held to 393,216 bytes, Note PC1).
+/// helpers included (the kernel's own chain is held to 393,216 bytes, Note PC2).
 #[test]
 fn a_repick_fits_a_small_stack() {
     let blocks: Vec<_> = (0..35).map(mover).collect();
@@ -3021,7 +3032,7 @@ fn a_reserved_mode_and_a_skipped_block_keep_their_peak_bytes() {
     }
 }
 
-/// The scratch is given exactly where the item bits say (Note PC2): on the value route when items has 0x08 or 0x10, on the
+/// The scratch is given exactly where the item bits say (Note PC1): on the value route when items has 0x08 or 0x10, on the
 /// peak route when it has 0x02, 0x08 or 0x10; every other mask only probes.
 #[test]
 fn the_scratch_is_given_where_the_items_read_it() {
