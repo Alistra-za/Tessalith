@@ -14,7 +14,7 @@ use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, PrefixSink, Reporter, SkipKind, Stage,
 };
 use crate::manifest::{
-    output_key, output_record, record_path, recorded_route, EncoderVersions, Manifest,
+    output_key, output_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
 };
 use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
@@ -687,10 +687,6 @@ impl EventSink for Gate {
             None => self.inner.emit(ev),
         }
     }
-}
-
-fn slash(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
 }
 
 /// A Vanilla job taken out of the plan to be copied from the PBR folder: the twin's current record and file.

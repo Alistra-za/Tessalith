@@ -1,6 +1,7 @@
 //! Task 9 (owner, 2026-10-13; DECISIONS Z11), Note JG (owner, 2026-11-15): encoding follows type. A texture whose
 //! resolved format and tag its sub-type does not allow (`format_rule::allowed`) is fixed on the settled plan: an
 //! explicit pair is cleared, so the type's default applies; else the best allowed pair is pinned.
+use super::bulk::textures;
 use super::fields::{format_label, requested_pair};
 use super::format_rule::{allowed, best};
 use super::{history, AppModel};
@@ -344,8 +345,4 @@ impl AppModel {
         self.encoding_note_step = if p.undo { p.step } else { u64::MAX };
         self.invalidate_views();
     }
-}
-
-fn textures(n: usize) -> String {
-    format!("{n} texture{}", if n == 1 { "" } else { "s" })
 }

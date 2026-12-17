@@ -1920,7 +1920,7 @@ fn an_export_queued_at_open_runs_on_the_switched_plan() {
         AcceptSuggestions::High,
         |_| {},
     );
-    m.export_clicked(); // a plan is in flight: `export_go` sets `export_after_plan`
+    m.export_clicked(); // a plan is in flight: `export_go_with` sets `export_after_plan`
     idle(&mut m);
     if m.review.is_some() {
         // support's `export_through` pattern; Review exports the decided files and skips undecided ones.

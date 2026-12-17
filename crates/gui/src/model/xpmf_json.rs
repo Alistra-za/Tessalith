@@ -2,6 +2,7 @@
 //! block, written after a clean export with the CS PBR export's guard. No egui types.
 use super::history::{normalized_records, orphans};
 use super::pbr_export::file_name_problem;
+use super::rename::lower;
 use super::sets::{is_pbr_landscape, views, SetView, SlotFill, SlotKind};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
@@ -469,13 +470,6 @@ impl PendingXpmf {
     }
 }
 
-/// XPMF accepts any slashes and case (schema `texture`), so a typed path is compared to the outputs folded.
-/// shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold those
-/// too if users type them.
-fn fold_path(p: &str) -> String {
-    p.replace('\\', "/").to_lowercase()
-}
-
 /// Whether the Also export's Vanilla phase derives this set and keeps its maps (`DeriveRequest::keeps_landscape`): a
 /// PBR Landscape set with a diffuse or a normal and no DDS member (a DDS is never re-encoded, so the derive skips the
 /// set, M9). Only such a set has Vanilla files for a profile copy to name.
@@ -564,12 +558,15 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
         return (!doc.xpmf_shas().is_empty()).then_some(p);
     }
     let vs = views(m);
+    // XPMF accepts any slashes and case (schema `texture`), so a typed path is compared to the outputs folded.
+    // shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold
+    // those too if users type them.
     // The project's own outputs by folded Data-relative path; with `vanilla`, the Vanilla folder's names for them.
     let outputs = |vanilla: bool| -> BTreeMap<String, String> {
         m.items
             .iter()
             .filter_map(|i| texture_rel(&p.root, i.job.as_ref()?, vanilla))
-            .map(|r| (fold_path(&r), r))
+            .map(|r| (lower(&r), r))
             .collect()
     };
     let (own_outputs, vanilla_outputs) = (outputs(false), outputs(true));
@@ -590,7 +587,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
             let own: Vec<String> = TEXTURES
                 .iter()
                 .filter_map(|(k, _)| doc.get(*k)?.as_str())
-                .filter_map(|t| outputs.get(&fold_path(t)).cloned())
+                .filter_map(|t| outputs.get(&lower(t)).cloned())
                 .collect();
             Ok::<_, String>((text, own))
         };
@@ -763,9 +760,6 @@ impl super::json_finish::Guarded for PendingXpmf {
     const GATE: Option<engine::also::Phase> = Some(engine::also::Phase::Pbr);
     fn has_files(&self) -> bool {
         self.folders().any(|f| !f.files.is_empty())
-    }
-    fn recorded(d: &crate::sets_doc::SetsDoc) -> BTreeMap<String, String> {
-        d.xpmf_shas()
     }
     fn write(
         &self,

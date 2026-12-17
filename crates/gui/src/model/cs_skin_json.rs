@@ -473,9 +473,6 @@ impl super::json_finish::Guarded for PendingCsSkin {
     fn has_files(&self) -> bool {
         !self.files.is_empty()
     }
-    fn recorded(d: &crate::sets_doc::SetsDoc) -> BTreeMap<String, String> {
-        d.cs_skin_shas()
-    }
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,

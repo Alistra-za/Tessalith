@@ -83,7 +83,7 @@ fn deciding_one_row_removes_only_that_row() {
     let mut m = opened(d.path());
     m.export_clicked();
     let before = listed(&m);
-    m.decide_undecided_row(ROCK, Subtype::Diffuse);
+    m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     idle(&mut m);
     let after = listed(&m);
     assert_eq!(after.len(), before.len() - 1);
@@ -118,7 +118,7 @@ fn review_export_during_the_plan_of_a_decision_writes_nothing_until_pressed_agai
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.decide_undecided_row(ROCK, Subtype::Diffuse);
+    m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     m.export_from_review();
     assert!(m.export.running.is_none());
     idle(&mut m);
@@ -175,7 +175,7 @@ fn a_pending_continuation_does_not_outlive_the_export_the_user_clicked() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.decide_undecided_row(ROCK, Subtype::Diffuse);
+    m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     // Review's Export waits for the plan in flight; the header's Export is clicked meanwhile and takes over.
     m.export_from_review();
     m.export_clicked();
@@ -217,11 +217,11 @@ fn rows_waiting_on_alpha_are_answered_inline_and_leave_when_decided() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.decide_undecided_row(LEAF, Subtype::Diffuse);
+    m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
     idle(&mut m);
     // Its sub-type is decided, but it still waits for its alpha meaning: the row stays.
     assert!(listed(&m).contains(&LEAF.to_string()));
-    m.answer_undecided_row(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     idle(&mut m);
     assert!(!listed(&m).contains(&LEAF.to_string()));
 }

@@ -164,7 +164,7 @@ fn export_from_review_waits_for_a_plan_in_flight() {
     let mut m = opened(d.path());
     m.export_clicked();
     // A plan starts.
-    m.decide_undecided_row(ROCK, Subtype::Diffuse);
+    m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     m.export_from_review();
     assert!(!m.export_queued() && m.export.running.is_none());
     idle(&mut m);
@@ -196,11 +196,11 @@ fn export_from_review_reruns_the_blocks() {
     idle(&mut m);
     m.export_clicked();
     assert!(m.review.is_some());
-    m.decide_undecided_row(ROCK, Subtype::PbrAlbedo);
+    m.decide(ROCK, Answer::Subtype(Subtype::PbrAlbedo));
     idle(&mut m);
     while let Some(k) = m.undecided_keys().first().cloned() {
         let st = m.subtype_question(&k).flatten().unwrap_or(Subtype::Diffuse);
-        m.decide_undecided_row(&k, st);
+        m.decide(&k, Answer::Subtype(st));
         idle(&mut m);
     }
     m.export_from_review();
@@ -238,9 +238,9 @@ fn deciding_the_last_undecided_texture_never_exports_by_itself() {
     m.accept_all_suggestions();
     idle(&mut m);
     // Accept all leaves the questions that are not a sub-type.
-    m.answer_undecided_row(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
-    m.answer_undecided_row(ODD, Answer::Acknowledge(Code::DimSmall));
-    m.answer_undecided_row(NORMAL, Answer::Green(GreenConvention::Directx));
+    m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
+    m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
+    m.decide(NORMAL, Answer::Green(GreenConvention::Directx));
     idle(&mut m);
     assert_eq!(m.undecided(), 0, "{:?}", m.undecided_keys());
     assert!(m.export.summary.is_none() && m.review.is_some());
@@ -290,7 +290,7 @@ fn undo_reverts_a_decision_made_in_review() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.export_clicked();
-    m.decide_undecided_row(ROCK, Subtype::Diffuse);
+    m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     idle(&mut m);
     assert!(!m.undecided_keys().contains(&ROCK.to_string()));
     m.undo();

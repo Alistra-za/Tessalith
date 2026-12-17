@@ -597,6 +597,11 @@ fn normalize_spelling(rel: &str) -> String {
     normalized_segments(rel).collect::<Vec<_>>().join("/")
 }
 
+/// A path with / separators, its spelling kept.
+pub(crate) fn slash(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
 /// The folded job key for `output` under `output_root`: root-relative, `/` separators, no leading `./`, and
 /// Unicode lower case. An output outside the root keeps its whole normalised path.
 pub fn output_key(output_root: &Path, output: &Path) -> String {

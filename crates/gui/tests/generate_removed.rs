@@ -8,7 +8,8 @@ use image::{ImageBuffer, Luma};
 use sdc_gui::model::bottom::problems;
 use sdc_gui::model::sets::SlotKind;
 use sdc_gui::model::{Answer, AppModel};
-use sdc_gui::sets_doc::SetsDoc;
+use sdc_gui::sets_doc::{HashTable, SetsDoc};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 use support::*;
@@ -339,8 +340,12 @@ fn old_sidecar(d: &Path) -> SetsDoc {
 fn an_old_generated_key_keeps_the_hashes() {
     let d = tempfile::tempdir().unwrap();
     let mut doc = old_sidecar(d.path());
-    doc.set_cm_json_shas(&[("c.json".to_string(), "new".to_string())].into())
-        .unwrap();
+    doc.record_table(
+        HashTable::ComplexMaterial,
+        &[("c.json".to_string(), "new".to_string())].into(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
     let side = sidecar(d.path());
     assert_eq!(side["pgp_json_sha256"]["a.json"], "keep");
     assert_eq!(side["cs_pbr_sha256"]["b.json"], "keep too");
@@ -358,7 +363,11 @@ fn the_next_sidecar_write_drops_the_old_generated_key() {
     let d = tempfile::tempdir().unwrap();
     let mut doc = old_sidecar(d.path());
     assert!(sidecar(d.path()).contains_key("generated"), "the fixture");
-    doc.set_cm_json_shas(&[("c.json".to_string(), "new".to_string())].into())
-        .unwrap();
+    doc.record_table(
+        HashTable::ComplexMaterial,
+        &[("c.json".to_string(), "new".to_string())].into(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
     assert!(!sidecar(d.path()).contains_key("generated"));
 }

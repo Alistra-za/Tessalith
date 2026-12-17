@@ -2474,16 +2474,8 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
             let Some(rel) = renamed_output(&from, name, v.tails()) else {
                 continue;
             };
-            let k = if item.kind == ItemKind::Packed {
-                let Some(suffix) = recipe_suffix(item) else {
-                    continue;
-                };
-                OutputKey::Packed {
-                    set: v.id.clone(),
-                    suffix,
-                }
-            } else {
-                OutputKey::File(item.key.clone())
+            let Some(k) = member_output_key(v, item) else {
+                continue;
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
             out.push((k, super::export_rel_in(prefix, &rel)));
@@ -3398,6 +3390,14 @@ impl AppModel {
         !self.is_no_set(&item.key) && item.set_key.as_deref().is_none_or(|k| self.in_run(k))
     }
 
+    /// The view of `set` for an edit. The read-only refusal comes before the missing-set one.
+    fn editable_view(&self, set: &str) -> Result<SetView, String> {
+        if !self.sets_editable() {
+            return Err(READ_ONLY.into());
+        }
+        self.view_of(set).ok_or_else(|| format!("no set {set}"))
+    }
+
     pub(super) fn view_of(&self, id: &str) -> Option<SetView> {
         views(self).iter().find(|v| same_id(&v.id, id)).cloned()
     }
@@ -3455,10 +3455,7 @@ impl AppModel {
     /// Drop the borrow of slot `n` (9 or 10: the skin `_wet` and `_detail_n`, which no slot command clears) of set `set`.
     /// Refused on a pinned slot and a read-only `sdc-project.toml`; writes no PGPatcher setting.
     pub fn clear_slot_borrow(&mut self, set: &str, n: u8) -> Result<(), String> {
-        if !self.sets_editable() {
-            return Err(READ_ONLY.into());
-        }
-        let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        let v = self.editable_view(set)?;
         if n <= LAST_GAME_SLOT || n > LAST_SLOT {
             return Err(format!("slot{n} is cleared by its slot command"));
         }
@@ -3498,10 +3495,7 @@ impl AppModel {
     /// Note HG: turn slot `n`'s record fill of set `set` back on (the `no_fill` key removed), re-planned. Refused on a
     /// pinned slot, a read-only `sdc-project.toml`, and a slot whose fill is not off.
     pub fn restore_fill(&mut self, set: &str, n: u8) -> Result<(), String> {
-        if !self.sets_editable() {
-            return Err(READ_ONLY.into());
-        }
-        let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        let v = self.editable_view(set)?;
         if v.locks.contains(&n) {
             return Err(SLOT_LOCKED.into());
         }
@@ -4317,10 +4311,7 @@ impl AppModel {
 
     /// Note HH: set `set` stops sharing helper `file`, as one step.
     pub fn stop_sharing(&mut self, set: &str, file: &str) -> Result<(), String> {
-        if !self.sets_editable() {
-            return Err(READ_ONLY.into());
-        }
-        let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        let v = self.editable_view(set)?;
         let name = self.item(file).map_or(file.to_string(), |i| i.name.clone());
         if !v.shared_helpers.iter().any(|k| k == file) {
             return Err(format!("{} does not share {name}", v.id));
@@ -5639,10 +5630,7 @@ impl AppModel {
     /// Item 18 (DECISIONS AG99): move the ticked proposals of `fill_proposals` into set `set` as one step and one
     /// plan, each emptying its slot first. A blocked row (a locked slot, …) is never applied. Returns how many moved.
     pub fn fill_from_names(&mut self, set: &str, ticked: &[String]) -> Result<usize, String> {
-        if !self.sets_editable() {
-            return Err(READ_ONLY.into());
-        }
-        let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        let v = self.editable_view(set)?;
         self.share_wait()?;
         // (item, slot, what fills that slot now, the slot the item lends).
         let moves: Vec<_> = fill_proposals(self, set)
@@ -5829,7 +5817,6 @@ pub(crate) fn item_output_key_in(
     Some(OutputKey::Packed { set, suffix })
 }
 
-/// `build_views`'s sort as it was before `sort_by_saved_order`: a linear `same_id` lookup per comparison.
 /// Remove the copy a Duplicate wrote when no undo step will own it, only while it still has the bytes written
 /// (`remove_if`). The text says where a file that stays is, or `None` when there is nothing to tell: it is gone, or
 /// was never there.
@@ -5905,6 +5892,7 @@ mod copy_tests {
 mod order_tests {
     use super::*;
 
+    /// `build_views`'s sort as it was before `sort_by_saved_order`: a linear `same_id` lookup per comparison.
     fn linear_sort(views: &mut [SetView], order: &[String]) {
         let pos = |v: &SetView| {
             order
