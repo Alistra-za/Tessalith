@@ -1557,6 +1557,29 @@ impl AppModel {
         self.dialog = Some(Dialog::CopySettings { from, to, fields });
     }
 
+    /// Turns each Write cell of a field `is_field` accepts into the Skip `verdict_beside` names, judging it beside the
+    /// copy's other writes on that texture.
+    ///
+    /// A texture in a locked slot has no Write cell to judge: `plan_bulk_edit` skips all its cells, and the retry loop
+    /// in `apply_copy_settings` keeps its locked filter so it never turns one back into Write. Do not remove that
+    /// filter.
+    fn rejudge(&self, writes: &mut [CopyWrite], to: &[String], is_field: impl Fn(&str) -> bool) {
+        for (n, k) in to.iter().enumerate() {
+            let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
+                continue;
+            };
+            for i in 0..writes.len() {
+                if !is_field(&writes[i].0) || writes[i].2[n].1 != Change::Write {
+                    continue;
+                }
+                if let Some(why) = verdict_beside(self.target, writes, i, n, job, facts_of(self, k))
+                {
+                    writes[i].2[n].1 = Change::Skip(why);
+                }
+            }
+        }
+    }
+
     /// F3a D4: write each of `fields`, valued as in `from`'s `[files]` entry, to every texture of `to` it applies
     /// to, as one step (Note Z5).
     pub fn apply_copy_settings(&mut self, from: &str, to: &[String], fields: &[String]) {
@@ -1597,25 +1620,7 @@ impl AppModel {
         // (the copied Texture type above all), before the retries below read it as written: one the copied type
         // refuses (BC6H onto an 8-bit sky made a diffuse) is skipped with that reason, not reported as written and then
         // refused by `set_format`.
-        for (n, k) in to.iter().enumerate() {
-            let Some(job) = self
-                .item(k)
-                .and_then(|i| i.job.as_ref())
-                .filter(|_| !locked.contains_key(k))
-            else {
-                continue;
-            };
-            for i in 0..writes.len() {
-                if writes[i].0 != "format" || writes[i].2[n].1 != Change::Write {
-                    continue;
-                }
-                if let Some(why) =
-                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
-                {
-                    writes[i].2[n].1 = Change::Skip(why);
-                }
-            }
-        }
+        self.rejudge(&mut writes, to, |f| f == "format");
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
         // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
         // reason of that projection, so a format the copied type would take but the source cannot names the source.
@@ -1672,23 +1677,9 @@ impl AppModel {
         }
         // Notes NF4, NH6: a copied format can change whether 1-bit alpha applies and whether it locks Channel
         // weighting. Check both against the projected destination even if the first plan let them through.
-        for (n, k) in to.iter().enumerate() {
-            let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
-                continue;
-            };
-            for i in 0..writes.len() {
-                if !matches!(writes[i].0.as_str(), BC1_WEIGHTING | "encoder.bc1_alpha")
-                    || writes[i].2[n].1 != Change::Write
-                {
-                    continue;
-                }
-                if let Some(why) =
-                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
-                {
-                    writes[i].2[n].1 = Change::Skip(why);
-                }
-            }
-        }
+        self.rejudge(&mut writes, to, |f| {
+            matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
+        });
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.

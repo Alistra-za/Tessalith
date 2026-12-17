@@ -1452,3 +1452,96 @@ fn reloading_the_sets_file_keeps_a_queued_format_reset() {
     idle(&mut m);
     assert_eq!(own(&m, ROCK), (None, None));
 }
+
+/// Locks the slot `key` fills, in the set it belongs to (a lone file gets its own set first).
+fn lock_slot_of(m: &mut AppModel, key: &str) {
+    use sdc_gui::model::sets::{set_views, SlotFill};
+    let find = |m: &AppModel| {
+        set_views(m)
+            .into_iter()
+            .find(|v| v.members.iter().any(|k| k == key))
+    };
+    if find(m).is_none() {
+        m.drop_new_set(key).unwrap();
+        idle(m);
+    }
+    let v = find(m).expect("a set holding the texture");
+    let n = v
+        .slots
+        .iter()
+        .find(|(_, f)| matches!(f, SlotFill::Own { item } if item == key))
+        .and_then(|(k, _)| k.slot_number())
+        .expect("a numbered slot the texture fills");
+    m.set_slot_lock(&v.id, n, true).unwrap();
+    idle(m);
+}
+
+/// A locked BC3 and a locked BC1 target take none of format, weighting or 1-bit alpha from a copy, while an unlocked BC1
+/// target beside them takes the weighting. Catches the retry loop of `apply_copy_settings` losing its locked filter (the
+/// locked cells flip to Write), and a re-judge that skips every cell (the unlocked one is not written).
+#[test]
+fn copy_leaves_locked_bc1_and_bc3_targets_alone() {
+    const FIELDS: [&str; 5] = [
+        "format",
+        "color.tag",
+        BC1_WEIGHTING,
+        "encoder.bc1_alpha",
+        "encoder.perceptual",
+    ];
+    let d = tempfile::tempdir().unwrap();
+    const MOSS: &str = "landscape/moss.png";
+    let root = mod_folder(d.path());
+    std::fs::copy(root.join(LEAF), root.join(MOSS)).unwrap();
+    let mut m = packed_in(d.path(), Format::Bc1);
+    m.set_field(ROCK, BC1_WEIGHTING, json!("channel"));
+    idle(&mut m);
+    as_packed(&mut m, ODD, Format::Bc1);
+    as_packed(&mut m, LEAF, Format::Bc1);
+    as_packed(&mut m, MOSS, Format::Bc1);
+    m.set_field(ODD, "encoder.bc1_alpha", json!(true));
+    idle(&mut m);
+    m.set_field(ODD, "alpha.policy", json!("data"));
+    idle(&mut m);
+    m.set_format(ODD, Format::Bc3, ColorTag::Unorm);
+    idle(&mut m);
+    for k in [ODD, LEAF] {
+        lock_slot_of(&mut m, k);
+        assert!(
+            sdc_gui::model::sets::locked_items(&m).contains_key(k),
+            "premise: {k} fills a locked slot"
+        );
+    }
+    let snapshot = |m: &AppModel| {
+        let p = m.project.as_ref().unwrap();
+        [ODD, LEAF].map(|k| FIELDS.map(|f| p.file_value(k, f)))
+    };
+    let (before, formats) = (snapshot(&m), [ODD, LEAF].map(|k| profile(&m, k).format));
+    assert_eq!(formats, [Format::Bc3, Format::Bc1], "premise");
+    m.apply_copy_settings(
+        ROCK,
+        &[ODD.to_string(), LEAF.to_string(), MOSS.to_string()],
+        &[
+            "format".into(),
+            BC1_WEIGHTING.into(),
+            "encoder.bc1_alpha".into(),
+        ],
+    );
+    idle(&mut m);
+    assert_eq!(snapshot(&m), before, "a locked target is not written");
+    assert_eq!(
+        [ODD, LEAF].map(|k| profile(&m, k).format),
+        formats,
+        "nor re-formatted"
+    );
+    let report = m.bulk.report.clone().unwrap_or_default();
+    assert_eq!(
+        own(&m, MOSS).1,
+        Some(json!("channel")),
+        "the unlocked target takes it: {report}"
+    );
+    let why = sdc_gui::model::sets::SLOT_LOCKED;
+    assert!(
+        report.contains(&format!("locked on 2 of 3: {why}")),
+        "{report}"
+    );
+}
