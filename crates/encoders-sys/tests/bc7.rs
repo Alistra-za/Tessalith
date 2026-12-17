@@ -3494,9 +3494,8 @@ fn the_mode7_witnesses_hold_their_hand_values() {
 
 /// Case 3, a pin of observed behaviour (not derived): covariances of exactly 0 between a leader and a channel that
 /// varies flip nothing, and this block's bytes are the plain ones. The brief's premise that no partition of the block has
-/// a covariance below zero cannot hold for a block that tells the mutation apart: with every covariance at or above zero
-/// the channels are monotone in one index, which has no covariance of 0 between two varying channels, and a random search
-/// of blocks with both found none. This block has negative covariances in other partitions, none of which changes a byte;
+/// a covariance below zero did not hold for a block that tells the mutation apart: a random search for blocks with no
+/// negative covariance in any partition and a zero one found none. This block has negative covariances in other partitions, none of which changes a byte;
 /// a flip at zero (`<=`) does.
 #[test]
 fn mode7_a_zero_covariance_flips_nothing() {

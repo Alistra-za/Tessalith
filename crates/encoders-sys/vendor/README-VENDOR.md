@@ -492,7 +492,8 @@ not edited. Every level clears the flag, and the shim sets it from tune slot 13 
 the Rust wrapper refuses with perceptual on, with unequal R, G and B weights and through the weighted entry. The engine
 sets it on the route named `bc7e-r2-pdm` only (Note PC4), so the `bc7e-r1` names stand. `build.rs` requires the field as
 a fourth header marker. Proof tests, in `tests/bc7.rs`: `a_signed_estimate_finds_the_opposed_partition` and the
-hand-scored cases after it for modes 0 to 3; for mode 7 `only_the_flag_finds_mode7` and the `mode7_` cases,
+hand-scored cases after it for modes 0 to 3; for mode 7 `only_the_flag_finds_mode7`,
+`the_mode7_witnesses_hold_their_hand_values`, `mode7_a_zero_covariance_flips_nothing`,
 `alpha_blocks_the_flag_does_not_change`, `blocks_with_alpha_in_a_gang_write_what_they_write_alone` and
 `opaque_blocks_with_the_flag_keep_their_bytes`; and `the_flag_off_writes_the_plain_bytes`. With the flag the objects
 write the mip 0 payloads of the 3.6 trial on its 60 tuning images (Intel, AVX2). With it off, no output changes. With it
