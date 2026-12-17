@@ -590,7 +590,8 @@ fn score_prepared(
         let last = prep.inputs.len() - 1;
         let first = 1.min(last);
         let route = crate::encode::route(job);
-        crate::pipeline::check_opaque(prep, route).map_err(|e| ("encode failed", e.to_string()))?;
+        crate::pipeline::check_opaque(prep, route, job.data_alpha)
+            .map_err(|e| ("encode failed", e.to_string()))?;
         for i in std::iter::once(first).chain((last != first).then_some(last)) {
             if encoded(prep, i, p, route)? != dds.data[dds.levels[i].2.clone()] {
                 mismatches.push(i);
@@ -1384,6 +1385,7 @@ fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
             &prep,
             &job.profile,
             route,
+            job.data_alpha,
             true,
             &cancel,
             &rep,
@@ -1398,6 +1400,61 @@ fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
         let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
         assert!(row.to_string().contains(changed), "level {level}: {row}");
     }
+}
+
+/// Note PC6: the rebuild holds a data job to no opaque claim either: one texel of its prepared levels below 255 is
+/// encoded, by the export's encode and by the scorer's check alike. Catches `check_opaque` ignoring `data_alpha`.
+#[test]
+fn the_rebuild_does_not_hold_a_data_job_to_the_opaque_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in/textures/a/x.png");
+    fs::create_dir_all(input.parent().unwrap()).unwrap();
+    image::RgbaImage::from_fn(64, 64, |x, y| {
+        let k = ((7 * x + 5 * y) % 16) as u8;
+        image::Rgba([20 + 8 * k, 170 - 8 * k, 60, 255])
+    })
+    .save(&input)
+    .unwrap();
+    let out = dir.path().join("out");
+    let plan = plan(
+        &dir.path().join("in"),
+        &out,
+        "subtype=generic_data;encoder.effort=max",
+    );
+    let job = plan.jobs[0].clone();
+    assert!(job.opaque_alpha && job.data_alpha, "both facts");
+    assert_eq!(crate::encode::route(&job), Bc7Route::PdmSigned);
+    Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    let key = output_key(&out, &job.output);
+    let records = Manifest::at(&out).read().unwrap();
+    let record = output_record(&records, &out, &job.output).unwrap();
+    let mut prep = prepared(&job);
+    let EncoderInput::Ldr(px) = &mut prep.inputs[0] else {
+        panic!("expected LDR")
+    };
+    px[9][3] = 254;
+    let (cancel, rep) = (CancelToken::default(), reporter());
+    let export = crate::pipeline::encode_levels(
+        &prep,
+        &job.profile,
+        crate::encode::route(&job),
+        job.data_alpha,
+        true,
+        &cancel,
+        &rep,
+        &key,
+        None,
+        None,
+    );
+    assert!(export.is_ok(), "the export's encode");
+    let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
+    assert!(
+        !row.to_string().contains("source changed since planning"),
+        "{row}"
+    );
 }
 
 #[test]

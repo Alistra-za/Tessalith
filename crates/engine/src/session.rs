@@ -690,7 +690,18 @@ impl Session {
             Keep::Preview { max_size },
         )?;
         let route = crate::encode::route(job);
-        let levels = encode_levels(&prep, p, route, rdo, cancel, &rep, "", None, None)?;
+        let levels = encode_levels(
+            &prep,
+            p,
+            route,
+            job.data_alpha,
+            rdo,
+            cancel,
+            &rep,
+            "",
+            None,
+            None,
+        )?;
         let (width, height) = prep.dims[prep.first_level];
         let desc = dds_desc(p, width, height);
         let faces = prep.faces as u8;

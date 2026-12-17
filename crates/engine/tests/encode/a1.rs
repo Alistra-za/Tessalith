@@ -1071,7 +1071,8 @@ fn tga(p: &Path, alpha: fn(u32, u32) -> u8) {
 
 /// Note PC4: a source replaced after planning under the same size and date passes the stamp check, so the signed route
 /// asks its prepared levels too: that file fails and nothing of it is written, while the run's other file is. Saved
-/// again, it takes today's encode. Catches an alpha map encoded on the opaque route under its name.
+/// again, it takes today's encode. Catches an alpha map encoded on the opaque route under its name. The job is an
+/// opaque claim that is not a data job (Note PC6: a data job is not held to it, see the test after).
 #[test]
 fn a_source_changed_behind_its_stamp_fails() {
     let d = tempfile::tempdir().unwrap();
@@ -1090,10 +1091,17 @@ fn a_source_changed_behind_its_stamp_fails() {
         req.recursive = true;
         req.preset = Some("cs-max".into());
         req.accept = engine::policy::AcceptSuggestions::High;
-        req.overrides = vec![engine::overrides::parse_set(DATA).unwrap()];
+        req.overrides = [DATA, "alpha.policy=cutout", "mips.coverage=off"]
+            .map(|s| engine::overrides::parse_set(s).unwrap())
+            .to_vec();
         e.plan(req, &rep, &cancel).unwrap()
     };
     let planned = plan();
+    let premise = planned.jobs.iter().find(|j| j.input == src).unwrap();
+    assert!(
+        premise.opaque_alpha && !premise.data_alpha,
+        "an opaque claim, not data"
+    );
     let stamp = std::fs::metadata(&src).unwrap().modified().unwrap();
     let dated = |t| {
         let f = std::fs::File::options().write(true).open(&src).unwrap();
@@ -1136,6 +1144,42 @@ fn a_source_changed_behind_its_stamp_fails() {
     assert!(written == expected(&job, Call::Stock));
     let raw = &records()["textures/a/x.dds"].raw;
     assert_eq!(raw["encoders"]["bc7e_fixes"], "bc7e-r1-std");
+}
+
+/// Note PC6: the opaque claim rests on stored statistics, so a data job is not held to it: its source replaced behind
+/// the stamp by one with varying alpha encodes (export and preview), as the signed route's data estimate takes any
+/// alpha. Catches the opaque check left on a data job.
+#[test]
+fn a_data_job_whose_source_changed_behind_its_stamp_encodes() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("x.tga");
+    tga(&src, solid);
+    let out = d.path().join("out");
+    let rep = Reporter::new(Arc::new(VecSink::default()), "a1");
+    let cancel = CancelToken::default();
+    let e = Engine::new().unwrap();
+    let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+    req.recursive = true;
+    req.preset = Some("cs-max".into());
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.overrides = vec![engine::overrides::parse_set(DATA).unwrap()];
+    let planned = e.plan(req, &rep, &cancel).unwrap();
+    let job = planned.jobs[0].clone();
+    assert!(job.opaque_alpha && job.data_alpha, "both facts");
+    let stamp = std::fs::metadata(&src).unwrap().modified().unwrap();
+    tga(&src, varying_alpha);
+    let f = std::fs::File::options().write(true).open(&src).unwrap();
+    f.set_modified(stamp).unwrap();
+    drop(f);
+    let session = engine::session::Session::new().unwrap();
+    session
+        .preview(&job, u32::MAX, &cancel)
+        .expect("the preview");
+    let s = e.run(planned, &rep, &cancel).unwrap();
+    assert_eq!((s.converted, s.failed), (1, 0), "{s:#?}");
+    assert!(job.output.exists());
 }
 
 /// Puts beside `p` the opacity `helper`, which fills its alpha, and a project with the rules in `toml`.

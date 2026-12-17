@@ -558,12 +558,25 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 /// Note PC4: the signed route rests on the planned analysis, and a stamp is only a size and a date, so a file replaced
 /// behind its stamp is found here, before its alpha is encoded as if it were opaque. Saving it again moves the stamp,
 /// without which the next plan would reuse the same analysis.
-pub(crate) fn check_opaque(prep: &Prepared, route: Bc7Route) -> Result<(), FileError> {
+///
+/// Note PC6: only a job that claims opaque alpha is held to it. A `data_alpha` job's route takes any alpha, so it is
+/// refused only what its stats could not see: a complex `_m` whose source lost its alpha (`prep.alpha_zero`) and is now
+/// written as 0. Other routes take it as it is.
+pub(crate) fn check_opaque(
+    prep: &Prepared,
+    route: Bc7Route,
+    data_alpha: bool,
+) -> Result<(), FileError> {
     let opaque = |input: &EncoderInput| match input {
         EncoderInput::Ldr(px) => px.iter().all(|t| t[3] == 255),
         EncoderInput::Hdr(_) => false,
     };
-    if route == Bc7Route::PdmSigned && !prep.inputs.iter().all(opaque) {
+    let changed = if data_alpha {
+        prep.alpha_zero
+    } else {
+        !prep.inputs.iter().all(opaque)
+    };
+    if route == Bc7Route::PdmSigned && changed {
         return Err(fail(Stage::Load)(
             "source changed since planning; save it again and re-run".into(),
         ));
@@ -581,6 +594,7 @@ pub(crate) fn encode_levels(
     prep: &Prepared,
     p: &Profile,
     route: Bc7Route,
+    data_alpha: bool,
     rdo: bool,
     cancel: &CancelToken,
     rep: &Reporter,
@@ -588,7 +602,7 @@ pub(crate) fn encode_levels(
     set: Option<&str>,
     path: Option<&Path>,
 ) -> Result<Vec<Vec<u8>>, FileError> {
-    check_opaque(prep, route)?;
+    check_opaque(prep, route, data_alpha)?;
     let ectx = EncodeCtx {
         cancel: Some(cancel.flag()),
         route,
@@ -751,7 +765,18 @@ pub fn process_file(
     let route = crate::encode::route(job);
     let levels = {
         let _span = profile::span(Timing::Encode);
-        encode_levels(&prep, p, route, true, cancel, rep, &key, set, path)?
+        encode_levels(
+            &prep,
+            p,
+            route,
+            job.data_alpha,
+            true,
+            cancel,
+            rep,
+            &key,
+            set,
+            path,
+        )?
     };
     let total = levels_per_face(&prep);
 
@@ -1452,6 +1477,37 @@ mod tests {
             Keep::Encode,
         )
         .unwrap()
+    }
+
+    /// Note PC6: `check_opaque` guards the opaque claim only. A `_m` with no source alpha and parallax on writes alpha 0
+    /// at every level (`alpha_zero`), so no level is opaque. On the signed route an opaque-claim job refuses it, a data
+    /// job refuses it as `alpha_zero` does, and another route or a data job without `alpha_zero` is let through.
+    /// Catches the opaque check left on a data job, the `alpha_zero` refusal dropped or run on every route.
+    #[test]
+    fn check_opaque_guards_the_opaque_claim_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prep = prepared_m(
+            dir.path(),
+            false,
+            &["file:**/iron_m.png.alpha.parallax=true"],
+        );
+        assert!(prep.alpha_zero);
+        let changed = "source changed since planning; save it again and re-run";
+        let refused =
+            |r: Result<(), FileError>| matches!(r, Err(FileError::Failed(_, e)) if e == changed);
+        let signed = Bc7Route::PdmSigned;
+        assert!(refused(check_opaque(&prep, signed, false)), "opaque claim");
+        assert!(refused(check_opaque(&prep, signed, true)), "alpha_zero");
+        for route in [Bc7Route::Pdm, Bc7Route::Std] {
+            assert!(check_opaque(&prep, route, true).is_ok(), "{route:?}");
+            assert!(check_opaque(&prep, route, false).is_ok(), "{route:?}");
+        }
+        prep.alpha_zero = false;
+        assert!(
+            check_opaque(&prep, signed, true).is_ok(),
+            "data, not alpha_zero"
+        );
+        assert!(refused(check_opaque(&prep, signed, false)), "opaque claim");
     }
 
     /// Note NU2 (guard): a source with alpha keeps it as height under parallax on; no alpha-0 route.
