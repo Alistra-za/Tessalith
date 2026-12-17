@@ -893,7 +893,7 @@ The gain is on maps without alpha. No image got worse, and no block had a larger
 
 18.5 % and 22.3 % of the blocks changed, 15.5 % and 19.7 % got better, 1.6 % and 1.5 % got worse. No image lost. One worker, 21 images, new over Max: 0.9976 and 0.9978 (limit 1.05).
 
-**Held out from tuning, through the engine.** The shipped route, 13 and 51 images that the estimate was not tuned on, planned as `cs-max`:
+**Held out from tuning, through the engine.** The shipped route at commit `1c402efd8` (it has `pipeline::check_opaque`), 13 and 51 images that the estimate was not tuned on, planned as `cs-max`:
 
 | Set | Images | Change | R / G / B | Ceiling | Share | Worst image |
 |---|---|---|---|---|---|---|
@@ -904,4 +904,4 @@ At mip 2 the change is +0.1774 dB on `_rmaos` and +0.2147 on data. On the PC (AM
 
 **Time and bytes.** The whole chain of 43 images, in both orders: new over old 0.9961 and 0.9959 (limit 1.05); the controls on Max and on Default timed within 0.6 % of 1.0 (1.0057 and 1.0050, 1.0008 and 1.0026). Nothing else changes: 119 of 119 paired outputs, 480 of 480 raw kernel calls and 154 of 154 whole chains at Max are equal on the PC's SSE2, AVX2 and AVX-512. With the flag set the kernel writes the trial's payloads on all 60 tuning images (Intel, AVX2).
 
-**Not covered.** Mips other than 0 and 2, RDO on, the engine run on an Intel CPU's SSE2 and AVX-512, `skin_rfaos` (it has no images and takes the stock route), and what a better estimate than signs would recover: the ceiling leaves 9 to 12 % of the gain on the table (derived from the shares above), and a ranking by the covariance matrix's main axis was designed and never built.
+**Not covered.** The fixes after `1c402efd8`, which these timings and bytes do not include: `870355e86` (an Also copy of a kept twin), `73b5c7ba6` (a complex material written with alpha 0 is no longer called opaque) and `caa47ef5a` (tests); mips other than 0 and 2, RDO on, the engine run on an Intel CPU's SSE2 and AVX-512, `skin_rfaos` (it has no images and takes the stock route), and what a better estimate than signs would recover: the ceiling leaves 9 to 12 % of the gain on the table (derived from the shares above), and a ranking by the covariance matrix's main axis was designed and never built.
