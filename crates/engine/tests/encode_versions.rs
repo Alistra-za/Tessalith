@@ -505,6 +505,11 @@ fn opposed(x: u32, y: u32) -> [u8; 3] {
     .map(|c| c as u8)
 }
 
+/// The varying alpha of the Note PC6 data pins.
+fn pc6_alpha(x: u32, y: u32) -> u8 {
+    (40 + (x * 3 + y * 2) % 180) as u8
+}
+
 /// Byte-identity coverage the per-sub-type fixtures lack (identity.json only; encode_inputs.json does not pin it):
 /// opaque BC1, a BC1 1-bit alpha cutout, BC3 and BC7 colour with a cutout alpha (box mips) and with a blend alpha, a
 /// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), an opaque `_rmaos` and generic data map at Max, a Gray R8, plus BC4 and BC5. Returns the
@@ -730,6 +735,38 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         })),
         &["subtype=generic_data", max],
     );
+    // Note PC6: the same two lines with a varying alpha (data) on the four types, and opaque `skin_rfaos` and complex
+    // `_m` (RGB, `remove`), the two whose opaque route is new.
+    let with_alpha = || {
+        DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+            let [r, g, b] = opposed(x, y);
+            Rgba([r, g, b, pc6_alpha(x, y)])
+        }))
+    };
+    let opposed_rgb =
+        || DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| Rgb(opposed(x, y))));
+    for (name, subtype) in [
+        ("max_rmaos_data", "rmaos"),
+        ("max_generic_data", "generic_data"),
+        ("max_skin_data", "skin_rfaos"),
+        ("max_complex_data", "complex_material"),
+    ] {
+        add(
+            name,
+            with_alpha(),
+            &[&format!("subtype={subtype}"), "alpha.policy=data", max],
+        );
+    }
+    for (name, subtype) in [
+        ("max_skin", "skin_rfaos"),
+        ("max_complex", "complex_material"),
+    ] {
+        add(
+            name,
+            opposed_rgb(),
+            &[&format!("subtype={subtype}"), "alpha.policy=remove", max],
+        );
+    }
     // Note NR3a, NR3b: a PBR Landscape set whose `_n` carries a varying alpha. It is typed `pbr_normal` by the pick,
     // loses the alpha (Q9) and takes the weighted route.
     put(dir, "textures/landscape/rock.png", rgb(64));
@@ -1110,12 +1147,25 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "{pl:#}"
     );
     // Note PC4: each Max data map took the signed route, and its mip 0 is not what another route writes.
-    let texels = (0..64 * 64).map(|i| {
-        let [r, g, b] = opposed(i % 64, i / 64);
-        [r, g, b, 255]
-    });
-    let input = engine::quantize::EncoderInput::Ldr(texels.collect());
-    for (name, policy) in [("max_rmaos", "remove"), ("max_generic", "data")] {
+    // Note PC6 adds the data-alpha maps and the two opaque types; each premise is the route, the policy and the flagged
+    // payload, so a pin cannot sit on another route.
+    let pins = [
+        ("max_rmaos", "remove", false),
+        ("max_generic", "data", false),
+        ("max_rmaos_data", "data", true),
+        ("max_generic_data", "data", true),
+        ("max_skin_data", "data", true),
+        ("max_complex_data", "data", true),
+        ("max_skin", "remove", false),
+        ("max_complex", "remove", false),
+    ];
+    for (name, policy, varying) in pins {
+        let texels = (0..64 * 64).map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            let [r, g, b] = opposed(x, y);
+            [r, g, b, if varying { pc6_alpha(x, y) } else { 255 }]
+        });
+        let input = engine::quantize::EncoderInput::Ldr(texels.collect());
         let rel = format!("textures/c/{name}.dds");
         let raw = &records[&rel].raw;
         assert_eq!(
@@ -1200,6 +1250,12 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
         "a1_tangent_n",
         "max_rmaos",
         "max_generic",
+        "max_rmaos_data",
+        "max_generic_data",
+        "max_skin_data",
+        "max_complex_data",
+        "max_skin",
+        "max_complex",
         "gray_r8",
         "opaque_rgb8",
         "wide_rgb8",
