@@ -201,8 +201,10 @@ pub struct Bc7Tune {
     /// bc7e-r2: rank partitions on a line whose signs follow each subset's channel covariances, so a channel that falls
     /// as another rises is ranked on its own diagonal: modes 0 to 3 of an opaque block over R, G and B, and mode 7 of a
     /// block with a texel below 255 over R, G, B and A. `false` keeps the level's own estimate; the other overrides
-    /// still apply. Only a level that ranks more than one partition reads it. The call must be linear with equal R, G
-    /// and B weights, and the weighted entry refuses it.
+    /// still apply. Only a level that ranks a shortlist reads it (a level that refines every partition returns before
+    /// the estimate). The call must be linear with equal R, G and B weights, and the weighted entry refuses it. A
+    /// different alpha weight is accepted: the leader and the flips follow the unweighted ranges and covariances, and the
+    /// weights only enter the error that ranks the line; the engine keeps weighted settings off the signed route.
     pub signed_partitions: bool,
 }
 

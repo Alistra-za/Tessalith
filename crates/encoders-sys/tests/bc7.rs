@@ -3087,13 +3087,25 @@ fn leader_covariances4(block: &[[u8; 4]; 16]) -> Vec<i32> {
 
 /// With the flag the block is encoded in mode 7 with partition `part`, without it with another one (or in another mode),
 /// on every path: the right partition reaches mode 7's shortlist only when its estimate runs along the signed diagonals.
-fn mode7_only_the_flag_finds(part: usize, block: &[[u8; 4]; 16]) {
+fn mode7_only_the_flag_finds(name: &str, part: usize, block: &[[u8; 4]; 16]) {
     for target in paths() {
         let on = tuned_block(block, R2, SIGNED, target);
         let off = tuned_block(block, R2, encoders_sys::Bc7Tune::default(), target);
-        assert_ne!(block_subsets(&off), PARTITION2[part], "{target:?}: off");
-        assert_eq!(on[0].trailing_zeros(), 7, "{target:?}: on is not mode 7");
-        assert_eq!(block_subsets(&on), PARTITION2[part], "{target:?}: on");
+        assert_ne!(
+            block_subsets(&off),
+            PARTITION2[part],
+            "{name} {target:?}: off"
+        );
+        assert_eq!(
+            on[0].trailing_zeros(),
+            7,
+            "{name} {target:?}: on is not mode 7"
+        );
+        assert_eq!(
+            block_subsets(&on),
+            PARTITION2[part],
+            "{name} {target:?}: on"
+        );
     }
 }
 
@@ -3392,48 +3404,100 @@ fn assert_hand_values(lines: &Lines4, covs: [i32; 6], ranges: [i32; 4]) {
     }
 }
 
-/// Mode 7 witnesses, found with the trial build (slot 13 at 3 against 0): with the flag the block is a mode 7 block of
-/// partition `part`, without it it is not, on SSE2, AVX2 and AVX-512.
+/// The nine witnesses found with the trial build (slot 13 at 3 against 0), each with the case it stands for.
+const WITNESSES: [(&str, (usize, Lines4)); 9] = [
+    ("case 1", CASE1),
+    ("case 2", CASE2),
+    ("case 5 R G", TIE_RG),
+    ("case 5 G B", TIE_GB),
+    ("case 5 B A", TIE_BA),
+    ("case 5 R G A", TIE_RGA),
+    ("case 6", CASE6),
+    ("case 7", CASE7),
+    ("case 8", CASE8),
+];
+
+/// With the flag each witness is a mode 7 block of its partition, without it not, on every path. Every case's block
+/// is encoded here, once, and the case is named in the failure.
 #[test]
 fn only_the_flag_finds_mode7() {
-    for (name, (part, lines)) in [
-        ("case 1", CASE1),
-        ("case 2", CASE2),
-        ("case 5 R G", TIE_RG),
-        ("case 5 G B", TIE_GB),
-        ("case 5 B A", TIE_BA),
-        ("case 5 R G A", TIE_RGA),
-        ("case 6", CASE6),
-        ("case 7", CASE7),
-        ("case 8", CASE8),
-    ] {
-        eprintln!("{name}");
-        mode7_only_the_flag_finds(part, &two_lines4(part, lines));
+    for (name, (part, lines)) in WITNESSES {
+        mode7_only_the_flag_finds(name, part, &two_lines4(part, lines));
     }
 }
 
+/// The covariances (`n * sum(xy) - sum(x) * sum(y)`, n = 8) and ranges of R, G, B and A of the cases, with the leader
+/// and the flips they give. Both subsets of each case are shifted copies of one pattern. One pair is worked out per case
+/// (the sums are over subset 0's eight texels):
+/// - case 1, R leads (70), B flips: R-B = `8 * 126300 - 1080 * 940 = -4800`; R-G and R-A are positive.
+/// - case 2, R leads, A flips: R-A = `8 * 126300 - 1080 * 940 = -4800`.
+/// - case 6, A leads (70), G flips: G-A = `8 * 126300 - 940 * 1080 = -4800`.
+/// - case 7, R leads, A flips: R-A = -4800 again, yet B and A rise together (B-A = 1800): no line fits every pair, and
+///   each channel follows the leader only.
+/// - case 5: the leader of two tied widest channels is the first. R, G tie (70): R leads and B flips, R-B =
+///   `8 * 125250 - 1080 * 940 = -13200` (`TIED`'s hand values 17600, -13200 and 800 are the three-channel numbers); G, B
+///   tie: G leads and A flips (G-A = -13200); B, A tie: B leads and G flips (G-B = -13200); R, G, A tie: R leads and B
+///   flips (R-B = -13200). A leader that was the last of the tied channels would flip none.
+/// - case 8, constant A = 200: subset 0 has R rising by 6 and B falling by 3 a texel, `336 * 6 * -3 = -6048`
+///   (`n * sum(k * k) - sum(k)^2 = 8 * 140 - 784 = 336`), so B flips; subset 1: R leads (70) and G flips (R-G = -20160).
 #[test]
-fn mode7_flips_a_colour_channel_opposed_to_the_leader() {
+fn the_mode7_witnesses_hold_their_hand_values() {
     assert_hand_values(
         &CASE1.1,
         [2800, -4800, 16800, 1800, 1400, -2400],
         [70, 40, 35, 35],
     );
-    mode7_only_the_flag_finds(CASE1.0, &two_lines4(CASE1.0, CASE1.1));
-}
-
-#[test]
-fn mode7_flips_alpha_opposed_to_the_leader() {
     assert_hand_values(
         &CASE2.1,
         [2800, 16800, -4800, 1400, 1800, -2400],
         [70, 40, 35, 35],
     );
-    mode7_only_the_flag_finds(CASE2.0, &two_lines4(CASE2.0, CASE2.1));
+    assert_hand_values(
+        &TIE_RG.1,
+        [17600, -13200, 16800, 800, 8800, -6600],
+        [70, 70, 35, 35],
+    );
+    assert_hand_values(
+        &TIE_GB.1,
+        [16800, 8800, -6600, 17600, -13200, 800],
+        [35, 70, 70, 35],
+    );
+    assert_hand_values(
+        &TIE_BA.1,
+        [-6600, 16800, 8800, -13200, 800, 17600],
+        [35, 35, 70, 70],
+    );
+    assert_hand_values(
+        &TIE_RGA.1,
+        [33600, -13200, 17600, -13200, 17600, 800],
+        [70, 70, 35, 70],
+    );
+    assert_hand_values(
+        &CASE6.1,
+        [1800, 1400, 2800, -2400, -4800, 16800],
+        [40, 35, 35, 70],
+    );
+    assert_hand_values(
+        &CASE7.1,
+        [16800, 2800, -4800, 1400, -2400, 1800],
+        [70, 35, 40, 35],
+    );
+    assert_eq!(
+        covariances4(&CASE8.1[0]),
+        ([0, -6048, 0, 0, 0, 0], [42, 0, 21, 0])
+    );
+    assert_eq!(
+        covariances4(&CASE8.1[1]),
+        ([-20160, 7200, 0, -4320, 0, 0], [70, 42, 70, 0])
+    );
 }
 
-/// Covariances of exactly 0 flip nothing: the block's bytes are the plain ones. Partitions of this block hold
-/// covariances below zero too, but none of them decides a byte, and a flip at zero (`<=`) does.
+/// Case 3, a pin of observed behaviour (not derived): covariances of exactly 0 between a leader and a channel that
+/// varies flip nothing, and this block's bytes are the plain ones. The brief's premise that no partition of the block has
+/// a covariance below zero cannot hold for a block that tells the mutation apart: with every covariance at or above zero
+/// the channels are monotone in one index, which has no covariance of 0 between two varying channels, and a random search
+/// of blocks with both found none. This block has negative covariances in other partitions, none of which changes a byte;
+/// a flip at zero (`<=`) does.
 #[test]
 fn mode7_a_zero_covariance_flips_nothing() {
     let block = two_lines4(39, ZERO);
@@ -3462,88 +3526,25 @@ fn alpha_blocks_the_flag_does_not_change() {
     alpha_block_keeps_its_bytes(&block);
 }
 
-/// R, G, B and A in turn have the widest range, and ties go to R, G, B, then A: each block has a channel opposed to
-/// the first of two tied leaders only.
-#[test]
-fn mode7_ties_go_to_the_first_channel() {
-    assert_hand_values(
-        &TIE_RG.1,
-        [17600, -13200, 16800, 800, 8800, -6600],
-        [70, 70, 35, 35],
-    );
-    assert_hand_values(
-        &TIE_GB.1,
-        [16800, 8800, -6600, 17600, -13200, 800],
-        [35, 70, 70, 35],
-    );
-    assert_hand_values(
-        &TIE_BA.1,
-        [-6600, 16800, 8800, -13200, 800, 17600],
-        [35, 35, 70, 70],
-    );
-    assert_hand_values(
-        &TIE_RGA.1,
-        [33600, -13200, 17600, -13200, 17600, 800],
-        [70, 70, 35, 70],
-    );
-    for (part, lines) in [TIE_RG, TIE_GB, TIE_BA, TIE_RGA] {
-        mode7_only_the_flag_finds(part, &two_lines4(part, lines));
+/// An opaque two-line block with a falling alpha ramp.
+fn ramp_alpha(part: usize) -> [[u8; 4]; 16] {
+    let mut alpha = two_lines(part, opposed_lines());
+    for (t, c) in alpha.iter_mut().enumerate() {
+        c[3] = 240 - 10 * t as u8;
     }
-}
-
-#[test]
-fn mode7_alpha_leads() {
-    assert_hand_values(
-        &CASE6.1,
-        [1800, 1400, 2800, -2400, -4800, 16800],
-        [40, 35, 35, 70],
-    );
-    mode7_only_the_flag_finds(CASE6.0, &two_lines4(CASE6.0, CASE6.1));
-}
-
-#[test]
-fn mode7_contradicting_signs_follow_the_leader() {
-    assert_hand_values(
-        &CASE7.1,
-        [16800, 2800, -4800, 1400, -2400, 1800],
-        [70, 35, 40, 35],
-    );
-    mode7_only_the_flag_finds(CASE7.0, &two_lines4(CASE7.0, CASE7.1));
-}
-
-/// Case 8: with a constant alpha only the colour flips act. The flagged block is the one `CASE8`'s hand-scored colour
-/// flips find; alpha 200 and another constant alpha are different blocks and are never compared with each other.
-#[test]
-fn mode7_a_constant_alpha_is_inert() {
-    let (covs0, ranges0) = covariances4(&CASE8.1[0]);
-    assert_eq!((covs0, ranges0), ([0, -6048, 0, 0, 0, 0], [42, 0, 21, 0]));
-    assert_eq!(
-        covariances4(&CASE8.1[1]),
-        ([-20160, 7200, 0, -4320, 0, 0], [70, 42, 70, 0])
-    );
-    mode7_only_the_flag_finds(CASE8.0, &two_lines4(CASE8.0, CASE8.1));
+    alpha
 }
 
 /// Alpha blocks and opaque blocks in one gang: each block writes what it writes alone, so one lane's flipped diagonal
 /// never reaches the next, and the flag changes alpha blocks (the witnesses) and opaque blocks both.
 #[test]
 fn blocks_with_alpha_in_a_gang_write_what_they_write_alone() {
-    let witnesses: Vec<(usize, Lines4)> = vec![
-        CASE1, CASE2, TIE_RG, TIE_GB, TIE_BA, TIE_RGA, CASE6, CASE7, CASE8,
-    ];
-    let ramp = |part: usize| {
-        let mut alpha = two_lines(part, opposed_lines());
-        for (t, c) in alpha.iter_mut().enumerate() {
-            c[3] = 240 - 10 * t as u8;
-        }
-        alpha
-    };
     let blocks: Vec<[[u8; 4]; 16]> = (0..64)
-        .map(ramp)
+        .map(ramp_alpha)
         .chain(
-            witnesses
+            WITNESSES
                 .iter()
-                .map(|&(part, lines)| two_lines4(part, lines)),
+                .map(|&(_, (part, lines))| two_lines4(part, lines)),
         )
         .enumerate()
         .flat_map(|(i, alpha)| [alpha, two_lines(i % 64, opposed_lines())])
@@ -3566,7 +3567,7 @@ fn blocks_with_alpha_in_a_gang_write_what_they_write_alone() {
         assert!(mode7 > 32, "{target:?}: mode 7 won only {mode7} blocks");
         assert_eq!(
             found,
-            witnesses.len(),
+            WITNESSES.len(),
             "{target:?}: the flag found {found} witnesses"
         );
         assert!(changed > 0, "{target:?}: the flag changed no opaque block");
@@ -3595,19 +3596,17 @@ fn opaque_blocks_with_the_flag_keep_their_bytes() {
     }
 }
 
-/// A tune with the flag false writes the plain call's bytes at every level, on opaque and alpha blocks the flag would
-/// change.
+/// A tune with the flag false writes the plain call's bytes at every level, on opaque blocks and alpha blocks the flag
+/// would change (the nine witnesses).
 #[test]
 fn the_flag_off_writes_the_plain_bytes() {
     let px: Vec<[u8; 4]> = (0..64)
-        .flat_map(|part| {
-            let opaque = two_lines(part, opposed_lines());
-            let mut alpha = opaque;
-            for (t, c) in alpha.iter_mut().enumerate() {
-                c[3] = 240 - 10 * t as u8;
-            }
-            [opaque, alpha]
-        })
+        .flat_map(|part| [two_lines(part, opposed_lines()), ramp_alpha(part)])
+        .chain(
+            WITNESSES
+                .iter()
+                .map(|&(_, (part, lines))| two_lines4(part, lines)),
+        )
         .flatten()
         .collect();
     let off = encoders_sys::Bc7Tune {

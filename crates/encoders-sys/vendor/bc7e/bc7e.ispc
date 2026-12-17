@@ -3138,6 +3138,8 @@ static uint64_t color_cell_compression_est_signed(uniform uint32_t mode, const u
 	return total_err;
 }
 
+// bc7e-r2: color_cell_compression_est_mode7_signed below is a copy of this function with the covariance block
+// inserted before N; a change here belongs there too, or the flagged path drifts from the plain one.
 static uint64_t color_cell_compression_est_mode7(uniform uint32_t mode, const uniform color_cell_compressor_params *uniform pParams, uint64_t best_err_so_far, uniform uint32_t num_pixels, const varying color_quad_i *uniform pPixels)
 {
 	assert((mode == 7) && (pParams->m_num_selector_weights == 4));
@@ -3253,7 +3255,9 @@ static uint64_t color_cell_compression_est_mode7(uniform uint32_t mode, const un
 }
 
 // bc7e-r2: color_cell_compression_est_mode7 on the diagonal whose signs follow the subset's covariances, over four
-// channels. Linear calls with equal R, G and B weights only, as color_cell_compression_est_signed.
+// channels. Linear calls with equal R, G and B weights only, as color_cell_compression_est_signed; A's weight may differ
+// (the leader and the flips use the unweighted ranges and covariances, the weights only enter the error). A change to
+// color_cell_compression_est_mode7 above belongs here too.
 static uint64_t color_cell_compression_est_mode7_signed(uniform uint32_t mode, const uniform color_cell_compressor_params *uniform pParams, uint64_t best_err_so_far, uniform uint32_t num_pixels, const varying color_quad_i *uniform pPixels)
 {
 	assert((mode == 7) && (pParams->m_num_selector_weights == 4));
