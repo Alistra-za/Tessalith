@@ -916,6 +916,198 @@ fn max_data_maps_with_surely_opaque_alpha_take_the_signed_estimate() {
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+const SKIN: &str = "subtype=skin_rfaos";
+const COMPLEX: &str = "subtype=complex_material";
+const COMPLEX_PATH: &str = "textures/a/x_m.png";
+const LINEAR: &str = "encoder.bc7_weights=linear";
+const REMOVE: &str = "alpha.policy=remove";
+
+/// The four types of the signed route: the sub-type set, the name each records off the route, and a path it can have.
+const TYPES: [(&str, &str, &str); 4] = [
+    (RMAOS, "bc7e-r1-pdm", PNG),
+    (DATA, "bc7e-r1-std", PNG),
+    (SKIN, "bc7e-r1-pdm", PNG),
+    (COMPLEX, "bc7e-r1-pdm", COMPLEX_PATH),
+];
+
+/// The sources of a packed `_rmaos` whose specular varies. The fact is the assembled image's, not that of the opaque
+/// stand-in a pack is first planned on.
+fn varying_specular(p: &Path) {
+    pack_sources(p);
+    ImageBuffer::from_fn(64, 64, |x, y| Luma([varying_alpha(x, y)]))
+        .save(p.with_file_name("x_specular.png"))
+        .unwrap()
+}
+
+/// Note PC6: at Max a data map whose alpha holds data, or a `skin_rfaos` or complex `_m` whose alpha is opaque, encodes
+/// every mip with the signed estimate and records `bc7e-r2-pdm`. Each row is built so the flag matters (R and G opposed
+/// along two lines, blocks with alpha that pick mode 7). Catches a route that names two types or the opaque claim only,
+/// and one that leaves `linear` weights off it.
+#[test]
+fn max_data_alpha_maps_take_the_signed_estimate() {
+    use AlphaPolicy::{Data, Remove};
+    type Row<'a> = (
+        String,
+        &'a str,
+        Box<dyn Fn(&Path)>,
+        Vec<&'a str>,
+        AlphaPolicy,
+    );
+    let mut rows: Vec<Row> = vec![];
+    for (subtype, _, path) in TYPES {
+        for (what, extra) in [("varying", None), ("varying, linear", Some(LINEAR))] {
+            let sets = [subtype, KEEP].into_iter().chain(extra).collect();
+            let write = Box::new(rgba_map(64, 64, varying_alpha));
+            rows.push((format!("{subtype} {what}"), path, write, sets, Data));
+        }
+    }
+    let row = |what: &str,
+               rel: &'static str,
+               write: Box<dyn Fn(&Path)>,
+               sets: &[&'static str],
+               policy| { (what.to_owned(), rel, write, sets.to_vec(), policy) };
+    let dds = "textures/a/x.dds";
+    rows.extend([
+        // The policy a varying alpha is given unasked.
+        row(
+            "rmaos varying, unasked",
+            PNG,
+            Box::new(rgba_map(64, 64, varying_alpha)),
+            &[RMAOS],
+            Data,
+        ),
+        row(
+            "data varying, unasked",
+            PNG,
+            Box::new(rgba_map(64, 64, varying_alpha)),
+            &[DATA],
+            Data,
+        ),
+        row(
+            "rmaos one texel at 254",
+            PNG,
+            Box::new(rgba_map(64, 64, speck)),
+            &[RMAOS, KEEP],
+            Data,
+        ),
+        row(
+            "data 16-bit 65534",
+            PNG,
+            Box::new(rgba16_map(|_, _| 65534)),
+            &[DATA, KEEP],
+            Data,
+        ),
+        row(
+            "data swizzle rgbr",
+            PNG,
+            Box::new(rgba_map(64, 64, solid)),
+            &[DATA, KEEP, "channels.swizzle=rgbr"],
+            Data,
+        ),
+        // Every mip rounds to 255, and the map is still a data map.
+        row(
+            "data half size, one in four at 254",
+            PNG,
+            Box::new(rgba_map(64, 64, |x, y| 255 - (x % 2 * (y % 2)) as u8)),
+            &[DATA, KEEP, "resize=half", "resize_floor=16"],
+            Data,
+        ),
+        row(
+            "data half of 96 x 160, odd mips",
+            PNG,
+            // The left third is opaque, so blocks without alpha tell the estimates apart.
+            Box::new(rgba_map(96, 160, |x, y| {
+                if x < 32 {
+                    255
+                } else {
+                    varying_alpha(x, y)
+                }
+            })),
+            &[DATA, KEEP, "resize=half", "resize_floor=16"],
+            Data,
+        ),
+        row(
+            "data +inf alpha",
+            dds,
+            Box::new(dds_map(Some(|x, y| {
+                if (x, y) == (9, 9) {
+                    f32::INFINITY
+                } else {
+                    1.0
+                }
+            }))),
+            &[DATA, KEEP, "reencode=true"],
+            Data,
+        ),
+        row(
+            "data NaN alpha",
+            dds,
+            Box::new(dds_map(Some(
+                |x, y| if (x, y) == (9, 9) { f32::NAN } else { 1.0 },
+            ))),
+            &[DATA, KEEP, "reencode=true"],
+            Data,
+        ),
+        row(
+            "packed rmaos, varying specular",
+            "textures/a/x_roughness.png",
+            Box::new(varying_specular),
+            &[],
+            Data,
+        ),
+        row(
+            "skin_rfaos opaque",
+            PNG,
+            Box::new(rgb_map(64, 64)),
+            &[SKIN],
+            Remove,
+        ),
+        row(
+            "complex _m opaque",
+            COMPLEX_PATH,
+            Box::new(rgb_map(64, 64)),
+            &[COMPLEX, "alpha.policy=remove"],
+            Remove,
+        ),
+    ]);
+    let mut wrong = vec![];
+    for (what, rel, write, sets, policy) in rows {
+        let c = at_max(rel, &write, &sets);
+        let p = &c.job.profile;
+        assert_eq!(
+            (p.format, p.encoder.effort, p.alpha.policy),
+            (Format::Bc7, Effort::Max, policy),
+            "{what}"
+        );
+        let claim = (c.job.opaque_alpha, c.job.data_alpha);
+        assert!(
+            if policy == Data {
+                claim.1
+            } else {
+                claim == (true, false)
+            },
+            "{what}: {claim:?}"
+        );
+        let signed = expected(&c.job, Call::Signed);
+        assert_ne!(signed, expected(&c.job, Call::Stock), "{what}: the fixture");
+        let name = c.encoders["bc7e_fixes"].as_str().unwrap().to_owned();
+        if payloads(&c.dds) != signed || name != "bc7e-r2-pdm" {
+            wrong.push((what.clone(), name));
+        }
+        if what.contains("one in four at 254") {
+            let inputs = engine::encode::encoder_inputs_for_test(&c.job);
+            let opaque = |(_, _, i): &(u32, u32, EncoderInput)| {
+                let EncoderInput::Ldr(px) = i else {
+                    panic!("BC7 is LDR")
+                };
+                px.iter().all(|t| t[3] == 255)
+            };
+            assert!(inputs.iter().all(opaque), "premise: every mip is at 255");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// The alpha policy, payload and route name of a guard row of `everything_else_keeps_its_encode`.
 fn assert_kept(what: &str, c: &Converted, policy: AlphaPolicy, name: &str) {
     assert_eq!(c.job.profile.format, Format::Bc7, "{what}");
@@ -923,52 +1115,106 @@ fn assert_kept(what: &str, c: &Converted, policy: AlphaPolicy, name: &str) {
     assert_stock(what, c, name);
 }
 
-/// Guard (Note PC4): everything the signed route does not name writes the bytes and the name it wrote before. Mutations:
-/// drop the opacity, effort, weights, RDO or sub-type condition of `signed`; read opacity from 8-bit codes; leave out
-/// the coverage step.
+/// Guard (Notes PC4, PC6): everything the signed route does not name writes the bytes and the name it wrote before.
+/// Mutations: drop the effort, weights, RDO, perceptual, sub-type, opaque or data condition of `signed`; read opacity
+/// from 8-bit codes; leave out the coverage step; drop the alpha 0 or letter `0` exclusion of `data_alpha`.
 #[test]
 fn everything_else_keeps_its_encode() {
     use AlphaPolicy::{Cutout, Data, Remove};
-    for (subtype, name) in [(RMAOS, "bc7e-r1-pdm"), (DATA, "bc7e-r1-std")] {
+    for (subtype, name, path) in TYPES {
+        let ground = |what: &str, c: &Converted, policy| {
+            assert_kept(&format!("{subtype} {what}"), c, policy, name)
+        };
         for effort in ["ultrafast", "fast", "default"] {
             let e = format!("encoder.effort={effort}");
-            let c = at_max(PNG, &rgb_map(64, 64), &[subtype, &e]);
-            assert_kept(&format!("{subtype} at {effort}"), &c, Remove, name);
+            let c = at_max(path, &rgb_map(64, 64), &[subtype, REMOVE, &e]);
+            ground(&format!("at {effort}"), &c, Remove);
+            let c = at_max(path, &rgba_map(64, 64, varying_alpha), &[subtype, KEEP, &e]);
+            ground(&format!("with data alpha at {effort}"), &c, Data);
         }
-        let c = at_max(PNG, &rgba_map(64, 64, varying_alpha), &[subtype]);
-        assert_kept(&format!("{subtype} varying"), &c, Data, name);
-        let c = at_max(PNG, &rgba_map(64, 64, speck), &[subtype, KEEP]);
-        assert_kept(&format!("{subtype} one texel at 254"), &c, Data, name);
-        let alpha16 = [subtype, "encoder.bc7_weights=alpha16"];
-        let c = at_max(PNG, &rgb_map(64, 64), &alpha16);
-        assert_kept(&format!("{subtype} alpha16"), &c, Remove, name);
+        // Only `alpha16` stays off the route (`linear` is on it).
+        let alpha16 = "encoder.bc7_weights=alpha16";
+        let c = at_max(path, &rgb_map(64, 64), &[subtype, REMOVE, alpha16]);
+        ground("alpha16", &c, Remove);
+        let c = at_max(
+            path,
+            &rgba_map(64, 64, varying_alpha),
+            &[subtype, KEEP, alpha16],
+        );
+        ground("alpha16 with data alpha", &c, Data);
+        for (policy, set) in [
+            (AlphaPolicy::Cutout, "alpha.policy=cutout"),
+            (AlphaPolicy::Blend, "alpha.policy=blend"),
+            (AlphaPolicy::CutoutBlend, "alpha.policy=cutout_blend"),
+        ] {
+            let c = at_max(path, &rgba_map(64, 64, varying_alpha), &[subtype, set]);
+            ground(set, &c, policy);
+        }
     }
 
     type Row<'a> = (&'a str, Box<dyn Fn(&Path)>, &'a [&'a str], AlphaPolicy);
+    // Alpha that rounds to 255 or is not finite, under a policy that is not data and with no coverage step: no opaque
+    // claim, so the stock route, whatever the 8-bit codes say (Note PC4).
     let rows: [Row; 9] = [
         (
-            "swizzle rgbr",
-            Box::new(rgba_map(64, 64, solid)),
-            &[DATA, KEEP, "channels.swizzle=rgbr"],
-            Data,
+            "cutout, one texel at 254",
+            Box::new(rgba_map(64, 64, speck)),
+            &[DATA, "alpha.policy=cutout", "mips.coverage=off"],
+            Cutout,
+        ),
+        (
+            "cutout, 16-bit 65534",
+            Box::new(rgba16_map(|_, _| 65534)),
+            &[DATA, "alpha.policy=cutout", "mips.coverage=off"],
+            Cutout,
+        ),
+        // Every mip rounds to 255: an opaque map the claim misses on purpose.
+        (
+            "cutout, half size, one in four at 254",
+            Box::new(rgba_map(64, 64, |x, y| 255 - (x % 2 * (y % 2)) as u8)),
+            &[
+                DATA,
+                "alpha.policy=cutout",
+                "mips.coverage=off",
+                "resize=half",
+                "resize_floor=16",
+            ],
+            Cutout,
+        ),
+        (
+            "cutout +inf alpha",
+            Box::new(dds_map(Some(|x, y| {
+                if (x, y) == (9, 9) {
+                    f32::INFINITY
+                } else {
+                    1.0
+                }
+            }))),
+            &[
+                DATA,
+                "alpha.policy=cutout",
+                "mips.coverage=off",
+                "reencode=true",
+            ],
+            Cutout,
+        ),
+        (
+            "cutout NaN alpha",
+            Box::new(dds_map(Some(
+                |x, y| if (x, y) == (9, 9) { f32::NAN } else { 1.0 },
+            ))),
+            &[
+                DATA,
+                "alpha.policy=cutout",
+                "mips.coverage=off",
+                "reencode=true",
+            ],
+            Cutout,
         ),
         (
             "swizzle rgb0",
             Box::new(rgba_map(64, 64, solid)),
             &[DATA, KEEP, "channels.swizzle=rgb0"],
-            Data,
-        ),
-        (
-            "16-bit 65534",
-            Box::new(rgba16_map(|_, _| 65534)),
-            &[DATA, KEEP],
-            Data,
-        ),
-        // Every mip rounds to 255: an opaque map the rule misses on purpose.
-        (
-            "half size, one in four at 254",
-            Box::new(rgba_map(64, 64, |x, y| 255 - (x % 2 * (y % 2)) as u8)),
-            &[DATA, KEEP, "resize=half", "resize_floor=16"],
             Data,
         ),
         (
@@ -989,26 +1235,6 @@ fn everything_else_keeps_its_encode() {
             &["subtype=diffuse"],
             Remove,
         ),
-        (
-            "+inf alpha",
-            Box::new(dds_map(Some(|x, y| {
-                if (x, y) == (9, 9) {
-                    f32::INFINITY
-                } else {
-                    1.0
-                }
-            }))),
-            &[DATA, KEEP, "reencode=true"],
-            Data,
-        ),
-        (
-            "NaN alpha",
-            Box::new(dds_map(Some(
-                |x, y| if (x, y) == (9, 9) { f32::NAN } else { 1.0 },
-            ))),
-            &[DATA, KEEP, "reencode=true"],
-            Data,
-        ),
     ];
     for (what, write, sets, policy) in rows {
         let rel = if what.ends_with("alpha") {
@@ -1018,36 +1244,39 @@ fn everything_else_keeps_its_encode() {
         };
         let c = at_max(rel, &write, sets);
         assert_kept(what, &c, policy, "bc7e-r1-std");
-        if what.starts_with("half size") {
+        if what.contains("one in four") {
+            let inputs = engine::encode::encoder_inputs_for_test(&c.job);
             let opaque = |(_, _, i): &(u32, u32, EncoderInput)| {
                 let EncoderInput::Ldr(px) = i else {
                     panic!("BC7 is LDR")
                 };
                 px.iter().all(|t| t[3] == 255)
             };
-            let inputs = engine::encode::encoder_inputs_for_test(&c.job);
             assert!(inputs.iter().all(opaque), "premise: every mip is at 255");
         }
     }
 
-    let c = at_max(PNG, &rgb_map(64, 64), &["subtype=skin_rfaos"]);
-    assert_kept("skin_rfaos", &c, Remove, "bc7e-r1-pdm");
-    // The fact is the assembled image's, not that of the opaque stand-in a pack is first planned on.
-    let with_specular = |p: &Path| {
-        pack_sources(p);
-        ImageBuffer::from_fn(64, 64, |x, y| Luma([varying_alpha(x, y)]))
-            .save(p.with_file_name("x_specular.png"))
-            .unwrap()
-    };
-    let c = at_max("textures/a/x_roughness.png", &with_specular, &[]);
-    assert_eq!(c.job.profile.subtype, Subtype::Rmaos);
-    assert_kept("packed, varying specular", &c, Data, "bc7e-r1-pdm");
+    // A complex `_m` that writes alpha 0: parallax off, or a source without alpha (Note AH1).
+    let m = "textures/a/x_m.png";
     let c = at_max(
-        "textures/a/x_m.png",
+        m,
         &rgba_map(64, 64, varying_alpha),
-        &["subtype=complex_material"],
+        &["subtype=complex_material", KEEP, "alpha.parallax=false"],
     );
-    assert_kept("complex _m", &c, Data, "bc7e-r1-pdm");
+    assert!(!c.job.data_alpha, "premise: planned as alpha 0");
+    assert_kept("complex _m, parallax off", &c, Data, "bc7e-r1-pdm");
+    let c = at_max(m, &rgb_map(64, 64), &["subtype=complex_material", KEEP]);
+    assert!(!c.job.data_alpha, "premise: planned as alpha 0");
+    assert_kept("complex _m, no source alpha", &c, Data, "bc7e-r1-pdm");
+
+    // The normals, with data in alpha too: only `normal` is stock, and the weighted routes stay weighted.
+    let normal = |p: &Path| fixture("coat_normal").save(p).unwrap();
+    let c = at_max("textures/a/x_n.png", &normal, &["subtype=normal", KEEP]);
+    assert_kept("normal with data alpha", &c, Data, "bc7e-r1-std");
+    for subtype in ["subtype=pbr_normal", "subtype=coat_normal"] {
+        let c = at_max("textures/a/x_n.png", &normal, &[subtype, KEEP]);
+        assert_weighted(&format!("{subtype} with data alpha"), &c);
+    }
     let c = at_max(
         "textures/a/x_n.png",
         &|p| fixture("pbr_normal").save(p).unwrap(),
@@ -1168,6 +1397,10 @@ fn a_data_job_whose_source_changed_behind_its_stamp_encodes() {
     let planned = e.plan(req, &rep, &cancel).unwrap();
     let job = planned.jobs[0].clone();
     assert!(job.opaque_alpha && job.data_alpha, "both facts");
+    assert_eq!(
+        engine::encode::route(&job),
+        engine::encode::Bc7Route::PdmSigned
+    );
     let stamp = std::fs::metadata(&src).unwrap().modified().unwrap();
     tga(&src, varying_alpha);
     let f = std::fs::File::options().write(true).open(&src).unwrap();
@@ -1179,12 +1412,77 @@ fn a_data_job_whose_source_changed_behind_its_stamp_encodes() {
         .expect("the preview");
     let s = e.run(planned, &rep, &cancel).unwrap();
     assert_eq!((s.converted, s.failed), (1, 0), "{s:#?}");
-    // Today's name for the opaque claim that routes it; a data route that signs other alpha than it names is Task 4's.
     let records = Manifest::at(&out).read().unwrap();
     assert_eq!(
         records["textures/a/x.dds"].raw["encoders"]["bc7e_fixes"],
         "bc7e-r2-pdm"
     );
+}
+
+/// Note PC6: a complex `_m` with parallax on keeps its source alpha as height. A source that loses it behind the stamp
+/// (no alpha channel, so it is written as 0) is refused at Max, where the job takes the signed estimate, and nothing is written; at Default
+/// the same file encodes. Catches the `alpha_zero` refusal left out, and one that holds at every effort.
+#[test]
+fn a_complex_m_that_lost_its_alpha_behind_its_stamp_is_refused_at_max_only() {
+    for (effort, refused) in [("max", true), ("default", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("in/textures/a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("x_m.tga");
+        tga(&src, varying_alpha);
+        let out = d.path().join("out");
+        let sink = Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "a1");
+        let cancel = CancelToken::default();
+        let e = Engine::new().unwrap();
+        let mut req = BatchRequest::new(vec![d.path().join("in")], out.clone(), Target::Cs);
+        req.recursive = true;
+        req.preset = Some("cs-max".into());
+        req.accept = engine::policy::AcceptSuggestions::High;
+        let effort_set = format!("encoder.effort={effort}");
+        req.overrides = [COMPLEX, KEEP, &effort_set]
+            .map(|s| engine::overrides::parse_set(s).unwrap())
+            .to_vec();
+        let planned = e.plan(req, &rep, &cancel).unwrap();
+        let job = planned.jobs[0].clone();
+        assert!(job.data_alpha, "{effort}: premise");
+        let stamp = std::fs::metadata(&src).unwrap().modified().unwrap();
+        // The same size with no alpha channel: a 24-bit TGA, padded with the bytes the 32-bit one has more.
+        let mut b = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 64, 0, 24, 0x20];
+        for (y, x) in (0..64).flat_map(|y| (0..64).map(move |x| (y, x))) {
+            let [r, g, bl] = opposed(x, y);
+            b.extend([bl, g, r]);
+        }
+        b.resize(std::fs::metadata(&src).unwrap().len() as usize, 0);
+        std::fs::write(&src, b).unwrap();
+        let f = std::fs::File::options().write(true).open(&src).unwrap();
+        f.set_modified(stamp).unwrap();
+        drop(f);
+        let s = e.run(planned, &rep, &cancel).unwrap();
+        let errors: Vec<String> = sink
+            .take()
+            .into_iter()
+            .filter_map(|ev| match ev.kind {
+                EventKind::FileFailed { error, .. } => Some(error),
+                _ => None,
+            })
+            .collect();
+        if refused {
+            assert_eq!((s.converted, s.failed), (0, 1), "{effort}: {s:#?}");
+            assert_eq!(
+                errors,
+                ["source changed since planning; save it again and re-run"]
+            );
+            assert!(!job.output.exists(), "nothing is written");
+        } else {
+            assert_eq!(
+                (s.converted, s.failed),
+                (1, 0),
+                "{effort}: {s:#?} {errors:?}"
+            );
+            assert!(job.output.exists());
+        }
+    }
 }
 
 /// Puts beside `p` the opacity `helper`, which fills its alpha, and a project with the rules in `toml`.
@@ -1195,37 +1493,51 @@ fn filled(p: &Path, helper: &str, opacity: &dyn Fn(&Path), toml: &str) {
     std::fs::write(root.join("sdc.toml"), format!("{assigned}{toml}")).unwrap();
 }
 
-/// Guard (Note PC4): the filled alpha decides, not the RGB source's. A rule on it makes the diffuse a `generic_data`.
+/// Notes PC4, PC6: the filled alpha decides, not the RGB source's. A rule on it makes the diffuse a `generic_data`: as
+/// data it takes the signed route, as a cutout with no coverage step it has no opaque claim and keeps the stock one.
+/// Mutation: read the facts from the RGB source.
 #[test]
-fn a_varying_fill_keeps_the_stock_estimate() {
+fn a_varying_fill_is_judged_by_the_fill() {
     let rule = "[[rules]]\nmatch = { alpha = \"varying\" }\nsubtype = \"generic_data\"\n";
-    let write = |p: &Path| {
-        rgb_map(64, 64)(p);
-        let opacity = |p: &Path| {
-            ImageBuffer::from_fn(64, 64, |x, y| Luma([varying_alpha(x, y)]))
-                .save(p)
-                .unwrap()
+    let cutout = "overrides = { alpha = { policy = \"cutout\" }, mips = { coverage = \"off\" } }\n";
+    for (extra, signed) in [("", true), (cutout, false)] {
+        let rule = format!("{rule}{extra}");
+        let write = |p: &Path| {
+            rgb_map(64, 64)(p);
+            let opacity = |p: &Path| {
+                ImageBuffer::from_fn(64, 64, |x, y| Luma([varying_alpha(x, y)]))
+                    .save(p)
+                    .unwrap()
+            };
+            filled(p, "x_opacity.png", &opacity, &rule);
         };
-        filled(p, "x_opacity.png", &opacity, rule);
-    };
-    let c = at_max(PNG, &write, &[]);
-    assert!(c.job.fill.is_some(), "premise: filled");
-    assert_eq!(c.job.profile.subtype, Subtype::GenericData, "premise");
-    assert_kept("varying fill", &c, AlphaPolicy::Data, "bc7e-r1-std");
+        let c = at_max(PNG, &write, &[]);
+        assert!(c.job.fill.is_some(), "premise: filled");
+        assert_eq!(c.job.profile.subtype, Subtype::GenericData, "premise");
+        assert_eq!(c.job.data_alpha, signed, "{extra}");
+        if signed {
+            assert!(payloads(&c.dds) == expected(&c.job, Call::Signed));
+            assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r2-pdm");
+        } else {
+            assert!(!c.job.opaque_alpha, "the fill is not opaque");
+            assert_kept("cutout fill", &c, AlphaPolicy::Cutout, "bc7e-r1-std");
+        }
+    }
 }
 
 /// Note PC4: at the fill loop's retry limit the job is judged by the fill it exports with. The opacity is enlarged from
 /// 32 texels, 0.8 in the first column and 2.0 beside it: clamped it varies, wrapped (`0.75 * 0.8 + 0.25 * 2.0 = 1.1`)
 /// the fill is 1.0 everywhere. Each rule flips the edge, and with it whether the EXR is read straight, so the job is
 /// resolved on the wrapped fill, whose red divided by its own alpha is 1.0, and exports the clamped one, whose stored
-/// red is `NEAR`. The swizzle writes red as alpha. Mutation: keep the fact from the loop.
+/// red is `NEAR`. The swizzle writes red as alpha. The policy is a cutout with no coverage step, so the opaque claim
+/// alone decides (a data job is signed whatever the fill). Mutation: keep the fact from the loop.
 #[test]
 fn the_retry_limit_judges_the_fill_it_exports() {
     /// Below 1.0, and 255 as an 8-bit code, so the unfilled EXR's alpha is constant 255 but not exact.
     const NEAR: f32 = 1.0 - 1.0 / 1024.0;
     let rule = |matches: &str, subtype: &str, edge: &str, straight: bool| {
         format!(
-            "[[rules]]\nmatch = {{ {matches} }}\nsubtype = \"{subtype}\"\noverrides = {{ alpha = {{ policy = \"data\", exr_straight = {straight} }}, channels = {{ swizzle = \"rgbr\" }}, mips = {{ edge = \"{edge}\" }} }}\n"
+            "[[rules]]\nmatch = {{ {matches} }}\nsubtype = \"{subtype}\"\noverrides = {{ alpha = {{ policy = \"cutout\", exr_straight = {straight} }}, channels = {{ swizzle = \"rgbr\" }}, mips = {{ edge = \"{edge}\", coverage = \"off\" }} }}\n"
         )
     };
     let toml = [
@@ -1256,7 +1568,7 @@ fn the_retry_limit_judges_the_fill_it_exports() {
         (Subtype::GenericData, true, MipEdge::Clamp),
         "premise: the second flip"
     );
-    assert_kept("retry limit", &c, AlphaPolicy::Data, "bc7e-r1-std");
+    assert_kept("retry limit", &c, AlphaPolicy::Cutout, "bc7e-r1-std");
 }
 
 /// The mips `preview` encodes for `c`'s job within `max_size`.
@@ -1314,11 +1626,12 @@ fn rdo_reference(c: &Converted) -> Vec<Vec<u8>> {
 /// the RDO step for these maps.
 #[test]
 fn an_rdo_level_keeps_the_stock_estimate() {
-    for (subtype, name) in [(RMAOS, "bc7e-r1-pdm"), (DATA, "bc7e-r1-std")] {
+    // The complex `_m` has no RDO class (exact-zero alpha guard), so no level reaches it.
+    for (subtype, name, path) in TYPES.into_iter().filter(|t| t.0 != COMPLEX) {
         for level in ["light", "balanced", "strong"] {
             let what = format!("{subtype} {level}");
             let rdo = format!("encoder.rdo={level}");
-            let c = at_max(PNG, &rgb_map(64, 64), &[subtype, &rdo]);
+            let c = at_max(path, &rgb_map(64, 64), &[subtype, &rdo]);
             assert!(engine::rdo::class(&c.job.profile).is_some(), "{what}");
             assert_eq!(c.encoders["bc7e_fixes"], name, "{what}");
             let stock = expected(&c.job, Call::Stock);
@@ -1326,14 +1639,38 @@ fn an_rdo_level_keeps_the_stock_estimate() {
             let searched = rdo_reference(&c);
             assert_ne!(searched, stock, "{what}: the search changes the fixture");
             assert!(payloads(&c.dds) == searched, "{what}: the export");
+
+            // Data in alpha: the same route, the preview that skips the RDO step included.
+            let what = format!("{what} with data alpha");
+            let c = at_max(
+                path,
+                &rgba_map(64, 64, varying_alpha),
+                &[subtype, KEEP, &rdo],
+            );
+            assert!(c.job.data_alpha, "{what}");
+            assert_eq!(c.encoders["bc7e_fixes"], name, "{what}");
+            assert!(
+                previewed(&c, u32::MAX) == expected(&c.job, Call::Stock),
+                "{what}"
+            );
         }
     }
+    // No class, so `encoder.rdo` does nothing and the route stays signed.
+    let c = at_max(
+        COMPLEX_PATH,
+        &rgba_map(64, 64, varying_alpha),
+        &[COMPLEX, KEEP, "encoder.rdo=balanced"],
+    );
+    assert!(engine::rdo::class(&c.job.profile).is_none());
+    assert_eq!(c.encoders["bc7e_fixes"], "bc7e-r2-pdm");
+    assert!(payloads(&c.dds) == expected(&c.job, Call::Signed));
 }
 
-/// Guard (Note PC4): opacity is the whole map's, not that of the mips a small preview keeps. Mutation: decide it from
-/// the prepared levels.
+/// Note PC4, PC6: the route is the whole map's, not that of the mips a small preview keeps. A blend map with one texel at
+/// 254 has no opaque claim, so its small preview keeps the stock estimate on mips that are all opaque; the same map as
+/// data takes the signed estimate on them, as its export does. Mutation: decide the route from the prepared levels.
 #[test]
-fn a_small_preview_of_a_varying_map_keeps_the_stock_estimate() {
+fn a_small_preview_follows_the_whole_maps_route() {
     // Squares of 4 x 4 texels, so the mips kept still hold opposed channels.
     let map = |p: &Path| {
         ImageBuffer::from_fn(256, 256, |x, y| {
@@ -1343,22 +1680,33 @@ fn a_small_preview_of_a_varying_map_keeps_the_stock_estimate() {
         .save(p)
         .unwrap()
     };
-    let c = at_max(PNG, &map, &[DATA, KEEP]);
-    let small = previewed(&c, 64);
-    let first = payloads(&c.dds).len() - small.len();
-    assert!(first > 0, "premise: a part of the chain");
-    let inputs = engine::encode::encoder_inputs_for_test(&c.job);
-    for (_, _, input) in &inputs[first..] {
-        let EncoderInput::Ldr(px) = input else {
-            panic!("BC7 is LDR")
-        };
-        assert!(px.iter().all(|t| t[3] == 255), "premise: opaque mips");
+    for (sets, call, other) in [
+        (
+            [DATA, "alpha.policy=blend", "mips.coverage=off"],
+            Call::Stock,
+            Call::Signed,
+        ),
+        ([DATA, KEEP, "mips.coverage=off"], Call::Signed, Call::Stock),
+    ] {
+        let c = at_max(PNG, &map, &sets);
+        let small = previewed(&c, 64);
+        let first = payloads(&c.dds).len() - small.len();
+        assert!(first > 0, "premise: a part of the chain");
+        let inputs = engine::encode::encoder_inputs_for_test(&c.job);
+        for (_, _, input) in &inputs[first..] {
+            let EncoderInput::Ldr(px) = input else {
+                panic!("BC7 is LDR")
+            };
+            assert!(px.iter().all(|t| t[3] == 255), "premise: opaque mips");
+        }
+        let claim = (c.job.opaque_alpha, c.job.data_alpha);
+        assert_eq!(claim, (false, call == Call::Signed), "{sets:?}");
+        assert!(small == expected(&c.job, call)[first..], "{sets:?}");
+        assert!(
+            small != expected(&c.job, other)[first..],
+            "{sets:?}: fixture"
+        );
     }
-    assert!(small == expected(&c.job, Call::Stock)[first..]);
-    assert!(
-        small != expected(&c.job, Call::Signed)[first..],
-        "the fixture"
-    );
 }
 
 /// Note PC4: perceptual and a three-letter swizzle, whose missing letter would read as alpha 0, never reach the signed
@@ -1369,6 +1717,8 @@ fn perceptual_and_a_short_swizzle_are_refused() {
     for (subtype, set, code) in [
         (RMAOS, "encoder.perceptual=true", FmtPerceptualData),
         (DATA, "encoder.perceptual=true", FmtPerceptualData),
+        (SKIN, "encoder.perceptual=true", FmtPerceptualData),
+        (COMPLEX, "encoder.perceptual=true", FmtPerceptualData),
         (DATA, "channels.swizzle=rgb", CfgInvalid),
     ] {
         let d = tempfile::tempdir().unwrap();

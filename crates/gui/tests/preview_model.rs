@@ -1005,14 +1005,21 @@ fn preview_offers_side_by_side_heatmap_lens_tile_and_exposure_only() {
     assert_eq!(got, want);
 }
 
-/// Note PC4: Max reached by a bulk edit, by Copy settings and by the CLI's `--set` gives one data map the same route,
-/// record and preview bytes, and Default takes it back. The opacity follows the profile, not only the source: a map with
-/// a varying alpha takes the signed route while its alpha is removed. Catches a route decided from another job than the
-/// one shown, and an edit that leaves the fact of the plan before.
+/// Note PC4, PC6: Max reached by a bulk edit, by Copy settings and by the CLI's `--set` gives one data map the same
+/// route, record and preview bytes, and Default takes it back, for a map with no alpha and for one with data in alpha.
+/// The route follows the profile, not only the source: a varying-alpha `rmaos` moves between the signed route and the
+/// stock one as its alpha policy does (`data` and `remove` are both on it, `cutout` is not). Catches a route decided
+/// from another job than the one shown, and an edit that leaves the fact of the plan before.
 #[test]
 fn one_route_everywhere() {
+    one_route_everywhere_for(true);
+    one_route_everywhere_for(false);
+}
+
+/// `varying`: the three copies of the map carry data in alpha.
+fn one_route_everywhere_for(varying: bool) {
     use engine::encode::{route, Bc7Route};
-    use image::{ImageBuffer, Rgb, Rgba};
+    use image::{ImageBuffer, Rgba};
     use sdc_gui::model::bulk::BulkOp;
     use serde_json::json;
     const A: &str = "landscape/a.png";
@@ -1032,9 +1039,12 @@ fn one_route_everywhere() {
     let dir = d.path().join("textures/landscape");
     std::fs::create_dir_all(&dir).unwrap();
     for n in ["a.png", "b.png", "c.png"] {
-        ImageBuffer::from_fn(64, 64, |x, y| Rgb(texel(x, y)))
-            .save(dir.join(n))
-            .unwrap();
+        ImageBuffer::from_fn(64, 64, |x, y| {
+            let [r, g, b] = texel(x, y);
+            Rgba([r, g, b, if varying { (40 + 2 * y) as u8 } else { 255 }])
+        })
+        .save(dir.join(n))
+        .unwrap();
     }
     ImageBuffer::from_fn(64, 64, |x, y| {
         let [r, g, b] = texel(x, y);
@@ -1043,9 +1053,15 @@ fn one_route_everywhere() {
     .save(dir.join("v.png"))
     .unwrap();
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    for key in [A, B, C, V] {
+    for key in [A, B, C] {
         m.set_field(key, "subtype", json!("generic_data"));
+        m.set_field(
+            key,
+            "alpha.policy",
+            json!(if varying { "data" } else { "remove" }),
+        );
     }
+    m.set_field(V, "subtype", json!("rmaos"));
     settle(&mut m);
 
     fn job(m: &AppModel, key: &str) -> engine::policy::ResolvedJob {
@@ -1091,9 +1107,14 @@ fn one_route_everywhere() {
     // The CLI's request for the third copy of the map.
     let out = d.path().join("cli");
     let mut req = engine::api::BatchRequest::new(vec![dir.clone()], out.clone(), Target::Cs);
-    req.overrides = ["subtype=generic_data", "file:c.png.encoder.effort=max"]
-        .map(|s| engine::overrides::parse_set(s).unwrap())
-        .into();
+    let policy = format!("alpha.policy={}", if varying { "data" } else { "remove" });
+    req.overrides = [
+        "subtype=generic_data",
+        policy.as_str(),
+        "file:c.png.encoder.effort=max",
+    ]
+    .map(|s| engine::overrides::parse_set(s).unwrap())
+    .into();
     req.accept = engine::policy::AcceptSuggestions::High;
     let rep = engine::events::Reporter::new(
         std::sync::Arc::new(engine::events::VecSink::default()),
@@ -1135,20 +1156,23 @@ fn one_route_everywhere() {
 
     m.set_field(V, EFFORT, json!("max"));
     settle(&mut m);
-    let varying = previewed(&mut m, V);
+    let mut seen = vec![];
     for (policy, want, name) in [
-        ("data", Bc7Route::Std, "bc7e-r1-std"),
+        ("data", Bc7Route::PdmSigned, "bc7e-r2-pdm"),
+        ("cutout", Bc7Route::Pdm, "bc7e-r1-pdm"),
         ("remove", Bc7Route::PdmSigned, "bc7e-r2-pdm"),
-        ("data", Bc7Route::Std, "bc7e-r1-std"),
+        ("data", Bc7Route::PdmSigned, "bc7e-r2-pdm"),
     ] {
         m.set_field(V, "alpha.policy", json!(policy));
         settle(&mut m);
         assert_eq!(route(&job(&m, V)), want, "{policy}");
         let shown = previewed(&mut m, V);
-        assert_eq!(shown == varying, want == Bc7Route::Std, "{policy}");
+        seen.push(shown.clone());
         assert_eq!(exported(&mut m, V), name, "{policy}");
         assert_eq!(payloads(&job(&m, V).output), shown, "{policy}");
     }
+    assert_ne!(seen[0], seen[1], "the stock estimate on the same map");
+    assert_eq!(seen[0], seen[3], "back to data");
 }
 
 /// Note NR12: the route reads no shader pick, so a Landscape pick leaves a Default `pbr_normal`'s direction weights

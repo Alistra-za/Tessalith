@@ -2592,9 +2592,10 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
     }
 }
 
-/// Note PC4 and the fast re-plan's rule (CODING_STANDARDS B3b): removing a varying alpha gives a Max data map the signed
-/// route, and its open preview's encode goes stale, after the partial plan on its own and after the full plan on its
-/// own. Catches a plan that keeps the opacity of the plan before, or leaves the open preview as it was.
+/// Note PC4, PC6 and the fast re-plan's rule (CODING_STANDARDS B3b): turning the data in a Max `rmaos`'s alpha into a
+/// cutout takes the signed route off it, and removing the alpha of a cutout gives it the route (the opaque claim), and
+/// the open preview's encode goes stale either way, after the partial plan on its own and after the full plan on its
+/// own. Catches a plan that keeps the facts of the plan before, or leaves the open preview as it was.
 #[test]
 fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
     use engine::encode::{route, Bc7Route};
@@ -2607,7 +2608,28 @@ fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
             matches!(m.preview.encoded, EncodedState::Stale(_)),
         )
     };
-    for partial_first in [true, false] {
+    for (partial_first, before, after) in [
+        (
+            true,
+            ("data", Bc7Route::PdmSigned),
+            ("cutout", Bc7Route::Pdm),
+        ),
+        (
+            false,
+            ("data", Bc7Route::PdmSigned),
+            ("cutout", Bc7Route::Pdm),
+        ),
+        (
+            true,
+            ("cutout", Bc7Route::Pdm),
+            ("remove", Bc7Route::PdmSigned),
+        ),
+        (
+            false,
+            ("cutout", Bc7Route::Pdm),
+            ("remove", Bc7Route::PdmSigned),
+        ),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let root = mod_folder(d.path());
         image::RgbaImage::from_fn(64, 64, |x, y| {
@@ -2617,22 +2639,22 @@ fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
         .unwrap();
         let mut m = fresh(d.path(), root);
         m.edit_docs("A Max data map", None, true, |p, _| {
-            p.set_file_value(MAP, "subtype", &json!("generic_data"));
+            p.set_file_value(MAP, "subtype", &json!("rmaos"));
             p.set_file_value(MAP, "encoder.effort", &json!("max"));
-            p.set_file_value(MAP, "alpha.policy", &json!("data"));
+            p.set_file_value(MAP, "alpha.policy", &json!(before.0));
         });
         assert!(m.wait_idle(Duration::from_secs(60)));
         m.expand(MAP);
         m.encode_now();
         assert!(m.wait_idle(Duration::from_secs(60)));
         assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
-        assert_eq!(seen(&m), (Bc7Route::Std, false), "premise");
+        assert_eq!(seen(&m), (before.1, false), "premise");
         m.hold_plan_results = true;
-        m.edit_docs("Remove alpha", None, true, |p, _| {
-            p.set_file_value(MAP, "alpha.policy", &json!("remove"));
+        m.edit_docs("Change the alpha policy", None, true, |p, _| {
+            p.set_file_value(MAP, "alpha.policy", &json!(after.0));
         });
         let (partials, full) = collect(&mut m, 1, 1);
-        let want = (Bc7Route::PdmSigned, true);
+        let want = (after.1, true);
         if partial_first {
             deliver(&mut m, partials);
             assert_eq!(seen(&m), want, "after the partial plan alone");

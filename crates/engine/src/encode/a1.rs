@@ -33,7 +33,8 @@ pub enum Bc7Route {
     Nm,
     /// A packed data map (A1-C14), encoded as `Std` is.
     Pdm,
-    /// A data map at Max whose alpha is opaque for certain: partitions ranked by the signed estimate (Note PC4).
+    /// A data map at Max whose alpha is opaque for certain, or holds data: partitions ranked by the signed estimate
+    /// (Notes PC4, PC6).
     PdmSigned,
     #[default]
     Std,
@@ -93,15 +94,19 @@ fn landscape_normal(row: A1Row, game_path: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(LANDSCAPE))
 }
 
-/// Note PC4: the signed partition estimate is measured on these two types at Max, on blocks with no alpha, and the
-/// kernel takes it only in a linear encode with equal R, G and B weights. An RDO level keeps the stock route, as Note
-/// NR2 has it for `Nm`.
+/// Notes PC4, PC6: the signed partition estimate is measured at Max on `rmaos`, generic data and the complex `_m` with
+/// data in alpha, and on opaque `rmaos` and generic data. `skin_rfaos` and the opaque `_m` take it on the same estimate,
+/// unmeasured. The kernel takes it only in a linear encode with equal R, G and B weights. An RDO level keeps the stock
+/// route, as Note NR2 has it for `Nm`.
 fn signed(job: &ResolvedJob, effort: Effort) -> bool {
     let p = &job.profile;
     p.format == Format::Bc7
         && effort == Effort::Max
-        && matches!(p.subtype, Subtype::Rmaos | Subtype::GenericData)
-        && job.opaque_alpha
+        && matches!(
+            p.subtype,
+            Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
+        )
+        && (job.opaque_alpha || job.data_alpha)
         && !p.encoder.perceptual
         && matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
         && crate::rdo::lambda(p).is_none()
@@ -212,6 +217,43 @@ mod tests {
             Bc7Route::ALL.map(Bc7Route::name),
             encoders_sys::versions().bc7e_fixes
         );
+    }
+
+    /// Note PC6: perceptual keeps a job off the signed route, whichever fact it has. Validation refuses perceptual on all
+    /// four types (`MixedPacked`), so no planned job can show it; the job is built by hand. Catches the perceptual
+    /// condition of `signed` dropped.
+    #[test]
+    fn a_perceptual_job_never_takes_the_signed_route() {
+        use crate::config::Target;
+        use crate::discover::{InputFile, InputKind};
+        use crate::policy::JobStatus;
+        let input = InputFile {
+            path: "a.png".into(),
+            rel: "a.png".into(),
+            game_path: "textures/a/x.png".into(),
+            output: "a.dds".into(),
+            kind: InputKind::Image,
+            real_rel: None,
+        };
+        let registry = crate::presets::PresetRegistry::builtin().unwrap();
+        for subtype in [
+            Subtype::Rmaos,
+            Subtype::SkinRfaos,
+            Subtype::ComplexMaterial,
+            Subtype::GenericData,
+        ] {
+            for (opaque_alpha, data_alpha) in [(true, false), (false, true), (true, true)] {
+                let mut profile = registry.profile("cs-max", Target::Cs, subtype).unwrap();
+                profile.format = Format::Bc7;
+                profile.encoder.effort = Effort::Max;
+                let mut job = ResolvedJob::from_input(&input, "x", profile, JobStatus::Ready);
+                (job.opaque_alpha, job.data_alpha) = (opaque_alpha, data_alpha);
+                let what = format!("{subtype:?} {opaque_alpha} {data_alpha}");
+                assert_eq!(route(&job), Bc7Route::PdmSigned, "{what}: premise");
+                job.profile.encoder.perceptual = true;
+                assert_ne!(route(&job), Bc7Route::PdmSigned, "{what}");
+            }
+        }
     }
 
     #[test]

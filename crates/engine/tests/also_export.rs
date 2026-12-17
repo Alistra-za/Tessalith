@@ -1176,7 +1176,20 @@ fn an_exported_cup(
     std::path::PathBuf,
     std::path::PathBuf,
 ) {
-    let (d, m, loc) = project(cup);
+    an_exported(cup, overrides)
+}
+
+/// [`an_exported_cup`] of the project `build` writes.
+fn an_exported(
+    build: impl Fn(&Path),
+    overrides: &[&str],
+) -> (
+    tempfile::TempDir,
+    BatchRequest,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let (d, m, loc) = project(build);
     let mut req = request(&m, &loc);
     req.overrides
         .extend(overrides.iter().map(|s| parse_set(s).unwrap()));
@@ -1727,10 +1740,37 @@ fn a_copy_of_other_sources_is_not_kept_with_its_twin() {
 /// Catches the new name put on old bytes, and an old Max file encoded again unasked.
 #[test]
 fn old_max_files_stay_until_asked_then_move_to_the_signed_route() {
-    let (_d, mut req, pbr, van) = an_exported_cup(&[
+    old_max_files_wait_for_ev(cup, &[]);
+}
+
+/// Note PC6: the same for a data map whose alpha varies, which 3.6 alone signs. Catches the route read from the opaque
+/// claim only: the twin and its copy would stay `bc7e-r1-std` under a covering `--ev`.
+#[test]
+fn old_max_data_alpha_files_stay_until_asked_then_move_to_the_signed_route() {
+    let build = |m: &Path| {
+        let d = m.join("textures/clutter");
+        std::fs::create_dir_all(&d).unwrap();
+        image::ImageBuffer::from_fn(16, 16, |x, y| {
+            image::Rgba([
+                (x * 16) as u8,
+                (y * 16) as u8,
+                ((x + y) * 8) as u8,
+                (40 + 9 * x + y) as u8,
+            ])
+        })
+        .save(d.join("cup.png"))
+        .unwrap();
+        png(&d.join("cup_n.png"), 16, 16, [128, 128, 255, 255]);
+    };
+    old_max_files_wait_for_ev(build, &["file:**/cup.png.alpha.policy=data"]);
+}
+
+fn old_max_files_wait_for_ev(build: impl Fn(&Path), extra: &[&str]) {
+    let sets = [
         "file:**/cup.png.subtype=generic_data",
         "file:**/cup.png.encoder.effort=max",
-    ]);
+    ];
+    let (_d, mut req, pbr, van) = an_exported(build, &[&sets[..], extra].concat());
     let sp = sp_for(pbr.parent().unwrap());
     let state = || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
     let today = state().map(|(bytes, _)| bytes);

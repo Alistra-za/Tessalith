@@ -253,7 +253,7 @@ fn bc7_tune(e: &EncoderSpec) -> Option<Bc7Tune> {
 ///
 /// On route `Nm` (Note NL) each block takes its own direction weights ([`a1::tuple`]) through the weighted entry, with
 /// the band's tune minus its weights: an `alphaN` setting's N goes into the tuple's alpha weight instead. On `PdmSigned`
-/// (Note PC4) the band's tune also asks for the signed partition estimate.
+/// (Notes PC4, PC6) the band's tune also asks for the signed partition estimate.
 fn encode_bc7_band(
     b: &[[u8; 4]],
     o: &mut [u8],

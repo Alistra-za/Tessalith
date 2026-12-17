@@ -10056,6 +10056,15 @@ mod tests {
         sets: &[&str],
         landscape: bool,
     ) -> (tempfile::TempDir, ResolvedJob, ManifestEntry) {
+        a1_converted_with(sets, landscape, false)
+    }
+
+    /// [`a1_converted`] of a source whose alpha varies, when `varying_alpha`.
+    fn a1_converted_with(
+        sets: &[&str],
+        landscape: bool,
+        varying_alpha: bool,
+    ) -> (tempfile::TempDir, ResolvedJob, ManifestEntry) {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join(if landscape {
             "in/textures/landscape/a/x_n.png"
@@ -10063,11 +10072,24 @@ mod tests {
             "in/textures/a/x_n.png"
         });
         std::fs::create_dir_all(src.parent().unwrap()).unwrap();
-        image::RgbImage::from_fn(64, 64, |x, y| {
-            image::Rgb([(64 + x * 2) as u8, (200 - y * 2) as u8, 230])
-        })
-        .save(&src)
-        .unwrap();
+        if varying_alpha {
+            image::RgbaImage::from_fn(64, 64, |x, y| {
+                image::Rgba([
+                    (64 + x * 2) as u8,
+                    (200 - y * 2) as u8,
+                    230,
+                    (40 + x + y) as u8,
+                ])
+            })
+            .save(&src)
+            .unwrap();
+        } else {
+            image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(64 + x * 2) as u8, (200 - y * 2) as u8, 230])
+            })
+            .save(&src)
+            .unwrap();
+        }
         let (job, rec) = a1_replan(dir.path(), sets, true);
         (dir, job, rec.expect("the conversion wrote a record"))
     }
@@ -10339,15 +10361,35 @@ mod tests {
             lower_target: true,
         };
         let digest = |name: &str| format!("{name}@sha256:{}", "0".repeat(64));
-        for (subtype, old, other) in [
-            ("subtype=rmaos", "bc7e-r1-pdm", "bc7e-r1-std"),
-            ("subtype=generic_data", "bc7e-r1-std", "bc7e-r1-pdm"),
+        // The opaque claim of the four types (an RGB source, alpha removed) and data in alpha of the four (a source
+        // with a varying alpha, kept).
+        let (remove, data) = ("alpha.policy=remove", "alpha.policy=data");
+        for (subtype, policy, old, other) in [
+            (
+                "subtype=complex_material",
+                data,
+                "bc7e-r1-pdm",
+                "bc7e-r1-std",
+            ),
+            ("subtype=rmaos", remove, "bc7e-r1-pdm", "bc7e-r1-std"),
+            ("subtype=generic_data", remove, "bc7e-r1-std", "bc7e-r1-pdm"),
+            ("subtype=skin_rfaos", remove, "bc7e-r1-pdm", "bc7e-r1-std"),
+            (
+                "subtype=complex_material",
+                remove,
+                "bc7e-r1-pdm",
+                "bc7e-r1-std",
+            ),
+            ("subtype=rmaos", data, "bc7e-r1-pdm", "bc7e-r1-std"),
+            ("subtype=generic_data", data, "bc7e-r1-std", "bc7e-r1-pdm"),
+            ("subtype=skin_rfaos", data, "bc7e-r1-pdm", "bc7e-r1-std"),
         ] {
-            let max = [subtype, "encoder.effort=max"];
-            let default = [subtype, "encoder.effort=default"];
-            let (dir, max_job, max_rec) = a1_converted(&max, false);
+            let varying = policy == data;
+            let max = [subtype, policy, "encoder.effort=max"];
+            let default = [subtype, policy, "encoder.effort=default"];
+            let (dir, max_job, max_rec) = a1_converted_with(&max, false, varying);
             assert_eq!(route_of(&max_rec), RecordedRoute::Is(Bc7Route::PdmSigned));
-            let (_default_dir, _, default_rec) = a1_converted(&default, false);
+            let (_default_dir, _, default_rec) = a1_converted_with(&default, false, varying);
             assert_eq!(
                 default_rec.encoders.as_ref().unwrap().bc7e_fixes.as_deref(),
                 Some(old)
@@ -10355,16 +10397,26 @@ mod tests {
             let (default_job, _) = a1_replan(dir.path(), &default, false);
             let with =
                 |sets: &[&str], extra| a1_replan(dir.path(), &[sets, &[extra]].concat(), false).0;
+            // Each row has one fact, so it is the one that routes it.
+            assert_eq!(
+                (max_job.opaque_alpha, max_job.data_alpha),
+                (!varying, varying),
+                "{subtype} {policy}"
+            );
             let mut uncovered = max_job.clone();
-            uncovered.opaque_alpha = false;
+            (uncovered.opaque_alpha, uncovered.data_alpha) = (false, false);
             let one_mip = with(&max, "mips.levels=none");
             assert_eq!(crate::encode::route(&one_mip), Bc7Route::PdmSigned);
-            let balanced = [&max[..], &["encoder.rdo=balanced"]].concat();
-            let (_rdo_dir, rdo, rdo_rec) = a1_converted(&balanced, false);
-            assert_eq!(rdo_rec.rdo.as_deref(), Some(crate::rdo::RDO_ENCODE_ID));
-            let mut rdo_signed = rdo_rec.clone();
-            rdo_signed.encoders.as_mut().unwrap().bc7e_fixes = Some("bc7e-r2-pdm".into());
-            assert_eq!(uncovered.profile, max_job.profile, "only the fact differs");
+            // The complex `_m` has no RDO class, so no RDO level reaches it.
+            let rdo_rows = (!subtype.ends_with("complex_material")).then(|| {
+                let balanced = [&max[..], &["encoder.rdo=balanced"]].concat();
+                let (dir, rdo, rdo_rec) = a1_converted_with(&balanced, false, varying);
+                assert_eq!(rdo_rec.rdo.as_deref(), Some(crate::rdo::RDO_ENCODE_ID));
+                let mut rdo_signed = rdo_rec.clone();
+                rdo_signed.encoders.as_mut().unwrap().bc7e_fixes = Some("bc7e-r2-pdm".into());
+                (dir, rdo, rdo_rec, rdo_signed)
+            });
+            assert_eq!(uncovered.profile, max_job.profile, "only the facts differ");
             assert_eq!(crate::encode::route(&uncovered).name(), old);
 
             let named = |name: &str| {
@@ -10381,7 +10433,7 @@ mod tests {
             let mut at_default = default_rec.clone();
             at_default.output_stamp = max_rec.output_stamp;
             let (signed, nm) = ("bc7e-r2-pdm", "bc7e-r1-nm");
-            let rows = [
+            let mut rows = vec![
                 ("old name", named(old), &max_job, [OLDER, Stale]),
                 (
                     "old name with a digest",
@@ -10426,8 +10478,6 @@ mod tests {
                     &uncovered,
                     [Current; 2],
                 ),
-                ("an RDO level", rdo_rec, &rdo, [Current; 2]),
-                ("signed, an RDO level", rdo_signed, &rdo, [Stale; 2]),
                 ("another profile", max_rec.clone(), &one_mip, [Stale; 2]),
                 ("r1-bogus", named("bc7e-r1-bogus"), &max_job, [Stale; 2]),
                 (
@@ -10447,6 +10497,10 @@ mod tests {
                 ("r10-std", named("bc7e-r10-std"), &max_job, [OLDER, Stale]),
                 ("no name", none, &max_job, [OLDER, Stale]),
             ];
+            if let Some((_, rdo, rdo_rec, rdo_signed)) = &rdo_rows {
+                rows.push(("an RDO level", rdo_rec.clone(), rdo, [Current; 2]));
+                rows.push(("signed, an RDO level", rdo_signed.clone(), rdo, [Stale; 2]));
+            }
             let mut req = BatchRequest::new(vec![], dir.path().join("out"), Target::Cs);
             for (what, rec, job, [plain, covered]) in &rows {
                 for (ev, covers, want) in [
@@ -10459,10 +10513,14 @@ mod tests {
                     (EvScope::All, true, covered),
                 ] {
                     req.ev = ev;
-                    assert_eq!(ev_covers(&req, rec, job), covers, "{subtype}: {what}");
+                    assert_eq!(
+                        ev_covers(&req, rec, job),
+                        covers,
+                        "{subtype} {policy}: {what}"
+                    );
                     let enc = EncoderVersions::current(Bc7Route::Std);
                     let got = currency(rec, job, &enc, &Bc6hMaxNames::current(), covers);
-                    assert_eq!(got, *want, "{subtype}: {what}, {:?}", req.ev);
+                    assert_eq!(got, *want, "{subtype} {policy}: {what}, {:?}", req.ev);
                 }
             }
         }

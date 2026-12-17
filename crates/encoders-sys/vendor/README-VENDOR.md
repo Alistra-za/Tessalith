@@ -49,8 +49,9 @@ pins (`bc6h`, `bc7`, `level_identity`), the engine goldens and `encode_versions`
 
 The manifest's bc7e tags are bare names from `encoders_sys::versions()`, compared by name (Note NL4): `bc7e_patch` on
 every format, `bc7e_fixes` on BC7 only (Note LR). `bc7e_fixes` names the output's route and the kernel revision that
-last changed that route's bytes: `nm`, `pdm` and `std` at `bc7e-r1`, and `bc7e-r2-pdm` for an opaque `rmaos` or generic
-data map at Max, which takes the signed partition estimate (Note PC4). `bc6h_max` is written and read only on a BC6H
+last changed that route's bytes: `nm`, `pdm` and `std` at `bc7e-r1`, and `bc7e-r2-pdm` for an `rmaos`, `skin_rfaos`,
+complex `_m` or generic data map at Max whose alpha is opaque for certain or holds data, which takes the signed
+partition estimate (Notes PC4, PC6). `bc6h_max` is written and read only on a BC6H
 record encoded at Max (Note NN5, NN7): the names of the BC6H refine routes the output's mips took, `+`-joined in-range
 first, each route named on its own (`bc6h_max_ir`, `bc6h_max_hdr`) so that a later change to one route ages only the
 outputs that took it.

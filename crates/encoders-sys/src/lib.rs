@@ -41,7 +41,8 @@ pub struct Versions {
     pub bc7e_patch: Option<&'static str>,
     /// The names a record's BC7-only `bc7e_fixes` tag can have: the forked kernel's revision that last changed the
     /// route's bytes, then the route. `nm` takes per-block direction weights, `pdm` is a packed data map, `std` the rest
-    /// (Note NL); `bc7e-r2-pdm` is an opaque data map at Max, encoded with the signed partition estimate (Note PC4).
+    /// (Note NL); `bc7e-r2-pdm` is a data map at Max whose alpha is opaque for certain or holds data, encoded with the signed
+    /// partition estimate (Notes PC4, PC6).
     pub bc7e_fixes: [&'static str; 4],
     /// Today's full name of the Max BC6H in-range route (MaxValue), `fork-bc6h-rN-ir`, or `None` when it is not named.
     /// Each route's name moves on its own, when that route's output changes (Note NN).
