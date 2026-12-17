@@ -8,7 +8,7 @@ Run `tools/ispc-asm-audit.py`. Its header holds the options, the matcher table (
 py -3.13 -I tools/ispc-asm-audit.py --ispc <ispc 1.32.0 exe> --out .claude/scratch/<name> --scope <regex> [--scope ...] [--base <parent rev>] [--source <copy of bc7e.ispc>] [--allow-indirect]
 ```
 
-The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope ^ProbeMetricBC6H_ispc`. Its `bc6r_` helpers are `inline` except the `noinline` passes (`bc6r_seed_pass`, `bc6r_polish_pass`, `bc6r_sort_jobs`, `bc6r_block_pass`, which `^bc6r_` matches); the rest of the count lands on the two exports' mangled bodies and C entry points; `^bc6r_` also stays for a helper that stops being inlined. A run builds the unit once and the stub, in parallel, in about 3 minutes; `--base` adds a second unit build beside them. Each run writes a new `run-*` folder under `--out` (about 40 MB, 80 MB with `--base`) and deletes nothing, so delete old runs yourself.
+The BC6H refine's scope: `--scope ^bc6r_ --scope ^RefineBlocksBC6H_ispc --scope ^ProbeMetricBC6H_ispc`. Its `bc6r_` helpers are `inline` except the `noinline` passes (`bc6r_seed_pass`, `bc6r_hdr_seed_pass`, `bc6r_sort`, `bc6r_value_sweeps`, `bc6r_hdr_sweeps`, `bc6r_pick_pass` and `bc6r_block_pass`, which `^bc6r_` matches); the rest of the count lands on the two exports' mangled bodies and C entry points; `^bc6r_` also stays for a helper that stops being inlined. A run builds the unit once and the stub, in parallel, in about 3 minutes; `--base` adds a second unit build beside them. Each run writes a new `run-*` folder under `--out` (about 40 MB, 80 MB with `--base`) and deletes nothing, so delete old runs yourself.
 
 ## Steps
 
