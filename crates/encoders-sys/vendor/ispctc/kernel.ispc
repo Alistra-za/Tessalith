@@ -4611,8 +4611,10 @@ inline int bc6r_hdr_select(double &e, const double s[], const double pp[], int l
 // chain of 39 squares carries a barrier: only the squares do. The order of each compiled sum is one fixed chain per
 // target, read in the assembly and pinned bit for bit against rrefine by the_base_error_is_summed_in_rusts_order
 // (tests/bc6h_refine.rs) for the pick pass's base error, the winners' errors and the guard floors; a regeneration that
-// changes an order shows there. The seed pass's base error and the block pass's fresh error are not observable from
-// outside; their assembly was read when this note was written (Note PC2).
+// changes an order shows there. Two sums are not seen: the seed pass's base error (it only admits the reserve), and the
+// block pass's fresh error, which only decides whether a changed state is written and never reaches record 8 or an
+// output (the state errors the test sees are the polish's and the sweeps' sums, and the written bytes show fresh's
+// decision, not its bits). Their assembly was read when this note was written (Note PC2).
 inline double bc6r_hdr_fold(const double terr[16])
 {
     double acc = 0;

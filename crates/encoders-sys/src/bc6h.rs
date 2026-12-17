@@ -478,8 +478,9 @@ pub fn bc6h_refine_band_final_jobs_on(
 }
 
 /// Test only. The bits of a peak block's base error as the pick pass sums it, of its state's error (the winner's, or the
-/// base's), and of its 16 guard floors and max floor as the seed pass left them; all zero where the call gets no scratch
-/// or the block is not live.
+/// base's), and of its 16 guard floors and max floor as the seed pass left them; all zero where the call gets no scratch.
+/// For a block that is not live (kept, or a reserved mode) the kernel writes none of it, so the words are the host's
+/// all-ones fill.
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bc6hStateError {

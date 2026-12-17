@@ -3341,9 +3341,11 @@ fn texel_terms(s: &Rgb, d: &Rgb) -> [f64; 39] {
 }
 
 /// A block's error summed in an order other than `Hdr::block`'s: `Flat` runs one sum over all 624 terms (the texel sums
-/// folded into the outer sum), `Tree` adds the 16 texel sums as a balanced tree.
+/// folded into the outer sum), `Tree` adds the 16 texel sums as a balanced tree. `Rust` is `Hdr::block`'s own order, the
+/// control that shows the copy of the texel terms is right: each texel one chain of 39 terms, the 16 folded in order.
 #[derive(Clone, Copy)]
 enum SumOrder {
+    Rust,
     Flat,
     Tree,
     /// The texels folded from the last to the first.
@@ -3354,6 +3356,17 @@ enum SumOrder {
 
 fn other_order_error(src: &[Rgb; 16], dec: &[Rgb; 16], order: SumOrder) -> f64 {
     match order {
+        SumOrder::Rust => {
+            let mut acc = 0.0;
+            for t in 0..16 {
+                let mut texel = 0.0;
+                for term in texel_terms(&src[t], &dec[t]) {
+                    texel += term;
+                }
+                acc += texel;
+            }
+            acc
+        }
         SumOrder::Flat => {
             let mut acc = 0.0;
             for t in 0..16 {
@@ -3477,6 +3490,13 @@ fn the_base_error_is_summed_in_rusts_order() {
     let want: Vec<f64> = (0..blocks.len())
         .map(|k| hdr_error(&blocks[k].src, &decs[k]))
         .collect();
+    for k in 0..blocks.len() {
+        assert_eq!(
+            other_order_error(&blocks[k].src, &decs[k], SumOrder::Rust).to_bits(),
+            want[k].to_bits(),
+            "block {k}: the control order is not Hdr::block's"
+        );
+    }
     // The first two move the whole sum, so most blocks show them; the others move one step of it.
     for (name, order, share) in [
         ("flat", SumOrder::Flat, 2),
@@ -3497,7 +3517,7 @@ fn the_base_error_is_summed_in_rusts_order() {
     }
     let spread = |size: usize, items: u32| {
         for target in paths() {
-            let (mut base_bits, mut written, mut checked) = (0, 0, 0);
+            let (mut written, mut checked) = (0, 0);
             for (b, chunk) in blocks[..size].chunks(250).enumerate() {
                 let srcs: Vec<_> = chunk.iter().map(|b| b.src).collect();
                 let (rgba, width) = band_of(&srcs);
@@ -3516,7 +3536,6 @@ fn the_base_error_is_summed_in_rusts_order() {
                     bc6h_refine_band_state_errors_on(&rgba, width, &mut out, refine, items, target);
                 for (k, e) in errors.iter().enumerate() {
                     let at = b * 250 + k;
-                    base_bits += usize::from(e.base == want[at].to_bits());
                     checked += 1;
                     assert_eq!(
                         e.base,
@@ -3551,7 +3570,9 @@ fn the_base_error_is_summed_in_rusts_order() {
                     }
                 }
             }
-            println!("STATE {target:?} items {items:#x} blocks={checked} base_equal={base_bits} written_checked={written}");
+            println!(
+                "STATE {target:?} items {items:#x} blocks={checked} written_checked={written}"
+            );
             assert!(
                 written >= size / 20,
                 "{target:?} items {items:#x}: only {written} blocks written"
