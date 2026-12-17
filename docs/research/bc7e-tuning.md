@@ -525,12 +525,12 @@ Patch 0005 fixes the defects an audit of `bc7e.ispc` found, adds the kernel side
 |---|---|---|
 | S1 | Mode 4 writes the end state of an alpha slot that is 255 on every texel without running its search. | None |
 | Q2t | A refit spreads a channel's endpoints only when they differ by more than a flat tolerance, set per call ([its values](#q2ts-threshold)). Without it, float noise spread constant channels, and a rotated opaque block's alpha decoded 239. | Every level |
-| Q1, Q4 | Mode 7 scores its one-colour candidate on the values the decoder reads, and its table keeps each p-bit pair's own best entry. | Alpha blocks, `veryfast` and above |
+| Q1, Q4 | Mode 7 scores its one-colour candidate on the values the decoder reads, and its table keeps each p-bit pair's own best entry. | Alpha blocks, every level but `ultrafast` |
 | XC | The channel guard: a subset whose guarded channel is 0 or 255 on every texel keeps that value wherever the search finds such a solution. Guarded channels that cannot all be kept keep the higher one: A, then G, then B, then R. A is exact opaque, bit 3 of the guard's mask. | Only with a channel guarded (A included) |
 | Q3 | With unequal linear weights (`alphaN`), mode 6 picks an alpha block's indices in the weighted metric over all 16 palette entries (the window `full`). | `alphaN` only |
 | DG | Four divisions by a flat subset's zero spread are guarded; the result is the value the clamp already gave. | None |
 | WP | With unequal linear weights, the mode 6 and 7 one-colour packers choose their p-bits by the weighted error. | `alphaN` only |
-| KS | Mode 4 tries the exact code pair for a scalar that is one value across the block. Without it, an alpha of 252 decoded 255 at `ultrafast` to `fast`. | Blocks with a constant scalar other than 0 and 255 |
+| KS | Mode 4 tries the exact code pair for a scalar that is one value across the block. Without it, an alpha of 252 decoded 255 at `ultrafast` to `fast` (`veryfast` and `fast` were removed in 3.6). | Blocks with a constant scalar other than 0 and 255 |
 | M5 | Mode 5 gets a one-colour candidate, and the one-colour test ignores alpha where alpha is not scored. | Flat colour beside a varying scalar |
 | SF | Modes 4 and 5 search the scalar slot first and skip colour work that cannot win. | None |
 | L16 | Outcome D, the direct form: a linear call compares the uber threshold at 1/16 and casts the partition estimators' float error ×16. That writes exactly the bytes of the same call with every weight ×16. The weights stay as passed, and perceptual calls are unchanged. | Linear encodes, `veryfast` and above |
@@ -607,7 +607,7 @@ Their evidence is narrow in two places:
 
 **S1 alone** (exact off, weights 1, fastest of three rounds per image, AVX2): `basic` -3.5 %, `veryslow` -2.1 %, `max` -1.1 %, over `opaque` and `rmaos_opaque` together, with the same bytes on all 252 image-settings.
 
-**The final kernel against before patch 0005** (exact off, weights 1, linear; each class with its shipped settings unless named):
+**The final kernel against before patch 0005** (exact off, weights 1, linear; each class with its shipped settings unless named; the `fast` column is the BC7 Fast level, removed in 3.6):
 
 | Class | `fast` AVX2 / AVX-512 | `basic` | `veryslow` |
 |---|---|---|---|
@@ -675,7 +675,7 @@ Measured 2026-11-24 (second and third measurements), on the kernel with the fixe
 
 ### Is ×16 only positive on colour?
 
-×16 against ×1 on the same kernel (0.5/255, no guard, exact opaque off), RGB pooled:
+×16 against ×1 on the same kernel (0.5/255, no guard, exact opaque off), RGB pooled (the `fast` column: level removed in 3.6):
 
 | Class | `fast` | `basic` | `veryslow` | `max` | Time, `veryslow` AVX2 / AVX-512 |
 |---|---|---|---|---|---|

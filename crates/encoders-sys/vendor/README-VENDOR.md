@@ -12,7 +12,7 @@ includes `ispctc/kernel.ispc` at its end. The live patch series and the pristine
 | bc7e/bc7e.ispc | The BC7 fork: Binomial LLC's bc7e with Tessalith's changes ("BC7 patch history") | [richgel999/bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo/tree/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0) at b9438627eef73a1157e84201b6fa6eb2ffd6d9f0 | Apache-2.0 for the original (`LICENSES/Apache-2.0-bc7e.txt`); Tessalith's modifications GPL-3.0-or-later |
 | bc7enc_rdo/LICENSE | bc7enc_rdo's licence, which also covers rgbcx (the Rust `bcenc` crate ports it, and `crates/bcenc/src/lib.rs` cites this file) | same | bc7e.ispc: Apache-2.0; rgbcx: MIT or Unlicense |
 | ispctc/kernel.ispc | The BC6H fork: Intel's ISPC kernel with Tessalith's changes, holding the BC6H encoder and its unguarded helpers; `block_quant` and `opt_endpoints` are retained but no BC6H path calls them ("BC6H patch history") | [GameTechDev/ISPCTextureCompressor](https://github.com/GameTechDev/ISPCTextureCompressor/tree/79ddbc9) at 79ddbc9 | MIT for the original (`LICENSES/ISPCTextureCompressor-license.txt`); Tessalith's modifications GPL-3.0-or-later |
-| ispctc/ispc_texcomp.h | Intel's host header, trimmed to `rgba_surface`, `bc6h_enc_settings` and the six functions the shim defines | same | as kernel.ispc |
+| ispctc/ispc_texcomp.h | Intel's host header, trimmed to `rgba_surface`, `bc6h_enc_settings` and six functions; the shim defines four, and the declarations of `GetProfile_bc6h_fast` and `GetProfile_bc6h_slow` have no definition since 3.6 (those BC6H levels were removed) | same | as kernel.ispc |
 | ispctc/license.txt | The ISPC Texture Compressor licence | same | MIT |
 | `../shim/sdc_shim.cpp` (outside `vendor/`) | Tessalith's C ABI over both kernels. It holds Intel's five BC6H profile builders and `CompressBlocksBC6H`, moved unchanged from `ispc_texcomp.cpp` under Intel's notice on 2026-12-05; the rest of that file was removed | same | as kernel.ispc |
 | ispc-objs/combined/ | Built from bc7e/bc7e.ispc and the ispctc/kernel.ispc it includes, in one call: `-O2 --target=sse2,avx2,avx512skx-x16 --opt=fast-math`, assertions on (bc7e's asserts are no-ops inside its own file, as its former `--opt=disable-assertions` build had them; Intel's stay live). `encoders.obj` (the dispatcher), `encoders_sse2.obj`, `encoders_avx2.obj`, `encoders_avx512skx.obj` and the header `encoders_ispc.h` | none | as the sources |
@@ -255,6 +255,16 @@ change, and no function outside the refine changed an instruction).
 | encoders_avx2.obj | 1,395,828 | 8c2cb5932a26ac0d410c4536052dba4c2327145a7eb4375415733c106cc9b922 |
 | encoders_avx512skx.obj | 844,591 | 608e0bb2476f352dfa041ee040d58bcc3a7cd9246548bcfd7e2008d03d0c2109 |
 | encoders_ispc.h | 8,223 | 5019aaf66bb0e541a200427d7de3380485a8eaddad52fe9368855f62cec6a801 |
+
+Removing the BC7 levels Veryfast, Fast and Slow (3.6, Note PD1) deleted their three `bc7e_compress_block_params_init_*` exports, so the five files changed (`encoders.obj` and the header too). Verify gave five MATCH; every pin of the remaining levels (`level_identity`, `bc7`, `bc6h`, `bc7_fixup`) passed unchanged on SSE2, AVX2 and AVX-512, as did the engine goldens and `encode_versions`, and the assembly audit of the BC6H refine scope read 0 in every class. The BC6H level removal (Note PD2) changed no object. The levels that exist: BC7 Ultrafast (0), Basic (3), Veryslow (5), Slowest (6) and Max (7); BC6H Veryfast (0), Basic (2), Veryslow (4), VeryslowPeak (5), VeryslowValue (6) and MaxValue (7). The numbers of the removed levels stay unused.
+
+| File under `ispc-objs/combined/` | Bytes (levels removed) | SHA-256 (levels removed) |
+| --- | ---: | --- |
+| encoders.obj | 8,321 | 668b4695abb9464782bc9cad26ec3f90a15d3c5cb57a7f675f30d9263cef7bbf |
+| encoders_sse2.obj | 1,715,598 | b41c0c77bebd8cf515c02e0095364b15f5f12ac82e9c4c3aefc951065b9ef6d6 |
+| encoders_avx2.obj | 1,393,499 | 28944b887e140d3c00063ea1831791da32d521ccb2a71dbdf03421e2af0b4d16 |
+| encoders_avx512skx.obj | 842,346 | a82e219ad243aa7d211c715b88e770921d5851fed6c35b91adc4bbe869337c27 |
+| encoders_ispc.h | 7,886 | 0c70bb04b559af28d354981ca9bd30528869a8872bb1a673056e41acd84cb072 |
 
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
