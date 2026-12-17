@@ -44,8 +44,9 @@
 // estimators branch per lane. bc7e_compress_blocks gives every lane the call's weights and writes the bytes it wrote
 // before (../README-VENDOR.md, BC7 patch history). Changes are marked "bc7e-r1".
 // Tessalith bc7e-r2 (2026-12-16): a signed partition estimate. With m_signed_partitions set, which no level does, the
-// partition lists of modes 0 to 3 are ranked by color_cell_compression_est_signed, whose line follows the signs of each
-// subset's channel covariances. Without it every call writes the bytes it wrote before. Changes are marked "bc7e-r2".
+// partition lists of modes 0 to 3 are ranked by color_cell_compression_est_signed, and mode 7's, which only a block
+// with a texel below 255 ranks, by color_cell_compression_est_mode7_signed; each line follows the signs of the subset's
+// channel covariances. Without it every call writes the bytes it wrote before. Changes are marked "bc7e-r2".
 // bc7e.ispc - Fast high quality SIMD BC7 encoder
 // Copyright (C) 2018-2020 Binomial LLC, All rights reserved. Apache 2.0 license - see LICENSE.
 // Typically compiled as: ispc -g -O2 "%(Filename).ispc" -o "$(TargetDir)%(Filename).obj" -h "$(ProjectDir)%(Filename)_ispc.h" --target=sse2,sse4,avx,avx2 --opt=fast-math --opt=disable-assertions
@@ -140,7 +141,7 @@ struct bc7e_compress_block_params
 	// sdc patch 0002: both off in every upstream level.
 	bool m_endpoint_search;
 	bool m_refine_partitions;
-	bool m_signed_partitions; // bc7e-r2: estimate_partition_list ranks modes 0 to 3 with color_cell_compression_est_signed; off in every level
+	bool m_signed_partitions; // bc7e-r2: estimate_partition_list ranks modes 0 to 3 with color_cell_compression_est_signed and mode 7 with color_cell_compression_est_mode7_signed; off in every level
 	bool m_unused5;
 
 	// sdc patch 0005 (Q2t): fixDegenerateEndpoints spreads a channel only when its float endpoints differ by more than
@@ -3251,6 +3252,170 @@ static uint64_t color_cell_compression_est_mode7(uniform uint32_t mode, const un
 	return total_err;
 }
 
+// bc7e-r2: color_cell_compression_est_mode7 on the diagonal whose signs follow the subset's covariances, over four
+// channels. Linear calls with equal R, G and B weights only, as color_cell_compression_est_signed.
+static uint64_t color_cell_compression_est_mode7_signed(uniform uint32_t mode, const uniform color_cell_compressor_params *uniform pParams, uint64_t best_err_so_far, uniform uint32_t num_pixels, const varying color_quad_i *uniform pPixels)
+{
+	assert((mode == 7) && (pParams->m_num_selector_weights == 4));
+
+	float lr = 255, lg = 255, lb = 255, la = 255;
+	float hr = 0, hg = 0, hb = 0, ha = 0;
+	for (uniform uint32_t i = 0; i < num_pixels; i++)
+	{
+		const varying color_quad_i *uniform pC = &pPixels[i];
+
+		float r = pC->m_c[0];
+		float g = pC->m_c[1];
+		float b = pC->m_c[2];
+		float a = pC->m_c[3];
+		
+		lr = min(lr, r);
+		lg = min(lg, g);
+		lb = min(lb, b);
+		la = min(la, a);
+
+		hr = max(hr, r);
+		hg = max(hg, g);
+		hb = max(hb, b);
+		ha = max(ha, a);
+	}
+			
+	// bc7e-r2: n * the covariances of the four channels, exact in int32 (at most 16 x 16 x 65,025); signed, so that "below zero" can happen.
+	int32_t t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+	int32_t c01 = 0, c02 = 0, c03 = 0, c12 = 0, c13 = 0, c23 = 0;
+	for (uniform uint32_t i = 0; i < num_pixels; i++)
+	{
+		const int32_t r = pPixels[i].m_c[0];
+		const int32_t g = pPixels[i].m_c[1];
+		const int32_t b = pPixels[i].m_c[2];
+		const int32_t a = pPixels[i].m_c[3];
+		t0 += r;
+		t1 += g;
+		t2 += b;
+		t3 += a;
+		c01 += r * g;
+		c02 += r * b;
+		c03 += r * a;
+		c12 += g * b;
+		c13 += g * a;
+		c23 += b * a;
+	}
+	const uniform int32_t n = (uniform int32_t)num_pixels;
+	c01 = n * c01 - t0 * t1;
+	c02 = n * c02 - t0 * t2;
+	c03 = n * c03 - t0 * t3;
+	c12 = n * c12 - t1 * t2;
+	c13 = n * c13 - t1 * t3;
+	c23 = n * c23 - t2 * t3;
+
+	// The channel with the widest range leads, ties to R, G, B, then A; one whose covariance with it is negative runs down.
+	const float w0 = hr - lr, w1 = hg - lg, w2 = hb - lb, w3 = ha - la;
+	const bool lead0 = w0 >= w1 && w0 >= w2 && w0 >= w3;
+	const bool lead1 = !lead0 && w1 >= w2 && w1 >= w3;
+	const bool lead2 = !lead0 && !lead1 && w2 >= w3;
+	const bool lead3 = !lead0 && !lead1 && !lead2;
+	const bool flip0 = (lead1 && c01 < 0) || (lead2 && c02 < 0) || (lead3 && c03 < 0);
+	const bool flip1 = (lead0 && c01 < 0) || (lead2 && c12 < 0) || (lead3 && c13 < 0);
+	const bool flip2 = (lead0 && c02 < 0) || (lead1 && c12 < 0) || (lead3 && c23 < 0);
+	const bool flip3 = (lead0 && c03 < 0) || (lead1 && c13 < 0) || (lead2 && c23 < 0);
+	const float ar = flip0 ? hr : lr, ag = flip1 ? hg : lg, ab = flip2 ? hb : lb, aa = flip3 ? ha : la;
+	hr = flip0 ? lr : hr;
+	hg = flip1 ? lg : hg;
+	hb = flip2 ? lb : hb;
+	ha = flip3 ? la : ha;
+	lr = ar;
+	lg = ag;
+	lb = ab;
+	la = aa;
+
+	const uniform uint32_t N = 4;
+						
+	uint64_t total_err = 0;
+	
+	float sr = lr;
+	float sg = lg;
+	float sb = lb;
+	float sa = la;
+
+	float dir = hr - lr;
+	float dig = hg - lg;
+	float dib = hb - lb;	
+	float dia = ha - la;	
+
+	float far = dir;
+	float fag = dig;
+	float fab = dib;
+	float faa = dia;
+
+	float low = far * sr + fag * sg + fab * sb + faa * sa;
+	float high = far * hr + fag * hg + fab * hb + faa * ha;
+
+	float scale_den = (float)(high - low); // sdc patch 0005 (DG): 0 on a flat subset; the guard gives the s the clamp gave
+	float scale = (scale_den > 0) ? (((float)N - 1) / scale_den) : 0; // sdc patch 0005 (DG)
+	float inv_n = 1.0f / ((float)N - 1);
+
+	float total_errf = 0;
+
+	// We don't handle perceptual very well here, but the difference is very slight (<.05 dB avg Luma PSNR across a large corpus) and the perf lost was high (2x slower).
+	cif ( (!pParams->m_perceptual) && ((pParams->m_weights[0] != 1) || (pParams->m_weights[1] != 1) || (pParams->m_weights[2] != 1) || (pParams->m_weights[3] != 1)) ) // bc7e-r1: per lane; cif runs a gang whose lanes agree (every bc7e_compress_blocks call) unmasked
+	{
+		// bc7e-r1: through int32, as in compute_color_distance_rgb
+		float wr = (int32_t)pParams->m_weights[0];
+		float wg = (int32_t)pParams->m_weights[1];
+		float wb = (int32_t)pParams->m_weights[2];
+		float wa = (int32_t)pParams->m_weights[3];
+
+		for (uniform uint32_t i = 0; i < num_pixels; i++)
+		{
+			const varying color_quad_i *uniform pC = &pPixels[i];
+
+			float d = far * (float)pC->m_c[0] + fag * (float)pC->m_c[1] + fab * (float)pC->m_c[2] + faa * (float)pC->m_c[3];
+
+			float s = clamp(floor((d - low) * scale + .5f) * inv_n, 0.0f, 1.0f);
+
+			float itr = sr + dir * s;
+			float itg = sg + dig * s;
+			float itb = sb + dib * s;
+			float ita = sa + dia * s;
+
+			float dr = itr - (float)pC->m_c[0];
+			float dg = itg - (float)pC->m_c[1];
+			float db = itb - (float)pC->m_c[2];
+			float da = ita - (float)pC->m_c[3];
+
+			total_errf += wr * dr * dr + wg * dg * dg + wb * db * db + wa * da * da;
+		}
+	}
+	else
+	{
+		for (uniform uint32_t i = 0; i < num_pixels; i++)
+		{
+			const varying color_quad_i *uniform pC = &pPixels[i];
+
+			float d = far * (float)pC->m_c[0] + fag * (float)pC->m_c[1] + fab * (float)pC->m_c[2] + faa * (float)pC->m_c[3];
+
+			float s = clamp(floor((d - low) * scale + .5f) * inv_n, 0.0f, 1.0f);
+
+			float itr = sr + dir * s;
+			float itg = sg + dig * s;
+			float itb = sb + dib * s;
+			float ita = sa + dia * s;
+
+			float dr = itr - (float)pC->m_c[0];
+			float dg = itg - (float)pC->m_c[1];
+			float db = itb - (float)pC->m_c[2];
+			float da = ita - (float)pC->m_c[3];
+
+			total_errf += dr * dr + dg * dg + db * db + da * da;
+		}
+	}
+
+	// sdc patch 0005 (L16): outcome D; a linear call ranks its estimate at x16's resolution (x16 commutes with every float step)
+	total_err = pParams->m_perceptual ? (int64_t)total_errf : (int64_t)(total_errf * 16.0f);
+
+	return total_err;
+}
+
 static uint32_t estimate_partition(uniform uint32_t mode, const varying color_quad_i *uniform pPixels, const uniform bc7e_compress_block_params *uniform pComp_params,
 	const varying uint32_t *uniform pWeights) // bc7e-r1: the lane's weights
 {
@@ -3418,7 +3583,9 @@ static uniform uint32_t estimate_partition_list(uniform uint32_t mode, const var
 		for (uniform uint32_t subset = 0; subset < total_subsets; subset++)
 		{
 			uint64_t err;
-			if (mode == 7)
+			if (mode == 7 && pComp_params->m_signed_partitions) // bc7e-r2
+				err = color_cell_compression_est_mode7_signed(mode, &params, UINT64_MAX, subset_total_colors[subset], &subset_colors[subset][0]);
+			else if (mode == 7)
 				err = color_cell_compression_est_mode7(mode, &params, UINT64_MAX, subset_total_colors[subset], &subset_colors[subset][0]);
 			else if (pComp_params->m_signed_partitions) // bc7e-r2
 				err = color_cell_compression_est_signed(mode, &params, UINT64_MAX, subset_total_colors[subset], &subset_colors[subset][0]);

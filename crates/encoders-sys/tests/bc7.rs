@@ -3028,10 +3028,577 @@ fn equal_weights_score_every_channel() {
     }
 }
 
-/// Mode 7 keeps its own estimate, so a block with alpha writes the same bytes with the flag. The opaque blocks beside it
-/// in the gang still take the signed estimate: each writes what it writes alone.
+/// Mode 7's estimate, ranked only for a block with a texel below 255, takes the flag too (bc7e-r2). The tests below
+/// build alpha blocks the way `two_lines` builds opaque ones: subset `s` of two-subset partition `part` holds the eight
+/// texels `lines[s]`, in texel order, as R, G, B and A.
+type Lines4 = [[[i32; 4]; 8]; 2];
+
+fn two_lines4(part: usize, lines: Lines4) -> [[u8; 4]; 16] {
+    let mut next = [0usize; 2];
+    std::array::from_fn(|t| {
+        let s = PARTITION2[part][t] as usize;
+        let c = lines[s][next[s] % 8];
+        next[s] += 1;
+        c.map(|v| v as u8)
+    })
+}
+
+/// The channel pairs of `covariances4`, in its order.
+const PAIRS4: [(usize, usize); 6] = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+
+/// `n` times the covariances R-G, R-B, R-A, G-B, G-A and B-A of `px` (`n * sum(xy) - sum(x) * sum(y)`), and the ranges
+/// of R, G, B and A.
+fn covariances4(px: &[[i32; 4]]) -> ([i32; 6], [i32; 4]) {
+    let sum = |f: &dyn Fn(&[i32; 4]) -> i32| px.iter().map(f).sum::<i32>();
+    let cov = |(a, b): (usize, usize)| {
+        px.len() as i32 * sum(&|p| p[a] * p[b]) - sum(&|p| p[a]) * sum(&|p| p[b])
+    };
+    let range = |c: usize| {
+        let v = px.iter().map(|p| p[c]);
+        v.clone().max().unwrap() - v.min().unwrap()
+    };
+    (PAIRS4.map(cov), [0, 1, 2, 3].map(range))
+}
+
+/// The covariance with the leader (the widest range, ties to R, G, B, then A) of each other channel that varies, over
+/// every subset of every two-subset partition: the numbers mode 7's estimate signs.
+fn leader_covariances4(block: &[[u8; 4]; 16]) -> Vec<i32> {
+    let mut out = vec![];
+    for part in &PARTITION2 {
+        for s in 0..2 {
+            let px: Vec<[i32; 4]> = (0..16)
+                .filter(|&t| part[t] == s)
+                .map(|t| block[t].map(i32::from))
+                .collect();
+            let (cov, range) = covariances4(&px);
+            let top = *range.iter().max().unwrap();
+            let lead = range.iter().position(|&r| r == top).unwrap();
+            for other in (0..4).filter(|&c| c != lead && range[c] > 0) {
+                let at = PAIRS4
+                    .iter()
+                    .position(|&p| p == (lead.min(other), lead.max(other)))
+                    .unwrap();
+                out.push(cov[at]);
+            }
+        }
+    }
+    out
+}
+
+/// With the flag the block is encoded in mode 7 with partition `part`, without it with another one (or in another mode),
+/// on every path: the right partition reaches mode 7's shortlist only when its estimate runs along the signed diagonals.
+fn mode7_only_the_flag_finds(part: usize, block: &[[u8; 4]; 16]) {
+    for target in paths() {
+        let on = tuned_block(block, R2, SIGNED, target);
+        let off = tuned_block(block, R2, encoders_sys::Bc7Tune::default(), target);
+        assert_ne!(block_subsets(&off), PARTITION2[part], "{target:?}: off");
+        assert_eq!(on[0].trailing_zeros(), 7, "{target:?}: on is not mode 7");
+        assert_eq!(block_subsets(&on), PARTITION2[part], "{target:?}: on");
+    }
+}
+
+/// A block with the flag, without it, and the mode the plain call wrote, on every path: equal bytes.
+fn alpha_block_keeps_its_bytes(block: &[[u8; 4]; 16]) {
+    for target in paths() {
+        let on = tuned_block(block, R2, SIGNED, target);
+        let off = tuned_block(block, R2, encoders_sys::Bc7Tune::default(), target);
+        assert_eq!(off[0].trailing_zeros(), 7, "{target:?}: not mode 7");
+        assert_eq!(on, off, "{target:?}");
+    }
+}
+
+/// Case 1 (a colour channel opposed to the leader flips). R, the widest (70, against G 40, B 35 and A 35), leads in
+/// both subsets. B falls as R rises (R-B = -4800) while G and A follow it (R-G = 2800, R-A = 16800), so only B's
+/// endpoints swap; on the plain diagonal the partition misses mode 7's shortlist.
+const CASE1: (usize, Lines4) = (
+    39,
+    [
+        [
+            [100, 110, 110, 100],
+            [110, 130, 135, 105],
+            [120, 110, 120, 110],
+            [130, 110, 105, 115],
+            [140, 140, 125, 120],
+            [150, 100, 130, 125],
+            [160, 130, 115, 130],
+            [170, 120, 100, 135],
+        ],
+        [
+            [70, 80, 70, 90],
+            [80, 100, 95, 95],
+            [90, 80, 80, 100],
+            [100, 80, 65, 105],
+            [110, 110, 85, 110],
+            [120, 70, 90, 115],
+            [130, 100, 75, 120],
+            [140, 90, 60, 125],
+        ],
+    ],
+);
+
+/// Case 2 (A opposed to the leader flips, the case the three-channel function cannot show). R leads (70), G and B follow
+/// it (2800, 16800) and A falls (-4800): only A's endpoints swap.
+const CASE2: (usize, Lines4) = (
+    36,
+    [
+        [
+            [100, 110, 100, 110],
+            [110, 130, 105, 135],
+            [120, 110, 110, 120],
+            [130, 110, 115, 105],
+            [140, 140, 120, 125],
+            [150, 100, 125, 130],
+            [160, 130, 130, 115],
+            [170, 120, 135, 100],
+        ],
+        [
+            [70, 80, 90, 70],
+            [80, 100, 95, 95],
+            [90, 80, 100, 80],
+            [100, 80, 105, 65],
+            [110, 110, 110, 85],
+            [120, 70, 115, 90],
+            [130, 100, 120, 75],
+            [140, 90, 125, 60],
+        ],
+    ],
+);
+
+/// Case 6 (A leads). A has the widest range (70, against R 40, G 35, B 35). R and B follow it (2800, 16800), G falls
+/// (-4800): only G flips, against the leader A.
+const CASE6: (usize, Lines4) = (
+    31,
+    [
+        [
+            [110, 110, 100, 100],
+            [130, 135, 105, 110],
+            [110, 120, 110, 120],
+            [110, 105, 115, 130],
+            [140, 125, 120, 140],
+            [100, 130, 125, 150],
+            [130, 115, 130, 160],
+            [120, 100, 135, 170],
+        ],
+        [
+            [80, 80, 70, 70],
+            [100, 105, 75, 80],
+            [80, 90, 80, 90],
+            [80, 75, 85, 100],
+            [110, 95, 90, 110],
+            [70, 100, 95, 120],
+            [100, 85, 100, 130],
+            [90, 70, 105, 140],
+        ],
+    ],
+);
+
+/// Case 7 (contradicting signs). R leads (70); G and B follow it (16800, 2800) and A falls (-4800), yet B and A rise
+/// together (1800): no line satisfies every pair. Each channel follows the leader only, so just A flips; comparing a
+/// channel with the one before it would flip B as well.
+const CASE7: (usize, Lines4) = (
+    44,
+    [
+        [
+            [100, 100, 110, 110],
+            [110, 105, 130, 135],
+            [120, 110, 110, 120],
+            [130, 115, 110, 105],
+            [140, 120, 140, 125],
+            [150, 125, 100, 130],
+            [160, 130, 130, 115],
+            [170, 135, 120, 100],
+        ],
+        [
+            [70, 60, 80, 80],
+            [80, 65, 100, 105],
+            [90, 70, 80, 90],
+            [100, 75, 80, 75],
+            [110, 80, 110, 95],
+            [120, 85, 70, 100],
+            [130, 90, 100, 85],
+            [140, 95, 90, 70],
+        ],
+    ],
+);
+
+/// Case 5, R and G tie for the widest range (70). R leads a tie: B falls as R rises (-13200) and flips; with G leading
+/// nothing would. The three-channel numbers are the hand values of `TIED` (17600, -13200, 800).
+const TIE_RG: (usize, Lines4) = (
+    3,
+    [
+        [
+            [100, 120, 135, 100],
+            [110, 100, 120, 105],
+            [120, 150, 130, 110],
+            [130, 140, 125, 115],
+            [140, 100, 110, 120],
+            [150, 110, 105, 125],
+            [160, 150, 100, 130],
+            [170, 170, 115, 135],
+        ],
+        [
+            [90, 110, 105, 70],
+            [100, 90, 90, 75],
+            [110, 140, 100, 80],
+            [120, 130, 95, 85],
+            [130, 90, 80, 90],
+            [140, 100, 75, 95],
+            [150, 140, 70, 100],
+            [160, 160, 85, 105],
+        ],
+    ],
+);
+
+/// Case 5, G and B tie (70): G leads, A falls as G rises (-13200) and flips; with B leading nothing would.
+const TIE_GB: (usize, Lines4) = (
+    16,
+    [
+        [
+            [100, 100, 120, 135],
+            [105, 110, 100, 120],
+            [110, 120, 150, 130],
+            [115, 130, 140, 125],
+            [120, 140, 100, 110],
+            [125, 150, 110, 105],
+            [130, 160, 150, 100],
+            [135, 170, 170, 115],
+        ],
+        [
+            [110, 70, 80, 95],
+            [115, 80, 60, 80],
+            [120, 90, 110, 90],
+            [125, 100, 100, 85],
+            [130, 110, 60, 70],
+            [135, 120, 70, 65],
+            [140, 130, 110, 60],
+            [145, 140, 130, 75],
+        ],
+    ],
+);
+
+/// Case 5, B and A tie (70): B leads, G falls as B rises (-13200) and flips; with A leading nothing would.
+const TIE_BA: (usize, Lines4) = (
+    28,
+    [
+        [
+            [100, 135, 100, 120],
+            [105, 120, 110, 100],
+            [110, 130, 120, 150],
+            [115, 125, 130, 140],
+            [120, 110, 140, 100],
+            [125, 105, 150, 110],
+            [130, 100, 160, 150],
+            [135, 115, 170, 170],
+        ],
+        [
+            [70, 95, 70, 110],
+            [75, 80, 80, 90],
+            [80, 90, 90, 140],
+            [85, 85, 100, 130],
+            [90, 70, 110, 90],
+            [95, 65, 120, 100],
+            [100, 60, 130, 140],
+            [105, 75, 140, 160],
+        ],
+    ],
+);
+
+/// Case 5, R, G and A tie (70) with B at 35: R leads the three, B falls as R rises (-13200) and flips; with A leading
+/// nothing would.
+const TIE_RGA: (usize, Lines4) = (
+    62,
+    [
+        [
+            [100, 100, 135, 120],
+            [110, 110, 120, 100],
+            [120, 120, 130, 150],
+            [130, 130, 125, 140],
+            [140, 140, 110, 100],
+            [150, 150, 105, 110],
+            [160, 160, 100, 150],
+            [170, 170, 115, 170],
+        ],
+        [
+            [60, 90, 95, 90],
+            [70, 100, 80, 70],
+            [80, 110, 90, 120],
+            [90, 120, 85, 110],
+            [100, 130, 70, 70],
+            [110, 140, 65, 80],
+            [120, 150, 60, 120],
+            [130, 160, 75, 140],
+        ],
+    ],
+);
+
+/// Case 8 (a constant alpha, range 0). A is 200 on every texel, so it never leads and its covariances are 0; the colour
+/// channels still flip against the colour leader. Subset 0: R rises by 6 and B falls by 3 a texel, `336 * 6 * -3 = -6048`
+/// (`n * sum(k * k) - sum(k)^2 = 8 * 140 - 784 = 336`), so B flips; subset 1: R leads (70) and G falls (-20160 R-G,
+/// -4320 G-B), so G flips.
+const CASE8: (usize, Lines4) = (
+    16,
+    [
+        [
+            [80, 180, 90, 200],
+            [86, 180, 87, 200],
+            [92, 180, 84, 200],
+            [98, 180, 81, 200],
+            [104, 180, 78, 200],
+            [110, 180, 75, 200],
+            [116, 180, 72, 200],
+            [122, 180, 69, 200],
+        ],
+        [
+            [170, 80, 230, 200],
+            [180, 74, 210, 200],
+            [190, 68, 220, 200],
+            [200, 62, 190, 200],
+            [210, 56, 200, 200],
+            [220, 50, 180, 200],
+            [230, 44, 240, 200],
+            [240, 38, 250, 200],
+        ],
+    ],
+);
+
+/// Case 3: G and B tie for the widest range (70) with G leading, and R and G rise together (800); other partitions of
+/// the block hold covariances of exactly 0 between their leader and a channel that varies.
+const ZERO: Lines4 = [
+    [
+        [135, 120, 100, 100],
+        [120, 100, 110, 105],
+        [130, 150, 120, 110],
+        [125, 140, 130, 115],
+        [110, 100, 140, 120],
+        [105, 110, 150, 125],
+        [100, 150, 160, 130],
+        [115, 170, 170, 135],
+    ],
+    [
+        [125, 110, 110, 60],
+        [110, 90, 120, 65],
+        [120, 140, 130, 70],
+        [115, 130, 140, 75],
+        [100, 90, 150, 80],
+        [95, 100, 160, 85],
+        [90, 140, 170, 90],
+        [105, 160, 180, 95],
+    ],
+];
+
+fn assert_hand_values(lines: &Lines4, covs: [i32; 6], ranges: [i32; 4]) {
+    for (s, line) in lines.iter().enumerate() {
+        assert_eq!(covariances4(line), (covs, ranges), "subset {s}");
+    }
+}
+
+/// Mode 7 witnesses, found with the trial build (slot 13 at 3 against 0): with the flag the block is a mode 7 block of
+/// partition `part`, without it it is not, on SSE2, AVX2 and AVX-512.
 #[test]
-fn blocks_with_alpha_ignore_the_flag() {
+fn only_the_flag_finds_mode7() {
+    for (name, (part, lines)) in [
+        ("case 1", CASE1),
+        ("case 2", CASE2),
+        ("case 5 R G", TIE_RG),
+        ("case 5 G B", TIE_GB),
+        ("case 5 B A", TIE_BA),
+        ("case 5 R G A", TIE_RGA),
+        ("case 6", CASE6),
+        ("case 7", CASE7),
+        ("case 8", CASE8),
+    ] {
+        eprintln!("{name}");
+        mode7_only_the_flag_finds(part, &two_lines4(part, lines));
+    }
+}
+
+#[test]
+fn mode7_flips_a_colour_channel_opposed_to_the_leader() {
+    assert_hand_values(
+        &CASE1.1,
+        [2800, -4800, 16800, 1800, 1400, -2400],
+        [70, 40, 35, 35],
+    );
+    mode7_only_the_flag_finds(CASE1.0, &two_lines4(CASE1.0, CASE1.1));
+}
+
+#[test]
+fn mode7_flips_alpha_opposed_to_the_leader() {
+    assert_hand_values(
+        &CASE2.1,
+        [2800, 16800, -4800, 1400, 1800, -2400],
+        [70, 40, 35, 35],
+    );
+    mode7_only_the_flag_finds(CASE2.0, &two_lines4(CASE2.0, CASE2.1));
+}
+
+/// Covariances of exactly 0 flip nothing: the block's bytes are the plain ones. Partitions of this block hold
+/// covariances below zero too, but none of them decides a byte, and a flip at zero (`<=`) does.
+#[test]
+fn mode7_a_zero_covariance_flips_nothing() {
+    let block = two_lines4(39, ZERO);
+    assert_hand_values(
+        &ZERO,
+        [800, -13200, -6600, 17600, 8800, 16800],
+        [35, 70, 70, 35],
+    );
+    let covs = leader_covariances4(&block);
+    assert!(covs.contains(&0), "no zero covariance");
+    alpha_block_keeps_its_bytes(&block);
+}
+
+/// Case 4: R, G, B and A all rise with one index, so no covariance is below zero in any subset of any partition
+/// (Chebyshev's sum inequality) and the signed line is today's: the bytes are the plain ones.
+#[test]
+fn alpha_blocks_the_flag_does_not_change() {
+    let block: [[u8; 4]; 16] = std::array::from_fn(|t| {
+        let i = (7 * t as i32 + 4) % 16;
+        let (r, g, b) = ((20 * i).min(160), 15 * (i - 5).max(0), 30 * (i - 10).max(0));
+        [10 + r as u8, 10 + g as u8, 10 + b as u8, 40 + 12 * i as u8]
+    });
+    let covs = leader_covariances4(&block);
+    assert!(covs.iter().all(|&c| c >= 0), "a negative covariance");
+    assert!(covs.iter().any(|&c| c > 0));
+    alpha_block_keeps_its_bytes(&block);
+}
+
+/// R, G, B and A in turn have the widest range, and ties go to R, G, B, then A: each block has a channel opposed to
+/// the first of two tied leaders only.
+#[test]
+fn mode7_ties_go_to_the_first_channel() {
+    assert_hand_values(
+        &TIE_RG.1,
+        [17600, -13200, 16800, 800, 8800, -6600],
+        [70, 70, 35, 35],
+    );
+    assert_hand_values(
+        &TIE_GB.1,
+        [16800, 8800, -6600, 17600, -13200, 800],
+        [35, 70, 70, 35],
+    );
+    assert_hand_values(
+        &TIE_BA.1,
+        [-6600, 16800, 8800, -13200, 800, 17600],
+        [35, 35, 70, 70],
+    );
+    assert_hand_values(
+        &TIE_RGA.1,
+        [33600, -13200, 17600, -13200, 17600, 800],
+        [70, 70, 35, 70],
+    );
+    for (part, lines) in [TIE_RG, TIE_GB, TIE_BA, TIE_RGA] {
+        mode7_only_the_flag_finds(part, &two_lines4(part, lines));
+    }
+}
+
+#[test]
+fn mode7_alpha_leads() {
+    assert_hand_values(
+        &CASE6.1,
+        [1800, 1400, 2800, -2400, -4800, 16800],
+        [40, 35, 35, 70],
+    );
+    mode7_only_the_flag_finds(CASE6.0, &two_lines4(CASE6.0, CASE6.1));
+}
+
+#[test]
+fn mode7_contradicting_signs_follow_the_leader() {
+    assert_hand_values(
+        &CASE7.1,
+        [16800, 2800, -4800, 1400, -2400, 1800],
+        [70, 35, 40, 35],
+    );
+    mode7_only_the_flag_finds(CASE7.0, &two_lines4(CASE7.0, CASE7.1));
+}
+
+/// Case 8: with a constant alpha only the colour flips act. The flagged block is the one `CASE8`'s hand-scored colour
+/// flips find; alpha 200 and another constant alpha are different blocks and are never compared with each other.
+#[test]
+fn mode7_a_constant_alpha_is_inert() {
+    let (covs0, ranges0) = covariances4(&CASE8.1[0]);
+    assert_eq!((covs0, ranges0), ([0, -6048, 0, 0, 0, 0], [42, 0, 21, 0]));
+    assert_eq!(
+        covariances4(&CASE8.1[1]),
+        ([-20160, 7200, 0, -4320, 0, 0], [70, 42, 70, 0])
+    );
+    mode7_only_the_flag_finds(CASE8.0, &two_lines4(CASE8.0, CASE8.1));
+}
+
+/// Alpha blocks and opaque blocks in one gang: each block writes what it writes alone, so one lane's flipped diagonal
+/// never reaches the next, and the flag changes alpha blocks (the witnesses) and opaque blocks both.
+#[test]
+fn blocks_with_alpha_in_a_gang_write_what_they_write_alone() {
+    let witnesses: Vec<(usize, Lines4)> = vec![
+        CASE1, CASE2, TIE_RG, TIE_GB, TIE_BA, TIE_RGA, CASE6, CASE7, CASE8,
+    ];
+    let ramp = |part: usize| {
+        let mut alpha = two_lines(part, opposed_lines());
+        for (t, c) in alpha.iter_mut().enumerate() {
+            c[3] = 240 - 10 * t as u8;
+        }
+        alpha
+    };
+    let blocks: Vec<[[u8; 4]; 16]> = (0..64)
+        .map(ramp)
+        .chain(
+            witnesses
+                .iter()
+                .map(|&(part, lines)| two_lines4(part, lines)),
+        )
+        .enumerate()
+        .flat_map(|(i, alpha)| [alpha, two_lines(i % 64, opposed_lines())])
+        .collect();
+    let px: Vec<[u8; 4]> = blocks.iter().flatten().copied().collect();
+    for target in paths() {
+        let on = tuned_on(&px, R2, SIGNED, target);
+        let off = tuned_on(&px, R2, encoders_sys::Bc7Tune::default(), target);
+        let (mut mode7, mut found, mut changed) = (0, 0, 0);
+        for (i, (on, off)) in on.chunks(16).zip(off.chunks(16)).enumerate() {
+            let alone = tuned_block(&blocks[i], R2, SIGNED, target);
+            assert_eq!(on, alone, "{target:?}: block {i}");
+            if i % 2 == 0 {
+                mode7 += usize::from(off[0].trailing_zeros() == 7);
+                found += usize::from(i >= 128 && on != off);
+            } else {
+                changed += usize::from(on != off);
+            }
+        }
+        assert!(mode7 > 32, "{target:?}: mode 7 won only {mode7} blocks");
+        assert_eq!(
+            found,
+            witnesses.len(),
+            "{target:?}: the flag found {found} witnesses"
+        );
+        assert!(changed > 0, "{target:?}: the flag changed no opaque block");
+    }
+}
+
+/// 64 opaque blocks with the flag write the same bytes after the mode 7 change as before it: no opaque block reaches
+/// mode 7's estimate. The hash is the parent objects' output (AMD), the same on SSE2, AVX2 and AVX-512; the pins skip on
+/// Intel (Note JC2).
+#[test]
+fn opaque_blocks_with_the_flag_keep_their_bytes() {
+    use sha2::{Digest, Sha256};
+    if encoders_sys::skip_byte_pins() {
+        eprintln!("skipped: byte pins are recorded on AMD (Note JC2)");
+        return;
+    }
+    let px: Vec<[u8; 4]> = (0..64)
+        .flat_map(|part| two_lines(part, opposed_lines()))
+        .collect();
+    for target in paths() {
+        let got = hex::encode(Sha256::digest(tuned_on(&px, R2, SIGNED, target)));
+        assert_eq!(
+            got, "31327d8064551afe291204a39788aee9926dae2000fb35ca63666fc0deb0bf94",
+            "{target:?}"
+        );
+    }
+}
+
+/// A tune with the flag false writes the plain call's bytes at every level, on opaque and alpha blocks the flag would
+/// change.
+#[test]
+fn the_flag_off_writes_the_plain_bytes() {
     let px: Vec<[u8; 4]> = (0..64)
         .flat_map(|part| {
             let opaque = two_lines(part, opposed_lines());
@@ -3039,35 +3606,9 @@ fn blocks_with_alpha_ignore_the_flag() {
             for (t, c) in alpha.iter_mut().enumerate() {
                 c[3] = 240 - 10 * t as u8;
             }
-            [alpha, opaque]
+            [opaque, alpha]
         })
         .flatten()
-        .collect();
-    for target in paths() {
-        let on = tuned_on(&px, R2, SIGNED, target);
-        let off = tuned_on(&px, R2, encoders_sys::Bc7Tune::default(), target);
-        let (mut mode7, mut changed) = (0, 0);
-        for (i, (on, off)) in on.chunks(16).zip(off.chunks(16)).enumerate() {
-            if i % 2 == 0 {
-                assert_eq!(on, off, "{target:?}: alpha block {i}");
-                mode7 += usize::from(off[0].trailing_zeros() == 7);
-            } else {
-                let block = px[16 * i..][..16].try_into().unwrap();
-                let alone = tuned_block(block, R2, SIGNED, target);
-                assert_eq!(on, alone, "{target:?}: opaque block {i}");
-                changed += usize::from(on != off);
-            }
-        }
-        assert!(mode7 > 32, "{target:?}: mode 7 won only {mode7} blocks");
-        assert!(changed > 0, "{target:?}: the flag changed no opaque block");
-    }
-}
-
-/// A tune with the flag false writes the plain call's bytes at every level, on blocks the flag would change.
-#[test]
-fn the_flag_off_writes_the_plain_bytes() {
-    let px: Vec<[u8; 4]> = (0..64)
-        .flat_map(|part| two_lines(part, opposed_lines()))
         .collect();
     let off = encoders_sys::Bc7Tune {
         signed_partitions: false,

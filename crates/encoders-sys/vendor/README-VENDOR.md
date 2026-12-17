@@ -266,6 +266,16 @@ Removing the BC7 levels Veryfast, Fast and Slow (3.6, Note PD1) deleted their th
 | encoders_avx512skx.obj | 842,346 | a82e219ad243aa7d211c715b88e770921d5851fed6c35b91adc4bbe869337c27 |
 | encoders_ispc.h | 7,886 | 0c70bb04b559af28d354981ca9bd30528869a8872bb1a673056e41acd84cb072 |
 
+bc7e-r2's mode 7 estimate ("BC7 patch history": `color_cell_compression_est_mode7_signed`, read under the same flag) rebuilt the same five files with ISPC 1.32.0 the same way, with a verify run giving five MATCH; `encoders.obj` and `encoders_ispc.h` did not change. Every `encoders-sys` pin passed unchanged on SSE2, AVX2 and AVX-512 (AMD), as did the engine goldens, `encode_versions`, `rdo` and `cs_max`. With the flag on, the 60 opaque tuning images of the 3.6 trial write the same mip 0 payloads as the objects before (SSE2, AVX2 and AVX-512, AMD). On the 154 planned images of the 3.6 alpha trial (`rmaos_spec`, `m_height`, `dataa_real`, both halves, 9,404,416 blocks) the objects write the trial build's bytes with the flag on and with it off on every block, on the same three paths.
+
+| File under `ispc-objs/combined/` | Bytes (mode 7 signed) | SHA-256 (mode 7 signed) |
+| --- | ---: | --- |
+| encoders.obj | 8,321 | 668b4695abb9464782bc9cad26ec3f90a15d3c5cb57a7f675f30d9263cef7bbf |
+| encoders_sse2.obj | 1,723,597 | a740a7b6c887a85c166f201d9535f7e538bcad5ba5c24e24a893b7d86c2a9043 |
+| encoders_avx2.obj | 1,400,646 | 0636129ba8222a9a5e8cbc093b43d8b940a9eb7a12328bae722143409d0eb3fc |
+| encoders_avx512skx.obj | 845,634 | 99b322bcf4d8816901fd8ed35a50fc4e17466d20e5ab97ca719547f421b96d1e |
+| encoders_ispc.h | 7,886 | 0c70bb04b559af28d354981ca9bd30528869a8872bb1a673056e41acd84cb072 |
+
 Builds before the cut: the bc7e objects were rebuilt on Windows on 2026-10-18 (patch 0002), for each kernel change of
 patch 0005 (2026-11-23 to 2026-11-25) and for ISPC 1.32.0 on 2026-11-26; the fifth target was added on 2026-11-13 and
 SSE4 and AVX were dropped on 2026-11-14. The Intel objects were rebuilt on Windows on 2026-10-31 (patch 0001), trimmed
@@ -472,14 +482,21 @@ shortlist. The new `color_cell_compression_est_signed` is the same function exce
 covariances of the subset in `int32` (exact: at most 16 x 16 x 65,025), takes the channel with the widest range as the
 leader (ties to R, then G), and swaps the two endpoints of each channel whose covariance with the leader is below zero.
 With no such channel it is today's line. `bc7e_compress_block_params::m_unused4` became `m_signed_partitions` (the
-layout is unchanged); `estimate_partition_list` reads it for modes 0 to 3, so mode 7, blocks with alpha, and a level
-that tries one partition per mode (`estimate_partition`) never do. Every level clears it, and the shim sets it from tune
-slot 13 (`Bc7Tune::signed_partitions`), which the Rust wrapper refuses with perceptual on, with unequal R, G and B
-weights and through the weighted entry. The engine sets it on the route named `bc7e-r2-pdm` only (Note PC4), so the
-`bc7e-r1` names stand. `build.rs` requires the field as a fourth header marker. Proof tests, in `tests/bc7.rs`:
-`a_signed_estimate_finds_the_opposed_partition` and the hand-scored cases after it, `blocks_with_alpha_ignore_the_flag`
-and `the_flag_off_writes_the_plain_bytes`. With the flag the objects write the mip 0 payloads of the 3.6 trial on its 60
-tuning images (Intel, AVX2). With it off, no output changes.
+layout is unchanged); `estimate_partition_list` reads it for modes 0 to 3 of an opaque block and, since 2026-12-17, for
+mode 7, which only a block with a texel below 255 ranks (`handle_alpha_block`); a level that tries one partition per
+mode (`estimate_partition`) never does. Mode 7's line is `color_cell_compression_est_mode7_signed`, a copy of
+`color_cell_compression_est_mode7` with the covariance block inserted before its `N`: it sums the six covariances of the
+four channels in `int32` (at most 16 x 16 x 65,025, the same bound), takes the widest channel as leader (ties to R, G,
+B, then A) and swaps the endpoints of each channel whose covariance with the leader is below zero. The plain function is
+not edited. Every level clears the flag, and the shim sets it from tune slot 13 (`Bc7Tune::signed_partitions`), which
+the Rust wrapper refuses with perceptual on, with unequal R, G and B weights and through the weighted entry. The engine
+sets it on the route named `bc7e-r2-pdm` only (Note PC4), so the `bc7e-r1` names stand. `build.rs` requires the field as
+a fourth header marker. Proof tests, in `tests/bc7.rs`: `a_signed_estimate_finds_the_opposed_partition` and the
+hand-scored cases after it for modes 0 to 3; for mode 7 `only_the_flag_finds_mode7` and the `mode7_` cases,
+`alpha_blocks_the_flag_does_not_change`, `blocks_with_alpha_in_a_gang_write_what_they_write_alone` and
+`opaque_blocks_with_the_flag_keep_their_bytes`; and `the_flag_off_writes_the_plain_bytes`. With the flag the objects
+write the mip 0 payloads of the 3.6 trial on its 60 tuning images (Intel, AVX2). With it off, no output changes. With it
+on, a block whose alpha is 255 on every texel writes the bytes it wrote before: it never reaches mode 7's estimate.
 
 ## BC6H patch history
 

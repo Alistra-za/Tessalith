@@ -198,11 +198,11 @@ pub struct Bc7Tune {
     /// [`Bc7Params::exact_opaque`] and never from here, so an alpha bit is refused; with both set, alpha is kept above
     /// R, G and B (LR17).
     pub exact_constants: Option<u8>,
-    /// bc7e-r2: rank partitions for modes 0 to 3 on a line whose signs follow each subset's channel covariances, so a
-    /// channel that falls as another rises is ranked on its own diagonal. `false` keeps the level's own estimate; the
-    /// other overrides still apply. Only a level that ranks more than one partition reads it, and only on an opaque
-    /// block; mode 7 never does. The call must be linear with equal R, G and B weights, and the weighted entry refuses
-    /// it.
+    /// bc7e-r2: rank partitions on a line whose signs follow each subset's channel covariances, so a channel that falls
+    /// as another rises is ranked on its own diagonal: modes 0 to 3 of an opaque block over R, G and B, and mode 7 of a
+    /// block with a texel below 255 over R, G, B and A. `false` keeps the level's own estimate; the other overrides
+    /// still apply. Only a level that ranks more than one partition reads it. The call must be linear with equal R, G
+    /// and B weights, and the weighted entry refuses it.
     pub signed_partitions: bool,
 }
 
