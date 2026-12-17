@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include "encoders_ispc.h"
@@ -96,15 +97,31 @@ namespace {
 ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level 0 ultrafast, 3 basic, 5 veryslow, 6 slowest, 7 sdc_max; 1, 2 and 4 are unused numbers][perceptual][exact_opaque]
 // Cache the settings by physical BC6H level so encodes can reuse them.
 bc6h_enc_settings g_bc6[8];
+// Which slots sdc_init filled. The numbers of removed levels (BC7 1, 2, 4; BC6H 1, 3) are never filled, and an
+// encode asked for one aborts instead of running on zeroed settings.
+bool g_bc7_ready[8];
+bool g_bc6_ready[8];
 
-void init_bc7_level(ispc::bc7e_compress_block_params* p, int level, bool perceptual) {
+// False for a number no level has.
+bool init_bc7_level(ispc::bc7e_compress_block_params* p, int level, bool perceptual) {
     switch (level) {
-    case 0: ispc::bc7e_compress_block_params_init_ultrafast(p, perceptual); break;
-    case 3: ispc::bc7e_compress_block_params_init_basic(p, perceptual); break;
-    case 5: ispc::bc7e_compress_block_params_init_veryslow(p, perceptual); break;
-    case 6: ispc::bc7e_compress_block_params_init_slowest(p, perceptual); break;
-    default: ispc::bc7e_compress_block_params_init_sdc_max(p, perceptual); break;
+    case 0: ispc::bc7e_compress_block_params_init_ultrafast(p, perceptual); return true;
+    case 3: ispc::bc7e_compress_block_params_init_basic(p, perceptual); return true;
+    case 5: ispc::bc7e_compress_block_params_init_veryslow(p, perceptual); return true;
+    case 6: ispc::bc7e_compress_block_params_init_slowest(p, perceptual); return true;
+    case 7: ispc::bc7e_compress_block_params_init_sdc_max(p, perceptual); return true;
+    default: return false;
     }
+}
+
+const ispc::bc7e_compress_block_params& bc7_params(int level, int perceptual, int exact) {
+    if (level < 0 || level >= 8 || !g_bc7_ready[level]) std::abort();
+    return g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0];
+}
+
+bc6h_enc_settings* bc6_settings(int level) {
+    if (level < 0 || level >= 8 || !g_bc6_ready[level]) std::abort();
+    return &g_bc6[level];
 }
 }  // namespace
 
@@ -139,12 +156,12 @@ SDC_BC6R_TARGET(avx2)
 void sdc_init() {
     ispc::bc7e_compress_block_init();
     for (int l = 0; l < 8; l++) {
-        if (l == 1 || l == 2 || l == 4) continue;  // Bc7Level has no variant with these numbers
         for (int s = 0; s < 2; s++)
             for (int e = 0; e < 2; e++) {
                 ispc::bc7e_compress_block_params* p = &g_bc7[l][s][e];
                 std::memset(p, 0, sizeof(*p));  // rdo_bc_encoder.cpp does the same before init
-                init_bc7_level(p, l, s != 0);
+                if (!init_bc7_level(p, l, s != 0)) continue;
+                g_bc7_ready[l] = true;
                 // Exact opaque is the channel guard's alpha, bit 3 of the exact-constants mask (patch 0005, Note LR);
                 // the kernel reads m_exact_opaque_alpha nowhere since.
                 p->m_exact_mask = (e != 0) ? 8u : 0u;
@@ -163,6 +180,7 @@ void sdc_init() {
     // L7 NEIGH (kernel.ispc patch 0009): veryslow_value with bit 23 of fastSkipTreshold.
     g_bc6[7] = g_bc6[6];
     g_bc6[7].fastSkipTreshold |= 0x800000;
+    for (int l : {0, 2, 4, 5, 6, 7}) g_bc6_ready[l] = true;
 }
 
 // `target` < 0 lets ISPC dispatch on the CPU; 0 forces the sse2 and 3 the avx2 code path (BC7 and BC6H alike). The
@@ -193,7 +211,7 @@ static void bc7e_blocks_on(int target, uint32_t n, uint64_t* blocks, const uint3
 
 void sdc_bc7e_compress(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int perceptual, int exact,
                        int target) {
-    bc7e_blocks_on(target, n, blocks, px, &g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0]);
+    bc7e_blocks_on(target, n, blocks, px, &bc7_params(level, perceptual, exact));
 }
 
 // For the BC7 tuning study (docs/research/bc7e-tuning.md) and the engine's `encoder.bc7_weights` call: the level's parameters with some fields overridden. A negative
@@ -229,7 +247,7 @@ static void apply_tune(ispc::bc7e_compress_block_params& p, const int32_t* t) {
 
 void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int perceptual, int exact,
                              const int32_t* t, int target) {
-    ispc::bc7e_compress_block_params p = g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0];
+    ispc::bc7e_compress_block_params p = bc7_params(level, perceptual, exact);
     apply_tune(p, t);
     for (int c = 0; c < 4; c++)
         if (t[4 + c] >= 0) p.m_weights[c] = t[4 + c];
@@ -241,14 +259,14 @@ void sdc_bc7e_compress_tuned(uint32_t n, uint64_t* blocks, const uint32_t* px, i
 // not read.
 void sdc_bc7e_compress_weighted(uint32_t n, uint64_t* blocks, const uint32_t* px, int level, int exact,
                                 const int32_t* t, const uint32_t* w, int target) {
-    ispc::bc7e_compress_block_params p = g_bc7[level][0][exact ? 1 : 0];
+    ispc::bc7e_compress_block_params p = bc7_params(level, 0, exact);
     apply_tune(p, t);
     bc7e_blocks_on(target, n, blocks, px, &p, w);
 }
 
 // The level's flat tolerance (patch 0005 Q2t), so a test can pin the Rust constants against the kernel's default.
 float sdc_bc7e_level_flat_tolerance(int level, int perceptual, int exact) {
-    return g_bc7[level][perceptual ? 1 : 0][exact ? 1 : 0].m_flat_tolerance;
+    return bc7_params(level, perceptual, exact).m_flat_tolerance;
 }
 
 void sdc_bc6h_compress(const uint16_t* rgba16f, int32_t width, int32_t rows, int32_t stride_bytes, uint8_t* dst, int level,
@@ -259,9 +277,9 @@ void sdc_bc6h_compress(const uint16_t* rgba16f, int32_t width, int32_t rows, int
     s.height = rows;
     s.stride = stride_bytes;
     switch (target) {
-    case 0: CompressBlocksBC6H_ispc_sse2(&s, dst, &g_bc6[level]); break;
-    case 3: CompressBlocksBC6H_ispc_avx2(&s, dst, &g_bc6[level]); break;
-    default: CompressBlocksBC6H(&s, dst, &g_bc6[level]); break;
+    case 0: CompressBlocksBC6H_ispc_sse2(&s, dst, bc6_settings(level)); break;
+    case 3: CompressBlocksBC6H_ispc_avx2(&s, dst, bc6_settings(level)); break;
+    default: CompressBlocksBC6H(&s, dst, bc6_settings(level)); break;
     }
 }
 
