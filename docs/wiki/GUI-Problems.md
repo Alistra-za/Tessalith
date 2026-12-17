@@ -17,7 +17,7 @@ Rows come blockers first, then undecided textures, then warnings, then checks. N
 | Green, a note | **Queued**: a fix that waits for the next export. <!-- D:JO9 --> |
 | Green, on a tile or card | Nothing to decide. |
 
-Click a row’s texture, set or file to open it. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13 -->
+Click a row’s texture, set or file to open it; another texture's large preview closes. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13,IN12 -->
 
 ## Problems and Notes
 

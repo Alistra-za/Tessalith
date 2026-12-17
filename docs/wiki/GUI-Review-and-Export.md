@@ -75,7 +75,7 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 A NIF whose export path holds a file Tessalith didn't write asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only ([NIF exports](GUI-NIF-Edit.md#a-file-tessalith-did-not-write)).
 
-A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. <!-- D:LY9 -->
+A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. Once you have chosen to overwrite it, Review reads "edited outside Tessalith; will be overwritten, as you chose", until the file changes again. <!-- D:LY9 -->
 
 ## The Files tab
 
