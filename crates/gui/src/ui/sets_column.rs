@@ -4425,39 +4425,71 @@ fn rename_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let Some(Pending::Rename { id, text, error }) = &mut st.pending else {
         return;
     };
-    use super::dialogs::Role;
-    let mut submit = false;
     let title = format!("Rename {id}");
-    // The field's own Enter renames, so no button is the Default.
-    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
-    // Only Esc cancels: a click outside could lose the typed name (AG11).
-    let (keys, clicked) =
-        super::dialogs::dialog(ctx, "set-rename", false, 420.0, &title, &buttons, |ui| {
-            let field = super::name_input(
-                crate::look::text_box(
-                    ui,
-                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-                ),
-                "New set name",
-            );
-            if !field.has_focus() && !field.lost_focus() {
-                field.request_focus();
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if let Some(e) = error.as_ref() {
-                ui.colored_label(RED, e);
-            }
-        });
-    submit |= clicked == Some(1);
-    if keys.cancel || clicked == Some(0) {
-        st.pending = None;
-    } else if submit {
-        match model.rename_set(id, text) {
+    match name_prompt(
+        ctx,
+        "set-rename",
+        &title,
+        "New set name",
+        text,
+        error.as_deref(),
+    ) {
+        NameAnswer::Open => {}
+        NameAnswer::Cancel => st.pending = None,
+        NameAnswer::Submit => match model.rename_set(id, text) {
             Ok(()) => st.pending = None,
             Err(e) => *error = Some(e),
+        },
+    }
+}
+
+/// What a [`name_prompt`] was answered with this frame.
+enum NameAnswer {
+    Open,
+    Cancel,
+    Submit,
+}
+
+/// The dialog of Rename and of the group names: one text box named `field_name`, the refusal `error` under it in red,
+/// Cancel and OK. The box takes focus when it has none, and Enter in it submits only after it lost focus, so the
+/// Enter that opened the dialog does not answer it. Only Esc or Cancel cancels: a click outside could lose the typed
+/// name (AG11). The caller says what a submit does.
+fn name_prompt(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    field_name: &str,
+    text: &mut String,
+    error: Option<&str>,
+) -> NameAnswer {
+    use super::dialogs::Role;
+    let mut submit = false;
+    // The field's own Enter accepts, so no button is the Default.
+    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
+    let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
+        let field = super::name_input(
+            crate::look::text_box(
+                ui,
+                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
+            ),
+            field_name,
+        );
+        if !field.has_focus() && !field.lost_focus() {
+            field.request_focus();
         }
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        if let Some(e) = error {
+            ui.colored_label(RED, e);
+        }
+    });
+    if keys.cancel || clicked == Some(0) {
+        NameAnswer::Cancel
+    } else if submit || clicked == Some(1) {
+        NameAnswer::Submit
+    } else {
+        NameAnswer::Open
     }
 }
 
@@ -4471,58 +4503,43 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         Some(Pending::NewGroup { text, error, .. }) => ("New group".to_string(), text, error),
         _ => return,
     };
-    use super::dialogs::Role;
-    let mut submit = false;
-    // The field's own Enter accepts, so no button is the Default.
-    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
-    // Only Esc cancels: a click outside could lose the typed name (AG11).
-    let (keys, clicked) =
-        super::dialogs::dialog(ctx, "group-name", false, 420.0, &title, &buttons, |ui| {
-            // A TextEdit takes no label from its text, so the box gets its name here.
-            let field = super::name_input(
-                crate::look::text_box(
-                    ui,
-                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-                ),
-                "Group name",
-            );
-            if !field.has_focus() && !field.lost_focus() {
-                field.request_focus();
+    match name_prompt(
+        ctx,
+        "group-name",
+        &title,
+        "Group name",
+        text,
+        error.as_deref(),
+    ) {
+        NameAnswer::Open => return,
+        NameAnswer::Cancel => {
+            st.pending = None;
+            return;
+        }
+        NameAnswer::Submit => {}
+    }
+    let done = match st.pending.clone() {
+        Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
+        Some(Pending::NewGroup { ids, text, .. }) => {
+            // An Undo in another view can take a set away while the dialog waits.
+            let views = crate::model::sets::views(model);
+            let gone = ids
+                .iter()
+                .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
+            match gone {
+                Some(i) => Err(format!("the set {i} is gone")),
+                None => model.move_to_group(&ids, GroupTarget::New(text)),
             }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if let Some(e) = error.as_ref() {
-                ui.colored_label(RED, e);
-            }
-        });
-    submit |= clicked == Some(1);
-    if keys.cancel || clicked == Some(0) {
-        st.pending = None;
-    } else if submit {
-        let done = match st.pending.clone() {
-            Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
-            Some(Pending::NewGroup { ids, text, .. }) => {
-                // An Undo in another view can take a set away while the dialog waits.
-                let views = crate::model::sets::views(model);
-                let gone = ids
-                    .iter()
-                    .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
-                match gone {
-                    Some(i) => Err(format!("the set {i} is gone")),
-                    None => model.move_to_group(&ids, GroupTarget::New(text)),
-                }
-            }
-            _ => return,
-        };
-        match done {
-            Ok(()) => st.pending = None,
-            Err(e) => {
-                if let Some(Pending::RenameGroup { error, .. } | Pending::NewGroup { error, .. }) =
-                    &mut st.pending
-                {
-                    *error = Some(e);
-                }
+        }
+        _ => return,
+    };
+    match done {
+        Ok(()) => st.pending = None,
+        Err(e) => {
+            if let Some(Pending::RenameGroup { error, .. } | Pending::NewGroup { error, .. }) =
+                &mut st.pending
+            {
+                *error = Some(e);
             }
         }
     }
