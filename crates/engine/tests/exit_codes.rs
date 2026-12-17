@@ -17,6 +17,7 @@ fn an_also_check_failure_alone_exits_4() {
         sets: vec![],
         folders: Default::default(),
         notes: vec![],
+        helper_lines: vec![],
         cancelled_after: None,
         error: None,
     };

@@ -70,7 +70,6 @@ pub fn show(
             let r = crate::look::text_box(
                 ui,
                 egui::TextEdit::singleline(&mut q)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
                     .id(query_id.with("edit"))
                     .hint_text(hint),
             );

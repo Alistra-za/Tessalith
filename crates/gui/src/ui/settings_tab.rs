@@ -371,10 +371,11 @@ fn export_folder_row(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
                         .clicked();
                         let off = header::export_folder_off(model);
                         let r = button(ui, off.is_none(), "Choose…", "Choose export folder");
-                        let choose = match off {
-                            Some(why) => r.on_disabled_hover_text(why),
-                            None => r.on_hover_text("Choose where converted textures are written"),
-                        }
+                        let choose = super::off_or_tip(
+                            r,
+                            off,
+                            "Choose where converted textures are written",
+                        )
                         .clicked();
                         (choose, open)
                     },

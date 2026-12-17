@@ -352,7 +352,6 @@ fn text_value(
     let r = crate::look::text_box(
         ui,
         egui::TextEdit::singleline(&mut text)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)
             .desired_width(width),
     );
@@ -432,7 +431,6 @@ fn patterns_value(
     let r = crate::look::text_box(
         ui,
         egui::TextEdit::singleline(&mut text)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text("EditorID or *wildcard*")
             .desired_width(140.0),
     );

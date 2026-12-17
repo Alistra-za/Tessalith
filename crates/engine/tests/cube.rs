@@ -535,15 +535,9 @@ fn req(dir: &Path, sets: &[&str], accept: bool) -> BatchRequest {
     r
 }
 
-fn plan_of(r: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "cube");
-    let p = Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan_of;
 
 fn plan(dir: &Path, sets: &[&str]) -> Plan {
     plan_of(req(dir, sets, true)).0

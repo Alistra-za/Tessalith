@@ -465,7 +465,7 @@ fn an_old_shaders_key_is_ignored() {
     );
 }
 
-/// Note GT4: the app's own save (`save_merged`) with the file changed since `base` runs the merge branch; the old
+/// Note GT4: the app's own save (`save_merged_promoting`) with the file changed since `base` runs the merge branch; the old
 /// key is gone from the text and the hand-edited field survives.
 #[test]
 fn an_old_shaders_key_is_dropped_by_the_merging_save() {
@@ -490,7 +490,7 @@ fn an_old_shaders_key_is_dropped_by_the_merging_save() {
     )
     .unwrap();
     s.live_encode = false;
-    s.save_merged(&p, &mut base).unwrap();
+    s.save_merged_promoting(&p, &mut base, None).unwrap();
     let text = std::fs::read_to_string(&p).unwrap();
     assert!(
         !text.contains("render3d") && !text.contains("shaders"),
@@ -530,7 +530,7 @@ fn gui_toml_merge_keeps_an_edit_made_during_the_save() {
     });
     s.live_encode = true;
     assert_eq!(
-        s.save_merged(&p, &mut base).unwrap(),
+        s.save_merged_promoting(&p, &mut base, None).unwrap(),
         Saved::default(),
         "nothing kept as .bad, no temporary file left"
     );
@@ -573,7 +573,10 @@ fn gui_toml_retry_merges_from_the_apps_own_settings() {
         }
     });
     s.live_encode = true;
-    assert_eq!(s.save_merged(&p, &mut base).unwrap(), Saved::default());
+    assert_eq!(
+        s.save_merged_promoting(&p, &mut base, None).unwrap(),
+        Saved::default()
+    );
     let (back, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
     assert_eq!(
@@ -602,7 +605,7 @@ fn an_ordinary_save_cuts_an_over_long_recent_list() {
     };
     let mut base = Some((s.clone(), sha));
     s.live_encode = true;
-    s.save_merged(&p, &mut base).unwrap();
+    s.save_merged_promoting(&p, &mut base, None).unwrap();
     let (n, text) = on_disk();
     assert!(text.contains("live_encode = true"));
     assert!(text.contains("C:/mods/f1\""));
@@ -662,7 +665,7 @@ fn a_failed_gui_toml_save_changes_nothing_in_memory() {
     hand.save(&p).unwrap();
     set_read_only(true);
     s.live_encode = true;
-    let failed = s.save_merged(&p, &mut base);
+    let failed = s.save_merged_promoting(&p, &mut base, None);
     set_read_only(false);
     assert!(failed.is_err(), "{failed:?}");
     assert_eq!(
@@ -673,7 +676,7 @@ fn a_failed_gui_toml_save_changes_nothing_in_memory() {
     hand.analysis_cache_mb = Some(2000);
     hand.save(&p).unwrap();
     s.set_view_3d = true;
-    s.save_merged(&p, &mut base).unwrap();
+    s.save_merged_promoting(&p, &mut base, None).unwrap();
     let back = GuiSettings::load(&p).0;
     assert_eq!(
         back.analysis_cache_mb,
@@ -750,7 +753,7 @@ fn settings_save_refuses_a_link() {
     }
     let linked_to = std::fs::read_link(&p).unwrap();
 
-    let result = GuiSettings::default().save_merged(&p, &mut None);
+    let result = GuiSettings::default().save_merged_promoting(&p, &mut None, None);
     assert!(result.is_err(), "saving over a link returned {result:?}");
     assert_eq!(std::fs::read_link(&p).unwrap(), linked_to);
     assert_eq!(std::fs::read(sentinel).unwrap(), bytes);

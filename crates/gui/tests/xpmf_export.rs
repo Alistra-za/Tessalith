@@ -603,6 +603,7 @@ fn a_failed_pbr_phase_skips_the_profile_and_names_it() {
             sets: vec![],
             folders: Default::default(),
             notes: vec![],
+            helper_lines: vec![],
             cancelled_after: None,
             error,
         });

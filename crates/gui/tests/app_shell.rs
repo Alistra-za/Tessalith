@@ -1646,6 +1646,40 @@ fn a_files_row_click_in_archives_shows_the_texture() {
     assert_eq!(h.state().model.selection, Selection::None);
 }
 
+/// Note IN12: the same Files click in Textures closes another texture's preview too.
+#[test]
+fn a_files_row_click_in_textures_closes_another_textures_preview() {
+    use sdc_gui::model::Selection;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = support::pbr_clean_exported(d.path());
+    let key = m.export.rows[0].job_key.clone();
+    let item = m
+        .items
+        .iter()
+        .find(|i| i.job_key == key)
+        .expect("the row's texture")
+        .key
+        .clone();
+    let other = m
+        .items
+        .iter()
+        .find(|i| i.key != item)
+        .expect("a second texture")
+        .key
+        .clone();
+    m.expand(&other);
+    m.bottom.open = true;
+    m.bottom.tab = sdc_gui::model::bottom::BottomTab::Files;
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert_eq!(h.state().model.expanded.as_deref(), Some(other.as_str()));
+    h.get_by_label(&key).click();
+    app_harness::settle(&mut h, 3);
+    assert_eq!(h.state().model.selection, Selection::Item(item));
+    assert!(h.state().model.expanded.is_none());
+}
+
 /// Note IN12: Archives keeps the Files tab's rows and Keep, and draws no Overwrite, which would start a project export
 /// over the edited file. Catches a drawer that offers Overwrite there: the ticked row's click would replace the bytes.
 #[test]

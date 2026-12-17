@@ -87,7 +87,7 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - `src/fonts.rs` - interface fonts: OS font by family name, embedded floor, system fallback on demand. `install_system_fonts`, `system_provider`, `Guarded`, `OsFonts` tables (`WINDOWS`, `LINUX`, `MACOS`, `os_fonts`), `floor_forced` (the `SDC_FONT` test seam), `resolve`.
 - `src/layout.rs` - window and layout memory: `initial_window`, `fit_window`, `monitors`, `cap_to_surface`, `surface_cap`, `SaveDebounce` (2 s), `panel_width`, `DEFAULT_SIZE`.
 - `src/lib.rs` - module list and `PRODUCT_NAME` ("Tessalith"); package, CLI and disk names stay `sdc`.
-- `src/look.rs` - keeps egui 0.36.2's look on 0.37: `pin_036_style`, `Combo036`, `menu_button_036`, `thin_scroll`, `TEXT_EDIT_MARGIN`, `COMPACT_HEADER_GAP`; also a source-scan test that every TextEdit carries the margin.
+- `src/look.rs` - keeps egui 0.36.2's look on 0.37: `pin_036_style`, `Combo036`, `menu_button_036`, `thin_scroll`, `TEXT_EDIT_MARGIN`, `COMPACT_HEADER_GAP`, `text_box` (every TextEdit outside the NIF team's `ui/meshes*` files goes through it; it sets the margin and the light-theme edge); also a source-scan test that no such TextEdit bypasses it.
 - `src/main.rs` - `tessalith.exe` (no console). `main`: `crash_log::install`, relaunch-after-device-loss args, `eframe::run_native`, the creator closure (font install, `watch_device`, `build_model`, `open_startup_folder`, `SdcApp::new(..).with_render_state`, `restore_ctx`).
 - `src/project.rs` - format-preserving `sdc.toml` editing via toml_edit. `TomlFile` (open, reload, save, restore, reconcile, changed_on_disk), `SaveError`, `AutoWrite`, `apply_auto`. GUI owns only target, preset, rdo, `[files.*]`, `[inputs]`.
 - `src/sets_doc.rs` - `sdc-project.toml` (user sets and JSON settings), format-preserving. `FILE_NAME`, `SideChanges`, `SideWrite`, `HashTable`, `RecordPreview`, `TxstMap`, `SetEntry`; a parse failure makes set editing read-only.
@@ -104,7 +104,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - Settings and config fields: `settings` (GuiSettings), `settings_path`, `user_config`, `user_presets`, `loaded_user_presets`, `suffix_aliases`. Fns: `save_settings`, `save_settings_promoting`, `set_export_without_review`.
 - Project and plan state: `root`, `project` (ProjectDoc), `sets_doc`, `history`, `target`, `items` (TextureItem), `sets` (SetItem), `producers`, `dirty`, `edit_seq`, `applied_seq`, `generation`, `planning`.
 - Scan, mesh evidence and mod data: `scan_db`, `scan_running`, `mesh_votes`, `mesh_alpha`, `gras_diffuses`, `known`, `target_mod`, `used_by`, `meshes_store`, `nif_rows`, `nif_problems`. Fns: `scan_started`, `scan_finished`.
-- UI selection and view state: `selection`, `multi`, `bulk`, `filter`, `prefs`, `search`, `sets_filter`, `expanded`, `centre_tab`, `dialog`, `bottom`, `review`, `nav`, `preview`, `view`, `messages`, `status_line`, `banner`, `kept_banner`. Fns: `select_item`, `select_set`, `select_target`, `select_job`, `decide`, `decide_and_advance`, `decide_undecided_row`, `answer_undecided_row`, `accept_all_suggestions`, `open_presets`, `open_json_editor`, `open_settings_tab`.
+- UI selection and view state: `selection`, `multi`, `bulk`, `filter`, `prefs`, `search`, `sets_filter`, `expanded`, `centre_tab`, `dialog`, `bottom`, `review`, `nav`, `preview`, `view`, `messages`, `status_line`, `banner`, `kept_banner`. Fns: `select_item`, `select_set`, `select_target`, `select_job`, `select_clicked`, `close_other_preview`, `decide`, `decide_and_advance`, `accept_all_suggestions`, `open_presets`, `open_json_editor`, `open_settings_tab`.
 - Open, reload, save: `open_folder`, `reload_changed`, `reload_documents`, `save`, `write_project_now`, `save_pending`, `refresh_banner`, `dismiss_kept_banner`, `open_in_explorer`.
 - Planning and re-plan: `replan`, `finish_plan` (the settled-plan step that runs the auto-record, encoding-follow, normal-follow and new-set-note passes), `poll`, `poll_until_stale_drop`, `plan_wait`, `plan_behind`, `edit_busy`, `plan_marks`, `items_rev`, `view_key`, `pick_waits`, `plan_bar_text`, `makes_a_row`, `counts_toward_badge`.
 - Edits and undo: private `edit(label, FnOnce(&mut ProjectDoc))` (the one funnel for every sdc.toml change: one undo step, then re-plan), `undo`, `redo`, `undo_label`, `redo_label`, `remove_unmatched_keys`, `remove_preset_aliases`.
@@ -222,14 +222,14 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/drawer.rs` - Files tab of the bottom panel (last export report, Open export folder, Not written section, Files list); `files_tab`, `not_written_section`, `report_text`, `write_report`, `warnings_hover`.
 - `src/ui/group.rs` - framed collapsing group with right-aligned header value (Marmoset style); `group`, `group_with`, `group_closed_value`, `collapsing_group`, `header_name`.
 - `src/ui/header.rs` - top header row (menus, Undo/Redo, Preset combo, view tabs, Settings, Export to / Save / Export buttons, status line); `draw`, `window_title`, `overflow`, `export_hover`, `undo_button`, `view_tab`, `set_meshes_view`, `set_archives_view`, `archives_view_active`, `meshes_view_active`.
-- `src/ui/helper_panel.rs` - helper texture's panel in the centre (role, channels, invert); `draw`.
+- `src/ui/helper_panel.rs` - helper texture's panel in the centre (role, channels, invert); `draw`; `combo` is the exact-width combo the set editor and the Sets column's shader pick use too.
 - `src/ui/input_name.rs` - the set header's input-name box with Tab completion and path list; `scans`, `edit_id`, `picker`.
 - `src/ui/inspector_section.rs` - texture panel's folded "Where these settings come from" section (preset inspector); no pub fns, called by the texture panel.
 - `src/ui/json_editor.rs` - TruePBR JSON editor, a centre tab or popped-out window; `view`, `cache_builds`.
 - `src/ui/marker_dialog.rs` - "Make marker cube" dialog; `draw`.
 - `src/ui/meshes.rs` - Meshes view page: mesh list left, shapes of the selected NIF, scan row, MO2 button; `show`, `scan_row`, `scan_controls`, `scan_dialogs`, `mo2_button`, `undo_target`, `request_undo`.
 - `src/ui/messages.rs` - toasts (bottom right) and the Messages bottom tab; `draw`, `draw_at`, `tab`, `button_text`.
-- `src/ui/mod.rs` - frame entry and layout (see Frame layout of ui/mod.rs).
+- `src/ui/mod.rs` - frame entry and layout (see Frame layout of ui/mod.rs). Also the hover and name helpers: `name_input`, `disabled_reason` (sets the AccessKit description, NX8), `off_hover`, `off_or_tip` (the reason on a disabled hover, no description) and `text_width`.
 - `src/ui/motion.rs` - reduced-motion switch (OS setting read once); `reduced`, `install`, `force_reduced`.
 - `src/ui/number_input.rs` - number widgets that commit once per gesture (set editor fill value, cube, Review, Settings); `take`, `typed`, `arrow`, `arrow_held`.
 - `src/ui/pack_dialog.rs` - "Pack textures into BSAs" dialog and its close question; `draw`, `close_question`.
@@ -244,13 +244,13 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/row_reveal.rs` - outline flash on the slot row a "Go to" lands on; `reveal_alpha`, `revealed`.
 - `src/ui/set_editor.rs` - set editor in the centre (name box, slot rows, Material / Also export tabs and groups); `draw`, `show_also_tab`, `front_cut`.
 - `src/ui/set_preview.rs` - set 3D view in the centre plus its settings window and 2D|3D switch; `draw`, `wanted`, `view_switch`, `settings_window`, `settings_toggle`, `member_text`.
-- `src/ui/sets_column.rs` - middle Sets column (set pills, badges, drag and drop, reorder, context menu); `draw`, `pending_modal`, `pill_hover`, `chips_per_row`.
+- `src/ui/sets_column.rs` - middle Sets column (set pills, badges, drag and drop, reorder, context menu); `draw`, `pending_modal`, `pill_hover`, `chips_per_row`, `name_prompt` (the Rename and group-name dialog; answers `NameAnswer`).
 - `src/ui/settings_panel.rs` - centre panel of one texture: decision cards, then settings groups (Format, Mipmaps, filter, alpha, etc.), used-by, size line; `draw` (with `Surface::Centre` or `Strip`), `field_row`, `group_section`, `commit_slider`, `subtype_label`, `alpha_question`, `alpha_choice`, `alpha_options`, `problem_lines`.
 - `src/ui/settings_tab.rs` - Settings centre tab ("This project" then "App settings"); `view`.
 - `src/ui/skin_card.rs` - set editor Advanced skin card (CS SkinProfile); `card`.
 - `src/ui/slot_commands.rs` - Slot commands dialog; `draw`, `run`.
 - `src/ui/status.rs` - status colours and dots (red/amber/green); `dot`, `label`, `weak`, `shared_stroke`, `code_hover`.
-- `src/ui/thumbs.rs` - thumbnail texture cache; `get`, `sweep`, `evict`.
+- `src/ui/thumbs.rs` - thumbnail texture cache; `get`, `paint` (the thumbnail fitted into a rect, or a grey block), `sweep`, `evict`.
 - `src/ui/type_picker.rs` - sub-type picker popup (Problems "Set type..." and texture panel Sub-type); `show`.
 - `src/ui/viewport3d.rs` - shared 3D frame for Meshes and set preview (orbit input, toolbar, warnings, details); `show`, `toolbar`, `warnings`, `details`, `clock_controls`.
 - `src/ui/xpmf.rs` - set editor XPMF profile card (Landscape sets); `card`.

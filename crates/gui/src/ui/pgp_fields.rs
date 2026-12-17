@@ -586,11 +586,7 @@ fn matching_body(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
                     let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
                     let r = ui
                         .allocate_ui_with_layout(size, layout, |ui| {
-                            crate::look::text_box(
-                                ui,
-                                egui::TextEdit::singleline(&mut text)
-                                    .margin(crate::look::TEXT_EDIT_MARGIN),
-                            )
+                            crate::look::text_box(ui, egui::TextEdit::singleline(&mut text))
                         })
                         .inner;
                     let r = super::name_input(r, &format!("{} match path", m.slot));
@@ -852,7 +848,6 @@ pub(crate) fn control(
             let r = crate::look::text_box(
                 ui,
                 egui::TextEdit::singleline(&mut text)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text(hint)
                     .desired_width(160.0),
             );
@@ -1148,9 +1143,7 @@ fn alpha_flag_controls(ui: &mut egui::Ui, c: &Ctx, f: AlphaFlags, edits: &mut Ve
             .map_or_else(|| f.raw().to_string(), |(t, _)| t);
         let r = crate::look::text_box(
             ui,
-            egui::TextEdit::singleline(&mut text)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
-                .desired_width(56.0),
+            egui::TextEdit::singleline(&mut text).desired_width(56.0),
         );
         let r = super::name_input(r, "Alpha flags raw value")
             .on_hover_text("edit raw: a whole number from 0 to 65535");

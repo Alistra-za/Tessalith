@@ -407,6 +407,92 @@ fn a_files_key_on_a_joined_helpers_output_is_not_reported_unmatched() {
     assert!(unmatched.is_empty(), "{unmatched:#?}");
 }
 
+/// The same table written with the output's file name (`x_rmaos.png`, the first source's extension) applies to the
+/// packed output, so it is no unmatched key; a table that names nothing still is.
+#[test]
+fn a_files_key_with_a_packed_outputs_file_name_is_not_reported_unmatched() {
+    let toml = format!(
+        "{}{}",
+        files("x_mask", "helper.role = \"roughness\""),
+        "[files.\"x_rmaos.png\"]\npacking.fill.metallic = 200\n\n[files.\"x_nothing.png\"]\nalpha.policy = \"data\"\n"
+    );
+    let d = fixture(&["x.png", "x_ao.png", "x_mask.png"], &toml);
+    let sink = Arc::new(VecSink::default());
+    let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    r.recursive = true;
+    let rep = Reporter::new(sink.clone(), "helper-roles");
+    let p = Engine::new()
+        .unwrap()
+        .plan(r, &rep, &CancelToken::default())
+        .unwrap();
+    // Precondition: policy reads the key.
+    assert_eq!(
+        packed(&p, "x_rmaos.dds").pack.as_ref().unwrap().channels[1],
+        ChannelSource::Fill {
+            role: RawMap::Metallic,
+            code: 200
+        }
+    );
+    let unmatched: Vec<String> = sink
+        .take()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Warning(w) if w.code == engine::codes::Code::CfgFileUnmatched => {
+                Some(w.message)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unmatched,
+        ["[files] entry 'x_nothing.png' matches no file"],
+        "{unmatched:#?}"
+    );
+}
+
+/// The file name of a packed output carries the first source's extension: with a `.tga` source, `x_rmaos.tga` is the
+/// output's key and `x_rmaos.png` names nothing.
+#[test]
+fn a_packed_outputs_file_name_key_follows_the_first_sources_extension() {
+    let toml = format!(
+        "{}{}",
+        files("x_mask", "helper.role = \"roughness\""),
+        "[files.\"x_rmaos.tga\"]\npacking.fill.metallic = 200\n\n[files.\"x_rmaos.png\"]\nalpha.policy = \"data\"\n"
+    );
+    let d = fixture(&["x.png", "x_ao.png", "x_mask.tga"], &toml);
+    let sink = Arc::new(VecSink::default());
+    let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    r.recursive = true;
+    let rep = Reporter::new(sink.clone(), "helper-roles");
+    let p = Engine::new()
+        .unwrap()
+        .plan(r, &rep, &CancelToken::default())
+        .unwrap();
+    assert_eq!(
+        packed(&p, "x_rmaos.dds").pack.as_ref().unwrap().channels[1],
+        ChannelSource::Fill {
+            role: RawMap::Metallic,
+            code: 200
+        },
+        "precondition: policy reads the .tga key"
+    );
+    let unmatched: Vec<String> = sink
+        .take()
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Warning(w) if w.code == engine::codes::Code::CfgFileUnmatched => {
+                Some(w.message)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unmatched,
+        ["[files] entry 'x_rmaos.png' matches no file"],
+        "{unmatched:#?}"
+    );
+}
+
 /// Review fix round 3: a set base that itself ends in a term (`x_ao`) is not cut twice, and the packed output's own
 /// `[files]` key reaches it.
 #[test]

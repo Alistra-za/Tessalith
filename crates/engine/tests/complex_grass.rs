@@ -66,13 +66,9 @@ fn req(d: &TempDir, target: Target, sets: &[&str]) -> BatchRequest {
     r
 }
 
-fn plan_req(r: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-    Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req;
 
 fn plan(d: &TempDir, target: Target, sets: &[&str]) -> Plan {
     plan_req(req(d, target, sets))

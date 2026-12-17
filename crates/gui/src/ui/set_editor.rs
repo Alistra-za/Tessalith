@@ -6,7 +6,6 @@ use super::settings_panel::{alpha_choice, RESIZE_OPTIONS};
 use super::slot_commands::SlotCmdState;
 use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
-use crate::look::Combo036 as _;
 use crate::model::bottom::{
     cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, no_files_yet, scope_key,
     tile_ready, ProblemsFilter, ReasonGo,
@@ -1161,10 +1160,7 @@ fn row(
         t
     };
     // Note GI (X16): CS does not draw the projected detail normal in this build.
-    let landscape = v
-        .shader
-        .as_ref()
-        .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape));
+    let landscape = crate::model::xpmf_json::is_landscape(v);
     if slot == SlotKind::DetailNormal && landscape {
         t.clone().on_hover_text(DETAIL_NORMAL_HOVER);
     }
@@ -1212,18 +1208,7 @@ fn row(
         resp
     };
     if ui.is_rect_visible(rect) {
-        match item.and_then(|i| thumbs.get(ui.ctx(), i)) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    2.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, item, rect, 2.0);
         if let Some(i) = item {
             ui.painter().rect_stroke(
                 rect,
@@ -1418,61 +1403,53 @@ fn row(
             let w = combo_w(room.free + slack, want, COMBO_W);
             combo_drawn = true;
             ui.add_enabled_ui(lock.is_none(), |ui| {
-                let h = ui.spacing().interact_size.y;
-                let r = ui
-                    .allocate_ui(egui::vec2(w, h), |ui| {
-                        egui::ComboBox::from_id_salt(("slot-format", &v.id, slot.label()))
-                            .selected_text(value.clone())
-                            .width(w)
-                            .truncate()
-                            .show_ui_036(ui, |ui| {
-                                // Note NC5: a format the source cannot take is shown off, with its reason.
-                                let alpha = i.analysis.as_ref().map(|a| a.alpha);
-                                let retype = model.retype_for(&i.key);
-                                let mut list: Vec<_> = texture_encodings(
-                                    model.target,
-                                    job,
-                                    i.analysis.as_deref(),
-                                    retype != Retype::No,
-                                )
-                                .into_iter()
-                                .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-                                .collect();
-                                list.sort_by_key(|x| x.0);
-                                for (bits, e, label) in list {
-                                    let st = job.profile.subtype;
-                                    let b = super::settings_panel::format_button(
-                                        choice == e,
-                                        label,
-                                        bits,
-                                    );
-                                    match format_option_lock(
-                                        model.target,
-                                        st,
-                                        i.source.as_ref(),
-                                        alpha,
-                                        e.0,
-                                    )
-                                    .or_else(|| {
-                                        landscape_bc1_lock(&job.profile, alpha, e.0)
-                                            .map(String::from)
-                                    })
-                                    .or_else(|| retype.off(e.0).map(String::from))
-                                    {
-                                        Some(why) => {
-                                            ui.add_enabled(false, b).on_disabled_hover_text(why);
-                                        }
-                                        None => {
-                                            if ui.add(b).clicked() {
-                                                choice = e;
-                                            }
-                                        }
+                let r = super::helper_panel::combo(
+                    ui,
+                    ("slot-format", &v.id, slot.label()),
+                    value.clone(),
+                    w,
+                    |ui| {
+                        // Note NC5: a format the source cannot take is shown off, with its reason.
+                        let alpha = i.analysis.as_ref().map(|a| a.alpha);
+                        let retype = model.retype_for(&i.key);
+                        let mut list: Vec<_> = texture_encodings(
+                            model.target,
+                            job,
+                            i.analysis.as_deref(),
+                            retype != Retype::No,
+                        )
+                        .into_iter()
+                        .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                        .collect();
+                        list.sort_by_key(|x| x.0);
+                        for (bits, e, label) in list {
+                            let st = job.profile.subtype;
+                            let b = super::settings_panel::format_button(choice == e, label, bits);
+                            match format_option_lock(
+                                model.target,
+                                st,
+                                i.source.as_ref(),
+                                alpha,
+                                e.0,
+                            )
+                            .or_else(|| {
+                                landscape_bc1_lock(job, i.analysis.as_deref(), e.0)
+                                    .map(String::from)
+                            })
+                            .or_else(|| retype.off(e.0).map(String::from))
+                            {
+                                Some(why) => {
+                                    ui.add_enabled(false, b).on_disabled_hover_text(why);
+                                }
+                                None => {
+                                    if ui.add(b).clicked() {
+                                        choice = e;
                                     }
                                 }
-                            })
-                            .response
-                    })
-                    .inner;
+                            }
+                        }
+                    },
+                );
                 let r = super::name_input(r, &format!("{} format", slot.label()));
                 // A value that is cut, by its label or for want of room, has its full text on hover (rule 3.4), and on a
                 // disabled combo it leads the reason's line (as the pickers' hover does).
@@ -1652,17 +1629,9 @@ fn size_cell(
     let cut = (w + 0.01 < want).then(|| text.clone());
     let mut picked = None;
     ui.add_enabled_ui(off.is_none(), |ui| {
-        let h = ui.spacing().interact_size.y;
-        let r = ui
-            .allocate_ui(egui::vec2(w, h), |ui| {
-                egui::ComboBox::from_id_salt(("slot-size", &v.id, slot.label()))
-                    .selected_text(text)
-                    .width(w)
-                    .truncate()
-                    .show_ui_036(ui, |ui| picked = size_options(ui, model, &i.key, job, dims))
-                    .response
-            })
-            .inner;
+        let r = super::helper_panel::combo(ui, ("slot-size", &v.id, slot.label()), text, w, |ui| {
+            picked = size_options(ui, model, &i.key, job, dims)
+        });
         let r = super::name_input(r, &format!("{} size", slot.label()));
         let why = off.as_deref().unwrap_or_default();
         match cut {
@@ -2114,14 +2083,7 @@ fn combo_chrome(ui: &egui::Ui) -> f32 {
 
 /// `text`'s width in the `Button` font.
 fn button_text_w(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            egui::TextStyle::Button.resolve(ui.style()),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
+    super::text_width(ui, text, &egui::TextStyle::Button.resolve(ui.style()))
 }
 
 /// The width a combo wants to paint `text` in full: the text and the chrome.
@@ -2153,14 +2115,9 @@ fn role_label(ui: &egui::Ui, role: RawMap) -> Arc<RoleLabel> {
     super::paint_cached(ui.ctx(), key, || {
         let id = role.id();
         let text = if role == RawMap::Ao { "AO" } else { id };
-        let width = ui
-            .painter()
-            .layout_no_wrap(text.to_owned(), small, egui::Color32::PLACEHOLDER)
-            .size()
-            .x;
         Arc::new(RoleLabel {
             role,
-            width,
+            width: super::text_width(ui, text, &small),
             text: Arc::new(egui::RichText::new(text).small()),
             source: format!("{text} channel source"),
             fill: format!("{text} fill"),
@@ -2285,49 +2242,38 @@ fn source_picker(
             Arc::new(format!("Source: {file}")),
         )
     });
-    let h = ui.spacing().interact_size.y;
     let w = if current.is_some() { SOURCE_W } else { VALUE_W };
-    let r = ui
-        .allocate_ui(egui::vec2(w, h), |ui| {
-            egui::ComboBox::from_id_salt(("fill-source", packed, &label.id))
-                .width(w)
-                .truncate()
-                .selected_text(painted)
-                .show_ui_036(ui, |ui| {
-                    let now = current.map(|(k, _)| k);
-                    let helpers = cached_helpers(ui.ctx(), model, packed);
-                    // Review I1: only a helper's `helper.fills` can give the channel up; a file the engine does not
-                    // report as a helper keeps it whatever the picker writes.
-                    let stuck = current.filter(|(k, _)| !helpers.iter().any(|(h, ..)| h == k));
-                    for (k, file, _) in helpers {
-                        if ui
-                            .selectable_label(now == Some(k.as_str()), &file)
-                            .clicked()
-                            && now != Some(k.as_str())
-                        {
-                            if let Some(c) = channel {
-                                acts.push(Act::ChannelHelper(packed.into(), c as u8, Some(k)));
-                            }
-                        }
-                    }
-                    let why = stuck.map(|(_, f)| {
-                        format!("{f} is not a helper; it feeds this channel by its name")
-                    });
-                    let value = ui
-                        .add_enabled(
-                            why.is_none(),
-                            egui::Button::selectable(now.is_none(), "Value"),
-                        )
-                        .on_disabled_hover_text(why.unwrap_or_default());
-                    if value.clicked() && now.is_some() {
-                        if let Some(c) = channel {
-                            acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
-                        }
-                    }
-                })
-                .response
-        })
-        .inner;
+    let r = super::helper_panel::combo(ui, ("fill-source", packed, &label.id), painted, w, |ui| {
+        let now = current.map(|(k, _)| k);
+        let helpers = cached_helpers(ui.ctx(), model, packed);
+        // Review I1: only a helper's `helper.fills` can give the channel up; a file the engine does not
+        // report as a helper keeps it whatever the picker writes.
+        let stuck = current.filter(|(k, _)| !helpers.iter().any(|(h, ..)| h == k));
+        for (k, file, _) in helpers {
+            if ui
+                .selectable_label(now == Some(k.as_str()), &file)
+                .clicked()
+                && now != Some(k.as_str())
+            {
+                if let Some(c) = channel {
+                    acts.push(Act::ChannelHelper(packed.into(), c as u8, Some(k)));
+                }
+            }
+        }
+        let why =
+            stuck.map(|(_, f)| format!("{f} is not a helper; it feeds this channel by its name"));
+        let value = ui
+            .add_enabled(
+                why.is_none(),
+                egui::Button::selectable(now.is_none(), "Value"),
+            )
+            .on_disabled_hover_text(why.unwrap_or_default());
+        if value.clicked() && now.is_some() {
+            if let Some(c) = channel {
+                acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
+            }
+        }
+    });
     super::helper_panel::named(&r, egui::Role::ComboBox, &label.source, Some(&shown));
     // Every picker has the whole name on hover; a disabled one says the name, then why it is off (A2-6).
     let name = if current.is_some() {

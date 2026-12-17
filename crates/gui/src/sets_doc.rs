@@ -1548,6 +1548,11 @@ impl SetsDoc {
         self.set_project(key, shas_value(shas));
     }
 
+    /// One hash table as recorded now (Note FC11).
+    pub fn recorded_shas(&self, table: HashTable) -> BTreeMap<String, String> {
+        self.shas(table.key())
+    }
+
     /// A hash table made now, recorded as the paths it changes (FS-C53) and the paths in `touched` (FS-C54: the files
     /// the run wrote or adopted, so a record only the document holds reaches the sidecar), in the document's copy (if
     /// writable) and in the sidecar (Note FC11). Err: the sidecar was not written (Note FC14).
@@ -1570,15 +1575,6 @@ impl SetsDoc {
     ) -> SideChanges {
         let key = table.key();
         SideChanges::of_table(key, &self.shas(key), shas, touched)
-    }
-
-    /// `record_table` for a run that wrote nothing.
-    fn record_shas(
-        &mut self,
-        table: HashTable,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<SideWrite> {
-        self.record_table(table, shas, &BTreeSet::new())
     }
 
     fn record_project_hash(&mut self, key: &str, value: Option<Value>) {
@@ -1613,13 +1609,6 @@ impl SetsDoc {
         self.shas(CS_SHA)
     }
 
-    pub fn set_cs_pbr_shas(
-        &mut self,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<SideWrite> {
-        self.record_shas(HashTable::CsPbr, shas)
-    }
-
     pub fn pgp_json_shas(&self) -> BTreeMap<String, String> {
         self.shas(PGP_SHA)
     }
@@ -1628,30 +1617,12 @@ impl SetsDoc {
         self.shas(CM_SHA)
     }
 
-    pub fn set_cm_json_shas(
-        &mut self,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<SideWrite> {
-        self.record_shas(HashTable::ComplexMaterial, shas)
-    }
-
     pub fn xpmf_shas(&self) -> BTreeMap<String, String> {
         self.shas(XPMF_SHA)
     }
 
-    pub fn set_xpmf_shas(&mut self, shas: &BTreeMap<String, String>) -> std::io::Result<SideWrite> {
-        self.record_shas(HashTable::Xpmf, shas)
-    }
-
     pub fn cs_skin_shas(&self) -> BTreeMap<String, String> {
         self.shas(CS_SKIN_SHA)
-    }
-
-    pub fn set_cs_skin_shas(
-        &mut self,
-        shas: &BTreeMap<String, String>,
-    ) -> std::io::Result<SideWrite> {
-        self.record_shas(HashTable::CsSkin, shas)
     }
 
     pub fn copy_shas(&self) -> BTreeMap<String, String> {
@@ -3346,9 +3317,11 @@ mod tests {
         let mut s = SetsDoc::open(d.path());
         let shas = s.cs_pbr_shas();
         assert_eq!(shas.len(), 1);
-        s.set_cs_pbr_shas(&shas).unwrap();
+        s.record_table(HashTable::CsPbr, &shas, &BTreeSet::new())
+            .unwrap();
         assert!(!s.is_dirty(), "an equal map is no edit");
-        s.set_cs_pbr_shas(&BTreeMap::new()).unwrap();
+        s.record_table(HashTable::CsPbr, &BTreeMap::new(), &BTreeSet::new())
+            .unwrap();
         assert!(s.cs_pbr_shas().is_empty(), "the table is removed");
         assert!(s.is_dirty());
     }
@@ -3693,8 +3666,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut a = SetsDoc::open(d.path());
         let mut b = SetsDoc::open(d.path());
-        a.set_cs_pbr_shas(&shas(&[("a.json", "1")])).unwrap();
-        b.set_cs_pbr_shas(&shas(&[("b.json", "2")])).unwrap();
+        a.record_table(
+            HashTable::CsPbr,
+            &shas(&[("a.json", "1")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        b.record_table(
+            HashTable::CsPbr,
+            &shas(&[("b.json", "2")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(
             side_file(&a),
             json!({"cs_pbr_sha256": {"a.json": "1", "b.json": "2"}})
@@ -3720,9 +3703,18 @@ mod tests {
     fn a_record_never_restores_a_stale_hash_of_another_path() {
         let d = tempfile::tempdir().unwrap();
         let (mut a, mut b) = two_on_h1(d.path());
-        a.set_cs_pbr_shas(&shas(&[("a.json", "H2")])).unwrap();
-        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
-            .unwrap();
+        a.record_table(
+            HashTable::CsPbr,
+            &shas(&[("a.json", "H2")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        b.record_table(
+            HashTable::CsPbr,
+            &shas(&[("a.json", "H1"), ("b.json", "Hb")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(
             side_file(&a),
             json!({"cs_pbr_sha256": {"a.json": "H2", "b.json": "Hb"}})
@@ -3735,9 +3727,14 @@ mod tests {
     fn a_record_never_resurrects_a_path_another_instance_removed() {
         let d = tempfile::tempdir().unwrap();
         let (mut a, mut b) = two_on_h1(d.path());
-        a.set_cs_pbr_shas(&BTreeMap::new()).unwrap();
-        b.set_cs_pbr_shas(&shas(&[("a.json", "H1"), ("b.json", "Hb")]))
+        a.record_table(HashTable::CsPbr, &BTreeMap::new(), &BTreeSet::new())
             .unwrap();
+        b.record_table(
+            HashTable::CsPbr,
+            &shas(&[("a.json", "H1"), ("b.json", "Hb")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(side_file(&a), json!({"cs_pbr_sha256": {"b.json": "Hb"}}));
     }
 
@@ -3811,8 +3808,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut a = SetsDoc::open(d.path());
         let mut b = SetsDoc::open(d.path());
-        a.set_cs_pbr_shas(&shas(&[("a.json", "1")])).unwrap();
-        b.set_cm_json_shas(&shas(&[("c.json", "3")])).unwrap();
+        a.record_table(
+            HashTable::CsPbr,
+            &shas(&[("a.json", "1")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        b.record_table(
+            HashTable::ComplexMaterial,
+            &shas(&[("c.json", "3")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(
             side_file(&a),
             json!({"cs_pbr_sha256": {"a.json": "1"}, "cm_json_sha256": {"c.json": "3"}})
@@ -3826,7 +3833,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut a = SetsDoc::open(d.path());
         let mut b = SetsDoc::open(d.path());
-        b.set_cs_pbr_shas(&shas(&[("b.json", "2")])).unwrap();
+        b.record_table(
+            HashTable::CsPbr,
+            &shas(&[("b.json", "2")]),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         a.set_last_json_sha256("L").unwrap();
         assert_eq!(
             side_file(&a),

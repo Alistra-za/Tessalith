@@ -590,7 +590,11 @@ pub(super) fn combo_for(
 /// An entry of an open Format list: `bpp` (`fields::bpp`) at its right edge, weak unless it is the selected one, and in
 /// its accessible name. Every such list is drawn lowest `bpp` first (Note PA3), by a stable sort where it is drawn: a
 /// list's own order chooses formats (`format_rule::pair_for`, `best`).
-pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> egui::Button<'a> {
+pub(super) fn format_button<'a>(
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+    bpp: usize,
+) -> egui::Button<'a> {
     let b = egui::Button::selectable(selected, label);
     let bpp = format!("{bpp} bpp");
     // Weak text is unreadable on the selection colour.
@@ -598,6 +602,18 @@ pub(super) fn format_button<'a>(selected: bool, label: String, bpp: usize) -> eg
         b.right_text(bpp)
     } else {
         b.shortcut_text(bpp)
+    }
+}
+
+/// A list option: with its bits per pixel for a format, plain otherwise.
+fn option_button<'a>(
+    selected: bool,
+    label: impl Into<egui::WidgetText>,
+    bpp: Option<usize>,
+) -> egui::Button<'a> {
+    match bpp {
+        Some(bpp) => format_button(selected, label, bpp),
+        None => egui::Button::selectable(selected, label),
     }
 }
 
@@ -650,10 +666,7 @@ pub(super) fn combo_locked(
         .selected_text(shown)
         .show_ui_036(ui, |ui| {
             let mut row = |(v, label): &(Value, String), OptionExtra { off, bpp }: OptionExtra| {
-                let button = |on: bool| match bpp {
-                    Some(bpp) => format_button(on, label.clone(), bpp),
-                    None => egui::Button::selectable(on, label),
-                };
+                let button = |on: bool| option_button(on, label, bpp);
                 // A null value is a non-selectable group heading.
                 if v.is_null() {
                     ui.label(egui::RichText::new(label).weak());
@@ -902,11 +915,7 @@ pub(super) fn reach_combo(
                 let on = *k > 0 && !busy;
                 let text = format!("{label} ({k} of {total})");
                 let selected = !mixed && v == current;
-                let button = match bpp {
-                    Some(bpp) => format_button(selected, text, bpp),
-                    None => egui::Button::selectable(selected, text),
-                };
-                let r = ui.add_enabled(on, button);
+                let r = ui.add_enabled(on, option_button(selected, text, bpp));
                 let hover = if is_weighting(field) {
                     weighting_options(field)
                         .iter()
@@ -1000,8 +1009,7 @@ pub(super) fn editor(
             let id = egui::Id::unique((key, field));
             weighting_combo(ui, id, target, &job.profile, f, mixed)
         }
-        field if checkbox_hover(field).is_some() => {
-            let hover = checkbox_hover(field).flatten();
+        field if let Some(hover) = checkbox_hover(field) => {
             let mut b = f.value.as_bool().unwrap_or(false);
             let mut r = ui.add(egui::Checkbox::new(&mut b, "").indeterminate(mixed));
             if let Some(h) = hover {
@@ -1055,7 +1063,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         };
         OptionExtra {
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
-                .or_else(|| landscape_bc1_lock(p, alpha, pick).map(String::from))
+                .or_else(|| landscape_bc1_lock(cx.job, cx.analysis, pick).map(String::from))
                 .or_else(|| cx.retype.off(pick).map(String::from)),
             bpp: Some(crate::model::fields::bpp(pick, Some(p))),
         }

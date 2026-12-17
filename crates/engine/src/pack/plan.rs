@@ -14,6 +14,7 @@ use crate::discover::{InputFile, InputKind};
 use crate::events::{RecipeReport, RecipeStatus};
 use crate::group::{member_split, split_suffix_with, split_vocab, TextureSet, VocabRole};
 use crate::image::{Rgba32F, SourceInfo};
+use crate::manifest::slash;
 use crate::policy::{
     layered_profile_placeholder, resolve_decided, FileFacts, JobStatus, ResolveCtx, ResolvedJob,
     SourceStamp, SubtypeDecision,
@@ -26,10 +27,6 @@ use std::path::{Path, PathBuf};
 const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
 
 // `name` is `pack::file_name` (imported above), the file-name text used in every message of this module.
-
-fn slash(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
-}
 
 /// The input of a job that writes (or will, once decided or acknowledged: not a raw input or an
 /// error), or of another recipe, that also writes `output` (case-insensitive, either separator). The recipe's own

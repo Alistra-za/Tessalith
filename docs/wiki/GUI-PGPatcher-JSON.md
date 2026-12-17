@@ -5,7 +5,7 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 ## Before you start
 
 - The set needs the **PBR** shader and the project needs `cs` mode. The JSON is written in `cs` mode only.
-- Open the set and go to the set editor's **Material** tab. Everything below lives there or in the [JSON editor](#the-json-editor), and both edit the same values: a change in one shows in the other at once, and undo is shared.
+- Open the set and go to the set editor's **Material** tab. Everything below lives there or in the [JSON editor](#the-json-editor), and both edit the same values: a change in one shows in the other at once, and undo is shared. Each on or off click is an undo step of its own. <!-- D:PB9 -->
 
 ![The PGPatcher settings of a set.](../img/gui/GUI-PGPatcher-JSON/pgp-material.png)
 

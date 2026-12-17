@@ -1035,6 +1035,57 @@ fn review_does_not_read_the_legacy_single_hash_as_ownership() {
     assert!(!previewed_written(&mut m, &p), "the export keeps the file");
 }
 
+/// Note LY9: with the drawer's Overwrite approved, Review's JSON line is marked approved for the bytes the row showed.
+/// Control: the file edited again after the approval reads as kept, as the export keeps it.
+#[test]
+fn review_marks_an_approved_edited_json_and_not_one_edited_again() {
+    use sdc_gui::model::review::{DiskState, JsonKind};
+    use serde_json::json;
+    const B: &str = "{ \"edited\": \"again\" }\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    export_through_and_wait(&mut m);
+    let p = pgp_json_path(&m);
+    m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
+    idle(&mut m);
+    std::fs::write(&p, FOREIGN_JSON).unwrap();
+    export_through_and_wait(&mut m);
+    assert_eq!(
+        listed(&m),
+        [(p.clone(), NotWrittenReason::Changed)],
+        "guard"
+    );
+    let line = |m: &mut AppModel, expire: bool| {
+        idle(m);
+        if expire {
+            m.expire_review_json();
+        }
+        m.review_json()
+            .into_iter()
+            .find(|l| l.kind == JsonKind::PgPatcher)
+            .expect("the PGPatcher line")
+    };
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    m.open_review();
+    let unapproved = line(&mut m, true);
+    assert_eq!(
+        (unapproved.state, unapproved.approved),
+        (DiskState::Edited, false)
+    );
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.review.is_some(), "guard");
+    // No expiry: opening Review with the approval must drop the lines cached without it.
+    let approved = line(&mut m, false);
+    assert_eq!(
+        (approved.state, approved.approved),
+        (DiskState::Edited, true)
+    );
+    std::fs::write(&p, B).unwrap();
+    let again = line(&mut m, true);
+    assert_eq!((again.state, again.approved), (DiskState::Edited, false));
+}
+
 /// Spec C9 (P2, Task 11b): an edited PGPatcher JSON is no Review blocker. The export writes the textures and lists the
 /// JSON like any JSON: kept, `Changed`, with the hash seen there. Catches an edited JSON still sending the export to
 /// Review.

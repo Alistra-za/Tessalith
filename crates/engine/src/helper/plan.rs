@@ -190,7 +190,7 @@ pub fn plan_fills(
                     },
                 },
             };
-            let targets: Vec<AlphaTarget> = match &sel.fills {
+            let mut targets: Vec<AlphaTarget> = match &sel.fills {
                 Some(v) => v
                     .iter()
                     .filter_map(|t| match t {
@@ -200,6 +200,13 @@ pub fn plan_fills(
                     .collect(),
                 None => suggested(role).into_iter().collect(),
             };
+            // A target listed twice is planned once; its second turn would find its own win and report it.
+            let mut seen = Vec::with_capacity(targets.len());
+            targets.retain(|t| {
+                let new = !seen.contains(t);
+                seen.push(*t);
+                new
+            });
             if !targets.is_empty() {
                 helpers.push(Helper {
                     f,

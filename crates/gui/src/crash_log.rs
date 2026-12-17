@@ -911,34 +911,19 @@ fn lf(s: &str) -> String {
     s.replace("\r\n", "\n")
 }
 
-/// What `file`'s recovery holds. `doc_text` is the document as loaded, if any.
-pub fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
-    recovery_text_held(file, None).map_or(Recovery::None, |f| f.kind(file, doc_text))
-}
-
 /// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the
 /// document (or the document is gone), newest first by modification time (the later write first on a tie); `None`
 /// when there are none, or none can be read. An unindexed file is the user's and is never offered. The candidate
 /// whose record holds the hash `held` skips the age test: it is the one a read-only document's banner named, and
 /// fixing the document by hand made it newer than the file (Note NP2). Every other candidate must still be newer.
 pub fn recovery_text_held(file: &Path, held: Option<&str>) -> Option<RecoveryFound> {
-    recovery_text_skipping(file, held, &[])
-}
-
-/// [`recovery_text_held`] without the files in `skip`: the ones a load already examined and could not remove, so the
-/// next eligible one is found instead of the same one again.
-pub fn recovery_text_skipping(
-    file: &Path,
-    held: Option<&str>,
-    skip: &[PathBuf],
-) -> Option<RecoveryFound> {
-    discover(file, held, skip).found
+    discover(file, held, &[]).found
 }
 
 /// What one discovery found, and what it could not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
-    /// [`recovery_text_skipping`]'s answer.
+    /// The newest eligible recovery file, as [`recovery_text_held`] answers.
     pub found: Option<RecoveryFound>,
     /// Paths that may hold a recovery of the document that this discovery could not look at: a recovery-named entry
     /// whose look or read failed other than with "not found", the folder when it could not be listed in full, or the
@@ -946,8 +931,10 @@ pub struct Discovery {
     pub unread: Vec<PathBuf>,
 }
 
-/// [`recovery_text_skipping`], with the paths it could not read. A non-empty `unread` means Save must not clean this
-/// document's recoveries in that session: one it could not read may be an edit nobody saw (Note NP1).
+/// [`recovery_text_held`] without the files in `skip` (the ones a load already examined and could not remove, so the
+/// next eligible one is found instead of the same one again), with the paths it could not read. A non-empty `unread`
+/// means Save must not clean this document's recoveries in that session: one it could not read may be an edit nobody
+/// saw (Note NP1).
 pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery {
     // shortcut: FS-C106 - a `.recovery` written by a build before the index is unindexed, so it is never offered or
     // removed (the next crash moves it to a stamped name, where it is kept); upgrade by offering an unindexed
@@ -964,6 +951,13 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
             }
         }
     };
+    // No index file records no recovery, so a folder or file this cannot read hides no crash edits (Note NP1).
+    if index.sha256.is_none() {
+        return Discovery {
+            found: None,
+            unread: vec![],
+        };
+    }
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
     let mut found: Vec<Candidate> = all
@@ -1193,6 +1187,11 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
             .unwrap();
+    }
+
+    /// What `file`'s recovery holds. `doc_text` is the document as loaded, if any.
+    fn recovery_text(file: &Path, doc_text: Option<&str>) -> Recovery {
+        recovery_text_held(file, None).map_or(Recovery::None, |f| f.kind(file, doc_text))
     }
 
     /// Note FB5: only a newer, non-empty, different recovery file is restored; an empty or equal one is deleted
@@ -1846,6 +1845,41 @@ mod tests {
         let e = looked.expect_err("precondition: the denied index cannot be looked at");
         assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{e}");
         assert_eq!((seen.found, seen.unread), (None, vec![index]));
+    }
+
+    /// Note NP1: a recovery file another program holds names no crash edits when there is no index at all (nothing
+    /// is recorded, so nothing can be missed), but still does beside an index that exists, empty or not a valid one.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_recovery_with_no_index_at_all_warns_of_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let doc = old_doc(d.path());
+        let (rec, index) = (recovery_path(&doc), index_path(&doc));
+        std::fs::write(&rec, "crash\n").unwrap();
+        let unread = |doc: &Path| {
+            let held = std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&rec)
+                .unwrap();
+            let seen = discover(doc, None, &[]);
+            drop(held);
+            seen.unread
+        };
+        assert_eq!(unread(&doc), Vec::<PathBuf>::new(), "no index file");
+        std::fs::write(
+            &index,
+            serde_json::to_vec(&RecoveryIndex::default()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            unread(&doc),
+            std::slice::from_ref(&rec),
+            "an index with no entries"
+        );
+        std::fs::write(&index, "not an index").unwrap();
+        assert_eq!(unread(&doc), [index], "an index that is not one");
     }
 
     /// Note NP1. Catches a discovery that takes a folder it cannot list as holding no recovery:

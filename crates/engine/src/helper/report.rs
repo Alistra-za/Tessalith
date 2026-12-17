@@ -35,6 +35,20 @@ pub struct HelperReport {
     pub used_by: Vec<String>,
 }
 
+/// Note NW4: one plain line for each hand-set fill target that got no job while its helper fills another, for the CLI
+/// (the GUI shows the same reasons in its helper panel). A helper that fills nothing has no `skipped_targets` (its own
+/// job's PACK-UNUSED-INPUT line says why), so it gets none here.
+pub fn skipped_lines(helpers: &[HelperReport]) -> Vec<String> {
+    helpers
+        .iter()
+        .flat_map(|h| {
+            let file = file_name(&h.path);
+            (h.skipped_targets.iter())
+                .map(move |(t, why)| format!("helper {file}: {} not filled: {why}", t.id()))
+        })
+        .collect()
+}
+
 /// The texts that say why a helper's own job converts nothing.
 const NOT_USED: [Code; 2] = [Code::PackUnusedInput, Code::InPackingInput];
 

@@ -255,16 +255,7 @@ impl GuiSettings {
     /// value. A file that is gone or does not parse is not merged. The write is bound to that read (spec C12); when it
     /// is refused because the file changed meanwhile, the file is read and merged once more, and a second refusal
     /// fails the save. These settings and `base` change only after a write (FS-C98); the result names what was left
-    /// beside the file.
-    pub fn save_merged(
-        &mut self,
-        path: &Path,
-        base: &mut Option<MergeBase>,
-    ) -> std::io::Result<Saved> {
-        self.save_merged_promoting(path, base, None)
-    }
-
-    /// [`Self::save_merged`] for a save an archive open triggers: `promote`, the archive just opened, is the first of
+    /// beside the file. For a save an archive open triggers, `promote`, the archive just opened, is the first of
     /// `[archives].recent` after a merge too, even when the file's own list had dropped it (Note IN14).
     pub fn save_merged_promoting(
         &mut self,
@@ -275,7 +266,7 @@ impl GuiSettings {
         self.merge_and_publish(path, base, promote, |s, disk| s.write_over(path, disk))
     }
 
-    /// [`Self::save_merged`] whose candidate `finish` completes before it is published: on every attempt, the retry's
+    /// [`Self::save_merged_promoting`] whose candidate `finish` completes before it is published: on every attempt, the retry's
     /// too, `finish` gets the freshly merged candidate, and its `Err` ends the save with nothing written (`Ok(Err)`)
     /// and these settings and `base` as they were. Create's save puts the boxes the user edited over it there and
     /// checks the rules as Create will (tC6-r1 I1, m1; Note IQ7).
@@ -441,7 +432,7 @@ impl Saved {
     }
 }
 
-/// What [`GuiSettings::save_merged`] merges against: the settings last loaded or written and the hash of the file's
+/// What [`GuiSettings::save_merged_promoting`] merges against: the settings last loaded or written and the hash of the file's
 /// bytes then (spec C12; `None`: no hash, so the next save merges).
 pub type MergeBase = (GuiSettings, Option<String>);
 

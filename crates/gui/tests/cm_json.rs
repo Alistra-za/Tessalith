@@ -1,9 +1,9 @@
 //! PGPatcher complex material JSON (complex material design 2026-10-14): the `[sets.cm]` block, the writer, the card
 //! predicate, the export and the card's warnings.
 mod support;
-use sdc_gui::sets_doc::SetsDoc;
+use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn doc(text: &str) -> (tempfile::TempDir, SetsDoc) {
     let d = tempfile::tempdir().unwrap();
@@ -83,8 +83,12 @@ fn a_read_only_document_takes_no_cm_edit() {
     assert!(s.read_only());
     s.set_cm_value("a/one", "glossiness", Some(json!(1.0)));
     s.set_cm_export("a/one", true);
-    s.set_cm_json_shas(&BTreeMap::from([("x.json".to_string(), "00".to_string())]))
-        .unwrap();
+    s.record_table(
+        HashTable::ComplexMaterial,
+        &BTreeMap::from([("x.json".to_string(), "00".to_string())]),
+        &BTreeSet::new(),
+    )
+    .unwrap();
     assert!(!s.is_dirty());
     assert!(s.entries().is_empty() || s.entries()[0].cm.is_none());
     // Note FC11: the hash record goes to `_sdc/generated.json`, not into the broken document.
@@ -99,7 +103,8 @@ fn the_hash_record_round_trips_and_survives_undo() {
     let before = s.text();
     s.set_cm_value("a/one", "glossiness", Some(json!(50.0)));
     let shas = BTreeMap::from([("m/iron_m.json".to_string(), "ab12".to_string())]);
-    s.set_cm_json_shas(&shas).unwrap();
+    s.record_table(HashTable::ComplexMaterial, &shas, &BTreeSet::new())
+        .unwrap();
     assert_eq!(s.cm_json_shas(), shas);
     assert!(s.text().contains("cm_json_sha256"));
     s.restore_keeping_json_sha(&before);
@@ -109,7 +114,12 @@ fn the_hash_record_round_trips_and_survives_undo() {
         json!(80),
         "undo took the value back"
     );
-    s.set_cm_json_shas(&BTreeMap::new()).unwrap();
+    s.record_table(
+        HashTable::ComplexMaterial,
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
     assert!(!s.text().contains("cm_json_sha256"));
 }
 
@@ -1227,6 +1237,7 @@ fn also_phases(m: &mut AppModel, phases: &[(engine::also::Phase, u32)]) {
         sets: vec![],
         folders: Default::default(),
         notes: vec![],
+        helper_lines: vec![],
         cancelled_after: None,
         error: None,
     });

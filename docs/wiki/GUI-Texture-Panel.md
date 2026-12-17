@@ -6,7 +6,7 @@ For anyone with one texture selected who wants to change how it encodes, or to a
 
 The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
 
-Each value says where it came from ("from sdc.toml", "suggested", "from the meshes that use this texture"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
+Each value says where it came from ("from sdc.toml", "suggested"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
 
 ![The settings of a fern texture.](../img/gui/GUI-Texture-Panel/texture-panel.png)
 
@@ -35,9 +35,9 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 
 - **Normal base level**: **Keep as authored** carries deliberately short normals into the smaller mips of an XYZ base or coat normal; other normal types: [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
 - With the set's [roughness bake](Texture-Packing.md#variance-and-gloss-bake) on, the normal's **Normal handling** reads *decided by the texture set*, or where an explicit `renormalize_bake` came from.
-- The **Texture type** picker is also what Problems' **Set type…** opens. Each type shows its one-line description under its name, and its hover the file ending that gives it. **Search types** matches name, description and id, ignoring case. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
+- The **Texture type** picker is also what Problems' **Set type…** opens. Hover a type for the file ending that gives it. **Search types** matches name, description and id. Every type, with the name the window shows: [Texture types](Texture-Types.md#types-what-each-file-becomes). <!-- D:LM1 -->
 - An emissive's reason for BC6H or BC7 sRGB shows under Compression (`FMT-HDR-SOURCE`).
-- On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse with an alpha channel, BC1 is greyed or left out until you set Alpha to Remove, even when the alpha is 255 everywhere. <!-- D:NR5 -->
+- On a colour map, **Format** greys BC6H when the source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)); the hover gives the source's depth or alpha, or says Tessalith hasn't read the file yet (`FMT-BC6H-SOURCE`). <!-- D:NC5 --> On a landscape diffuse with an alpha channel, BC1 is greyed or left out until you set Alpha to Remove, or to Data with an alpha that is all white. <!-- D:NR5 -->
 
 A BC3 texture whose alpha you remove shows **BC1 (from BC3)**: the picker keeps BC3, **Blend** uses it again, and the 1-bit alpha control is hidden meanwhile. <!-- D:NH6 -->
 
@@ -58,7 +58,7 @@ Bulk edits and Presets list every format the type takes, and never change the ty
 
 | Option | Use | Writes |
 |---|---|---|
-| **Linear** (default) | Every channel weighs the same. The exception is a `pbr_normal`, `coat_normal` or `normal` with its alpha removed, at Fast, Default or Max, on either target: BC7 weighs each block's RGB by its [normal directions](../research/bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), whatever you pick here. Files under `textures/terrain/`, a `normal` under `textures/landscape/` and outputs where [Archive size](Project-Config-Fields.md#encoder) takes effect keep stock BC7. <!-- D:NL1,NL2,NR3b,NR12 --> | Clears `encoder.perceptual` and `encoder.bc7_weights`; over an inherited value it writes `perceptual = false` and `bc7_weights = "linear"`. |
+| **Linear** (default) | Every channel weighs the same. The exception is a `pbr_normal`, `coat_normal` or `normal` with its alpha removed, at Fast, Default or Max, on either target: BC7 weighs each block's RGB by its [normal directions](../research/bc7e-tuning.md#direction-aware-weights-for-normal-maps-a1-2026-12-06-note-nl), whatever you pick here. Files under `textures/terrain/`, a `normal` under `textures/landscape/` and outputs where [Archive size](Project-Config-Fields.md#encoder) takes effect keep stock BC7. <!-- D:NL1,NL2,NR3b,NR12 --> | Clears `encoder.perceptual` and `encoder.bc7_weights`. Over an inherited value, or another weighting of the texture's own, it writes `perceptual = false` and `bc7_weights = "linear"`, which stay until you click **↺**. <!-- D:PB6 --> |
 | **Perceptual** | bc7e's own weights. Greyed on anything but colour without data alpha. | `perceptual = true` |
 | **Alpha ×2**, **×4**, **×8**, **×16**, **×32**, **×64** | Alpha error counts 2, 4, 8, 16, 32 or 64 times. On those normal-map routes the RGB weights still follow the block's directions, and this sets the alpha weight. | `bc7_weights` |
 

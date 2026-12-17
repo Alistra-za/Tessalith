@@ -13,10 +13,9 @@
 //! check refuses a file that holds a key twice, compares every key with the file and fails on a changed hash or count,
 //! a key the file lacks ("missing") and a pinned key the run did not observe ("unused"), naming each with both values.
 //!
-//! Two identical copies (line endings aside): `bcenc/tests/support/pins.rs` and `engine/tests/support/pins.rs`;
-//! `engine/tests/pins_harness.rs` fails when they differ, so change both. Each is shared through `#[path]` by its
-//! crate's test binaries and unit tests (bcenc's `coverage_pins`, the engine's `encode::test_pins`); bcenc's copy also
-//! by its quality example, the engine's by `cli/tests/cli_convert.rs`.
+//! One file for three crates, shared through `#[path]`: bcenc's test binaries, unit tests (`coverage_pins`) and quality
+//! example, the engine's test binaries and unit tests (`encode::test_pins`), and `cli/tests/cli_convert.rs`. Each
+//! crate's pin folder is `tests/pins` under its own `CARGO_MANIFEST_DIR`.
 #![allow(
     dead_code,
     reason = "shared by test binaries, unit tests and an example of bcenc, the engine and the CLI; each uses a subset and no item is dead in all"

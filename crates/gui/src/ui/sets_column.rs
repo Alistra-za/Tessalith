@@ -6,6 +6,7 @@ use super::columns::{
 };
 use super::slot_commands::SlotCmdState;
 use super::status::{shared_stroke, Status};
+use super::text_width;
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{check_listed, counts_for, no_files_yet, scope_key, At, Flagged};
 use crate::model::bulk::{MenuAction, MenuEntry};
@@ -860,13 +861,6 @@ fn small_width(ui: &egui::Ui, text: &str) -> f32 {
     text_width(ui, text, &egui::TextStyle::Small.resolve(ui.style()))
 }
 
-fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
-    ui.painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
-        .size()
-        .x
-}
-
 /// The "⚠ n" button's text, shared by the button and the heading's width measure.
 fn warn_text(n: usize) -> String {
     format!("⚠ {n}")
@@ -1164,10 +1158,7 @@ fn member_acts(
             if remove {
                 let off = model.sets_read_only_reason();
                 let b = ui.add_enabled(off.is_none(), egui::Button::new("Remove from set"));
-                let b = match &off {
-                    Some(why) => b.on_disabled_hover_text(why.as_str()),
-                    None => b,
-                };
+                let b = super::off_hover(b, off.as_deref());
                 if b.clicked() {
                     acts.push(Act::RemoveMember(v.id.clone(), mk.to_string()));
                     ui.close();
@@ -1207,18 +1198,7 @@ fn paint_helper(
     selected: bool,
 ) {
     if ui.is_rect_visible(rect) {
-        match thumbs.get(ui.ctx(), item) {
-            Some(t) => egui::Image::new(&t)
-                .fit_to_exact_size(rect.size())
-                .paint_at(ui, rect),
-            None => {
-                ui.painter().rect_filled(
-                    rect,
-                    1.0,
-                    ui.visuals().widgets.noninteractive.weak_bg_fill,
-                );
-            }
-        }
+        thumbs.paint(ui, Some(item), rect, 1.0);
         let stroke = if selected {
             egui::Stroke::new(2.0, ui.visuals().selection.stroke.color)
         } else {
@@ -1309,11 +1289,7 @@ fn folded_row(
             )
         });
         let remove = match off {
-            Some(why) => {
-                ui.ctx()
-                    .accesskit_node_builder(remove.id, |n| n.set_description(why.as_str()));
-                remove.on_disabled_hover_text(why)
-            }
+            Some(why) => super::disabled_reason(remove, &why),
             None => remove.on_hover_text("Remove from set"),
         };
         if remove.clicked() {
@@ -1642,19 +1618,16 @@ fn legend_button(ui: &mut egui::Ui) {
 
 /// R17: the search box, the pills with their counts and the shader popup, under the heading.
 fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
-    let search = crate::look::text_box(
-        ui,
-        egui::TextEdit::singleline(&mut model.sets_filter.search)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
-            .hint_text("Search sets")
-            .desired_width(f32::INFINITY),
+    // A hint is only a placeholder, so the box gets an accessible name too.
+    super::name_input(
+        crate::look::text_box(
+            ui,
+            egui::TextEdit::singleline(&mut model.sets_filter.search)
+                .hint_text("Search sets")
+                .desired_width(f32::INFINITY),
+        ),
+        "Search sets",
     );
-    // A hint is only a placeholder, so the box gets an accessible name too (after `ui.add`, rule 8.3).
-    let text = model.sets_filter.search.as_str();
-    search.widget_info(|| egui::WidgetInfo {
-        label: Some("Search sets".into()),
-        ..egui::WidgetInfo::text_edit(true, text, text, "Search sets")
-    });
     let c = model.set_counts();
     ui.horizontal_wrapped(|ui| {
         let f = &mut model.sets_filter;
@@ -3974,8 +3947,13 @@ fn entry_button(
         Some(why) if own_reason => r.on_disabled_hover_text(why),
         _ => tip(r),
     };
-    if r.clicked() {
-        acts.push(Act::Bulk(entry.action.clone()));
+    click_act(ui, r.clicked(), acts, || Act::Bulk(entry.action.clone()));
+}
+
+/// A card-menu entry's click: push its act and close the menu. `act` runs on a click only: a menu draws every frame.
+fn click_act(ui: &mut egui::Ui, clicked: bool, acts: &mut Vec<Act>, act: impl FnOnce() -> Act) {
+    if clicked {
+        acts.push(act());
         ui.close();
     }
 }
@@ -3994,14 +3972,10 @@ fn menu(
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
             let off = model.reveal_problem(mk);
             let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
-            let r = match &off {
-                Some(why) => r.on_disabled_hover_text(why),
-                None => r,
-            };
-            if r.clicked() {
-                acts.push(Act::Bulk(MenuAction::ShowInExplorer(mk.clone())));
-                ui.close();
-            }
+            let r = super::off_hover(r, off.as_deref());
+            click_act(ui, r.clicked(), acts, || {
+                Act::Bulk(MenuAction::ShowInExplorer(mk.clone()))
+            });
         }
     });
     // Note HF9: an export, not a set edit, so it works while sets are not editable.
@@ -4013,17 +3987,15 @@ fn menu(
             .exporting
             .then_some(crate::model::also::EXPORT_RUNNING)
     };
-    if export_button(
+    let export = export_button(
         ui,
         off,
         "Export set",
         "Export only this set (and any set it borrows from); the rest of the export folder stays as it is",
-    )
-    .clicked()
-    {
-        acts.push(Act::ExportSet(v.key.clone(), v.id.clone()));
-        ui.close();
-    }
+    );
+    click_act(ui, export.clicked(), acts, || {
+        Act::ExportSet(v.key.clone(), v.id.clone())
+    });
     // It only reads (the clipboard is not the document), so it sits above the disable and shows its own reason.
     entry_button(ui, &model.copy_clip_entry(), true, |r| r, acts);
     if !editing.on {
@@ -4039,10 +4011,8 @@ fn menu(
     // Item 23: one "Rename" submenu; each entry says what it renames. F2 stays on Rename outputs.
     let rename = crate::look::menu_button_036(ui, "Rename", |ui| {
         for (label, hover, act) in rename_entries(&v.id, model.renames_outputs(v)) {
-            if tip(ui.button(label).on_hover_text(hover)).clicked() {
-                acts.push(act);
-                ui.close();
-            }
+            let clicked = tip(ui.button(label).on_hover_text(hover)).clicked();
+            click_act(ui, clicked, acts, || act);
         }
     });
     tip(rename.response);
@@ -4054,20 +4024,17 @@ fn menu(
     } else {
         r.on_disabled_hover_text(EDIT_MATCH_OFF)
     };
-    if r.clicked() {
-        acts.push(Act::EditMatch(v.id.clone()));
-        ui.close();
-    }
+    click_act(ui, r.clicked(), acts, || Act::EditMatch(v.id.clone()));
     // The same entry as the sets menu: with one set selected it reads "to 0 selected…" and says why it is off.
     entry_button(ui, &model.copy_json_entry(), editing.on, tip, acts);
     entry_button(ui, &model.paste_clip_entry(), editing.on, tip, acts);
     let remove = crate::look::menu_button_036(ui, "Remove member", |ui| {
         for mk in &v.members {
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
-            if ui.button(name).clicked() {
-                acts.push(Act::RemoveMember(v.id.clone(), mk.clone()));
-                ui.close();
-            }
+            let clicked = ui.button(name).clicked();
+            click_act(ui, clicked, acts, || {
+                Act::RemoveMember(v.id.clone(), mk.clone())
+            });
         }
     });
     tip(remove.response);
@@ -4084,10 +4051,8 @@ fn menu(
     }
     tip(to_group);
     // Note HF1: any set; its textures go to no set.
-    if tip(ui.button("Delete set")).clicked() {
-        acts.push(Act::Delete(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(ui.button("Delete set")).clicked();
+    click_act(ui, clicked, acts, || Act::Delete(v.id.clone()));
     // K19: `index` is among all sets; while a filter is on neither moves.
     let move_button = |ui: &mut egui::Ui, label: &str| {
         let r = ui.add_enabled(editing.reorder || !editing.on, egui::Button::new(label));
@@ -4097,29 +4062,21 @@ fn menu(
             tip(r)
         }
     };
-    if move_button(ui, "Move up").clicked() && index > 0 {
-        acts.push(Act::Reorder(v.id.clone(), index - 1));
-        ui.close();
-    }
-    if move_button(ui, "Move down").clicked() {
-        acts.push(Act::Reorder(v.id.clone(), index + 1));
-        ui.close();
-    }
+    let up = move_button(ui, "Move up").clicked() && index > 0;
+    click_act(ui, up, acts, || Act::Reorder(v.id.clone(), index - 1));
+    let down = move_button(ui, "Move down").clicked();
+    click_act(ui, down, acts, || Act::Reorder(v.id.clone(), index + 1));
     // R2: it moves by the full order and names the target, so it stays on while a filter is on.
     let move_to = ui
         .button("Move to…")
         .on_hover_text("Move the set to a position you type, by number or by name");
-    if tip(move_to).clicked() {
-        acts.push(Act::OpenMoveTo(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(move_to).clicked();
+    click_act(ui, clicked, acts, || Act::OpenMoveTo(v.id.clone()));
     let fill = ui.button("Fill from names…").on_hover_text(
         "Move in the files of this folder named like the set with a known suffix (_n, _p, _rmaos, …)",
     );
-    if tip(fill).clicked() {
-        acts.push(Act::FillNames(v.id.clone()));
-        ui.close();
-    }
+    let clicked = tip(fill).clicked();
+    click_act(ui, clicked, acts, || Act::FillNames(v.id.clone()));
     // Note HL4: a scan or a target mod gives the dialog something to list. A PGPatcher PBR set's record rows are
     // refused in the dialog; with a target mod its mesh and file rows still map, without one nothing could. The scan
     // reason comes first (HG8c, HL4).
@@ -4144,14 +4101,10 @@ fn menu(
         Some(why) if editing.on => map.on_disabled_hover_text(why),
         _ => tip(map),
     };
-    if map.clicked() {
-        acts.push(Act::MapTarget(v.id.clone()));
-        ui.close();
-    }
-    if v.txst.is_some() && tip(ui.button("Remove mapping")).clicked() {
-        acts.push(Act::UnmapRecord(v.id.clone()));
-        ui.close();
-    }
+    click_act(ui, map.clicked(), acts, || Act::MapTarget(v.id.clone()));
+    // The `&&` keeps the button undrawn on a set with no mapping.
+    let unmap = v.txst.is_some() && tip(ui.button("Remove mapping")).clicked();
+    click_act(ui, unmap, acts, || Act::UnmapRecord(v.id.clone()));
 }
 
 /// What a button in the drop modal asked for; applied after the modal is drawn (the modal only reads the model).
@@ -4198,28 +4151,15 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
         // The foreground dialog draws later this frame. Leave its input (including Escape) for it.
         return;
     }
-    if matches!(st.pending, Some(Pending::Rename { .. })) {
-        rename_modal(ctx, model, st);
-        return;
-    }
-    if matches!(
-        st.pending,
-        Some(Pending::RenameGroup { .. } | Pending::NewGroup { .. })
-    ) {
-        group_name_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::FillNames { .. })) {
-        fill_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::MoveTo { .. })) {
-        move_to_modal(ctx, model, st);
-        return;
-    }
-    if matches!(st.pending, Some(Pending::MapTarget(_))) {
-        map_target_modal(ctx, model, st);
-        return;
+    match st.pending {
+        Some(Pending::Rename { .. }) => return rename_modal(ctx, model, st),
+        Some(Pending::RenameGroup { .. } | Pending::NewGroup { .. }) => {
+            return group_name_modal(ctx, model, st);
+        }
+        Some(Pending::FillNames { .. }) => return fill_modal(ctx, model, st),
+        Some(Pending::MoveTo { .. }) => return move_to_modal(ctx, model, st),
+        Some(Pending::MapTarget(_)) => return map_target_modal(ctx, model, st),
+        _ => {}
     }
     let Some(p) = st.pending.clone() else { return };
     use super::dialogs::Role;
@@ -4320,9 +4260,7 @@ pub fn pending_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropSta
                         r = r.on_hover_text(DEFAULT_HOVER);
                     }
                     if let Some(why) = refusal {
-                        ui.ctx()
-                            .accesskit_node_builder(r.id, |b| b.set_description(why.as_str()));
-                        r.on_disabled_hover_text(why.as_str());
+                        super::disabled_reason(r, why.as_str());
                     } else if r.clicked() {
                         answer = Some(ModalAnswer::Choice(c));
                     }
@@ -4486,39 +4424,68 @@ fn rename_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) {
     let Some(Pending::Rename { id, text, error }) = &mut st.pending else {
         return;
     };
-    use super::dialogs::Role;
-    let mut submit = false;
     let title = format!("Rename {id}");
-    // The field's own Enter renames, so no button is the Default.
-    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
-    // Only Esc cancels: a click outside could lose the typed name (AG11).
-    let (keys, clicked) =
-        super::dialogs::dialog(ctx, "set-rename", false, 420.0, &title, &buttons, |ui| {
-            let field = super::name_input(
-                crate::look::text_box(
-                    ui,
-                    egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-                ),
-                "New set name",
-            );
-            if !field.has_focus() && !field.lost_focus() {
-                field.request_focus();
-            }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if let Some(e) = error.as_ref() {
-                ui.colored_label(RED, e);
-            }
-        });
-    submit |= clicked == Some(1);
-    if keys.cancel || clicked == Some(0) {
-        st.pending = None;
-    } else if submit {
-        match model.rename_set(id, text) {
+    match name_prompt(
+        ctx,
+        "set-rename",
+        &title,
+        "New set name",
+        text,
+        error.as_deref(),
+    ) {
+        NameAnswer::Open => {}
+        NameAnswer::Cancel => st.pending = None,
+        NameAnswer::Submit => match model.rename_set(id, text) {
             Ok(()) => st.pending = None,
             Err(e) => *error = Some(e),
+        },
+    }
+}
+
+/// What a [`name_prompt`] was answered with this frame.
+enum NameAnswer {
+    Open,
+    Cancel,
+    Submit,
+}
+
+/// The dialog of Rename and of the group names: one text box named `field_name`, the refusal `error` under it in red,
+/// Cancel and OK. The box takes focus when it has none, and Enter in it submits only after it lost focus, so the
+/// Enter that opened the dialog does not answer it. Only Esc or Cancel cancels: a click outside could lose the typed
+/// name (AG11). The caller says what a submit does.
+fn name_prompt(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    field_name: &str,
+    text: &mut String,
+    error: Option<&str>,
+) -> NameAnswer {
+    use super::dialogs::Role;
+    let mut submit = false;
+    // The field's own Enter accepts, so no button is the Default.
+    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
+    let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
+        let field = super::name_input(
+            crate::look::text_box(ui, egui::TextEdit::singleline(text)),
+            field_name,
+        );
+        if !field.has_focus() && !field.lost_focus() {
+            field.request_focus();
         }
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        if let Some(e) = error {
+            ui.colored_label(RED, e);
+        }
+    });
+    if keys.cancel || clicked == Some(0) {
+        NameAnswer::Cancel
+    } else if submit || clicked == Some(1) {
+        NameAnswer::Submit
+    } else {
+        NameAnswer::Open
     }
 }
 
@@ -4532,59 +4499,43 @@ fn group_name_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         Some(Pending::NewGroup { text, error, .. }) => ("New group".to_string(), text, error),
         _ => return,
     };
-    use super::dialogs::Role;
-    let mut submit = false;
-    // The field's own Enter accepts, so no button is the Default.
-    let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
-    // Only Esc cancels: a click outside could lose the typed name (AG11).
-    let (keys, clicked) =
-        super::dialogs::dialog(ctx, "group-name", false, 420.0, &title, &buttons, |ui| {
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-            );
-            // A TextEdit takes no label from its text, so the box gets its name here.
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Group name".into()),
-                ..egui::WidgetInfo::text_edit(true, text.as_str(), text.as_str(), "")
-            });
-            if !field.has_focus() && !field.lost_focus() {
-                field.request_focus();
+    match name_prompt(
+        ctx,
+        "group-name",
+        &title,
+        "Group name",
+        text,
+        error.as_deref(),
+    ) {
+        NameAnswer::Open => return,
+        NameAnswer::Cancel => {
+            st.pending = None;
+            return;
+        }
+        NameAnswer::Submit => {}
+    }
+    let done = match st.pending.clone() {
+        Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
+        Some(Pending::NewGroup { ids, text, .. }) => {
+            // An Undo in another view can take a set away while the dialog waits.
+            let views = crate::model::sets::views(model);
+            let gone = ids
+                .iter()
+                .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
+            match gone {
+                Some(i) => Err(format!("the set {i} is gone")),
+                None => model.move_to_group(&ids, GroupTarget::New(text)),
             }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if let Some(e) = error.as_ref() {
-                ui.colored_label(RED, e);
-            }
-        });
-    submit |= clicked == Some(1);
-    if keys.cancel || clicked == Some(0) {
-        st.pending = None;
-    } else if submit {
-        let done = match st.pending.clone() {
-            Some(Pending::RenameGroup { name, text, .. }) => model.rename_group(&name, &text),
-            Some(Pending::NewGroup { ids, text, .. }) => {
-                // An Undo in another view can take a set away while the dialog waits.
-                let views = crate::model::sets::views(model);
-                let gone = ids
-                    .iter()
-                    .find(|i| !views.iter().any(|v| engine::sets::same_id(&v.id, i)));
-                match gone {
-                    Some(i) => Err(format!("the set {i} is gone")),
-                    None => model.move_to_group(&ids, GroupTarget::New(text)),
-                }
-            }
-            _ => return,
-        };
-        match done {
-            Ok(()) => st.pending = None,
-            Err(e) => {
-                if let Some(Pending::RenameGroup { error, .. } | Pending::NewGroup { error, .. }) =
-                    &mut st.pending
-                {
-                    *error = Some(e);
-                }
+        }
+        _ => return,
+    };
+    match done {
+        Ok(()) => st.pending = None,
+        Err(e) => {
+            if let Some(Pending::RenameGroup { error, .. } | Pending::NewGroup { error, .. }) =
+                &mut st.pending
+            {
+                *error = Some(e);
             }
         }
     }
@@ -4611,23 +4562,16 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(query)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .hint_text("Number or name")
-                    .desired_width(f32::INFINITY),
-            );
             // M5: a hint is only a placeholder, so the field gets an accessible name too.
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Position or set name".into()),
-                ..egui::WidgetInfo::text_edit(
-                    true,
-                    query.as_str(),
-                    query.as_str(),
-                    "Number or name",
-                )
-            });
+            let field = super::name_input(
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Number or name")
+                        .desired_width(f32::INFINITY),
+                ),
+                "Position or set name",
+            );
             if !field.has_focus() && !field.lost_focus() {
                 field.request_focus();
             }
@@ -4800,10 +4744,7 @@ fn target_row(
             resp
         })
         .inner;
-    match why {
-        Some(w) => resp.on_disabled_hover_text(w),
-        None => resp,
-    }
+    super::off_hover(resp, why)
 }
 
 const TARGET_ROW: &str = "Target mod (read only; Export writes to the export folder)";
@@ -4943,12 +4884,14 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
                 )
             });
-            let field = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(query)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .hint_text("EDID, plugin, FormID or path")
-                    .desired_width(f32::INFINITY),
+            let field = super::name_input(
+                crate::look::text_box(
+                    ui,
+                    egui::TextEdit::singleline(query)
+                        .hint_text("EDID, plugin, FormID or path")
+                        .desired_width(f32::INFINITY),
+                ),
+                "Search targets",
             );
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -4957,15 +4900,6 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                         vertical_arrows: true,
                         ..Default::default()
                     },
-                )
-            });
-            field.widget_info(|| egui::WidgetInfo {
-                label: Some("Search targets".into()),
-                ..egui::WidgetInfo::text_edit(
-                    true,
-                    query.as_str(),
-                    query.as_str(),
-                    "EDID, plugin, FormID or path",
                 )
             });
             // The field gives up its focus on Enter, so this frame's Enter was typed there and maps nothing.

@@ -16,7 +16,7 @@ When the export opens Review, follow these steps.
 
 1. Check the files and resolve any blockers in [Review](#review).
 2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs. Review writes only over the list on screen: while a plan runs the button is off with **Planning…** beside it. If the plan or the JSON file name changes as you press, nothing is written, the status line says so and the next press exports.
-3. If a source changed on disk, Tessalith plans again and writes nothing: check the new list and press **Export** again.
+3. If a source changed on disk, Tessalith plans again and writes nothing: check the new list and press **Export** again. An alpha helper, any face of a cube and the normal a roughness bake reads count as sources too. <!-- D:PB7 -->
 4. The [Files tab](#the-files-tab) opens when the export starts.
 5. After a complete texture export, Tessalith writes the [PGPatcher JSON](GUI-PGPatcher-JSON.md#where-the-json-goes), then any [NIF edits](GUI-NIF-Edit.md).
 
@@ -75,7 +75,7 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 A NIF whose export path holds a file Tessalith didn't write asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only ([NIF exports](GUI-NIF-Edit.md#a-file-tessalith-did-not-write)).
 
-A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. <!-- D:LY9 -->
+A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. Once you have chosen to overwrite it, Review reads "edited outside Tessalith; will be overwritten, as you chose", until the file changes again. <!-- D:LY9 -->
 
 ## The Files tab
 

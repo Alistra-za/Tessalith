@@ -100,6 +100,8 @@ pub struct JsonLine {
     pub kind: JsonKind,
     pub path: PathBuf,
     pub state: DiskState,
+    /// The file is `Edited` and the export's approval names exactly the bytes on disk, so the export replaces it.
+    pub approved: bool,
 }
 
 /// What is at `path` against the hash recorded for Tessalith's last write there.
@@ -120,6 +122,13 @@ pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
     } else {
         disk_state(path, recorded)
     }
+}
+
+/// Whether the export replaces an `Edited` file: its approval names the bytes on disk now (the finishers' own test).
+fn approved_edit(approvals: &super::json_finish::Approvals, path: &Path, state: DiskState) -> bool {
+    state == DiskState::Edited
+        && super::json_finish::approved_for(approvals, path)
+            .is_some_and(|h| disk_state(path, Some(h)) == DiskState::Ours)
 }
 
 /// `engine::publish::link_at`: whether the entry at `path` is a link; an entry that cannot be asked is not one here.
@@ -576,6 +585,8 @@ impl AppModel {
         self.request_currency();
         // E7: the list Review opens with reads the disk as it is now, not a second-old answer.
         self.review_writes_cache.take();
+        // The cached lines were made under the earlier intent's approvals.
+        self.review_json_cache.take();
         #[cfg(feature = "test-hooks")]
         self.capture_opening_writes();
     }
@@ -746,10 +757,7 @@ impl AppModel {
         use super::history::renamed_twin;
         use super::json_finish::{self, plan_guarded, Guarded};
         // FS-C17: the JSON finishers run under the approvals the DDS preview shows (`export_request`).
-        let approvals = match self.approved_scope(self.review_intent()) {
-            engine::api::OverwriteScope::Approved(map) => map,
-            _ => json_finish::Approvals::new(),
-        };
+        let approvals = self.review_approvals();
         let written_items = || {
             self.primary_items()
                 .filter_map(|i| i.job.as_ref().map(|j| (i, j)))
@@ -920,67 +928,50 @@ impl AppModel {
         }
         let written = |p: &Path| produced.may_read_output(p);
         // `finish_guarded` for each kind: written only with a project document, and recorded when the record moves.
-        fn guarded<P: Guarded>(
-            p: Option<&P>,
-            doc_preview: Option<(
-                &crate::sets_doc::SetsDoc,
-                &mut crate::sets_doc::RecordPreview,
-            )>,
-            approvals: &json_finish::Approvals,
-            written: &dyn Fn(&Path) -> bool,
-            json: &mut Vec<(PathBuf, bool)>,
-            saves: &mut bool,
-            run_records: &mut bool,
-        ) {
-            let (Some(p), Some((d, r))) = (p, doc_preview) else {
-                return;
-            };
-            let recorded = P::recorded(d);
-            let mut settled = vec![];
-            let (out, run) = plan_guarded(p, &recorded, approvals, written, json, &mut settled);
-            *run_records |= run;
-            // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
-            let touched = recorded_keys(&out, &settled);
-            let changes = d.table_changes(P::TABLE, &out, &touched);
-            *saves |= preview_record(r, &changes, out != recorded);
+        struct Guards<'a> {
+            doc: Option<&'a crate::sets_doc::SetsDoc>,
+            preview: Option<&'a mut crate::sets_doc::RecordPreview>,
+            approvals: &'a json_finish::Approvals,
+            written: &'a dyn Fn(&Path) -> bool,
+            json: &'a mut Vec<(PathBuf, bool)>,
+            saves: &'a mut bool,
+            run_records: &'a mut bool,
         }
-        guarded(
-            prep.cs.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.cm.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.xpmf.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-        guarded(
-            prep.skin.as_ref(),
-            doc.zip(preview.as_mut()),
-            &approvals,
-            &written,
-            &mut json,
-            &mut saves,
-            &mut run_records,
-        );
-
+        impl Guards<'_> {
+            fn run<P: Guarded>(&mut self, p: Option<&P>) {
+                let (Some(p), Some(d), Some(r)) = (p, self.doc, self.preview.as_deref_mut()) else {
+                    return;
+                };
+                let recorded = d.recorded_shas(P::TABLE);
+                let mut settled = vec![];
+                let (out, run) = plan_guarded(
+                    p,
+                    &recorded,
+                    self.approvals,
+                    self.written,
+                    self.json,
+                    &mut settled,
+                );
+                *self.run_records |= run;
+                // `finish_guarded`'s delta: the files written or adopted name their records (FS-C54, FS-C63).
+                let touched = recorded_keys(&out, &settled);
+                let changes = d.table_changes(P::TABLE, &out, &touched);
+                *self.saves |= preview_record(r, &changes, out != recorded);
+            }
+        }
+        let mut g = Guards {
+            doc,
+            preview: preview.as_mut(),
+            approvals: &approvals,
+            written: &written,
+            json: &mut json,
+            saves: &mut saves,
+            run_records: &mut run_records,
+        };
+        g.run(prep.cs.as_ref());
+        g.run(prep.cm.as_ref());
+        g.run(prep.xpmf.as_ref());
+        g.run(prep.skin.as_ref());
         let mut writes = ReviewWrites::default();
         let mut outputs: Vec<Output> = written_items()
             .filter_map(|(item, job)| {
@@ -1233,6 +1224,14 @@ impl AppModel {
         Some((owner_sha, !link && !same))
     }
 
+    /// The overwrite approvals Review previews (`export_request`'s): the JSON finishers and the lines read the same.
+    fn review_approvals(&self) -> super::json_finish::Approvals {
+        match self.approved_scope(self.review_intent()) {
+            engine::api::OverwriteScope::Approved(map) => map,
+            _ => super::json_finish::Approvals::new(),
+        }
+    }
+
     /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for
     /// `REVIEW_JSON_TTL`, since Review draws it every frame and it reads the files (AG128).
     pub fn review_json(&self) -> Vec<JsonLine> {
@@ -1254,13 +1253,14 @@ impl AppModel {
             xpmf: xpmf_json::prepare(self),
             skin: cs_skin_json::prepare(self),
         });
+        let approvals = self.review_approvals();
         let mut lines = vec![];
         // K13: vanilla (and a project without a PBR set) writes no PGPatcher JSON.
         lines.extend(
             prep.pgp
                 .as_ref()
                 .filter(|p| !p.entries.is_empty())
-                .map(|p| self.pgp_line(p)),
+                .map(|p| self.pgp_line(p, &approvals)),
         );
         let doc = self.sets_doc.as_ref();
         let mut files = |kind, root: &Path, rels: Vec<&String>, shas| {
@@ -1269,7 +1269,13 @@ impl AppModel {
             for rel in rels {
                 let path = root.join(rel);
                 let state = row_state(&path, record_for(&shas, &path), is_link(&path));
-                lines.push(JsonLine { kind, path, state });
+                let approved = approved_edit(&approvals, &path, state);
+                lines.push(JsonLine {
+                    kind,
+                    path,
+                    state,
+                    approved,
+                });
             }
         };
         if let (Some(p), Some(d)) = (&prep.cs, doc) {
@@ -1301,15 +1307,21 @@ impl AppModel {
     }
 
     /// The line of the PGPatcher JSON `p` would write: its state on disk.
-    fn pgp_line(&self, p: &pbr_export::PendingJson) -> JsonLine {
+    fn pgp_line(
+        &self,
+        p: &pbr_export::PendingJson,
+        approvals: &super::json_finish::Approvals,
+    ) -> JsonLine {
+        let state = row_state(
+            &p.path,
+            self.pgp_record(&p.path).as_deref(),
+            is_link(&p.path),
+        );
         JsonLine {
             kind: JsonKind::PgPatcher,
             path: p.path.clone(),
-            state: row_state(
-                &p.path,
-                self.pgp_record(&p.path).as_deref(),
-                is_link(&p.path),
-            ),
+            state,
+            approved: approved_edit(approvals, &p.path, state),
         }
     }
 

@@ -58,18 +58,9 @@ fn request(inputs: &Path, out: &Path, target: Target) -> BatchRequest {
     r
 }
 
-fn plan(r: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let p = Engine::new()
-        .unwrap()
-        .plan(
-            r,
-            &Reporter::new(sink.clone(), "t"),
-            &CancelToken::default(),
-        )
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan;
 
 fn slash(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
@@ -1063,6 +1054,34 @@ fn a_files_key_for_a_derived_m_applies_and_matches() {
         let mut cfg = engine::presets::ConfigFile::default();
         cfg.files.insert(
             "textures/pbr/arm/steel_m".into(),
+            serde_json::json!({ "alpha": { "threshold": 150 } }),
+        );
+        r.project_config_inline = Some(cfg);
+    });
+    let m = out_job(&p, "textures/arm/steel_m.dds").unwrap();
+    assert_eq!(m.profile.alpha.threshold, 150);
+    assert!(
+        !event_codes(&ev).contains(&Code::CfgFileUnmatched),
+        "{:?}",
+        event_codes(&ev)
+    );
+}
+
+/// The same key written with the output's file name (`steel_m.png`, the first source's extension) applies and matches.
+#[test]
+fn a_files_key_with_a_derived_ms_file_name_applies_and_matches() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    steel(
+        &inputs,
+        "textures/pbr/arm",
+        Some([128, 255, 255, 255]),
+        false,
+    );
+    let (p, ev) = cs_then(DeriveMode::Cm, &inputs, d.path(), |r, _| {
+        let mut cfg = engine::presets::ConfigFile::default();
+        cfg.files.insert(
+            "textures/pbr/arm/steel_m.png".into(),
             serde_json::json!({ "alpha": { "threshold": 150 } }),
         );
         r.project_config_inline = Some(cfg);

@@ -17,7 +17,7 @@ use std::sync::Arc;
 #[path = "../../bcenc/tests/support/gen.rs"]
 mod gen;
 
-#[path = "support/pins.rs"]
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 use pins::Pins;

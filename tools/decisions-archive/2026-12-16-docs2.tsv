@@ -1,0 +1,7 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+NR5	NR		back	PB		partial	2026-12-16		goes: the GUI lock is stricter than validation for exact-255 data alpha (PB11: the lock asks the engine's own test)
+PA1	PA		back	PB		partial	2026-12-16		goes: BC3 stays where the lock greys BC1, naming a data alpha of exactly 255 (PB11)
+LX3	LX		back	NX		partial	2026-12-16		goes: mip_corpus.rs builds the corpora (removed in 3.6)
+NE2	NE		back	NX		partial	2026-12-16		goes: two harness copies that stay identical (3.6: one harness through #[path])
+HF10	HF		back	NX		partial	2026-12-16		goes: export_go (3.6: the wrapper is gone, export_go_with)
+FM¶- **One dropdown.**	FM		back	NX		partial	2026-12-16		goes: answer_undecided_row (3.6: decide)

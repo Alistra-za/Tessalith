@@ -191,7 +191,7 @@ const _: () = assert!(
 );
 
 #[cfg(test)]
-#[path = "../tests/support/pins.rs"]
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod test_pins;
 
 /// The radius of the radius search. `Max` starts with that radius-10 search and then runs the pair search

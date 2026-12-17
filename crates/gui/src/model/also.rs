@@ -545,6 +545,7 @@ mod tests {
             sets: vec![],
             folders: Default::default(),
             notes: vec![],
+            helper_lines: vec![],
             cancelled_after: None,
             error: phase.map(|p| (p, "plan broke".to_string(), 3)),
         }

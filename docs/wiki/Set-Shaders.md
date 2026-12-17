@@ -105,6 +105,7 @@ Open **Options** in Review to set the destination and folder names.
 - **The env `_m` needs a Meshes scan.** It is written only for sets whose meshes use the environment-map shader, which Tessalith learns from the scan.
 - **`_curves`, `_curvature` and `_cavity` maps** join their PBR set and shade the diffuse: a soft light with the curves map (0.5 = no change), then a multiply with the cavity map, both at [`curves_opacity`](Project-Config.md#export). They are read only here; a plain export reports them as `PACK-UNUSED-INPUT`.
 - **NIF edits follow the PBR folder**, so one mod folder holds the textures and the meshes.
+- **A Vanilla file encoded on its own stays** while a [re-run](Validation-and-Output.md#re-runs-and-if-changed) would keep it, instead of being replaced by a copy from the PBR folder. So the Vanilla folder can hold a file at a higher **Effort** than the PBR folder. [**Re-encode every output**](GUI-Review-and-Export.md#encoding-every-output-again) brings both to the same settings. <!-- D:PB3 -->
 
 ### The recipe
 

@@ -29,7 +29,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `LOSS-ALPHA-DATA` | blocking | Varying alpha would be discarded by `remove` or a format without alpha. Not raised for an explicit `alpha.policy = "remove"`, nor for a `pbr_normal` unless it is BC5 or RG8 with `alpha.policy = "data"` and the source has varying alpha. | Keep the alpha, choose `remove` explicitly, or acknowledge. |
+| `LOSS-ALPHA-DATA` | blocking | Alpha that isn't fully opaque would be discarded by `remove` or a format without alpha. With a `channels.swizzle`, the alpha it makes is the one judged, here and in the `FMT-…` alpha codes below, unless the policy is `remove`. Not raised for an explicit `alpha.policy = "remove"`, nor for a `pbr_normal` unless it is BC5 or RG8 with `alpha.policy = "data"` and varying alpha. | Keep the alpha, choose `remove` explicitly, or acknowledge. | <!-- D:PB1 -->
 | `LOSS-CLAMP-HDR` | warning | Float values outside 0 to 1 written to an LDR format are clamped. | Use an HDR format under `cs`, or accept. |
 | `LOSS-REENCODE` | warning | A compressed DDS is being re-encoded. | Use the source image. |
 

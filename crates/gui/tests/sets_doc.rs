@@ -1,5 +1,5 @@
 mod support;
-use sdc_gui::sets_doc::SetsDoc;
+use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
 
 fn doc(text: Option<&str>) -> (tempfile::TempDir, SetsDoc) {
@@ -674,13 +674,14 @@ fn xpmf_block_none_removes_it() {
 /// there and is left as it was.
 #[test]
 fn xpmf_shas_live_in_sidecar() {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     let shas = BTreeMap::from([(
         "SKSE/Plugins/XPMF/tessalith_a.json".to_string(),
         "00".to_string(),
     )]);
     let (d, mut s) = doc(Some("[[sets]]\nid = \"a/one\"\n"));
-    s.set_xpmf_shas(&shas).unwrap();
+    s.record_table(HashTable::Xpmf, &shas, &BTreeSet::new())
+        .unwrap();
     assert_eq!(s.xpmf_shas(), shas);
     let side: serde_json::Value =
         serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap();
@@ -695,7 +696,8 @@ fn xpmf_shas_live_in_sidecar() {
         shas,
         "read back on open"
     );
-    s.set_xpmf_shas(&BTreeMap::new()).unwrap();
+    s.record_table(HashTable::Xpmf, &BTreeMap::new(), &BTreeSet::new())
+        .unwrap();
     assert!(s.xpmf_shas().is_empty());
     assert!(
         !s.text().contains("xpmf_sha256"),
@@ -705,7 +707,8 @@ fn xpmf_shas_live_in_sidecar() {
     let (b, mut r) = doc(Some("[[sets]\nbroken"));
     assert!(r.read_only());
     r.set_xpmf("a/one", Some(map(json!({"name": "x"}))));
-    r.set_xpmf_shas(&shas).unwrap();
+    r.record_table(HashTable::Xpmf, &shas, &BTreeSet::new())
+        .unwrap();
     assert!(!r.is_dirty() && r.entries().is_empty(), "no edit");
     assert_eq!(r.xpmf_shas(), shas);
     assert!(r.sidecar_path().is_file());
@@ -722,11 +725,12 @@ fn xpmf_shas_live_in_sidecar() {
 /// does, reads back on open, survives undo, and a read-only document takes it there and is left as it was.
 #[test]
 fn cs_skin_shas_live_in_sidecar() {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     let shas = BTreeMap::from([("textures/x/a.csskin.json".to_string(), "00".to_string())]);
     let (d, mut s) = doc(Some("[[sets]]\nid = \"a/one\"\n"));
     let before = s.text();
-    s.set_cs_skin_shas(&shas).unwrap();
+    s.record_table(HashTable::CsSkin, &shas, &BTreeSet::new())
+        .unwrap();
     assert_eq!(s.cs_skin_shas(), shas);
     let side: serde_json::Value =
         serde_json::from_slice(&std::fs::read(s.sidecar_path()).unwrap()).unwrap();
@@ -744,7 +748,8 @@ fn cs_skin_shas_live_in_sidecar() {
     assert_ne!(s.text(), edited, "the edit is undone");
     assert_eq!(s.cs_skin_shas(), shas, "kept across undo");
     assert!(s.text().contains("cs_skin_sha256"), "{}", s.text());
-    s.set_cs_skin_shas(&BTreeMap::new()).unwrap();
+    s.record_table(HashTable::CsSkin, &BTreeMap::new(), &BTreeSet::new())
+        .unwrap();
     assert!(s.cs_skin_shas().is_empty());
     assert!(
         !s.text().contains("cs_skin_sha256"),
@@ -753,7 +758,8 @@ fn cs_skin_shas_live_in_sidecar() {
 
     let (b, mut r) = doc(Some("[[sets]\nbroken"));
     assert!(r.read_only());
-    r.set_cs_skin_shas(&shas).unwrap();
+    r.record_table(HashTable::CsSkin, &shas, &BTreeSet::new())
+        .unwrap();
     assert!(!r.is_dirty() && r.entries().is_empty(), "no edit");
     assert_eq!(r.cs_skin_shas(), shas);
     let text = std::fs::read_to_string(b.path().join("sdc-project.toml")).unwrap();

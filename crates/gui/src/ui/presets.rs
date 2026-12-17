@@ -269,12 +269,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Name");
             let mut id = pm.id();
-            let r = crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(&mut id)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
-                    .desired_width(180.0),
-            );
+            let r =
+                crate::look::text_box(ui, egui::TextEdit::singleline(&mut id).desired_width(180.0));
             if super::name_input(r, "Preset name")
                 .on_hover_text("The preset's id and file name: lower-case letters, digits and '-'")
                 .changed()
@@ -410,7 +406,6 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
             let r = crate::look::text_box(
                 ui,
                 egui::TextEdit::multiline(&mut text)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
                     .code_editor()
                     .interactive(false)
                     .desired_width(f32::INFINITY),
@@ -983,10 +978,7 @@ fn tick_row(
     let mut v = (t.get)(p);
     let lock = field_lock(pm.target, p, t.field);
     let r = ui.add_enabled(lock.is_none(), egui::Checkbox::new(&mut v, ""));
-    let r = match lock {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r.on_hover_text(t.hover),
-    };
+    let r = super::off_or_tip(r, lock, t.hover);
     // The box has no text of its own, so name it for AccessKit.
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), v, t.label));
     if r.changed() {
@@ -1137,9 +1129,7 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
         let l = ui.label("New alias _");
         crate::look::text_box(
             ui,
-            egui::TextEdit::singleline(&mut text)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
-                .desired_width(120.0),
+            egui::TextEdit::singleline(&mut text).desired_width(120.0),
         )
         .labelled_by(l.id);
         canon_combo(ui, st, "alias", &own, &mut canon);

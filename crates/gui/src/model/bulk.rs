@@ -589,7 +589,7 @@ fn skip_of(
     op: Option<&BulkOp>,
     slot_locked: Option<&str>,
     target: Target,
-    facts: Option<Facts>,
+    facts: Option<Facts<'_>>,
 ) -> Option<String> {
     if let Some(why) = slot_locked {
         return Some(why.into());
@@ -655,16 +655,16 @@ fn skip_of(
                 return Some(NOT_ALLOWED.into());
             }
             // Note NC5: a format the source cannot take (FMT-BC6H-SOURCE), or BC6H with no facts yet (P5).
-            let alpha = facts.as_ref().map(|f| f.1);
-            // Note NR5: a landscape diffuse takes BC1 only with its alpha removed or absent.
+            let analysis = facts.map(|f| f.1);
+            // Note NR5: a landscape diffuse takes BC1 only where its written alpha is gone; `job` is the projected one.
             if let Some(why) = format_option_lock(
                 target,
                 job.profile.subtype,
                 facts.as_ref().map(|f| &f.0),
-                alpha,
+                analysis.map(|a| a.alpha),
                 e.0,
             )
-            .or_else(|| landscape_bc1_lock(&job.profile, alpha, e.0).map(Into::into))
+            .or_else(|| landscape_bc1_lock(job, analysis, e.0).map(Into::into))
             {
                 return Some(why);
             }
@@ -683,12 +683,12 @@ fn refuse_refused(plan: &mut [(String, Change)], refused: &[(String, String)], f
 }
 
 /// A texture's source facts and alpha content, the inputs of `fields::format_option_lock`.
-type Facts = (engine::image::SourceInfo, engine::presets::AlphaContent);
+type Facts<'a> = (engine::image::SourceInfo, &'a engine::analyse::Analysis);
 
 /// Texture `k`'s facts, `None` until a plan has read its source (or for a derived job).
-fn facts_of(m: &AppModel, k: &str) -> Option<Facts> {
+fn facts_of<'a>(m: &'a AppModel, k: &str) -> Option<Facts<'a>> {
     let i = m.item(k)?;
-    Some((i.source?, i.analysis.as_ref()?.alpha))
+    Some((i.source?, i.analysis.as_deref()?))
 }
 
 /// Texture `k`'s own value of the row `f`, as the row writes it: a weighting row reads `"perceptual"` from its other
@@ -1233,7 +1233,7 @@ fn views_by_key(
 }
 
 /// "1 texture", "3 textures".
-fn textures(n: usize) -> String {
+pub(super) fn textures(n: usize) -> String {
     format!("{n} texture{}", if n == 1 { "" } else { "s" })
 }
 
@@ -1248,7 +1248,7 @@ fn verdict_beside(
     i: usize,
     n: usize,
     job: &ResolvedJob,
-    facts: Option<Facts>,
+    facts: Option<Facts<'_>>,
 ) -> Option<String> {
     let (f, v, _) = &writes[i];
     let landed: Vec<(&str, &Value)> = writes
@@ -1557,6 +1557,29 @@ impl AppModel {
         self.dialog = Some(Dialog::CopySettings { from, to, fields });
     }
 
+    /// Turns each Write cell of a field `is_field` accepts into the Skip `verdict_beside` names, judging it beside the
+    /// copy's other writes on that texture.
+    ///
+    /// A texture in a locked slot has no Write cell to judge: `plan_bulk_edit` skips all its cells, and the retry loop
+    /// in `apply_copy_settings` keeps its locked filter so it never turns one back into Write. Do not remove that
+    /// filter.
+    fn rejudge(&self, writes: &mut [CopyWrite], to: &[String], is_field: impl Fn(&str) -> bool) {
+        for (n, k) in to.iter().enumerate() {
+            let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
+                continue;
+            };
+            for i in 0..writes.len() {
+                if !is_field(&writes[i].0) || writes[i].2[n].1 != Change::Write {
+                    continue;
+                }
+                if let Some(why) = verdict_beside(self.target, writes, i, n, job, facts_of(self, k))
+                {
+                    writes[i].2[n].1 = Change::Skip(why);
+                }
+            }
+        }
+    }
+
     /// F3a D4: write each of `fields`, valued as in `from`'s `[files]` entry, to every texture of `to` it applies
     /// to, as one step (Note Z5).
     pub fn apply_copy_settings(&mut self, from: &str, to: &[String], fields: &[String]) {
@@ -1597,25 +1620,7 @@ impl AppModel {
         // (the copied Texture type above all), before the retries below read it as written: one the copied type
         // refuses (BC6H onto an 8-bit sky made a diffuse) is skipped with that reason, not reported as written and then
         // refused by `set_format`.
-        for (n, k) in to.iter().enumerate() {
-            let Some(job) = self
-                .item(k)
-                .and_then(|i| i.job.as_ref())
-                .filter(|_| !locked.contains_key(k))
-            else {
-                continue;
-            };
-            for i in 0..writes.len() {
-                if writes[i].0 != "format" || writes[i].2[n].1 != Change::Write {
-                    continue;
-                }
-                if let Some(why) =
-                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
-                {
-                    writes[i].2[n].1 = Change::Skip(why);
-                }
-            }
-        }
+        self.rejudge(&mut writes, to, |f| f == "format");
         // Note HS8: a skipped field is planned again against the target as the copy's written fields leave it.
         // A pass only flips Skip to Write, never back, so the loop ends. Note NC5: a field still skipped takes the
         // reason of that projection, so a format the copied type would take but the source cannot names the source.
@@ -1672,23 +1677,9 @@ impl AppModel {
         }
         // Notes NF4, NH6: a copied format can change whether 1-bit alpha applies and whether it locks Channel
         // weighting. Check both against the projected destination even if the first plan let them through.
-        for (n, k) in to.iter().enumerate() {
-            let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
-                continue;
-            };
-            for i in 0..writes.len() {
-                if !matches!(writes[i].0.as_str(), BC1_WEIGHTING | "encoder.bc1_alpha")
-                    || writes[i].2[n].1 != Change::Write
-                {
-                    continue;
-                }
-                if let Some(why) =
-                    verdict_beside(self.target, &writes, i, n, job, facts_of(self, k))
-                {
-                    writes[i].2[n].1 = Change::Skip(why);
-                }
-            }
-        }
+        self.rejudge(&mut writes, to, |f| {
+            matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
+        });
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.

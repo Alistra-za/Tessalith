@@ -64,15 +64,9 @@ fn request(d: &TempDir, edits: Vec<SetEdit>, sets: &[&str]) -> BatchRequest {
     r
 }
 
-fn plan_req(r: BatchRequest) -> (Plan, Vec<EngineEvent>) {
-    let sink = Arc::new(VecSink::default());
-    let rep = Reporter::new(sink.clone(), "t");
-    let p = Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap();
-    (p, sink.take())
-}
+#[path = "common/plan_events.rs"]
+mod plan_events;
+use plan_events::plan_events as plan_req;
 
 fn plan(d: &TempDir, edits: Vec<SetEdit>) -> Plan {
     plan_req(request(d, edits, &[])).0

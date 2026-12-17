@@ -1395,7 +1395,7 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
 #[test]
 fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
     use engine::presets::AlphaContent;
-    use sdc_gui::model::fields::{landscape_bc1_lock, texture_encodings};
+    use sdc_gui::model::fields::texture_encodings;
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let item = m.item("landscape/rock01.png").unwrap();
@@ -1418,6 +1418,7 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
         (Data, Some(&varying), None, false, true),
         (Data, None, None, false, true),
         (Data, Some(none), Some("rgbr"), false, true),
+        (Data, Some(&varying), Some("rgb1"), true, false),
         (Cutout, Some(&varying), None, true, true),
         (Blend, Some(&varying), None, true, true),
         (CutoutBlend, Some(&varying), None, true, true),
@@ -1447,12 +1448,10 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
                 };
                 let bc7 = allowed.iter().find(|p| p.0 == Format::Bc7).unwrap();
                 (job.profile.format, job.profile.color.tag) = *bc7;
-                let alpha = analysis.map(|a| a.alpha);
                 // The empty alpha of a complex material is written as 0, which BC1 cannot store.
                 let zero = st == Subtype::ComplexMaterial && policy == Data;
-                // A landscape's alpha of exactly 255 keeps the grey BC1 and its reason, so BC3 stays to be picked.
-                let locked = landscape_bc1_lock(&job.profile, alpha, Format::Bc1).is_some();
-                let want = (bc1 && !zero, bc3 || zero || (bc1 && locked));
+                // The columns are fixed values, landscape diffuse included: the lock is pinned in `landscape_bc1.rs`.
+                let want = (bc1 && !zero, bc3 || zero);
                 let got = (offered(&job, Format::Bc1), offered(&job, Format::Bc3));
                 assert_eq!(got, want, "{at}");
                 for f in [Format::Bc1, Format::Bc3] {

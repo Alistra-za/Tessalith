@@ -43,13 +43,9 @@ fn request(dir: &Path, target: Target) -> BatchRequest {
     req
 }
 
-fn plan_req(req: BatchRequest) -> Plan {
-    let rep = Reporter::new(Arc::new(VecSink::default()), "unknown-suffix");
-    Engine::new()
-        .unwrap()
-        .plan(req, &rep, &CancelToken::default())
-        .unwrap()
-}
+#[path = "common/plan_req.rs"]
+mod plan_req;
+use plan_req::plan_req;
 
 fn plan(dir: &Path) -> Plan {
     plan_req(request(dir, Target::Cs))

@@ -210,7 +210,7 @@ pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInp
 mod tests {
     use super::*;
     use crate::ops::preprocess;
-    use crate::presets::PresetRegistry;
+    use crate::test_support::profile;
 
     #[test]
     fn clamp_half_matches_the_documented_range() {
@@ -218,13 +218,6 @@ mod tests {
         assert_eq!(clamp_half(f32::NAN), 0.0);
         assert_eq!(clamp_half(1e9), 65504.0);
         assert_eq!(clamp_half(1.5), 1.5);
-    }
-
-    fn profile(st: Subtype) -> Profile {
-        PresetRegistry::builtin()
-            .unwrap()
-            .profile("cs-quality", Target::Cs, st)
-            .unwrap()
     }
 
     fn work(px: [f32; 4], domain: Domain, alpha_present: bool) -> Work {

@@ -11,8 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-// The engine's pin harness; `test_dir` resolves against this crate, so the pins are under `tests/pins`.
-#[path = "../../engine/tests/support/pins.rs"]
+// bcenc's pin harness; `test_dir` resolves against this crate, so the pins are under `tests/pins`.
+#[path = "../../bcenc/tests/support/pins.rs"]
 mod pins;
 
 /// One test's sandbox: `in/textures/a/` (inputs), `out/` (outputs) and `appdata/` (the user config home).
@@ -1212,6 +1212,62 @@ fn helper_keys_in_sdc_toml_match_the_gui() {
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
     e.run(plan, &rep, &CancelToken::default()).unwrap();
     assert_eq!(read_all(&fx.p("out")), read_all(&fx.p("out2")));
+}
+
+/// `x.png` and a helper `x_mask.png` whose `helper.fills` is `fills` (a TOML array body), under `extra` of `sdc.toml`.
+fn helper_fixture(fills: &str, extra: &str) -> Fx {
+    let fx = Fx::new();
+    fx.rgb("x.png");
+    ImageBuffer::from_fn(32, 32, |x, _| image::Luma([(x * 8) as u8]))
+        .save(fx.p("in/textures/a/x_mask.png"))
+        .unwrap();
+    fx.project_config(&format!(
+        "{extra}[files.\"textures/a/x_mask\"]\nhelper.role = \"opacity\"\nhelper.fills = [{fills}]\n"
+    ));
+    fx
+}
+
+const FILL_SETS: [&str; 4] = [
+    "--set",
+    "file:**/x.png.subtype=diffuse",
+    "--set",
+    "alpha.policy=blend",
+];
+
+/// Note NW4: a hand-set fill target that got no job while the helper fills another says why on stderr, in a plain
+/// convert and in an Also export, and stdout gains no line. A helper that fills nothing has its own
+/// PACK-UNUSED-INPUT line already, so it gets no second one; a target listed twice that lands says nothing (t4-r1 m2).
+#[test]
+fn a_hand_set_fill_that_cannot_land_says_why_on_stderr() {
+    // The diffuse's alpha lands; no `_n` is planned, so `n.a` has no job.
+    for also in [false, true] {
+        let fx = helper_fixture("\"diffuse.a\", \"n.a\"", if also { ALSO_ALL } else { "" });
+        let o = fx.convert(&FILL_SETS);
+        let err = text(&o.stderr);
+        let lines: Vec<&str> = err.lines().filter(|l| l.contains("not filled")).collect();
+        assert_eq!(lines.len(), 1, "also={also}: {err}");
+        assert!(
+            lines[0].starts_with("helper x_mask.png: n.a not filled: ") && lines[0].contains("_n"),
+            "{}",
+            lines[0]
+        );
+        assert!(!text(&o.stdout).contains("not filled"), "stdout stays JSON");
+    }
+    let fx = helper_fixture("\"n.a\"", "");
+    let err = text(&fx.convert(&FILL_SETS).stderr);
+    assert!(
+        err.contains("PACK-UNUSED-INPUT") && !err.contains("not filled"),
+        "{err}"
+    );
+    // Listed twice, and landing: no line.
+    let fx = helper_fixture("\"diffuse.a\", \"diffuse.a\"", "");
+    let o = fx.convert(&FILL_SETS);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert!(
+        !text(&o.stderr).contains("not filled"),
+        "{}",
+        text(&o.stderr)
+    );
 }
 
 #[test]

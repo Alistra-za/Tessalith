@@ -47,9 +47,7 @@ pub fn color_field(ui: &mut egui::Ui, id: egui::Id, name: &str, rgb: [u8; 3]) ->
     let r = super::name_input(
         crate::look::text_box(
             ui,
-            egui::TextEdit::singleline(&mut text)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
-                .desired_width(64.0),
+            egui::TextEdit::singleline(&mut text).desired_width(64.0),
         ),
         &format!("{name} hex colour"),
     );

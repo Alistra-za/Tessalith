@@ -4,8 +4,8 @@
 use eframe::egui;
 
 /// 0.36.2's TextEdit margin (`R\egui-0.36.2\src\widgets\text_edit\builder.rs:136`). 0.37 takes `button_padding`
-/// instead, which is 2 pt short under the pinned (4, 1). Every `TextEdit` in `ui` sets it, or a frame of its own
-/// (`look::tests::every_text_edit_carries_the_036_margin`).
+/// instead, which is 2 pt short under the pinned (4, 1). `text_box` sets it; a `TextEdit` added another way sets it
+/// itself, or has a frame of its own (`look::tests::every_text_edit_carries_the_036_margin`).
 pub const TEXT_EDIT_MARGIN: egui::Margin = egui::Margin::symmetric(4, 2);
 
 /// Horizontal gap that keeps the narrow project header on one row at 1055 px.
@@ -32,10 +32,10 @@ pub fn pin_036_style(style: &mut egui::Style) {
 pub(crate) const LIGHT_DISABLED_ALPHA: f32 = 0.85;
 
 /// A text edit whose box has an edge in the light theme, where the theme's `inactive.bg_stroke` is none and a button
-/// reads the same stroke (Note NS3, from IN20). Every `TextEdit` in `ui` goes through it
-/// (`look::tests::every_text_edit_carries_the_036_margin`).
+/// reads the same stroke (Note NS3, from IN20), and with the 0.36.2 margin (`TEXT_EDIT_MARGIN`). Every `TextEdit` in
+/// `ui` goes through it (`look::tests::every_text_edit_carries_the_036_margin`).
 pub(crate) fn text_box(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
-    let r = ui.add(edit);
+    let r = ui.add(edit.margin(TEXT_EDIT_MARGIN));
     text_box_edge(ui, &r);
     r
 }
@@ -762,6 +762,39 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// `text_box` sets the 0.36.2 margin itself: a bare `TextEdit` through it is as tall as one that carries the
+    /// margin, and 2 pt taller than the same edit through `ui.add` under the pinned button padding.
+    #[test]
+    fn text_box_sets_the_036_margin_on_a_bare_text_edit() {
+        let ctx = context(crate::fonts::install_system_fonts);
+        let (mut a, mut b, mut c) = (String::from("x"), String::from("x"), String::from("x"));
+        let mut h = [0.0_f32; 3];
+        // Under another name, so the margin scan does not take the deliberately bare edit for a site.
+        use egui::TextEdit as Edit;
+        for _ in 0..4 {
+            run(&ctx, screen(), |ui| {
+                h[0] = text_box(ui, Edit::singleline(&mut a)).rect.height();
+                h[1] = ui
+                    .add(Edit::singleline(&mut b).margin(TEXT_EDIT_MARGIN))
+                    .rect
+                    .height();
+                h[2] = ui.add(Edit::singleline(&mut c)).rect.height();
+            });
+        }
+        assert!(
+            near(h[0], h[1]),
+            "text_box {} against the margin {}",
+            h[0],
+            h[1]
+        );
+        assert!(
+            near(h[0], h[2] + 2.0),
+            "text_box {} against the bare edit {}",
+            h[0],
+            h[2]
+        );
+    }
+
     #[test]
     fn every_text_edit_carries_the_036_margin() {
         // `TextEdit::singleline` / `multiline` take 0.37's `button_padding` margin unless `.margin(..)` is set
@@ -815,17 +848,33 @@ mod tests {
                     // exemption is counted, so a second framed box there, or the box gone, fails below.
                     let own_frame = f.ends_with("ui/input_name.rs")
                         && calls.iter().any(|(name, _)| name == "frame");
+                    // `text_box` sets the margin itself (checked below), so a box added through it needs none here.
                     if margin.is_some_and(|(_, arg)| arg.contains("TEXT_EDIT_MARGIN")) {
                         through += 1;
                     } else if own_frame {
                         through += 1;
                         exempt.push(line(at));
+                    } else if through_text_box {
+                        through += 1;
                     } else {
                         bare.push(line(at));
                     }
                 }
             }
         }
+        let look = std::fs::read_to_string(
+            src_rs_files()
+                .iter()
+                .find(|f| is_file(f, "look.rs"))
+                .unwrap(),
+        )
+        .unwrap();
+        let text_box_fn = &look[look.find("fn text_box(").unwrap()..];
+        let text_box_fn = &text_box_fn[..text_box_fn.find("\n}").unwrap()];
+        assert!(
+            text_box_fn.contains(".margin(TEXT_EDIT_MARGIN)"),
+            "`text_box` no longer sets the margin: {text_box_fn}"
+        );
         assert!(
             through >= 30,
             "the scan found {through} TextEdits with the margin"

@@ -18,7 +18,7 @@ use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{
     bc6h_max_older, encode_version, output_key, output_record, profile_sha256, recorded_route,
-    recorded_sources, sha256_file, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
+    recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
     ManifestEntry, PresetRef, RecordedRoute, BC1_ENCODE_ID,
 };
 use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
@@ -1292,10 +1292,6 @@ fn thread_pool(jobs: usize) -> Result<rayon::ThreadPool, EngineError> {
         .build()
         .inspect(|pool| profile::note_pool_threads(pool.current_num_threads()))
         .map_err(|e| EngineError::Fatal(format!("thread pool: {e}")))
-}
-
-fn slash(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
 }
 
 /// The preset named by the request, then the project, then the user config.
@@ -4384,6 +4380,9 @@ impl Engine {
                             let dir = r
                                 .rsplit_once('/')
                                 .map_or(String::new(), |(d, _)| format!("{d}/"));
+                            // The output's file name too, in the first source's extension (`virtual_input_as`).
+                            let ext = Path::new(&r).extension().and_then(|e| e.to_str());
+                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                             rels.push(format!("{dir}{stem}"));
                         }
                     }

@@ -6,8 +6,8 @@ use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
 use super::sets::{
     entry_of, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot, member_output_key,
-    missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of, slot_string,
-    DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT, READ_ONLY,
+    missing_map_slot, projected_slot, renamed_output, slot_of, slot_string, DefaultOutputs,
+    SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT, READ_ONLY,
 };
 use super::target_mod::{FileBase, MeshPath};
 use super::AppModel;
@@ -160,15 +160,7 @@ fn member_write(
         (None, None) => return None,
     };
     let rel = record_rel(root, &item.key, &path)?;
-    let k = if item.kind == ItemKind::Packed {
-        OutputKey::Packed {
-            set: v.id.clone(),
-            suffix: recipe_suffix(item)?,
-        }
-    } else {
-        OutputKey::File(item.key.clone())
-    };
-    Some((k, path, rel))
+    Some((member_output_key(v, item)?, path, rel))
 }
 
 /// `record_entries` without the owners: the explicit paths `engine_inputs` sends.

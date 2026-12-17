@@ -33,9 +33,9 @@ pub enum RowPick {
 
 pub fn apply(model: &mut AppModel, pick: RowPick) {
     match pick {
-        RowPick::Select(k) => model.select_item(&k),
-        RowPick::Decide(k, st) => model.decide_undecided_row(&k, st),
-        RowPick::Answer(k, a) => model.answer_undecided_row(&k, a),
+        RowPick::Select(k) => model.select_clicked(&k),
+        RowPick::Decide(k, st) => model.decide(&k, Answer::Subtype(st)),
+        RowPick::Answer(k, a) => model.decide(&k, a),
     }
 }
 
@@ -266,6 +266,9 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         Some(rel) => format!("{NOT_CHOSEN_ROOT}\\{}", rel.display()),
         None => l.path.display().to_string(),
     };
+    if l.approved {
+        return format!("{path}: edited outside Tessalith; will be overwritten, as you chose");
+    }
     match (l.state, l.kind) {
         (DiskState::New, _) => format!("{path}: will be written"),
         (DiskState::Ours, _) => format!("{path}: will be replaced (written by Tessalith)"),
@@ -352,6 +355,25 @@ fn a_missing_footer_row_draws_an_empty_heading() {
     );
 }
 
+/// Note LY9: an edited JSON the export's approval names reads as an overwrite for every kind, an unapproved one as kept.
+#[cfg(test)]
+#[test]
+fn an_approved_edited_json_says_it_will_be_overwritten() {
+    let line = |kind, approved| JsonLine {
+        kind,
+        path: "x.json".into(),
+        state: DiskState::Edited,
+        approved,
+    };
+    for kind in [JsonKind::PgPatcher, JsonKind::Xpmf] {
+        assert_eq!(
+            json_line_text(&line(kind, true), None),
+            "x.json: edited outside Tessalith; will be overwritten, as you chose"
+        );
+        assert!(!json_line_text(&line(kind, false), None).contains("overwritten"));
+    }
+}
+
 /// Index the cached groups directly so scrolling to the end of a large project lays out only visible paths.
 fn output_row(w: &ReviewWrites, mut index: usize) -> Footer<'_> {
     if !w.outputs.is_empty() {
@@ -402,13 +424,7 @@ fn also_widths(ui: &egui::Ui, w: &Arc<ReviewWrites>, font: &egui::FontId) -> Arc
             return widths;
         }
     }
-    let color = ui.visuals().text_color();
-    let width = |s: &str| {
-        ui.painter()
-            .layout_no_wrap(s.to_string(), font.clone(), color)
-            .size()
-            .x
-    };
+    let width = |s: &str| super::text_width(ui, s, font);
     let widths: Arc<Vec<f32>> = Arc::new(
         w.labels
             .iter()
@@ -522,7 +538,6 @@ fn name_field(
     let r = crate::look::text_box(
         ui,
         egui::TextEdit::singleline(&mut t)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)
             .desired_width(f32::INFINITY),
     );

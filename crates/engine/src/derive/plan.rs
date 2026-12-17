@@ -13,6 +13,7 @@ use crate::config::AlphaPolicy;
 use crate::discover::InputFile;
 use crate::group::TextureSet;
 use crate::image::SourceInfo;
+use crate::manifest::slash;
 use crate::pack::assemble::{check_file_sizes, PackError};
 use crate::pack::plan::{
     recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as,
@@ -53,10 +54,6 @@ pub struct DerivePlan {
     pub picks: BTreeMap<String, ShaderPick>,
     /// The vanilla set key of each removed member's job or skip, for [`report_unread`]'s skips.
     pub member_sets: BTreeMap<PathBuf, String>,
-}
-
-fn slash(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
 }
 
 fn name(p: &Path) -> String {
