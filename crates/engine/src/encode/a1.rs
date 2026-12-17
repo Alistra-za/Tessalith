@@ -97,7 +97,7 @@ fn landscape_normal(row: A1Row, game_path: &str) -> bool {
 /// Notes PC4, PC6: the signed partition estimate is measured at Max on `rmaos`, generic data and the complex `_m` with
 /// data in alpha, and on opaque `rmaos` and generic data. `skin_rfaos` and the opaque `_m` take it on the same estimate,
 /// unmeasured. The kernel takes it only in a linear encode with equal R, G and B weights. An RDO level keeps the stock
-/// route, as Note NR2 has it for `Nm`.
+/// route, as Note NR2 has it for `Nm` (the complex `_m` has no RDO class, so `encoder.rdo` leaves it signed).
 fn signed(job: &ResolvedJob, effort: Effort) -> bool {
     let p = &job.profile;
     p.format == Format::Bc7

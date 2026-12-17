@@ -406,7 +406,7 @@ fn the_written_manifest_carries_the_encoder_names() {
 }
 
 /// Note NL4: an admitted A1 route writes `bc7e-r1-nm`; each `pdm` sub-type (A1-C14) as BC7 writes `bc7e-r1-pdm`, and
-/// an opaque data map at Max `bc7e-r2-pdm` (Note PC4); a BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
+/// a data map at Max whose alpha is opaque or holds data `bc7e-r2-pdm` (Notes PC4, PC6); a BC7 complex grass (data in alpha, not a member) and a BC1 `rmaos` write `bc7e-r1-std`.
 #[test]
 fn the_written_bc7e_fixes_name_follows_the_route() {
     let fixes = |name: &str, img, fields: &[&str], want_format: Format| {
@@ -457,6 +457,26 @@ fn the_written_bc7e_fixes_name_follows_the_route() {
         ),
         "bc7e-r2-pdm"
     );
+    for (name, subtype) in [
+        ("data_alpha.png", "subtype=generic_data"),
+        ("skin_rfaos_max.png", "subtype=skin_rfaos"),
+    ] {
+        assert_eq!(
+            fixes(
+                name,
+                rgba64(),
+                &[
+                    subtype,
+                    "alpha.policy=data",
+                    "encoder.effort=max",
+                    "format=bc7"
+                ],
+                Format::Bc7
+            ),
+            "bc7e-r2-pdm",
+            "{name}"
+        );
+    }
     assert_eq!(
         fixes(
             "grass.png",

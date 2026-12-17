@@ -2593,8 +2593,8 @@ fn the_bulk_reach_follows_the_partial_plan_and_the_full_plan_each_alone() {
 }
 
 /// Note PC4, PC6 and the fast re-plan's rule (CODING_STANDARDS B3b): turning the data in a Max `rmaos`'s alpha into a
-/// cutout takes the signed route off it, and removing the alpha of a cutout gives it the route (the opaque claim), and
-/// the open preview's encode goes stale either way, after the partial plan on its own and after the full plan on its
+/// cutout takes the signed route off it, and removing the alpha of a cutout, or turning it into data, gives it the route
+/// (the opaque claim, the data fact), and the open preview's encode goes stale either way, after the partial plan on its own and after the full plan on its
 /// own. Catches a plan that keeps the facts of the plan before, or leaves the open preview as it was.
 #[test]
 fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
@@ -2608,28 +2608,15 @@ fn the_signed_route_follows_the_partial_plan_and_the_full_plan_each_alone() {
             matches!(m.preview.encoded, EncodedState::Stale(_)),
         )
     };
-    for (partial_first, before, after) in [
-        (
-            true,
-            ("data", Bc7Route::PdmSigned),
-            ("cutout", Bc7Route::Pdm),
-        ),
-        (
-            false,
-            ("data", Bc7Route::PdmSigned),
-            ("cutout", Bc7Route::Pdm),
-        ),
-        (
-            true,
-            ("cutout", Bc7Route::Pdm),
-            ("remove", Bc7Route::PdmSigned),
-        ),
-        (
-            false,
-            ("cutout", Bc7Route::Pdm),
-            ("remove", Bc7Route::PdmSigned),
-        ),
-    ] {
+    let flows = [
+        (("data", Bc7Route::PdmSigned), ("cutout", Bc7Route::Pdm)),
+        (("cutout", Bc7Route::Pdm), ("remove", Bc7Route::PdmSigned)),
+        (("cutout", Bc7Route::Pdm), ("data", Bc7Route::PdmSigned)),
+    ];
+    for (partial_first, (before, after)) in [true, false]
+        .into_iter()
+        .flat_map(|p| flows.map(|f| (p, f)))
+    {
         let d = tempfile::tempdir().unwrap();
         let root = mod_folder(d.path());
         image::RgbaImage::from_fn(64, 64, |x, y| {

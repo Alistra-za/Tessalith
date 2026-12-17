@@ -3168,3 +3168,68 @@ fn a_pick_that_reads_blue_another_way_reloads_the_scene() {
         }
     );
 }
+
+/// Note PC6: the set preview encodes each member with the engine's route, so a set-level edit that flips a member's
+/// `data_alpha` moves the shown bytes: a Max `_rmaos` with a varying alpha takes the signed estimate as data and the
+/// stock one as a cutout, and goes back. Catches a member encode that keeps the route of the job before the edit.
+#[test]
+fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
+    use engine::encode::{route, Bc7Route};
+    use serde_json::json;
+    const RM: &str = "test/wall_rmaos.png";
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("textures/test");
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbImage::from_fn(64, 64, |_, _| image::Rgb([90, 90, 90]))
+        .save(dir.join("wall.png"))
+        .unwrap();
+    // Two opposed lines in R and G, and an alpha that varies.
+    image::RgbaImage::from_fn(64, 64, |x, y| {
+        let k = (7 * x + 5 * y) % 16;
+        let [r, g, b] = if (x + 2 * y) % 10 < 5 {
+            [20 + 8 * k, 170 - 8 * k, 60]
+        } else {
+            [110 + 8 * k, 250 - 8 * k, 150 + 2 * k]
+        };
+        image::Rgba([
+            r as u8,
+            g as u8,
+            b as u8,
+            (40 + (3 * x + 2 * y) % 180) as u8,
+        ])
+    })
+    .save(dir.join("wall_rmaos.png"))
+    .unwrap();
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_shader("test/wall", Some(engine::shader::Shader::Pbr));
+    for (field, value) in [
+        ("subtype", "rmaos"),
+        ("encoder.effort", "max"),
+        ("alpha.policy", "data"),
+    ] {
+        m.set_field(RM, field, json!(value));
+    }
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let shown = |m: &AppModel| {
+        let job = m.item(RM).unwrap().job.clone().unwrap();
+        let (v, e) = rock_named(m, "test/wall");
+        let mut enc = Encoder::new(DEFAULT_CAP);
+        enc.sync(m, member_slots(m, &v, Some(&e)), Instant::now(), true);
+        settle(&mut enc, m);
+        let st = &enc.members[&SlotKind::Rmaos].state;
+        let EncState::Fresh(out) = st else {
+            panic!("{st:?}")
+        };
+        (route(&job), engine::dds::read_dds(&out.dds).unwrap().data)
+    };
+    let (r0, data) = shown(&m);
+    assert_eq!(r0, Bc7Route::PdmSigned, "data");
+    m.set_field(RM, "alpha.policy", json!("cutout"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let (r1, cutout) = shown(&m);
+    assert_eq!(r1, Bc7Route::Pdm, "cutout");
+    assert_ne!(cutout, data, "the shown bytes follow the route");
+    m.set_field(RM, "alpha.policy", json!("data"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(shown(&m), (Bc7Route::PdmSigned, data), "and back");
+}

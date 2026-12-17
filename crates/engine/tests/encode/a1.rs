@@ -1272,9 +1272,11 @@ fn everything_else_keeps_its_encode() {
     // The normals, with data in alpha too: only `normal` is stock, and the weighted routes stay weighted.
     let normal = |p: &Path| fixture("coat_normal").save(p).unwrap();
     let c = at_max("textures/a/x_n.png", &normal, &["subtype=normal", KEEP]);
+    assert!(c.job.data_alpha, "premise: data in alpha");
     assert_kept("normal with data alpha", &c, Data, "bc7e-r1-std");
     for subtype in ["subtype=pbr_normal", "subtype=coat_normal"] {
         let c = at_max("textures/a/x_n.png", &normal, &[subtype, KEEP]);
+        assert!(c.job.data_alpha, "premise: data in alpha, {subtype}");
         assert_weighted(&format!("{subtype} with data alpha"), &c);
     }
     let c = at_max(
@@ -1621,9 +1623,11 @@ fn rdo_reference(c: &Converted) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// Guard (Note PC4, Note NR2): a job with an RDO level keeps today's route, in the preview that skips the RDO step and in
-/// the export, which writes the stock encode after the RDO search. Mutations: drop the RDO condition of `signed`; skip
-/// the RDO step for these maps.
+/// Guard (Notes PC4, PC6, NR2): `rmaos`, generic data and `skin_rfaos` with an RDO level keep today's route, opaque or with
+/// data in alpha: the preview that skips the RDO step writes the stock encode, and the export of an opaque map the RDO
+/// search's result (the data rows check the name and the preview only). The complex `_m` has no RDO class, so
+/// `encoder.rdo` does nothing and it stays signed. Mutations: drop the RDO condition of `signed`; skip the RDO step
+/// for these maps.
 #[test]
 fn an_rdo_level_keeps_the_stock_estimate() {
     // The complex `_m` has no RDO class (exact-zero alpha guard), so no level reaches it.

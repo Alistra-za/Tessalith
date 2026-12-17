@@ -1774,6 +1774,9 @@ fn old_max_files_wait_for_ev(build: impl Fn(&Path), extra: &[&str]) {
     let sp = sp_for(pbr.parent().unwrap());
     let state = || [&pbr, &van].map(|f| (std::fs::read(f.join(CUP)).unwrap(), record(f, CUP).raw));
     let today = state().map(|(bytes, _)| bytes);
+    for (_, raw) in state() {
+        assert_eq!(raw["encoders"]["bc7e_fixes"], "bc7e-r2-pdm", "premise");
+    }
     for folder in [&pbr, &van] {
         as_3_5_0_wrote(folder);
     }
