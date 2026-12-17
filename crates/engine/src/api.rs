@@ -3982,6 +3982,7 @@ impl Engine {
                 };
                 // The retry limit pairs the job with a later analysis than the one it was resolved on.
                 job.opaque_alpha = crate::policy::alpha_surely_opaque(&job.profile, &a);
+                job.data_alpha = crate::policy::alpha_is_data(&job.profile, &a);
                 drop(admitted);
                 // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
                 if job.profile.subtype == Subtype::Cubemap {
@@ -6169,6 +6170,7 @@ mod tests {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         }
     }
@@ -6441,6 +6443,7 @@ mod tests {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         };
         let texels = 48 * 40;
@@ -8709,6 +8712,7 @@ mod tests {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         };
         assert_eq!(job0.profile.format, Format::Bc7);
@@ -9461,6 +9465,7 @@ mod tests {
                 read_by_non_pbr: false,
                 hdr_source: false,
                 opaque_alpha: false,
+                data_alpha: false,
                 offer: Default::default(),
             });
         }
@@ -9715,6 +9720,7 @@ mod tests {
                 read_by_non_pbr: false,
                 hdr_source: false,
                 opaque_alpha: false,
+                data_alpha: false,
                 offer: Default::default(),
             });
         }
@@ -9808,6 +9814,7 @@ mod tests {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         };
         std::fs::write(&job.output, b"dds").unwrap();

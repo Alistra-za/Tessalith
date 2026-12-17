@@ -82,6 +82,7 @@ fn fx(target: Target, members: &[(&str, Kind)]) -> Fx {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         });
         out.facts.insert(

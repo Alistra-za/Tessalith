@@ -94,6 +94,7 @@ fn plan_with(
         read_by_non_pbr: false,
         hdr_source: false,
         opaque_alpha: false,
+        data_alpha: false,
         offer: Default::default(),
     };
     Plan {

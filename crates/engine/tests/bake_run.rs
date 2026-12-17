@@ -82,6 +82,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         read_by_non_pbr: false,
         hdr_source: false,
         opaque_alpha: false,
+        data_alpha: false,
         offer: Default::default(),
     };
     Plan {

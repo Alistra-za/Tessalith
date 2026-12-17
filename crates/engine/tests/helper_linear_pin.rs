@@ -52,6 +52,7 @@ fn job(f: &InputFile, subtype: Subtype, status: JobStatus, n: u64) -> ResolvedJo
         read_by_non_pbr: false,
         hdr_source: false,
         opaque_alpha: false,
+        data_alpha: false,
         offer: Default::default(),
     }
 }

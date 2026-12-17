@@ -157,6 +157,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 read_by_non_pbr: false,
                 hdr_source: false,
                 opaque_alpha: false,
+                data_alpha: false,
                 offer: Default::default(),
             }),
         },

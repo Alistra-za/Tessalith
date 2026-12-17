@@ -117,11 +117,13 @@ fn file_planned_keeps_its_job_object_beside_the_job_key() {
     assert!(v["job"].is_object(), "{v}");
     assert!(v["job_key"].is_string(), "{v}");
     assert!(v["job"].get("opaque_alpha").is_none(), "{v}");
+    assert!(v["job"].get("data_alpha").is_none(), "{v}");
     // The planner's opacity fact is not written, so a job read back has it off (Note PC4); the rest is equal.
     let mut read = planned.clone();
     let EventKind::FilePlanned { job } = &mut read.kind else {
         unreachable!("chosen by its kind")
     };
     assert!(std::mem::take(&mut job.opaque_alpha), "an RGB source");
+    assert!(!job.data_alpha, "a job planned with alpha removed");
     assert_eq!(serde_json::from_value::<EngineEvent>(v).unwrap(), read);
 }

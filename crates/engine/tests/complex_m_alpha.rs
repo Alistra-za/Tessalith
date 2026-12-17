@@ -21,6 +21,8 @@ struct Out {
     events: Vec<EngineEvent>,
     /// `ResolvedJob::opaque_alpha` of each planned job.
     opaque: Vec<bool>,
+    /// ResolvedJob::data_alpha of each planned job.
+    data: Vec<bool>,
 }
 
 fn convert(dir: &Path, target: Target, sets: &[&str]) -> Out {
@@ -43,10 +45,12 @@ fn convert_req(req: BatchRequest) -> Out {
     let e = Engine::new().unwrap();
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
     let opaque = plan.jobs.iter().map(|j| j.opaque_alpha).collect();
+    let data = plan.jobs.iter().map(|j| j.data_alpha).collect();
     let summary = e.run(plan, &rep, &CancelToken::default()).unwrap();
     Out {
         summary,
         opaque,
+        data,
         events: sink.take(),
     }
 }
@@ -203,6 +207,11 @@ fn parallax_on_without_source_alpha_is_reported_and_writes_0() {
     assert!(warnings(&o).contains(&Code::AlphaParallaxNoAlpha));
     assert_all_zero(d.path());
     assert_eq!(o.opaque, [false], "Note PC4");
+    assert_eq!(
+        o.data,
+        [false],
+        "Note PC6: the alpha written is the constant 0"
+    );
     // Note NU2: the route does not lean on the channel guard's A.
     let o = convert(
         d.path(),
@@ -227,6 +236,7 @@ fn a_varying_alpha_m_defaults_to_parallax_on_and_keeps_its_alpha() {
     assert_eq!(j["profile"]["subtype"], "complex_material");
     assert_eq!(j["profile"]["alpha"]["parallax"], true);
     assert_eq!(j["provenance"]["alpha.parallax"], "analysis:varying-alpha");
+    assert_eq!(o.data, [true], "Note PC6: the height is data");
     let a = alphas(d.path());
     for (i, &v) in a[0].iter().enumerate() {
         let (x, y) = (i as u32 % W, i as u32 / W);
@@ -248,6 +258,7 @@ fn parallax_off_on_a_varying_alpha_m_writes_0() {
     );
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert_all_zero(d.path());
+    assert_eq!(o.data, [false], "Note PC6");
     assert_quiet(&o);
 }
 
@@ -278,6 +289,7 @@ fn a_solid_255_alpha_m_with_parallax_on_keeps_255_and_warns() {
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert!(alphas(d.path())[0].iter().all(|&v| v == 255));
     assert_eq!(o.opaque, [true]);
+    assert_eq!(o.data, [true], "Note PC6: both facts, a constant 255 alpha");
     let w = warnings(&o);
     assert!(w.contains(&Code::ValMComplexMargin), "{w:?}");
     assert!(w.contains(&Code::SugContradiction), "{w:?}");

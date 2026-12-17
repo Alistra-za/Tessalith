@@ -1758,6 +1758,10 @@ pub struct ResolvedJob {
     /// stays as it was.
     #[serde(skip)]
     pub opaque_alpha: bool,
+    /// Note PC6: [`alpha_is_data`] of the profile and the analysis the job was planned on, which the BC7 route will read.
+    /// False on a job that did not come from planning. Not serialised: the JSON stays as it was.
+    #[serde(skip)]
+    pub data_alpha: bool,
     /// Planner facts for the GUI's choices. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub offer: OfferFacts,
@@ -1812,6 +1816,7 @@ impl ResolvedJob {
             read_by_non_pbr: false,
             hdr_source: false,
             opaque_alpha: false,
+            data_alpha: false,
             offer: Default::default(),
         }
     }
@@ -2078,6 +2083,15 @@ pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
         _ => return false,
     };
     !p.coverage_enabled() && nonfinite == 0 && min == 1.0 && max == 1.0
+}
+
+/// Note PC6: whether the alpha a job writes can hold data: policy `data`, not a complex material's alpha 0 (`ops::complex_alpha_zero`)
+/// and not a lane written as the letter `0`, the two constant-0 alphas the planner knows of. Any other alpha counts, a
+/// constant one too. Runs once per file on every plan, so it reads stored statistics only.
+pub fn alpha_is_data(p: &Profile, a: &Analysis) -> bool {
+    p.alpha.policy == AlphaPolicy::Data
+        && !crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None)
+        && alpha_letter(p) != '0'
 }
 
 fn alpha_empty(a: &Analysis) -> bool {
@@ -3395,6 +3409,7 @@ fn resolve_unhinted(
     };
     let hdr_source = converts_above_one(&profile, f);
     let opaque_alpha = alpha_surely_opaque(&profile, f.analysis);
+    let data_alpha = alpha_is_data(&profile, f.analysis);
     ResolvedJob {
         provenance,
         suggestions: d.suggestions,
@@ -3405,6 +3420,7 @@ fn resolve_unhinted(
         bc1_alpha_before_storage,
         hdr_source,
         opaque_alpha,
+        data_alpha,
         ..ResolvedJob::from_input(f.input, &f.set.key, profile, status)
     }
 }
@@ -3515,6 +3531,82 @@ mod tests {
             }
         }
     }
+    /// Note PC6: `alpha_is_data` is the policy and the two constant-0 alphas the planner knows of, nothing about the
+    /// texels. Catches a policy other than `data` taken, a swizzle `0` or a parallax-off complex material let in, a
+    /// source alpha read where none was stored, and a constant or non-finite alpha left out.
+    #[test]
+    fn data_alpha_is_the_data_policy_less_the_two_constant_zero_alphas() {
+        use crate::analyse::analyse;
+        use crate::image::{Rgba32F, SourceInfo};
+        let registry = PresetRegistry::builtin().unwrap();
+        let answer = |subtype, alpha: f32, has_alpha: bool, change: &dyn Fn(&mut Profile)| {
+            let (v, w) = ([0.5, 0.5, 0.5, alpha], [0.5, 0.5, 0.5, 0.25]);
+            let px = vec![v, w, w, w];
+            let info = SourceInfo {
+                bit_depth: 32,
+                is_float: true,
+                channels: if has_alpha { 4 } else { 3 },
+                has_alpha,
+                stored_half: false,
+            };
+            let a = analyse(
+                &Rgba32F {
+                    width: 2,
+                    height: 2,
+                    px,
+                },
+                &info,
+            );
+            let mut p = registry.base_profile(Target::Cs, subtype);
+            p.alpha.policy = AlphaPolicy::Data;
+            change(&mut p);
+            alpha_is_data(&p, &a)
+        };
+        let generic = |alpha, change: &dyn Fn(&mut Profile)| {
+            answer(Subtype::GenericData, alpha, true, change)
+        };
+        assert!(generic(1.0, &|_| {}), "varying alpha, no swizzle");
+        for policy in [
+            AlphaPolicy::Remove,
+            AlphaPolicy::Cutout,
+            AlphaPolicy::Blend,
+            AlphaPolicy::CutoutBlend,
+        ] {
+            assert!(!generic(1.0, &|p| p.alpha.policy = policy), "{policy:?}");
+        }
+        for (swizzle, want) in [
+            ("rgb", false),
+            ("rgb0", false),
+            ("rgbr", true),
+            ("rgbg", true),
+            ("rgbb", true),
+            ("rgba", true),
+            ("rgb1", true),
+        ] {
+            let got = generic(0.5, &|p| p.channels.swizzle = Some(swizzle.into()));
+            assert_eq!(got, want, "{swizzle}");
+        }
+        let complex = |has_alpha, parallax| {
+            answer(Subtype::ComplexMaterial, 0.5, has_alpha, &|p| {
+                p.alpha.parallax = parallax
+            })
+        };
+        assert!(!complex(true, Some(false)), "parallax off");
+        assert!(!complex(false, Some(true)), "no source alpha");
+        assert!(
+            complex(true, Some(true)),
+            "parallax on, with a source alpha"
+        );
+        assert!(
+            generic(f32::NAN, &|_| {}),
+            "one non-finite texel is not a constant 0"
+        );
+        assert!(
+            generic(0.5, &|_| {}),
+            "a constant alpha below 255 is data by the rule"
+        );
+    }
+
     /// Note PC4: each lane `channels.swizzle` can write to alpha, judged by its exact values, and by the stored ones for
     /// an EXR read straight. Catches another lane read, only one end of the range read, and 255 taken as a code.
     #[test]
