@@ -1,0 +1,10 @@
+id	note	line	marker	superseder	superseder_quote	class	date	code_cites	remark
+NN1	NN		back	PC		partial	2026-12-16		goes: the kernel export now takes a host scratch and pools the polish and the final sweeps; the stack figure is the final one (PC1, PC2)
+NM1	NM		back	PC		partial	2026-12-16		goes: bc7e_fixes names are full names bc7e-rN-<route>, four of them (PC4)
+NM9	NM		back	PC		partial	2026-12-16		goes: a route takes the next revision only when its own bytes change (PC4)
+NL1	NL		back	PC		partial	2026-12-16		goes: the route is carried as EncodeCtx::route from route_at, not a1_applies and TextureItem::a1 (PC4)
+NL4	NL		back	PC		partial	2026-12-16		goes: four full names, bc7e-r2-pdm for the signed route, and how a record reads (PC4)
+NL5	NL		back	PC		partial	2026-12-16		goes: same_identity compares route(cs) with route(van) (PC5)
+NS20	NS		back	PC		partial	2026-12-16		goes: a twin kept for a lower target alone keeps its copy under --ev too; a copy is judged by the twin (PC5)
+JA7	JA		back	PC		partial	2026-12-16		goes: the kept-copy exception also covers a twin kept for a lower target alone (PC5)
+LR4	LR		back	PC		partial	2026-12-16		goes: the names and the sdc --version line (PC4)
