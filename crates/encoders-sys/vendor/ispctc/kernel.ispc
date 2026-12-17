@@ -2717,7 +2717,7 @@ void bc6h_bounds(bc6h_enc_state state[])
     state->max_span = 0;
     state->max_span_idx = 0;
 
-    float rgb_span[3] = { 0, 0, 0 };
+    float rgb_span[3] = { 0, 0, 0 }; // sdc patch 0004
     for (uniform int p = 0; p < 3; p++)
     {
         rgb_span[p] = state->rgb_bounds[3+p] - state->rgb_bounds[p];

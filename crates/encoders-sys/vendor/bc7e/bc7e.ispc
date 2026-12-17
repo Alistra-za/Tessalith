@@ -2148,7 +2148,7 @@ static uint64_t evaluate_solution(const varying color_quad_i *uniform pLow, cons
 // sdc patch 0005 (Q2t): `tol` is the params' m_flat_tolerance.
 static void fixDegenerateEndpoints(uniform uint32_t mode, varying color_quad_i *uniform pTrialMinColor, varying color_quad_i *uniform pTrialMaxColor, const varying vec4F *uniform pXl, const varying vec4F *uniform pXh, uniform uint32_t iscale, uniform float tol)
 {
-	if ((mode == 1) || (mode == 4))
+	if ((mode == 1) || (mode == 4)) // also mode 2
 	{
 		// fix degenerate case where the input collapses to a single colorspace voxel, and we loose all freedom (test with grayscale ramps)
 		for (uniform uint32_t i = 0; i < 3; i++)

@@ -759,7 +759,7 @@ I audited the vendored ISPC TC BC6H kernel and fixed what reproduced, in patch 0
 
 **Fixed.** Each fix has a test that failed on the kernel before it and passes after (or, for #6 and #7, pins that stay byte for byte equal).
 - #5, `get_span` returned its span through an `int`: a block whose widest channel spans 204.39 UF16 units was kept out of mode 2 at Fast (level removed in 3.6) and Basic, because 204.8 became 204. Changes bytes.
-- #1, `block_quant` kept each texel's float error in an `int`: above 2^31 (a black texel beside one brighter than about 1344.0) it overflowed, and the overflowed value beat every honest candidate. Slow, Veryslow and VeryslowPeak turned such a block grey. Changes bytes.
+- #1, `block_quant` kept each texel's float error in an `int`: above 2^31 (a black texel beside one brighter than about 1344.0) it overflowed, and the overflowed value beat every honest candidate. Slow (level removed in 3.6, Note PD), Veryslow and VeryslowPeak turned such a block grey. Changes bytes.
 - #3, the one-region encode submitted its last refinement pass, which can be worse than its first quantisation: it submits the best now. Changes bytes at Basic and slower.
 - #2, endpoints rounded by `ep * (2^bits - 1) / 65535`, but the decoder rebuilds a code at (q + 0.5) * 65536 / 2^bits: the code could be one too high near 0 and one too low near the top. They take the code the decoder rebuilds nearest now. Changes bytes, and carries most of the mPSNR gain below (+0.066 of +0.069 dB).
 - #6, `rgb_span` was declared with no elements and used with three: it has three now. No byte moves.
