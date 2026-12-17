@@ -3,13 +3,12 @@ use crate::target::{forced, ispc_target, IspcTarget};
 use crate::target::{shim_number, ShimRoute};
 use crate::{ffi, init};
 
-/// ISPC TC BC6H effort levels. The discriminants index `g_bc6` in the shim, which has no range check.
+/// ISPC TC BC6H effort levels. The discriminants index `g_bc6` in the shim, which has no range check; 1 and 3
+/// belonged to removed levels and stay unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bc6hLevel {
     Veryfast = 0,
-    Fast = 1,
     Basic = 2,
-    Slow = 3,
     Veryslow = 4,
     // Veryslow plus the peak-preserving mode (kernel.ispc sdc patch 0001): in a block whose brightest texel is at
     // least 32x the block's geometric-mean luminance, candidates that decode that texel below 0.9 of its source

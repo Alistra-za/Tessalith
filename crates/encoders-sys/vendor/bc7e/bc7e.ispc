@@ -2,11 +2,6 @@
 // Copyright (C) 2026 Tessalith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Patches 0001 and 0002 and their original header notes: ../README-VENDOR.md (BC7 patch history).
-//
-//
-//
-//
-//
 // MODIFIED by the sdc project (patch 0005-bc7e-fixes, 2026-11-23), per Apache-2.0 section 4(b): fixes from an audit of
 // this file and a speed shortcut. Changes are marked "sdc patch 0005":
 // - S1: handle_alpha_block_mode4 writes the end state of an alpha slot that is 255 on every texel.
@@ -2160,7 +2155,7 @@ static void fixDegenerateEndpoints(uniform uint32_t mode, varying color_quad_i *
 		{
 			if (pTrialMinColor->m_c[i] == pTrialMaxColor->m_c[i])
 			{
-				if (abs(pXl->m_c[i] - pXh->m_c[i]) > tol) // sdc patch 0005 (Q2t): was > 0.0f, which fired on the refit's float noise; tol is the params' m_flat_tolerance, 0.5/255 by default and set per texture type (Note LR)
+				if (abs(pXl->m_c[i] - pXh->m_c[i]) > tol) // sdc patch 0005 (Q2t): tol is the params' m_flat_tolerance, 0.5/255 by default and set per texture type (Note LR)
 				{
 					if (pTrialMinColor->m_c[i] > (iscale >> 1))
 					{
@@ -2568,10 +2563,7 @@ static uint64_t color_cell_compression(uniform uint32_t mode, const uniform colo
 		}
 
 		float vfr, vfg, vfb;
-		//vfr = hi[0] - lo[0];
-		//vfg = hi[1] - lo[1];
-		//vfb = hi[2] - lo[2];
-		// This is more stable.
+		// A fixed seed vector is more stable than the box diagonal.
 		vfr = .9f;
 		vfg = 1.0f;
 		vfb = .7f;
@@ -2591,14 +2583,9 @@ static uint64_t color_cell_compression(uniform uint32_t mode, const uniform colo
 				b *= m;
 			}
 
-			//float delta = square(vfr - r) + square(vfg - g) + square(vfb - b);
-
 			vfr = r;
 			vfg = g;
 			vfb = b;
-
-			//if ((iter > 1) && (delta < 1e-8f))
-			//	break;
 		}
 
 		float len = vfr*vfr + vfg*vfg + vfb*vfb;
@@ -4633,7 +4620,7 @@ static void handle_opaque_block(void *varying pBlock, const varying color_quad_i
 		pParams->m_perceptual = pComp_params->m_perceptual;
 		pParams->m_flat_tolerance = pComp_params->m_flat_tolerance; // sdc patch 0005 (Q2t)
 		pParams->m_exact_mask = pComp_params->m_exact_mask & 7; // sdc patch 0005 (XC): (A) alpha is not scored here (m_has_alpha false): RGB bits only
-		pParams->m_force_pbit1 = (pComp_params->m_exact_mask & 8) != 0; // sdc patch 0005 (XC): (A) alpha 255 on opaque blocks through the forced p-bits, as the exact-opaque flag did
+		pParams->m_force_pbit1 = (pComp_params->m_exact_mask & 8) != 0; // sdc patch 0005 (XC): (A) alpha 255 on opaque blocks through the forced p-bits (exact opaque, mask bit 3)
 				
 		color_cell_compressor_results results6;						
 		results6.m_pSelectors = opt_results.m_selectors;
@@ -5367,7 +5354,7 @@ static void handle_opaque_block_mode6(void *varying pBlock, const varying color_
 	pParams->m_perceptual = pComp_params->m_perceptual;
 	pParams->m_flat_tolerance = pComp_params->m_flat_tolerance; // sdc patch 0005 (Q2t)
 	pParams->m_exact_mask = pComp_params->m_exact_mask & 7; // sdc patch 0005 (XC): (A) alpha is not scored here (m_has_alpha false): RGB bits only
-	pParams->m_force_pbit1 = (pComp_params->m_exact_mask & 8) != 0; // sdc patch 0005 (XC): (A) alpha 255 on opaque blocks through the forced p-bits, as the exact-opaque flag did
+	pParams->m_force_pbit1 = (pComp_params->m_exact_mask & 8) != 0; // sdc patch 0005 (XC): (A) alpha 255 on opaque blocks through the forced p-bits (exact opaque, mask bit 3)
 				
 	color_cell_compressor_results results6;						
 	results6.m_pSelectors = opt_results.m_selectors;
@@ -5560,7 +5547,7 @@ export void bc7e_compress_block_params_init(bc7e_compress_block_params * uniform
 }
 
 // sdc patch 0002: the sdc_max level. veryslow's search, a wider partition ranking with full refinement, uber 4, two
-// least-squares passes and the quantised endpoint search. Off by default in sdc; see docs/research/bc7e-tuning.md.
+// least-squares passes and the quantised endpoint search. The Max level (Note FM); see docs/research/bc7e-tuning.md.
 export void bc7e_compress_block_params_init_sdc_max(bc7e_compress_block_params * uniform p, uniform bool perceptual)
 {
 	bc7e_compress_block_params_init(p, perceptual);
@@ -5603,16 +5590,6 @@ export void bc7e_compress_block_params_init_veryslow(bc7e_compress_block_params 
 	p->m_uber_level = 2;
 }
 
-export void bc7e_compress_block_params_init_slow(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	p->m_alpha_settings.m_max_mode7_partitions_to_try = 2;
-
-	p->m_pbit_search = true;
-	p->m_uber_level = 0;
-}
-
 export void bc7e_compress_block_params_init_basic(bc7e_compress_block_params * uniform p, uniform bool perceptual)
 {
 	bc7e_compress_block_params_init(p, perceptual);
@@ -5639,71 +5616,6 @@ export void bc7e_compress_block_params_init_basic(bc7e_compress_block_params * u
 		
 		p->m_pbit_search = false;
 		p->m_uber_level = 1;
-	}
-}
-
-export void bc7e_compress_block_params_init_fast(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	if (perceptual)
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[3] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-	
-		p->m_opaque_settings.m_max_mode13_partitions_to_try = 1;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}		
-	else
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-	
-		p->m_opaque_settings.m_max_mode13_partitions_to_try = 2;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}
-}
-
-export void bc7e_compress_block_params_init_veryfast(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	if (perceptual)
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[3] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}
-	else
-	{
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
 	}
 }
 

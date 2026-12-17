@@ -1,5 +1,7 @@
 # The AVX-512 ISPC path for BC7 and BC6H (2026-11-13)
 
+The `BC7 fast` and `BC6H fast` configurations below measured levels removed in 3.6; the numbers stay as measured, and `ispc_speed` now runs `bc7_basic_lin` and `bc6h_basic` in their place.
+
 Whether bc7e (BC7) and the ISPC Texture Compressor (BC6H) should run on ISPC's AVX-512 target on CPUs that have it, what that does to encode time and to the bytes, and which ISPC compiler builds it. Measured on one AMD Ryzen 7 9800X3D on 2026-11-13, from the sources of `main` a10cf405. The ruling is DECISIONS [Note HZ](../../.claude/DECISIONS.md).
 
 Short answer:

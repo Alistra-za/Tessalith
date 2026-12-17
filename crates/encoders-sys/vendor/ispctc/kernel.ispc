@@ -120,37 +120,37 @@ inline float clamp(float v, int a, int b)
 
 inline unsigned int32 gather_uint(const uniform unsigned int32* const uniform ptr, int idx)
 {
-	return ptr[idx]; // (perf warning expected)
+	return ptr[idx];
 }
 
 inline unsigned int32 gather_uint(const varying unsigned int32* const uniform ptr, int idx)
 {
-	return ptr[idx]; // (perf warning expected)
+	return ptr[idx];
 }
 
 inline int32 gather_int(const uniform int32* const uniform ptr, int idx)
 {
-	return ptr[idx]; // (perf warning expected)
+	return ptr[idx];
 }
 
 inline float gather_float(varying float* uniform ptr, int idx)
 {
-	return ptr[idx]; // (perf warning expected)
+	return ptr[idx];
 }
 
 inline void scatter_uint(uniform unsigned int32* ptr, int idx, uint32 value)
 {
-	ptr[idx] = value; // (perf warning expected)
+	ptr[idx] = value;
 }
 
 inline void scatter_int(varying int32* uniform ptr, int idx, uint32 value)
 {
-	ptr[idx] = value; // (perf warning expected)
+	ptr[idx] = value;
 }
 
 inline uint32 shift_right(uint32 v, const uniform int bits)
 {
-	return v>>bits; // (perf warning expected)
+	return v>>bits;
 }
 
 ///////////////////////////////////////////////////////////
@@ -248,8 +248,8 @@ inline void compute_axis(float axis[4], float covar[10], uniform const int power
 	for (uniform int p=0; p<channels; p++) axis[p] = vec[p];
 }
 
-///////////////////////////////////////////////////////////
-//					 BC1/BC3 encoding
+
+
 
 
 ///////////////////////////
@@ -445,7 +445,7 @@ void block_segment_core(float ep[], float block[64], int mask, uniform int chann
 	block_pca_axis(axis, dc, block, mask, channels);
 	
 	float ext[2];
-	// sdc patch 0007 (S4 guard): finite, see :54
+	// sdc patch 0007 (S4 guard): finite, see bc6h_mode_cannot_win
 	ext[0] = +1e30f;
 	ext[1] = -1e30f;
 
@@ -536,8 +536,8 @@ float block_pca_bound_split(float block[64], int mask, float full_stats[15], uni
 	return sqrt(bound)*256;
 }
 
-///////////////////////////
-// endpoint quantization
+
+
 
 
 ///////////////////////////
@@ -594,7 +594,7 @@ float block_quant(uint32 qblock[2], float block[64], uniform int bits, float ep[
 			err1 += sq(dec_v1 - block[k+p*16]);
 		}
 		
-		float best_err = err1; // sdc patch 0004: was int; a UF16 texel error can exceed 2^31
+		float best_err = err1; // float: a UF16 texel error can exceed 2^31 (sdc patch 0004)
 		int best_q = q1;
 		if (err0<err1)
 		{
@@ -1095,7 +1095,7 @@ inline uniform float get_span(uniform int mode)
         6,                  // (13) 3 / 16
     };
 
-    uniform float span = span_table[mode]; // sdc patch 0004: was int, which truncated 921.6, 204.8, 1843.2, 3686.3, 14745.4, 7782.3 and 1945.6
+    uniform float span = span_table[mode]; // float: a table span such as 921.6 is fractional (sdc patch 0004)
     assert(span > 0);
     return span;
 }
@@ -1580,8 +1580,8 @@ float bc6h_enc_2p_part_fast(bc6h_enc_state state[], int qep[16], uint32 qblock[2
 // sdc patch 0007 (Q3): how many of the ranked partitions bc6h_enc_2p_list refines at the slow levels.
 uniform const int Q3_N = 2;
 
-// sdc patch 0007 (Q3): the bracket and the refine passes of one ranked partition, moved out of bc6h_enc_2p_list
-// unchanged so that each kept candidate runs them. best_qep and best_qblock come in as the candidate's first
+// sdc patch 0007 (Q3): the bracket and the refine passes of one ranked partition, run for each kept candidate.
+// best_qep and best_qblock come in as the candidate's first
 // quantisation and leave as its best; the return is its error.
 inline float bc6h_refine_2p(bc6h_enc_state state[], int best_qep[16], uint32 best_qblock[2], float best_err, int best_part_id)
 {
@@ -1650,11 +1650,11 @@ void bc6h_enc_2p_list(bc6h_enc_state state[], int part_list[], uniform int part_
     int best_qep[24];
     uint32 best_qblock[2];
     int best_part_id = -1;
-    // sdc patch 0007 (S4 guard): finite, see :54
+    // sdc patch 0007 (S4 guard): finite, see bc6h_mode_cannot_win
     float best_err = 1e30f;
 
     // sdc patch 0007 (Q3): the `keep` lowest-error first quantisations, in ascending error. keep is 1 below the slow
-    // levels, so they refine only the lowest, as before. Each slot starts empty and zeroed, so no slot is read before
+    // levels, so they refine only the lowest. Each slot starts empty and zeroed, so no slot is read before
     // it is written in the used channels.
     uniform int keep = 1;
     if (state->slow_mode) keep = min(Q3_N, part_count);
@@ -2717,7 +2717,7 @@ void bc6h_bounds(bc6h_enc_state state[])
     state->max_span = 0;
     state->max_span_idx = 0;
 
-    float rgb_span[3] = { 0, 0, 0 }; // sdc patch 0004: was rgb_span[0] (written and read out of bounds)
+    float rgb_span[3] = { 0, 0, 0 }; // sdc patch 0004
     for (uniform int p = 0; p < 3; p++)
     {
         rgb_span[p] = state->rgb_bounds[3+p] - state->rgb_bounds[p];
@@ -5261,9 +5261,6 @@ noinline void bc6r_block_pass(const uniform bc6r_band* uniform b)
         }
     }
 }
-
-///////////////////////////////////////////////////////////
-//					 ETC encoding
 
 // The BC6H Max refine over one 4-row band, its blocks rewritten in place; a block that does not unpack is left.
 // flags[b]: bit 0 leaves block b (no search, its probe all zero); bit 1 no re-pick for block b. items: 0x02 neighbour,
