@@ -32,9 +32,9 @@
 - Review says "will be overwritten, as you chose" for an edited JSON you ticked under **Not written** and chose to overwrite. It said the file would be kept.
 - A weighting you pick on a texture whose alpha is **Data**, such as **Alpha x4**, stays set when you change the alpha later. The preset's **Perceptual** used to come back over it.
 - A failed recipe that shares a file with another set's helper opens its own set from Problems, not the helper's.
-- A landscape diffuse with **Data** alpha that is empty or all white can take **BC1**. It was greyed out. Bulk edits no longer set BC1 where a swizzle makes the alpha vary, since the export refuses that.
+- A landscape diffuse whose **Data** alpha is all white can take **BC1**; it was greyed out. Bulk edits no longer set BC1 where a swizzle makes the alpha vary, since the export refuses that.
 - A `[files]` table named after a packed output's file, such as `rock_rmaos.png`, is no longer reported as matching no file.
-- A project with no crash-recovery record no longer warns that "crash edits were not restored" when a file or folder next to it can't be read.
+- A project with no `.recovery.index.json` file no longer warns that "crash edits were not restored" when a file or folder next to it can't be read. An index that exists but is empty still warns.
 - `sdc convert` says on stderr why a hand-set helper fill target got no job, as `helper <file>: <target> not filled: <reason>`. A target listed twice is planned once.
 
 ## 3.5.0
