@@ -1950,7 +1950,9 @@ fn search_collapsed_witnesses() {
 /// Witnesses from `search_collapsed_witnesses`: (`collapsed_block` index, level, generator). On the objects before the
 /// Q2 fix each decoded flat on SSE2, AVX2 and AVX-512 (found on Windows on an AMD Ryzen 7 9800X3D, 2026-11-25). Per
 /// level the first four hits with a falling channel (odd) and without (even); Veryslow had hits with a falling channel
-/// only (185 of 65,536).
+/// only (185 of 65,536). The TwoRegion rows are the first four hits that decode non-flat after the fix on every path:
+/// 63,507 of 65,536 blocks decode flat at Basic and 63,509 at Veryslow with the fix off, and 0, 1, 2, 3, 4, 5, 6, 8, 10 and
+/// 11 still decode flat with it on (found 2026-12-17 on objects with bc6h_bracket_collapsed returning at once).
 const COLLAPSED_WITNESSES: &[(u32, Bc6hLevel, CollapseKind)] = &[
     (1, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
     (2, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
@@ -1976,6 +1978,14 @@ const COLLAPSED_WITNESSES: &[(u32, Bc6hLevel, CollapseKind)] = &[
     (5155, Bc6hLevel::Veryslow, CollapseKind::OneRegionRamp),
     (5325, Bc6hLevel::Veryslow, CollapseKind::OneRegionRamp),
     (5747, Bc6hLevel::Veryslow, CollapseKind::OneRegionRamp),
+    (45, Bc6hLevel::Basic, CollapseKind::TwoRegion),
+    (90, Bc6hLevel::Basic, CollapseKind::TwoRegion),
+    (92, Bc6hLevel::Basic, CollapseKind::TwoRegion),
+    (154, Bc6hLevel::Basic, CollapseKind::TwoRegion),
+    (45, Bc6hLevel::Veryslow, CollapseKind::TwoRegion),
+    (90, Bc6hLevel::Veryslow, CollapseKind::TwoRegion),
+    (92, Bc6hLevel::Veryslow, CollapseKind::TwoRegion),
+    (154, Bc6hLevel::Veryslow, CollapseKind::TwoRegion),
 ];
 
 /// Q2 (Note LT): a region whose span is shorter than one code cell got both endpoints on one code and decoded flat at
