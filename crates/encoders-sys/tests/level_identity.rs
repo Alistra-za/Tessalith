@@ -11,7 +11,7 @@
 //!
 //! The hashes are those of the patch 0005 objects (bc7enc_rdo b943862 + patches 0001, 0002 and 0005), recorded on
 //! Windows on an AMD Ryzen 7 9800X3D, 2026-11-23. On 2026-11-25 three groups of rows were recorded again: the
-//! exact-opaque rows, when exact opaque became the channel guard's A (Note LR, LR17); the veryfast and fast rows
+//! exact-opaque rows, when exact opaque became the channel guard's A (Note LR, LR17); the veryfast and fast rows (levels since removed)
 //! without perceptual weighting, when mode 4 gained the constant-scalar code pair (LR22; the smooth image's B is 128
 //! throughout); and every row without perceptual weighting from veryfast up, with `RECORDED_S1`, when patch 0005's
 //! L16 (outcome D, the direct form) made every linear call rank as the same call with every weight x16 would (LR15).
@@ -32,21 +32,18 @@ use encoders_sys::{
 };
 use sha2::{Digest, Sha256};
 
-const LEVELS: [Bc7Level; 8] = [
+const LEVELS: [Bc7Level; 5] = [
     Bc7Level::Ultrafast,
-    Bc7Level::Veryfast,
-    Bc7Level::Fast,
     Bc7Level::Basic,
-    Bc7Level::Slow,
     Bc7Level::Veryslow,
     Bc7Level::Slowest,
     Bc7Level::Max,
 ];
 
 /// [target][level][perceptual][exact_opaque] over the four images concatenated; the target rows are SSE2, AVX2 and
-/// AVX-512 (`row`). Levels 0 to 6 are the shipped levels; level 7 (`Max`, patch 0002) is checked only when the
+/// AVX-512 (`row`). The levels are `LEVELS`, in order; the last (`Max`, patch 0002) is checked only when the
 /// vendored objects carry the patch.
-const RECORDED: [[[[&str; 2]; 2]; 8]; 3] = [
+const RECORDED: [[[[&str; 2]; 2]; 5]; 3] = [
     [
         [
             [
@@ -60,42 +57,12 @@ const RECORDED: [[[[&str; 2]; 2]; 8]; 3] = [
         ],
         [
             [
-                "f7e44032884d854ac61675d18cb2cfdb414cb3cd20b67c736387d57db0889143",
-                "a9d287e5e6eaea06d75844a48892922a2b793254a2a1b33d4773a0cf025421e9",
-            ],
-            [
-                "96eb3ed4ca8e067f09613d5381ed6171ca625c56d32909898227577bbdc3110b",
-                "8b96dc6753754cbd06066f684b476de51b41620460de6cccb9fc82343dcb69fd",
-            ],
-        ],
-        [
-            [
-                "59ef7a61241b6a42aaf870ecea9531bf0182b016451a7da496d7e6feac23fb44",
-                "c7a31f8ca3802ac25d1215f9a8c9226de38f7e55e0ba6d413811186789f25e21",
-            ],
-            [
-                "96eb3ed4ca8e067f09613d5381ed6171ca625c56d32909898227577bbdc3110b",
-                "8b96dc6753754cbd06066f684b476de51b41620460de6cccb9fc82343dcb69fd",
-            ],
-        ],
-        [
-            [
                 "d3d0425a3a2d65833541d0a6a6c3fdaa1ff2fe535e679b00cffde3e4ba4559ae",
                 "789f6954719c3eb777130b591a7dbee03196043075d61753375bb632319bff1e",
             ],
             [
                 "2e9f058f05fe7009644387cef50daed59f0c4fd73a7940f300282c2d51de8dd6",
                 "e9ca4c278b283d5caf06d1281f3abd26821533e7d06503c441ea9346a9c2e1ab",
-            ],
-        ],
-        [
-            [
-                "6298b5c546c0792a71ee76adf6d91a177042274684c8330700574b736f85e4b0",
-                "47c80e3c007c631b7defc1390b9533e33f0c1ceca1ce4f25feaca803e7c0ad92",
-            ],
-            [
-                "c8859f1885894b95e7f2826efecbe4cc331d17656200e3461bb65ccbcbc16762",
-                "4ed5d3350fa876d75ae38b74ddd54077538668274684baf9eb55f91347b24a01",
             ],
         ],
         [
@@ -142,42 +109,12 @@ const RECORDED: [[[[&str; 2]; 2]; 8]; 3] = [
         ],
         [
             [
-                "b0e211bf5e6a0304339576900af24dc97a5f53a517edfa6e91e3a7cea512fd02",
-                "c9fcf629896858c23941efe5ccd1819d434251164a6dad18ea04fa27f6609d7f",
-            ],
-            [
-                "b05416828fee9264e0193e3ec7ee728881c45849b75017666697051645093965",
-                "ce8f59924214b72aa8b36dff9e94972c6ab7fbedaedf6a5027eb0625bbd5f473",
-            ],
-        ],
-        [
-            [
-                "31cc1e36404890331e5f220001dc7e9bca7ffb093e3d48edfe171c930f8e74ea",
-                "2de8690f7c43ec3b7614fd3382d8d4fa5707ffca2c0eaa08a113fd838e76d604",
-            ],
-            [
-                "b05416828fee9264e0193e3ec7ee728881c45849b75017666697051645093965",
-                "ce8f59924214b72aa8b36dff9e94972c6ab7fbedaedf6a5027eb0625bbd5f473",
-            ],
-        ],
-        [
-            [
                 "8a86d1e754f574c1536b51612d465a176ebfd3a063cad975d5d3b13274177fd6",
                 "c4d1cbda1aebc6238b84874d0343fd9bc126275fa24ef01cabbc254de5cdf3b5",
             ],
             [
                 "9e94e39df798b2deaa5480b97bcc52360bf9e9f29325e6d3726c142bd4c91838",
                 "5a69a4fd66ac6fb0d585d6344ee7b43057ca1acc74d284780c1f02033f2b6ddd",
-            ],
-        ],
-        [
-            [
-                "458d7a393a4cb4f95f2a4c4ac1b7310d8e8b795bed830ec452d50f7287cd647f",
-                "775a63408d841b7995450545dd3761a34593d0e6eabc532bf66f20d1b8082bc3",
-            ],
-            [
-                "944229d6e30909273563737c1cc28b057c227b72f8c7d12d395bcf928bf1c9ec",
-                "0b76623762e9eabebef6da39d589551d296cebc9fa400462df4253a847727b8e",
             ],
         ],
         [
@@ -224,42 +161,12 @@ const RECORDED: [[[[&str; 2]; 2]; 8]; 3] = [
         ],
         [
             [
-                "c618f160b946755723cfe52e3b9d48299af72bc81a124fac2ea7373494762b0b",
-                "232305140bac08a7c80773342ed33eab81ed797ecf94cc258e97b88abedf5031",
-            ],
-            [
-                "a0bff012a9f525ebf59366f1f83447520604c09f7aa72d3a98ab75fc611dd879",
-                "57373d7fc1a2f0012c5a36010399aefa728d56371e614a2626ed643626bed5b3",
-            ],
-        ],
-        [
-            [
-                "5278d9a2048c83cec5a9368af9fa3cf58c42f652edcf5a5ed7ef7407c4db53b8",
-                "ecb9e5b8d72877043faea0c462221d0e336ecce0f1171569c4a4cbe6909d8124",
-            ],
-            [
-                "a0bff012a9f525ebf59366f1f83447520604c09f7aa72d3a98ab75fc611dd879",
-                "57373d7fc1a2f0012c5a36010399aefa728d56371e614a2626ed643626bed5b3",
-            ],
-        ],
-        [
-            [
                 "f3fecec802053a95888c0855c2511431c8e4dca1c3ef97802453de490d6be0d7",
                 "4e964bffa0f2e6a98e2931a58d934285ce59c01a131892cf37f4c315f8780f7e",
             ],
             [
                 "21e454a46b708f4e4fefb3d73eb9093c835c190793fadc8ef6da97c4736a7921",
                 "6ec3c39c6fa315d4e1dac0eb4c54eaffd36f44ed18095969fea14c06a7bf34db",
-            ],
-        ],
-        [
-            [
-                "c470ea6a0e2ec02f76eb20371aa0d81672fb5cd1d8c4c62fde73d7ca1a1b6ed5",
-                "6b6c09c237b43a78b8a80c668be45af9051871086d393c39c4866d7dbf8b87c7",
-            ],
-            [
-                "6b856866cc902627e43a8748a7d82df4d9fef30625ad8be20b79290b2b8ce45a",
-                "c3e4240e4b3cc14d2896be895f3ae777a9a55e2339fe09108ff9b2189ede945c",
             ],
         ],
         [
@@ -543,27 +450,15 @@ fn every_shipped_level_is_byte_identical_to_the_recorded_objects() {
 }
 
 /// [target][level][exact_opaque] of `s1_blocks()` with perceptual off; the target rows as in `RECORDED`.
-const RECORDED_S1: [[[&str; 2]; 8]; 3] = [
+const RECORDED_S1: [[[&str; 2]; 5]; 3] = [
     [
         [
             "96c474e3179f36f1114a83083f14f203640637c4b745704edb684ed73b6da447",
             "6a3c08ff7813c32812ee2e5f5766f72a747f15c7eb3320002798a851d9e76b09",
         ],
         [
-            "cad02fe53cf73343298b05612c7cf69e946bbf5cdc6451ae19649e261552d1f1",
-            "fcd5bdcf7433ab3090077f5bda24ea37491db04cd74cc43c0c6ef3b3153c2bb0",
-        ],
-        [
-            "9429506f8336686d3186f6d0cf0a30eadf00abb5afa2f5366e81eb58e5162316",
-            "43a89527e53bb13253b963521ca3eaf6999a674e056a35af9873ab6186331ab8",
-        ],
-        [
             "4bc12b6990553a725f64dcecec7e6d016fd13e097d7891c44084c60ac3a013e1",
             "ad6892498910e3fdb05121a0c1512f10f947e1c3ef549b31af3e5e5b50dfe5e2",
-        ],
-        [
-            "d60587d17689d41494b6b5244741cb2c22995b1f086a1b9a1fd3b855772259b7",
-            "92109e1a0e8306848fa9e6697fd676541eeaeb73dff98216c01de824e7951866",
         ],
         [
             "fe0c5bad5e5b14b559e9150cc665b0d9acd2d6ecfcfcc048430f612b591c0bfa",
@@ -584,20 +479,8 @@ const RECORDED_S1: [[[&str; 2]; 8]; 3] = [
             "6a3c08ff7813c32812ee2e5f5766f72a747f15c7eb3320002798a851d9e76b09",
         ],
         [
-            "cad02fe53cf73343298b05612c7cf69e946bbf5cdc6451ae19649e261552d1f1",
-            "fcd5bdcf7433ab3090077f5bda24ea37491db04cd74cc43c0c6ef3b3153c2bb0",
-        ],
-        [
-            "9429506f8336686d3186f6d0cf0a30eadf00abb5afa2f5366e81eb58e5162316",
-            "43a89527e53bb13253b963521ca3eaf6999a674e056a35af9873ab6186331ab8",
-        ],
-        [
             "4bc12b6990553a725f64dcecec7e6d016fd13e097d7891c44084c60ac3a013e1",
             "ad6892498910e3fdb05121a0c1512f10f947e1c3ef549b31af3e5e5b50dfe5e2",
-        ],
-        [
-            "d60587d17689d41494b6b5244741cb2c22995b1f086a1b9a1fd3b855772259b7",
-            "92109e1a0e8306848fa9e6697fd676541eeaeb73dff98216c01de824e7951866",
         ],
         [
             "fe0c5bad5e5b14b559e9150cc665b0d9acd2d6ecfcfcc048430f612b591c0bfa",
@@ -618,20 +501,8 @@ const RECORDED_S1: [[[&str; 2]; 8]; 3] = [
             "966f9f2f69eaa4e68b0be8e1cb7cc4e2f0601ce65799b17fa82b49e5ecf58582",
         ],
         [
-            "33fb82229dfae6ff68fc88ba12f5e8bd539286b290830c015b55f538ff67b420",
-            "32c6f8307e91fc32ffb0df81d8839517e577ab1cbc238eab430289285122abc8",
-        ],
-        [
-            "2592bcd7d68b738a3d8ad6222da939dcdbbac1c9729adfbecbf4cadc7d9d8610",
-            "fc0562ca7c3b911b8b0884dceb4c64dca7d7c29ba460415af38205ea79d2f949",
-        ],
-        [
             "4bc12b6990553a725f64dcecec7e6d016fd13e097d7891c44084c60ac3a013e1",
             "ad6892498910e3fdb05121a0c1512f10f947e1c3ef549b31af3e5e5b50dfe5e2",
-        ],
-        [
-            "d60587d17689d41494b6b5244741cb2c22995b1f086a1b9a1fd3b855772259b7",
-            "92109e1a0e8306848fa9e6697fd676541eeaeb73dff98216c01de824e7951866",
         ],
         [
             "62241d7c881ed75a41cdecbe606f7e7022f5faf37514fe891c846f277ada6a6d",
@@ -696,7 +567,7 @@ fn s1_fixture_is_pinned() {
 /// non-perceptual rows by design. A later kernel change that moves these bytes re-records it from the calls
 /// `linear_calls_write_the_x16_bytes` asserts (the plain call and `[1, 1, 1, N]`, in its record mode), and the table is
 /// then a plain pin (Note LR, LR5, LR15).
-const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
+const X16_RECORDED: [[[[&str; 4]; 2]; 5]; 3] = [
     [
         [
             [
@@ -714,34 +585,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
         ],
         [
             [
-                "f7e44032884d854ac61675d18cb2cfdb414cb3cd20b67c736387d57db0889143",
-                "2e894d62294168cf6bd6a295b983cb0cfdf83b3355660fde7d1c7dbae074fca9",
-                "03c7865e351c4c103433f5112488dc6de7315a4248282998f57f1b6a3ff0f4fe",
-                "d37fa1a0b6ca8af88e0093bf2184d5c023cf794f20b6b4f011c9ad438c3f8091",
-            ],
-            [
-                "a9d287e5e6eaea06d75844a48892922a2b793254a2a1b33d4773a0cf025421e9",
-                "bd4ba83a9844b2e84115cf22f70d48803b091553e89e3cc5b2f21512601eb9ff",
-                "b692dead38ef8edcad77238a7b2e7ade1fbbbbef02afafd107089ce013a44476",
-                "548fe9f8620d6071eba19228370bae6d2d717d3491d059560c6ffadbcd9ca4c7",
-            ],
-        ],
-        [
-            [
-                "59ef7a61241b6a42aaf870ecea9531bf0182b016451a7da496d7e6feac23fb44",
-                "338434ab6801ba06a4a89689621be5923ee23171754ac008644cb7e4e49c6506",
-                "fe4dad4e8284e47093d4508c41788760fe104a5b71ae167ce92f73eea1bfd474",
-                "7a0dfc78854684048b4acfff86956632cf5998fd2a8a6e926ca31377d7d65e4e",
-            ],
-            [
-                "c7a31f8ca3802ac25d1215f9a8c9226de38f7e55e0ba6d413811186789f25e21",
-                "868483b170c56326ce71091013ad36dd51bd499a2b63a9248f4fded2c0ce8e73",
-                "6415e8cbf2799aaf4ead3f00fea072e7086e2e849df4109b78b562eebeb10642",
-                "b6e6c4e3fdd247cbc00f8c793a496291b6303ee9b82c624432e5806cf1a247fa",
-            ],
-        ],
-        [
-            [
                 "d3d0425a3a2d65833541d0a6a6c3fdaa1ff2fe535e679b00cffde3e4ba4559ae",
                 "a177ad4ad8d51a3d717b4b4e56018d50c6b1295327c2da2c255a4cf98fd3b450",
                 "4013ecb3b7e6becc3007dcbe86e818a7a8e4e494d61590e27d190bc050e906d2",
@@ -752,20 +595,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
                 "24cd270734e1a42484384721bbb217a9f5ad1ced12c0ff6266c2707aa96bb249",
                 "ef4f62c9bfec99a404c44bed8cd3251098f8e2c71ba126dfe13a595a2102ca5f",
                 "d5afc945bce7b2fc87b548a77d569982b96e01004133aa0d9cbfe65f9fa614df",
-            ],
-        ],
-        [
-            [
-                "6298b5c546c0792a71ee76adf6d91a177042274684c8330700574b736f85e4b0",
-                "a51c54f4d4a694e95c7609bd81bd9ec4883550385ee5e954cc337ad0cfc5fadf",
-                "c6d2bb771f14aca22f13dcb2c14088593c178252a3f5107615df755698924279",
-                "4aca7efb68ddc9d015a318930329bb7eee93fa113dd38c6560ccdc059ad8365b",
-            ],
-            [
-                "47c80e3c007c631b7defc1390b9533e33f0c1ceca1ce4f25feaca803e7c0ad92",
-                "0084710bd46e3a6a4efe66c96fbd798eaf413c7a043e6ca370acdb0e8dd708ac",
-                "9234ab4a51a8eafb469264c51bc880b704196b70e0a6ca7ca441a96af6b0fc51",
-                "7c1fce109d4d2c8ee642e7bd7f84ee721e6b3e0da3e6a8e62d7799b06baa2603",
             ],
         ],
         [
@@ -828,34 +657,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
         ],
         [
             [
-                "b0e211bf5e6a0304339576900af24dc97a5f53a517edfa6e91e3a7cea512fd02",
-                "f9f52799af72c626cf7f0443d2532ea3ae27229dadd588206d84510aa47def71",
-                "fa9af71912976f656d167704fd8516ff64edfcd99bf3dc0554910fda8d17794a",
-                "66868e08dfd9b59615af7a9d3fee2d537197ddbe038234198e023ce4e03b5cba",
-            ],
-            [
-                "c9fcf629896858c23941efe5ccd1819d434251164a6dad18ea04fa27f6609d7f",
-                "e4203204ee95cdb4ea694c022a99c286ff996d8adb2c7796f79be336d882d7fc",
-                "8bfe9adecd415608e625a5642d902e62fabe9db48ebaa84995a21657f7aaca00",
-                "260ab6379043b83ca17d53a04539c5b24bab648e6489a287eeb13374d6506444",
-            ],
-        ],
-        [
-            [
-                "31cc1e36404890331e5f220001dc7e9bca7ffb093e3d48edfe171c930f8e74ea",
-                "2cfa2d8b7a8d76452e648d9a69702354c2aa71af5406222755ff956a3af5925a",
-                "ec0a409209064b0a099348b6a6d0f921187c5c3a30e9adac3b7365724e879791",
-                "20b2bc434ccb4fb7e558ab4f0dc3ecea7ab3ef9c76e47516676ab63669c5b9ed",
-            ],
-            [
-                "2de8690f7c43ec3b7614fd3382d8d4fa5707ffca2c0eaa08a113fd838e76d604",
-                "0c78fb851f6750ba57130a2fb1f43e1d57ca1fd7f36dbcfa9e20bf98dc4aaf09",
-                "5af78ca8215535a3c726830032264a1b02f37e75384cd7982b21bfb8bdb949d0",
-                "cef26a93c88b55898521a7f5814e204384ee736666c7a7a32b793cb5a6a34f4f",
-            ],
-        ],
-        [
-            [
                 "8a86d1e754f574c1536b51612d465a176ebfd3a063cad975d5d3b13274177fd6",
                 "310e2ff8c315867c5909a7c2da43d45c6b197b5577956a19ea7e1d98c0ae29f2",
                 "7e57dbb655d591531dbf0f68b91c67b2d3ce346f5a126257632e6b4b91cec097",
@@ -866,20 +667,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
                 "78a9350dd61d549d512fcd3a5857ff7f53e3518084f1e6d729b088a2855e95e8",
                 "6b301e31a68591fa2bd7a5e177627567bab77182a5de9fbfe70f3d30f389f885",
                 "06ec8240437424f257192c25b2aae2d705a1dc3c55238ba39369e53f0ec46392",
-            ],
-        ],
-        [
-            [
-                "458d7a393a4cb4f95f2a4c4ac1b7310d8e8b795bed830ec452d50f7287cd647f",
-                "6d56f1284845fef87335d7864771674f0db2e90220012153cf109b2cdd08bf2c",
-                "d651cc1ddc74051d67617339f2ede736015189961b5d75737317818d2d245529",
-                "35d7fbaab66fa463ee1f9a53919d4c360018b17e2dee85c96e17114fc3cd0dbc",
-            ],
-            [
-                "775a63408d841b7995450545dd3761a34593d0e6eabc532bf66f20d1b8082bc3",
-                "a514bfe4015f7a03a62e4063d4c16da3781b5ccc321ff9bf12919b6aa07200aa",
-                "cc90b7f1b26251c172876aa16f4de90a8e3283c1246afc695050354a0815370f",
-                "c5593853ed49c3a3bd7c11d992de913999aeb1ad707d0c6042f86ff9eb51b02a",
             ],
         ],
         [
@@ -942,34 +729,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
         ],
         [
             [
-                "c618f160b946755723cfe52e3b9d48299af72bc81a124fac2ea7373494762b0b",
-                "9e84c2c00c0854e58d52716203c6f1cd4fbd018df15aedd4b1de4cf9afbed813",
-                "d983b70613fe603fb82095f0ae9d727b714ba587a55998820debe727d0a7dea9",
-                "e533e21b800131e82c72ca0a0a20b91fa19557de766959a4a0337d7afb7758ca",
-            ],
-            [
-                "232305140bac08a7c80773342ed33eab81ed797ecf94cc258e97b88abedf5031",
-                "5442eda3423110ce3e26566950ebd3f233fcc1e40fe7b074cf2e050fdc7f364b",
-                "4ad3f6c30d6d71f7aecbdd2859fea5dd55cb51b400886c934cf3f4026ffc9936",
-                "b63848ef0a87e5008321669886db9cddac7530622e82375beb3fc65b6af6b2d0",
-            ],
-        ],
-        [
-            [
-                "5278d9a2048c83cec5a9368af9fa3cf58c42f652edcf5a5ed7ef7407c4db53b8",
-                "d69dce81c657df3a543b3744dad487c40db36ed00ac8b70daac226dea6f17d46",
-                "66420bd425555903f179b1c4a6fced2db715e73e5e989a2fe8c0b07590ac63df",
-                "304b7058a0c7ffa9482ccb855d4a374f4983e27419a3986baf7ab4a6766a5ce8",
-            ],
-            [
-                "ecb9e5b8d72877043faea0c462221d0e336ecce0f1171569c4a4cbe6909d8124",
-                "279178f7490e04674206ea91f2e25a19124aa4e3029abc5fbc1c68ad3b89f05c",
-                "e5019b21f6c4fb01c17a42c68168c6743fa5e77cfa4e3e8a1183639afc3fb502",
-                "ce57b05b59a3953cef794bf19d6860ad56bb4abf43e7fc579a96ab02aa43d955",
-            ],
-        ],
-        [
-            [
                 "f3fecec802053a95888c0855c2511431c8e4dca1c3ef97802453de490d6be0d7",
                 "535158971ac31837432c38c22b86c14dd1949c0786319438ab8c2f7dee91642a",
                 "01c0265d7e5f05f004e8c5a1c3ecffa93fbcbbf79483755480e784810ab078ae",
@@ -980,20 +739,6 @@ const X16_RECORDED: [[[[&str; 4]; 2]; 8]; 3] = [
                 "44fc3dcc9580ceb30d4c37003082216773628dfd73fb027b8aefb9063fa0afe0",
                 "12df0a7a2f7b3e7f0768bc4a6b4a49cb41df310c5df2a13bfc711f2a3aaf4d1d",
                 "7196832b1abff38134c7113310c4c77a85f31f0140426a8c610866e4da98c1a3",
-            ],
-        ],
-        [
-            [
-                "c470ea6a0e2ec02f76eb20371aa0d81672fb5cd1d8c4c62fde73d7ca1a1b6ed5",
-                "674b4954778ec6251c6783fc682bc404f3ae605b4c8c19bb386f2175dd6430e1",
-                "d5edebe624bffa66c7f238714bf9872cd750d15da549932cab20a05cb3340430",
-                "60773d4b3b7f29fe2e27cf9603c3f8b5fa59fdf96debbedbf296aaba241dc3e5",
-            ],
-            [
-                "6b6c09c237b43a78b8a80c668be45af9051871086d393c39c4866d7dbf8b87c7",
-                "9e25f770173073e5afa6e14c6190a6b328f62e94ceb0cd25cdec97d48c5a0c18",
-                "a39de50cb8a2b4f2a8fc23fa87edce2004a492d936d2a1ffca2040d1e4df7665",
-                "650358b8cc7c26225d011e994bcdb71ab10ccadb212c8c93c02eb2db9c61bb43",
             ],
         ],
         [

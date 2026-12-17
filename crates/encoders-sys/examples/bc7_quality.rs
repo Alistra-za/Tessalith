@@ -66,12 +66,9 @@ const RESAMPLES: usize = 10_000;
 /// Blocks per encoder call, as the engine's `BC7_BLOCKS_PER_CALL`.
 const CALL_BLOCKS: usize = 64;
 
-const LEVELS: [(&str, Bc7Level); 8] = [
+const LEVELS: [(&str, Bc7Level); 5] = [
     ("ultrafast", Bc7Level::Ultrafast),
-    ("veryfast", Bc7Level::Veryfast),
-    ("fast", Bc7Level::Fast),
     ("basic", Bc7Level::Basic),
-    ("slow", Bc7Level::Slow),
     ("veryslow", Bc7Level::Veryslow),
     ("slowest", Bc7Level::Slowest),
     ("max", Bc7Level::Max),

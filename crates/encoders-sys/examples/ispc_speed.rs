@@ -57,7 +57,7 @@ fn bc7(level: Bc7Level, perceptual: bool, exact_opaque: bool) -> Kind {
 fn configs(all: bool) -> Vec<(&'static str, Kind)> {
     let mut v = vec![
         ("bc7_veryslow_lin", bc7(Bc7Level::Veryslow, false, false)),
-        ("bc7_fast_lin", bc7(Bc7Level::Fast, false, false)),
+        ("bc7_basic_lin", bc7(Bc7Level::Basic, false, false)),
         ("bc6h_veryslowpeak", Kind::Bc6h(Bc6hLevel::VeryslowPeak)),
         ("bc6h_fast", Kind::Bc6h(Bc6hLevel::Fast)),
     ];

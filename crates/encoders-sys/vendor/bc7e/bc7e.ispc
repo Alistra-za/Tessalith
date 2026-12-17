@@ -5590,16 +5590,6 @@ export void bc7e_compress_block_params_init_veryslow(bc7e_compress_block_params 
 	p->m_uber_level = 2;
 }
 
-export void bc7e_compress_block_params_init_slow(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	p->m_alpha_settings.m_max_mode7_partitions_to_try = 2;
-
-	p->m_pbit_search = true;
-	p->m_uber_level = 0;
-}
-
 export void bc7e_compress_block_params_init_basic(bc7e_compress_block_params * uniform p, uniform bool perceptual)
 {
 	bc7e_compress_block_params_init(p, perceptual);
@@ -5626,71 +5616,6 @@ export void bc7e_compress_block_params_init_basic(bc7e_compress_block_params * u
 		
 		p->m_pbit_search = false;
 		p->m_uber_level = 1;
-	}
-}
-
-export void bc7e_compress_block_params_init_fast(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	if (perceptual)
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[3] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-	
-		p->m_opaque_settings.m_max_mode13_partitions_to_try = 1;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}		
-	else
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-	
-		p->m_opaque_settings.m_max_mode13_partitions_to_try = 2;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}
-}
-
-export void bc7e_compress_block_params_init_veryfast(bc7e_compress_block_params * uniform p, uniform bool perceptual)
-{
-	bc7e_compress_block_params_init(p, perceptual);
-
-	if (perceptual)
-	{
-		p->m_opaque_settings.m_use_mode[0] = false;
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[3] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
-	}
-	else
-	{
-		p->m_opaque_settings.m_use_mode[2] = false;
-		p->m_opaque_settings.m_use_mode[4] = false;
-		p->m_opaque_settings.m_use_mode[5] = false;
-
-		p->m_alpha_settings.m_use_mode5 = false;
-		
-		p->m_pbit_search = false;
-		p->m_uber_level = 0;
 	}
 }
 

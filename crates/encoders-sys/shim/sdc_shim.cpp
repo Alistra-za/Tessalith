@@ -111,17 +111,14 @@ void CompressBlocksBC6H(const rgba_surface* src, uint8_t* dst, bc6h_enc_settings
 }
 
 namespace {
-ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level u0..u6, 7 = sdc_max][perceptual][exact_opaque]
+ispc::bc7e_compress_block_params g_bc7[8][2][2];  // [level 0 ultrafast, 3 basic, 5 veryslow, 6 slowest, 7 sdc_max; 1, 2 and 4 are unused numbers][perceptual][exact_opaque]
 // Cache the settings by physical BC6H level so encodes can reuse them.
 bc6h_enc_settings g_bc6[8];
 
 void init_bc7_level(ispc::bc7e_compress_block_params* p, int level, bool perceptual) {
     switch (level) {
     case 0: ispc::bc7e_compress_block_params_init_ultrafast(p, perceptual); break;
-    case 1: ispc::bc7e_compress_block_params_init_veryfast(p, perceptual); break;
-    case 2: ispc::bc7e_compress_block_params_init_fast(p, perceptual); break;
     case 3: ispc::bc7e_compress_block_params_init_basic(p, perceptual); break;
-    case 4: ispc::bc7e_compress_block_params_init_slow(p, perceptual); break;
     case 5: ispc::bc7e_compress_block_params_init_veryslow(p, perceptual); break;
     case 6: ispc::bc7e_compress_block_params_init_slowest(p, perceptual); break;
     default: ispc::bc7e_compress_block_params_init_sdc_max(p, perceptual); break;
@@ -159,7 +156,8 @@ SDC_BC6R_TARGET(avx2)
 // Must run exactly once (Rust guards it with Once): it writes the global parameter tables.
 void sdc_init() {
     ispc::bc7e_compress_block_init();
-    for (int l = 0; l < 8; l++)
+    for (int l = 0; l < 8; l++) {
+        if (l == 1 || l == 2 || l == 4) continue;  // Bc7Level has no variant with these numbers
         for (int s = 0; s < 2; s++)
             for (int e = 0; e < 2; e++) {
                 ispc::bc7e_compress_block_params* p = &g_bc7[l][s][e];
@@ -169,6 +167,7 @@ void sdc_init() {
                 // the kernel reads m_exact_opaque_alpha nowhere since.
                 p->m_exact_mask = (e != 0) ? 8u : 0u;
             }
+    }
     GetProfile_bc6h_veryfast(&g_bc6[0]);
     GetProfile_bc6h_fast(&g_bc6[1]);
     GetProfile_bc6h_basic(&g_bc6[2]);

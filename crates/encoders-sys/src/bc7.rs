@@ -3,13 +3,11 @@ use crate::target::{forced, ispc_target, IspcTarget};
 use crate::target::{shim_number, ShimRoute};
 use crate::{ffi, init};
 
+/// The numbers are the shim's level indices (`g_bc7`); 1, 2 and 4 belonged to removed levels and stay unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bc7Level {
     Ultrafast = 0,
-    Veryfast = 1,
-    Fast = 2,
     Basic = 3,
-    Slow = 4,
     Veryslow = 5,
     Slowest = 6,
     /// sdc patch 0002: veryslow's search plus a wider, fully refined partition ranking, uber 4, two least-squares

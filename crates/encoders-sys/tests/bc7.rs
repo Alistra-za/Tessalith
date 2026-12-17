@@ -15,12 +15,9 @@ fn decode(block: &[u8]) -> Vec<[u8; 4]> {
     out.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
 }
 
-const LEVELS: [Bc7Level; 8] = [
+const LEVELS: [Bc7Level; 5] = [
     Bc7Level::Ultrafast,
-    Bc7Level::Veryfast,
-    Bc7Level::Fast,
     Bc7Level::Basic,
-    Bc7Level::Slow,
     Bc7Level::Veryslow,
     Bc7Level::Slowest,
     Bc7Level::Max,
@@ -340,7 +337,7 @@ fn exact_constant_fixture(g: u8, seed: u32) -> Vec<[u8; 4]> {
 /// solid-beside-noisy and near-solid blocks (its solid blocks take bc7e's mode 5 solid path). Raw bytes, 64-block
 /// calls, the data maps' tune (T_data, exact G) with weights unset, as the engine calls it, every level, exact opaque
 /// off and on, every path. Each cell also encodes weights `[1; 4]` passed and checks it writes the same bytes
-/// (`unit_weights_write_the_unset_bytes`). Without the one-colour p guard only ultrafast, veryfast and fast fail, so
+/// (`unit_weights_write_the_unset_bytes`). Without the one-colour p guard only ultrafast fails, so
 /// every level runs. With exact opaque on, alpha decodes 255 after the post-fix in every cell, and wins over G where
 /// both cannot hold (ruling BC7-C4): mode 6's forced p-bits cannot decode G 0, so G 0 is not asserted in
 /// `exact_g_waived`'s cells (Note LR, LR12).
@@ -480,7 +477,7 @@ fn tuned_with_unit_weights_matches_the_plain_call() {
         }
     }
     // The vendored objects carry both patches: every level, both exact-opaque settings.
-    assert_eq!(checked, 16);
+    assert_eq!(checked, 10);
 }
 
 /// `g_bc7_partition2` in `bc7e.ispc`, copied: the subset (0 or 1) of each texel of BC7's 64 two-subset partitions.
@@ -1060,7 +1057,7 @@ const PRIORITY_PAIRS: [(usize, usize); 3] = [(1, 2), (1, 0), (2, 0)];
 
 /// The levels with no p-bit-free opaque mode (R5 survey 2): every mode they try for an opaque block has p-bits, so a
 /// subset whose two guarded channels are 0 and 255 cannot keep both.
-const PBIT_LEVELS: [Bc7Level; 3] = [Bc7Level::Ultrafast, Bc7Level::Veryfast, Bc7Level::Fast];
+const PBIT_LEVELS: [Bc7Level; 1] = [Bc7Level::Ultrafast];
 
 /// The conflict blocks: channel `hi` at `hv` and channel `lo` at `255 - hv` on every texel, alpha `a`, and the third
 /// channel 128 (`solid`: bc7e's mode-5 solid-block path, which keeps every channel) or a ramp 0 to 240 in texel order
@@ -1097,7 +1094,7 @@ fn across_block(hi: usize, lo: usize, hv: u8) -> [[u8; 4]; 16] {
 }
 
 /// Patch 0005, XC priority: when two guarded channels are flat at 0 and 255 in one subset and no solution keeps both,
-/// the higher one of G > B > R decodes exactly (spec D7). At ultrafast, veryfast and fast every opaque mode has p-bits,
+/// the higher one of G > B > R decodes exactly (spec D7). At ultrafast every opaque mode has p-bits,
 /// and 0 needs p-bit 0 where 255 needs 1, so every solution loses one of the two. Each pair, both ways round (higher
 /// 255 and lower 0, then higher 0 and lower 255, which passed before the priority too: the first p tried is 0), on the
 /// conflict blocks, every path. The ramp blocks are mode 6; a solid block takes bc7e's mode-5 solid path, which keeps
@@ -1310,10 +1307,10 @@ fn exact_constants_keep_every_masked_channel() {
 
 /// Round 6 (A1): a lost channel's penalty is added to the solution's real error, and penalties count subsets, so among
 /// solutions that lose each channel in the same number of subsets the closest wins. R 0 and G 255 on every
-/// texel, B a ramp 0 to 240: at ultrafast, veryfast and fast no opaque mode keeps both (p-bits), so every G keeper
+/// texel, B a ramp 0 to 240: at ultrafast no opaque mode keeps both (p-bits), so every G keeper
 /// loses R. Guarding R and G must keep G exactly and write what guarding G alone writes (G's keepers ranked by their
-/// real error), unless its output loses R in strictly fewer subsets than G alone's (ruling BC7-C20: at veryfast and
-/// fast mode 6, one subset, beats G alone's mode 0 or 1, three or two). With one score for every solution that lost
+/// real error), unless its output loses R in strictly fewer subsets than G alone's (ruling BC7-C20: at ultrafast
+/// mode 6, one subset, beats G alone's mode 0 or 1, three or two). With one score for every solution that lost
 /// a guarded channel, the first solution evaluated won instead and kept R, losing G. The premise, that the R|G output
 /// does not keep both, is asserted first (Note LR, LR14).
 #[test]
@@ -1368,8 +1365,6 @@ const A1_WITNESSES: &[(usize, Bc7Level, u8, u32)] = &[
     (24, Bc7Level::Ultrafast, 0b101, 6),
     (13, Bc7Level::Ultrafast, 0b110, 6),
     (21, Bc7Level::Ultrafast, 0b110, 6),
-    (14, Bc7Level::Veryfast, 0b011, 3),
-    (18, Bc7Level::Fast, 0b110, 3),
 ];
 
 /// The channels of `bits` that decode off their source at some texel of `block`, and the number of subsets of the
@@ -1504,16 +1499,12 @@ fn flagged_in(block: &[[u8; 4]; 16], subsets: &[u8; 16], c: usize) -> bool {
 }
 
 /// The A3c blocks of Task 6m2's `witness-A3.txt` (index k = image x 4096 + block) with the level at which the guard
-/// keyed on the packed value moved them on AVX2: the 8 of its 12 that, each encoded alone, failed the test below on
+/// keyed on the packed value moved them on AVX2: the 4 of its 12 that, each encoded alone, failed the test below on
 /// every path before Round 6 (A3) and pass after. Of the others, 20193 leaves the mean-colour path on SSE2 at veryslow
 /// and slowest, and 13371 and 13629 (found on AVX-512) pass on SSE2 and AVX2 either way (Note LR, LR14).
 const PACKER_FLAG_WITNESSES: &[(usize, Bc7Level)] = &[
-    (160, Bc7Level::Veryfast),
-    (330, Bc7Level::Veryfast),
     (558, Bc7Level::Basic),
     (2356, Bc7Level::Basic),
-    (558, Bc7Level::Slow),
-    (2974, Bc7Level::Slow),
     (38501, Bc7Level::Veryslow),
     (3228, Bc7Level::Slowest),
 ];
@@ -1640,7 +1631,7 @@ fn off_count(out: &[u8], c: usize, v: u8) -> (usize, usize) {
 /// whose alpha is 0 throughout (`flat_alpha_blocks`' ramps and noise) mode 4 keeps alpha 0 exactly and a rotated trial
 /// that loses it pays A's tier (A2), so every texel decodes alpha 0 at every level, linear and perceptual, raw, on every
 /// path. Before, exact opaque guarded opaque blocks only, and these blocks decoded alpha above 0 at every level. Then the
-/// same blocks with G 255 throughout and G guarded at ultrafast, veryfast and fast: alpha 0 still decodes exactly (A
+/// same blocks with G 255 throughout and G guarded at ultrafast: alpha 0 still decodes exactly (A
 /// over G; before, guarding G lost alpha 0 in 57 to 94 of the 256 blocks) (Note LR, LR17).
 #[test]
 fn channel_guard_a_keeps_flat_alpha() {
@@ -1962,15 +1953,15 @@ fn ks_cell_params(level: Bc7Level, perceptual: bool) -> (Bc7Params, encoders_sys
 }
 
 /// The blocks of `flat_alpha_blocks(FLAT_ALPHA_SEED, 252, None)` (in its 64-block calls) that were mode 4 at rotation 0
-/// and decoded alpha off 252 at veryfast and fast, perceptual, on every path before patch 0005's KS, and stay mode 4 at
+/// and decoded alpha off 252 at veryfast and fast (levels since removed), perceptual, on every path before patch 0005's KS, and stay mode 4 at
 /// rotation 0 there after it: the first 8 of 14 (all 14 stay; Note LR, LR22).
 const KS_WITNESSES: &[usize] = &[19, 29, 47, 69, 99, 101, 131, 171];
 
 /// Patch 0005, KS: a block whose mode-4 scalar is one value v started mode 4's alpha search at la = ha = (v + 2) >> 2,
-/// which the refit cannot move (every selector 0), so without the uber grid (ultrafast, veryfast and fast) alpha 252
+/// which the refit cannot move (every selector 0), so without the uber grid (ultrafast) alpha 252
 /// decoded 255, though codes 62 and 63 at index weight 21 decode 252. Mode 4 now also scores the closest code pair from
 /// a table. "Exactly" means at the table's best error for the output's index width (`ks_best_errors`: exact but for
-/// five values at 2-bit indices). On `flat_alpha_blocks` at alpha 252, at veryfast and fast, raw, on every path, every
+/// five values at 2-bit indices). On `flat_alpha_blocks` at alpha 252, at ultrafast, raw, on every path, every
 /// output that is mode 4 at rotation 0 decodes alpha within that error, and `KS_WITNESSES` must still be mode 4 at
 /// rotation 0 in the perceptual cells. The linear cells (weights 1, 1, 1, 16) are counted only: none of their outputs
 /// is mode 4 at rotation 0, so they assert nothing today (ruling BC7-C26). Outputs in another mode or rotated are
@@ -1980,7 +1971,7 @@ fn a_constant_alpha_decodes_exactly() {
     let best = ks_best_errors();
     let blocks = flat_alpha_blocks(FLAT_ALPHA_SEED, 252, None);
     let mut bad = vec![];
-    for level in [Bc7Level::Veryfast, Bc7Level::Fast] {
+    for level in [Bc7Level::Ultrafast] {
         for perceptual in [false, true] {
             let (p, tune) = ks_cell_params(level, perceptual);
             for target in paths() {
@@ -2011,7 +2002,7 @@ fn a_constant_alpha_decodes_exactly() {
 /// LR22).
 const KS_PERCEPTUAL_FLOOR: usize = 4_000;
 
-/// Patch 0005, KS, for every constant: `flat_alpha_blocks` at each alpha v from 1 to 254, at veryfast, raw, on every
+/// Patch 0005, KS, for every constant: `flat_alpha_blocks` at each alpha v from 1 to 254, at ultrafast, raw, on every
 /// path. Every output that is mode 4 at rotation 0 decodes alpha within the table's best error for its index width
 /// ("exactly", as in `a_constant_alpha_decodes_exactly`), and each perceptual cell holds at least `KS_PERCEPTUAL_FLOOR`
 /// such outputs. The linear cells (weights 1, 1, 1, 16) are counted only: none of their outputs is mode 4 at rotation
@@ -2022,7 +2013,7 @@ fn every_constant_alpha_value_decodes_exactly() {
     let best = ks_best_errors();
     let mut bad = vec![];
     for perceptual in [false, true] {
-        let (p, tune) = ks_cell_params(Bc7Level::Veryfast, perceptual);
+        let (p, tune) = ks_cell_params(Bc7Level::Ultrafast, perceptual);
         for target in paths() {
             let (mut taken, mut other, mut missed) = (0, 0, 0);
             let (mut off_values, mut none_taken) = (vec![], vec![]);
@@ -2066,7 +2057,7 @@ fn every_constant_alpha_value_decodes_exactly() {
     }
     assert!(
         bad.is_empty(),
-        "constant alpha off its best code pair at veryfast:\n{}",
+        "constant alpha off its best code pair at ultrafast:\n{}",
         bad.join("\n")
     );
 }
@@ -2101,7 +2092,7 @@ fn ks3_block(k: usize) -> [[u8; 4]; 16] {
 const KS3_WITNESSES: std::ops::Range<usize> = 0..8;
 
 /// Patch 0005, KS, at 3-bit alpha indices (the `g_ks_mode4_pair3` table; `flat_alpha_blocks` reaches only the 2-bit
-/// one): each `ks3_block` witness, encoded alone at ultrafast, veryfast and fast (no uber grid, so KS is the only route
+/// one): each `ks3_block` witness, encoded alone at ultrafast (no uber grid, so KS is the only route
 /// to the pair), linear (the plain call and weights 1, 1, 1, 16) and perceptual, raw, on every path, must be mode 4 at
 /// rotation 0 with 3-bit alpha indices (index-mode bit clear; a block that left that path proves nothing, so that fails
 /// too) and decode its alpha exactly, as every value has an exact pair at 3 bits (Note LR, LR22).
@@ -2111,7 +2102,7 @@ fn three_bit_alpha_takes_its_exact_pair() {
     for k in KS3_WITNESSES {
         let block = ks3_block(k);
         let v = block[0][3];
-        for level in [Bc7Level::Ultrafast, Bc7Level::Veryfast, Bc7Level::Fast] {
+        for level in [Bc7Level::Ultrafast] {
             for (perceptual, weights) in [(false, None), (false, Some([1, 1, 1, 16])), (true, None)]
             {
                 let p = Bc7Params {

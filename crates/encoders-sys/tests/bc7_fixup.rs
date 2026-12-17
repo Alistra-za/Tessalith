@@ -229,7 +229,7 @@ fn zero_alpha_fix_gives_exact_0_on_bc7e_output() {
     let blocks = gather_blocks(&texels, 64, 64);
     // Blocks bc7e itself decoded above 0: the fix must have something to do, or the test proves nothing.
     let mut needed = 0;
-    for level in [Bc7Level::Ultrafast, Bc7Level::Basic, Bc7Level::Slow] {
+    for level in [Bc7Level::Ultrafast, Bc7Level::Basic, Bc7Level::Veryslow] {
         let mut out = vec![0u8; blocks.len() / 16 * 16];
         bc7e_compress_blocks(
             &blocks,
@@ -444,12 +444,7 @@ fn the_zero_fix_leaves_a_block_already_at_zero() {
     };
     for target in paths() {
         let mut kept = 0;
-        'search: for level in [
-            Bc7Level::Ultrafast,
-            Bc7Level::Basic,
-            Bc7Level::Slow,
-            Bc7Level::Veryslow,
-        ] {
+        'search: for level in [Bc7Level::Ultrafast, Bc7Level::Basic, Bc7Level::Veryslow] {
             let params = Bc7Params {
                 level,
                 perceptual: false,
