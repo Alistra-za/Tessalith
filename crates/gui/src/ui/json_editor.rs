@@ -127,7 +127,6 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
     ui.horizontal_wrapped(|ui| {
         ui.label(NAME_LABEL);
         let edit = egui::TextEdit::singleline(&mut t)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(json_name(model))
             .desired_width(NAME_FIELD_WIDTH);
         let r = ui.add_enabled(editable, |ui: &mut egui::Ui| {
@@ -381,12 +380,7 @@ fn text_box(
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_string());
     let r = super::name_input(
-        crate::look::text_box(
-            ui,
-            egui::TextEdit::singleline(&mut t)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
-                .desired_width(width),
-        ),
+        crate::look::text_box(ui, egui::TextEdit::singleline(&mut t).desired_width(width)),
         name,
     );
     if r.changed() {
@@ -1190,7 +1184,6 @@ fn toolbar(
             crate::look::text_box(
                 ui,
                 egui::TextEdit::singleline(&mut nav.query)
-                    .margin(crate::look::TEXT_EDIT_MARGIN)
                     .hint_text("Search sets and paths")
                     .desired_width(220.0),
             ),

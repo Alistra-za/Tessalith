@@ -52,7 +52,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, mut d: RenameDialog) {
                 // E28: each box is named by the label beside it.
                 let field = |ui: &mut egui::Ui, label: &str, text: &mut String| {
                     let l = ui.label(label);
-                    let edit = egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN);
+                    let edit = egui::TextEdit::singleline(text);
                     crate::look::text_box(ui, edit).labelled_by(l.id);
                 };
                 field(ui, "Find", &mut d.recipe.find);

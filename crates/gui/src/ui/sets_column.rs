@@ -1623,7 +1623,6 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
         crate::look::text_box(
             ui,
             egui::TextEdit::singleline(&mut model.sets_filter.search)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text("Search sets")
                 .desired_width(f32::INFINITY),
         ),
@@ -4468,10 +4467,7 @@ fn name_prompt(
     let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
     let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
         let field = super::name_input(
-            crate::look::text_box(
-                ui,
-                egui::TextEdit::singleline(text).margin(crate::look::TEXT_EDIT_MARGIN),
-            ),
+            crate::look::text_box(ui, egui::TextEdit::singleline(text)),
             field_name,
         );
         if !field.has_focus() && !field.lost_focus() {
@@ -4571,7 +4567,6 @@ fn move_to_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropState) 
                 crate::look::text_box(
                     ui,
                     egui::TextEdit::singleline(query)
-                        .margin(crate::look::TEXT_EDIT_MARGIN)
                         .hint_text("Number or name")
                         .desired_width(f32::INFINITY),
                 ),
@@ -4893,7 +4888,6 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                 crate::look::text_box(
                     ui,
                     egui::TextEdit::singleline(query)
-                        .margin(crate::look::TEXT_EDIT_MARGIN)
                         .hint_text("EDID, plugin, FormID or path")
                         .desired_width(f32::INFINITY),
                 ),

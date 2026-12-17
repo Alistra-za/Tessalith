@@ -20,7 +20,6 @@ pub fn list(
         crate::look::text_box(
             ui,
             egui::TextEdit::singleline(&mut q)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text("Filter: words of the path")
                 .desired_width(360.0),
         ),

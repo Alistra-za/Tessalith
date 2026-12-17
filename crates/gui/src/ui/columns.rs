@@ -609,7 +609,6 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
         crate::look::text_box(
             ui,
             egui::TextEdit::singleline(&mut model.search)
-                .margin(crate::look::TEXT_EDIT_MARGIN)
                 .hint_text("Search")
                 .desired_width(f32::INFINITY),
         ),

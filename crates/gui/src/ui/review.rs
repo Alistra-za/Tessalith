@@ -538,7 +538,6 @@ fn name_field(
     let r = crate::look::text_box(
         ui,
         egui::TextEdit::singleline(&mut t)
-            .margin(crate::look::TEXT_EDIT_MARGIN)
             .hint_text(hint)
             .desired_width(f32::INFINITY),
     );
