@@ -59,7 +59,7 @@ fn configs(all: bool) -> Vec<(&'static str, Kind)> {
         ("bc7_veryslow_lin", bc7(Bc7Level::Veryslow, false, false)),
         ("bc7_basic_lin", bc7(Bc7Level::Basic, false, false)),
         ("bc6h_veryslowpeak", Kind::Bc6h(Bc6hLevel::VeryslowPeak)),
-        ("bc6h_fast", Kind::Bc6h(Bc6hLevel::Fast)),
+        ("bc6h_basic", Kind::Bc6h(Bc6hLevel::Basic)),
     ];
     if all {
         v.extend([
@@ -244,9 +244,7 @@ fn hdr_texel(p: [f32; 4]) -> [u16; 4] {
 fn hdr_configs() -> Vec<(&'static str, Kind)> {
     vec![
         ("bc6h_veryfast", Kind::Bc6h(Bc6hLevel::Veryfast)),
-        ("bc6h_fast", Kind::Bc6h(Bc6hLevel::Fast)),
         ("bc6h_basic", Kind::Bc6h(Bc6hLevel::Basic)),
-        ("bc6h_slow", Kind::Bc6h(Bc6hLevel::Slow)),
         ("bc6h_veryslow", Kind::Bc6h(Bc6hLevel::Veryslow)),
         ("bc6h_veryslowpeak", Kind::Bc6h(Bc6hLevel::VeryslowPeak)),
         ("bc6h_veryslowvalue", Kind::Bc6h(Bc6hLevel::VeryslowValue)),
@@ -437,15 +435,13 @@ mod tests {
     }
 
     #[test]
-    fn hdr_mode_runs_the_seven_bc6h_levels() {
+    fn hdr_mode_runs_the_five_bc6h_levels() {
         let names: Vec<&str> = hdr_configs().iter().map(|(n, _)| *n).collect();
         assert_eq!(
             names,
             [
                 "bc6h_veryfast",
-                "bc6h_fast",
                 "bc6h_basic",
-                "bc6h_slow",
                 "bc6h_veryslow",
                 "bc6h_veryslowpeak",
                 "bc6h_veryslowvalue"

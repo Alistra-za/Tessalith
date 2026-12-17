@@ -83,22 +83,14 @@ fn hdr_image() -> Vec<[u16; 4]> {
 
 /// AVX2 path, recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-11-25, from the ISPC TC patch 0007 objects
 /// (Note LT).
-const RECORDED: [(Bc6hLevel, &str); 5] = [
+const RECORDED: [(Bc6hLevel, &str); 3] = [
     (
         Bc6hLevel::Veryfast,
         "5d73a5f78753bc50c8551232d9da261249a06fe8b08357f839938d72b5f8026f",
     ),
     (
-        Bc6hLevel::Fast,
-        "4c36698b3ec1d07dfa8ede975d1f09e53a1fe096097c4c754f6a2c7bced07be5",
-    ),
-    (
         Bc6hLevel::Basic,
         "5386955b2f795c5b5119d80627b4d538db40bfd61e5165840ec1a5f2fbd4ba17",
-    ),
-    (
-        Bc6hLevel::Slow,
-        "6f902549c21beb28876741538c182434192bc5934ea404884dccb99b0b82fd74",
     ),
     (
         Bc6hLevel::Veryslow,
@@ -108,22 +100,14 @@ const RECORDED: [(Bc6hLevel, &str); 5] = [
 
 /// The SSE2 path, recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-11-25, from the ISPC TC patch 0007 objects
 /// (Note LT). The SSE4 and AVX paths, dropped by Note JB, wrote the same bytes before patch 0004.
-const RECORDED_PRE_AVX2: [(Bc6hLevel, &str); 5] = [
+const RECORDED_PRE_AVX2: [(Bc6hLevel, &str); 3] = [
     (
         Bc6hLevel::Veryfast,
         "3bc40ae2f904a3328391a8ac61675e76b2a43872c896a5b7ef818c265bcf6699",
     ),
     (
-        Bc6hLevel::Fast,
-        "be1c8043d19f1df4a57012f932185f95be2f168b178dcec70a0397de821ee3a8",
-    ),
-    (
         Bc6hLevel::Basic,
         "1ec0f623b9694c3c21217a40222f7939cb5bc4169e09ebe5b70ac6cd46292d6a",
-    ),
-    (
-        Bc6hLevel::Slow,
-        "a03829a583d99f4cb3f26dd6ec323b370d8316611f53033ed3920e71a8909e3a",
     ),
     (
         Bc6hLevel::Veryslow,
@@ -133,22 +117,14 @@ const RECORDED_PRE_AVX2: [(Bc6hLevel, &str); 5] = [
 
 /// AVX-512 path, recorded on Windows on an AMD Ryzen 7 9800X3D, 2026-11-25, from the ISPC TC patch 0007 objects
 /// (Note LT). A test build encodes on it only with the AVX2 cap lifted (`SDC_TEST_AVX512=1`).
-const RECORDED_AVX512: [(Bc6hLevel, &str); 5] = [
+const RECORDED_AVX512: [(Bc6hLevel, &str); 3] = [
     (
         Bc6hLevel::Veryfast,
         "c6f7a89f24c95746c05d18f4ee52fa0b70951ceaa5e652bd63edc0613062083c",
     ),
     (
-        Bc6hLevel::Fast,
-        "b0b48d3ac80f31f91dacdffee6dde490a6d57d4ef68fa167f1a5dc367ab89b24",
-    ),
-    (
         Bc6hLevel::Basic,
         "73b31868a6a14c2c327ca2359faed67f5697cb3ec4b993d595413f5f6a3a9c56",
-    ),
-    (
-        Bc6hLevel::Slow,
-        "56f8bdaf52bbc3f3f943723a6831068a8447523b30329b542090508e74cf1141",
     ),
     (
         Bc6hLevel::Veryslow,
@@ -156,7 +132,7 @@ const RECORDED_AVX512: [(Bc6hLevel, &str); 5] = [
     ),
 ];
 
-fn recorded(target: IspcTarget) -> [(Bc6hLevel, &'static str); 5] {
+fn recorded(target: IspcTarget) -> [(Bc6hLevel, &'static str); 3] {
     match target {
         IspcTarget::Sse2 => RECORDED_PRE_AVX2,
         IspcTarget::Avx2 => RECORDED,
@@ -502,7 +478,7 @@ fn neutral_blocks_encode_to_a_valid_mode_and_decode_close() {
 }
 
 /// `get_span` truncated mode 2's 204.8 to 204, so a block whose widest channel spans 99 half codes (204.39 UF16 units)
-/// was kept out of mode 2 at Fast (survey #5).
+/// was kept out of mode 2 at Basic (survey #5).
 #[test]
 fn mode_2_takes_a_span_inside_its_fractional_limit() {
     // R is the widest channel: exactly 99 half codes, 0x3C00..=0x3C63. The left two columns (one region of BC6H
@@ -522,7 +498,7 @@ fn mode_2_takes_a_span_inside_its_fractional_limit() {
     }
     let modes: Vec<(IspcTarget, u32)> = paths()
         .map(|target| {
-            let b = encode_block(&px, Bc6hLevel::Fast, target);
+            let b = encode_block(&px, Bc6hLevel::Basic, target);
             let mode = if field(&b, 0, 2) < 2 {
                 field(&b, 0, 2)
             } else {
@@ -543,7 +519,7 @@ fn mode_2_takes_a_span_inside_its_fractional_limit() {
 }
 
 /// Modes 2-4 and 6-8 give the widest channel twice the window but were gated on the single span, so a block with R span
-/// 6000 and G, B 2000 fell to mode 1 at Fast although mode 6's R window of 7372.6 fits (fable Q4, opus's trace).
+/// 6000 and G, B 2000 fell to mode 1 at Basic although mode 6's R window of 7372.6 fits (fable Q4, opus's trace).
 #[test]
 fn a_wide_channel_block_takes_the_doubled_window() {
     // R spans 2906 half codes (about 6000 UF16 units), G and B 968 (about 2000). The left two columns (one region of
@@ -564,9 +540,9 @@ fn a_wide_channel_block_takes_the_doubled_window() {
             px[row * 4 + col][2] = v;
         }
     }
-    // Fast and Basic are the levels that run the gate; both fell to mode 1 on this block.
+    // Basic is the used level that runs the gate; it fell to mode 1 on this block.
     let modes: Vec<(IspcTarget, Bc6hLevel, u32, u32)> = paths()
-        .flat_map(|target| [Bc6hLevel::Fast, Bc6hLevel::Basic].map(|level| (target, level)))
+        .flat_map(|target| [Bc6hLevel::Basic].map(|level| (target, level)))
         .map(|(target, level)| {
             let b = encode_block(&px, level, target);
             let two = field(&b, 0, 2);
@@ -625,9 +601,7 @@ fn black_beside_bright_keeps_both() {
         for target in paths() {
             for level in [
                 Bc6hLevel::Veryfast,
-                Bc6hLevel::Fast,
                 Bc6hLevel::Basic,
-                Bc6hLevel::Slow,
                 Bc6hLevel::Veryslow,
                 Bc6hLevel::VeryslowPeak,
             ] {
@@ -710,11 +684,9 @@ fn random_blocks_encode_at_every_level_on_every_path() {
 }
 
 /// The levels the random strips are encoded at, in the order `random_strip_hashes` prints them.
-const RANDOM_STRIP_LEVELS: [Bc6hLevel; 8] = [
+const RANDOM_STRIP_LEVELS: [Bc6hLevel; 6] = [
     Bc6hLevel::Veryfast,
-    Bc6hLevel::Fast,
     Bc6hLevel::Basic,
-    Bc6hLevel::Slow,
     Bc6hLevel::Veryslow,
     Bc6hLevel::VeryslowPeak,
     Bc6hLevel::VeryslowValue,
@@ -1584,11 +1556,11 @@ fn assert_witnesses_certainly_better(
     );
 }
 
-/// Records the astra #4 search (`refit_blocks`, `i in 0..1 << 16`, Fast, Basic and Veryslow) for `REFIT_WITNESSES`.
+/// Records the astra #4 search (`refit_blocks`, `i in 0..1 << 16`, Basic and Veryslow) for `REFIT_WITNESSES`.
 #[test]
 #[ignore = "record refit witnesses: run on the objects before the change, then after"]
 fn search_refit_witnesses() {
-    let levels = [Bc6hLevel::Fast, Bc6hLevel::Basic, Bc6hLevel::Veryslow];
+    let levels = [Bc6hLevel::Basic, Bc6hLevel::Veryslow];
     record_witness_search("refit_blocks", refit_blocks, 1 << 16, &levels);
 }
 
@@ -1604,7 +1576,7 @@ fn search_two_region_refine_witnesses() {
 /// wrote on SSE2, AVX2 and AVX-512, in `IspcTarget::ALL` order). Recorded on Windows on an AMD Ryzen 7 9800X3D,
 /// 2026-11-25. Before the fix 58198, 28394 and 48010 wrote a one-region mode (11) and the other five a two-region mode;
 /// after it 58198 and 28394 stay one-region (the one-region refit) and 48010 writes a two-region mode, so both refits
-/// are covered, at Fast, Basic and Veryslow.
+/// are covered, at Basic and Veryslow.
 #[rustfmt::skip]
 const REFIT_WITNESSES: &[(u32, Bc6hLevel, [[u8; 16]; 3])] = &[
     (40309, Bc6hLevel::Basic, [
@@ -1621,16 +1593,6 @@ const REFIT_WITNESSES: &[(u32, Bc6hLevel, [[u8; 16]; 3])] = &[
         [0xe3, 0xbc, 0xf3, 0xce, 0xa3, 0x82, 0x0a, 0x2a, 0x7e, 0x07, 0x77, 0x77, 0xe7, 0x77, 0x77, 0x07],
         [0xe3, 0xbc, 0xf3, 0xce, 0xa3, 0x82, 0x0a, 0x2a, 0x7e, 0x07, 0x77, 0x77, 0xe7, 0x77, 0x77, 0x07],
         [0xe3, 0xbc, 0xf3, 0xce, 0xa3, 0x82, 0x0a, 0x2a, 0x7e, 0x07, 0x77, 0x77, 0xe7, 0x77, 0x77, 0x07],
-    ]),
-    (4339, Bc6hLevel::Fast, [
-        [0x5e, 0xa0, 0xf7, 0xaa, 0x53, 0x90, 0xae, 0x07, 0x69, 0x96, 0xdd, 0x17, 0xef, 0xde, 0xa9, 0x13],
-        [0x5e, 0xa0, 0xf7, 0xaa, 0x53, 0x90, 0xae, 0x07, 0x69, 0x96, 0xdd, 0x17, 0xef, 0xde, 0xa9, 0x13],
-        [0x5e, 0xa0, 0xf7, 0xaa, 0x53, 0x90, 0xae, 0x07, 0x69, 0x96, 0xdd, 0x17, 0xef, 0xde, 0xa9, 0x13],
-    ]),
-    (49260, Bc6hLevel::Fast, [
-        [0xd1, 0x05, 0x97, 0x5c, 0xbb, 0xe1, 0xe6, 0x1b, 0x00, 0x56, 0xf0, 0xfd, 0xc3, 0x3e, 0xfc, 0xdb],
-        [0xd1, 0x05, 0x97, 0x5c, 0xbb, 0xe1, 0xe6, 0x1b, 0x00, 0x56, 0xf0, 0xfd, 0xc3, 0x3e, 0xfc, 0xdb],
-        [0xd1, 0x05, 0x97, 0x5c, 0xbb, 0xe1, 0xe6, 0x1b, 0x00, 0x56, 0xf0, 0xfd, 0xc3, 0x3e, 0xfc, 0xdb],
     ]),
     (8625, Bc6hLevel::Veryslow, [
         [0xde, 0x12, 0x81, 0x3a, 0x89, 0x08, 0xc9, 0xee, 0x14, 0x08, 0x21, 0x5a, 0xeb, 0x47, 0x9f, 0x86],
@@ -1910,13 +1872,9 @@ fn region_covariance(v: impl Fn(usize, usize) -> u16, region: u16, a: usize, b: 
         .sum()
 }
 
-/// Q2's levels: Veryfast and Fast write mode 12 for a one-region ramp; Basic and Veryslow search more modes.
-const COLLAPSE_LEVELS: [Bc6hLevel; 4] = [
-    Bc6hLevel::Veryfast,
-    Bc6hLevel::Fast,
-    Bc6hLevel::Basic,
-    Bc6hLevel::Veryslow,
-];
+/// Q2's levels: Veryfast writes mode 12 for a one-region ramp; Basic and Veryslow search more modes.
+const COLLAPSE_LEVELS: [Bc6hLevel; 3] =
+    [Bc6hLevel::Veryfast, Bc6hLevel::Basic, Bc6hLevel::Veryslow];
 
 /// For each generator and level in `COLLAPSE_LEVELS`, finds the `collapsed_block` indices in `0..1 << 16` whose region
 /// varies in all three source channels and decodes flat in all three (one value per channel over the region) on every
@@ -1992,8 +1950,7 @@ fn search_collapsed_witnesses() {
 /// Witnesses from `search_collapsed_witnesses`: (`collapsed_block` index, level, generator). On the objects before the
 /// Q2 fix each decoded flat on SSE2, AVX2 and AVX-512 (found on Windows on an AMD Ryzen 7 9800X3D, 2026-11-25). Per
 /// level the first four hits with a falling channel (odd) and without (even); Veryslow had hits with a falling channel
-/// only (185 of 65,536). The two-region hit at Fast is the first one that decodes non-flat after the fix on every path
-/// (the first hit, 0, still decodes flat there).
+/// only (185 of 65,536).
 const COLLAPSED_WITNESSES: &[(u32, Bc6hLevel, CollapseKind)] = &[
     (1, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
     (2, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
@@ -2003,15 +1960,6 @@ const COLLAPSED_WITNESSES: &[(u32, Bc6hLevel, CollapseKind)] = &[
     (12, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
     (18, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
     (20, Bc6hLevel::Veryfast, CollapseKind::OneRegionRamp),
-    (1, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (2, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (3, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (5, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (7, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (12, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (18, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (20, Bc6hLevel::Fast, CollapseKind::OneRegionRamp),
-    (4, Bc6hLevel::Fast, CollapseKind::TwoRegion),
     (1, Bc6hLevel::Basic, CollapseKind::OneRegionRamp),
     (2, Bc6hLevel::Basic, CollapseKind::OneRegionRamp),
     (3, Bc6hLevel::Basic, CollapseKind::OneRegionRamp),

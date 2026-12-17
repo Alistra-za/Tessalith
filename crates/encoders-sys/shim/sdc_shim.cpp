@@ -58,7 +58,7 @@ static_assert(offsetof(ispc::bc6h_refine_probe, repacked) == 96, "bc6h_refine_pr
 // IN THE SOFTWARE.
 ////////////////////////////////////////////////////////////////////////////////
 // Moved unchanged by Tessalith from ISPC Texture Compressor's ispc_texcomp.cpp (79ddbc9, README-VENDOR.md):
-// the five BC6H profile builders and CompressBlocksBC6H, with C linkage from ispc_texcomp.h.
+// the BC6H profile builders (since reduced to the three levels in use) and CompressBlocksBC6H, with C linkage from ispc_texcomp.h.
 
 void GetProfile_bc6h_veryfast(bc6h_enc_settings* settings)
 {
@@ -69,29 +69,11 @@ void GetProfile_bc6h_veryfast(bc6h_enc_settings* settings)
     settings->refineIterations_2p = 0;
 }
 
-void GetProfile_bc6h_fast(bc6h_enc_settings* settings)
-{
-    settings->slow_mode = false;
-    settings->fast_mode = true;
-    settings->fastSkipTreshold = 2;
-    settings->refineIterations_1p = 0;
-    settings->refineIterations_2p = 1;
-}
-
 void GetProfile_bc6h_basic(bc6h_enc_settings* settings)
 {
     settings->slow_mode = false;
     settings->fast_mode = false;
     settings->fastSkipTreshold = 4;
-    settings->refineIterations_1p = 2;
-    settings->refineIterations_2p = 2;
-}
-
-void GetProfile_bc6h_slow(bc6h_enc_settings* settings)
-{
-    settings->slow_mode = true;
-    settings->fast_mode = false;
-    settings->fastSkipTreshold = 10;
     settings->refineIterations_1p = 2;
     settings->refineIterations_2p = 2;
 }
@@ -169,9 +151,7 @@ void sdc_init() {
             }
     }
     GetProfile_bc6h_veryfast(&g_bc6[0]);
-    GetProfile_bc6h_fast(&g_bc6[1]);
     GetProfile_bc6h_basic(&g_bc6[2]);
-    GetProfile_bc6h_slow(&g_bc6[3]);
     GetProfile_bc6h_veryslow(&g_bc6[4]);
     // Peak-preserving mode (kernel.ispc sdc patch 0001): veryslow with fast_mode also set, which turns it on.
     GetProfile_bc6h_veryslow(&g_bc6[5]);
