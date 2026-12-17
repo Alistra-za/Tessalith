@@ -1452,7 +1452,7 @@ fn the_rebuild_does_not_hold_a_data_job_to_the_opaque_claim() {
     assert!(export.is_ok(), "the export's encode");
     let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
     assert!(
-        !row.to_string().contains("source changed since planning"),
+        !row.to_string().contains("source changed since planning") && row.get("why").is_none(),
         "{row}"
     );
 }

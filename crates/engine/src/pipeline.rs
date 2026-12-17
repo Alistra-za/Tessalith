@@ -560,13 +560,16 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 /// without which the next plan would reuse the same analysis.
 ///
 /// Note PC6: only a job that claims opaque alpha is held to it. A `data_alpha` job's route takes any alpha, so it is
-/// refused only what its stats could not see: a complex `_m` whose source lost its alpha (`prep.alpha_zero`) and is now
-/// written as 0. Other routes take it as it is.
+/// refused only when a complex `_m` lost its source alpha (`prep.alpha_zero`) and is now written as 0, which its stats
+/// could not see. Other routes check nothing, and no texel is read off the signed route.
 pub(crate) fn check_opaque(
     prep: &Prepared,
     route: Bc7Route,
     data_alpha: bool,
 ) -> Result<(), FileError> {
+    if route != Bc7Route::PdmSigned {
+        return Ok(());
+    }
     let opaque = |input: &EncoderInput| match input {
         EncoderInput::Ldr(px) => px.iter().all(|t| t[3] == 255),
         EncoderInput::Hdr(_) => false,
@@ -576,7 +579,7 @@ pub(crate) fn check_opaque(
     } else {
         !prep.inputs.iter().all(opaque)
     };
-    if route == Bc7Route::PdmSigned && changed {
+    if changed {
         return Err(fail(Stage::Load)(
             "source changed since planning; save it again and re-run".into(),
         ));

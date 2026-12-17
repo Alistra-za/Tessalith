@@ -1179,7 +1179,12 @@ fn a_data_job_whose_source_changed_behind_its_stamp_encodes() {
         .expect("the preview");
     let s = e.run(planned, &rep, &cancel).unwrap();
     assert_eq!((s.converted, s.failed), (1, 0), "{s:#?}");
-    assert!(job.output.exists());
+    // Today's name for the opaque claim that routes it; a data route that signs other alpha than it names is Task 4's.
+    let records = Manifest::at(&out).read().unwrap();
+    assert_eq!(
+        records["textures/a/x.dds"].raw["encoders"]["bc7e_fixes"],
+        "bc7e-r2-pdm"
+    );
 }
 
 /// Puts beside `p` the opacity `helper`, which fills its alpha, and a project with the rules in `toml`.
