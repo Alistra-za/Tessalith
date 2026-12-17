@@ -1145,7 +1145,7 @@ The owner's limit was 5× 3.3's Max per route, so both routes take the re-pick.
 
 Max spends most of its time in two loops, the re-pick's polish and the final sweeps, and a gang of 8 (AVX2) or 16 (AVX-512) lanes runs them badly: every lane holds a different block, with its own region count and partition, so the lanes wait for the slowest. The kernel now lists each band's jobs, sorts them by shape (33 keys) and runs one shape at a time, so a gang's lanes do the same moves. The output bytes do not change. What it does and the rules it keeps: [Note PC](../../.claude/DECISIONS.md) (PC1 and PC2).
 
-**The study: where the time goes (the ceiling).** Linux VM (i9-13900K under Wine 11.0), forced AVX2, one worker, whole bands: 4 per in-range image (115 images, 66,304 blocks) and 8 per HDR image (18 images, 36,864 blocks), on 3.5.0's kernel. "Divergence" is the time of the shipped kernel over the time of the same blocks run as one shape (8 copies in a gang).
+**The study: where the time goes (the ceiling).** Linux VM (i9-13900K under Wine 11.0), forced AVX2, one worker, whole bands: 4 per in-range image (115 images, 66,304 blocks) and 8 per HDR image (18 images, 36,864 blocks), on the kernel as it was before this change. "Divergence" is the time of the shipped kernel over the time of the same blocks run as one shape (8 copies in a gang).
 
 | Part | In range: share of Max, divergence | HDR: share of Max, divergence |
 |---|---|---|
