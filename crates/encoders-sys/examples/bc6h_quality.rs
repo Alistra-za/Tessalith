@@ -259,9 +259,8 @@ fn parse_level(s: &str) -> Res<Bc6hLevel> {
     LEVELS
         .iter()
         .chain(&MAX_LEVELS)
-        .enumerate()
-        .find(|(_, l)| level_name(**l) == s || (**l as usize).to_string() == s)
-        .map(|(_, l)| *l)
+        .find(|l| level_name(**l) == s || (**l as usize).to_string() == s)
+        .copied()
         .ok_or_else(|| format!("unknown level {s}").into())
 }
 
@@ -837,7 +836,7 @@ fn rank_spans(src: &[[u16; 3]; 16], centre: bool) -> (f32, usize, f32) {
     (max, idx, spans[1])
 }
 
-/// kernel.ispc `get_span` for the two-region modes the Fast and Basic gate tests (f32 constants, as ISPC folds them).
+/// kernel.ispc `get_span` for the two-region modes the Basic gate tests (f32 constants, as ISPC folds them).
 fn mode_span(mode: usize) -> f32 {
     match mode {
         0 => 0.9f32 * 65535.0 / 64.0,
@@ -850,20 +849,11 @@ fn mode_span(mode: usize) -> f32 {
     }
 }
 
-/// The `bc6h_test_mode(state, mode, false, margin)` calls of `CompressBlockBC6H_core` before `bc6h_enc_2p`: mode 1
-/// only at Fast (`fast_mode`), margins 0, 1 and `1 / 1.2`.
-fn gate_seq(fast: bool) -> impl Iterator<Item = (usize, f32)> {
+/// The `bc6h_test_mode(state, mode, false, margin)` calls of `CompressBlockBC6H_core` before `bc6h_enc_2p`, margins 0, 1
+/// and `1 / 1.2`. Mode 1 is tested only with `fast_mode`, which no level has since Fast was removed.
+fn gate_seq() -> impl Iterator<Item = (usize, f32)> {
     let inv = 1.0f32 / 1.2f32;
-    [
-        (9, 0.0f32),
-        (1, 1.0),
-        (6, inv),
-        (5, inv),
-        (0, inv),
-        (2, 1.0),
-    ]
-    .into_iter()
-    .filter(move |&(mode, _)| fast || mode != 1)
+    [(9, 0.0f32), (6, inv), (5, inv), (0, inv), (2, 1.0)].into_iter()
 }
 
 fn gate_passes(mode: usize, margin: f32, max: f32, second: f32, gate: Gate) -> bool {
@@ -876,11 +866,11 @@ fn gate_passes(mode: usize, margin: f32, max: f32, second: f32, gate: Gate) -> b
     }
 }
 
-/// The kernel mode the Fast (or Basic) gate sequence leaves in `state->mode`: the last passing test wins and modes
+/// The kernel mode the Basic gate sequence leaves in `state->mode`: the last passing test wins and modes
 /// 2 and 6 become `mode + max_span_idx`. Mode 9 (margin 0) always passes.
-fn gate_pick(max: f32, idx: usize, second: f32, fast: bool, gate: Gate) -> usize {
+fn gate_pick(max: f32, idx: usize, second: f32, gate: Gate) -> usize {
     let mut pick = 9;
-    for (mode, margin) in gate_seq(fast) {
+    for (mode, margin) in gate_seq() {
         if gate_passes(mode, margin, max, second, gate) {
             pick = if mode == 2 || mode == 6 {
                 mode + idx
@@ -894,9 +884,9 @@ fn gate_pick(max: f32, idx: usize, second: f32, fast: bool, gate: Gate) -> usize
 
 /// A span within 1e-3 (relative) of a threshold of the selected gate: the kernel's fast-math `/ 31 * 64` may round
 /// differently from the exact f32 division there.
-fn near_threshold(max: f32, second: f32, fast: bool, gate: Gate) -> bool {
+fn near_threshold(max: f32, second: f32, gate: Gate) -> bool {
     let near = |x: f32, t: f32| (x - t).abs() <= 1e-3 * t;
-    gate_seq(fast).any(|(mode, margin)| {
+    gate_seq().any(|(mode, margin)| {
         let span = mode_span(mode);
         if gate == Gate::D16 && (mode == 2 || mode == 6) {
             near(max * margin, 2.0 * span) || near(second * margin, span)
@@ -1162,11 +1152,10 @@ fn diag_image(
                         }
                     }
                 }
-                // Q4: the gate replication at Basic (1; Fast, which ran the `fast_mode` gate, is no longer a level).
+                // Q4: the gate replication at Basic (1).
                 if li == 1 {
-                    let fast = false;
-                    let pt = gate_pick(tmax, tidx, tsecond, fast, Gate::Today);
-                    let pd = gate_pick(tmax, tidx, tsecond, fast, Gate::D16);
+                    let pt = gate_pick(tmax, tidx, tsecond, Gate::Today);
+                    let pd = gate_pick(tmax, tidx, tsecond, Gate::D16);
                     let g = &mut acc.gate;
                     g.blocks += 1;
                     if pt != pd {
@@ -1176,12 +1165,12 @@ fn diag_image(
                             g.changed_slow_in_family += 1;
                         }
                     }
-                    let pick = gate_pick(max, idx, second, fast, opts.gate);
-                    let near = near_threshold(max, second, fast, opts.gate);
+                    let pick = gate_pick(max, idx, second, opts.gate);
+                    let near = near_threshold(max, second, opts.gate);
                     g.near += u64::from(near);
                     if let Some(m) = modes[li].filter(|&m| m <= 9) {
                         g.two_region_out += 1;
-                        if m != pick && !(!fast && m == 1) {
+                        if m != pick && m != 1 {
                             // Two channels' spans within 1e-3 of each other: the kernel's fast-math rounding may pick
                             // the other channel as `max_span_idx`, which moves mode 2 or 6 to the neighbour mode of
                             // the same family and nothing else.
@@ -1331,7 +1320,8 @@ fn diag_report(set: &str, accs: &[LevelAcc], rows: &[ImgRow], opts: DiagOpts) ->
         "level  blocks     changed_picks  changed_slow_in_new_family  two_region_out  near_threshold  tie_mismatches  idx_ties  mismatches"
     )
     .unwrap();
-    for li in [1] {
+    {
+        let li = 1;
         let g = &accs[li].gate;
         writeln!(
             s,
@@ -1608,18 +1598,16 @@ mod tests {
 
     #[test]
     fn the_gate_replication_matches_two_hand_computed_blocks() {
-        // The audit's block: R spans 6000 UF16 units, G and B 2000. Mode 1 (span 14745) passes at Fast and nothing
-        // narrower does today; under D16 mode 6 passes (6000 / 1.2 <= 2 * 3686.3 and 2000 / 1.2 <= 3686.3).
-        assert_eq!(gate_pick(6000.0, 0, 2000.0, true, Gate::Today), 1);
-        assert_eq!(gate_pick(6000.0, 0, 2000.0, true, Gate::D16), 6);
-        assert_eq!(gate_pick(6000.0, 0, 2000.0, false, Gate::Today), 9);
-        assert_eq!(gate_pick(6000.0, 0, 2000.0, false, Gate::D16), 6);
+        // The audit's block: R spans 6000 UF16 units, G and B 2000. Nothing narrower than mode 9 passes today; under D16
+        // mode 6 passes (6000 / 1.2 <= 2 * 3686.3 and 2000 / 1.2 <= 3686.3).
+        assert_eq!(gate_pick(6000.0, 0, 2000.0, Gate::Today), 9);
+        assert_eq!(gate_pick(6000.0, 0, 2000.0, Gate::D16), 6);
         // The widest channel is G: mode 6 becomes 7.
-        assert_eq!(gate_pick(6000.0, 1, 2000.0, true, Gate::D16), 7);
+        assert_eq!(gate_pick(6000.0, 1, 2000.0, Gate::D16), 7);
         // Spans under 200: every test passes and mode 2 (+ idx) wins, under both gates.
         for gate in [Gate::Today, Gate::D16] {
-            assert_eq!(gate_pick(100.0, 1, 50.0, true, gate), 3);
-            assert_eq!(gate_pick(100.0, 2, 50.0, false, gate), 4);
+            assert_eq!(gate_pick(100.0, 1, 50.0, gate), 3);
+            assert_eq!(gate_pick(100.0, 2, 50.0, gate), 4);
         }
     }
 
@@ -1717,7 +1705,7 @@ mod tests {
         csv(&rows)
     }
 
-    /// A CSV from before patch 0008 (four levels) against one with `veryslow_value`: the default comparison covers the
+    /// A CSV without `veryslow_value` (four levels) against one with it: the default comparison covers the
     /// four shared levels and names the new one as having no baseline, instead of failing on its unpaired images. An
     /// image missing within a shared level is still an error.
     #[test]
@@ -1843,7 +1831,7 @@ mod tests {
         assert_eq!(parse_level("0").unwrap(), Bc6hLevel::Veryfast);
         // the numbers are `Bc6hLevel`'s discriminants
         assert_eq!(parse_level("7").unwrap(), Bc6hLevel::MaxValue);
-        for level in ["8", "9", "max_peak"] {
+        for level in ["1", "3", "8", "9", "fast", "slow", "max_peak"] {
             let e = parse_level(level).unwrap_err();
             assert!(
                 e.to_string().contains(&format!("unknown level {level}")),

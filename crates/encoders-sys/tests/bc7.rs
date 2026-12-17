@@ -1309,8 +1309,9 @@ fn exact_constants_keep_every_masked_channel() {
 /// solutions that lose each channel in the same number of subsets the closest wins. R 0 and G 255 on every
 /// texel, B a ramp 0 to 240: at ultrafast no opaque mode keeps both (p-bits), so every G keeper
 /// loses R. Guarding R and G must keep G exactly and write what guarding G alone writes (G's keepers ranked by their
-/// real error), unless its output loses R in strictly fewer subsets than G alone's (ruling BC7-C20: at ultrafast
-/// mode 6, one subset, beats G alone's mode 0 or 1, three or two). With one score for every solution that lost
+/// real error), unless its output loses R in strictly fewer subsets than G alone's (ruling BC7-C20: its witnesses were at the removed veryfast and fast levels,
+/// where mode 6, one subset, beat G alone's mode 0 or 1, three or two; ultrafast writes mode 6 only, so no remaining level
+/// is known to reach it and every witness below is mode 6). With one score for every solution that lost
 /// a guarded channel, the first solution evaluated won instead and kept R, losing G. The premise, that the R|G output
 /// does not keep both, is asserted first (Note LR, LR14).
 #[test]
@@ -1499,8 +1500,9 @@ fn flagged_in(block: &[[u8; 4]; 16], subsets: &[u8; 16], c: usize) -> bool {
 }
 
 /// The A3c blocks of Task 6m2's `witness-A3.txt` (index k = image x 4096 + block) with the level at which the guard
-/// keyed on the packed value moved them on AVX2: the 4 of its 12 that, each encoded alone, failed the test below on
-/// every path before Round 6 (A3) and pass after. Of the others, 20193 leaves the mean-colour path on SSE2 at veryslow
+/// keyed on the packed value moved them on AVX2: the 8 of its 12 that, each encoded alone, failed the test below on
+/// every path before Round 6 (A3) and pass after; the 4 kept are those at the levels still shipped (160 and 330 at the removed
+/// veryfast level left the mean-colour path at basic, and 558 and 2974 at the removed slow level went with it; 558 stays at basic). Of the others, 20193 leaves the mean-colour path on SSE2 at veryslow
 /// and slowest, and 13371 and 13629 (found on AVX-512) pass on SSE2 and AVX2 either way (Note LR, LR14).
 const PACKER_FLAG_WITNESSES: &[(usize, Bc7Level)] = &[
     (558, Bc7Level::Basic),
@@ -1954,7 +1956,8 @@ fn ks_cell_params(level: Bc7Level, perceptual: bool) -> (Bc7Params, encoders_sys
 
 /// The blocks of `flat_alpha_blocks(FLAT_ALPHA_SEED, 252, None)` (in its 64-block calls) that were mode 4 at rotation 0
 /// and decoded alpha off 252 at veryfast and fast (levels since removed), perceptual, on every path before patch 0005's KS, and stay mode 4 at
-/// rotation 0 there after it: the first 8 of 14 (all 14 stay; Note LR, LR22).
+/// rotation 0 there after it: the first 8 of 14 (all 14 stay; Note LR, LR22). They were not re-picked at ultrafast, where the test now
+/// asserts them: each is mode 4 at rotation 0 there after KS, but whether it failed before KS was not measured.
 const KS_WITNESSES: &[usize] = &[19, 29, 47, 69, 99, 101, 131, 171];
 
 /// Patch 0005, KS: a block whose mode-4 scalar is one value v started mode 4's alpha search at la = ha = (v + 2) >> 2,
@@ -1998,9 +2001,9 @@ fn a_constant_alpha_decodes_exactly() {
 }
 
 /// The fewest blocks of `every_constant_alpha_value_decodes_exactly`'s perceptual cells that must be mode 4 at rotation
-/// 0 on each path, so the test cannot pass by leaving that path: 4,123 of 65,024 were with patch 0005's KS (Note LR,
-/// LR22).
-const KS_PERCEPTUAL_FLOOR: usize = 4_000;
+/// 0 on each path, so the test cannot pass by leaving that path: 12,314 of 65,024 are at ultrafast with patch 0005's KS (4,123 were at the
+/// removed veryfast level; the count without KS was not measured at ultrafast) (Note LR, LR22).
+const KS_PERCEPTUAL_FLOOR: usize = 12_000;
 
 /// Patch 0005, KS, for every constant: `flat_alpha_blocks` at each alpha v from 1 to 254, at ultrafast, raw, on every
 /// path. Every output that is mode 4 at rotation 0 decodes alpha within the table's best error for its index width

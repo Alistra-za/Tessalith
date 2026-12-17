@@ -542,7 +542,7 @@ fn a_wide_channel_block_takes_the_doubled_window() {
     }
     // Basic is the used level that runs the gate; it fell to mode 1 on this block.
     let modes: Vec<(IspcTarget, Bc6hLevel, u32, u32)> = paths()
-        .flat_map(|target| [Bc6hLevel::Basic].map(|level| (target, level)))
+        .map(|target| (target, Bc6hLevel::Basic))
         .map(|(target, level)| {
             let b = encode_block(&px, level, target);
             let two = field(&b, 0, 2);
@@ -1574,7 +1574,7 @@ fn search_two_region_refine_witnesses() {
 
 /// Witnesses from `search_refit_witnesses`: (`refit_blocks` index, level, the bytes the objects before the refit fix
 /// wrote on SSE2, AVX2 and AVX-512, in `IspcTarget::ALL` order). Recorded on Windows on an AMD Ryzen 7 9800X3D,
-/// 2026-11-25. Before the fix 58198, 28394 and 48010 wrote a one-region mode (11) and the other five a two-region mode;
+/// 2026-11-25. Before the fix 58198, 28394 and 48010 wrote a one-region mode (11) and the other three a two-region mode;
 /// after it 58198 and 28394 stay one-region (the one-region refit) and 48010 writes a two-region mode, so both refits
 /// are covered, at Basic and Veryslow.
 #[rustfmt::skip]
