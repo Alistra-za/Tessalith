@@ -1426,7 +1426,19 @@ fn a_data_job_whose_source_changed_behind_its_stamp_encodes() {
 /// the same file encodes. Catches the `alpha_zero` refusal left out, and one that holds at every effort.
 #[test]
 fn a_complex_m_that_lost_its_alpha_behind_its_stamp_is_refused_at_max_only() {
-    for (effort, refused) in [("max", true), ("default", false)] {
+    // The last row: an opaque claim (not data) by the swizzle `rgb1`, which writes alpha 1 whatever the source holds.
+    let swizzled = [
+        "alpha.policy=blend",
+        "mips.coverage=off",
+        "channels.swizzle=rgb1",
+    ];
+    let rows: [(&[&str], &str, bool); 3] = [
+        (&[KEEP], "max", true),
+        (&[KEEP], "default", false),
+        (&swizzled, "max", true),
+    ];
+    for (sets, effort, refused) in rows {
+        let swizzle = sets.len() > 1;
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().join("in/textures/a");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1442,12 +1454,15 @@ fn a_complex_m_that_lost_its_alpha_behind_its_stamp_is_refused_at_max_only() {
         req.preset = Some("cs-max".into());
         req.accept = engine::policy::AcceptSuggestions::High;
         let effort_set = format!("encoder.effort={effort}");
-        req.overrides = [COMPLEX, KEEP, &effort_set]
+        req.overrides = [COMPLEX, "alpha.parallax=true", &effort_set]
+            .into_iter()
+            .chain(sets.iter().copied())
             .map(|s| engine::overrides::parse_set(s).unwrap())
-            .to_vec();
+            .collect();
         let planned = e.plan(req, &rep, &cancel).unwrap();
         let job = planned.jobs[0].clone();
-        assert!(job.data_alpha, "{effort}: premise");
+        assert_eq!(job.data_alpha, !swizzle, "{effort}: premise");
+        assert_eq!(job.opaque_alpha, swizzle, "{effort}: premise");
         let stamp = std::fs::metadata(&src).unwrap().modified().unwrap();
         // The same size with no alpha channel: a 24-bit TGA, padded with the bytes the 32-bit one has more.
         let mut b = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 64, 0, 24, 0x20];

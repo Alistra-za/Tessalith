@@ -560,8 +560,9 @@ pub(crate) fn dds_desc(p: &Profile, width: u32, height: u32) -> DdsDesc {
 /// without which the next plan would reuse the same analysis.
 ///
 /// Note PC6: only a job that claims opaque alpha is held to it. A `data_alpha` job's route takes any alpha, so it is
-/// refused only when a complex `_m` lost its source alpha (`prep.alpha_zero`) and is now written as 0, which its stats
-/// could not see. Other routes check nothing, and no texel is read off the signed route.
+/// refused only when a complex `_m` lost its source alpha (`prep.alpha_zero`), which its stats could not see; the
+/// opaque claim is refused that too, whatever a swizzle then writes. Other routes check nothing, and no texel is read
+/// off the signed route.
 pub(crate) fn check_opaque(
     prep: &Prepared,
     route: Bc7Route,
@@ -574,12 +575,8 @@ pub(crate) fn check_opaque(
         EncoderInput::Ldr(px) => px.iter().all(|t| t[3] == 255),
         EncoderInput::Hdr(_) => false,
     };
-    let changed = if data_alpha {
-        prep.alpha_zero
-    } else {
-        !prep.inputs.iter().all(opaque)
-    };
-    if changed {
+    // A swizzle can write alpha 1 over the zero, so `alpha_zero` is read apart from the texels.
+    if prep.alpha_zero || (!data_alpha && !prep.inputs.iter().all(opaque)) {
         return Err(fail(Stage::Load)(
             "source changed since planning; save it again and re-run".into(),
         ));
