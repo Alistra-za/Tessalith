@@ -477,14 +477,15 @@ fn neutral_blocks_encode_to_a_valid_mode_and_decode_close() {
     }
 }
 
-/// `get_span` truncated mode 2's 204.8 to 204, so a block whose widest channel spans 99 half codes (204.39 UF16 units)
-/// was kept out of mode 2 at Basic (survey #5).
+/// `get_span` truncated mode 2's 204.8 to 204. The doubled-window gate compares the widest channel with twice that span
+/// (409.6), so a block whose widest channel spans 198 half codes (408.77 UF16 units) was kept out of mode 2 at Basic
+/// (survey #5). A gate span truncated to 204 rejects 408.77 against 408.
 #[test]
 fn mode_2_takes_a_span_inside_its_fractional_limit() {
-    // R is the widest channel: exactly 99 half codes, 0x3C00..=0x3C63. The left two columns (one region of BC6H
+    // R is the widest channel: exactly 198 half codes, 0x3C00..=0x3CC6. The left two columns (one region of BC6H
     // partition 0) vary R with G fixed; the right two columns vary G with R fixed, so no single line fits the block.
     const BASE: u16 = 0x3C00;
-    const R_STEPS: [u16; 8] = [0, 14, 28, 42, 56, 70, 84, 99];
+    const R_STEPS: [u16; 8] = [0, 28, 56, 84, 113, 141, 170, 198];
     const G_STEPS: [u16; 8] = [0, 8, 16, 24, 32, 40, 48, 56];
     let one = f16::ONE.to_bits();
     let mut px = [[BASE, BASE, BASE, one]; 16];
