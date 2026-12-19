@@ -3,7 +3,7 @@ use crate::target::{forced, ispc_target, IspcTarget};
 use crate::target::{shim_number, ShimRoute};
 use crate::{ffi, init};
 
-/// ISPC TC BC6H effort levels. The discriminants index `g_bc6` in the shim, which has no range check; 1 and 3
+/// ISPC TC BC6H effort levels. The discriminants index `g_bc6` in the shim, which aborts on an index out of range or never initialised; 1 and 3
 /// belonged to removed levels and stay unused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Bc6hLevel {
@@ -118,8 +118,8 @@ fn compress_rows(
     // row pitch in bytes, so the shim reads only within the slice; the byte offsets the kernel
     // forms in 32-bit `int` (`(yy * 4 + y) * stride`, `yy * width * data_size`) fit, by the
     // assert above; `out` holds `(width/4)*(rows/4)` 16-byte blocks, the number ISPC TC writes;
-    // `level` comes from the closed `Bc6hLevel` enum (0..=7, `g_bc6[8]`), which the shim indexes
-    // without a range check; a forced `target` was checked by `bc6h_compress_rows_on` or `shim_number`.
+    // `level` comes from the closed `Bc6hLevel` enum, whose discriminants are initialised `g_bc6[8]` slots; the shim
+    // aborts on an invalid or uninitialised index; a forced `target` was checked by `bc6h_compress_rows_on` or `shim_number`.
     unsafe {
         ffi::sdc_bc6h_compress(
             rgba_f16.as_ptr() as *const u16,

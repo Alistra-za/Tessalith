@@ -3338,7 +3338,7 @@ fn a_short_tone_table_is_refused() {
     refuse_peak(&rgba, &tone_table()[..BC6H_TONE_ROWS - 1], &[0], &[true]);
 }
 
-/// The 624 squared tone differences of one texel, exposures outer and channels inner (`Hdr::texel`'s order).
+/// The 39 squared tone differences of one texel (624 per block), exposures outer and channels inner (`Hdr::texel`'s order).
 fn texel_terms(s: &Rgb, d: &Rgb) -> [f64; 39] {
     let tones = tone_table();
     let mut terms = [0.0; 39];
@@ -3466,7 +3466,7 @@ fn order_sensitive_blocks(count: usize, salt: u64) -> Vec<Block> {
                 *half = h as u16;
             }
         }
-        // A bright texel puts texels into the guard mask, so the floors are sums of two luminances.
+        // A bright texel puts texels into the guard mask, so the floors are the lesser of two luminances.
         if i % 2 == 0 {
             src[(i / 2 + 5) % 16] = [0x5a00 + (next() % 0x100) as u16, 0x5900, 0x5b00];
         }

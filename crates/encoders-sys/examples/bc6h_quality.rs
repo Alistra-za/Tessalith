@@ -1,7 +1,7 @@
 //! BC6H quality measurement of the vendored ISPC TC kernel on the bench's HDR images, and the comparison of two runs.
 //!
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- run --root <bench root> --out <csv>
-//!       [--target sse2|avx2|avx512] [--threads N] [--level <name|0-7>] [--reps N]
+//!       [--target sse2|avx2|avx512] [--threads N] [--level <name|0|2|4|5|6|7>] [--reps N]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- compare <before.csv> <after.csv>
 //!       [--pair <levelA>:<levelB>]
 //!   cargo run --offline --release -p encoders-sys --example bc6h_quality -- diag --root <bench root> --out <txt>
@@ -254,7 +254,7 @@ fn row_line(r: &Row) -> String {
     )
 }
 
-/// Select a level by name or by its number (0 through 7).
+/// Select a level by name or by its number (the `Bc6hLevel` discriminants: 0, 2, 4, 5, 6 and 7).
 fn parse_level(s: &str) -> Res<Bc6hLevel> {
     LEVELS
         .iter()
@@ -850,7 +850,7 @@ fn mode_span(mode: usize) -> f32 {
 }
 
 /// The `bc6h_test_mode(state, mode, false, margin)` calls of `CompressBlockBC6H_core` before `bc6h_enc_2p`, margins 0, 1
-/// and `1 / 1.2`. Mode 1 is tested only with `fast_mode`, which no level has since Fast was removed.
+/// and `1 / 1.2`. Mode 1 is tested only with `fast_mode`, which Basic (the selector this models) lacks; Veryfast and VeryslowPeak set it.
 fn gate_seq() -> impl Iterator<Item = (usize, f32)> {
     let inv = 1.0f32 / 1.2f32;
     [(9, 0.0f32), (6, inv), (5, inv), (0, inv), (2, 1.0)].into_iter()

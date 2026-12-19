@@ -171,7 +171,7 @@ fn check_pins_on(px: &[[u16; 4]], pins: impl Fn(IspcTarget) -> Vec<(Bc6hLevel, &
     }
 }
 
-/// The five shipped levels encode byte-identically to the recorded objects (the patch 0007 objects, Note LT), on each
+/// The three original-profile levels (Veryfast, Basic, Veryslow) encode byte-identically to the recorded objects (the patch 0007 objects, Note LT), on each
 /// path the run reads (SSE2 and AVX2; AVX-512 only with the cap lifted). The paths differ, so each has its own hashes.
 /// Every object is an ISPC 1.32.0 build since 2026-11-26 (Note LU3), and those objects write the recorded bytes on
 /// every path (LU4).
