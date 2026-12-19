@@ -904,4 +904,31 @@ At mip 2 the change is +0.1774 dB on `_rmaos` and +0.2147 on data. On the PC (AM
 
 **Time and bytes.** The whole chain of 43 images, in both orders: new over old 0.9961 and 0.9959 (limit 1.05); the controls on Max and on Default timed within 0.6 % of 1.0 (1.0057 and 1.0050, 1.0008 and 1.0026). Nothing else changes: 119 of 119 paired outputs, 480 of 480 raw kernel calls and 154 of 154 whole chains at Max are equal on the PC's SSE2, AVX2 and AVX-512. With the flag set the kernel writes the trial's payloads on all 60 tuning images (Intel, AVX2).
 
-**Not covered.** The fixes after `1c402efd8`, which these timings and bytes do not include: `870355e86` (an Also copy of a kept twin), `73b5c7ba6` (a complex material written with alpha 0 is no longer called opaque) and `caa47ef5a` (tests); mips other than 0 and 2, RDO on, the engine run on an Intel CPU's SSE2 and AVX-512, `skin_rfaos` (it has no images and takes the stock route), and what a better estimate than signs would recover: the ceiling leaves 9 to 12 % of the gain on the table (derived from the shares above), and a ranking by the covariance matrix's main axis was designed and never built.
+**Not covered.** The fixes after `1c402efd8`, which these timings and bytes do not include: `870355e86` (an Also copy of a kept twin), `73b5c7ba6` (a complex material written with alpha 0 is no longer called opaque) and `caa47ef5a` (tests); mips other than 0 and 2, RDO on, the engine run on an Intel CPU's SSE2 and AVX-512, `skin_rfaos` (it has no images; it takes the route since [the data-alpha step below](#mode-7-on-maps-with-data-in-alpha-2026-12-17-note-pc6)), and what a better estimate than signs would recover: the ceiling leaves 9 to 12 % of the gain on the table (derived from the shares above), and a ranking by the covariance matrix's main axis was designed and never built.
+
+### Mode 7 on maps with data in alpha (2026-12-17, Note PC6)
+
+Mode 7 is the only mode with partitions that a block with a texel below 255 ranks by this estimate. It is rare: 3 to 14 % of the blocks with alpha below 255 use it, and those blocks are 78 to 99 % of the data sets (normals 96 %). At Max the same flag now signs mode 7's estimate too, so `_rmaos`, `_m` and generic data with data in alpha get the signed route as well. `skin_rfaos` and `complex_material` with opaque alpha take it too; that is new for them and was not measured by the first section above. The rules and exclusions are in [Note PC](../../.claude/DECISIONS.md) (PC6).
+
+**The trial (2026-12-16 and 17): kernel copy, tuning half.** Trial branch `research/max-studies`, the rules committed before any block was encoded; AVX2 on the PC, time on the Linux VM (i9-13900K under Wine, one worker, three runs, both orders). Change over Max in RGBA dB, pooled:
+
+| Set | Images | Change [95 %] | Worst image | Time over Max |
+|---|---|---|---|---|
+| `rmaos_spec` (alpha holds specular) | 12 | +0.0125 [+0.0083, +0.0169] | +0.0015 | 1.0072 |
+| `m_height` (alpha is height) | 15 | +0.156 | +0.0000 | 0.9947 |
+| `dataa_real` (alpha is data) | 50 | +0.0180 | -0.0002 | 1.0043 |
+
+**Held out, once.** The other half of each set, same marks: +0.0256, +0.1242 and +0.0226 dB. All three sets passed at Max, tuning and held-out alike.
+
+**The same images through the engine.** The shipped route (commit `e61684b39`), planned as `cs-max`, AVX2 on the PC (AMD): the 77 tuning and the 77 held-out images write the trial's bytes (77 of 77 each), and the old route writes the trial's `max` bytes (77 of 77 each). The gains come out as above (held-out `rmaos_spec` +0.0256 [+0.0122, +0.0427], `m_height` +0.1242 [+0.0488, +0.2114], `dataa_real` +0.0226 [+0.0178, +0.0281]). This reproduces the trial's held-out half; it is not a new sample. On SSE2 and AVX-512 the tuning half gives the same gains.
+
+**Production time.** Linux VM (i9-13900K, Wine, AVX2, one worker), one image per process, both orders, three runs, every third image of the three sets (52): new over old 0.9965 and 0.9967 (limit 1.02); the control at Default 1.0009. The trial's +0.4 to +0.8 % does not show. The likely reason is that the old route encodes `dataa_real` as plain and the new one as signed, which is cheaper; I did not check it.
+
+**Bytes.** Nothing else moves: parent against head, 121 of 121 identity and RDO outputs, 155 of 155 Max chains, 254 and 254 Default and Fast chains and 240 of 240 raw kernel calls, on the PC's SSE2, AVX2 and AVX-512 (AMD).
+
+**Not measured, or left out.**
+- `_rfaos` was judged on 2 images only (`skin_rfaos`, `alpha.policy=remove`): +0.048 dB, worst +0.027 (`femalebody_1_wet`). The owner asked for it in 3.6.
+- Opaque `_m` is new on the route and was only scored: +0.42 dB [+0.20, +0.71] on the `m_height` images with the alpha removed, worst +0.011. Report only.
+- An `_m` written with alpha 0 stays on the old route, as does a map whose alpha lane is the letter `0`: every block of them reaches mode 7 and none was measured.
+- `normal` stays out: angle -0.09 % [-0.01, +0.19] at Max with its worst image 0.8 to 1.0 % worse (mark 0.5 %), so even a clearer mean could not pass. At Default the three sets cost +2.3 to +3.0 % time (mark 1.02), so Default and lower are open, not ruled out.
+- Not run on an Intel CPU's SSE2 or AVX-512, with RDO on, or on mips beyond 0.

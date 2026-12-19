@@ -512,7 +512,7 @@ fn pc6_alpha(x: u32, y: u32) -> u8 {
 
 /// Byte-identity coverage the per-sub-type fixtures lack (identity.json only; encode_inputs.json does not pin it):
 /// opaque BC1, a BC1 1-bit alpha cutout, BC3 and BC7 colour with a cutout alpha (box mips) and with a blend alpha, a
-/// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), an opaque `_rmaos` and generic data map at Max, a Gray R8, plus BC4 and BC5. Returns the
+/// BC3 cutout at alpha.threshold 200, a mirrored, quarter-turned and blurred BC1 cube, a BC3 cutout with the alpha-weighted tent, a BC3 cutout and a BC3 blend with the alpha-weighted Kaiser, a two-size `_rmaos` pack, an `_rmaos` pack read from G (and its R twin), an opaque `_rmaos` and generic data map at Max (`max_rmaos`, `max_generic`), the Note PC6 maps at Max (`max_rmaos_data`, `max_generic_data`, `max_skin_data`, `max_complex_data` with varying alpha; `max_skin`, `max_complex` opaque), a Gray R8, plus BC4 and BC5. Returns the
 /// `[files]` overrides.
 fn coverage_fixture(dir: &Path) -> Vec<String> {
     let mut sets = vec![];
