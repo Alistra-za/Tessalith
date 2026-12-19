@@ -567,11 +567,11 @@ fn joined<'a>(a: &Index<'a>, b: &Index<'a>, set: &str) -> Res<Vec<(&'a str, &'a 
         .collect())
 }
 
-// Accept this label when comparing CSVs that contain scores from the retired encoder profile.
-const HISTORICAL_MAX_PEAK: &str = "max_peak";
+// Accept these labels when comparing CSVs that contain scores from retired encoder levels (`parse_level` rejects them).
+const HISTORICAL: [&str; 3] = ["fast", "slow", "max_peak"];
 
 fn known_comparison_level(l: &str) -> Res<()> {
-    if l == HISTORICAL_MAX_PEAK
+    if HISTORICAL.contains(&l)
         || LEVELS
             .iter()
             .chain(&MAX_LEVELS)
@@ -683,12 +683,12 @@ fn compare_levels(before: &[Row], after: &[Row]) -> Res<String> {
         .iter()
         .chain(&MAX_LEVELS)
         .map(|k| level_name(*k))
-        .chain([HISTORICAL_MAX_PEAK])
+        .chain(HISTORICAL)
     {
         match (has(before, l), has(after, l)) {
             // Omit optional rows when neither CSV contains them.
             (false, false)
-                if l == HISTORICAL_MAX_PEAK || MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
+                if HISTORICAL.contains(&l) || MAX_LEVELS.iter().any(|k| level_name(*k) == l) => {}
             (true, false) => writeln!(s, "== {l}: in the before file only, no comparison")?,
             (false, true) => writeln!(s, "== {l}: in the after file only, no baseline")?,
             _ => s += &compare_pair(before, after, l, l)?,
@@ -1774,6 +1774,31 @@ mod tests {
         assert!(s.contains("hdr_real: n = 1"), "{s}");
     }
 
+    /// CSVs from before 3.6 hold `fast` and `slow`; they compare with each other and with a current level.
+    #[test]
+    fn historical_fast_and_slow_compare() {
+        let old = csv(&[
+            ("hdr_real", "a", "fast"),
+            ("hdr_grad", "g", "fast"),
+            ("hdr_real", "a", "slow"),
+            ("hdr_grad", "g", "slow"),
+        ]);
+        let s = compare_levels(&old, &old).unwrap();
+        for l in ["fast", "slow"] {
+            assert!(
+                s.contains(&format!("== {l} (before) vs {l} (after)")),
+                "{s}"
+            );
+        }
+        let s = compare_pair(&old, &old, "fast", "slow").unwrap();
+        assert!(s.contains("== fast (before) vs slow (after)"), "{s}");
+        let now = levels_csv(&LEVELS, &[]);
+        let s = compare_pair(&old, &now, "slow", "veryslow").unwrap();
+        assert!(s.contains("== slow (before) vs veryslow (after)"), "{s}");
+        let s = compare_levels(&old, &now).unwrap();
+        assert!(s.contains("== fast: in the before file only"), "{s}");
+        assert!(parse_level("fast").is_err() && parse_level("slow").is_err());
+    }
     fn grey(v: f32) -> [u16; 4] {
         let h = half::f16::from_f32(v).to_bits();
         [h, h, h, 0x3C00]
