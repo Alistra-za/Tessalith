@@ -3570,15 +3570,14 @@ fn the_base_error_is_summed_in_rusts_order() {
                     );
                     let mut now = [0; 16];
                     now.copy_from_slice(&out[16 * k..16 * k + 16]);
-                    if now != chunk[k].base {
-                        written += 1;
-                        let dec = decode_block(&now).unwrap();
-                        assert_eq!(
-                            e.state,
-                            hdr_error(&chunk[k].src, &dec).to_bits(),
-                            "{target:?} items {items:#x} block {at}: the state's error"
-                        );
-                    }
+                    written += usize::from(now != chunk[k].base);
+                    // An unchanged block keeps its base, and its state still holds that base's error.
+                    let dec = decode_block(&now).unwrap();
+                    assert_eq!(
+                        e.state,
+                        hdr_error(&chunk[k].src, &dec).to_bits(),
+                        "{target:?} items {items:#x} block {at}: the state's error"
+                    );
                 }
             }
             println!(
