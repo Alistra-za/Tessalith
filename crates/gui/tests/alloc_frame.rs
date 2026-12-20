@@ -1797,3 +1797,39 @@ fn set_lines_find_their_items_through_one_index() {
 // Measured 2026-12-20 over 500 PBR sets with 110 lines: 63,845 calls (987,344 with every item's key folded for each line).
 // 63845 * 1.10 = 70230, rounded up to three figures.
 const SET_LINES_CALLS: u64 = 70_300;
+
+/// Undecided textures selected in the bulk type card test.
+const CARD_KEYS: usize = 600;
+
+/// H11 (Note PM1): a settled bulk frame with the type picker closed asks which types every selected texture is offered
+/// only when the picker opens, so it looks no texture up. (Ten types over 600 textures, 6,000 lookups a frame before.)
+#[test]
+fn a_closed_bulk_type_picker_looks_no_texture_up() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), CARD_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    assert!(m.selected_undecided().len() >= CARD_KEYS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label_contains("What kind are these").is_some(),
+        "the bulk type card is not on screen, so the frames would not measure it"
+    );
+    let before = hot_calls(Hot::ItemLookups);
+    for _ in 0..5 {
+        h.step();
+    }
+    let lookups = hot_calls(Hot::ItemLookups) - before;
+    eprintln!("5 settled bulk frames over {CARD_KEYS} undecided textures: {lookups} item lookups");
+    assert!(
+        lookups <= BULK_CARD_LOOKUPS,
+        "{lookups} item lookups in 5 frames"
+    );
+}
+// Measured 2026-12-20, 5 frames: 180 lookups in all (36 a frame, none of them the card's); 99,185 with the picker's groups
+// built every frame. 180 * 1.10 = 198, rounded up to two significant figures.
+const BULK_CARD_LOOKUPS: u64 = 200;

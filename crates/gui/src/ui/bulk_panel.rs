@@ -61,16 +61,13 @@ fn undecided_card(
     // The pick belongs to this set of textures and to a type every one of them is offered: another selection, a
     // changed target or a changed grass context shows no pick (and Apply stays off) rather than a stale one.
     let offered_to_all = |st: Subtype| keys.iter().all(|k| model.type_offered_to(k, st));
+    // Compared in place: the pick is read and written without copying the keys.
     let mut chosen: Option<Subtype> = ui
-        .data(|d| d.get_temp::<(Vec<String>, Subtype)>(id))
-        .filter(|(ks, st)| ks == keys && offered_to_all(*st))
-        .map(|(_, st)| st);
-    // `complex_grass` is the one type that depends on the texture, so the shared list starts from the grass one.
-    let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
-        .into_iter()
-        .map(|(h, ms)| (h, ms.into_iter().filter(|st| offered_to_all(*st)).collect()))
-        .filter(|(_, ms): &(&str, Vec<Subtype>)| !ms.is_empty())
-        .collect();
+        .data_mut(|d| {
+            let (ks, st) = d.get_temp_mut_or_default::<(Vec<String>, Option<Subtype>)>(id);
+            (ks == keys).then_some(*st).flatten()
+        })
+        .filter(|st| offered_to_all(*st));
     if let Some(st) = likely_buttons(ui, likely) {
         chosen = Some(st);
     }
@@ -80,6 +77,13 @@ fn undecided_card(
         let r = egui::ComboBox::from_id_salt(id)
             .selected_text(&shown)
             .show_ui_036(ui, |ui| {
+                // Built when the picker is open. `complex_grass` is the one type that depends on the texture, so the
+                // shared list starts from the grass one.
+                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
+                    .into_iter()
+                    .map(|(h, ms)| (h, ms.into_iter().filter(|st| offered_to_all(*st)).collect()))
+                    .filter(|(_, ms): &(&str, Vec<Subtype>)| !ms.is_empty())
+                    .collect();
                 for (heading, members) in &groups {
                     ui.label(egui::RichText::new(*heading).weak());
                     for &st in members {
@@ -91,11 +95,11 @@ fn undecided_card(
             .response;
         super::helper_panel::named(&r, egui::Role::ComboBox, &name, Some(&shown));
     });
-    ui.data_mut(|d| match chosen {
-        Some(c) => {
-            d.insert_temp(id, (keys.to_vec(), c));
+    ui.data_mut(|d| {
+        let stored = d.get_temp_mut_or_default::<(Vec<String>, Option<Subtype>)>(id);
+        if stored.0 != keys || stored.1 != chosen {
+            *stored = (keys.to_vec(), chosen);
         }
-        None => d.remove::<(Vec<String>, Subtype)>(id),
     });
     let off = model.fix_off().or_else(|| {
         chosen
@@ -113,7 +117,7 @@ fn undecided_card(
     }
     ui.add_space(4.0);
     if act.is_some() {
-        ui.data_mut(|d| d.remove::<(Vec<String>, Subtype)>(id));
+        ui.data_mut(|d| d.remove::<(Vec<String>, Option<Subtype>)>(id));
     }
     act
 }

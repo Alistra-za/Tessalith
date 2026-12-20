@@ -1837,3 +1837,39 @@ fn apply_to_undecided_takes_each_selected_key_once_in_the_order_given() {
     assert_eq!(clean.1, 6, "three of nine were decided");
     assert_eq!(messy, clean);
 }
+
+/// Note FB3 (G-H11): the type picked in the bulk card belongs to the selection it was made for. It stays through a plan
+/// that rebuilds the same keys, and is gone (Apply off) once another set of textures is selected.
+#[test]
+fn the_bulk_type_pick_follows_its_selection_not_the_view_that_shows_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = nine_waiting(d.path());
+    m.select_all_visible();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Type for 9 textures").click();
+    h.run();
+    h.get_by_label("Height (parallax)").scroll_to_me();
+    h.run();
+    h.get_by_label("Height (parallax)").click();
+    h.run();
+    assert!(!h.get_by_label("Apply to 9").accesskit_node().is_disabled());
+    h.state_mut().replan();
+    assert!(h.state_mut().wait_idle(WAIT));
+    h.run();
+    assert!(
+        !h.get_by_label("Apply to 9").accesskit_node().is_disabled(),
+        "the same nine textures keep their pick through a plan"
+    );
+    let keys = h.state().selected_undecided();
+    let (first, rest) = keys.split_first().unwrap();
+    h.state_mut().click_item(first, false, false);
+    for k in &rest[..2] {
+        h.state_mut().click_item(k, true, false);
+    }
+    h.run();
+    assert!(
+        h.get_by_label("Apply to 3").accesskit_node().is_disabled(),
+        "three other textures start without a pick"
+    );
+}
