@@ -302,24 +302,27 @@ fn growing_one_axis_does_not_copy_the_other() {
         .profile("cs-quality", Target::Cs, Subtype::Diffuse)
         .unwrap();
     p.alpha.policy = AlphaPolicy::Blend;
-    let img = Rgba32F::new(255, 512, [0.25, 0.5, 0.75, 0.5]);
-    let image_bytes = u64::from(img.width) * u64::from(img.height) * 16;
-    let mut work = Work {
-        img,
-        alpha_present: true,
-        domain: Domain::LinearLight,
-        roughness_r_squared: false,
-        nonfinite_samples: 0,
-        source_coverage: None,
-    };
-    let ((), _, bytes) = counted_here(|| engine::resize::resize_work(&mut work, &p));
-    assert_eq!((work.img.width, work.img.height), (256, 512));
-    eprintln!("resize 255x512 to 256x512: {bytes} bytes, image {image_bytes}");
-    // premultiplied copy, its horizontal pass, the plain horizontal pass: 3 images; the old vertical clones were 2 more
-    assert!(
-        bytes <= image_bytes * 7 / 2,
-        "resize made {bytes} bytes for a {image_bytes}-byte image"
-    );
+    // Width-only growth, then height-only growth.
+    for ((w, h), to) in [((255, 512), (256, 512)), ((512, 255), (512, 256))] {
+        let img = Rgba32F::new(w, h, [0.25, 0.5, 0.75, 0.5]);
+        let image_bytes = u64::from(w) * u64::from(h) * 16;
+        let mut work = Work {
+            img,
+            alpha_present: true,
+            domain: Domain::LinearLight,
+            roughness_r_squared: false,
+            nonfinite_samples: 0,
+            source_coverage: None,
+        };
+        let ((), _, bytes) = counted_here(|| engine::resize::resize_work(&mut work, &p));
+        assert_eq!((work.img.width, work.img.height), to);
+        eprintln!("resize {w}x{h} to {to:?}: {bytes} bytes, image {image_bytes}");
+        // The premultiplied copy, its pass and the plain pass are 3 images; a clone for the unchanged axis adds 2.
+        assert!(
+            bytes <= image_bytes * 7 / 2,
+            "{w}x{h}: resize made {bytes} bytes for a {image_bytes}-byte image"
+        );
+    }
 }
 
 /// The curl check of a normal map keeps three slope rows live, not one per row: a 256 x 256 map made 256 vectors.

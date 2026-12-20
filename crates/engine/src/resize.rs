@@ -488,7 +488,10 @@ mod tests {
                     }
                     let got = enlarge(&img, to, weighted, edges);
                     assert_eq!((got.width, got.height), (to.0, to.1));
-                    assert_eq!(got.px, want.px, "{to:?} weighted {weighted}");
+                    let bits = |i: &Rgba32F| -> Vec<[u32; 4]> {
+                        i.px.iter().map(|p| p.map(f32::to_bits)).collect()
+                    };
+                    assert_eq!(bits(&got), bits(&want), "{to:?} weighted {weighted}");
                 }
             }
         }
