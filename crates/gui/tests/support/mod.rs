@@ -1,6 +1,6 @@
 #![allow(
     dead_code,
-    reason = "every GUI test file declares this module for itself (Note HU1) and each uses a subset"
+    reason = "the `it` binary compiles this module once and each standalone [[test]] binary compiles it on its own (Note PF1); each uses a different subset"
 )]
 //! A folder like a small mod: a diffuse with varying alpha (needs an alpha decision), a normal with no stated green
 //! convention, a 3 px diffuse (blocked by DIM-SMALL), a plain diffuse, and roughness + AO that pack `_rmaos`.
