@@ -12,7 +12,7 @@ use crate::discover::{canonicalise_outputs, discover_reporting, InputFile, Input
 use crate::encode::{route_at, unsigned_route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
 use crate::group::{
-    group_sets_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
+    group_only_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
 };
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
@@ -2839,7 +2839,7 @@ impl Engine {
         let key = |out: &Path| output_key(&req.output_root, out);
         // M3b planning sequence (spec §2.1, DECISIONS P1). It is load-bearing:
         // 1. `discover`, then `[inputs]` aliases (`apply_read_as`, F3b), then `canonicalise_outputs` (above).
-        // 2. `group_sets_with` gives the automatic sets; its duplicate-output groups are ignored from now on. On cs,
+        // 2. `group_only_with` gives the automatic sets (`group_sets_with` without its duplicate-output groups). On cs,
         //    `join_skin_wet` then moves a skin `_wet` member into its Advanced skin set.
         // 3. `apply_set_edits`. Set keys are fixed from here on: output overrides never change a key.
         // 4. `apply_output_paths` (Task 3).
@@ -2853,7 +2853,7 @@ impl Engine {
         //     members against a clone holding `f`, and its `set_resolved` reads a copy with `f`.
         let scope_root =
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
-        let (mut sets, _) = group_sets_with(&files, registry.alias_table());
+        let mut sets = group_only_with(&files, registry.alias_table());
         let (file_overrides, mut file_allow) = match &project_config {
             Some(c) => c.file_entries().map_err(config_err)?,
             None => (vec![], BTreeMap::new()),

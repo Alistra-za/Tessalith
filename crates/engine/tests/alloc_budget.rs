@@ -336,3 +336,19 @@ fn the_curl_check_reuses_three_slope_rows() {
     eprintln!("curl of 256 x 256: {calls} allocation calls");
     assert!(calls <= 4, "curl made {calls} allocation calls");
 }
+
+/// A plan groups the inputs by their output paths once (after the output paths are final), not a second time while it
+/// builds the automatic sets.
+#[test]
+fn a_plan_checks_duplicate_outputs_once() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let before = engine::group::duplicate_output_passes();
+    session
+        .engine()
+        .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+        .unwrap();
+    let passes = engine::group::duplicate_output_passes() - before;
+    eprintln!("duplicate-output passes in one plan: {passes}");
+    assert_eq!(passes, 1);
+}
