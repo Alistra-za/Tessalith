@@ -629,6 +629,35 @@ fn a_settled_grouped_sets_column_stays_within_its_allocation_budget() {
 // and folded for every set on every frame. 1340 * 1.10 = 1474, rounded up to two significant figures.
 const GROUPED_SETS_FRAME_CALLS: u64 = 1_500;
 
+/// Sets in the bulk-selection tests: all of them are selected.
+const BULK_SETS: usize = 1_000;
+
+/// The demo-sized model with `BULK_SETS` sets, every one selected (a Ctrl+A over the Sets column).
+fn every_set_selected(dir: &std::path::Path) -> sdc_gui::model::AppModel {
+    let mut m = support::many_sets(dir, BULK_SETS);
+    let first = m.sets[0].key.clone();
+    m.select_set(&first);
+    m.select_all_visible();
+    assert!(m.in_bulk(), "the selection is not a bulk one");
+    assert_eq!(m.selected_sets().len(), BULK_SETS);
+    m
+}
+
+/// H09 (Note PJ2): a bulk view that is cached costs no allocation to ask for, however many sets are selected: the
+/// cache is compared with the selection in place, not with a copy of it. (1003 calls before.)
+#[test]
+fn a_cached_bulk_view_does_not_copy_the_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = every_set_selected(tmp.path());
+    let first = m.bulk_view();
+    assert_eq!(first.chips[0].sets_with, BULK_SETS);
+    let (second, calls, _) = counted(|| m.bulk_view());
+    eprintln!("cached bulk_view over {BULK_SETS} sets: {calls} allocation calls");
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
+    assert_eq!(calls, 0, "a cached bulk view allocated");
+}
+
 /// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
 /// come from what is there already.
 #[test]

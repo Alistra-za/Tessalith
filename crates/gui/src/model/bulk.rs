@@ -58,7 +58,7 @@ type CacheInputs = (
     u64,
     u64,
     u64,
-    String,
+    engine::config::Target,
     u64,
     bool,
 );
@@ -2053,11 +2053,25 @@ impl AppModel {
             self.items_rev,
             self.inputs_rev,
             self.sets_doc.as_ref().map_or(0, |d| d.rev()),
-            format!("{:?}", self.target),
+            self.target,
             // Note FB3: an edit changes the document before the plan lands, and the view reads the document then.
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
         )
+    }
+
+    /// `inputs == self.bulk_cache_inputs()`, compared in place: this runs each frame, and the selection can hold
+    /// thousands of keys.
+    fn bulk_cache_current(&self, inputs: &CacheInputs) -> bool {
+        inputs.0 == self.multi
+            && inputs.1 == self.selection
+            && inputs.2 == self.bulk.kind
+            && inputs.3 == self.items_rev
+            && inputs.4 == self.inputs_rev
+            && inputs.5 == self.sets_doc.as_ref().map_or(0, |d| d.rev())
+            && inputs.6 == self.target
+            && inputs.7 == self.project.as_ref().map_or(0, |p| p.rev())
+            && inputs.8 == self.planning.is_some()
     }
 
     /// The model-wide inputs the single panel's cache reads (`settings_panel::panel_cache`), beside the drawn key: the
@@ -2091,7 +2105,7 @@ impl AppModel {
     /// input revisions change.
     pub fn bulk_view(&mut self) -> std::sync::Arc<BulkView> {
         if let Some(c) = &self.bulk.cache {
-            if c.inputs == self.bulk_cache_inputs() {
+            if self.bulk_cache_current(&c.inputs) {
                 return c.view.clone();
             }
         }
