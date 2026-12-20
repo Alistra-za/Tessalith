@@ -6076,12 +6076,24 @@ mod tests {
     fn explicit_shaders_match_the_scan_for_gui_and_command_line_ids() {
         let probe = shader_req(&[], &[]);
         let key = |id: &str| crate::sets::set_key(&probe.output_root, id);
-        let sets: Vec<TextureSet> = ["moss/a", "rock/a", "rock/b", "ÄRMEL/x", "weird/ς"]
-            .iter()
-            .map(|id| keyed_set(&key(id)))
-            .collect();
+        // Ten sets: the index path (eight or more); `sets[..5]` takes the direct path.
+        let sets: Vec<TextureSet> = [
+            "moss/a",
+            "rock/a",
+            "rock/b",
+            "ÄRMEL/x",
+            "weird/aς",
+            "rock/c",
+            "rock/d",
+            "rock/e",
+            "zed/q",
+            "zed/b",
+        ]
+        .iter()
+        .map(|id| keyed_set(&key(id)))
+        .collect();
         type Case<'a> = (&'a [(&'a str, Shader)], &'a [&'a str]);
-        let cases: [Case; 5] = [
+        let cases: [Case; 8] = [
             (&[], &[]),
             (
                 &[("rock/a", Shader::Landscape), ("rock/zz", Shader::Glow)],
@@ -6100,26 +6112,54 @@ mod tests {
                     "set:nothere.shader=glow",
                 ],
             ),
+            // Final sigma: lower-cased as a whole string `AΣ` ends a word, so it is `ς`, not `σ`.
+            (&[("Weird/AΣ", Shader::Envmap)], &[]),
             (
-                &[("Weird/Σ", Shader::Envmap), ("weird/ς", Shader::Skin)],
-                &["set:b.shader=glow"],
+                &[("weird/aς", Shader::Skin), ("Weird/AΣ", Shader::Hair)],
+                &[],
             ),
+            // Two command-line choices for one set: the later wins, in either order.
+            (&[], &["set:rock/b.shader=skin", "set:b.shader=eye"]),
+            (&[], &["set:b.shader=eye", "set:rock/b.shader=skin"]),
         ];
         for (gui, cli) in cases {
             let req = shader_req(gui, cli);
-            assert_eq!(
-                explicit_shaders(&req, &sets),
-                scanning_explicit_shaders(&req, &sets),
-                "{gui:?} {cli:?}"
-            );
+            for slice in [&sets[..], &sets[..5]] {
+                assert_eq!(
+                    explicit_shaders(&req, slice),
+                    scanning_explicit_shaders(&req, slice),
+                    "{gui:?} {cli:?} over {} sets",
+                    slice.len()
+                );
+            }
         }
-        let req = shader_req(&[("rock/a", Shader::Landscape)], &["set:a.shader=eye"]);
-        let (out, stale) = explicit_shaders(&req, &sets);
-        assert_eq!(out[&key("rock/a")], Shader::Eye);
-        assert_eq!(out[&key("moss/a")], Shader::Eye);
-        assert!(stale.is_empty());
+        for slice in [&sets[..], &sets[..5]] {
+            let one = |gui: &[(&str, Shader)], cli: &[&str]| {
+                explicit_shaders(&shader_req(gui, cli), slice)
+            };
+            let (out, stale) = one(&[("Weird/AΣ", Shader::Envmap)], &[]);
+            assert_eq!(out[&key("weird/aς")], Shader::Envmap);
+            assert!(stale.is_empty());
+            let (out, _) = one(&[("rock/a", Shader::Landscape)], &["set:a.shader=eye"]);
+            assert_eq!(out[&key("rock/a")], Shader::Eye);
+            assert_eq!(out[&key("moss/a")], Shader::Eye);
+            let (out, _) = one(&[], &["set:rock/b.shader=skin", "set:b.shader=eye"]);
+            assert_eq!(out[&key("rock/b")], Shader::Eye);
+            let (out, _) = one(&[], &["set:b.shader=eye", "set:rock/b.shader=skin"]);
+            assert_eq!(out[&key("rock/b")], Shader::Skin);
+            // Stale ids: GUI ids in map order, then command-line ids in command-line order, each once.
+            let (_, stale) = one(
+                &[("zz/none", Shader::Glow), ("aa/none", Shader::Glow)],
+                &[
+                    "set:zzz.shader=glow",
+                    "set:bbb.shader=glow",
+                    "set:zzz.shader=eye",
+                    "set:bbb.shader=eye",
+                ],
+            );
+            assert_eq!(stale, ["aa/none", "zz/none", "zzz", "bbb"]);
+        }
     }
-
     /// E-H03 (Note HG2): a shader stored under a Rename's new id names the set it renames. The renamed sets are asked
     /// one at a time, so no folded-id index is built for them: one index serves the whole call.
     #[test]
