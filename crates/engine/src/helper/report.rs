@@ -6,10 +6,11 @@ use crate::codes::Code;
 use crate::config::{RawMap, Target};
 use crate::discover::{InputFile, InputKind};
 use crate::group::TextureSet;
+use crate::pack::file_name;
 use crate::pack::plan::raw_role;
 use crate::pack::{ChannelSource, RecipeKind};
 use crate::policy::{helper_requested, JobStatus, ResolveCtx, ResolvedJob};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HelperReport {
@@ -51,13 +52,6 @@ pub fn skipped_lines(helpers: &[HelperReport]) -> Vec<String> {
 
 /// The texts that say why a helper's own job converts nothing.
 const NOT_USED: [Code; 2] = [Code::PackUnusedInput, Code::InPackingInput];
-
-fn file_name(p: &Path) -> String {
-    p.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
 
 /// The channels a packed recipe holds a source in (`_p` and the env-mask `_m` have only R).
 fn channels(kind: RecipeKind) -> impl Iterator<Item = u8> {
@@ -135,7 +129,7 @@ pub fn reports(
             .map(|&i| (i, &files[i]))
             .filter(|(_, f)| f.kind == InputKind::Image)
             .collect();
-        members.sort_by_key(|(_, f)| file_name(&f.path));
+        members.sort_by(|(_, a), (_, b)| file_name(&a.path).cmp(&file_name(&b.path)));
         for (i, f) in members {
             let sel = helper_requested(ctx, f);
             // Note HH1: the sets that share it (sorted, as `sets` is) and their jobs.

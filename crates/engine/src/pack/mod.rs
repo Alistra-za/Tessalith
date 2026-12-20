@@ -186,11 +186,9 @@ pub struct Unused {
     pub reason: String,
 }
 
-fn file_name(p: &Path) -> String {
-    p.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
+/// `p`'s file name for a message or a sort key: borrowed unless the name is not UTF-8, empty when there is none.
+pub(crate) fn file_name(p: &Path) -> std::borrow::Cow<'_, str> {
+    p.file_name().unwrap_or_default().to_string_lossy()
 }
 
 /// The PACK-UNUSED-INPUT reason of a `_curves`/cavity map (Note CN3); the GUI shows it as an Info row (FC7).
@@ -841,5 +839,28 @@ mod tests {
         // The odd one out is not the first, and the sizes are otherwise multiples.
         assert_eq!(common_size(&[(64, 32), (128, 64), (256, 255)]), None);
         assert_eq!(common_size(&[]), None);
+    }
+
+    /// The shared name reads as the old owned one did: borrowed for UTF-8, empty without a name, ordered by the
+    /// lossy string (so a fold of 'É' sorts after 'Z').
+    #[test]
+    fn file_name_borrows_utf8_and_is_empty_without_a_name() {
+        use super::file_name;
+        use std::borrow::Cow;
+        use std::path::Path;
+        let p = Path::new("a/b/Rock_É.dds");
+        assert!(matches!(file_name(p), Cow::Borrowed("Rock_É.dds")));
+        assert_eq!(file_name(Path::new("..")), "");
+        assert_eq!(file_name(Path::new("")), "");
+        let mut names = [
+            Path::new("x/É.png"),
+            Path::new("y/Z.png"),
+            Path::new("z/z.png"),
+        ];
+        names.sort_by(|a, b| file_name(a).cmp(&file_name(b)));
+        assert_eq!(
+            names.map(|p| file_name(p).into_owned()),
+            ["Z.png", "z.png", "É.png"]
+        );
     }
 }
