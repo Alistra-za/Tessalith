@@ -4344,12 +4344,15 @@ impl Engine {
             output_root: &req.output_root,
             borrowed: &borrowed,
         };
-        let by_set = crate::bake::plan::jobs_by_set(&jobs);
-        let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
-        // Note CL40: the opt-in complex `_m` gloss bake, any target.
-        baking.extend(crate::bake::plan::plan_gloss_bakes_in(
-            &bake_cx, &mut jobs, &by_set,
-        ));
+        let baking = {
+            let by_set = crate::bake::plan::jobs_by_set(&jobs);
+            let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
+            // Note CL40: the opt-in complex `_m` gloss bake, any target.
+            baking.extend(crate::bake::plan::plan_gloss_bakes_in(
+                &bake_cx, &mut jobs, &by_set,
+            ));
+            baking
+        };
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
