@@ -1129,7 +1129,17 @@ fn final_plan_announces_once(full_first: bool) {
     };
     for x in first.into_iter().chain(second) {
         let planned = matches!(x, WorkerMsg::Planned { .. });
+        // A partial delivered after its full plan is stale: it applies nothing.
+        let stale = full_first && !planned;
+        let applied = (m.applied_seq, m.items_rev());
         m.handle_held(x);
+        if stale {
+            assert_eq!(
+                (m.applied_seq, m.items_rev()),
+                applied,
+                "the stale partial applied"
+            );
+        }
         let lines = new_set_lines(&m, before);
         assert!(lines.is_empty(), "{lines:?}");
         assert_eq!(m.new_set_notes_pending(), 1);
