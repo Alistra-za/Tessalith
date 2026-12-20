@@ -3379,6 +3379,8 @@ impl Engine {
             }
         });
         drop(join);
+        #[cfg(feature = "test-hooks")]
+        crate::worker_boundary::record_budget(*lock(&budget.used));
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];

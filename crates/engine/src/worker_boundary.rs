@@ -26,6 +26,17 @@ pub fn set(b: Option<Boundary>) {
     *HOOK.lock().unwrap_or_else(|e| e.into_inner()) = b;
 }
 
+static BUDGET: Mutex<(u64, usize)> = Mutex::new((0, 0));
+
+pub(crate) fn record_budget(used: (u64, usize)) {
+    *BUDGET.lock().unwrap_or_else(|e| e.into_inner()) = used;
+}
+
+/// The (bytes, files) still admitted when the last plan's workers had all finished: (0, 0) unless a reservation leaked.
+pub fn admitted_after_last_plan() -> (u64, usize) {
+    *BUDGET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub(crate) fn run(
     cache: &AnalysisCache,
     path: &Path,

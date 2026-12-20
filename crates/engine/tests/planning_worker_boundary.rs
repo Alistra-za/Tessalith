@@ -13,7 +13,6 @@ const FILES: usize = 40;
 fn request(root: &std::path::Path) -> BatchRequest {
     let mut req = BatchRequest::new(vec![root.join("in")], root.join("out"), Target::Cs);
     req.recursive = true;
-    // Two workers for forty files: a file whose admission is not released would stall the batch.
     req.jobs = 2;
     req
 }
@@ -61,13 +60,14 @@ fn a_late_cache_hit_is_used_by_the_worker_and_cancellation_after_admission_holds
         .plan(request(tmp.path()), &reporter, &CancelToken::default())
         .unwrap();
     assert!(plan.failed.is_empty() && plan.cancelled.is_empty());
-    assert_eq!(plan.jobs.len(), FILES, "every admission was released");
+    assert_eq!(plan.jobs.len(), FILES);
     assert!(
         plan.peak_admitted_bytes > 0,
         "the files were admitted by size"
     );
     assert_eq!(session.cache().loads(), 0, "the late hit avoids the decode");
     assert_eq!(plan.jobs, first.jobs);
+    assert_eq!(worker_boundary::admitted_after_last_plan(), (0, 0));
 
     // Cancelled once f010 is admitted: its worker never starts, and nothing after it is dispatched.
     worker_boundary::set(Some(Boundary {
@@ -89,4 +89,5 @@ fn a_late_cache_hit_is_used_by_the_worker_and_cancellation_after_admission_holds
     assert!(plan.cancelled.iter().any(|p| p.ends_with("f039.png")));
     assert!(plan.jobs.len() < FILES);
     assert_eq!(session.cache().loads(), 0);
+    assert_eq!(worker_boundary::admitted_after_last_plan(), (0, 0));
 }
