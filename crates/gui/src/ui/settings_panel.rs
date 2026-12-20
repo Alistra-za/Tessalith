@@ -3072,7 +3072,7 @@ thread_local! {
     static SAME_FILE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// `engine::dds::same_file` calls the re-encode hover has made on this thread (tests: a settled frame makes none).
+/// `engine::dds::same_file` calls the re-encode hover has made on this thread (tests: a settled frame makes at most one a second).
 #[cfg(feature = "test-hooks")]
 pub fn same_file_calls() -> u64 {
     SAME_FILE_CALLS.get()
@@ -3083,12 +3083,13 @@ const SAME_FILE_TTL: f64 = 1.0;
 
 /// Whether re-encoding DDS `key` would write over its own source (Note FI3): the output path is the input's file. The
 /// check reads the file system, and the button's accessible description needs it on every frame, so it is kept for
-/// `SAME_FILE_TTL` per (key, job key).
+/// `SAME_FILE_TTL` per (key, job key) and items revision (a landing that moves the output root advances it).
 fn writes_into_source(ctx: &egui::Context, model: &AppModel, key: &str, job_key: &str) -> bool {
     let id = egui::Id::unique(("reencode-same-file", key, job_key));
     let now = ctx.input(|i| i.time);
-    if let Some((at, same)) = ctx.data(|d| d.get_temp::<(f64, bool)>(id)) {
-        if now - at < SAME_FILE_TTL {
+    let rev = model.items_rev();
+    if let Some((at, at_rev, same)) = ctx.data(|d| d.get_temp::<(f64, u64, bool)>(id)) {
+        if at_rev == rev && now - at < SAME_FILE_TTL {
             return same;
         }
     }
@@ -3098,7 +3099,7 @@ fn writes_into_source(ctx: &egui::Context, model: &AppModel, key: &str, job_key:
         &model.item(key).map(|i| i.input.clone()).unwrap_or_default(),
         &model.sets_root().join(job_key),
     );
-    ctx.data_mut(|d| d.insert_temp(id, (now, same)));
+    ctx.data_mut(|d| d.insert_temp(id, (now, rev, same)));
     same
 }
 /// `AppModel::reencode_blocker`, kept for the items revision: it scans every item and the panel asks each frame.

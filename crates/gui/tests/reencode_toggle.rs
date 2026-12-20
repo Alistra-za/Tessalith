@@ -380,6 +380,32 @@ fn the_reencode_button_describes_both_warnings_to_a_screen_reader() {
         "{together}"
     );
 }
+/// The same-file warning follows a change of the export folder that lands within the second the answer is kept, in
+/// either direction.
+#[test]
+fn the_same_file_warning_follows_the_export_folder_both_ways() {
+    let same = "It cannot be written into the folder it comes from.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    let root = m.root.clone().unwrap();
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let warns = |h: &mut Harness<'static, AppModel>| {
+        h.run();
+        h.get_by_label(REENCODE)
+            .accesskit_node()
+            .description()
+            .unwrap_or_default()
+            .contains(same)
+    };
+    assert!(!warns(&mut h), "guard: a separate export folder");
+    choose_export(h.state_mut(), root);
+    idle(&mut h);
+    assert!(warns(&mut h), "the source folder is the export folder");
+    choose_export(h.state_mut(), d.path().join("export"));
+    idle(&mut h);
+    assert!(!warns(&mut h), "the export folder is separate again");
+}
 /// Note HQ6 (fix round 1): with the export folder above the opened `textures` folder, the output root is the opened
 /// folder (HQ5), so the panel's "into the folder it comes from" check joins the job key there, not to the export
 /// folder.
