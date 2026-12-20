@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use engine::config::{GreenConvention, Subtype};
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::cs_skin_json::fnv1a64;

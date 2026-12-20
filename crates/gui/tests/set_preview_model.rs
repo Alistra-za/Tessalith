@@ -1,6 +1,6 @@
 //! The set preview's model (P1-A Tasks 13–14): encodes, fingerprint and change classification, query keys,
 //! PGPatcher simulation per shape, and the orchestration without a GPU.
-mod support;
+use crate::support;
 use engine::config::Subtype;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::items::{ItemKind, ItemStatus};

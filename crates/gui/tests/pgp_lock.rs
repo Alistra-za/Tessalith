@@ -1,6 +1,6 @@
 //! Note AN (owner, 2026-10-15): a PGPatcher entry carries one match key (a `Key`-form renamed set matches by
 //! `match_diffuse` only; any other rename writes slot commands, Note HJ3), and the slot menu's "Keep original texture" toggles the slot's PGPatcher `lock_<slot>` key.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::bulk::MenuAction;

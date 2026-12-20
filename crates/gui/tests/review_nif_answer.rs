@@ -1,7 +1,7 @@
 //! Note FC5: Review waits for every NIF overwrite answer (an edited PGPatcher JSON asks nothing, spec C9: pinned in
 //! review.rs and not_written.rs), NIF edits are Review rows, and the NIF export is due once after the run Review's
 //! Export started.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

@@ -1,6 +1,6 @@
 //! Helper textures Task 7 (Note DY16): helper files are rows in a "Helpers (n)" group under the tiles, shown or hidden
 //! by a "Helpers n" pill that is on by default. Settings go through `GuiSettings` values and temp dirs only.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

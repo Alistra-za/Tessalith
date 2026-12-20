@@ -1,6 +1,6 @@
 //! Note JI3: the preset inspector is a folded section at the bottom of the texture panel ("Where these settings come
 //! from"), in the centre and the 3D settings window, not in the preview strip.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, accesskit::Toggled, Rect};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;

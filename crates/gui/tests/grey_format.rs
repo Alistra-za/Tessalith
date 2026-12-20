@@ -2,7 +2,7 @@
 //! GUI. No picker offers another format, no GUI write lands one, and one already in the project or a preset resolves
 //! itself on the settled plan, with an Info row. More generally, a (format, tag) pair the type does not allow is never
 //! kept: an own pin is dropped so the type's default applies, else the best allowed format is pinned.
-mod support;
+use crate::support;
 use engine::config::{Category, ColorTag, Format, Subtype, Target};
 use engine::presets::PresetRegistry;
 use sdc_gui::model::bulk::BulkOp;

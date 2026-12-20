@@ -1,5 +1,5 @@
 //! Note AO: the set header's input name text box: gray Tab completion, path segments (Note FI17) and the commit keys.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{by, NodeT as _, Queryable};
 use egui_kittest::Harness;

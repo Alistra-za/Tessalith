@@ -1,5 +1,5 @@
 //! M6 Track F3a D2/D4/D5: every bulk command is one undo step and one plan.
-mod support;
+use crate::support;
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change};
 use sdc_gui::model::*;

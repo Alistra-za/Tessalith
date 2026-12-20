@@ -1,7 +1,7 @@
 //! Note HF6: groups in the Sets column. A header per group (chevron, name, count, worst status), members indented,
 //! collapse kept in `gui.toml`, a filter that only hides, a reveal that opens the group, a set dropped on a header,
 //! and the menus. Everything is found by the AccessKit name the header and the cards carry.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

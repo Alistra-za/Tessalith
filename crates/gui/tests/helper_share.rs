@@ -1,7 +1,7 @@
 //! Note HH (Task 2): drag a helper onto a set to share it. The file stays where it is (its own set, or no set); the
 //! target gets one `share` line, and nothing is copied. The set editor lists it with Stop sharing, the helper panel
 //! says where else it goes.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

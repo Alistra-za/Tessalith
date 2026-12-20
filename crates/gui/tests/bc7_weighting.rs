@@ -1,6 +1,6 @@
 //! DECISIONS Note CP (owner, 2026-10-21): the "BC7 weighting" dropdown replaces the Perceptual check box. One row,
 //! two fields: `encoder.perceptual` and `encoder.bc7_weights`.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

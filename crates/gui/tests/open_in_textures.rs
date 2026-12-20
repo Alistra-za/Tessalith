@@ -1,5 +1,5 @@
 //! Item 9 (Task 12): "Open in Textures" on a Meshes-view texture path that is in the open folder.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use modscan::store::{NifRow, ShapeView};

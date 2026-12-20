@@ -1,5 +1,5 @@
 //! Task 4 (items 5 and 19): one action list for the keys, the F1 shortcut sheet and the Ctrl+K command palette.
-mod support;
+use crate::support;
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

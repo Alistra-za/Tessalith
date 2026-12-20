@@ -1,6 +1,6 @@
 //! Note HJ3 (owner, 2026-11-09): a rename on a set with more than one match row or a `path_contains` writes slot
 //! commands naming the renamed files; a plain rename keeps `match_diffuse` + `rename` (HJ4).
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::pbr_export::json_entries;

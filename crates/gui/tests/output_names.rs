@@ -1,6 +1,6 @@
 //! M6 Track F3b Task 2: a set's outputs take a new base name (`output_name`), and a PBR set on CS renames through
 //! its PGPatcher `rename` key (spec §3).
-mod support;
+use crate::support;
 use engine::config::Target;
 use engine::sets::OutputKey;
 use sdc_gui::model::sets::*;

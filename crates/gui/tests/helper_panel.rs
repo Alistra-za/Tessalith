@@ -1,6 +1,6 @@
 //! Helper textures Task 8 (Note DY17): the helper panel edits the helper file's `helper.*` keys in `sdc.toml` (role,
 //! fills, read from, invert), one undo step each. Temp dirs only.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

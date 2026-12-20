@@ -1,6 +1,6 @@
 //! Note GY: a lone file with an unknown suffix (`rock_bump.png`) waits for a type. It is undecided, with one Problems
 //! row and one Review row, an amber tile, no set card, and it writes nothing until a type is assigned.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

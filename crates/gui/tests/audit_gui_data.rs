@@ -1,5 +1,5 @@
 //! Audit 2026-10-15 GUI data items 11 and 22.
-mod support;
+use crate::support;
 use support::*;
 
 /// Item 11: the recovery snapshot is rebuilt only when a document changed.

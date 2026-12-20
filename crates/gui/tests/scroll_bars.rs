@@ -3,7 +3,7 @@
 //! (`egui_gotchas::a_scroll_bar_has_an_accesskit_node`), but its opacity is paint-only, so these read the paint: the
 //! bar's background and handle are filled rects at the centre's right edge, transparent while the default floating
 //! style is dormant.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

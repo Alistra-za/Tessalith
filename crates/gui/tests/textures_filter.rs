@@ -1,5 +1,5 @@
 //! Task 7 (item 8, AG4, AG46-AG55): Textures column filters, sort and tile size.
-mod support;
+use crate::support;
 use eframe::egui::{self, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

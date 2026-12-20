@@ -1,6 +1,6 @@
 //! PGPatcher complex material JSON (complex material design 2026-10-14): the `[sets.cm]` block, the writer, the card
 //! predicate, the export and the card's warnings.
-mod support;
+use crate::support;
 use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};

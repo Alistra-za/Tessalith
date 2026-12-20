@@ -20,7 +20,7 @@ fn pickers_never_offer_complex_grass() {
     assert_eq!(*heading, "Packed and data");
 }
 
-mod support;
+use crate::support;
 use std::time::Duration;
 
 /// A `w` x `2w` grass PNG (as the engine tests' `grass`): top colour with cutout dots, bottom unit normals, alpha 12.

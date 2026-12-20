@@ -1,5 +1,5 @@
 //! M3b polish Task 2: a set's inferred members follow its diffuse to PBR types, and PBR types lead the dropdown.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;

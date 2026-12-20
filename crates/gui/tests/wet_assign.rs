@@ -1,6 +1,6 @@
 //! Hostile UI review 2026-11-15, finding 6: "Assign…" on an Advanced skin set's empty Skin wet or Skin detail slot
 //! (slots 9 and 10) must be able to put a file there, as the other slots' Assign menus can.
-mod support;
+use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

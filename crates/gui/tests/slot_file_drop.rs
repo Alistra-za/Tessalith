@@ -1,6 +1,6 @@
 //! Item 17 (Task 12): a file dropped from Explorer onto a set editor slot card fills that slot, through the move
 //! command; nothing is ever copied.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::sets::{set_views, DropOutcome, SlotKind, ONLY_FIRST_FILE};

@@ -1,6 +1,6 @@
 //! F3a Task 8 (ledger R8): the slot context menu of a set-editor card or a pill member: the Slot commands, From
 //! another set, Pin / Unpin (sdc) and the PGPatcher lock (Note AN).
-mod support;
+use crate::support;
 use sdc_gui::model::bulk::{MenuAction, MenuEntry};
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;

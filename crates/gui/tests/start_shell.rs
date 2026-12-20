@@ -1,5 +1,5 @@
 //! The status row names the next step once, after a folder's opening plans settle.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::{kittest::Queryable, Harness};
 use engine::policy::AcceptSuggestions;

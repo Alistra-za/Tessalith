@@ -1,6 +1,6 @@
 //! Layout v2 A3 / C6: every set editor has a Material (JSON set) or Set tab and an Also export tab (Note JI2), under
 //! the slot rows since Note FB2 (one column); nothing is drawn at the window edge in any state (Note JI7).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

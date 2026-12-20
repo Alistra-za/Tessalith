@@ -1,7 +1,7 @@
 //! Notes IP3, IR: a texture's own Format pickers and write guard leave BC5 out of a `pbr_normal` whose set's shader
 //! does not rebuild Z (neither PBR nor Advanced Skin) or whose normal base level is Keep; a bulk edit and Copy settings
 //! follow validation (LA1) and report what landed.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use engine::codes::Code;

@@ -1,7 +1,7 @@
 //! Review C1, C21 and C14, owner amendment C (Note FB2): the set editor is one scrolling column. The slot rows sit on
 //! top at full width, the Material / Also export tabs and groups below them, so nothing is ever drawn over the rows and
 //! no sideways scroll holds them; the set name and the slot label are each shown once.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

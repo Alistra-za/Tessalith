@@ -1,6 +1,6 @@
 //! Note FC10 (theme 10): remedies that told the user to fix something by hand are Problems rows with a button. Each
 //! button writes on its own click only, never when the row is drawn.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

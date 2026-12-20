@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
 

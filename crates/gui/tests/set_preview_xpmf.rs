@@ -13,7 +13,7 @@ mod b;
 )]
 #[path = "../../modscan/tests/common/mod.rs"]
 mod scan_fixture;
-mod support;
+use crate::support;
 use render3d::ProjectedLayer;
 use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::set_preview::*;

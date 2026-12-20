@@ -1,5 +1,5 @@
 //! Task 14b (DECISIONS AG121-AG125): per-key drag speed and display precision for the PGPatcher numbers.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use sdc_gui::pgp::schema::{spec, KeyKind, KEYS};
 use sdc_gui::pgp::settings::GLINT_DEFAULTS;

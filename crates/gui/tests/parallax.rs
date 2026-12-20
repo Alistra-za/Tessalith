@@ -1,6 +1,6 @@
 //! DECISIONS AH2 (owner, 2026-10-14): "Enable parallax" on the complex `_m`. Off writes alpha 0 (complex material on,
 //! parallax off); a source without alpha cannot turn it on.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use engine::config::{Subtype, Target};

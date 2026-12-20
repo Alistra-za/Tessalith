@@ -1,5 +1,5 @@
 //! Backlog batch B4 (Note FT): a blocked preview's reason (T15), a cube DDS preview (T16).
-mod support;
+use crate::support;
 use sdc_gui::model::items::ItemStatus;
 use sdc_gui::model::preview::{dds_preview, SourceState};
 use sdc_gui::model::AppModel;

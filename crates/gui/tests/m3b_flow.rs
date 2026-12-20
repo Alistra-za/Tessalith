@@ -1,5 +1,5 @@
 //! M3b spec §10: build sets, get blocked, fix it, export DDS + PGPatcher JSON, export again with nothing changed.
-mod support;
+use crate::support;
 use engine::codes::Code;
 use engine::config::Subtype;
 use sdc_gui::model::pbr_export::{export_blocks, json_name};

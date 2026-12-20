@@ -1,5 +1,5 @@
 //! Notes JW1 to JW7: set cards and dragging (owner additions A4 to A9).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

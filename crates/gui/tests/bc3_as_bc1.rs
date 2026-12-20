@@ -1,5 +1,5 @@
-mod support;
 use super::bc6h_colour_gui::{harness, open_format};
+use crate::support;
 use eframe::egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use engine::codes::Code;

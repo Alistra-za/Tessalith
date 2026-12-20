@@ -1,6 +1,6 @@
 //! Layout v2 A5 (R15): the set cards in the Sets column. One row for the handle, the name, the status pill and the
 //! ⚠ button; a full-width shader; slot chips labelled by their suffix letter.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

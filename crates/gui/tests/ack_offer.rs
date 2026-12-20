@@ -2,7 +2,7 @@
 //! `CFG-UNAVAILABLE` without a fallback sub-type stay blocked whatever `allow` holds (`engine::policy::resolve`), so
 //! their question never offers it. A type the mode does not have offers the type picker; a skin map in a format
 //! Community Shaders cannot load never asks, because Note JG3 resets that format when the plan settles.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

@@ -1,6 +1,6 @@
 //! Task 10b: the Advanced skin card (owner, 2026-10-14). Per-set, non-inheritable CS SkinProfile values kept in
 //! the set's `skin` table of `sdc-project.toml`; the export writes them as the `.csskin.json`.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

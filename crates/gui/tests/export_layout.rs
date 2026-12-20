@@ -1,6 +1,6 @@
 //! Note HQ: a project opened at a `textures` folder plans under `<export>\textures`; set ids, `[files]` keys and
 //! job keys stay as they were, and paths that leave the plan (JSON, game paths) are put back under the export folder.
-mod support;
+use crate::support;
 use std::path::{Path, PathBuf};
 use support::*;
 

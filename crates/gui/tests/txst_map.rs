@@ -1,6 +1,6 @@
 //! Note HG: a set the user marked Advanced skin that holds only `_n`, `_sk` and `_wet` is a shared set: the maps other
 //! skin sets use. The GUI shows it as shared, with only those maps, and writes no `.csskin.json` for it.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

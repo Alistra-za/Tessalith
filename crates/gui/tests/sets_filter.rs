@@ -1,6 +1,6 @@
 //! Layout v2, owner addition (R17): the Sets column's search box, filter pills and shader filter. Filters only hide
 //! (Review Focus 5): the selection, the editor and the bulk panel stay.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;

@@ -1,6 +1,6 @@
 //! Layout v2 Task 1.3 (B2, C2, C5; rulings R1–R4): Review replaces the undecided, blocked and pitfall modals. Since
 //! Note FM it gates on blockers, undecided textures and the overwrite questions only.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::NodeT as _;
 use egui_kittest::Harness;

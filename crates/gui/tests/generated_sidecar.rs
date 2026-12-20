@@ -1,6 +1,6 @@
 //! The JSON hashes are recorded at write time in `<project root>/_sdc/generated.json` (Note FC11). The stale-outputs
 //! list these tests once shared a file with is gone (Note FM).
-mod support;
+use crate::support;
 use sdc_gui::model::review::{DiskState, JsonKind};
 use sdc_gui::model::AppModel;
 use support::idle_long;

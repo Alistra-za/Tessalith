@@ -1,6 +1,6 @@
 //! Task 4b: the Advanced skin `_wet` and `_detail_n` fill slots 9 and 10, which the cards, locks and borrows know but no
 //! game-facing writer (PGPatcher `slotN`, TXST, NIF) ever sees.
-mod support;
+use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

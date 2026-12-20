@@ -1,6 +1,6 @@
 //! Note HF1: a texture can be in no set, and any set can be deleted. A no-set texture is on no card, written nowhere,
 //! and its warnings and questions count for nothing; Remove from set and Delete set put textures there.
-mod support;
+use crate::support;
 use engine::sets::SetEdit;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::bottom::{problems, At};

@@ -1,6 +1,6 @@
 //! Note NR5: a landscape diffuse may be BC1 when its alpha is removed or its source has none. The format list offers
 //! BC1, and `fields::landscape_bc1_lock` greys it on the pickers while the alpha would be lost.
-mod support;
+use crate::support;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, ColorTag, Format, Subtype, Target};
 use engine::presets::AlphaContent;

@@ -2,7 +2,7 @@
 //! cannot take it, with the engine's reason on hover; the write guard, Copy settings and bulk edits skip it with the same
 //! reason; a project preset switch keeps a failing file on the format it had (P1), and a texture with no source facts
 //! is not offered BC6H (P5).
-mod support;
+use crate::support;
 use eframe::egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

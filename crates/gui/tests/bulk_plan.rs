@@ -1,5 +1,5 @@
 //! M6 Track F3a D2/D5: the bulk plan and the panel's rows share one rule.
-mod support;
+use crate::support;
 use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkField, BulkOp, Change, NO_SETTINGS};
 use sdc_gui::model::AppModel;
 use serde_json::json;

@@ -1,6 +1,6 @@
 //! A texture's own `resize` and its Size floor (Note FM29), and check 3's Problems rows. Review never asks the
 //! half-size question (Note FM).
-mod support;
+use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{by, NodeT as _, Queryable};

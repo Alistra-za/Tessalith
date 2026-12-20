@@ -1,5 +1,5 @@
 //! The set editor's CS PBR section (design §4, §6).
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::cs_pbr::{Kind, Statics, NOT_CHECKED};

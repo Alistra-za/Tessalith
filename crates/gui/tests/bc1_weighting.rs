@@ -1,7 +1,7 @@
 //! DECISIONS Note NF4: the "BC1/BC3 weighting" dropdown (Linear, Perceptual, Channel weighted) replaces the texture
 //! panel's Perceptual tick on BC1 and BC3. One row, two fields: `encoder.perceptual` and `encoder.bc1_weights`, as the
 //! BC7 row is over `encoder.bc7_weights` (Note CP, `bc7_weighting.rs`).
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

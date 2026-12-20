@@ -1,5 +1,5 @@
 //! Layout v2 A8: schema keys read as words (key on hover), and the shared framed group.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

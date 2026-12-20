@@ -1,6 +1,6 @@
 //! Note HI1: the texture panel's rows share one label column and one control column, at every width it is drawn at
 //! (the centre, the 3D settings window, the preview's 280 px strip).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, Rect};
 use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;

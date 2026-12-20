@@ -1,6 +1,6 @@
 //! Owner amendment J (Note FB9): Set type and the texture panel's Sub-type share one picker: a popup anchored to its
 //! button, the suggestion pinned on top, a search box focused on open, the grouped list below; Esc closes it.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

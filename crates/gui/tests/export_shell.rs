@@ -1,5 +1,5 @@
 //! Review E export shell: the per-project "Export without review" key in `sdc-project.toml` (Task 1).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::Harness;
 use engine::presets::AlsoTarget;

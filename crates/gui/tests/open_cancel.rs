@@ -1,7 +1,7 @@
 //! Note FC12: Cancel on an open keeps the previous project, its selection and its undo history (supersedes AG92/AG93's
 //! reset); a config error keeps the undo history with the failed edit on top (supersedes BN1's clear); the header's
 //! Undo / Redo name the history they act on (CI23, now labelled).
-mod support;
+use crate::support;
 use engine::config::Target;
 use sdc_gui::model::{Dialog, Selection};
 use sdc_gui::ui::header::undo_button;

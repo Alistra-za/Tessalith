@@ -1,6 +1,6 @@
 //! Note GI (XPMF Task 3, design X12, X16): the Projected noise and Detail normal slots of landscape sets. Neither
 //! is a PGPatcher slot, so neither reaches the PGPatcher JSON or the CS TXST files.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use engine::sets::OutputKey;

@@ -1,5 +1,5 @@
 //! F3a Task 8 (ledger R8): a per-slot lock keeps a set's slot as it is.
-mod support;
+use crate::support;
 use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkOp, Change};
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;

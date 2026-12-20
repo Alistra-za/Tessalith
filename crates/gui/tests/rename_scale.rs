@@ -1,6 +1,6 @@
 //! Note FA (trace finding 3): the rename dialog plans once per change, in time that grows with the selection, and draws
 //! only the rows on screen. The models are synthetic (cloned items, no files on disk), so ten thousand rows are cheap.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

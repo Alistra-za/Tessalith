@@ -1,5 +1,5 @@
 //! M6 Track F3b Task 3: the rename plan (spec §4), Apply as one step and one plan (§7), and the menu entries (§6).
-mod support;
+use crate::support;
 use engine::config::Subtype;
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::bulk::{BulkOp, MenuAction};

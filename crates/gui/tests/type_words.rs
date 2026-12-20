@@ -1,5 +1,5 @@
 //! Texture type words: the table's labels and descriptions, and where the card and the pills show them.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use image::{ImageBuffer, Rgb};

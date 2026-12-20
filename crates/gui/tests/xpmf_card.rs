@@ -1,6 +1,6 @@
 //! Note GI (XPMF Task 7, design X1, X3, X4, X7, X9): the set editor's XPMF card and the PBRMaterialObjects Problems
 //! row.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

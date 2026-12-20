@@ -1,5 +1,5 @@
 //! Backlog batch B4 (Note FT): input-name edits (T34, T35).
-mod support;
+use crate::support;
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use support::idle_long;

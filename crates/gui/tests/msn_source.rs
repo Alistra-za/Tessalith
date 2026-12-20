@@ -1,6 +1,6 @@
 //! Note IA2: the "Baked in" row of a model-space normal (`_msn`) picks the baker; the engine applies its swap or
 //! invert (Note IA1). Temp dirs only.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use engine::config::{MsnSource, Subtype, Target};

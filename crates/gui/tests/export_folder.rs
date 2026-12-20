@@ -1,7 +1,7 @@
 //! Note FB1 (review C2, amendment B): a project never inherits another project's export folder from `gui.toml`; the
 //! header's `Export to:` chip says `not chosen` until one is, and its Export button reads `Review {n} files` until
 //! Review would write without skipping anything (Note FI5 amended FB1's "chip only when chosen").
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

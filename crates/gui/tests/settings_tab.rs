@@ -1,6 +1,6 @@
 //! Note JI1: the Settings centre tab. "This project" (Mode, Preset, export folder) above "App settings" (Preview,
 //! Checks, Cache, Columns); it opens from the header's "Settings…" as a centre tab, as Presets does (Note FB7).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{by, NodeT as _, Queryable};
 use egui_kittest::Harness;

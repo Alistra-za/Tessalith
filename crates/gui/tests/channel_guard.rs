@@ -1,7 +1,7 @@
 //! Task 6g (Note LR, LR8): the Channel guard row in the Compression group. Four ticks, R, G, B and A, over
 //! `encoder.channel_guard.r`, `.g`, `.b` and `alpha.exact_opaque`; the row stands where "Exact opaque alpha" stood. The
 //! ids are spelt out so the file compiles before the row exists.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

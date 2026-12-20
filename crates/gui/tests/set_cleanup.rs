@@ -1,6 +1,6 @@
 //! Note DU: a set entry that matches no file (the card's red "?" chip) can be removed from the chip's menu and from its
 //! Problems row; choosing the Advanced Skin shader makes the set's diffuse `skin_albedo`, and leaving it reverts that.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

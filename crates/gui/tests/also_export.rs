@@ -1,6 +1,6 @@
 //! Track A Task 11 (DECISIONS Note CN): the GUI model of "Also export as" Vanilla / CM: the ticks, Review's gate,
 //! the worker and the Files rows (C1 under layout v2: Review opens while a tick is on; its Export is the only way out).
-mod support;
+use crate::support;
 use eframe::egui::{accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use engine::codes::{Code, Warning};

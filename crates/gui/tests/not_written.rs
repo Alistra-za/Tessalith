@@ -1,6 +1,6 @@
 //! Note LY (file safety, Task 10): the export's final not-written list, and Overwrite's intent, which reaches only the
 //! export it starts and expires with it.
-mod support;
+use crate::support;
 use engine::publish::{sha256_hex, NotWritten, NotWrittenReason};
 use sdc_gui::model::export::{result_line, NotWrittenRow, RowKind};
 use sdc_gui::model::meshes::NifReviewRow;

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype, Target};
 use sdc_gui::model::items::*;

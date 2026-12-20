@@ -1,6 +1,6 @@
 //! Note GV: the GUI makes no generated maps. A `_generated` file is a plain row, and the old `[generated]` table and
 //! `generated` sidecar key are read quietly and never rewritten.
-mod support;
+use crate::support;
 use eframe::egui::Rect;
 use egui_kittest::kittest::Queryable;
 use engine::config::Subtype;

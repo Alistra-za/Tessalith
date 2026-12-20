@@ -1,7 +1,7 @@
 //! Helper textures Task 9 (Note DY18): each packed channel row on the set card picks its source: a greyscale helper
 //! of the set or a value. The pick writes `helper.fills` of every helper it moves the channel from or to, as one undo
 //! step. Temp dirs only.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

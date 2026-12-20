@@ -1,7 +1,7 @@
 //! Task 3: the undecided textures are listed and resolved before an export (owner). Layout v2 Task 1.3: the list is
 //! Review's (a bottom-panel tab), no longer a modal; `rows_decided_in_the_dialog_go_back_through_the_export_blocks`
 //! and `a_texture_without_a_sub_type_suggestion_stays_listed_and_undecided` moved to review.rs.
-mod support;
+use crate::support;
 use engine::codes::Code;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::*;

@@ -1,6 +1,6 @@
 //! Item 18 (Task 12): "Fill from names…" proposes the files of a set's folder that share its base name and carry a
 //! suffix the engine knows, and applies the ticked ones as one step.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use image::{ImageBuffer, Luma, Rgb};

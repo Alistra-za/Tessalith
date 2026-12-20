@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use engine::config::Target;
 use engine::ops::HdrDisplay;
 use sdc_gui::model::preview::*;

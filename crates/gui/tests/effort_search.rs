@@ -1,7 +1,7 @@
 //! Note JI4: the texture panel's Effort row offers what the texture's format reads and writes that field: Effort
 //! on BC7 and BC6H, the radius on BC4 and BC5, the BC1 search on BC1, and a pair of both on
 //! BC3. The bulk panel's Effort row follows the field every selected texture reads.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, Rect};
 use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;

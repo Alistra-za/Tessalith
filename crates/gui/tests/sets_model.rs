@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use sdc_gui::model::sets::*;
 use serde_json::json;
 use std::time::Duration;

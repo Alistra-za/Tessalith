@@ -1,5 +1,5 @@
 //! Chunk E Task 2: the GUI has no RNM section, outline or "Blends into" row, even beside an old layer file.
-mod support;
+use crate::support;
 use eframe::egui::{self, Color32};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

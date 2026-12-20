@@ -1,6 +1,6 @@
 //! Sets menu: Copy JSON settings from one set to the selected sets (material values only, skips explained, one undo
 //! step).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;

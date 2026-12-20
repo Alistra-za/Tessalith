@@ -1,5 +1,5 @@
 //! Edge cases (M3a spec §7): a source changed on disk, a worker panic, and no usable GPU.
-mod support;
+use crate::support;
 use engine::api::CancelToken;
 use engine::config::Subtype;
 use image::{ImageBuffer, Rgb};

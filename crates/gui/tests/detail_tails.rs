@@ -1,6 +1,6 @@
 //! Chunk E final review (Note GW1): the GUI reads a set's detail tails by the engine's rule, so a rename preview and a
 //! helper's target name agree with the plan's outputs.
-mod support;
+use crate::support;
 use engine::shader::Shader;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::AppModel;

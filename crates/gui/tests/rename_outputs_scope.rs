@@ -1,5 +1,5 @@
 //! Note HJ1: Rename outputs is for PGPatcher PBR sets on Community Shaders only (an old `output_name` still works, HJ2).
-mod support;
+use crate::support;
 use engine::config::{Subtype, Target};
 use engine::sets::OutputKey;
 use sdc_gui::model::bulk::MenuAction;

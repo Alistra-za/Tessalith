@@ -1,6 +1,6 @@
 //! Notes NZ3, NZ4, PA4: the set editor's rows read Slot (with its Match toggle), File, Size, Alpha, Format, Status; the
 //! Size combo lists the steps of the texture's own size, each once, and a pick is measured from the texture itself.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

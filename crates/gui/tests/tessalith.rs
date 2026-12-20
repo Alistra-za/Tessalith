@@ -1,5 +1,5 @@
 //! AG1: the GUI is called Tessalith; the CLI stays `sdc`.
-mod support;
+use crate::support;
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 

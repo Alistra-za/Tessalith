@@ -1,7 +1,7 @@
 //! Note HF9: Export set, Export group, Export N sets and Exclude from export. A scoped export writes the chosen sets
 //! and the sets they borrow from; an excluded group's sets are left out of a whole export. Files of sets outside the
 //! run stay as they are on disk, and their per-set JSON and PGPatcher entries stay while their files exist.
-mod support;
+use crate::support;
 use engine::config::Target;
 use engine::presets::AlsoTarget;
 use image::{ImageBuffer, Rgb, Rgba};

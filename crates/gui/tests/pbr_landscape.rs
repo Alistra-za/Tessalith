@@ -1,6 +1,6 @@
 //! Note BM: the PBR Landscape shader in the GUI: the card, the PGPatcher box, the badge, the Advanced records panel
 //! and an old project's export.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::shader::{AutoRule, Shader, ShaderOrigin};

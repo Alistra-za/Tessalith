@@ -1,6 +1,6 @@
 //! A fuzz map follows the set's shader (plan 2026-11-17-fuzz-follows-shader): what the GUI plans, names and exports
 //! for a `_fuzz` or `_sheen` image.
-mod support;
+use crate::support;
 use engine::codes::Code;
 use engine::config::{PackRecipe, Subtype};
 use engine::group::{split_vocab, VocabRole};

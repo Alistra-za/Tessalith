@@ -1,5 +1,5 @@
 //! Audit 7 (DECISIONS Note Y7): the set views are built once per change, and follow every change.
-mod support;
+use crate::support;
 use sdc_gui::model::sets::views;
 use std::sync::Arc;
 use std::time::Duration;

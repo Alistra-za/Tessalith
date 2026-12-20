@@ -1,5 +1,5 @@
 //! The bottom panel (layout v2 A1, A9): Files and Messages tabs, its placement under the columns.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

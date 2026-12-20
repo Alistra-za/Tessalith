@@ -1,7 +1,7 @@
 //! Fast re-plan (R2 §5): an edit to a `[files]` key shows a partial plan of the sets it reaches at once; the full
 //! plan lands behind it and always wins. `hold_plan_results` parks the plan messages so each test delivers them in
 //! the order it wants.
-mod support;
+use crate::support;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::bottom::{problems, problems_builds, At, Level};
 use sdc_gui::model::bulk::MenuAction;

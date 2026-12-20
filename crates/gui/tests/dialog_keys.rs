@@ -1,5 +1,5 @@
 //! Task 2 (items 2, 4, 23, 24): undo made visible, the dialog keys, the Delete set confirm, the Rename submenu.
-mod support;
+use crate::support;
 use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

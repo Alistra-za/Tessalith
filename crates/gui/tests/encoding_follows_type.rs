@@ -1,6 +1,6 @@
 //! Task 9 (owner, 2026-10-13; DECISIONS Z11): when a texture's sub-type changes, its explicit format and tag that
 //! the new sub-type does not allow are cleared, so the new type's default applies; a note says so.
-mod support;
+use crate::support;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use engine::policy::allowed_encodings;
 use engine::shader::Shader;

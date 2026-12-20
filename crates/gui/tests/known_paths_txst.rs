@@ -1,5 +1,5 @@
 //! Note HG: the scan's `txst_slot.slot` is the raw TXST `TX0n` index; `known_paths::read` returns lighting slots.
-mod support;
+use crate::support;
 use modscan::store::{CopyResult, OriginSpec, Store, KIND_MOD};
 use sdc_gui::model::known_paths::{self, KnownPaths};
 

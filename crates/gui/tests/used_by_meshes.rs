@@ -1,5 +1,5 @@
 //! Item 9 (Task 12): the settings panel's "Used by N meshes" list, read off the UI thread from the scan database.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::used_by::{read_users, MeshPick, UsedBy, USED_BY_CAP};

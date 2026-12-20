@@ -1,6 +1,6 @@
 //! GUI tweaks (spec `2026-10-14-sdc-gui-tweaks-design.md`): the input name picker's model, delete sections and their
 //! JSON, delete hits, the column checkboxes and arrows, the 2D | 3D switch and the TruePBR JSON editor window.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

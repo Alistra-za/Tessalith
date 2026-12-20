@@ -1,10 +1,10 @@
 //! Audit 3 item 7: the Textures column's per-frame counts are built again only when something they read changed.
+use crate::support;
 use eframe::egui;
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use sdc_gui::ui::columns::column_stats;
 use std::sync::Arc;
-mod support;
 
 #[test]
 fn column_stats_are_rebuilt_only_when_the_inputs_change() {

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use sdc_gui::model::pbr_export::*;
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome};
 use sdc_gui::model::Dialog;

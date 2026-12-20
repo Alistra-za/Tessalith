@@ -1,6 +1,6 @@
 //! Note GI (XPMF Task 6, design X2, X5): XPMF profiles in a full export, in Review's What will be written, as stale
 //! rows (FC11).
-mod support;
+use crate::support;
 use engine::presets::AlsoTarget;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::cs_pbr::Kind;
