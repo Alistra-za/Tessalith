@@ -1636,8 +1636,8 @@ fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
     eprintln!("prune over {PBR_SETS} selected sets: {visited} sets visited");
     assert_eq!(m.selected_sets().len(), PBR_SETS, "the selection survives");
     // The one visit is the landing's own has_card for the active set, which stays.
-    assert!(
-        visited <= 1,
+    assert_eq!(
+        visited, 1,
         "{visited} sets visited: a selected set was looked up by key"
     );
 }
@@ -1744,7 +1744,7 @@ const POPUP_ON_CALLS: u64 = 5_000;
 const COUNTS_ON_CALLS: u64 = 10_000;
 const SET_COUNTS_CALLS: u64 = 11_600;
 const NO_JSON_LIST_CALLS: u64 = 11_600;
-// Measured 2026-12-20: 1 call for the popup's count with No JSON off (6,012 when the export set was built for every count).
+// Measured 2026-12-20: 1 call for the popup's count with No JSON off (the counts vector; 2 while the off filter still built an Arc, 6,012 when the export set was built for every count).
 // Ten is the measured count plus a margin of nine.
 const SHADER_POPUP_CALLS: u64 = 10;
 
@@ -1826,8 +1826,8 @@ const SET_LINES_CALLS: u64 = 70_300;
 /// Undecided textures selected in the bulk type card test.
 const CARD_KEYS: usize = 600;
 
-/// H11 (Note PM2): a settled bulk frame with the type picker closed asks which types every selected texture is offered
-/// only when the picker opens, so it looks no texture up. (Ten types over 600 textures, 6,000 lookups a frame before.)
+/// H11 (Note PM2): a settled bulk frame with the type picker closed looks no texture up: which types every selected
+/// texture is offered is worked out when the BulkView rebuilds, not per frame. (Ten types over 600 textures, 6,000 lookups a frame before.)
 #[test]
 fn a_closed_bulk_type_picker_looks_no_texture_up() {
     use sdc_gui::model::{hot_calls, Hot};

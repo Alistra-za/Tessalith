@@ -134,11 +134,7 @@ impl AppModel {
         let flagged = bottom::flagged(self);
         let f = &self.sets_filter;
         let q = engine::sets::fold_id(f.search.trim());
-        let exporting = if f.no_json {
-            self.cm_exporting()
-        } else {
-            Arc::default()
-        };
+        let exporting = f.no_json.then(|| self.cm_exporting());
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
         } else {
@@ -148,7 +144,8 @@ impl AppModel {
                 .filter(|(_, v)| {
                     // A created set with no key passes only an empty filter, and a set created under this filter
                     // stays shown until the filter changes (Note FC13, CD16).
-                    key.new_sets.contains(&v.id) || self.passes(f, v, &flagged, &exporting, &q)
+                    key.new_sets.contains(&v.id)
+                        || self.passes(f, v, &flagged, exporting.as_deref(), &q)
                 })
                 .map(|(n, _)| n)
                 .collect()
@@ -164,19 +161,19 @@ impl AppModel {
         f: &SetsFilter,
         v: &SetView,
         flagged: &bottom::Flagged,
-        exporting: &std::collections::HashSet<String>,
+        exporting: Option<&std::collections::HashSet<String>>,
         q: &str,
     ) -> bool {
         !v.key.is_empty()
             && (q.is_empty() || engine::sets::fold_id(&v.id).contains(q))
             && (!f.attention || !bottom::set_ready_in(flagged, v))
             && (!f.ready || bottom::set_ready_in(flagged, v))
-            && (!f.no_json || !writes_json_in(self, exporting, v))
+            && exporting.is_none_or(|e| !writes_json_in(self, e, v))
             && f.shader
                 .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
     }
 
-    /// The folded ids of the sets whose first `[sets.cm]` entry exports, kept for the document entries it was read
+    /// The folded ids of the sets whose first matching set entry (one without a CM block included) exports, kept for the document entries it was read
     /// from (`SetsDoc::entries` hands out the same `Arc` until the document changes or another one is open).
     fn cm_exporting(&self) -> Arc<std::collections::HashSet<String>> {
         let entries = self
@@ -206,14 +203,10 @@ impl AppModel {
     fn count_with(&self, base: &CountBase, p: Part) -> usize {
         let f = with_part(&self.sets_filter, p);
         let q = engine::sets::fold_id(f.search.trim());
-        let exporting = if f.no_json {
-            self.cm_exporting()
-        } else {
-            Arc::default()
-        };
+        let exporting = f.no_json.then(|| self.cm_exporting());
         base.views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &exporting, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, exporting.as_deref(), &q))
             .count()
     }
 
@@ -249,16 +242,12 @@ impl AppModel {
             ..self.sets_filter.clone()
         };
         let q = engine::sets::fold_id(f.search.trim());
-        let exporting = if f.no_json {
-            self.cm_exporting()
-        } else {
-            Arc::default()
-        };
+        let exporting = f.no_json.then(|| self.cm_exporting());
         let mut counts = vec![0; shaders.len()];
         for v in base
             .views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &exporting, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, exporting.as_deref(), &q))
         {
             let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
                 continue;
