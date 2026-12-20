@@ -976,6 +976,37 @@ fn a_settled_textures_frame_makes_no_pass_over_the_items() {
     );
 }
 
+/// H15 (Note PJ3): the panel of a skipped DDS reads the re-encode blocker for the items revision and checks whether the
+/// output would be the source (three canonicalizations) only while the button is hovered, not on every frame.
+#[test]
+fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let root = support::mod_folder(tmp.path());
+    support::bc1_dds(&root.join("landscape/plate.dds"));
+    let mut m = support::opened_as_the_app(root, tmp.path().join("export"));
+    m.select_item("landscape/plate.dds");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_all_by_label("Re-encode this file").count() > 0,
+        "the re-encode button is not on screen, so the frame would not measure it"
+    );
+    let (visits, same_file) = (
+        h.state().model.reencode_blocker_visits(),
+        sdc_gui::ui::settings_panel::same_file_calls(),
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    let visits = h.state().model.reencode_blocker_visits() - visits;
+    let same_file = sdc_gui::ui::settings_panel::same_file_calls() - same_file;
+    eprintln!("5 settled frames of a skipped DDS panel: {visits} items visited, {same_file} same-file checks");
+    assert_eq!(visits, 0, "the blocker was searched for again");
+    assert_eq!(same_file, 0, "the same-file check ran without a hover");
+}
+
 /// Packed outputs the helper rows' pack lines are searched among.
 const PACKED_JOBS: usize = 1_000;
 
