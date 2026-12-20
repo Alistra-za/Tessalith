@@ -139,9 +139,14 @@ pub(crate) struct TextureViewCache {
     /// The tiles and the helper rows, built together in one pass (one build per change).
     list: Option<(ListKey, Lists)>,
     counts: Option<((u64, u64, u64), FilterCounts)>,
+    /// `AppModel::packed_into_index`, by the items revision and the project root.
+    packed_into: Option<((u64, std::path::PathBuf), Arc<PackedInto>)>,
     #[cfg(feature = "test-hooks")]
     builds: u64,
 }
+
+/// A source's item key to the keys of the packed outputs whose sources hold it (sorted, once each).
+pub(crate) type PackedInto = std::collections::HashMap<String, Vec<String>>;
 
 /// The tile indices and the helper-row indices.
 type Lists = (Arc<Vec<usize>>, Arc<Vec<usize>>);
@@ -181,6 +186,40 @@ fn source_size(i: &TextureItem) -> u64 {
 }
 
 impl AppModel {
+    /// Which packed outputs each source feeds, built once per items revision (a helper row asks for it on every frame
+    /// a screen reader reads, a tile on every hover) instead of a scan of every output per ask.
+    pub(crate) fn packed_into_index(&self) -> Arc<PackedInto> {
+        let Some(root) = self.root.as_deref() else {
+            return Arc::default();
+        };
+        let rev = self.items_rev();
+        if let Some(((r, p), index)) = &self.texture_cache.borrow().packed_into {
+            if *r == rev && p == root {
+                return index.clone();
+            }
+        }
+        let mut index = PackedInto::new();
+        for out in self.items.iter().filter(|o| o.kind == ItemKind::Packed) {
+            let Some(pack) = out.job.as_ref().and_then(|j| j.pack.as_ref()) else {
+                continue;
+            };
+            for s in &pack.sources {
+                index
+                    .entry(super::items::key_of(root, &s.path))
+                    .or_default()
+                    .push(out.job_key.clone());
+            }
+        }
+        for outs in index.values_mut() {
+            outs.sort();
+            outs.dedup();
+        }
+        let index = Arc::new(index);
+        self.texture_cache.borrow_mut().packed_into =
+            Some(((rev, root.to_path_buf()), index.clone()));
+        index
+    }
+
     /// The sets document's revision (0 without one): what is in no set changes with it.
     pub(super) fn doc_rev(&self) -> u64 {
         self.sets_doc

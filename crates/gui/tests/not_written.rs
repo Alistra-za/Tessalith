@@ -1380,15 +1380,95 @@ fn a_second_review_press_drops_the_first_presss_preview() {
     assert!(previewed_written(&mut m, &f), "guard: Review previews it");
     let shown: PathBuf = f.components().collect();
     let listed_now = |m: &AppModel| m.review_writes().outputs.iter().any(|o| o.path == shown);
+    // Read without forcing the cache to expire: the line is the one Review would draw this frame.
+    let json_approved = |m: &AppModel| {
+        m.review_json_shared()
+            .iter()
+            .any(|l| l.path.components().collect::<PathBuf>() == shown && l.approved)
+    };
     let _read = scan_read_pending(&mut m);
     m.export_from_review();
     assert!(m.export_queued(), "guard: the first press waits");
     assert!(listed_now(&m), "guard: the pressed approval is previewed");
+    assert!(json_approved(&m), "guard: the JSON line is approved");
     m.export_from_review();
     assert!(m.export_queued(), "guard: the second press waits");
     assert!(!listed_now(&m), "the replaced press's approval is gone");
+    assert!(
+        !json_approved(&m),
+        "the JSON line still shows the dropped approval"
+    );
 }
 
+/// Note LY, FS-C30: a plan that fails while Review's approved Export waits for it drops the approval, and the preview
+/// Review draws (the output list and the JSON line) follows at once, not when their caches run out.
+#[test]
+fn a_failed_replan_drops_the_approval_from_both_previews() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(previewed_written(&mut m, &f), "guard: Review previews it");
+    let shown: PathBuf = f.components().collect();
+    let listed_now = |m: &AppModel| m.review_writes().outputs.iter().any(|o| o.path == shown);
+    let json_approved = |m: &AppModel| {
+        m.review_json_shared()
+            .iter()
+            .any(|l| l.path.components().collect::<PathBuf>() == shown && l.approved)
+    };
+    let _read = scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    m.hold_plan_results = true;
+    m.replan();
+    let generation = m.generation();
+    assert!(
+        listed_now(&m) && json_approved(&m),
+        "guard: both previews carry the queued approval while the plan runs"
+    );
+    m.hold_plan_results = false;
+    m.sender()
+        .send(WorkerMsg::Planned {
+            generation,
+            result: Err(PlanFailure {
+                message: "boom".into(),
+                config: false,
+            }),
+        })
+        .unwrap();
+    m.poll();
+    assert!(
+        !m.export_queued(),
+        "guard: the failed plan dropped the press"
+    );
+    assert!(!listed_now(&m), "the output list still shows the approval");
+    assert!(!json_approved(&m), "the JSON line still shows the approval");
+}
+/// Note LY: a project edit voids the overwrite Review held, and the JSON line Review draws follows at once, before any
+/// replan lands (the line cache is not kept past the project revision its approvals were made for).
+#[test]
+fn a_project_edit_voids_the_approved_json_line_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(previewed_written(&mut m, &f), "guard: Review previews it");
+    let shown: PathBuf = f.components().collect();
+    let json_approved = |m: &AppModel| {
+        m.review_json_shared()
+            .iter()
+            .any(|l| l.path.components().collect::<PathBuf>() == shown && l.approved)
+    };
+    assert!(json_approved(&m), "guard: the JSON line is approved");
+    m.set_field("landscape/rock01.png", "header", serde_json::json!("dx10"));
+    assert!(
+        !json_approved(&m),
+        "the line still shows an approval the edit voided"
+    );
+}
 /// Review C6, spec C14: a case-only rename whose text is unchanged keeps Tessalith's file: publication adopts it
 /// under the new spelling (on Windows the same file), and only its name changes.
 #[test]

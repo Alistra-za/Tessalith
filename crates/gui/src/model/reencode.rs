@@ -9,9 +9,16 @@ use std::collections::HashMap;
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static SPLITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static BLOCKER_VISITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl AppModel {
+    /// Items `reencode_blocker` has looked at on this thread (tests: a settled frame reads the cached answer).
+    #[cfg(feature = "test-hooks")]
+    pub fn reencode_blocker_visits(&self) -> u64 {
+        BLOCKER_VISITS.get()
+    }
+
     /// `reencode_split` calls on this thread (tests: the bulk panel splits once per view, not once per frame).
     #[cfg(feature = "test-hooks")]
     pub fn reencode_splits(&self) -> u32 {
@@ -69,6 +76,8 @@ impl AppModel {
         self.items
             .iter()
             .find(|i| {
+                #[cfg(feature = "test-hooks")]
+                BLOCKER_VISITS.set(BLOCKER_VISITS.get() + 1);
                 i.job.is_some()
                     && !i.job_key.is_empty()
                     && i.job_key == me.job_key

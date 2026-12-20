@@ -6,7 +6,7 @@ use super::type_picker::{self, TypeKind};
 use crate::model::code_text::{
     ack_label, ack_label_for_texture, alpha_confirm_text, change_line, code_line, not_a_cube,
 };
-use crate::model::items::{alpha_asked, Decision};
+use crate::model::items::{alpha_asked, Decision, TextureItem};
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
     DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
@@ -56,7 +56,7 @@ pub fn undecided_row(
         if ui.link(&item.name).clicked() {
             pick = Some(RowPick::Select(key.to_string()));
         }
-        if let Some(p) = fix_buttons_on(ui, model, key, off, "Review") {
+        if let Some(p) = fix_buttons_on(ui, model, item, key, off, "Review") {
             pick = Some(p);
         }
     });
@@ -119,27 +119,26 @@ pub fn fix_buttons(
     key: &str,
     off: Option<&str>,
 ) -> Option<RowPick> {
-    fix_buttons_on(ui, model, key, off, "Problems")
+    let item = model.item(key)?;
+    fix_buttons_on(ui, model, item, key, off, "Problems")
 }
 
-/// `fix_buttons` on the surface `surface` names (the accessible name of the alpha dropdown).
+/// `fix_buttons` for the texture `item` (the one `key` names) on the surface `surface` names (the accessible name of
+/// the alpha dropdown). A row asks once for its texture and passes it on.
 fn fix_buttons_on(
     ui: &mut egui::Ui,
     model: &AppModel,
+    item: &TextureItem,
     key: &str,
     off: Option<&str>,
     surface: &str,
 ) -> Option<RowPick> {
-    let item = model.item(key)?;
     let why = off.unwrap_or_default();
     let mut pick = None;
-    let mut decisions: Vec<_> = item.decisions.iter().collect();
     // A Problems row adds its buttons right to left; keep them in reading order.
-    if ui.layout().prefer_right_to_left() {
-        decisions.reverse();
-    }
+    let reversed = ui.layout().prefer_right_to_left();
     ui.add_enabled_ui(off.is_none(), |ui| {
-        for d in decisions {
+        let mut button = |d: &Decision| {
             match d {
                 // Note FB9 (owner amendment A): `[Set type: {suggestion} ✓] ▾`, the main part accepts, ▾ opens the
                 // picker; without a suggestion the plain "Set type…" opens it.
@@ -152,7 +151,7 @@ fn fix_buttons_on(
                         Decision::Subtype { suggested } => *suggested,
                         _ => None,
                     };
-                    if let Some(p) = set_type_button(ui, model, key, suggested, why) {
+                    if let Some(p) = set_type_button_for(ui, model, item, key, suggested, why) {
                         pick = Some(p);
                     }
                 }
@@ -183,6 +182,11 @@ fn fix_buttons_on(
                 // Note JF3: any other code Acknowledge cannot clear has no button: its sentence names the fix.
                 Decision::Change(_) => {}
             }
+        };
+        if reversed {
+            item.decisions.iter().rev().for_each(&mut button);
+        } else {
+            item.decisions.iter().for_each(&mut button);
         }
     });
     pick
@@ -199,6 +203,18 @@ pub(super) fn set_type_button(
     why: &str,
 ) -> Option<RowPick> {
     let item = model.item(key)?;
+    set_type_button_for(ui, model, item, key, suggested, why)
+}
+
+/// `set_type_button` for the texture `item` that `key` names, for a row that has it already.
+fn set_type_button_for(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    item: &TextureItem,
+    key: &str,
+    suggested: Option<Subtype>,
+    why: &str,
+) -> Option<RowPick> {
     let mut pick = None;
     let opener = match suggested {
         Some(st) => {
@@ -694,7 +710,7 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
     .response
     .on_disabled_hover_text(off.as_deref().unwrap_or_default());
     // Note JI2 (correction 6): the recipe is on a PBR set's Also export tab, so with no PBR set there is no link.
-    if m.recipe_set().is_some()
+    if m.has_recipe_set()
         && ui
             .link("Recipe settings…")
             .on_hover_text(
@@ -773,7 +789,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let toml_row = m.toml_read_only_reason();
     let nif_folder = m.export_folder_chosen();
     let folder_chosen = nif_folder.is_some();
-    let json = m.review_json();
+    let json = m.review_json_shared();
     let writes = m.review_writes();
     let nif_rows = m.nif_review_rows();
     // Note CN85: Also settings are available in the cs mode or while a tick is on.
@@ -832,17 +848,15 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
             }
             list.push(Footer::Written(m.written_text()));
-            // Note FC5: the Keep/Overwrite question moved to Blockers.
-            list.extend(json.iter().map(Footer::Json));
-            // E7: after the files of What will be written, the ones it saves and records besides.
-            if !writes.also_updated.is_empty() {
-                list.push(Footer::Also(&writes));
-            }
+            // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
+            // (a project can write hundreds).
+            let also = !writes.also_updated.is_empty();
+            let lead = list.len() + json.len() + usize::from(also);
             let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]
                 .into_iter().filter(|&n| n > 0).map(|n| n + 1).sum::<usize>();
             let row_h = ui.spacing().interact_size.y;
             let stride = row_h + ui.spacing().item_spacing.y;
-            let rows = list.len() + paths;
+            let rows = lead + paths;
             let height = footer_cap.max(3.0 * stride).min(rows as f32 * stride);
             ui.scope(|ui| {
                 ui.spacing_mut().scroll = crate::look::thin_scroll();
@@ -857,12 +871,17 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             let size = egui::vec2(ui.available_width(), row_h);
                             let layout = egui::Layout::left_to_right(egui::Align::Center);
                             let extra;
-                            let row = match list.get(index) {
-                                Some(row) => row,
-                                None => {
-                                    extra = output_row(&writes, index - list.len());
-                                    &extra
-                                }
+                            let row = if let Some(row) = list.get(index) {
+                                row
+                            } else if let Some(line) = json.get(index - list.len()) {
+                                extra = Footer::Json(line);
+                                &extra
+                            } else if also && index == list.len() + json.len() {
+                                extra = Footer::Also(&writes);
+                                &extra
+                            } else {
+                                extra = output_row(&writes, index - lead);
+                                &extra
                             };
                             ui.allocate_ui_with_layout(size, layout, |ui| match row {
                                 Footer::Heading(t) => {

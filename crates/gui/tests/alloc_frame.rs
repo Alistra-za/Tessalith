@@ -580,6 +580,754 @@ const LIGHT_CREATE_OPTIONS_FRAME_CALLS: u64 = 800;
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
 
+/// The allocation calls of five settled frames of `h`.
+fn five_frames(h: &mut app_harness::H) -> Vec<u64> {
+    (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect()
+}
+
+/// Sets in the grouped-column test: one group of this many distinct sets (the owner's FL8 load has 2,920 sets).
+const GROUPED_SETS: usize = 1_000;
+
+/// H01 (Note PJ1): a settled Sets frame over one collapsed group of 1,000 sets. The group's membership is read from the
+/// document once per revision, not folded again for every set on every frame.
+#[test]
+fn a_settled_grouped_sets_column_stays_within_its_allocation_budget() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), GROUPED_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .expect("grouped");
+    m.set_group_collapsed("Big", true);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let header = format!("Group Big, {GROUPED_SETS} sets");
+    assert!(
+        h.query_by_label_contains(&header).is_some(),
+        "the group header {header:?} is not on screen, so the frame would not measure the group"
+    );
+    let calls = five_frames(&mut h);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled grouped Sets frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= GROUPED_SETS_FRAME_CALLS,
+        "a settled grouped Sets frame made {largest} allocation calls, budget {GROUPED_SETS_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 1340 calls in each; the same frame made 3,005,372 with the group read from the document
+// and folded for every set on every frame. 1340 * 1.10 = 1474, rounded up to two significant figures.
+const GROUPED_SETS_FRAME_CALLS: u64 = 1_500;
+
+/// Sets in the bulk-selection tests: all of them are selected.
+const BULK_SETS: usize = 1_000;
+
+/// The demo-sized model with `BULK_SETS` sets, every one selected (a Ctrl+A over the Sets column).
+fn every_set_selected(dir: &std::path::Path) -> sdc_gui::model::AppModel {
+    let mut m = support::many_sets(dir, BULK_SETS);
+    let first = m.sets[0].key.clone();
+    m.select_set(&first);
+    m.select_all_visible();
+    assert!(m.in_bulk(), "the selection is not a bulk one");
+    assert_eq!(m.selected_sets().len(), BULK_SETS);
+    m
+}
+
+/// H09 (Note PJ1): a bulk view that is cached costs no allocation to ask for, however many sets are selected: the
+/// cache is compared with the selection in place, not with a copy of it. (1003 calls before.)
+#[test]
+fn a_cached_bulk_view_does_not_copy_the_selection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = every_set_selected(tmp.path());
+    let first = m.bulk_view();
+    assert_eq!(first.chips[0].sets_with, BULK_SETS);
+    let (second, calls, _) = counted(|| m.bulk_view());
+    eprintln!("cached bulk_view over {BULK_SETS} sets: {calls} allocation calls");
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
+    assert_eq!(calls, 0, "a cached bulk view allocated");
+}
+
+/// H12 (Note PJ1): the Sets column's "N selected" line looks the selected keys up among the visible sets in place; it
+/// copies none of the 1,000 visible keys (1015 calls before, 7 now: the two small tables and the text).
+#[test]
+fn the_sets_selection_summary_does_not_copy_every_visible_key() {
+    use sdc_gui::model::SetTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), BULK_SETS);
+    let (a, b) = (m.sets[0].key.clone(), m.sets[1].key.clone());
+    m.select_set(&a);
+    m.click_set(SetTarget::Key(b), true, false);
+    assert!(m.in_bulk());
+    let (summary, calls, _) = counted(|| m.selection_summary(true));
+    eprintln!("selection_summary over {BULK_SETS} visible sets: {calls} allocation calls");
+    assert_eq!(summary.as_deref(), Some("2 selected"));
+    assert!(
+        calls <= SUMMARY_CALLS,
+        "the summary made {calls} allocation calls, budget {SUMMARY_CALLS}"
+    );
+}
+// Measured 2026-12-20: 7 calls, 3 of them the text. Ten is the measured count plus a margin of three.
+const SUMMARY_CALLS: u64 = 10;
+
+/// A settled frame with every one of `BULK_SETS` sets selected: the bulk panel over the selection and the Sets column's
+/// summary line. (9719 calls before H09 and H12.)
+#[test]
+fn a_settled_bulk_selection_frame_stays_within_its_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = every_set_selected(tmp.path());
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label_contains(&format!("{BULK_SETS} sets selected"))
+            .is_some(),
+        "the bulk panel is not on screen, so the frame would not measure it"
+    );
+    let calls = five_frames(&mut h);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled bulk selection frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= BULK_FRAME_CALLS,
+        "a settled bulk selection frame made {largest} allocation calls, budget {BULK_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 6716 calls in each. 6716 * 1.10 = 7388, rounded up to two significant figures.
+const BULK_FRAME_CALLS: u64 = 7_400;
+
+/// `n` PBR landscape sets, each a diffuse, a normal and a roughness map decided in `sdc.toml`, with `extra` appended
+/// to it, opened as the app opens a folder.
+fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::model::AppModel {
+    let names: Vec<String> = (0..n).map(|i| format!("landscape/p{i:04}")).collect();
+    let files: Vec<String> = names
+        .iter()
+        .flat_map(|s| {
+            [
+                format!("{s}.png"),
+                format!("{s}_normal.png"),
+                format!("{s}_roughness.png"),
+            ]
+        })
+        .collect();
+    let mut toml: String = names
+        .iter()
+        .map(|s| {
+            format!(
+                "[files.\"{s}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{s}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+            )
+        })
+        .collect();
+    toml.push_str(extra);
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    support::textures_fixture(dir, &refs, &toml)
+}
+
+/// H08 (Note PJ3): the Slot commands dialog describes the eight slots of the set it has found, not of the set it looks
+/// up again by name eight times, each lookup folding ids across the list.
+#[test]
+fn slot_commands_describe_the_slots_of_the_view_they_found() {
+    use sdc_gui::model::sets::{slot_gives, slot_gives_of, views};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = support::many_sets(tmp.path(), BULK_SETS);
+    let all = views(&m);
+    let last = all.last().expect("the last set");
+    let (by_name, before, _) = counted(|| {
+        (1..=8u8)
+            .map(|n| slot_gives(&m, &last.id, n))
+            .collect::<Vec<_>>()
+    });
+    let (by_view, calls, _) = counted(|| {
+        (1..=8u8)
+            .map(|n| slot_gives_of(&m, last, n))
+            .collect::<Vec<_>>()
+    });
+    eprintln!(
+        "eight slots of the last of {BULK_SETS} sets: by name {before} calls, by view {calls}"
+    );
+    assert_eq!(by_name, by_view);
+    assert!(
+        by_view.iter().any(|g| g != "nothing"),
+        "every slot is empty, so the text would not show a file name"
+    );
+    assert!(
+        before > 10_000,
+        "the lookup no longer costs, so this measures nothing"
+    );
+    assert!(
+        calls <= SLOT_GIVES_CALLS,
+        "{calls} calls, budget {SLOT_GIVES_CALLS}"
+    );
+}
+// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), 48011 by name. One more for margin.
+const SLOT_GIVES_CALLS: u64 = 12;
+
+/// H08 through the dialog itself: opening Slot commands for a set looks no set up by name (`slot_gives`), whatever the
+/// helper costs, since the dialog already holds the view it found.
+#[test]
+fn the_slot_commands_dialog_looks_no_set_up_by_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = support::many_sets(tmp.path(), BULK_SETS);
+    let last = sdc_gui::model::sets::views(&m)
+        .last()
+        .expect("the last set")
+        .id
+        .clone();
+    let st = sdc_gui::ui::slot_commands::SlotCmdState {
+        open: Some(last),
+        ..Default::default()
+    };
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ctx,
+             (m, st): &mut (
+                sdc_gui::model::AppModel,
+                sdc_gui::ui::slot_commands::SlotCmdState,
+            )| {
+                sdc_gui::ui::slot_commands::draw(ctx, m, st);
+            },
+            (m, st),
+        );
+    h.run();
+    let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::SlotNameLookups);
+    h.step();
+    let by_name = sdc_gui::model::hot_calls(sdc_gui::model::Hot::SlotNameLookups) - before;
+    assert_eq!(
+        by_name, 0,
+        "the dialog found its set by name {by_name} times"
+    );
+}
+
+/// H22 (Note PJ3): the shader filter's popup counts the sets of every shader in one pass over the views, folding each
+/// id against the search once, not once per shader. The counts are the ones `sets_with_shader` gives one by one.
+#[test]
+fn the_shader_popup_counts_every_shader_in_one_pass() {
+    use engine::shader::Shader;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
+    m.sets_filter.search = "landscape".into();
+    let (one_by_one, before, _) = counted(|| Shader::ALL.map(|s| m.sets_with_shader(s)).to_vec());
+    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL));
+    eprintln!(
+        "15 shader counts over {SKIPPED_PBR_SETS} sets: one by one {before} calls, in one pass {calls}"
+    );
+    assert_eq!(together, one_by_one);
+    let landscape = Shader::ALL
+        .iter()
+        .position(|s| *s == Shader::PbrLandscape)
+        .unwrap();
+    assert_eq!(
+        together[landscape], SKIPPED_PBR_SETS,
+        "the PBR landscape sets are not counted, so the counts would not tell the passes apart"
+    );
+    assert!(
+        before > 10_000,
+        "the pass no longer costs, so this measures nothing"
+    );
+    assert!(
+        calls <= SHADER_COUNT_CALLS,
+        "{calls} calls, budget {SHADER_COUNT_CALLS}"
+    );
+}
+// Measured 2026-12-20: 905 calls in one pass, 222,402 one shader at a time. 905 * 1.10 = 996, rounded up to 1,000.
+const SHADER_COUNT_CALLS: u64 = 1_000;
+
+/// H23 (Note PJ3): the Files drawer chooses what Show in Explorer reveals for every visible row each frame, and owns a
+/// path only when the button is pressed.
+#[test]
+fn the_files_drawer_chooses_its_reveal_target_without_owning_a_path() {
+    use sdc_gui::model::export::{Row, RowState};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::opened(tmp.path());
+    let rows: Vec<Row> = (0..20)
+        .map(|i| Row {
+            job_key: format!("out/{i}.dds"),
+            path: format!("src/{i}.png"),
+            state: RowState::Queued,
+            warnings: vec![],
+        })
+        .collect();
+    for r in &rows {
+        m.export
+            .outputs
+            .insert(r.job_key.clone(), format!("export/{}", r.job_key));
+    }
+    // The baseline owns both candidates (the recorded output before testing it, then the source), which is the cost
+    // the borrowed path avoids, so the owning wrapper alone would understate it.
+    let original = |r: &Row, is_file: &mut dyn FnMut(&std::path::Path) -> bool| {
+        let output = m
+            .export
+            .outputs
+            .get(&r.job_key)
+            .map(std::path::PathBuf::from);
+        output
+            .filter(|p| is_file(p))
+            .or_else(|| Some(std::path::PathBuf::from(&r.path)).filter(|p| is_file(p)))
+    };
+    // The recorded output is absent and the source is there, as for a file not written yet.
+    let (owned, before, _) = counted(|| {
+        rows.iter()
+            .map(|r| original(r, &mut |p| p.starts_with("src")))
+            .collect::<Vec<_>>()
+    });
+    let (borrowed, calls, _) = counted(|| {
+        rows.iter()
+            .map(|r| {
+                m.row_reveal_path(r, &mut |p| p.starts_with("src"))
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+    });
+    eprintln!("20 Files rows: owned paths {before} calls, borrowed {calls}");
+    assert!(owned
+        .iter()
+        .all(|t| t.as_deref().is_some_and(|p| p.starts_with("src"))));
+    let wrapped: Vec<_> = rows
+        .iter()
+        .map(|r| m.row_reveal_with(r, &mut |p| p.starts_with("src")))
+        .collect();
+    assert_eq!(
+        wrapped, owned,
+        "the owning wrapper chooses another target than the original"
+    );
+    assert!(borrowed.iter().all(|b| *b));
+    assert!(
+        m.export.outputs.contains_key(&rows[0].job_key),
+        "the recorded output is missing"
+    );
+    assert!(
+        before >= 40,
+        "the owned paths no longer allocate, so this measures nothing: {before} calls"
+    );
+    // The one call is the list of answers the test collects.
+    assert!(
+        calls <= 1,
+        "choosing the targets made {calls} allocation calls"
+    );
+}
+
+/// PBR landscape sets in the JSON editor test.
+const JSON_SETS: usize = 300;
+
+/// H16 (Note PJ3): a warm JSON editor frame whose search matches none of 300 entries. The match list is made once for
+/// the count and the rows, with the search folded once and each name tested before any path is built.
+#[test]
+fn a_warm_json_editor_search_stays_within_its_allocation_budget() {
+    use eframe::egui;
+    use egui_kittest::Harness;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), JSON_SETS, "");
+    m.json_editor_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    h.query_all_by_role(Role::TextInput).nth(1).unwrap().click();
+    h.run();
+    h.query_all_by_role(Role::TextInput)
+        .nth(1)
+        .unwrap()
+        .type_text("zzz");
+    h.run();
+    assert!(
+        h.query_by_label_contains(&format!("showing 0 of {JSON_SETS}"))
+            .is_some(),
+        "the editor does not list {JSON_SETS} entries, so the frame would not measure the search"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("warm JSON editor frame with a search: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= JSON_SEARCH_FRAME_CALLS,
+        "a warm JSON editor frame made {largest} allocation calls, budget {JSON_SEARCH_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 3337 calls (3338 in one); 8738 before the match list was shared and the search folded
+// once. 3338 * 1.10 = 3672, rounded up to two significant figures.
+const JSON_SEARCH_FRAME_CALLS: u64 = 3_700;
+
+/// Undecided textures in the Review test, each a colour map that only asks for its type.
+const REVIEW_ROWS: usize = 1_000;
+
+/// H19 (Note PJ3): a settled Review frame over 1,000 undecided rows. A row builds no list of its decisions and looks
+/// its texture up once, whichever layout draws it.
+#[test]
+fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.open_review();
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_all_by_label_contains("mystery_999.png").count() > 0,
+        "the last undecided row is not on screen, so the frame would not measure the rows"
+    );
+    let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups);
+    let calls = five_frames(&mut h);
+    let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups) - lookups;
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls, {lookups} item lookups in 5 frames");
+    assert!(
+        largest <= REVIEW_FRAME_CALLS,
+        "a settled Review frame made {largest} allocation calls, budget {REVIEW_FRAME_CALLS}"
+    );
+    assert!(
+        lookups <= REVIEW_LOOKUPS,
+        "5 settled Review frames made {lookups} item lookups, budget {REVIEW_LOOKUPS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 24389 calls in each; 25390 before the rows stopped collecting their decisions. The
+// ceiling sits 1.7 percent over the measurement so that the old count fails it, with the lookup count beside it.
+const REVIEW_FRAME_CALLS: u64 = 24_800;
+// Measured 2026-12-20: 15,190 lookups in 5 frames (about 3 per row, one of them the row's own); the three-lookup row made 10,000 more.
+const REVIEW_LOOKUPS: u64 = 15_300;
+
+/// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
+/// the filter counts and a stored count, so they scan nothing.
+// Measured 2026-12-20: 0 items scanned in a frame; 2014 (two passes over 1,007 items) with the two counts made in the frame.
+const TEXTURES_FRAME_SCANS: u64 = 0;
+
+/// H14 (Note PJ3): a settled Textures frame over 1,000 undecided textures counts neither the undecided ones nor the
+/// ones changed on disk with a pass over the items.
+#[test]
+fn a_settled_textures_frame_makes_no_pass_over_the_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let m = support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    assert!(m.undecided() >= REVIEW_ROWS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let before = sdc_gui::model::item_scans();
+    for _ in 0..5 {
+        h.step();
+    }
+    let scanned = sdc_gui::model::item_scans() - before;
+    eprintln!("5 settled Textures frames over {REVIEW_ROWS}+ items: {scanned} items scanned");
+    assert_eq!(
+        scanned, TEXTURES_FRAME_SCANS,
+        "settled Textures frames scanned items"
+    );
+    // The flag is a plain field, so a pass over it is not counted: the column must not count it itself, nor ask for
+    // the count that scans.
+    let column = include_str!("../src/ui/columns.rs");
+    assert!(
+        !column.contains("changed_on_disk).count()") && !column.contains(".undecided()"),
+        "ui/columns.rs counts the items itself"
+    );
+}
+
+/// H15 (Note PJ3): the panel of a skipped DDS reads the re-encode blocker for the items revision and checks whether the
+/// output would be the source (three canonicalizations) at most once a second, not on every frame.
+#[test]
+fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let root = support::mod_folder(tmp.path());
+    support::bc1_dds(&root.join("landscape/plate.dds"));
+    let mut m = support::opened_as_the_app(root, tmp.path().join("export"));
+    m.select_item("landscape/plate.dds");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_all_by_label("Re-encode this file").count() > 0,
+        "the re-encode button is not on screen, so the frame would not measure it"
+    );
+    let (visits, same_file) = (
+        h.state().model.reencode_blocker_visits(),
+        sdc_gui::ui::settings_panel::same_file_calls(),
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    let visits = h.state().model.reencode_blocker_visits() - visits;
+    let same_file = sdc_gui::ui::settings_panel::same_file_calls() - same_file;
+    eprintln!("5 settled frames of a skipped DDS panel: {visits} items visited, {same_file} same-file checks");
+    assert_eq!(visits, 0, "the blocker was searched for again");
+    // The button's accessible description needs the answer, so it is kept for a second: 2 checks in these 5 frames, 5 with
+    // no cache.
+    assert!(same_file <= 2, "{same_file} same-file checks in 5 frames");
+}
+
+/// SKIPPED_PBR_SETS sets with a complex-material _m and its export on, so Review lists one JSON file for each, opened
+/// the way tests/cm_json.rs opens it.
+fn cm_json_sets(tmp: &std::path::Path) -> sdc_gui::model::AppModel {
+    let src = tmp.join("src/m");
+    std::fs::create_dir_all(&src).unwrap();
+    for n in 0..SKIPPED_PBR_SETS {
+        image::ImageBuffer::from_fn(16, 16, |x, y| {
+            image::Rgb([(x * 8) as u8, (y * 8) as u8, 90u8])
+        })
+        .save(src.join(format!("s{n:04}.png")))
+        .unwrap();
+        image::ImageBuffer::from_fn(16, 16, |x, y| {
+            image::Rgba([(x * 8) as u8, (y * 8) as u8, 90u8, (40 + x) as u8])
+        })
+        .save(src.join(format!("s{n:04}_m.png")))
+        .unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(tmp.join("export")),
+        ..Default::default()
+    };
+    let mut m = sdc_gui::model::AppModel::new(settings, None, support::session());
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.open_folder(tmp.join("src"));
+    support::idle(&mut m);
+    support::choose_export(&mut m, tmp.join("export"));
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    for id in &ids {
+        m.set_cm_export(id, true);
+    }
+    support::idle(&mut m);
+    m
+}
+
+/// H20 (Note PJ3): Review draws the JSON files it lists from the cached lines themselves, on every frame, not from a
+/// copy of each line and its path.
+#[test]
+fn a_warm_review_json_read_copies_no_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = cm_json_sets(tmp.path());
+    m.expire_review_json();
+    let first = m.review_json();
+    eprintln!("{} JSON lines", first.len());
+    assert!(
+        first.len() >= 100,
+        "{} lines: too few for the copy to show",
+        first.len()
+    );
+    let (copied, before, _) = counted(|| m.review_json());
+    let (shared, after, _) = counted(|| m.review_json_shared());
+    eprintln!(
+        "warm read of {} lines: copied {before} calls, shared {after}",
+        copied.len()
+    );
+    assert_eq!(*shared, copied);
+    assert!(
+        before as usize >= copied.len(),
+        "the copy no longer allocates"
+    );
+    // Measured 2026-12-20: 304 calls copying 300 lines, 3 sharing them (the cache key).
+    assert!(after <= 10, "the shared read made {after} allocation calls");
+}
+
+/// Packed outputs the helper rows' pack lines are searched among.
+const PACKED_JOBS: usize = 1_000;
+
+/// H21 (Note PJ3): a helper row's AccessKit description and a tile's hover ask which packed outputs a source feeds. The
+/// answer comes from one index of the packed outputs' sources, kept for the plan's revision, not from a scan of every
+/// output with a path built for each of its sources.
+#[test]
+fn pack_lines_read_one_index_of_the_packed_sources() {
+    use sdc_gui::model::items::ItemKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::pbr_opened(tmp.path());
+    let packed = m
+        .items
+        .iter()
+        .find(|i| i.kind == ItemKind::Packed)
+        .cloned()
+        .expect("the PBR set's packed output");
+    let source_key = "landscape/rock01_roughness.png";
+    // Other outputs packing other sources, three each (the owner's packed jobs have three).
+    for n in 0..PACKED_JOBS {
+        let mut other = packed.clone();
+        other.key = format!("{}{n}", packed.key);
+        other.job_key = format!("{}{n}", packed.job_key);
+        let root = m.root.clone().unwrap();
+        for (i, s) in other
+            .job
+            .as_mut()
+            .and_then(|j| j.pack.as_mut())
+            .expect("a pack plan")
+            .sources
+            .iter_mut()
+            .enumerate()
+        {
+            s.path = if i == 0 && n % 10 == 0 {
+                // Every tenth output packs the source asked about too, so its line has many outputs.
+                root.join("landscape/rock01_roughness.png")
+            } else {
+                root.join(format!("landscape/other_{n}_{i}.png"))
+            };
+        }
+        m.items.push(other);
+    }
+    m.invalidate_views();
+    let item = m.item(source_key).expect("a packed source");
+    let first = sdc_gui::ui::columns::tile_tooltip(&m, item, false);
+    assert!(
+        first.contains("Packed into pbr/landscape/rock01_rmaos.dds:"),
+        "the pack line is missing: {first}"
+    );
+    // The hover of ten helper rows, after the first built the index.
+    assert_eq!(
+        first.matches("Packed into ").count(),
+        PACKED_JOBS / 10 + 1,
+        "the source is not in the outputs the fixture says"
+    );
+    let (_, calls, _) = counted(|| {
+        for _ in 0..10 {
+            std::hint::black_box(sdc_gui::ui::columns::tile_tooltip(&m, item, false));
+        }
+    });
+    eprintln!("ten pack-line asks over {PACKED_JOBS} packed outputs: {calls} allocation calls");
+    assert!(
+        calls <= PACK_LINES_CALLS,
+        "ten asks made {calls} allocation calls, budget {PACK_LINES_CALLS}"
+    );
+    // A plan that lands after the index was built: the other outputs go, and the line follows at once.
+    m.items
+        .retain(|i| i.kind != ItemKind::Packed || i.job_key == packed.job_key);
+    m.invalidate_views();
+    let item = m.item(source_key).expect("a packed source");
+    let after = sdc_gui::ui::columns::tile_tooltip(&m, item, false);
+    assert_eq!(
+        after.matches("Packed into ").count(),
+        1,
+        "the index kept the outputs of the plan before: {after}"
+    );
+}
+// Measured 2026-12-20: 2090 calls for ten asks of a source 101 outputs pack (the first builds the index, outside the
+// count); 3110 with the output keys cloned out of the index, 320,270-odd with a scan per ask. 2090 * 1.10 = 2299, rounded
+// up to 2,300.
+const PACK_LINES_CALLS: u64 = 2_300;
+
+/// PBR sets, every one of them in `[export] skip`, in the Review tests.
+const SKIPPED_PBR_SETS: usize = 300;
+
+/// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
+/// link would open, which searches the skip list for a set that is not skipped.
+#[test]
+fn review_asks_for_a_recipe_set_without_searching_the_skip_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let skip: Vec<String> = (0..SKIPPED_PBR_SETS)
+        .map(|i| format!("\"landscape/p{i:04}\""))
+        .collect();
+    let m = pbr_landscape_sets(
+        tmp.path(),
+        SKIPPED_PBR_SETS,
+        &format!("[export]\nskip = [{}]\n", skip.join(", ")),
+    );
+    assert!(
+        m.also_skipped("landscape/p0000"),
+        "the skip list is not read"
+    );
+    let (found, before, _) = counted(|| m.recipe_set().is_some());
+    let (has, calls, _) = counted(|| m.has_recipe_set());
+    eprintln!(
+        "recipe_set over {SKIPPED_PBR_SETS} skipped sets: {before} calls, has_recipe_set: {calls}"
+    );
+    assert!(found && has, "no PBR set was found");
+    assert!(
+        before > 1000,
+        "the search no longer costs, so this test measures nothing"
+    );
+    assert_eq!(calls, 0, "has_recipe_set allocated");
+}
+
+/// H20 through Review itself: five settled frames of Review over 300 JSON files copy no line of the cache, and the
+/// footer builds no list of them.
+#[test]
+fn a_settled_review_over_many_json_files_copies_no_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = cm_json_sets(tmp.path());
+    m.open_review();
+    assert!(m.review_json_shared().len() >= 100, "too few JSON lines");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies);
+    let calls = five_frames(&mut h);
+    let copies = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies) - before;
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, {copies} copies of the lines");
+    assert_eq!(copies, 0, "Review copied the JSON lines");
+    assert!(
+        largest <= REVIEW_JSON_FRAME_CALLS,
+        "a settled Review frame made {largest} allocation calls, budget {REVIEW_JSON_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 3314 calls in each; 3617 with the lines copied and listed each frame. The ceiling sits
+// 2.6 percent over the measurement so that the old count fails it.
+const REVIEW_JSON_FRAME_CALLS: u64 = 3_400;
+
+/// H02 through Review itself: five settled frames of Review over 300 skipped PBR sets search the skip list for a recipe
+/// set no time.
+#[test]
+fn a_settled_review_over_skipped_pbr_sets_searches_no_recipe_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let skip: Vec<String> = (0..SKIPPED_PBR_SETS)
+        .map(|i| format!("\"landscape/p{i:04}\""))
+        .collect();
+    let mut m = pbr_landscape_sets(
+        tmp.path(),
+        SKIPPED_PBR_SETS,
+        &format!("[export]\nskip = [{}]\n", skip.join(", ")),
+    );
+    m.open_review();
+    m.review.as_mut().expect("Review is open").options_open = true;
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_all_by_label_contains("Recipe settings").count() > 0,
+        "the link is not drawn, so the frame would not ask for the recipe set"
+    );
+    let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::RecipeSearches);
+    for _ in 0..5 {
+        h.step();
+    }
+    let searches = sdc_gui::model::hot_calls(sdc_gui::model::Hot::RecipeSearches) - before;
+    assert_eq!(
+        searches, 0,
+        "Review searched for a recipe set {searches} times"
+    );
+}
+
 /// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
 /// come from what is there already.
 #[test]
