@@ -34,7 +34,7 @@ use crate::suggest::{is_pbr_set, SuggestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -2285,7 +2285,8 @@ pub(crate) struct Prepared {
     pub(crate) grouped: Arc<Vec<TextureSet>>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
-    /// Final membership, before the predicted packing suffixes.
+    /// Final membership, before the predicted packing suffixes. Sorted by key: `set_by_key` and the joins search it,
+    /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
@@ -3133,6 +3134,10 @@ impl Engine {
             let skin_fuzz = skin_fuzz(&ctx, set, files);
             predict_suffixes(set, skin_fuzz, target, complex, files, typed, hand);
         }
+        debug_assert!(
+            sets.windows(2).all(|w| w[0].key <= w[1].key),
+            "the planned sets are sorted by key (`set_by_key` searches them)"
+        );
         let set_of: BTreeMap<usize, &str> = sets
             .iter()
             .flat_map(|s| s.members.iter().map(|&i| (i, s.key.as_str())))
@@ -3784,10 +3789,7 @@ impl Engine {
                     }
                 };
                 stage.set(Stage::Resolve);
-                let set = sets
-                    .iter()
-                    .find(|s| s.key == c.set_key)
-                    .expect("a candidate's set is planned");
+                let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
                 Ok(pack::plan::finish_recipe(
                     &ctx,
                     c,
@@ -3880,7 +3882,7 @@ impl Engine {
                         && j.derive.is_none()
                         && j.cube.is_none()
                 })?;
-                let set = sets.iter().find(|s| s.key == c.set_key)?;
+                let set = set_by_key(&sets, &c.set_key)?;
                 let f = files.iter().find(|f| f.path == c.target)?;
                 Some((c, ji, set, f))
             })
@@ -4104,10 +4106,7 @@ impl Engine {
                     stage.set(Stage::Resolve);
                     #[cfg(feature = "test-hooks")]
                     panic_while_planning_for_test(&c.input.output, Stage::Resolve);
-                    let set = sets
-                        .iter()
-                        .find(|s| s.key == c.set_key)
-                        .expect("a candidate's set is planned");
+                    let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
                     Ok(crate::derive::plan::finish_derived(
                         &ctx, c, set, &analysis, &asm.info, mean_rough,
                     ))
@@ -4514,6 +4513,7 @@ impl Engine {
             }
         }
         let index = crate::shader::JobIndex::new(&jobs);
+        let kept_dds = KeptDds::new(&skipped);
         let mut pbr_sets = BTreeSet::new();
         for set in &sets {
             // Fuzz-1a: the `_f` the fuzz map writes counts here, on a copy (`with_f`), as it does for the other
@@ -4546,7 +4546,7 @@ impl Engine {
                         &f_sets,
                         files,
                         &index,
-                        &skipped,
+                        &kept_dds,
                         registry.alias_table(),
                         target,
                     );
@@ -5556,6 +5556,19 @@ pub(crate) fn cleanup_after_failure(
     }
 }
 
+/// The set keyed `key` in `sets`, which are sorted by key (`group_sets_with`, `apply_set_edits` and the scope filter
+/// keep that order): the first of equal keys, as a scan finds it.
+fn set_by_key<'a>(sets: &'a [TextureSet], key: &str) -> Option<&'a TextureSet> {
+    let at = sets.partition_point(|s| {
+        visit!(SetLookup, 1);
+        s.key.as_str() < key
+    });
+    sets.get(at).filter(|s| s.key == key)
+}
+
+/// The number of sets from which `explicit_shaders` indexes their folded ids.
+const SHADER_INDEX_FROM: usize = 8;
+
 /// Planning step 6a (DECISIONS Note S-shader-1/-2): set key → explicit shader, from `req.set_shaders` then the
 /// `set:` overrides in command-line order (later wins). An id names a set by `sets::set_id`; a command-line id
 /// without `/` also names every set whose key ends in `/<id>`. GUI ids are canonical and match exactly (final
@@ -5574,15 +5587,47 @@ pub(crate) fn explicit_shaders(
         )),
         _ => None,
     });
+    let choices: Vec<_> = gui.chain(cli).collect();
     let mut out = BTreeMap::new();
     let mut stale = vec![];
-    for (id, shader, tail_match) in gui.chain(cli) {
-        let tail = format!("/{}", crate::sets::fold_id(id));
-        let mut hit = false;
+    if choices.is_empty() {
+        return (out, stale);
+    }
+    // Folded set id → its sets, so a choice finds its sets without testing every set. A short slice (one renamed set,
+    // a fast re-plan's one set) is cheaper to test directly than to index.
+    let by_id = (sets.len() >= SHADER_INDEX_FROM).then(|| {
+        visit!(ShaderBuilds, 1);
+        let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
         for s in sets {
-            if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
-                || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
-            {
+            visit!(ExplicitShaders, 1);
+            let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+            by_id.entry(id).or_default().push(s);
+        }
+        by_id
+    });
+    for (id, shader, tail_match) in choices {
+        visit!(ExplicitShaders, 1);
+        let mut hit = false;
+        let folded = crate::sets::fold_id(id);
+        if let Some(by_id) = &by_id {
+            for s in by_id.get(&folded).into_iter().flatten() {
+                out.insert(s.key.clone(), shader);
+                hit = true;
+            }
+        } else {
+            for s in sets {
+                visit!(ExplicitShaders, 1);
+                let own = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+                if own == folded {
+                    out.insert(s.key.clone(), shader);
+                    hit = true;
+                }
+            }
+        }
+        if tail_match && !id.contains('/') {
+            let tail = format!("/{}", crate::sets::fold_id(id));
+            visit!(ExplicitShaders, sets.len());
+            for s in sets.iter().filter(|s| s.key.ends_with(&tail)) {
                 out.insert(s.key.clone(), shader);
                 hit = true;
             }
@@ -5634,6 +5679,29 @@ pub(crate) fn pre_edit_shaders(
     out
 }
 
+/// The first kept-DDS record (`InDdsSkipped`) of each path of a plan, keyed by path.
+struct KeptDds<'a>(HashMap<&'a Path, &'a SkippedFile>);
+
+impl<'a> KeptDds<'a> {
+    fn new(skipped: &'a [SkippedFile]) -> Self {
+        visit!(KeptBuilds, 1);
+        let mut first = HashMap::new();
+        for s in skipped
+            .iter()
+            .filter(|s| s.code == Some(Code::InDdsSkipped))
+        {
+            visit!(SkippedPaths, 1);
+            first.entry(s.path.as_path()).or_insert(s);
+        }
+        KeptDds(first)
+    }
+
+    fn get(&self, path: &Path) -> Option<&'a SkippedFile> {
+        visit!(SkippedPaths, 1);
+        self.0.get(path).copied()
+    }
+}
+
 /// The members the shader map check sees (spec §5): each non-raw member with its ordinary job (or as a kept DDS
 /// input with the sub-type its suffix suggests, not the set's own earlier output), then each packed output of the
 /// set. Raw maps are left out by role, because
@@ -5650,7 +5718,7 @@ fn map_members(
     f_sets: &BTreeSet<String>,
     files: &[InputFile],
     jobs: &crate::shader::JobIndex,
-    skipped: &[SkippedFile],
+    kept_dds: &KeptDds,
     aliases: &BTreeMap<String, String>,
     target: Target,
 ) -> Vec<crate::shader::MemberMap> {
@@ -5683,10 +5751,7 @@ fn map_members(
                 suffix: suffix(f),
                 subtype: Some(j.profile.subtype),
             });
-        } else if let Some(s) = skipped
-            .iter()
-            .find(|s| s.path == f.path && s.code == Some(Code::InDdsSkipped))
-        {
+        } else if let Some(s) = kept_dds.get(&f.path) {
             // Audit 08b-2: an in-place run's own earlier output is not a member map; any other kept DDS fills the
             // slot its suffix suggests (`_n.dds` fills `_n`).
             if jobs
@@ -5959,6 +6024,377 @@ pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotW
 mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
+
+    /// The reference for `explicit_shaders`: each choice tested against each set by folded id, then by the
+    /// command line's bare-name tail.
+    fn scanning_explicit_shaders(
+        req: &BatchRequest,
+        sets: &[TextureSet],
+    ) -> (BTreeMap<String, Shader>, Vec<String>) {
+        let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
+        let cli = req.overrides.iter().filter_map(|o| match &o.scope {
+            Scope::Set(id) => Some((
+                id,
+                serde_json::from_value::<Shader>(o.value.clone()).ok()?,
+                true,
+            )),
+            _ => None,
+        });
+        let mut out = BTreeMap::new();
+        let mut stale = vec![];
+        for (id, shader, tail_match) in gui.chain(cli) {
+            let tail = format!("/{}", crate::sets::fold_id(id));
+            let mut hit = false;
+            for s in sets {
+                if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
+                    || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
+                {
+                    out.insert(s.key.clone(), shader);
+                    hit = true;
+                }
+            }
+            if !hit && !stale.contains(id) {
+                stale.push(id.clone());
+            }
+        }
+        (out, stale)
+    }
+
+    fn shader_req(gui: &[(&str, Shader)], cli: &[&str]) -> BatchRequest {
+        let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs);
+        req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+        req.overrides = cli
+            .iter()
+            .map(|s| crate::overrides::parse_set(s).unwrap())
+            .collect();
+        req
+    }
+
+    /// E-H03 (Notes BF, S-shader-1/-2): GUI ids match a set's id exactly after the Unicode fold (and `\` for `/`); a
+    /// command-line id without `/` also names every set whose key ends in `/<id>`; later choices win; an id naming no
+    /// set is reported once.
+    #[test]
+    fn explicit_shaders_match_the_scan_for_gui_and_command_line_ids() {
+        let probe = shader_req(&[], &[]);
+        let key = |id: &str| crate::sets::set_key(&probe.output_root, id);
+        // Ten sets: the index path (eight or more); `sets[..5]` takes the direct path.
+        let sets: Vec<TextureSet> = [
+            "moss/a",
+            "rock/a",
+            "rock/b",
+            "ÄRMEL/x",
+            "weird/aς",
+            "rock/c",
+            "rock/d",
+            "rock/e",
+            "zed/q",
+            "zed/b",
+        ]
+        .iter()
+        .map(|id| keyed_set(&key(id)))
+        .collect();
+        type Case<'a> = (&'a [(&'a str, Shader)], &'a [&'a str]);
+        let cases: [Case; 8] = [
+            (&[], &[]),
+            (
+                &[("rock/a", Shader::Landscape), ("rock/zz", Shader::Glow)],
+                &[],
+            ),
+            (
+                &[("ROCK\\B", Shader::Parallax), ("ärmel/X", Shader::Hair)],
+                &[],
+            ),
+            (
+                &[("rock/a", Shader::Landscape)],
+                &[
+                    "set:a.shader=eye",
+                    "set:rock/b.shader=skin",
+                    "set:nothere.shader=glow",
+                    "set:nothere.shader=glow",
+                ],
+            ),
+            // Final sigma: lower-cased as a whole string `AΣ` ends a word, so it is `ς`, not `σ`.
+            (&[("Weird/AΣ", Shader::Envmap)], &[]),
+            (
+                &[("weird/aς", Shader::Skin), ("Weird/AΣ", Shader::Hair)],
+                &[],
+            ),
+            // Two command-line choices for one set: the later wins, in either order.
+            (&[], &["set:rock/b.shader=skin", "set:b.shader=eye"]),
+            (&[], &["set:b.shader=eye", "set:rock/b.shader=skin"]),
+        ];
+        for (gui, cli) in cases {
+            let req = shader_req(gui, cli);
+            for slice in [&sets[..], &sets[..5]] {
+                assert_eq!(
+                    explicit_shaders(&req, slice),
+                    scanning_explicit_shaders(&req, slice),
+                    "{gui:?} {cli:?} over {} sets",
+                    slice.len()
+                );
+            }
+        }
+        for slice in [&sets[..], &sets[..5]] {
+            let one = |gui: &[(&str, Shader)], cli: &[&str]| {
+                explicit_shaders(&shader_req(gui, cli), slice)
+            };
+            let (out, stale) = one(&[("Weird/AΣ", Shader::Envmap)], &[]);
+            assert_eq!(out[&key("weird/aς")], Shader::Envmap);
+            assert!(stale.is_empty());
+            let (out, _) = one(&[("rock/a", Shader::Landscape)], &["set:a.shader=eye"]);
+            assert_eq!(out[&key("rock/a")], Shader::Eye);
+            assert_eq!(out[&key("moss/a")], Shader::Eye);
+            let (out, _) = one(&[], &["set:rock/b.shader=skin", "set:b.shader=eye"]);
+            assert_eq!(out[&key("rock/b")], Shader::Eye);
+            let (out, _) = one(&[], &["set:b.shader=eye", "set:rock/b.shader=skin"]);
+            assert_eq!(out[&key("rock/b")], Shader::Skin);
+            // Stale ids: GUI ids in map order, then command-line ids in command-line order, each once.
+            let (_, stale) = one(
+                &[("zz/none", Shader::Glow), ("aa/none", Shader::Glow)],
+                &[
+                    "set:zzz.shader=glow",
+                    "set:bbb.shader=glow",
+                    "set:zzz.shader=eye",
+                    "set:bbb.shader=eye",
+                ],
+            );
+            assert_eq!(stale, ["aa/none", "zz/none", "zzz", "bbb"]);
+        }
+    }
+    /// E-H03 (Note HG2): a shader stored under a Rename's new id names the set it renames. The renamed sets are asked
+    /// one at a time, so no folded-id index is built for them: one index serves the whole call.
+    #[test]
+    fn renamed_sets_borrow_their_shader_without_an_index_each() {
+        let probe = shader_req(&[], &[]);
+        let key = |id: &str| crate::sets::set_key(&probe.output_root, id);
+        let n = 40;
+        let sets: Vec<TextureSet> = (0..n)
+            .map(|i| keyed_set(&key(&format!("g/s{i:02}"))))
+            .collect();
+        let new_ids: Vec<String> = (0..20).map(|i| format!("g/r{i:02}")).collect();
+        let gui: Vec<(&str, Shader)> = new_ids.iter().map(|k| (k.as_str(), Shader::Glow)).collect();
+        let mut req = shader_req(&gui, &[]);
+        req.set_edits = (0..20)
+            .map(|i| crate::sets::SetEdit::Rename {
+                from: format!("g/s{i:02}"),
+                to: format!("g/r{i:02}"),
+            })
+            .collect();
+        crate::visits::reset();
+        let out = pre_edit_shaders(&req, &sets);
+        for i in 0..20 {
+            assert_eq!(out[&key(&format!("g/s{i:02}"))], Shader::Glow, "{i}");
+        }
+        assert!((20..n).all(|i| !out.contains_key(&key(&format!("g/s{i:02}")))));
+        let builds = crate::visits::get(crate::visits::Row::ShaderBuilds);
+        assert_eq!(builds, 1, "one folded-id index for {n} sets and 20 renames");
+    }
+
+    #[test]
+    fn a_large_batch_resolves_gui_shader_choices_without_visiting_every_pair() {
+        let n = 10_000;
+        let probe = shader_req(&[], &[]);
+        let sets: Vec<TextureSet> = (0..n)
+            .map(|i| {
+                keyed_set(&crate::sets::set_key(
+                    &probe.output_root,
+                    &format!("g/s{i:05}"),
+                ))
+            })
+            .collect();
+        let choices: Vec<(String, Shader)> = (0..100)
+            .map(|i| (format!("g/s{:05}", i * 90), Shader::Landscape))
+            .collect();
+        let gui: Vec<(&str, Shader)> = choices.iter().map(|(k, s)| (k.as_str(), *s)).collect();
+        let req = shader_req(&gui, &[]);
+        crate::visits::reset();
+        let (out, stale) = explicit_shaders(&req, &sets);
+        assert_eq!((out.len(), stale.len()), (100, 0));
+        let seen = crate::visits::get(crate::visits::Row::ExplicitShaders);
+        assert_eq!(
+            seen,
+            n as u64 + 100,
+            "{seen} visits for {n} sets and 100 choices"
+        );
+        assert_eq!(crate::visits::get(crate::visits::Row::ShaderBuilds), 1);
+        assert!(
+            seen <= 2 * n as u64,
+            "{seen} visits for {n} sets and 100 choices"
+        );
+    }
+
+    fn kept_dds_file(set: &str) -> InputFile {
+        InputFile {
+            path: format!("in/{set}_n.dds").into(),
+            rel: format!("{set}_n.dds").into(),
+            game_path: format!("textures/{set}_n.dds"),
+            output: format!("out/{set}_n.dds").into(),
+            kind: InputKind::Dds,
+            real_rel: None,
+        }
+    }
+
+    fn kept_record(f: &InputFile, output: &str) -> SkippedFile {
+        SkippedFile {
+            path: f.path.clone(),
+            output: output.into(),
+            set: None,
+            code: Some(Code::InDdsSkipped),
+            reason: String::new(),
+        }
+    }
+
+    fn kept_dds_maps<R>(
+        sets: &[TextureSet],
+        files: &[InputFile],
+        jobs: &[ResolvedJob],
+        skipped: &[SkippedFile],
+        mut check: impl FnMut(&TextureSet, Vec<crate::shader::MemberMap>) -> R,
+    ) -> Vec<R> {
+        let registry = PresetRegistry::builtin().unwrap();
+        let allow = BTreeSet::new();
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &[],
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &crate::overrides::NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+        };
+        let index = crate::shader::JobIndex::new(jobs);
+        let kept = KeptDds::new(skipped);
+        sets.iter()
+            .map(|s| {
+                let maps = map_members(
+                    &ctx,
+                    s,
+                    &BTreeSet::new(),
+                    files,
+                    &index,
+                    &kept,
+                    &BTreeMap::new(),
+                    Target::Cs,
+                );
+                check(s, maps)
+            })
+            .collect()
+    }
+
+    fn dds_set(set: &str, member: usize) -> TextureSet {
+        TextureSet {
+            key: format!("textures/{set}"),
+            members: vec![member],
+            ..keyed_set("")
+        }
+    }
+
+    /// E-H15: a kept DDS member fills the slot its suffix suggests, named by the first kept record of its path, unless
+    /// the set's own job writes that file (an in-place run's earlier output).
+    #[test]
+    fn a_kept_dds_member_takes_the_first_record_and_skips_its_own_output() {
+        let kept = kept_dds_file("a");
+        let own = kept_dds_file("b");
+        let files = vec![kept.clone(), own.clone()];
+        let sets = vec![dds_set("a", 0), dds_set("b", 1)];
+        let skipped = vec![
+            kept_record(&kept, "out/first_n.dds"),
+            kept_record(&kept, "out/second_n.dds"),
+            kept_record(&own, "out/b_n.dds"),
+        ];
+        let registry = PresetRegistry::builtin().unwrap();
+        let jobs = vec![ResolvedJob::ready_job(
+            "in/b.png",
+            own.path.clone(),
+            "",
+            "textures/b",
+            registry.base_profile(Target::Cs, Subtype::Normal),
+        )];
+        let got = kept_dds_maps(&sets, &files, &jobs, &skipped, |s, maps| {
+            let v: Vec<_> = maps
+                .into_iter()
+                .map(|m| (m.name, m.suffix, m.subtype))
+                .collect();
+            (s.key.clone(), v)
+        });
+        assert_eq!(
+            got,
+            [
+                (
+                    "textures/a".to_string(),
+                    vec![(
+                        "first_n.dds".to_string(),
+                        Some("n".to_string()),
+                        Some(Subtype::Normal)
+                    )]
+                ),
+                ("textures/b".to_string(), vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_large_batch_names_kept_dds_members_without_scanning_the_records() {
+        let n = 5000;
+        let files: Vec<InputFile> = (0..n).map(|i| kept_dds_file(&format!("s{i:05}"))).collect();
+        let sets: Vec<TextureSet> = (0..n).map(|i| dds_set(&format!("s{i:05}"), i)).collect();
+        let skipped: Vec<SkippedFile> = files
+            .iter()
+            .map(|f| kept_record(f, "out/x_n.dds"))
+            .collect();
+        crate::visits::reset();
+        let named = kept_dds_maps(&sets, &files, &[], &skipped, |_, maps| maps.len());
+        assert!(named.iter().all(|&c| c == 1));
+        // One index of the records, then one lookup per member.
+        assert_eq!(crate::visits::get(crate::visits::Row::KeptBuilds), 1);
+        let seen = crate::visits::get(crate::visits::Row::SkippedPaths);
+        assert_eq!(seen, 2 * n as u64, "{seen} record visits for {n} members");
+    }
+
+    fn keyed_set(key: &str) -> TextureSet {
+        TextureSet {
+            key: key.into(),
+            members: vec![],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        }
+    }
+
+    /// E-H10: a candidate's set is found by key in the key-sorted planned sets, the first of equal keys, and a missing
+    /// key finds none.
+    #[test]
+    fn a_set_is_found_by_key_in_the_sorted_sets() {
+        let sets: Vec<TextureSet> = ["a", "b", "b", "d"].map(keyed_set).into();
+        let at = |key: &str| set_by_key(&sets, key).map(|s| std::ptr::from_ref(s) as usize);
+        let base = sets.as_ptr() as usize;
+        let size = std::mem::size_of::<TextureSet>();
+        assert_eq!(at("a"), Some(base));
+        assert_eq!(at("b"), Some(base + size));
+        assert_eq!(at("d"), Some(base + 3 * size));
+        assert_eq!([at("0"), at("c"), at("e"), at("")], [None; 4]);
+        assert!(set_by_key(&[], "a").is_none());
+    }
+
+    #[test]
+    fn a_large_batch_finds_each_candidates_set_without_scanning_the_sets() {
+        let n = 8000;
+        let sets: Vec<TextureSet> = (0..n).map(|i| keyed_set(&format!("s{i:05}"))).collect();
+        crate::visits::reset();
+        for i in 0..n {
+            assert!(set_by_key(&sets, &format!("s{i:05}")).is_some());
+        }
+        let seen = crate::visits::get(crate::visits::Row::SetLookup);
+        assert!(
+            (n as u64..=20 * n as u64).contains(&seen),
+            "{seen} key comparisons for {n} lookups"
+        );
+    }
 
     #[test]
     fn empty_candidate_has_no_profile_input() {

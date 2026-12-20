@@ -21,7 +21,8 @@ use crate::policy::{
 };
 use crate::presets::Provenance;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
@@ -1207,6 +1208,8 @@ pub fn plan_packing(
             outputs.push((vin.output, vin.path, writes));
         }
     }
+    // The first image input of each path, built when a recipe first reads a source's explicit read.
+    let images: OnceCell<HashMap<&Path, &InputFile>> = OnceCell::new();
     let mut next = 0;
     for (set, members, recipe_note, recipes, unused) in heads {
         let mut unused: Vec<(PathBuf, String)> =
@@ -1420,10 +1423,21 @@ pub fn plan_packing(
                         stamp: SourceStamp::of(&path),
                         // Note DY: every source's explicit read, a pre-packed `_rmaos`/`_rfaos` image too
                         // (`prepacked_b`), whose channels it does not change.
-                        read: files
-                            .iter()
-                            .find(|f| f.path == path && f.kind == InputKind::Image)
-                            .and_then(|f| crate::policy::helper_requested(ctx, f).read),
+                        read: {
+                            visit!(PackImages, 1);
+                            images
+                                .get_or_init(|| {
+                                    visit!(PackBuilds, 1);
+                                    let mut by_path: HashMap<&Path, &InputFile> = HashMap::new();
+                                    for f in files.iter().filter(|f| f.kind == InputKind::Image) {
+                                        visit!(PackImages, 1);
+                                        by_path.entry(f.path.as_path()).or_insert(f);
+                                    }
+                                    by_path
+                                })
+                                .get(path.as_path())
+                                .and_then(|f| crate::policy::helper_requested(ctx, f).read)
+                        },
                         path,
                         role,
                     })

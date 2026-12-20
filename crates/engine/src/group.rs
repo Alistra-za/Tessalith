@@ -479,6 +479,28 @@ pub fn member_split(
     s
 }
 
+/// Whether `sets` are sorted by key, as `group_sets_with` and `apply_set_edits` return them; checked once per join,
+/// so a caller that passes them in another order still gets the scan.
+fn keys_sorted(sets: &[TextureSet]) -> bool {
+    visit!(SortChecks, 1);
+    sets.windows(2).all(|w| w[0].key <= w[1].key)
+}
+
+/// The position of the first set keyed `key`; `sorted` is [`keys_sorted`] of `sets`.
+fn position_of(sets: &[TextureSet], key: &str, sorted: bool) -> Option<usize> {
+    if !sorted {
+        return sets.iter().position(|t| {
+            visit!(JoinKeys, 1);
+            t.key == key
+        });
+    }
+    let at = sets.partition_point(|t| {
+        visit!(JoinKeys, 1);
+        t.key.as_str() < key
+    });
+    (sets.get(at)?.key == key).then_some(at)
+}
+
 /// Note DY: a file with a hand-set helper role (`is_helper`) whose name has no recognised suffix (`x_mask`) joins the
 /// set of its stem without the last `_segment` (`x`) when that set exists in its folder; otherwise it stays alone.
 /// A set left empty is removed.
@@ -488,6 +510,7 @@ pub fn join_helpers(
     aliases: &BTreeMap<String, String>,
     is_helper: impl Fn(usize) -> bool,
 ) {
+    let sorted = keys_sorted(sets);
     let mut moves: Vec<(usize, usize, usize)> = vec![];
     for (from, s) in sets.iter().enumerate() {
         for &i in &s.members {
@@ -507,7 +530,7 @@ pub fn join_helpers(
                 continue;
             };
             let to_key = format!("{dir}/{short}");
-            if let Some(to) = sets.iter().position(|t| t.key == to_key) {
+            if let Some(to) = position_of(sets, &to_key, sorted) {
                 moves.push((from, to, i));
             }
         }
@@ -533,12 +556,13 @@ pub fn join_skin_wet(
     is_skin: impl Fn(&TextureSet) -> bool,
 ) {
     let tail = format!("_{SKIN_WET}");
+    let sorted = keys_sorted(sets);
     let mut moves: Vec<(usize, usize, Vec<usize>)> = vec![];
     for (from, s) in sets.iter().enumerate() {
         let Some(base_key) = s.key.strip_suffix(&tail) else {
             continue;
         };
-        let Some(to) = sets.iter().position(|t| t.key == base_key) else {
+        let Some(to) = position_of(sets, base_key, sorted) else {
             continue;
         };
         let wet: Vec<usize> = s
@@ -586,12 +610,13 @@ pub fn join_detail_n(
             .to_string_lossy();
         split_suffix_with(&stem, aliases).suffix.as_deref() == Some("n")
     };
+    let sorted = keys_sorted(sets);
     let mut moves: Vec<(usize, usize, Vec<usize>)> = vec![];
     for (from, s) in sets.iter().enumerate() {
         let Some(base_key) = s.key.strip_suffix("_detail") else {
             continue;
         };
-        let Some(to) = sets.iter().position(|t| t.key == base_key) else {
+        let Some(to) = position_of(sets, base_key, sorted) else {
             continue;
         };
         let moved: Vec<usize> = s

@@ -2,6 +2,13 @@
 // Lib tests include fixtures shared with the integration tests, which name the crate `engine`.
 #[cfg(test)]
 extern crate self as engine;
+/// Counts `$n` visits of a planner lookup (`visits::Row`) for the tests; nothing without `test-hooks`.
+macro_rules! visit {
+    ($row:ident, $n:expr) => {
+        #[cfg(feature = "test-hooks")]
+        $crate::visits::add($crate::visits::Row::$row, $n as u64);
+    };
+}
 pub mod also;
 pub mod analyse;
 pub mod analysis_store;
@@ -62,3 +69,5 @@ pub(crate) mod sysmem;
 #[cfg(test)]
 mod test_support;
 pub mod validate;
+#[doc(hidden)]
+pub mod visits;

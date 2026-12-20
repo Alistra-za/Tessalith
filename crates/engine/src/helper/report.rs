@@ -10,6 +10,7 @@ use crate::pack::file_name;
 use crate::pack::plan::raw_role;
 use crate::pack::{ChannelSource, RecipeKind};
 use crate::policy::{helper_requested, JobStatus, ResolveCtx, ResolvedJob};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,6 +96,18 @@ pub fn reports(
     let mut out = vec![];
     let mut sets: Vec<&TextureSet> = sets.iter().collect();
     sets.sort_by(|a, b| a.key.cmp(&b.key));
+    // Note HH1: file index → the sets that share it, each once, in key order.
+    let mut sharers: HashMap<usize, Vec<&TextureSet>> = HashMap::new();
+    visit!(SharerBuilds, 1);
+    for &s in &sets {
+        visit!(ReportShares, 1 + s.shares.len());
+        for &i in &s.shares {
+            let v = sharers.entry(i).or_default();
+            if !v.last().is_some_and(|l| std::ptr::eq(*l, s)) {
+                v.push(s);
+            }
+        }
+    }
     // Where `f` went among `jobs`: packed channels and alpha fills.
     let went_in = |jobs: &[&ResolvedJob], f: &InputFile| {
         let mut went: Vec<(FillTarget, PathBuf)> = vec![];
@@ -133,11 +146,7 @@ pub fn reports(
         for (i, f) in members {
             let sel = helper_requested(ctx, f);
             // Note HH1: the sets that share it (sorted, as `sets` is) and their jobs.
-            let sharing: Vec<&TextureSet> = sets
-                .iter()
-                .copied()
-                .filter(|s| s.shares.contains(&i))
-                .collect();
+            let sharing: &[&TextureSet] = sharers.get(&i).map_or(&[], Vec::as_slice);
             let shared_jobs: Vec<&ResolvedJob> =
                 sharing.iter().flat_map(|s| index.in_set(&s.key)).collect();
             // A recipe's job has its first source as `input` (Note M8); it is not that source's own job.

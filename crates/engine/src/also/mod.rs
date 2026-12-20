@@ -23,7 +23,7 @@ use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MemberMap, Shader};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -269,18 +269,45 @@ pub fn derive_sets(
         .map(|id| crate::sets::set_key(root, id))
         .collect();
     let (mut out, mut drop, mut notes) = (vec![], vec![], vec![]);
+    // Only a PBR-family set derives; a plan with none, or the jobs of the other sets, is never indexed.
+    let eligible: HashSet<&str> = (pbr.shaders.iter())
+        .filter(|(_, p)| p.shader.is_pbr_family())
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if eligible.is_empty() {
+        return (out, drop, notes);
+    }
     // Backlog T26: a member that failed to load has no job; `FailedFile::set` names its set (final sets).
     let mut failed_in: BTreeMap<&str, usize> = BTreeMap::new();
     for set in pbr.failed.iter().filter_map(|f| f.set.as_deref()) {
         *failed_in.entry(set).or_default() += 1;
     }
+    // Each set's jobs and skipped files, in plan order, so a set reads its own without scanning the plan.
+    let mut jobs_of: HashMap<&str, Vec<&ResolvedJob>> = HashMap::new();
+    visit!(DerivedBuilds, 1);
+    for j in pbr
+        .jobs
+        .iter()
+        .filter(|j| eligible.contains(j.set_key.as_str()))
+    {
+        visit!(DerivedKeys, 1);
+        jobs_of.entry(j.set_key.as_str()).or_default().push(j);
+    }
+    let mut skipped_of: HashMap<&str, Vec<&crate::api::SkippedFile>> = HashMap::new();
+    for s in &pbr.skipped {
+        visit!(DerivedKeys, 1);
+        if let Some(key) = s.set.as_deref().filter(|k| eligible.contains(k)) {
+            skipped_of.entry(key).or_default().push(s);
+        }
+    }
     for (key, pick) in &pbr.shaders {
         if !pick.shader.is_pbr_family() {
             continue;
         }
-        let jobs: Vec<&ResolvedJob> = pbr.jobs.iter().filter(|j| &j.set_key == key).collect();
+        visit!(DerivedKeys, 1);
+        let jobs: &[&ResolvedJob] = jobs_of.get(key.as_str()).map_or(&[], Vec::as_slice);
         let mut members: Vec<PathBuf> = vec![];
-        for j in &jobs {
+        for j in jobs {
             match &j.pack {
                 Some(pk) => members.extend(pk.sources.iter().map(|s| s.path.clone())),
                 None => members.push(j.input.clone()),
@@ -298,9 +325,10 @@ pub fn derive_sets(
             }
         }
         members.extend(
-            pbr.skipped
-                .iter()
-                .filter(|s| s.set.as_deref() == Some(key))
+            skipped_of
+                .get(key.as_str())
+                .into_iter()
+                .flatten()
                 .map(|s| s.path.clone()),
         );
         members.sort();
