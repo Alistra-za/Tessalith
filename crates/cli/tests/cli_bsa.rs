@@ -424,6 +424,33 @@ fn a_listing_into_a_closed_pipe_is_exit_0() {
 }
 
 #[test]
+fn a_failed_write_of_the_extract_summary_is_exit_3_and_keeps_the_not_written_rows() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let mine = out.join("meshes").join("A.NIF");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, b"my own edit").unwrap();
+    // A read-only handle as stdout: every write to it fails.
+    let ro = std::fs::File::open(fx.put("ro.txt", b"x")).unwrap();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(ro)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("cannot write the summary"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert_eq!(std::fs::read(&mine).unwrap(), b"my own edit");
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4),
+        "the files are written before the summary"
+    );
+}
+
+#[test]
 fn not_written_rows_sort_by_path_before_the_reason() {
     let fx = Fx::new();
     let a = fx.archive(&[

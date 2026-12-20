@@ -257,13 +257,16 @@ fn extract_cmd(
     });
     match result {
         Ok(rep) => {
-            summary(&rep, dest);
-            Ok(i32::from(not_written(&rep, dest)))
+            let written = print_summary(&rep, dest);
+            let kept = not_written(&rep, dest);
+            written?;
+            Ok(i32::from(kept))
         }
         Err(ExtractError::Cancelled(rep)) => {
-            summary(&rep, dest);
+            let written = print_summary(&rep, dest);
             not_written(&rep, dest);
             err!("sdc: cancelled");
+            written?;
             Ok(1)
         }
         Err(ExtractError::Usage(t)) => Err(EngineError::Usage(t)),
@@ -469,19 +472,32 @@ fn files(n: usize) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
-fn summary(rep: &ExtractReport, dest: &Path) {
-    out!(
+/// Writes the summary to stdout. A closed pipe is the reader going away and is ignored, as in `list`; any other
+/// failure is exit 3. The caller prints its stderr rows before returning this error.
+fn print_summary(rep: &ExtractReport, dest: &Path) -> Result<(), EngineError> {
+    match summary(rep, dest, &mut std::io::stdout().lock()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(EngineError::Fatal(format!("cannot write the summary: {e}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn summary(rep: &ExtractReport, dest: &Path, o: &mut impl Write) -> std::io::Result<()> {
+    writeln!(
+        o,
         "extracted {} ({:.1} MiB) to {}",
         files(rep.written + rep.replaced),
         rep.bytes as f64 / MIB,
         dest.display()
-    );
+    )?;
     if rep.replaced != 0 {
-        out!("replaced: {}", rep.replaced);
+        writeln!(o, "replaced: {}", rep.replaced)?;
     }
     if rep.unchanged != 0 {
-        out!("unchanged: {}", rep.unchanged);
+        writeln!(o, "unchanged: {}", rep.unchanged)?;
     }
+    Ok(())
 }
 
 /// Prints file safety's shape on stderr (survey E4) and says whether anything was not written.
