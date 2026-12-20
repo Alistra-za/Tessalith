@@ -342,10 +342,10 @@ pub(super) struct Prepared {
 }
 
 /// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
-/// key), when it was read, its lines and what it prepared.
+/// key) and the project revision its approvals were made for, when it was read, its lines and what it prepared.
 pub(super) type JsonCache = (
     super::ViewKey,
-    u64,
+    (u64, u64),
     Instant,
     Arc<Vec<JsonLine>>,
     Arc<Prepared>,
@@ -542,6 +542,8 @@ pub(super) struct Currency {
 
 impl AppModel {
     pub(super) fn invalidate_currency(&mut self) {
+        // The JSON lines carry the approvals the currency check dropped with it.
+        self.review_json_cache.take();
         if let Some(token) = self.currency.pending.take() {
             token.cancel();
         }
@@ -1211,6 +1213,11 @@ impl AppModel {
         Some((owner_sha, !link && !same))
     }
 
+    /// What the JSON lines' states and approvals were read under besides the view key (an approval is void once the project changes).
+    fn json_cache_revs(&self) -> (u64, u64) {
+        (self.evidence_rev, self.project_revision())
+    }
+
     /// The overwrite approvals Review previews (`export_request`'s): the JSON finishers and the lines read the same.
     fn review_approvals(&self) -> super::json_finish::Approvals {
         match self.approved_scope(self.review_intent()) {
@@ -1234,7 +1241,7 @@ impl AppModel {
     fn review_json_parts(&self) -> (Arc<Vec<JsonLine>>, Arc<Prepared>) {
         let key = self.view_key();
         if let Some((k, ev, at, lines, prep)) = &*self.review_json_cache.borrow() {
-            if *k == key && *ev == self.evidence_rev && at.elapsed() < REVIEW_JSON_TTL {
+            if *k == key && *ev == self.json_cache_revs() && at.elapsed() < REVIEW_JSON_TTL {
                 return (lines.clone(), prep.clone());
             }
         }
@@ -1291,7 +1298,7 @@ impl AppModel {
         let lines = Arc::new(lines);
         *self.review_json_cache.borrow_mut() = Some((
             key,
-            self.evidence_rev,
+            self.json_cache_revs(),
             Instant::now(),
             lines.clone(),
             prep.clone(),

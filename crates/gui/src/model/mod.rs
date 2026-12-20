@@ -3126,7 +3126,7 @@ impl AppModel {
 
     /// Note LY: the documents' revisions summed. Each revision comes from one rising counter, so any change to either
     /// document raises the sum.
-    fn project_revision(&self) -> u64 {
+    pub(super) fn project_revision(&self) -> u64 {
         let p = self.project.as_ref().map_or(0, ProjectDoc::rev);
         let s = self
             .sets_doc
