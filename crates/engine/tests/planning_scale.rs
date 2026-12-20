@@ -713,3 +713,175 @@ fn derive_sets_indexes_only_the_pbr_family_sets() {
     // Two jobs per eligible set, every skipped record (filtered as it is read), one lookup per eligible set.
     assert_eq!(seen, 3 * eligible + n as u64);
 }
+
+/// Note DY (Ruling 8) with an assigned fill: two plain jobs on one input, and a helper whose aspect differs. The error
+/// and the fill go to the first of them in plan order, whatever the index orders its buckets by.
+#[test]
+fn a_fill_with_a_size_mismatch_lands_on_the_first_of_two_jobs_of_one_input() {
+    let target = file("x", "x.png");
+    let helper = file("x", "x_opacity.png");
+    let files = vec![target.clone(), helper.clone()];
+    let mut second = job(&target, "x", Subtype::Diffuse, JobStatus::Ready);
+    second.output = PathBuf::from("out/textures/x/x_second.dds");
+    let mut jobs = vec![
+        job(&target, "x", Subtype::Diffuse, JobStatus::Ready),
+        second,
+        job(
+            &helper,
+            "x",
+            Subtype::GenericData,
+            JobStatus::PackingInput {
+                role: RawMap::Opacity,
+            },
+        ),
+    ];
+    let mut facts = facts(&files);
+    facts.get_mut(&helper.path).unwrap().size = (8, 4);
+    let sets = vec![set("x", vec![0, 1], vec![])];
+    let overrides = vec![parse_set("file:**/x_opacity.png.helper.fills=[\"diffuse.a\"]").unwrap()];
+    let allow = Default::default();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: registry(),
+        preset: "cs-quality",
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    plan_fills(&ctx, &sets, &files, &mut jobs, &facts);
+    assert!(
+        matches!(jobs[0].status, JobStatus::Error { .. }),
+        "{:?}",
+        jobs[0].status
+    );
+    assert!(jobs[0].fill.is_some());
+    assert!(matches!(jobs[1].status, JobStatus::Ready));
+    assert!(jobs[1].fill.is_none());
+}
+
+/// Two sets share a key, as a plain scan sees them: the companion joins the first, whether the sets are sorted (searched)
+/// or not (scanned).
+#[test]
+fn joins_give_the_companion_to_the_first_of_equal_host_keys() {
+    let cases: [(&str, &str, Join); 3] = [
+        ("mask", "_mask", helpers),
+        ("wet", "_wet", wet),
+        ("detail", "_detail_n", detail_n),
+    ];
+    for (tail, ext, join) in cases {
+        // Files: 0 host, 1 companion, 2 a second host of the same key.
+        let (mut sets, mut files) = host_pairs(1, tail, ext);
+        files.push(file("a", "t0000b.png"));
+        sets.insert(1, set("a/t0000", vec![2], vec![]));
+        for s in &mut sets {
+            s.key = s.key.replace("textures/textures", "textures");
+        }
+        let companion = sets.remove(2);
+        for order in ["sorted", "unsorted"] {
+            let mut input = sets.clone();
+            if order == "sorted" {
+                input.push(companion.clone());
+            } else {
+                input.insert(0, companion.clone());
+            }
+            join(&mut input, &files, &aliases());
+            let members: Vec<(&str, &[usize])> = input
+                .iter()
+                .map(|s| (s.key.as_str(), s.members.as_slice()))
+                .collect();
+            assert_eq!(
+                members,
+                [
+                    ("textures/a/t0000", &[0, 1][..]),
+                    ("textures/a/t0000", &[2][..])
+                ],
+                "{tail} {order}"
+            );
+        }
+    }
+}
+
+/// A derived set's albedo and normal are the first competing job in plan order (two of each, other sets between), and
+/// its members are every job input, packed source, helper fill source, mismatched source and skipped file.
+#[test]
+fn a_derived_set_picks_the_first_competing_maps_and_lists_every_source() {
+    use engine::codes::Warning;
+    use engine::pack::{ChannelSource, PackJob, RecipeKind};
+    let ok = JobStatus::Ready;
+    let mut albedo_with_fill = pbr_job("pbr/d", "d1", Subtype::PbrAlbedo, ok.clone());
+    albedo_with_fill.fill = Some(fill_job(&file("pbr/d", "d_fill.png")));
+    let mut mismatched = pbr_job("pbr/d", "d_x", Subtype::GenericData, ok.clone());
+    mismatched.warnings.push(
+        Warning::new(Code::PackSizeMismatch, "sizes").with_data(
+            serde_json::json!({ "sources": [{ "path": "in/textures/pbr/d/d_odd.png" }] }),
+        ),
+    );
+    let mut packed = pbr_job("pbr/d", "d_rmaos", Subtype::GenericData, ok.clone());
+    let src = file("pbr/d", "d_rough.png");
+    packed.pack = Some(PackJob {
+        kind: RecipeKind::Rmaos,
+        channels: [
+            ChannelSource::Source {
+                path: src.path.clone(),
+                role: RawMap::Roughness,
+                invert: false,
+                channel: None,
+            },
+            ChannelSource::Fill {
+                role: RawMap::Metallic,
+                code: 0,
+            },
+            ChannelSource::Fill {
+                role: RawMap::Ao,
+                code: 255,
+            },
+            ChannelSource::Fill {
+                role: RawMap::Specular,
+                code: 255,
+            },
+        ],
+        gray: GraySource::R,
+        sources: vec![PackSource {
+            path: src.path.clone(),
+            role: RawMap::Roughness,
+            stamp: None,
+            read: None,
+        }],
+    });
+    let jobs = vec![
+        albedo_with_fill,
+        pbr_job("pbr/e", "e1", Subtype::PbrAlbedo, ok.clone()),
+        pbr_job("pbr/d", "d2", Subtype::PbrAlbedo, ok.clone()),
+        pbr_job("pbr/d", "d_n1", Subtype::PbrNormal, ok.clone()),
+        pbr_job("pbr/e", "e_n", Subtype::PbrNormal, ok.clone()),
+        pbr_job("pbr/d", "d_n2", Subtype::PbrNormal, ok),
+        mismatched,
+        packed,
+    ];
+    let keys = vec![pbr_key("pbr/d"), pbr_key("pbr/e")];
+    let plan = pbr_plan(&keys, jobs, vec![kept_record("pbr/d", "d_old")]);
+    let (sets, ..) = derive_sets(&plan, &BTreeSet::new());
+    let d = sets.iter().find(|s| s.id == "pbr/d").unwrap();
+    let p = |n: &str| PathBuf::from(format!("in/textures/pbr/d/{n}"));
+    assert_eq!(d.albedo, Some(p("d1.png")));
+    assert_eq!(d.normal, Some(p("d_n1.png")));
+    let mut want = vec![
+        p("d1.png"),
+        p("d2.png"),
+        p("d_n1.png"),
+        p("d_n2.png"),
+        p("d_x.png"),
+        p("d_fill.png"),
+        p("d_odd.png"),
+        p("d_rough.png"),
+        p("d_old.dds"),
+    ];
+    want.sort();
+    assert_eq!(d.members, want);
+}
