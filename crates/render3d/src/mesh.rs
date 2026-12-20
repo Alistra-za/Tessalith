@@ -42,7 +42,8 @@ pub fn validate(m: &Mesh) -> Result<(), String> {
     if m.bone_weights.len() != m.bone_indices.len() {
         return Err("bone weights and bone indices differ in length".into());
     }
-    // Note IW: a NaN, infinite or overflowing vertex would make the bounds and the camera NaN; 1e18 keeps squares finite.
+    // Note IW8: a NaN, infinite or overflowing vertex would give the camera invalid or overflowing bounds; 1e18 keeps
+    // squares finite.
     const MAX_COORD: f32 = 1.0e18;
     if let Some(i) = m
         .positions
@@ -270,7 +271,7 @@ mod tests {
         assert!(validate(&m).is_err());
     }
 
-    /// Note IW: one NaN, infinite or overflowing vertex would give the camera a NaN or infinite bounds.
+    /// Note IW8: one NaN, infinite or overflowing vertex would give the camera invalid or overflowing bounds.
     #[test]
     fn validate_refuses_unusable_positions() {
         for bad in [f32::INFINITY, f32::NAN, 2.0e19] {

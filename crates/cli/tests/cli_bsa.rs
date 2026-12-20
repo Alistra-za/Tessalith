@@ -317,6 +317,24 @@ fn written(out: &Path) -> Vec<String> {
     v
 }
 
+/// A lone separator names no folder, even in an archive with a file at the root (Note IW1): exit 2, the argument as
+/// typed, nothing created.
+#[test]
+fn extract_folder_lone_separator_is_a_usage_error() {
+    let fx = Fx::new();
+    let a = fx.archive(&[
+        rec(b"", b"r.nif", b"root", false),
+        rec(b"meshes", b"a.nif", b"a", false),
+    ]);
+    for bad in ["/", r"\"] {
+        let out = fx.dir.path().join("out_sep");
+        let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out), "--folder", bad]);
+        assert_eq!(code, 2, "{bad:?}: {so}\n{err}");
+        assert!(err.contains(&format!("no files under {bad}")), "{err}");
+        assert!(!out.exists(), "the destination was created");
+    }
+}
+
 #[test]
 fn extract_folder_and_file_scopes() {
     let fx = Fx::new();

@@ -555,10 +555,14 @@ fn a_compile_with_no_compiler_message_is_not_memoised() {
         let job = r.take_jobs().into_iter().next().unwrap();
         let done = render3d::CompileDone {
             key: job.key,
-            result: Err(text),
+            result: Err(text.clone()),
         };
         assert!(r.apply_compiled(done));
-        assert!(matches!(status(&r, CYL1), ShapeStatus::Failed { .. }));
+        // The waiting shape reads the compiler's text, not "the program is missing" (eviction comes after lookup).
+        match status(&r, CYL1) {
+            ShapeStatus::Failed { error, .. } => assert_eq!(error, text),
+            other => panic!("expected Failed, got {other:?}"),
+        }
         let m = material(&r, CYL1);
         r.set_material(CYL1, m, &none).unwrap();
         assert_eq!(r.take_jobs().len(), usize::from(retried));

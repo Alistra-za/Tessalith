@@ -1796,7 +1796,8 @@ impl Renderer {
         }
     }
 
-    /// A finished job. Always memoised under its key; applied to every shape that waits for that key (a late
+    /// A finished job. Memoised under its key while the waiting shapes read it, then a worker panic or a compile with
+    /// no compiler message is forgotten again (`forget_transient`); applied to every shape that waits for that key (a late
     /// result for a shape that moved on only warms the memo). True when a shape's draw or status changed (the
     /// host re-renders and refreshes its shape list).
     pub fn apply_compiled(&mut self, done: CompileDone) -> bool {

@@ -305,6 +305,10 @@ fn parse_size_cases() {
     }
     assert_eq!(bytes("1900M"), Ok(1_992_294_400));
     assert_eq!(bytes("1900 MB"), Ok(1_992_294_400));
+    // Unicode spaces before the suffix (a pasted NBSP or thin space) read as spaces.
+    assert_eq!(bytes("1.5\u{00A0}GiB"), bytes("1.5G"));
+    assert_eq!(bytes("1900\u{2009}M"), bytes("1900M"));
+    assert_eq!(bytes("1.5\u{00A0}GiB"), Ok(1_610_612_736));
     // Over the default cap and at most 2 GiB: the default cap, so `2G` here and `2` in the Create field agree.
     assert_eq!(bytes("2G"), Ok(CAP));
     assert_eq!(bytes("2147483648"), Ok(CAP));
@@ -312,7 +316,7 @@ fn parse_size_cases() {
     assert_eq!(bytes("2.0000000001G"), Ok(CAP));
     assert_eq!(bytes("2147483649"), Err(SizeError::TooBig));
     assert_eq!(bytes("2.5G"), Err(SizeError::TooBig));
-    // Rounding looks at every digit: 2^31 + 0.49999999 bytes still clamps, 2^31 + 0.5000000136 is 2^31 + 1.
+    // Rounding looks at every digit: 2^31 + 0.4999999062540288 bytes still clamps, 2^31 + 0.5000000136 is 2^31 + 1.
     assert_eq!(bytes("2.0000000004656612G"), Ok(CAP));
     assert_eq!(bytes("2.0000000004656613G"), Err(SizeError::TooBig));
     // Thirty decimals are read, more are not a size; a separator with nothing after it is not one either.

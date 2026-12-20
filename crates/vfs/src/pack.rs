@@ -602,17 +602,18 @@ fn is_device_name(name: &str) -> bool {
 /// that makes `<name>1.esp` a device name.
 pub fn check_pack_name(name: &str) -> Result<(), String> {
     // A control character is escaped so a rejected name cannot split the message; a backslash stays as typed.
-    let shown: String = name
-        .chars()
-        .map(|c| {
+    // Built only on the error path: a valid name allocates nothing (the Pack dialog calls this each frame).
+    let err = |why: &str| {
+        let mut shown = String::new();
+        for c in name.chars() {
             if c.is_control() {
-                c.escape_default().to_string()
+                shown.extend(c.escape_default());
             } else {
-                c.to_string()
+                shown.push(c);
             }
-        })
-        .collect();
-    let err = |why: &str| Err(format!("the name \"{shown}\" {why}"));
+        }
+        Err(format!("the name \"{shown}\" {why}"))
+    };
     if name.is_empty() {
         return Err("the name is empty".into());
     }
@@ -655,7 +656,7 @@ pub enum SizeError {
 }
 
 impl SizeError {
-    /// The CLI and Pack dialog wording: lower case, the input quoted as typed (no escaping, as the name errors do).
+    /// The CLI and Pack dialog wording: lower case, the input quoted as typed (no escaping; name errors escape control characters and leave only backslashes plain).
     pub fn message(&self, text: &str, bare: SizeUnit) -> String {
         let unit = match bare {
             SizeUnit::Bytes => "bytes",
@@ -703,7 +704,9 @@ pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
         Some(b'g') => (body - 1, 30, true),
         _ => (n, if bare == SizeUnit::GiB { 30 } else { 0 }, false),
     };
-    let num = t[..end].trim_ascii_end();
+    // `end` follows an ASCII suffix or is `n`, so it is a char boundary; Unicode spaces (NBSP) before the suffix pass.
+    // `end` follows an ASCII suffix or is `n`, so it is a char boundary; Unicode spaces (NBSP) before the suffix pass.
+    let num = s.trim()[..end].trim_end().as_bytes();
     let (negative, num) = match num {
         [b'-', rest @ ..] => (true, rest),
         _ => (false, num),

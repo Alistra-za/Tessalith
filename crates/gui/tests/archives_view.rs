@@ -1589,6 +1589,14 @@ fn a_folder_row_with_a_trailing_separator_extracts_only_its_subtree() {
     let label = extract_text(&h);
     h.get_by_role_and_label(Role::Button, &label).click();
     wait(&mut h, "the extract", extracted);
+    // A finished run whose only refusal is the unsafe `d.nif`; a run that failed before writing would not pass.
+    let (report, cancelled) = result_of(h.state());
+    assert!(!cancelled);
+    assert!(
+        matches!(&report.not_written[..], [n] if n.stored.ends_with("d.nif") && matches!(n.why, vfs::archive::Why::Unsafe(_))),
+        "{:?}",
+        report.not_written
+    );
     let mut written = vec![];
     let mut stack = vec![dest];
     while let Some(d) = stack.pop() {
