@@ -1100,13 +1100,49 @@ fn create_warns_about_a_file_it_could_not_store() {
     assert_eq!(code, 0, "{so}\n{err}");
     assert!(so.contains("loose: 2 files\n"), "{so}");
     assert!(
-        err.lines().any(|l| l
-            == "sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"),
+        so.contains("  scripts\\caf\u{e9}.pex (not ASCII)\n"),
+        "{so}"
+    );
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"],
         "{err}"
     );
 
+    // Two unstorable files and an exclusion: one line, counting only the two.
     let fx = Fx::new();
     let (input, _) = mod_input(&fx);
+    for n in ["a", "b"] {
+        std::fs::write(input.join("scripts").join(format!("{n}\u{e9}.pex")), b"pex").unwrap();
+    }
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        r"sound\voice\**",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("(excluded)"), "{so}");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 2 files could not be stored and were left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    // Only an excluded file (no at-root file) left loose: no warning.
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::remove_file(input.join("readme.txt")).unwrap();
     let (code, so, err) = run(&[
         "create",
         &s(&input),
@@ -1116,10 +1152,7 @@ fn create_warns_about_a_file_it_could_not_store() {
         "*.pex",
     ]);
     assert_eq!(code, 0, "{so}\n{err}");
-    assert!(
-        so.contains("(excluded)") && so.contains("(not in a folder)"),
-        "{so}"
-    );
+    assert!(so.contains("(excluded)"), "{so}");
     assert!(!err.contains("could not be stored"), "{err}");
 }
 

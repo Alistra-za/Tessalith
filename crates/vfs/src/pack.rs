@@ -601,7 +601,18 @@ fn is_device_name(name: &str) -> bool {
 /// A name every archive and plugin name is built from (Note IK2): ASCII, a valid Windows file name, and never one
 /// that makes `<name>1.esp` a device name.
 pub fn check_pack_name(name: &str) -> Result<(), String> {
-    let err = |why: &str| Err(format!("the name \"{name}\" {why}"));
+    // A control character is escaped so a rejected name cannot split the message; a backslash stays as typed.
+    let shown: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
+    let err = |why: &str| Err(format!("the name \"{shown}\" {why}"));
     if name.is_empty() {
         return Err("the name is empty".into());
     }

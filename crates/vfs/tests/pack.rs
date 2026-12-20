@@ -325,6 +325,14 @@ fn a_name_error_prints_one_backslash() {
     );
 }
 
+#[test]
+fn a_name_error_escapes_control_characters() {
+    assert_eq!(
+        check_pack_name("a\tb\nc").unwrap_err(),
+        r#"the name "a\tb\nc" contains a character Windows does not allow in names"#
+    );
+}
+
 /// Packs `fx` with `o` into a fresh dest and checks names, caps and that every input file is in exactly one archive.
 fn check_layout(fx: &Fx, o: &PackOptions, want: &[&str], per_archive: &[usize]) {
     let r = run(o).unwrap_or_else(|e| panic!("{want:?}: {e}"));

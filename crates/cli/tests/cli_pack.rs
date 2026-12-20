@@ -291,9 +291,32 @@ fn a_file_pack_could_not_store_warns() {
     let (code, out, err) = fx.run("X", &[]);
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("loose: 1 file"), "{out}");
-    assert!(
-        err.lines().any(|l| l
-            == "sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"),
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    // Two unstorable textures beside a non-texture: one line, counting only the two.
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    fx.add("textures\\\u{e9}.dds", &noise(2_000, 2));
+    fx.add("textures\\\u{e8}.dds", &noise(2_000, 3));
+    fx.add(r"meshes\a.nif", &noise(2_000, 4));
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("loose: 3 files"), "{out}");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 2 files could not be stored and were left loose (see the loose: list)"],
         "{err}"
     );
 

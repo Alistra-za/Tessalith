@@ -221,6 +221,23 @@ mod tests {
     use vfs::pack::Op;
 
     #[test]
+    fn only_a_bad_name_or_an_over_limit_file_counts_as_unstored() {
+        let at = |reason| Loose {
+            rel: PathBuf::from("x"),
+            reason,
+        };
+        let loose = [
+            at(LooseReason::OverReaderLimit),
+            at(LooseReason::Excluded),
+            at(LooseReason::AtRoot),
+            at(LooseReason::NotTexture),
+        ];
+        assert_eq!(unstored_count(&loose), 1);
+        assert_eq!(unstored_count(&loose[1..]), 0);
+        assert_eq!(unstored_warning(&loose[1..]), None);
+    }
+
+    #[test]
     fn publish_stopped_is_exit_1_and_names_what_was_written() {
         let e = PackError::PublishStopped {
             path: PathBuf::from(r"out\X1 - Textures.bsa"),
