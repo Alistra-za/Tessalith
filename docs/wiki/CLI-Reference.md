@@ -576,7 +576,7 @@ Writes the files below `--out`, in the same folders the archive stores them in, 
 |---|---|
 | `<ARCHIVE>` | The `.bsa` to read. |
 | `--out <dir>` | The folder the files go into. Created when missing. Required. |
-| `--folder <folder>` | Extract only this folder of the archive and everything below it. Can't be combined with `--file`. |
+| `--folder <folder>` | Extract only this folder of the archive and everything below it; a `\` or `/` at the end is the same folder (`meshes\armor\`, `meshes/armor/`). Can't be combined with `--file`. |
 | `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; `/` and `\` are the same, and so are upper and lower case ASCII letters, but `CAFÉ` and `café` are different names). Give it more than once for more files. A name that several entries share takes all of them. |
 | `--overwrite` | Replace files that are already there and differ. |
 
@@ -620,7 +620,7 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 | `--overwrite` | Allow Create to replace or remove existing archives. |
-| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
+| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. A rule that ends in `\` or `/` names that folder and everything below it: `scripts\` is `scripts\**`. Write it without quotes (`scripts\`) or with a forward slash (`scripts/`), because on Windows `"scripts\"` reaches the program as `scripts"`. Upper and lower case are the same. |
 | `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
 
 An `--exclude` rule that matches no file prints a warning, and so does an `--except` rule that keeps no excluded file. When Tessalith recognizes a likely cause, the warning adds a hint, for example that a folder needs `\**`. <!-- D:IM4 -->

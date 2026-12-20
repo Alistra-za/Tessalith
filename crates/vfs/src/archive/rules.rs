@@ -78,9 +78,19 @@ pub fn exclude_key(name: &str) -> Result<String, String> {
     Ok(key)
 }
 
-/// Err (with the rule in the text) for a rule `exclude_key` refuses, or one with `**` inside a component (`a**b`).
+/// The key of a rule: `exclude_key`, except that one trailing separator names the folder and all below it, so
+/// `textures\` keys as `textures\**` (Note IW1). Errors quote the rule less that separator.
+pub fn rule_key(rule: &str) -> Result<String, String> {
+    match rule.strip_suffix(['\\', '/']) {
+        // A lone separator keeps its own error, which quotes it as typed.
+        Some(folder) if !folder.is_empty() => exclude_key(folder).map(|k| format!("{k}\\**")),
+        _ => exclude_key(rule),
+    }
+}
+
+/// Err (with the rule in the text) for a rule `rule_key` refuses, or one with `**` inside a component (`a**b`).
 pub fn check_exclude(rule: &str) -> Result<(), String> {
-    let key = exclude_key(rule).map_err(|e| format!("the rule {e}"))?;
+    let key = rule_key(rule).map_err(|e| format!("the rule {e}"))?;
     if key.split('\\').any(|p| p != "**" && p.contains("**")) {
         return Err(format!(
             "the rule \"{rule}\" has ** inside a part; ** stands alone between separators"

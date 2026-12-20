@@ -308,6 +308,19 @@ fn extract_folder_and_file_scopes() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(written(&out), ["meshes/A.NIF", "meshes/sub/b.nif"]);
 
+    // Note IW1: a trailing separator names the same folder.
+    let out_slash = fx.dir.path().join("out_slash");
+    let (code, _, err) = run(&[
+        "extract",
+        &s(&a),
+        "--out",
+        &s(&out_slash),
+        "--folder",
+        "MESHES/",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(written(&out_slash), ["meshes/A.NIF", "meshes/sub/b.nif"]);
+
     let out2 = fx.dir.path().join("out2");
     let (code, so, err) = run(&[
         "extract",
@@ -1031,6 +1044,29 @@ fn create_exclude_leaves_files_loose() {
     assert!(listed
         .iter()
         .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
+}
+
+/// Note IW1: `--exclude scripts/` is the folder `scripts\**`.
+#[test]
+fn create_exclude_with_a_trailing_separator_names_the_folder() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "scripts/",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("loose:"), "{so}");
+    assert!(so.contains(r"  scripts\thing.pex (excluded)"), "{so}");
+    let listed = names_listed(&fx.out().join("MyMod.bsa"));
+    assert!(
+        listed.iter().all(|n| !n.starts_with("scripts")),
+        "{listed:?}"
+    );
 }
 
 /// A folder shaped like the `archives` driver fixture's `pack\mixed`: files in `textures`, `source` and four other

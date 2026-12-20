@@ -5,8 +5,8 @@ mod publish;
 mod record;
 
 use crate::archive::{
-    check_exclude, exclude_key, file_flags, is_texture, stored_by_rule, Decision, LeftOut, Mode,
-    RuleHits, Seen,
+    check_exclude, exclude_key, file_flags, is_texture, rule_key, stored_by_rule, Decision,
+    LeftOut, Mode, RuleHits, Seen,
 };
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{
@@ -762,7 +762,7 @@ impl Job {
             list.iter()
                 .map(|r| {
                     check_exclude(r).map_err(PackError::Usage)?;
-                    exclude_key(r).map_err(PackError::Usage)
+                    rule_key(r).map_err(PackError::Usage)
                 })
                 .collect()
         };

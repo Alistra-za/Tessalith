@@ -14,9 +14,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
-    check_exclude, create, exclude_key, excluded, extract, rule_hint, Archive, CreateError,
-    CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate, ForeignFile,
-    LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes, Survey, Why,
+    check_exclude, create, exclude_key, excluded, extract, rule_hint, rule_key, Archive,
+    CreateError, CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate,
+    ForeignFile, LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes,
+    Survey, Why,
 };
 use vfs::pack::{
     check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, LooseReason, PackError,
@@ -407,7 +408,7 @@ impl DraftCheck {
         // As `create` keys them: checked, then keyed.
         let except: Vec<String> = accepted_except
             .iter()
-            .filter_map(|l| exclude_key(l).ok())
+            .filter_map(|l| rule_key(l).ok())
             .collect();
         DraftCheck {
             accepted_exclude,

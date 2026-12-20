@@ -5337,6 +5337,36 @@ fn picks_last_one_run() {
     assert_eq!(summary(r), mymod_only(7, 3, 4));
 }
 
+/// Note IW1: a Leave-out line that ends in a separator names the folder.
+#[test]
+fn a_leave_out_line_with_a_trailing_separator_leaves_the_folder_out() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    for rel in ["scripts/a.pex", "meshes/a.nif"] {
+        let p = input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"fixture").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["scripts\\"],
+    );
+    wait(&mut h, "the count", ready);
+    assert_eq!(off(&h, CREATE_BUTTON), None);
+    run_create(&mut h);
+    let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    let names: Vec<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(names, ["meshes\\a.nif"]);
+    h.get_by_label("scripts\\a.pex (excluded)");
+}
+
 #[test]
 fn create_packs_an_exception_and_lists_the_excluded_file() {
     let fx = Fx::new();

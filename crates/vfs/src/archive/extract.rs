@@ -195,7 +195,12 @@ fn safe_in_scope(
     let in_scope: Vec<usize> = match scope {
         Scope::All => (0..items.len()).collect(),
         Scope::Folder(f) => {
+            // Note IW1: a trailing separator names the folder; `""` stays the root-level entries.
             let want = game_path(f);
+            let want = want.trim_end_matches('\\').to_string();
+            if want.is_empty() && !f.is_empty() {
+                return Err(format!("no files under {f}"));
+            }
             let under = format!("{want}\\");
             let hit: Vec<usize> = (0..items.len())
                 .filter(|&i| {
