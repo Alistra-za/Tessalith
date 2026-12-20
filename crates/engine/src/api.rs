@@ -3342,6 +3342,9 @@ impl Engine {
                     0
                 } else {
                     let _span = profile::span(Timing::PlanAdmitEstimate);
+                    // shortcut: a header that cannot be read yet (a file still being written) reserves 0 bytes, and the
+                    // worker then decodes the finished file under that reservation. Upgrade if a plan is run over
+                    // folders another program is writing into.
                     estimated_bytes(path)
                 };
                 {
