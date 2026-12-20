@@ -1186,7 +1186,12 @@ fn pack_lines_read_one_index_of_the_packed_sources() {
             .iter_mut()
             .enumerate()
         {
-            s.path = root.join(format!("landscape/other_{n}_{i}.png"));
+            s.path = if i == 0 && n % 10 == 0 {
+                // Every tenth output packs the source asked about too, so its line has many outputs.
+                root.join("landscape/rock01_roughness.png")
+            } else {
+                root.join(format!("landscape/other_{n}_{i}.png"))
+            };
         }
         m.items.push(other);
     }
@@ -1198,6 +1203,11 @@ fn pack_lines_read_one_index_of_the_packed_sources() {
         "the pack line is missing: {first}"
     );
     // The hover of ten helper rows, after the first built the index.
+    assert_eq!(
+        first.matches("Packed into ").count(),
+        PACKED_JOBS / 10 + 1,
+        "the source is not in the outputs the fixture says"
+    );
     let (_, calls, _) = counted(|| {
         for _ in 0..10 {
             std::hint::black_box(sdc_gui::ui::columns::tile_tooltip(&m, item, false));
@@ -1208,10 +1218,22 @@ fn pack_lines_read_one_index_of_the_packed_sources() {
         calls <= PACK_LINES_CALLS,
         "ten asks made {calls} allocation calls, budget {PACK_LINES_CALLS}"
     );
+    // A plan that lands after the index was built: the other outputs go, and the line follows at once.
+    m.items
+        .retain(|i| i.kind != ItemKind::Packed || i.job_key == packed.job_key);
+    m.invalidate_views();
+    let item = m.item(source_key).expect("a packed source");
+    let after = sdc_gui::ui::columns::tile_tooltip(&m, item, false);
+    assert_eq!(
+        after.matches("Packed into ").count(),
+        1,
+        "the index kept the outputs of the plan before: {after}"
+    );
 }
-// Measured 2026-12-20: 110 calls for ten asks (the first builds the index, outside the count); 320,270 with a scan per
-// ask. 110 * 1.10 = 121, rounded up to 125.
-const PACK_LINES_CALLS: u64 = 125;
+// Measured 2026-12-20: 2090 calls for ten asks of a source 101 outputs pack (the first builds the index, outside the
+// count); 3110 with the output keys cloned out of the index, 320,270-odd with a scan per ask. 2090 * 1.10 = 2299, rounded
+// up to 2,300.
+const PACK_LINES_CALLS: u64 = 2_300;
 
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;

@@ -252,15 +252,6 @@ fn join_and(names: &[String]) -> String {
     }
 }
 
-/// The outputs (their keys, once each, sorted) whose actual source list holds `item`.
-fn packed_into_keys(model: &AppModel, item: &TextureItem) -> Vec<String> {
-    model
-        .packed_into_index()
-        .get(&item.key)
-        .cloned()
-        .unwrap_or_default()
-}
-
 /// What a bulk edit or a change does to a packed output or to a source packed into one; empty for other files.
 /// It scans the outputs, so only a hover builds it, and a helper row's AccessKit description (ruling 3d-T19-1);
 /// a tile's AccessKit node never does (`tile_access_text`, ruling 3d-F-9b).
@@ -275,7 +266,10 @@ fn pack_lines(model: &AppModel, item: &TextureItem) -> Vec<String> {
             join_and(&names)
         )];
     }
-    let mut lines: Vec<String> = packed_into_keys(model, item)
+    // The outputs (their keys, once each, sorted) whose actual source list holds `item`.
+    let index = model.packed_into_index();
+    let outputs = index.get(&item.key).map_or(&[][..], Vec::as_slice);
+    let mut lines: Vec<String> = outputs
         .iter()
         .map(|j| format!("Packed into {j}: changing this file changes {j}."))
         .collect();
