@@ -1778,11 +1778,7 @@ fn set_lines_find_their_items_through_one_index() {
     for (i, id) in ids.iter().take(ABSENT_REFS).enumerate() {
         let v = all.iter().find(|v| &v.id == id).unwrap();
         let want = Missing::File(format!("absent/F{i:03}.png"));
-        assert!(
-            v.missing.iter().any(|x| *x == want),
-            "{id}: {:?}",
-            v.missing
-        );
+        assert!(v.missing.contains(&want), "{id}: {:?}", v.missing);
     }
     for (i, id) in ids.iter().skip(ABSENT_REFS).take(SHARED_REFS).enumerate() {
         let v = all.iter().find(|v| &v.id == id).unwrap();

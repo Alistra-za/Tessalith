@@ -128,7 +128,11 @@ impl AppModel {
         let flagged = bottom::flagged(self);
         let f = &self.sets_filter;
         let q = engine::sets::fold_id(f.search.trim());
-        let exporting = f.no_json.then(|| self.cm_exporting()).unwrap_or_default();
+        let exporting = if f.no_json {
+            self.cm_exporting()
+        } else {
+            Default::default()
+        };
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
         } else {
