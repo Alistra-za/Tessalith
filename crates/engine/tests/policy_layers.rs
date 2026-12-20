@@ -770,3 +770,57 @@ fn a_rule_with_an_uncompilable_glob_matches_nothing() {
     assert_eq!(p.mips.levels, MipLevels::Count(3));
     assert_eq!(prov["mips.levels"], Provenance::Rule("project#1".into()));
 }
+
+/// A `[files]` entry sets a helper field and a command-line `--set` of the same field beats it; a field only the entry
+/// sets still comes from it.
+#[test]
+fn helper_selectors_take_the_files_entry_below_the_command_line() {
+    use engine::helper::{HelperRead, HelperRole, HelperSel};
+    use engine::overrides::{FileScopes, Scope, SetOverride};
+    let reg = PresetRegistry::builtin().unwrap();
+    let allow = BTreeSet::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut files = FileScopes::default();
+    files.root = Some(root.path().to_path_buf());
+    files.overrides = [
+        ("x.png", "helper.read", serde_json::json!("r")),
+        ("x.png", "helper.invert", serde_json::json!(true)),
+        ("x.png", "helper.role", serde_json::json!("metallic")),
+    ]
+    .map(|(key, field, value)| SetOverride {
+        scope: Scope::Path(key.into()),
+        field: field.into(),
+        value,
+    })
+    .into();
+    let overrides = [parse_set("file:**/x.png.helper.read=g").unwrap()];
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::None,
+        allow: &allow,
+        files: &files,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let at = |name: &str| {
+        let mut f = input(&format!("textures/a/{name}"));
+        f.path = root.path().join(name);
+        f
+    };
+    assert_eq!(
+        helper_requested(&ctx, &at("x.png")),
+        HelperSel {
+            role: Some(HelperRole::parse("metallic").unwrap()),
+            fills: None,
+            read: Some(HelperRead::G),
+            invert: true,
+        }
+    );
+    assert_eq!(helper_requested(&ctx, &at("y.png")), HelperSel::default());
+}
