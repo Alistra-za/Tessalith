@@ -1959,3 +1959,23 @@ fn a_bulk_type_pick_goes_when_the_target_stops_offering_it() {
         "{label} is not offered under {to:?}, but the pick stayed"
     );
 }
+
+/// Note HF1 (G-H18): a selected set whose files all go to no set loses its card, so it leaves the set selection too.
+#[test]
+fn a_selected_set_whose_files_go_to_no_set_leaves_the_set_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = nine_waiting_with(d.path(), |c| gradient(&c.join("keep2.png")));
+    let (keep, keep2) = (key_of(&m, "keep.png"), key_of(&m, "keep2.png"));
+    m.set_field(&keep2, "subtype", serde_json::json!("diffuse"));
+    assert!(m.wait_idle(WAIT));
+    let sets: Vec<String> = [&keep, &keep2]
+        .iter()
+        .map(|k| m.set_of_item_probe(k).expect("a set").key)
+        .collect();
+    m.click_set(&sets[0], false, false);
+    m.click_set(&sets[1], true, false);
+    let id = m.set_of_item_probe(&keep2).unwrap().id;
+    assert!(m.delete_set(&id), "{id}");
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(m.selected_sets(), sets[..1].to_vec());
+}

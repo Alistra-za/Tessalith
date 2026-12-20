@@ -1536,7 +1536,7 @@ fn pbr_plan(dir: &std::path::Path, n: usize) -> Planned {
 }
 
 /// H03 (Note PM1): a set's packed outputs are read from a bucket per set key, not by testing every item for each
-/// resolved set. (1,008,000 kind tests over 500 sets before.)
+/// resolved set. (1,000,000 item visits over 500 sets before.)
 #[test]
 fn a_plan_view_finds_a_sets_packed_outputs_without_visiting_every_item() {
     use sdc_gui::model::items::{ItemKind, PlanView};
