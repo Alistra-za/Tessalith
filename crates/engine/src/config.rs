@@ -11,56 +11,81 @@ macro_rules! cfg_enum {
     };
 }
 
+/// Declares `Subtype` with its serde names (`snake_case`, the variants' own names), `ALL` in declaration order, `id` and
+/// `from_id`, so the list is written once. Variant comments stay `//`: a `///` doc on a variant turns the schema into
+/// `oneOf` (Note JT4).
+macro_rules! subtype_enum {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $id:literal),+ $(,)? }) => {
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+        )]
+        #[serde(rename_all = "snake_case")]
+        $(#[$m])*
+        pub enum $name { $($(#[$vm])* $v),+ }
+
+        impl $name {
+            pub const ALL: [$name; [$($name::$v),+].len()] = [$($name::$v),+];
+
+            /// The name serde writes for this variant (Note LH4).
+            pub fn id(self) -> &'static str {
+                match self { $($name::$v => $id),+ }
+            }
+
+            /// The sub-type whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take it.
+            pub fn from_id(s: &str) -> Option<$name> {
+                match s { $($id => Some($name::$v),)+ _ => None }
+            }
+        }
+    };
+}
+
 cfg_enum!(Target, "lowercase" { Cs, Vanilla });
 cfg_enum!(Category, "snake_case" { Color, Normal, MixedPacked, Grayscale, Hdr });
+subtype_enum!(
 /// A texture sub-type.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Subtype {
-    Diffuse,
-    LandscapeDiffuse,
-    PbrAlbedo,
-    PbrEmissive,
-    Glow,
-    PbrSubsurface,
-    PbrFuzz,
-    SubsurfaceTint,
-    BacklightTint,
-    UiSky,
-    Normal,
-    LandscapeNormal,
-    PbrNormal,
-    Msn,
-    CoatNormal,
-    Envmask,
-    ComplexMaterial,
-    Rmaos,
-    SkinRfaos,
-    Flow,
-    Height,
-    MsnSpecular,
-    GenericTwoChannel,
-    GenericData,
-    HdrSky,
-    SkinAlbedo,
-    SkinSk,
-    SkinWet,
-    SkinDetail,
+Subtype {
+    Diffuse = "diffuse",
+    LandscapeDiffuse = "landscape_diffuse",
+    PbrAlbedo = "pbr_albedo",
+    PbrEmissive = "pbr_emissive",
+    Glow = "glow",
+    PbrSubsurface = "pbr_subsurface",
+    PbrFuzz = "pbr_fuzz",
+    SubsurfaceTint = "subsurface_tint",
+    BacklightTint = "backlight_tint",
+    UiSky = "ui_sky",
+    Normal = "normal",
+    LandscapeNormal = "landscape_normal",
+    PbrNormal = "pbr_normal",
+    Msn = "msn",
+    CoatNormal = "coat_normal",
+    Envmask = "envmask",
+    ComplexMaterial = "complex_material",
+    Rmaos = "rmaos",
+    SkinRfaos = "skin_rfaos",
+    Flow = "flow",
+    Height = "height",
+    MsnSpecular = "msn_specular",
+    GenericTwoChannel = "generic_two_channel",
+    GenericData = "generic_data",
+    HdrSky = "hdr_sky",
+    SkinAlbedo = "skin_albedo",
+    SkinSk = "skin_sk",
+    SkinWet = "skin_wet",
+    SkinDetail = "skin_detail",
     // Complex grass (design 2026-10-12): one 1:2 image, top = diffuse + alpha, bottom = normal + specular in alpha.
     // A `//` comment on purpose: a `///` doc on one variant makes schemars emit `oneOf` instead of the flat `enum`,
     // which rewrites every schema.
-    ComplexGrass,
+    ComplexGrass = "complex_grass",
     // A single cubemap (`_e`, cubemap design 2026-10-26): six square faces, BC1/BC3/BC7/RGBA8 UNORM, `cubemap.*` keys.
-    Cubemap,
+    Cubemap = "cubemap",
     // XPMF landscape maps (design 2026-10-31): `_noise` is a BC4 projected-noise map, `_detail` (landscape sets only) a detail normal.
-    ProjectedNoise,
-    DetailNormal,
+    ProjectedNoise = "projected_noise",
+    DetailNormal = "detail_normal",
     // A plain grey map (Note FM37): BC4 or R8, read from the red channel unless `channels.grayscale_source` says
     // otherwise. Picked by hand only: no suffix, suggestion or shader mapping.
-    Gray,
-}
+    Gray = "gray",
+});
 
 cfg_enum!(ColorContent, "lowercase" { Srgb, Linear });
 cfg_enum!(ColorTag, "lowercase" { Srgb, Unorm, NotApplicable = "n/a" });
@@ -498,46 +523,6 @@ impl Subtype {
             && !stores_xyz(format)
     }
 
-    pub const ALL: [Subtype; 34] = {
-        use Subtype::*;
-        [
-            Diffuse,
-            LandscapeDiffuse,
-            PbrAlbedo,
-            PbrEmissive,
-            Glow,
-            PbrSubsurface,
-            PbrFuzz,
-            SubsurfaceTint,
-            BacklightTint,
-            UiSky,
-            Normal,
-            LandscapeNormal,
-            PbrNormal,
-            Msn,
-            CoatNormal,
-            Envmask,
-            ComplexMaterial,
-            Rmaos,
-            SkinRfaos,
-            Flow,
-            Height,
-            MsnSpecular,
-            GenericTwoChannel,
-            GenericData,
-            HdrSky,
-            SkinAlbedo,
-            SkinSk,
-            SkinWet,
-            SkinDetail,
-            ComplexGrass,
-            Cubemap,
-            ProjectedNoise,
-            DetailNormal,
-            Gray,
-        ]
-    };
-
     pub fn category(self) -> Category {
         use Subtype::*;
         match self {
@@ -608,51 +593,6 @@ impl Subtype {
 
     pub fn is_roughness_member(self) -> bool {
         matches!(self, Subtype::Rmaos | Subtype::SkinRfaos)
-    }
-
-    /// The name serde writes for this variant (Note LH4).
-    pub fn id(self) -> &'static str {
-        match self {
-            Subtype::Diffuse => "diffuse",
-            Subtype::LandscapeDiffuse => "landscape_diffuse",
-            Subtype::PbrAlbedo => "pbr_albedo",
-            Subtype::PbrEmissive => "pbr_emissive",
-            Subtype::Glow => "glow",
-            Subtype::PbrSubsurface => "pbr_subsurface",
-            Subtype::PbrFuzz => "pbr_fuzz",
-            Subtype::SubsurfaceTint => "subsurface_tint",
-            Subtype::BacklightTint => "backlight_tint",
-            Subtype::UiSky => "ui_sky",
-            Subtype::Normal => "normal",
-            Subtype::LandscapeNormal => "landscape_normal",
-            Subtype::PbrNormal => "pbr_normal",
-            Subtype::Msn => "msn",
-            Subtype::CoatNormal => "coat_normal",
-            Subtype::Envmask => "envmask",
-            Subtype::ComplexMaterial => "complex_material",
-            Subtype::Rmaos => "rmaos",
-            Subtype::SkinRfaos => "skin_rfaos",
-            Subtype::Flow => "flow",
-            Subtype::Height => "height",
-            Subtype::MsnSpecular => "msn_specular",
-            Subtype::GenericTwoChannel => "generic_two_channel",
-            Subtype::GenericData => "generic_data",
-            Subtype::HdrSky => "hdr_sky",
-            Subtype::SkinAlbedo => "skin_albedo",
-            Subtype::SkinSk => "skin_sk",
-            Subtype::SkinWet => "skin_wet",
-            Subtype::SkinDetail => "skin_detail",
-            Subtype::ComplexGrass => "complex_grass",
-            Subtype::Cubemap => "cubemap",
-            Subtype::ProjectedNoise => "projected_noise",
-            Subtype::DetailNormal => "detail_normal",
-            Subtype::Gray => "gray",
-        }
-    }
-
-    /// The sub-type whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take it.
-    pub fn from_id(s: &str) -> Option<Subtype> {
-        serde_json::from_value(serde_json::Value::String(s.into())).ok()
     }
 }
 
