@@ -86,7 +86,7 @@ fn undecided_card(
         let r = egui::ComboBox::from_id_salt(id)
             .selected_text(&shown)
             .show_ui_036(ui, |ui| {
-                // Built when the picker opens. The list starts from the grass one, since `complex_grass` is the one type
+                // The list starts from the grass one, since `complex_grass` is the one type
                 // that depends on the texture; `offered` keeps what every selected texture is offered.
                 let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
                     .into_iter()
