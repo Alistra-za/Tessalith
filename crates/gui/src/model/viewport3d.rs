@@ -971,6 +971,7 @@ impl Viewport3d {
 
     /// Test seam: the render thread panicked (`tx` is private); `poll` applies it.
     #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn panic_for_test(&mut self, message: &str) {
         let _ = self.tx.send(WorkerMsg::Panicked {
             what: "viewport3d",

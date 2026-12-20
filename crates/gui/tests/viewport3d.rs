@@ -1680,28 +1680,24 @@ fn a_read_failure_clears_the_previous_mesh() {
     };
     v.set_mesh(Some(mesh(PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
+        "/../nif/tests/fixtures/TestNifFile_DeepGraph_SE.nif"
     )))));
     run_idle(&mut v);
-    // The stand-in shader fails these shapes' permutations, so they are listed with no bounds; they still show
-    // whether the old model stayed.
-    assert!(!v.shapes.is_empty(), "the real mesh loaded");
+    // 26 of this mesh's 27 shapes draw with the stand-in shader, so stale bounds would show.
+    assert!(
+        !v.shapes.is_empty() && v.bounds.is_some(),
+        "the real mesh loaded"
+    );
     v.set_mesh(Some(v3::MeshSpec {
         key: 2,
         ..mesh(PathBuf::from("C:/nope/missing.nif"))
     }));
-    let t = Instant::now();
-    loop {
-        v.poll();
-        v.request_frame(64, 64);
-        if !v.busy() && v.report.as_ref().is_some_and(|r| !r.errors.is_empty()) {
-            break;
-        }
-        assert!(t.elapsed().as_secs() < 60, "never went idle");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    v.request_frame(64, 64);
+    // `Reconfigured` follows the load's `Loaded` and `Shapes` replies, so idle means both were applied.
+    v.set_features(false);
+    wait_idle(&mut v);
+    assert!(v.bounds.is_none(), "stale bounds");
     assert!(v.shapes.is_empty(), "{:?}", v.shapes);
-    assert!(v.bounds.is_none());
     assert!(v.report.as_ref().unwrap().errors[0].starts_with("NIF:"));
 }
 
