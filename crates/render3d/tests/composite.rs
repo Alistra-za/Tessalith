@@ -1007,6 +1007,8 @@ cbuffer SharedData : register(b5)
 	float4 DirLightDirection;
 	float4 DirLightColor;
 	float Timer;
+	float4 DynamicResolutionParams2;
+	uint InInterior;
 };
 cbuffer PinGeometry : register(b2)
 {
@@ -1042,6 +1044,8 @@ RWTexture2D<float4> MainRW : register(u0);
 	a.x += linearLightingSettings.ambientMult + linearLightingSettings.diffuseGamma + linearLightingSettings.pointLightMult;
 	a.y += vanillaFresnelSettings.Enable + vanillaFresnelSettings.MinF0;
 	a.z += hairSpecularSettings.Enabled + hairSpecularSettings.HairGlossiness;
+	// The write_static constants reach only a.w, which the pixel pin does not store.
+	a.w += DynamicResolutionParams2.x + DynamicResolutionParams2.w + InInterior;
 	MainRW[id.xy] = float4(MainRW[id.xy].xyz + a.xyz * 0.01, 1.0);
 }
 "#;
@@ -1131,7 +1135,10 @@ fn the_composite_writes_what_the_scene_writes_by_name() {
         ("ShadowLightMaskSelect", Float),
         ("DirectionalAmbient", Float),
         ("AmbientSHR", Float),
+        ("AmbientSHG", Float),
         ("AmbientSHB", Float),
+        ("DynamicResolutionParams2", Float),
+        ("InInterior", Uint),
         ("linearLightingSettings.ambientMult", Float),
         ("vanillaFresnelSettings.Enable", Uint),
         ("hairSpecularSettings.Enabled", Bool),
@@ -1139,6 +1146,22 @@ fn the_composite_writes_what_the_scene_writes_by_name() {
         assert!(vars.contains(&(name, kind)), "{name} {kind:?} is reflected");
     }
     let first = r.composite_cb_bytes().unwrap();
+    // The static constants, read straight from the bytes (not through `Scene::write`).
+    let at = |name: &str| {
+        let (slot, v) = c
+            .reflection
+            .cbuffers
+            .iter()
+            .find_map(|l| l.vars.iter().find(|v| v.name == name).map(|v| (l.slot, v)))
+            .unwrap();
+        let b = &first.iter().find(|(s, _)| *s == slot).unwrap().1;
+        b[v.offset as usize..][..16].to_vec()
+    };
+    assert_eq!(
+        at("DynamicResolutionParams2"),
+        [1.0f32; 4].map(f32::to_le_bytes).concat()
+    );
+    assert_eq!(at("InInterior")[..4], 1u32.to_le_bytes());
     assert_eq!(first, by_name(&r, &scene), "first frame");
     let scene2 = pin_scene(true);
     r.render(&scene2, 64, 64).unwrap();
