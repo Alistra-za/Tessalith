@@ -299,6 +299,25 @@ fn enter_with_nothing_focused_writes_no_reencode() {
     assert!(!toml(h.state()).contains("reencode"), "{}", toml(h.state()));
 }
 
+/// H15: the blocker the panel kept for the items revision follows a plan that lands after it was read: the image twin
+/// goes, and the button is offered on at once.
+#[test]
+fn the_kept_blocker_follows_a_plan_that_removes_the_twin() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| png(&r.join("a.png")));
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    assert!(h.get_by_label(REENCODE).accesskit_node().is_disabled());
+    h.state_mut().items.retain(|i| i.key != "a.png");
+    h.state_mut().invalidate_views();
+    h.run();
+    assert!(
+        !h.get_by_label(REENCODE).accesskit_node().is_disabled(),
+        "the panel still shows the blocker of the plan before"
+    );
+}
 /// Review Focus 4: into its own folder, S6 fails the file at plan: a red Failed row, never a silent skip.
 #[test]
 fn reencode_into_its_own_folder_is_a_failed_row() {

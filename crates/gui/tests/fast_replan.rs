@@ -298,29 +298,53 @@ fn partial_lands_before_full() {
 }
 
 /// H14: the stored count of textures changed on disk follows the source check, a landed partial (the flags of sets
-/// outside its scope stay) and the full plan behind it (fresh items, read after the change).
+/// outside its scope stay, those inside it are read again), a reload that clears the items and the full plan behind it.
 #[test]
 fn the_changed_on_disk_count_follows_each_way_items_land() {
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
     assert_eq!(m.changed_on_disk_count(), 0);
-    let p = m.root.clone().unwrap().join("landscape/rock01.png");
-    image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([9u8, 9, 9]))
-        .save(&p)
-        .unwrap();
-    assert_eq!(m.check_sources(), 1);
+    let root = m.root.clone().unwrap();
+    for name in [ROCK, LEAF] {
+        image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([9u8, 9, 9]))
+            .save(root.join(name))
+            .unwrap();
+    }
+    assert_eq!(m.check_sources(), 2);
     let flagged = |m: &AppModel| m.items.iter().filter(|i| i.changed_on_disk).count();
-    assert_eq!((m.changed_on_disk_count(), flagged(&m)), (1, 1));
+    assert_eq!((m.changed_on_disk_count(), flagged(&m)), (2, 2));
     cutout(&mut m, LEAF);
     let (partials, full) = collect(&mut m, 1, 1);
     deliver(&mut m, partials);
     assert_eq!(
         (m.changed_on_disk_count(), flagged(&m)),
         (1, 1),
-        "the flag of a set outside the partial's scope stays"
+        "the partial reads its own set again and keeps the flag of the one outside its scope"
     );
     finish(&mut m, full);
     assert_eq!((m.changed_on_disk_count(), flagged(&m)), (0, 0));
+    // A reload clears the items, and the count with them, before any plan lands.
+    assert_eq!(m.check_sources(), 0);
+    image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([7u8, 7, 7]))
+        .save(root.join(ROCK))
+        .unwrap();
+    assert_eq!(m.check_sources(), 1);
+    assert_eq!(m.changed_on_disk_count(), 1);
+    m.open_folder(root);
+    assert_eq!((m.items.len(), m.changed_on_disk_count()), (0, 0));
+}
+
+/// H14: a hand edit of `sdc.toml` is counted by the source check's return value but is no texture changed on disk.
+#[test]
+fn a_hand_edited_project_file_is_not_a_changed_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    m.save().unwrap();
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let on_disk = m.project.as_ref().unwrap().text() + "# by another editor\n";
+    std::fs::write(&toml, on_disk).unwrap();
+    assert_eq!(m.check_sources(), 1, "guard: the hand edit is seen");
+    assert_eq!(m.changed_on_disk_count(), 0);
 }
 #[test]
 fn two_partials_in_a_row_keep_both() {
