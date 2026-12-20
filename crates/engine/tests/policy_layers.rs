@@ -563,3 +563,79 @@ fn helper_selectors_read_the_highest_ranked_override_of_each_field() {
         Some(HelperRole::parse("metallic").unwrap())
     );
 }
+
+/// Each config layers its `defaults` and then its sub-type table, the user config before the project's, so a later
+/// source beats an earlier one's sub-type table, and a layering reads the configs without changing them.
+#[test]
+fn config_layers_apply_defaults_then_subtype_table_per_source() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let user: ConfigFile = toml::from_str(
+        "[defaults.mips]\nlevels = 2\n[defaults]\nformat = \"bc3\"\n[subtypes.diffuse]\nformat = \"bc3\"\n",
+    )
+    .unwrap();
+    let project: ConfigFile = toml::from_str(
+        "[defaults]\nformat = \"bc1\"\n[subtypes.diffuse.mips]\nlevels = 1\n[subtypes.normal]\nformat = \"bc5\"\n",
+    )
+    .unwrap();
+    let (user_before, project_before) = (user.clone(), project.clone());
+    let allow = BTreeSet::new();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: Some(&user),
+        project_config: Some(&project),
+        overrides: &[],
+        accept: AcceptSuggestions::None,
+        allow: &allow,
+        files: &NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let a = analyse(&img, &RGB8);
+    let f = input("textures/a/x.png");
+    let set = TextureSet {
+        key: "x".into(),
+        members: vec![0],
+        suffixes: BTreeSet::new(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let facts = FileFacts {
+        input: &f,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &a,
+        info: &RGB8,
+    };
+    let first = layered_profile(&ctx, &facts, Subtype::Diffuse).unwrap();
+    let (p, prov) = &first;
+    assert_eq!(
+        p.format,
+        Format::Bc1,
+        "the project's defaults come after the user's table"
+    );
+    assert_eq!(prov["format"], Provenance::ProjectConfig);
+    assert_eq!(
+        p.mips.levels,
+        MipLevels::Count(1),
+        "the project's table beats the user's defaults"
+    );
+    assert_eq!(prov["mips.levels"], Provenance::ProjectConfig);
+    let normal = layered_profile(&ctx, &facts, Subtype::Normal).unwrap();
+    assert_eq!(
+        normal.0.format,
+        Format::Bc5,
+        "only the named sub-type's table applies"
+    );
+    assert_eq!(normal.0.mips.levels, MipLevels::Count(2));
+    assert_eq!(normal.1["mips.levels"], Provenance::UserConfig);
+    assert_eq!(
+        layered_profile(&ctx, &facts, Subtype::Diffuse).unwrap(),
+        first
+    );
+    assert_eq!((user, project), (user_before, project_before));
+}

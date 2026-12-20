@@ -101,6 +101,8 @@ const PATCH_CALLS: u64 = 20_000;
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
 // Measured 2026-12-20 on the helper selector test (8 overrides): 7 calls a file; 13 before E-H18. 7 * 1.10 = 8.
 const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 8;
+// Measured 2026-12-20 on the config-tables test: 212 calls a file; 286 before E-H19. 212 * 1.10 = 234.
+const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 234;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -533,6 +535,30 @@ fn policy_ctx<'a>(
     }
 }
 
+/// The source info, analysis and set of an opaque 8-bit RGB file, for a `FileFacts`.
+fn facts_parts() -> (
+    engine::image::SourceInfo,
+    engine::analyse::Analysis,
+    engine::group::TextureSet,
+) {
+    let img = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let info = engine::image::SourceInfo {
+        bit_depth: 8,
+        channels: 3,
+        has_alpha: false,
+        is_float: false,
+        stored_half: false,
+    };
+    let set = engine::group::TextureSet {
+        key: "x".into(),
+        members: vec![0],
+        suffixes: Default::default(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    (info, engine::analyse::analyse(&img, &info), set)
+}
+
 /// The four `helper.*` selectors of a file are read from one ranked list of the overrides, not one list each (hot-path
 /// sweep E-H18). Eight overrides of one field, so the other three fields' reads cost only the ranking.
 #[test]
@@ -574,22 +600,7 @@ fn a_profile_layering_ranks_the_overrides_once() {
     let (reg, overrides, input) = policy_ctx_fixture("format", "bc7", 8);
     let allow = std::collections::BTreeSet::new();
     let ctx = policy_ctx(&reg, &overrides, None, &allow);
-    let img = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
-    let info = engine::image::SourceInfo {
-        bit_depth: 8,
-        channels: 3,
-        has_alpha: false,
-        is_float: false,
-        stored_half: false,
-    };
-    let analysis = engine::analyse::analyse(&img, &info);
-    let set = engine::group::TextureSet {
-        key: "x".into(),
-        members: vec![0],
-        suffixes: Default::default(),
-        shared_skin: false,
-        shares: vec![],
-    };
+    let (info, analysis, set) = facts_parts();
     let facts = FileFacts {
         input: &input,
         suffix: None,
@@ -603,4 +614,45 @@ fn a_profile_layering_ranks_the_overrides_once() {
     assert_eq!(p.format, engine::config::Format::Bc7);
     let lists = engine::visits::get(engine::visits::Row::RankedLists) - lists;
     assert_eq!(lists, 1);
+}
+
+/// A profile layering reads the preset chain's and the configs' tables by reference: the clones of their JSON values
+/// are the bulk of its allocations (hot-path sweep E-H19). The project config has a defaults table and a sub-type table.
+#[test]
+fn a_profile_layering_does_not_clone_the_config_tables() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("format", "bc1", 1);
+    let project: engine::presets::ConfigFile = toml::from_str(
+        "[defaults]\nformat = \"bc1\"\n[defaults.mips]\nlevels = 3\nfilter = \"tent\"\n[subtypes.diffuse.mips]\nlevels = 2\n[subtypes.diffuse.alpha]\npolicy = \"remove\"\n",
+    )
+    .unwrap();
+    let allow = std::collections::BTreeSet::new();
+    let ctx = policy_ctx(&reg, &[], Some(&project), &allow);
+    drop(overrides);
+    let (info, analysis, set) = facts_parts();
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    const FILES: u64 = 100;
+    let (mut levels, calls, _) = counted_here(|| {
+        let mut levels = None;
+        for _ in 0..FILES {
+            let (p, _) = layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+            levels = Some(p.mips.levels);
+        }
+        levels
+    });
+    assert_eq!(levels.take(), Some(engine::config::MipLevels::Count(2)));
+    let per = calls / FILES;
+    eprintln!("layered_profile of one diffuse file: {per} allocation calls");
+    assert!(
+        (1..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&per),
+        "{per} allocation calls a file"
+    );
 }

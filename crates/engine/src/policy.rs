@@ -683,10 +683,10 @@ fn alpha_filter_applies(
     }
 }
 
-fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, Value)> {
-    let mut v = vec![(GENERIC, c.defaults.clone())];
+fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, &Value)> {
+    let mut v = vec![(GENERIC, &c.defaults)];
     if let Some(s) = c.subtypes.get(&st) {
-        v.push((SUBTYPE_TABLE, s.clone()));
+        v.push((SUBTYPE_TABLE, s));
     }
     v
 }
@@ -789,14 +789,14 @@ fn layered_profile_with(
     let mut sources = FormatSources::default();
     // `layers_of` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
-    for (i, (source, patch)) in PresetRegistry::layers_of(&chain, st)
+    for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
         .into_iter()
         .enumerate()
     {
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
         // Note NC5: a preset's own table, not the hidden base (`Builtin`).
         sources.preset_layer = matches!(source, Provenance::Preset(_));
-        apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
+        apply(&mut doc, &mut prov, &mut sources, patch, source, reach);
     }
     sources.preset_layer = false;
     for (cfg, source) in [
@@ -809,7 +809,7 @@ fn layered_profile_with(
                     &mut doc,
                     &mut prov,
                     &mut sources,
-                    &patch,
+                    patch,
                     source.clone(),
                     reach,
                 );
