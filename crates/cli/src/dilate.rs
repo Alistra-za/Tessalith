@@ -298,6 +298,12 @@ pub fn on_encode_start(f: impl Fn() + 'static) -> EncodeHook {
     EncodeHook
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-image pixel copies `process` made on this thread.
+    static PIXEL_COPIES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 fn encode_start() {
     #[cfg(test)]
     ENCODE_START.with(|h| {
@@ -387,7 +393,13 @@ fn process(
     encode_start();
     let (kind, what) = kind_of(&stem, reg, a.kind);
 
-    let orig = img.px.clone();
+    // The colour map's valid texels must come back as decoded, not through the linear round trip; the others are
+    // never written by the fill, so work holds them.
+    let orig = (kind == Kind::Srgb).then(|| {
+        #[cfg(test)]
+        PIXEL_COPIES.with(|n| n.set(n.get() + 1));
+        img.px.clone()
+    });
     let mut work = img;
     if kind == Kind::Srgb {
         for p in &mut work.px {
@@ -407,11 +419,12 @@ fn process(
     } else {
         255.0
     };
+    let valid_px = orig.as_deref().unwrap_or(&work.px);
     let code = |v: f32| (v * max).round().clamp(0.0, max) as u16;
     let mut codes = Vec::with_capacity(work.px.len() * info.channels as usize);
     for (i, ok) in valid.iter().enumerate() {
         // masked texels keep their decoded sample (k / max, exact to the code); only filled ones are re-encoded
-        let mut p = if *ok { orig[i] } else { work.px[i] };
+        let mut p = if *ok { valid_px[i] } else { work.px[i] };
         if !ok {
             match kind {
                 Kind::Srgb => {
@@ -547,6 +560,22 @@ mod tests {
             out: Some(root.join("out")),
             overwrite,
             kind: None,
+        }
+    }
+
+    /// Only a colour map (sRGB, converted to linear before the fill) keeps a copy of the decoded pixels, to give its
+    /// valid texels back exactly; a data or normal map reads them from the filled image, which never writes them.
+    #[test]
+    fn only_a_colour_map_copies_the_image() {
+        for (name, copies) in [("foo_p.png", 0), ("foo_n.png", 0), ("foo_d.png", 1)] {
+            let d = tempfile::tempdir().unwrap();
+            let mut a = foo_run(d.path(), false);
+            std::fs::rename(d.path().join("foo_p.png"), d.path().join(name)).unwrap();
+            a.patterns = vec![d.path().join(name).to_string_lossy().into_owned()];
+            PIXEL_COPIES.with(|n| n.set(0));
+            assert_eq!(run(a).unwrap(), 0, "{name}");
+            assert_eq!(PIXEL_COPIES.with(std::cell::Cell::get), copies, "{name}");
+            assert!(d.path().join("out").join(name).exists(), "{name} written");
         }
     }
 
