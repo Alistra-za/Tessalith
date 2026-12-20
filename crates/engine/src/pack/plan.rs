@@ -246,8 +246,8 @@ pub struct PackPlan {
     /// Generated AO maps skipped `GEN-REPLACED` because a pre-packed image's B holds AO (Note CO103); the caller
     /// drops them from their sets, as step 3b does its losers.
     pub gen_replaced: Vec<PathBuf>,
-    /// Backlog T17: (set key, recipe, source, its output) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
-    pub lost: Vec<(String, RecipeKind, PathBuf, PathBuf)>,
+    /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
+    pub lost: Vec<(String, RecipeKind, PathBuf)>,
 }
 
 /// Marks the report of `c` `Failed` with `reason`: pass 2 could not plan it (a load or assembly failure, a panic, or
@@ -1278,14 +1278,11 @@ pub fn plan_packing(
                 report.status = RecipeStatus::Failed;
                 report.reason = Some(format!("source {} could not be read", name(bad)));
                 reports.push(report);
-                out.lost.extend(sources.iter().map(|p| {
-                    (
-                        set.key.clone(),
-                        recipe.kind,
-                        p.clone(),
-                        members[p].output.clone(),
-                    )
-                }));
+                out.lost.extend(
+                    sources
+                        .iter()
+                        .map(|p| (set.key.clone(), recipe.kind, p.clone())),
+                );
                 consumed.extend(sources.iter().cloned());
                 continue;
             }
@@ -1293,14 +1290,11 @@ pub fn plan_packing(
                 report.status = RecipeStatus::Failed;
                 report.reason = Some("cancelled".into());
                 reports.push(report);
-                out.lost.extend(sources.iter().map(|p| {
-                    (
-                        set.key.clone(),
-                        recipe.kind,
-                        p.clone(),
-                        members[p].output.clone(),
-                    )
-                }));
+                out.lost.extend(
+                    sources
+                        .iter()
+                        .map(|p| (set.key.clone(), recipe.kind, p.clone())),
+                );
                 consumed.extend(sources.iter().cloned());
                 continue;
             }

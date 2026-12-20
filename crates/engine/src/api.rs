@@ -3826,7 +3826,7 @@ impl Engine {
                     c.job
                         .sources
                         .iter()
-                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone(), PathBuf::new())),
+                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                 );
                 cancelled.push(path);
                 continue;
@@ -3844,7 +3844,7 @@ impl Engine {
                         c.job
                             .sources
                             .iter()
-                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone(), PathBuf::new())),
+                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                     );
                     failed.push(FailedFile {
                         path,
@@ -3860,7 +3860,7 @@ impl Engine {
         let lost: Vec<_> = packed
             .lost
             .iter()
-            .filter_map(|(s, k, p, _)| {
+            .filter_map(|(s, k, p)| {
                 let f = files.iter().find(|f| f.path == *p)?;
                 Some((s.clone(), *k, p.clone(), f.output.clone()))
             })
