@@ -25,13 +25,13 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Meshes view: BA, BT, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB
 - GUI Preview and 3D: N, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB
-- GUI Archives: IL, IM, IN, IQ, IS, NS, NW, PB
+- GUI Archives: IL, IM, IN, IQ, IS, NS, NW, PB, PH
 - modscan: BE, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR
-- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ
+- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, PH
 - lz4f: IJ, LP
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG
-- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO
+- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH
 - pgpsim: AU, CM, GE, IG, IO
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE
 
@@ -3474,3 +3474,9 @@ The owner on 2026-12-17: remove the levels production never uses. Production use
 ## Note PE - the 3.6.0 release (main team, 2026-12-19)
 
 - **PE1 Release commit (3.6.0).** 3.6.0 is a MINOR release (Note DM8): it adds no setting a project must change and drops none. `RELEASED_ENGINE_VERSION` is "3.6.0" and equals the workspace version. No `encode_version` arm moved in 3.6 (Note PB2), so every sub-type stays on its 3.5.0 literal and the pins are strict from here: the next change of bytes or verdict needs a version bump first. CHANGELOG's `## Unreleased` is `## 3.6.0` in release shape (`docs/DOCUMENTATION.md` section 6), and RELEASE-NOTES.md has six bullets and the source line for the `v3.6.0` tree (NM7). The backlog drops its fixed rows. The release tag waits for the owner's word and a passing CI.
+
+## Note PH - Refactor batch D in the NIF-team crates (main team, NIF session agreed 2026-12-19)
+
+- **PH1 Scope.** The NIF session agreed (2026-12-19) that the main team's refactor batch D edits `crates/vfs` and `crates/render3d` for these rows only, on `refactor/d-nif`; no behaviour, output byte or message changes. `vfs/src/pack.rs`: `CreateOptions` derives `Clone` and the GUI's `copy_options` is gone (M13). `render3d`: one `mesh::buffer` serves `mesh.rs` and `replay.rs` (M14); `CbWriter::set_u32_at` had no caller and is deleted (M15); `Scene::write` calls `write_static` and the `SceneFields` writers instead of repeating their constants (M16); the floor and shadow tests share one bundled-CS renderer helper and one shader cache (M29). `nif`'s `as_u32` stays: a parked NIF branch uses it.
+- **PH2 `Scene::write`'s returned names.** It still returns the names it accepted (camera, light and static fields the layout has; never the point or material fields), but no longer in the order the old body pushed them. No caller uses the order; `tests/frame.rs::resolved_fields_write_same_bytes_as_by_name` pins the set and the bytes, point-light fields included.
+- **PH3 Cold caches.** `tests/common::shared_cache` is one shader cache for the tests that only draw. A test that depends on a cold compile (`shadow.rs::a_shadow_flip_reaches_a_draw_whose_edit_is_still_compiling`: a disk hit skips `Pending`) makes its own tempdir.
