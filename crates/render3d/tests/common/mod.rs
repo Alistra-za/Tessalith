@@ -19,12 +19,20 @@ pub fn standin_root() -> PathBuf {
     ))
 }
 
-/// One shader cache for the tests that only draw, so the bundled CS compiles once per run rather than once per
-/// test. A test that needs a cold cache (a `Pending` compile, a cache count) makes its own tempdir. The folder
-/// is never dropped and stays in the temp dir.
+/// One shader cache for the tests that only draw, so the bundled CS compiles once per machine rather than once
+/// per test: a folder under the target's test scratch, one per test binary, kept between runs (the cache writes
+/// atomically and keys its entries). A test that needs a cold cache (a `Pending` compile, a cache count) makes its
+/// own tempdir.
 pub fn shared_cache() -> &'static Path {
-    static CACHE: OnceLock<tempfile::TempDir> = OnceLock::new();
-    CACHE.get_or_init(|| tempfile::tempdir().unwrap()).path()
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("shader-cache")
+            .join(exe.file_stem().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
 }
 
 /// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
