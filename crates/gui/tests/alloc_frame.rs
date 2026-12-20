@@ -970,9 +970,9 @@ fn a_settled_textures_frame_makes_no_pass_over_the_items() {
     }
     let per_frame = (sdc_gui::model::item_scans() - before) / 5;
     eprintln!("settled Textures frame over {REVIEW_ROWS}+ items: {per_frame} items scanned");
-    assert!(
-        per_frame <= TEXTURES_FRAME_SCANS,
-        "a settled Textures frame scanned {per_frame} items, budget {TEXTURES_FRAME_SCANS}"
+    assert_eq!(
+        per_frame, TEXTURES_FRAME_SCANS,
+        "a settled Textures frame scanned items"
     );
 }
 
