@@ -5566,6 +5566,9 @@ fn set_by_key<'a>(sets: &'a [TextureSet], key: &str) -> Option<&'a TextureSet> {
     sets.get(at).filter(|s| s.key == key)
 }
 
+/// The number of sets from which `explicit_shaders` indexes their folded ids.
+const SHADER_INDEX_FROM: usize = 8;
+
 /// Planning step 6a (DECISIONS Note S-shader-1/-2): set key → explicit shader, from `req.set_shaders` then the
 /// `set:` overrides in command-line order (later wins). An id names a set by `sets::set_id`; a command-line id
 /// without `/` also names every set whose key ends in `/<id>`. GUI ids are canonical and match exactly (final
@@ -5590,19 +5593,36 @@ pub(crate) fn explicit_shaders(
     if choices.is_empty() {
         return (out, stale);
     }
-    // Folded set id → its sets, so a choice finds its sets without testing every set.
-    let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
-    for s in sets {
-        visit!(ExplicitShaders, 1);
-        let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
-        by_id.entry(id).or_default().push(s);
-    }
+    // Folded set id → its sets, so a choice finds its sets without testing every set. A short slice (one renamed set,
+    // a fast re-plan's one set) is cheaper to test directly than to index.
+    let by_id = (sets.len() >= SHADER_INDEX_FROM).then(|| {
+        visit!(ShaderBuilds, 1);
+        let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
+        for s in sets {
+            visit!(ExplicitShaders, 1);
+            let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+            by_id.entry(id).or_default().push(s);
+        }
+        by_id
+    });
     for (id, shader, tail_match) in choices {
         visit!(ExplicitShaders, 1);
         let mut hit = false;
-        for s in by_id.get(&crate::sets::fold_id(id)).into_iter().flatten() {
-            out.insert(s.key.clone(), shader);
-            hit = true;
+        let folded = crate::sets::fold_id(id);
+        if let Some(by_id) = &by_id {
+            for s in by_id.get(&folded).into_iter().flatten() {
+                out.insert(s.key.clone(), shader);
+                hit = true;
+            }
+        } else {
+            for s in sets {
+                visit!(ExplicitShaders, 1);
+                let own = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+                if own == folded {
+                    out.insert(s.key.clone(), shader);
+                    hit = true;
+                }
+            }
         }
         if tail_match && !id.contains('/') {
             let tail = format!("/{}", crate::sets::fold_id(id));
@@ -6098,6 +6118,35 @@ mod tests {
         assert_eq!(out[&key("rock/a")], Shader::Eye);
         assert_eq!(out[&key("moss/a")], Shader::Eye);
         assert!(stale.is_empty());
+    }
+
+    /// E-H03 (Note HG2): a shader stored under a Rename's new id names the set it renames. The renamed sets are asked
+    /// one at a time, so no folded-id index is built for them: one index serves the whole call.
+    #[test]
+    fn renamed_sets_borrow_their_shader_without_an_index_each() {
+        let probe = shader_req(&[], &[]);
+        let key = |id: &str| crate::sets::set_key(&probe.output_root, id);
+        let n = 40;
+        let sets: Vec<TextureSet> = (0..n)
+            .map(|i| keyed_set(&key(&format!("g/s{i:02}"))))
+            .collect();
+        let new_ids: Vec<String> = (0..20).map(|i| format!("g/r{i:02}")).collect();
+        let gui: Vec<(&str, Shader)> = new_ids.iter().map(|k| (k.as_str(), Shader::Glow)).collect();
+        let mut req = shader_req(&gui, &[]);
+        req.set_edits = (0..20)
+            .map(|i| crate::sets::SetEdit::Rename {
+                from: format!("g/s{i:02}"),
+                to: format!("g/r{i:02}"),
+            })
+            .collect();
+        crate::visits::reset();
+        let out = pre_edit_shaders(&req, &sets);
+        for i in 0..20 {
+            assert_eq!(out[&key(&format!("g/s{i:02}"))], Shader::Glow, "{i}");
+        }
+        assert!((20..n).all(|i| !out.contains_key(&key(&format!("g/s{i:02}")))));
+        let builds = crate::visits::get(crate::visits::Row::ShaderBuilds);
+        assert_eq!(builds, 1, "one folded-id index for {n} sets and 20 renames");
     }
 
     #[test]

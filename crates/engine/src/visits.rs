@@ -1,47 +1,74 @@
-//! Test hook (`test-hooks` feature only): per-thread counts of the visits the planner's per-file lookups make, so a
-//! test can tell a lookup that grows with the batch from one that does not. A test reads the counts of its own thread,
-//! so it drives each counted function directly (the planner's worker threads count on their own). Without the feature the `visit!` calls compile to nothing.
+//! Test hook (`test-hooks` feature only): counts of the visits the planner's per-file lookups make and of the indexes
+//! it builds, so a test can tell a lookup that grows with the batch from one that does not. Each count is kept per
+//! thread (`get`, for a test that drives one function) and process-wide (`total`, for a test that plans a whole batch
+//! on the planner's worker threads; that test must be the only one of its binary that counts). Without the feature
+//! the `visit!` calls compile to nothing.
 #![cfg(feature = "test-hooks")]
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// One counted lookup of the planner.
+/// One counted lookup or index build of the planner.
 #[derive(Clone, Copy, Debug)]
 pub enum Row {
-    /// `helper::report::reports`: sets examined while finding who shares a file.
+    /// `helper::report::reports`: sets visited while indexing who shares a file.
     ReportShares,
-    /// `api::explicit_shaders`: set and choice pairs examined.
+    /// `helper::report::reports`: sharer indexes built.
+    SharerBuilds,
+    /// `api::explicit_shaders`: sets and choices visited.
     ExplicitShaders,
+    /// `api::explicit_shaders`: folded-id indexes built.
+    ShaderBuilds,
     /// `helper::plan::plan_fills`: jobs examined while choosing a fill's target.
     FillTargets,
-    /// `pack::plan::plan_packing`: files examined while reading a recipe source's explicit read.
+    /// `pack::plan::plan_packing`: files visited while indexing and looking up a recipe source's explicit read.
     PackImages,
+    /// `pack::plan::plan_packing`: image-path indexes built.
+    PackBuilds,
     /// `api::set_by_key`: set keys compared while finding a candidate's set.
     SetLookup,
-    /// `api::join_members`: set keys compared while finding a join's host.
+    /// `group::join_*`: set keys compared while finding a join's host.
     JoinKeys,
-    /// `api::map_members`: skipped-file records examined for a kept DDS.
+    /// `group::join_*`: sortedness checks of the sets.
+    SortChecks,
+    /// `api::map_members`: skipped-file records indexed and looked up for a kept DDS.
     SkippedPaths,
+    /// `api::KeptDds`: kept-DDS indexes built.
+    KeptBuilds,
     /// `also::derive_sets`: jobs and skipped records indexed by set, and sets looked up.
     DerivedKeys,
+    /// `also::derive_sets`: per-set indexes built.
+    DerivedBuilds,
 }
 
+const ROWS: usize = Row::DerivedBuilds as usize + 1;
+
 thread_local! {
-    static COUNTS: [Cell<u64>; 8] = const { [const { Cell::new(0) }; 8] };
+    static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };
 }
+
+static ALL: [AtomicU64; ROWS] = [const { AtomicU64::new(0) }; ROWS];
 
 #[doc(hidden)]
 pub fn add(row: Row, n: u64) {
-    COUNTS.with(|c| c[row as usize].set(c[row as usize].get() + n));
+    HERE.with(|c| c[row as usize].set(c[row as usize].get() + n));
+    ALL[row as usize].fetch_add(n, Ordering::Relaxed);
 }
 
-/// The visits `row` has made on this thread since [`reset`].
+/// The count of `row` on this thread since [`reset`].
 #[doc(hidden)]
 pub fn get(row: Row) -> u64 {
-    COUNTS.with(|c| c[row as usize].get())
+    HERE.with(|c| c[row as usize].get())
 }
 
-/// Zeroes this thread's counts.
+/// The count of `row` on every thread since [`reset`].
+#[doc(hidden)]
+pub fn total(row: Row) -> u64 {
+    ALL[row as usize].load(Ordering::Relaxed)
+}
+
+/// Zeroes this thread's counts and the process-wide ones.
 #[doc(hidden)]
 pub fn reset() {
-    COUNTS.with(|c| c.iter().for_each(|x| x.set(0)));
+    HERE.with(|c| c.iter().for_each(|x| x.set(0)));
+    ALL.iter().for_each(|x| x.store(0, Ordering::Relaxed));
 }
