@@ -743,6 +743,10 @@ pub struct MeshesModel {
     pub pg_reads: u64,
     /// Completed scans so far: a rescan reads the JSON again and drops the cached In game rows (fix F5).
     pub(crate) mods_rev: u64,
+    /// Origin name to the kind of its first exact entry in `mods` (what a row's BSA or game Data chip reads), derived
+    /// and empty origins included. Filled by `set_mods` with `mods_rev` (Note IX); first exact name wins, as the scan
+    /// it replaces did.
+    mod_kinds: HashMap<String, i32>,
     scan_rev: u64,
     /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
     presence: pg_entries::Presence,
@@ -863,6 +867,7 @@ impl MeshesModel {
             pg: None,
             pg_reads: 0,
             mods_rev: 0,
+            mod_kinds: HashMap::new(),
             scan_rev: 0,
             presence: Default::default(),
         }
@@ -1234,26 +1239,43 @@ impl MeshesModel {
         }
     }
 
+    /// Takes `mods` as the list (what `reload` does with the store's): the one place `mods_rev` advances and the
+    /// origin index is rebuilt. Assigning `mods` directly leaves both as they were.
+    pub fn set_mods(&mut self, mods: Vec<ModRow>) {
+        let mut kinds = HashMap::with_capacity(mods.len());
+        for r in &mods {
+            kinds.entry(r.name.clone()).or_insert(r.kind);
+        }
+        self.mod_kinds = kinds;
+        self.mods = mods;
+        self.mods_rev += 1;
+    }
+
+    /// The kind of the first origin named exactly `name` (any origin, as `Store::mods` lists them), for a row's chip.
+    pub fn mod_kind(&self, name: &str) -> Option<i32> {
+        self.mod_kinds.get(name).copied()
+    }
+
     /// Reads the mod list again and the list's rows (on a worker), and keeps the picked mod when it is still there,
     /// holds NIFs and is not PGPatcher-derived. The selected NIF is selected again when it is still listed.
     pub fn reload(&mut self) {
         self.rows_current = false; // the store changed under the rows on hand
         self.presence.clear();
         self.drop_foreign_request();
-        let Some(store) = &self.store else {
+        let Some(read) = self.store.as_ref().map(Store::mods) else {
             return;
         };
-        match store.mods() {
-            Ok(mods) => {
-                self.mods = mods;
-                self.mods_rev += 1;
-            }
+        match read {
+            Ok(mods) => self.set_mods(mods),
             Err(e) => {
                 self.error = Some(db_err(e));
                 self.take_shape_request(); // no rows will be read: a waiting link says so
                 return;
             }
         }
+        let Some(store) = &self.store else {
+            return;
+        };
         self.scan_source = (!self.mods.is_empty())
             .then(|| ScanSource {
                 root: scan_root(store),
@@ -1504,7 +1526,12 @@ impl MeshesModel {
     /// The mod picker's entries after "Any mod": the mods that hold NIFs, in `Store::mods` order. PGPatcher-derived
     /// mods are left out (their meshes show through their source mods).
     pub fn picker_mods(&self) -> impl Iterator<Item = &ModRow> {
-        self.mods.iter().filter(|r| r.nifs > 0 && !r.derived)
+        self.mods.iter().filter(|r| picker_lists(r))
+    }
+
+    /// `picker_mods` as indices into `mods`, for the picker's cached list.
+    pub fn picker_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.mods.len()).filter(|&i| picker_lists(&self.mods[i]))
     }
 
     /// A mod's name, or "" for an id not in `mods`.
@@ -2300,6 +2327,11 @@ pub fn texture_sources_for_test(
     paths: &[(u32, Vec<String>)],
 ) -> Result<HashMap<String, FileSource>, ScanError> {
     texture_sources(store, paths)
+}
+
+/// Whether the mod picker offers `r`: it holds NIFs and is not PGPatcher-derived.
+fn picker_lists(r: &ModRow) -> bool {
+    r.nifs > 0 && !r.derived
 }
 
 /// The skin shape's Auto texture guesses the resolver must be able to find: the RFAOS candidates and the wetness

@@ -2849,3 +2849,422 @@ fn final_wave_reloading_mod_names_updates_the_width() {
         "reload reused the old mod width"
     );
 }
+
+// ---- Hot path: the Meshes frame builds no strings it does not show (hot-path plan, Task 3) ----
+
+use sdc_gui::ui::meshes as meshes_ui;
+
+/// How much `read` grew while `h` drew one more frame.
+fn grown_in_a_frame(h: &mut Harness<'static, MeshesModel>, read: fn() -> usize) -> usize {
+    let before = read();
+    h.step();
+    read() - before
+}
+
+/// H07: a card's winning-mod lines are built when its Details header is open, not for every card every frame; a card
+/// whose slots resolved to nothing still has no header (Note GJ8).
+#[test]
+fn closed_details_format_no_winner_text_and_an_open_one_does() {
+    let slots = || {
+        vec![
+            Some("textures/a.dds"),
+            Some("textures/b.dds"),
+            Some("textures/c.dds"),
+            Some("textures/d.dds"),
+        ]
+    };
+    let mut shapes: Vec<ShapeView> = (0..5)
+        .map(|i| ShapeView {
+            block: 10 + i,
+            name: Some(format!("S{i}").into()),
+            ..shape(slots())
+        })
+        .collect();
+    shapes.push(ShapeView {
+        block: 40,
+        name: Some("Bare".into()),
+        ..shape(vec![Some("textures/gone.dds")])
+    });
+    let mut m = shapes_model(shapes);
+    let found = |origin: &str, n_copies| TexResolution::Found {
+        origin: origin.into(),
+        n_copies,
+    };
+    m.resolved.insert("textures/a.dds".into(), found("A", 2));
+    m.resolved.insert("textures/b.dds".into(), found("B", 1));
+    m.resolved
+        .insert("textures/c.dds".into(), TexResolution::Missing);
+    m.resolved.insert("textures/d.dds".into(), found("D", 1));
+    m.resolved
+        .insert("textures/gone.dds".into(), TexResolution::Missing);
+    let mut h = harness(m);
+    h.run();
+    assert_eq!(
+        h.query_all_by_label_contains("Details of NIF block")
+            .count(),
+        5,
+        "a header for each card with a resolved slot, none for the one without"
+    );
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::winner_texts),
+        0,
+        "closed Details formatted winner lines"
+    );
+    h.get_by_label("Details of NIF block 12").click();
+    h.run();
+    h.get_by_label("→ A (2 copies)");
+    h.get_by_label("→ B");
+    h.get_by_label("→ D");
+    assert!(
+        meshes_ui::winner_texts() >= 3,
+        "an open Details builds its three lines"
+    );
+}
+
+/// H20: while editing, a card with its scanned shape formats no fallback title; one without it gets the title only
+/// ("#– name" and the block type), unchanged.
+#[test]
+fn editing_formats_a_fallback_title_only_for_a_card_that_is_missing() {
+    let (_d, mut m) = scanned();
+    let cache = tempfile::tempdir().unwrap();
+    m.v3.cache_dir = Some(cache.path().to_path_buf());
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    let copy = m.nifs[0].copy_id;
+    m.select_nif(copy);
+    m.open_edit();
+    assert_eq!(m.error, None);
+    let shapes = m.edit.as_ref().expect("an edit session").model.shapes.len();
+    assert!(shapes > 0 && m.edit.as_ref().unwrap().cards.len() == shapes);
+    let mut h = harness(m);
+    h.run_steps(4);
+    assert_eq!(
+        h.query_all_by_label_contains("Select shape #")
+            .filter(|n| n
+                .accesskit_node()
+                .label()
+                .is_some_and(|l| !l.contains("#–")))
+            .count(),
+        shapes,
+        "every card is drawn from its scanned shape"
+    );
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::fallback_texts),
+        0,
+        "cards that are all present formatted a fallback title"
+    );
+    h.state_mut().edit.as_mut().unwrap().cards.clear();
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::fallback_texts),
+        shapes,
+        "one fallback title for each missing card"
+    );
+    h.run();
+    assert_eq!(
+        h.query_all_by_label_contains("Select shape #–").count(),
+        shapes,
+        "each missing card keeps its title-only header"
+    );
+}
+
+/// `n` synthetic mods named `Mod 0000`…, ids from 1000, each with a NIF, after the real ones of `scanned()`.
+fn many_mods(m: &mut MeshesModel, n: usize) {
+    let mut mods = std::mem::take(&mut m.mods);
+    mods.extend((0..n).map(|i| mod_row(1000 + i as i64, &format!("Mod {i:04}"), 1, false)));
+    m.set_mods(mods);
+}
+
+/// The mod rows of the open picker that are drawn.
+fn picker_rows(h: &Harness<'static, MeshesModel>) -> Vec<String> {
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .filter(|l| l.starts_with("Mod "))
+        .map(|l| l.to_string())
+        .collect()
+}
+
+/// H21 (Note GK): 2,000 mods and an empty query fold no name and draw only the rows in view; a typed query folds the
+/// names once, and the frames after it fold none.
+#[test]
+fn an_open_picker_over_2000_mods_folds_nothing_and_draws_only_what_shows() {
+    let (_d, mut m) = scanned();
+    many_mods(&mut m, 2000);
+    let mut h = harness(m);
+    h.run();
+    picker(&h, "Any mod").click();
+    h.run();
+    let drawn = picker_rows(&h);
+    assert!(
+        !drawn.is_empty() && drawn.len() < 60,
+        "{} rows drawn of 2000",
+        drawn.len()
+    );
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::picker_folds),
+        0,
+        "an empty query folded names"
+    );
+    let before = meshes_ui::picker_folds();
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("mod 19");
+    h.run();
+    let typed = meshes_ui::picker_folds() - before;
+    assert!(
+        (2000..=2002).contains(&typed),
+        "a changed query folds every mod's name once, not {typed}"
+    );
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::picker_folds),
+        0,
+        "a settled query folded names again"
+    );
+}
+
+/// H21 (GK3): Enter picks the first match; a row scrolled into view picks its own mod (the list maps row to mod by the
+/// visible range, not by position in the viewport).
+#[test]
+fn a_virtual_picker_picks_the_first_match_on_enter_and_the_row_clicked_after_a_scroll() {
+    let (_d, mut m) = scanned();
+    many_mods(&mut m, 2000);
+    let mut h = harness(m);
+    h.run();
+    picker(&h, "Any mod").click();
+    h.run();
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("MOD 19");
+    h.run();
+    let first = picker_rows(&h);
+    assert_eq!(first.first().map(String::as_str), Some("Mod 0019"));
+    assert!(
+        !first.iter().any(|n| n == "Mod 1019"),
+        "past the first viewport: {first:?}"
+    );
+    h.get_by_role_and_label(Role::Button, "Mod 0019").hover();
+    h.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -150.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: eframe::egui::Modifiers::NONE,
+    });
+    h.run();
+    let later = picker_rows(&h);
+    assert!(
+        !later.iter().any(|n| n == "Mod 0019") && !later.is_empty(),
+        "the list scrolled: {later:?}"
+    );
+    let name = later[later.len() / 2].clone();
+    let want: i64 = 1000 + name["Mod ".len()..].parse::<i64>().unwrap();
+    h.get_by_role_and_label(Role::Button, &name).click();
+    h.run();
+    assert_eq!(h.state().selected_mod, Some(want), "{name}");
+    // Enter: reopened, a fresh box, a typed query.
+    picker(&h, &name).click();
+    h.run();
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("mod 19");
+    h.run();
+    h.key_press(eframe::egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().selected_mod, Some(1019));
+}
+
+/// H21 / D3: a reload advances `mods_rev`, so the picker built before it lists the mods after it: one renamed and one
+/// gone (a list of indices kept across the reload would name the wrong mods).
+#[test]
+fn a_reload_refreshes_the_open_pickers_list() {
+    let (d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    picker(&h, "Any mod").click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, "A");
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    rusqlite::Connection::open(d.path().join("scan.db"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE origin SET name = 'Zed' WHERE name = 'A'; UPDATE origin SET enabled = 0 WHERE name = 'B'",
+        )
+        .unwrap();
+    h.state_mut().reload();
+    wait(h.state_mut());
+    h.run_steps(3);
+    picker(&h, "Any mod").click();
+    h.run();
+    let names: Vec<String> = h.state().mods.iter().map(|r| r.name.clone()).collect();
+    let listed: Vec<String> = h
+        .query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label())
+        .map(|l| l.to_string())
+        .filter(|l| names.contains(l))
+        .collect();
+    assert_eq!(
+        listed,
+        ["Zed"],
+        "the picker kept the list from before the reload"
+    );
+}
+
+/// `mods` as the store lists them: ordinary origins first, the BSAs last.
+fn bsa_last_mods(ordinary: usize, bsas: usize) -> Vec<ModRow> {
+    let plain = (0..ordinary).map(|i| mod_row(i as i64 + 1, &format!("mod{i:04}"), 1, false));
+    let bsa = (0..bsas).map(|i| {
+        let id = (ordinary + i) as i64 + 1;
+        mod_row(id, &format!("bsa{i:03}"), modscan::store::KIND_BSA, false)
+    });
+    plain.chain(bsa).collect()
+}
+
+/// D6: 30 visible rows over 3,000 origins look each origin up once (an index), not by comparing names down the list;
+/// the BSA chip still shows on each.
+#[test]
+fn the_rows_chips_look_each_origin_up_once_over_3000_origins() {
+    let mut m = MeshesModel::empty();
+    m.set_mods(bsa_last_mods(2900, 100));
+    let rows = (0..100).map(|i| {
+        (
+            nif(i + 1, &format!("meshes/r/{i:03}.nif")),
+            format!("bsa{:03}", i % 100),
+        )
+    });
+    m.winners = Arc::new(rows.collect());
+    let mut h = harness(m);
+    h.run();
+    let drawn = h.query_all_by_role_and_label(Role::Label, "BSA").count();
+    assert!(drawn >= 20, "only {drawn} rows with a BSA chip are drawn");
+    let looked = grown_in_a_frame(&mut h, meshes_ui::mod_name_compares);
+    assert!(
+        (1..=drawn.max(30)).contains(&looked),
+        "{looked} name compares for {drawn} drawn rows"
+    );
+}
+
+/// D6: the first exact name wins (even a derived or zero-NIF origin), a name that differs only by case is another
+/// origin, and a plain mod gets no chip; the chip is on its own row.
+#[test]
+fn a_chip_comes_from_the_first_exact_origin_name() {
+    let origin = |id, name: &str, kind, derived, nifs| ModRow {
+        nifs,
+        ..mod_row(id, name, kind, derived)
+    };
+    let mut m = MeshesModel::empty();
+    m.set_mods(vec![
+        origin(1, "Dup", modscan::store::KIND_DATA, true, 0),
+        origin(2, "Dup", modscan::store::KIND_BSA, false, 3),
+        origin(3, "dup", modscan::store::KIND_BSA, false, 3),
+        origin(4, "Plain", 1, false, 3),
+    ]);
+    m.winners = Arc::new(vec![
+        (nif(1, "meshes/p1.nif"), "Dup".to_string()),
+        (nif(2, "meshes/p2.nif"), "dup".to_string()),
+        (nif(3, "meshes/p3.nif"), "Plain".to_string()),
+    ]);
+    let mut h = harness(m);
+    h.run();
+    let row_y =
+        |h: &Harness<'static, MeshesModel>, path: &str| h.get_by_label(path).rect().center().y;
+    let chip_y = |h: &Harness<'static, MeshesModel>, chip: &str| {
+        let all: Vec<_> = h.query_all_by_role_and_label(Role::Label, chip).collect();
+        assert_eq!(all.len(), 1, "{chip}");
+        all[0].rect().center().y
+    };
+    assert!((chip_y(&h, "game Data") - row_y(&h, "meshes/p1.nif")).abs() < 6.0);
+    assert!((chip_y(&h, "BSA") - row_y(&h, "meshes/p2.nif")).abs() < 6.0);
+}
+
+/// D6 / D3: a reload advances `mods_rev` and rebuilds the index, so a chip follows the store's kind.
+#[test]
+fn a_reload_refreshes_the_chip_index() {
+    let (d, m) = scanned();
+    let mut h = harness(m);
+    h.run();
+    assert!(h.query_by_role_and_label(Role::Label, "BSA").is_none());
+    rusqlite::Connection::open(d.path().join("scan.db"))
+        .unwrap()
+        .execute("UPDATE origin SET kind = 4 WHERE name = 'A'", [])
+        .unwrap();
+    h.state_mut().reload();
+    wait(h.state_mut());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Label, "BSA");
+}
+
+/// A harness at 1100 x 800 with 40 rows whose paths are far too long for the Path column.
+fn long_paths_at_1100() -> Harness<'static, MeshesModel> {
+    let mut m = MeshesModel::empty();
+    m.set_mods(vec![mod_row(1, "A", 1, false)]);
+    let rows = (0..40).map(|i| {
+        let path = format!(
+            "meshes/{}rock{i:02}.nif",
+            "a_very_long_folder_name/".repeat(5)
+        );
+        (nif(i + 1, &path), "A".to_string())
+    });
+    m.winners = Arc::new(rows.collect());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1100.0, 800.0))
+        .build_ui_state(
+            |ui, m: &mut MeshesModel| sdc_gui::ui::meshes::show(ui, m),
+            m,
+        );
+    h.run();
+    h
+}
+
+/// The rows' shown texts: every painted galley that ends in `.nif` with an ellipsis in it.
+fn elided_rows(h: &Harness<'static, MeshesModel>) -> Vec<String> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            eframe::egui::Shape::Text(t) => {
+                Some(t.galley.rows.iter().map(|r| r.text()).collect::<String>())
+            }
+            _ => None,
+        })
+        .filter(|t| t.contains('…') && t.ends_with(".nif"))
+        .collect()
+}
+
+/// H22: the fitted text of a visible path is kept by path, width, font and scale; a settled frame fits none.
+#[test]
+fn visible_paths_are_fitted_once_and_again_when_scale_or_fonts_change() {
+    let mut h = long_paths_at_1100();
+    h.step();
+    let shown = elided_rows(&h);
+    assert!(shown.len() >= 20, "{} clipped rows drawn", shown.len());
+    assert_eq!(
+        grown_in_a_frame(&mut h, meshes_ui::path_fits),
+        0,
+        "a settled frame fitted paths"
+    );
+    // The full path stays the name and the hover; the shown text is unchanged by the cache.
+    h.get_by_label_contains("rock00.nif");
+    assert_eq!(elided_rows(&h), shown);
+    let fits = meshes_ui::path_fits();
+    assert!(fits >= shown.len(), "the first frames fitted {fits} paths");
+    // A display scale change refits the labels.
+    h.ctx.set_pixels_per_point(1.5);
+    h.run();
+    assert!(meshes_ui::path_fits() > fits, "a new scale reused the fits");
+    assert_eq!(grown_in_a_frame(&mut h, meshes_ui::path_fits), 0);
+    // So does a change of the font definitions (the one place they are replaced).
+    let at_scale = meshes_ui::path_fits();
+    sdc_gui::fonts::install_system_fonts(&h.ctx).expect("system fonts");
+    h.run();
+    assert!(
+        meshes_ui::path_fits() > at_scale,
+        "new font definitions reused the fits"
+    );
+    assert_eq!(grown_in_a_frame(&mut h, meshes_ui::path_fits), 0);
+}

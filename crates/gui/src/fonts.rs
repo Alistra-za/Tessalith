@@ -99,6 +99,14 @@ pub fn floor_forced(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| v == "embedded")
 }
 
+/// How many times `install_system_fonts` has replaced `ctx`'s font definitions: a cache of text layouts keys on it
+/// (Meshes' fitted path labels), as the definitions change only there. Kept in the context, so another context's
+/// install (a second window, a test harness) does not move it.
+pub fn generation(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp(egui::Id::unique("sdc-fonts-generation")))
+        .unwrap_or(0)
+}
+
 /// Installs this OS's interface fonts (or the embedded floor), then the one system font provider for characters they
 /// lack (CJK, Arabic, …), and pins egui 0.36.2's look in both themes (`look`). The providers are replaced, not added
 /// to, so eframe's own or a second call's never stacks (Note JM). Never fails: the `Result` keeps every
@@ -115,6 +123,8 @@ pub fn install_system_fonts(ctx: &egui::Context) -> Result<FontChoice, std::conv
         system_definitions()
     };
     ctx.set_fonts(defs);
+    let next = generation(ctx) + 1;
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("sdc-fonts-generation"), next));
     ctx.set_font_providers(vec![system_provider()]);
     ctx.all_styles_mut(crate::look::pin_036_style);
     Ok(choice)
