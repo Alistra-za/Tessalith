@@ -302,3 +302,68 @@ fn fills_and_reports_pin_first_match_order() {
         .take(3)
         .all(|j| j.fill.is_none() && j.warnings.is_empty()));
 }
+
+/// The report lists a set's helpers by file name, and equal names keep the set's member order (the sort is stable):
+/// the same name in three folders is told apart by its path.
+#[test]
+fn reports_sort_by_file_name_and_keep_member_order_for_equal_names() {
+    let at = |dir: &str, name: &str| InputFile {
+        path: PathBuf::from(format!("in/{dir}/{name}")),
+        rel: name.into(),
+        game_path: format!("textures/{dir}/{name}"),
+        output: PathBuf::from(format!("out/textures/a/{name}")),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let files = vec![
+        at("b", "x_roughness.png"),
+        at("a", "x_ao.png"),
+        at("a", "x_roughness.png"),
+        at("c", "x_ao.png"),
+        at("d", "x_\u{c9}.png"),
+    ];
+    let set = TextureSet {
+        key: "textures/a/x".into(),
+        members: (0..files.len()).collect(),
+        suffixes: Default::default(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let reg = PresetRegistry::builtin().unwrap();
+    let (overrides, allow) = (vec![], Default::default());
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let plan = FillPlan {
+        candidates: vec![],
+        used: Default::default(),
+        not_used: BTreeMap::new(),
+        skipped_targets: BTreeMap::new(),
+    };
+    let rep = reports(&ctx, std::slice::from_ref(&set), &files, &[], &plan);
+    let order: Vec<String> = rep
+        .iter()
+        .map(|h| h.path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "in/a/x_ao.png",
+            "in/c/x_ao.png",
+            "in/b/x_roughness.png",
+            "in/a/x_roughness.png",
+        ],
+        "the unrecognised x_\u{c9}.png is no helper"
+    );
+}
