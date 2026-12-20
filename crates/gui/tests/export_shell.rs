@@ -6977,3 +6977,59 @@ fn a_long_json_path_stays_inside_the_review_footer() {
         "Also updated ellipsis {row:?} exceeds viewport {right}"
     );
 }
+
+/// The JSON editor, drawn before the click, shows the blocker the click's fresh check finds: its General box, its error
+/// count and Next error follow the refusal at once, not after its cache expires or another input changes.
+#[test]
+fn the_json_editor_shows_the_blocker_the_click_finds() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let (out, target) = (d.path().join("out"), d.path().join("target mod"));
+    let inside = target.join("textures out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    let link = d.path().join("export link");
+    dir_link(&link, &out);
+    support::choose_export(&mut m, link.clone());
+    m.set_target_mod(Some(target.clone())).unwrap();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.header_export_text(), "Export 4 files now", "guard");
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    assert!(
+        h.query_by_label_contains("0 errors, 0 warnings").is_some(),
+        "guard: a clean editor"
+    );
+    assert!(
+        h.get_by_label("Next error").accesskit_node().is_disabled(),
+        "guard"
+    );
+    std::fs::remove_dir(&link).unwrap();
+    dir_link(&link, &inside);
+    h.state_mut().header_export_clicked();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    assert!(
+        h.state().review.is_some(),
+        "the overlap blocker opens Review"
+    );
+    h.run();
+    assert!(
+        h.query_by_label_contains("1 error, 0 warnings").is_some(),
+        "the editor still counts the old blockers"
+    );
+    assert!(
+        h.query_by_label_contains(sdc_gui::model::target_mod::TARGET_IS_EXPORT)
+            .is_some(),
+        "the General box lacks the blocker"
+    );
+    assert!(!h.get_by_label("Next error").accesskit_node().is_disabled());
+}
