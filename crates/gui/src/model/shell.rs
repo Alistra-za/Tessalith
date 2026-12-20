@@ -159,16 +159,26 @@ impl AppModel {
         self.row_reveal_with(r, &mut |p| p.is_file())
     }
 
-    /// [`Self::row_reveal_target`] with the "is a file" test given (the drawer passes a cached one).
+    /// [`Self::row_reveal_target`] with the "is a file" test given.
     pub fn row_reveal_with(
         &self,
         r: &Row,
         is_file: &mut dyn FnMut(&Path) -> bool,
     ) -> Option<PathBuf> {
-        let output = self.export.outputs.get(&r.job_key).map(PathBuf::from);
+        self.row_reveal_path(r, is_file).map(Path::to_path_buf)
+    }
+
+    /// [`Self::row_reveal_with`] borrowing the path: the drawer asks for every visible row each frame (with a cached
+    /// "is a file") and owns the path only when the row's button is pressed.
+    pub fn row_reveal_path<'a>(
+        &'a self,
+        r: &'a Row,
+        is_file: &mut dyn FnMut(&Path) -> bool,
+    ) -> Option<&'a Path> {
+        let output = self.export.outputs.get(&r.job_key).map(Path::new);
         output
             .filter(|p| is_file(p))
-            .or_else(|| Some(PathBuf::from(&r.path)).filter(|p| is_file(p)))
+            .or_else(|| Some(Path::new(&r.path)).filter(|p| is_file(p)))
     }
 }
 

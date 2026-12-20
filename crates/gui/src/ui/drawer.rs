@@ -481,7 +481,7 @@ fn files(
                     }
                     // The written output once it exists, otherwise the source.
                     let now = Instant::now();
-                    let target = model.row_reveal_with(r, &mut |p| state.stats.is_file(p, now));
+                    let target = model.row_reveal_path(r, &mut |p| state.stats.is_file(p, now));
                     let b = ui.add_enabled(
                         target.is_some(),
                         egui::Button::new("Show in Explorer").small(),
@@ -495,7 +495,7 @@ fn files(
                         }
                     };
                     if b.clicked() {
-                        *reveal = target;
+                        *reveal = target.map(std::path::Path::to_path_buf);
                     }
                 });
             }

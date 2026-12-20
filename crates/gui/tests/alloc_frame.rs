@@ -808,6 +808,61 @@ fn the_shader_popup_counts_every_shader_in_one_pass() {
 // Measured 2026-12-20: 905 calls in one pass, 222,402 one shader at a time. 905 * 1.10 = 996, rounded up to 1,000.
 const SHADER_COUNT_CALLS: u64 = 1_000;
 
+/// H23 (Note PJ3): the Files drawer chooses what Show in Explorer reveals for every visible row each frame, and owns a
+/// path only when the button is pressed.
+#[test]
+fn the_files_drawer_chooses_its_reveal_target_without_owning_a_path() {
+    use sdc_gui::model::export::{Row, RowState};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::opened(tmp.path());
+    let rows: Vec<Row> = (0..20)
+        .map(|i| Row {
+            job_key: format!("out/{i}.dds"),
+            path: format!("src/{i}.png"),
+            state: RowState::Queued,
+            warnings: vec![],
+        })
+        .collect();
+    for r in &rows {
+        m.export
+            .outputs
+            .insert(r.job_key.clone(), format!("export/{}", r.job_key));
+    }
+    // The recorded output is absent and the source is there, as for a file not written yet.
+    let (owned, before, _) = counted(|| {
+        rows.iter()
+            .map(|r| m.row_reveal_with(r, &mut |p| p.starts_with("src")))
+            .collect::<Vec<_>>()
+    });
+    let (borrowed, calls, _) = counted(|| {
+        rows.iter()
+            .map(|r| {
+                m.row_reveal_path(r, &mut |p| p.starts_with("src"))
+                    .is_some()
+            })
+            .collect::<Vec<_>>()
+    });
+    eprintln!("20 Files rows: owned paths {before} calls, borrowed {calls}");
+    assert!(owned
+        .iter()
+        .all(|t| t.as_deref().is_some_and(|p| p.starts_with("src"))));
+    assert!(borrowed.iter().all(|b| *b));
+    assert!(
+        m.export.outputs.contains_key(&rows[0].job_key),
+        "the recorded output is missing"
+    );
+    assert!(
+        before >= 20,
+        "the owned paths no longer allocate, so this measures nothing: {before} calls"
+    );
+    // The one call is the list of answers the test collects.
+    assert!(
+        calls <= 1,
+        "choosing the targets made {calls} allocation calls"
+    );
+}
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 
