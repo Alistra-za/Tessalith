@@ -1910,3 +1910,40 @@ fn a_bulk_type_pick_does_not_follow_the_selection_into_another_folder() {
         Some("Choose a type")
     );
 }
+
+/// Note FC10 (G-H11): the type offered to every selected texture is kept with the cached view, which a changed target
+/// rebuilds: a pick the new target does not offer shows no pick and leaves Apply off.
+#[test]
+fn a_bulk_type_pick_goes_when_the_target_stops_offering_it() {
+    use engine::policy::offered_for;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = nine_waiting(d.path());
+    let from = m.target;
+    let (st, to) = Subtype::ALL
+        .iter()
+        .find_map(|&st| {
+            [engine::config::Target::Cs, engine::config::Target::Vanilla]
+                .iter()
+                .find(|&&t| offered_for(from, st, false) && !offered_for(t, st, false))
+                .map(|&t| (st, t))
+        })
+        .expect("a type one target offers and another does not");
+    m.select_all_visible();
+    let mut h = harness(m);
+    h.run();
+    let label = sdc_gui::ui::settings_panel::subtype_label(st);
+    h.get_by_label("Type for 9 textures").click();
+    h.run();
+    h.get_by_label(&label).scroll_to_me();
+    h.run();
+    h.get_by_label(&label).click();
+    h.run();
+    assert!(!h.get_by_label("Apply to 9").accesskit_node().is_disabled());
+    h.state_mut().set_target(to);
+    assert!(h.state_mut().wait_idle(WAIT));
+    h.run();
+    assert!(
+        h.get_by_label("Apply to 9").accesskit_node().is_disabled(),
+        "{label} is not offered under {to:?}, but the pick stayed"
+    );
+}

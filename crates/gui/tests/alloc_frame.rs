@@ -12,7 +12,7 @@ mod manifest;
 mod support;
 
 use eframe::egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -1914,3 +1914,49 @@ fn a_warm_json_editor_frame_with_an_error_on_every_entry_stays_within_its_alloca
 // Measured 2026-12-20, 5 frames: 95,768 calls in each; 906,676 with the errors found by folding ids across them for each
 // entry. 95768 * 1.10 = 105345, rounded up to three figures.
 const JSON_ERRORS_FRAME_CALLS: u64 = 105_400;
+
+/// H11 (Note PM2): with a type picked, a settled bulk frame still asks no texture which types it is offered and copies no
+/// key list: the answer is kept with the cached view and the pick is compared with the selection in place.
+#[test]
+fn a_settled_bulk_frame_with_a_picked_type_looks_no_texture_up_and_copies_no_keys() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), CARD_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    let n = m.selected_undecided().len();
+    assert!(n >= CARD_KEYS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    h.get_by_label(&format!("Type for {n} textures")).click();
+    h.run();
+    h.get_by_label("Height (parallax)").scroll_to_me();
+    h.run();
+    h.get_by_label("Height (parallax)").click();
+    h.run();
+    app_harness::quiet(&mut h);
+    assert!(
+        !h.get_by_label(&format!("Apply to {n}"))
+            .accesskit_node()
+            .is_disabled(),
+        "the pick is not stored, so the frames would not measure it"
+    );
+    let before = hot_calls(Hot::ItemLookups);
+    let calls = five_frames(&mut h);
+    let lookups = hot_calls(Hot::ItemLookups) - before;
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("5 bulk frames with a pick over {n} textures: {lookups} lookups, calls {calls:?}");
+    assert!(
+        lookups <= BULK_CARD_LOOKUPS,
+        "{lookups} item lookups in 5 frames"
+    );
+    assert!(
+        largest <= BULK_PICKED_FRAME_CALLS,
+        "a settled bulk frame with a pick made {largest} allocation calls, budget {BULK_PICKED_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 2,767 calls in each (3,180 item lookups in all with the answer asked of each texture every
+// frame, 180 now). 2767 * 1.10 = 3044, rounded up to two significant figures.
+const BULK_PICKED_FRAME_CALLS: u64 = 3_100;

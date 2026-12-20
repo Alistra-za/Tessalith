@@ -94,6 +94,9 @@ pub struct BulkView {
     pub reencode: (Vec<String>, Vec<String>),
     /// `type_card_split`: the selected textures the type card asks about, and the count of typed ones beside them.
     pub undecided: (Vec<String>, usize),
+    /// The types every one of those textures is offered (`complex_grass` depends on the texture, so each is asked),
+    /// kept with the view so a settled frame asks no texture again; the view's inputs cover the target and the items.
+    pub offered_to_all: Vec<Subtype>,
     /// `likely::likely_types` over the textures the type card asks about (Task 11).
     pub likely: Vec<(Subtype, String)>,
     /// The header summaries and marks of the groups the panel draws, in panel order (`bulk_summary`); empty when no
@@ -2138,6 +2141,15 @@ impl AppModel {
         let reencode = self.reencode_split(&keys);
         let undecided = self.type_card_split();
         let likely = super::likely::likely_types(self, &undecided.0);
+        let offered_to_all: Vec<Subtype> = if undecided.0.is_empty() {
+            vec![]
+        } else {
+            crate::ui::settings_panel::offered_groups(self.target, true)
+                .into_iter()
+                .flat_map(|(_, ms)| ms)
+                .filter(|st| undecided.0.iter().all(|k| self.type_offered_to(k, *st)))
+                .collect()
+        };
         let job = self.bulk_job(&keys);
         // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
         let locked = locked_items(self);
@@ -2180,6 +2192,7 @@ impl AppModel {
             chips,
             reencode,
             undecided,
+            offered_to_all,
             likely,
             groups,
         });
