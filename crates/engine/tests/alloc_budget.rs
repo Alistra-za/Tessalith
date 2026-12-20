@@ -289,7 +289,7 @@ fn a_kept_dds_reference_is_read_by_its_header() {
 }
 
 /// A texture that grows on one axis only is not copied for the axis that keeps its size: 255 x 512 becomes 256 x 512
-/// (diffuse, alpha-weighted), so the vertical pass had cloned the image twice, once per colour variant.
+/// (diffuse, alpha-weighted), and 512 x 255 likewise: the unchanged axis costs no copy of the image.
 #[test]
 fn growing_one_axis_does_not_copy_the_other() {
     use engine::config::{AlphaPolicy, Subtype, Target};
@@ -325,7 +325,7 @@ fn growing_one_axis_does_not_copy_the_other() {
     }
 }
 
-/// The curl check of a normal map keeps three slope rows live, not one per row: a 256 x 256 map made 256 vectors.
+/// The curl check of a normal map allocates its three slope rows once, not one vector per row.
 #[test]
 fn the_curl_check_reuses_three_slope_rows() {
     use engine::image::Rgba32F;
@@ -394,7 +394,7 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert_eq!(without, 0);
 }
 
-/// A plan with no explicit packed output path reads no recipe's file headers in the output prepass; one explicit
+/// A plan with no explicit packed output path reads no recipe source's file header in the output prepass; one explicit
 /// path still brings the full prepass back (every recipe is compared against it, DECISIONS AF7).
 #[test]
 fn the_packed_output_prepass_runs_only_for_an_explicit_path() {

@@ -1066,7 +1066,7 @@ mod tests {
     }
 
     /// With `--subtype` and `--alpha-policy` both given nothing infers, so the mip-0 level is not decoded; with either
-    /// one missing it is, and inference reads the same alpha as before.
+    /// one missing it is.
     #[test]
     fn mip0_is_decoded_only_when_an_inference_reads_it() {
         use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
@@ -1140,7 +1140,7 @@ mod tests {
         events
     }
 
-    /// JSON mode retains no event and writes exactly the bytes the former tee (collector plus JSON lines) wrote;
+    /// JSON mode retains no event and writes exactly the bytes a tee of the collector and the JSON lines writes;
     /// text mode collects the events in emission order for the report.
     #[test]
     fn json_inspect_streams_without_keeping_events() {
@@ -1170,7 +1170,7 @@ mod tests {
         feed(inspect_inner(true, &kept, Buf(Arc::clone(&out))));
         assert_eq!(kept.take().len(), 0, "JSON mode kept its events");
         let new_bytes = out.lock().unwrap().clone();
-        assert_eq!(new_bytes, old.0, "JSON bytes differ from the former tee");
+        assert_eq!(new_bytes, old.0, "JSON bytes differ from the tee's");
         let text = String::from_utf8(new_bytes).unwrap();
         assert_eq!(text.lines().count(), events.len());
         assert!(text.ends_with('\n') && !text.contains('\r'));
@@ -1211,8 +1211,7 @@ mod tests {
         assert_eq!(strip_root("/any/path", "").as_deref(), Some("any/path"));
     }
 
-    /// 10,000 events' worth of one-path strings under a 60-character ASCII root lower-case nothing: the old loop
-    /// lower-cased a growing prefix once per character (60 times for each path).
+    /// 100 long matching paths and short event strings under a 64-character ASCII root lower-case nothing.
     #[test]
     fn strip_root_lowercases_nothing_for_an_ascii_root() {
         let root = "c:/users/someone/appdata/local/temp/sdc-inspect-abcdef0123456789";
