@@ -1402,16 +1402,25 @@ fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
     }
 }
 
-/// Note PC6: the rebuild holds a data job to no opaque claim either: one texel of its prepared levels below 255 is
-/// encoded, by the export's encode and by the scorer's check alike. Catches `check_opaque` ignoring `data_alpha`.
+/// Note PC6: a data job with varying alpha takes the signed route, and the rebuild encodes that alpha on the levels it
+/// checks (mip 1 and the last) as the export did: its payload is the written one, and differs from the stock one there.
+/// Catches `check_opaque` holding a data job to the opaque claim, and a rebuild on another route.
 #[test]
-fn the_rebuild_does_not_hold_a_data_job_to_the_opaque_claim() {
+fn the_rebuild_of_a_data_job_with_varying_alpha_takes_the_signed_route() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in/textures/a/x.png");
     fs::create_dir_all(input.parent().unwrap()).unwrap();
+    // Squares of 2 x 2 texels, so mip 1 still holds the opposed channels and its own alpha.
     image::RgbaImage::from_fn(64, 64, |x, y| {
-        let k = ((7 * x + 5 * y) % 16) as u8;
-        image::Rgba([20 + 8 * k, 170 - 8 * k, 60, 255])
+        let (x, y) = (x / 2, y / 2);
+        let k = (7 * x + 5 * y) % 16;
+        let a = (40 + (3 * x + 2 * y) % 180) as u8;
+        let [r, g, b] = if (x + 2 * y) % 10 < 5 {
+            [20 + 8 * k, 170 - 8 * k, 60].map(|c| c as u8)
+        } else {
+            [110 + 8 * k, 250 - 8 * k, 150 + 2 * k].map(|c| c as u8)
+        };
+        image::Rgba([r, g, b, a])
     })
     .save(&input)
     .unwrap();
@@ -1422,41 +1431,33 @@ fn the_rebuild_does_not_hold_a_data_job_to_the_opaque_claim() {
         "subtype=generic_data;encoder.effort=max",
     );
     let job = plan.jobs[0].clone();
-    assert!(job.opaque_alpha && job.data_alpha, "both facts");
+    assert!(job.data_alpha && !job.opaque_alpha, "data, no opaque claim");
     assert_eq!(crate::encode::route(&job), Bc7Route::PdmSigned);
     Engine::new()
         .unwrap()
         .run(plan, &reporter(), &CancelToken::default())
         .unwrap();
-    let key = output_key(&out, &job.output);
-    let records = Manifest::at(&out).read().unwrap();
-    let record = output_record(&records, &out, &job.output).unwrap();
-    let mut prep = prepared(&job);
-    let EncoderInput::Ldr(px) = &mut prep.inputs[0] else {
-        panic!("expected LDR")
-    };
-    px[9][3] = 254;
-    let (cancel, rep) = (CancelToken::default(), reporter());
-    let export = crate::pipeline::encode_levels(
-        &prep,
-        &job.profile,
-        crate::encode::route(&job),
-        job.data_alpha,
-        true,
-        &cancel,
-        &rep,
-        &key,
-        None,
-        None,
-    );
-    assert!(export.is_ok(), "the export's encode");
-    let row = score_record(&job, &key, &record.raw, |_| Ok(prep)).row;
+    let score = score_job(&job, &out);
     assert!(
-        !row.to_string().contains("source changed since planning") && row.get("why").is_none(),
-        "{row}"
+        !score.isa_skipped && score.row.get("why").is_none(),
+        "{}",
+        score.row
     );
+    let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
+    let prep = prepared(&job);
+    let last = prep.inputs.len() - 1;
+    for level in [1, last] {
+        let written = &dds.data[dds.levels[level].2.clone()];
+        let signed = encoded(&prep, level, &job.profile, Bc7Route::PdmSigned).unwrap();
+        assert!(signed == written, "level {level}: the export's payload");
+        // The last level is one block of one partition: the routes agree there.
+        let stock = encoded(&prep, level, &job.profile, Bc7Route::Std).unwrap();
+        assert!(
+            (level == last) || stock != written,
+            "level {level}: the fixture tells the routes apart"
+        );
+    }
 }
-
 #[test]
 fn the_self_check_catches_a_wrong_middle_level() {
     let (dir, jobs) = fixture(true);

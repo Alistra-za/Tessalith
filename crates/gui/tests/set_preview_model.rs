@@ -3210,17 +3210,28 @@ fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
         m.set_field(RM, field, json!(value));
     }
     assert!(m.wait_idle(Duration::from_secs(60)));
-    let shown = |m: &AppModel| {
+    // One encoder for all three observations: its member has to follow each edit, as the app's does.
+    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut shown = |m: &AppModel| {
         let job = m.item(RM).unwrap().job.clone().unwrap();
         let (v, e) = rock_named(m, "test/wall");
-        let mut enc = Encoder::new(DEFAULT_CAP);
         enc.sync(m, member_slots(m, &v, Some(&e)), Instant::now(), true);
         settle(&mut enc, m);
         let st = &enc.members[&SlotKind::Rmaos].state;
         let EncState::Fresh(out) = st else {
             panic!("{st:?}")
         };
-        (route(&job), engine::dds::read_dds(&out.dds).unwrap().data)
+        let dds = engine::dds::read_dds(&out.dds).unwrap();
+        // The engine's own preview of the same job writes the same top level.
+        let preview = engine::session::Session::new()
+            .unwrap()
+            .preview(&job, u32::MAX, &engine::api::CancelToken::default())
+            .unwrap();
+        assert!(
+            dds.data[dds.levels[0].2.clone()] == preview.levels[0][..],
+            "the member shows the engine's preview"
+        );
+        (route(&job), dds.data)
     };
     let (r0, data) = shown(&m);
     assert_eq!(r0, Bc7Route::PdmSigned, "data");
