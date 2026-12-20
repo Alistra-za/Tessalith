@@ -895,6 +895,7 @@ fn a_float_format_for_the_whole_batch_under_vanilla_exits_2_before_work() {
     for format in ["bc6h_uf16", "rgba16f"] {
         let o = fx.convert(&["--target", "vanilla", "--set", &format!("format={format}")]);
         assert_eq!(code(&o), 2, "{format}: {}", text(&o.stderr));
+        assert!(o.stdout.is_empty(), "{format}: work began");
         assert!(
             text(&o.stderr).contains(&format!(
                 "--set format=\"{format}\" is unavailable for the whole batch under Vanilla"

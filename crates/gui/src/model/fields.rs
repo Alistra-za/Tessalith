@@ -680,7 +680,7 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
 /// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out, the uncompressed colour
 /// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
-/// a `data` alpha is kept, and no BC3 where the alpha is gone, unless BC1 cannot be picked in its place. A colour type
+/// a `data` alpha is kept, and no BC3 where the alpha is gone. A colour type
 /// gets no format of one or two channels (Note PA5). The current format stays listed. An offer, not a validity rule: the write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
