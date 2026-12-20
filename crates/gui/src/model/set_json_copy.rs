@@ -2,7 +2,7 @@
 //! target would take (skips, with their reasons) and the one-step apply. Identity (matches, slot commands, rename,
 //! PGPatcher locks, EDIDs, XPMF names and paths) and every control never copy, and a copy never
 //! creates a block. No egui types.
-use super::bulk::{Change, MenuAction, MenuEntry};
+use super::bulk::{report_with, Change, MenuAction, MenuEntry};
 use super::cs_pbr::{
     mato_synced, pgp_to_cs, Kind, GLINT_FIELDS, MATO_FIELDS, PGP_MAP, TXST_FIELDS,
 };
@@ -21,7 +21,6 @@ use crate::sets_doc::SetEntry;
 use crate::ui::pgp_fields::edit_key;
 use engine::sets::same_id;
 use serde_json::Value;
-use std::fmt::Write as _;
 
 /// The six places a set keeps JSON settings, in the dialog's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -96,26 +95,6 @@ pub struct JsonClip {
 /// The rows a dialog has ticked, in order: the one conversion at the Apply boundary.
 pub fn ticked(rows: &[(JsonRow, bool)]) -> Vec<JsonRow> {
     rows.iter().filter(|r| r.1).map(|r| r.0.clone()).collect()
-}
-
-/// W15: one report line for a row: how many targets took it and, per reason, how many skipped it.
-fn copy_report(label: &str, plan: &[(String, Change)]) -> String {
-    let n = plan.len();
-    let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
-    let mut skipped: Vec<(&str, usize)> = vec![];
-    for (_, c) in plan {
-        if let Change::Skip(r) = c {
-            match skipped.iter_mut().find(|e| e.0 == r.as_str()) {
-                Some(e) => e.1 += 1,
-                None => skipped.push((r.as_str(), 1)),
-            }
-        }
-    }
-    let mut s = format!("{label}: written to {written} of {n}");
-    for (r, k) in skipped {
-        let _ = write!(s, "; skipped on {k} of {n}: {r}");
-    }
-    s
 }
 
 /// Whether `row` turns a feature switch (or the Foliage subsurface switch) on: the only rows `feature_clash` checks.
@@ -760,7 +739,11 @@ impl AppModel {
             .zip(&plan)
             .map(|(r, p)| {
                 (
-                    copy_report(&format!("{}: {}", r.group.heading(), r.label), p),
+                    report_with(
+                        &format!("{}: {}", r.group.heading(), r.label),
+                        p,
+                        "skipped on",
+                    ),
                     p.iter().any(|(_, c)| matches!(c, Change::Skip(_))),
                 )
             })
@@ -791,5 +774,34 @@ impl AppModel {
         // The replan the writes start rewrites the status line from its counts; a note stays in front of them.
         self.status_line.clone_from(&summary);
         self.status_note = Some(summary);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> Vec<(String, Change)> {
+        let skip = |k: &str, why: &str| (k.to_string(), Change::Skip(why.to_string()));
+        vec![
+            ("a".to_string(), Change::Write),
+            skip("b", "x"),
+            skip("c", "y"),
+            ("d".to_string(), Change::Write),
+            skip("e", "x"),
+        ]
+    }
+
+    /// Note FB3 (G-C01): the reason counts come first-seen first, and the word before them is the report's own.
+    #[test]
+    fn the_report_counts_each_reason_once_in_first_seen_order() {
+        assert_eq!(
+            report_with("Row", &plan(), "skipped on"),
+            "Row: written to 2 of 5; skipped on 2 of 5: x; skipped on 1 of 5: y"
+        );
+        assert_eq!(
+            report_with("Row", &[], "skipped on"),
+            "Row: written to 0 of 0"
+        );
     }
 }

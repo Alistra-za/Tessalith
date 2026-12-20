@@ -1344,6 +1344,11 @@ fn projected(
 
 /// "Format: written to 9 of 12; locked on 3 of 12: BC1 only".
 fn report(label: &str, plan: &[(String, Change)]) -> String {
+    report_with(label, plan, "locked on")
+}
+
+/// `report` with `skipped` as the word before a reason's count: Copy settings says "skipped on".
+pub(super) fn report_with(label: &str, plan: &[(String, Change)], skip_word: &str) -> String {
     let n = plan.len();
     let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
     let mut skipped: Vec<(&str, usize)> = vec![];
@@ -1357,7 +1362,7 @@ fn report(label: &str, plan: &[(String, Change)]) -> String {
     }
     let mut s = format!("{label}: written to {written} of {n}");
     for (r, k) in skipped {
-        let _ = write!(s, "; locked on {k} of {n}: {r}");
+        let _ = write!(s, "; {skip_word} {k} of {n}: {r}");
     }
     s
 }
@@ -1521,7 +1526,7 @@ impl AppModel {
     }
 
     /// Note NS9: write the Effort rung `rung` on every texture of `keys` whose format has it, each in its own field,
-    /// as one step "Change Effort on {n} textures"; the report is `report("Effort", ..)`.
+    /// as one step "Change Effort on {n} textures".
     pub fn apply_bulk_effort(&mut self, keys: &[String], rung: &str) {
         if !self.toml_writable() {
             return;
@@ -2859,5 +2864,31 @@ impl AppModel {
             self.status_line.clone_from(&e);
             self.messages.notify(super::messages::Severity::Warning, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> Vec<(String, Change)> {
+        let skip = |k: &str, why: &str| (k.to_string(), Change::Skip(why.to_string()));
+        vec![
+            ("a".to_string(), Change::Write),
+            skip("b", "x"),
+            skip("c", "y"),
+            ("d".to_string(), Change::Write),
+            skip("e", "x"),
+        ]
+    }
+
+    /// Note FB3 (G-C01): the reason counts come first-seen first, and the word before them is the report's own.
+    #[test]
+    fn the_report_counts_each_reason_once_in_first_seen_order() {
+        assert_eq!(
+            report("Row", &plan()),
+            "Row: written to 2 of 5; locked on 2 of 5: x; locked on 1 of 5: y"
+        );
+        assert_eq!(report("Row", &[]), "Row: written to 0 of 0");
     }
 }
