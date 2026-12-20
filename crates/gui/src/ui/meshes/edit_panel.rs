@@ -740,10 +740,15 @@ fn apply(m: &mut MeshesModel, mut act: Act) {
         });
     }
     // the typed path first: the click that ended the typing came after it; then Note IW: every push, in widget order
-    let mut pushed = false;
-    for (ops, merge) in act.path.into_iter().chain(act.pushes) {
-        m.edit_push(ops, merge);
-        pushed = true;
+    // One guarded call: a save retry between two pushes could finish a project switch and land the second on the
+    // destination's draft.
+    let pushed = act.path.is_some() || !act.pushes.is_empty();
+    if pushed {
+        m.edit_with(|e| {
+            for (ops, merge) in act.path.into_iter().chain(act.pushes) {
+                e.push(ops, merge);
+            }
+        });
     }
     if let (true, Some(e)) = (pushed, &mut m.edit) {
         e.notice = act.notice;

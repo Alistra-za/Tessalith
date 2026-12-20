@@ -4796,6 +4796,29 @@ fn two_edits_in_one_frame_both_apply() {
     h.get_by_role_and_label(AkRole::Button, &clear)
         .scroll_to_me();
     h.run_steps(3);
+    gloss_and_fix_in_one_frame(&mut h, &clear);
+    let m = h.state();
+    let at_gloss = |o: &Op| {
+        matches!(
+            o,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
+        )
+    };
+    let at_clear = |o: &Op| {
+        matches!(
+            o,
+            Op::SetBits { field: Field::Slsf1, mask, value: 0, .. } if *mask & (1 << 21) != 0
+        )
+    };
+    let all = ops(m);
+    let (g, c) = (all.iter().position(at_gloss), all.iter().position(at_clear));
+    assert!(g.is_some() && c.is_some(), "both edits are kept: {all:?}");
+    assert!(g < c, "widget order: Glossiness, then the Fix: {all:?}");
+    assert!(!m.edit.as_ref().unwrap().doc.has_conflicts());
+}
+
+/// Types 77.5 into the focused-able Glossiness field and presses the flag Fix `clear`, all in one frame.
+fn gloss_and_fix_in_one_frame(h: &mut Harness<'static, MeshesModel>, clear: &str) {
     h.get_by_label("Glossiness").focus();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -4803,7 +4826,7 @@ fn two_edits_in_one_frame_both_apply() {
     // `Harness::step` runs one frame per queued event, so the events go straight into the frame's input: the typed
     // value commits on Enter in the frame the Fix is pressed (a pointer press would end the typing first).
     let (target_node, target_tree) = h
-        .get_by_role_and_label(AkRole::Button, &clear)
+        .get_by_role_and_label(AkRole::Button, clear)
         .accesskit_node()
         .locate();
     h.input_mut().events.extend([
@@ -4824,21 +4847,70 @@ fn two_edits_in_one_frame_both_apply() {
     ]);
     h.step();
     h.run_steps(4);
-    let m = h.state();
+}
+
+/// Note IW: a save retry by the frame's first edit finishes a waiting project switch; the frame's second edit still
+/// lands on the original draft, not on the destination's.
+#[test]
+fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
+    let (d, mut m, p) = saved_in_p();
+    let q = project_folder(&d, "q");
+    let moved = d.path().join("moved");
+    std::fs::rename(&p, &moved).unwrap();
+    let blocker = d.path().join("nif-edits");
+    std::fs::write(&blocker, b"no fallback here").unwrap();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let e = m.edit.as_ref().unwrap();
+    let f1 = e.model.lighting[&shader].lighting.slsf1;
+    assert_eq!(f1 & (1 << 21), 0, "precondition: the skin tint flag is off");
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetBits {
+            at,
+            field: Field::Slsf1,
+            mask: 1 << 21,
+            value: 1 << 21,
+            base: f1,
+        }],
+        None,
+    );
+    m.set_project_root(Some(&q));
+    std::fs::rename(moved, &p).unwrap();
+    std::fs::remove_file(blocker).unwrap();
+    let mut h = view(m);
+    h.run_steps(3);
+    let clear = format!("Clear the flag: {SKIN_TINT} (Shader flags 1)");
+    h.get_by_role_and_label(AkRole::Button, &clear)
+        .scroll_to_me();
+    h.run_steps(3);
+    assert_eq!(h.state().edit.as_ref().unwrap().draft_path, draft(&p));
+    gloss_and_fix_in_one_frame(&mut h, &clear);
+    let in_p = load(&draft(&p)).unwrap().unwrap().ops;
     assert!(
-        ops(m).iter().any(|o| matches!(
-            o,
-            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
+        in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetBits {
+                field: Field::Slsf1,
+                value: 0,
+                ..
+            }
         )),
-        "the typed value is kept: {:?}",
-        ops(m)
+        "the Fix reached the original draft: {in_p:?}"
     );
     assert!(
-        ops(m).iter().any(|o| matches!(
-            o,
-            Op::SetBits { field: Field::Slsf1, mask, value: 0, .. } if *mask & (1 << 21) != 0
+        in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
         )),
-        "the flag's Fix is kept: {:?}",
+        "the typed value reached the original draft: {in_p:?}"
+    );
+    // the destination's session is open (the switch finished) and holds none of the frame's edits
+    let m = h.state();
+    assert_eq!(m.edit.as_ref().unwrap().draft_path, draft(&q));
+    assert!(
+        ops(m).is_empty(),
+        "the destination stays untouched: {:?}",
         ops(m)
     );
 }
