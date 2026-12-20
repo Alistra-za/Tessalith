@@ -26,8 +26,10 @@ pub enum SkinPick {
 /// The renderer key of a project pick: never a game path, so it cannot take the mod list copy's cache entry.
 pub const PROJECT_KEY: &str = "project:";
 
-/// Project DDS files listed at most.
-const PROJECT_LIMIT: usize = 20_000;
+/// Project DDS files listed at most; a longer list from `project_textures` means the walk was cut (Note IW6, R2).
+// shortcut: the first 20,000 found in directory order, not searched past that; upgrade by filtering during the walk if
+// a project outgrows it.
+pub const PROJECT_LIMIT: usize = 20_000;
 
 /// The shapes that get the card: Lighting shapes of type 4 or 5.
 pub fn has_skin_card(shader_kind: i32, shader_type: Option<u32>) -> bool {
@@ -135,15 +137,24 @@ impl MeshesModel {
     }
 
     /// Every DDS under the Textures export folder, `/`-separated paths under it, sorted (empty without a folder).
+    /// At most `PROJECT_LIMIT + 1` names: one past the limit means the walk was cut (`project_cut_hint`).
     pub fn project_textures(&self) -> Vec<String> {
         self.nif_export_root
             .as_deref()
-            .map(dds_under)
+            .map(|r| dds_under(r, PROJECT_LIMIT))
             .unwrap_or_default()
     }
 }
 
-fn dds_under(root: &Path) -> Vec<String> {
+/// The hint for a project list of `len` names: it was cut when it holds more than `PROJECT_LIMIT`.
+pub fn project_cut_hint(len: usize) -> Option<&'static str> {
+    (len > PROJECT_LIMIT).then_some(
+        "Only the first 20,000 files are listed; the rest of the folder is not searched.",
+    )
+}
+
+#[doc(hidden)]
+pub fn dds_under(root: &Path, limit: usize) -> Vec<String> {
     let mut out = vec![];
     let mut dirs = vec![root.to_path_buf()];
     while let Some(d) = dirs.pop() {
@@ -160,7 +171,8 @@ fn dds_under(root: &Path) -> Vec<String> {
                 if let Ok(rel) = path.strip_prefix(root) {
                     out.push(rel.to_string_lossy().replace('\\', "/"));
                 }
-                if out.len() == PROJECT_LIMIT {
+                // One past the limit tells the caller the walk was cut.
+                if out.len() > limit {
                     dirs.clear();
                     break;
                 }

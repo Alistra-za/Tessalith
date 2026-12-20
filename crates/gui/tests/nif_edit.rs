@@ -17726,6 +17726,50 @@ fn texture_slots_are_numbered_from_one_with_the_nif_index_on_hover() {
     h.get_by_label_contains("NIF texture index 0");
 }
 
+/// Note IW6: the edit Browse list follows the scan, not only the filter text: a texture a completed rescan found is
+/// listed when the popup is opened again with the same (empty) filter.
+#[test]
+fn the_edit_browse_shows_a_texture_a_rescan_added() {
+    let (d, mut m) = session(false);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(2);
+    let browse = "Browse for Diffuse (slot 1)";
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("new.dds");
+    h.get_by_role_and_label(AkRole::Button, browse).click(); // closed
+    h.run_steps(4);
+    std::fs::write(d.path().join("mods/A/textures/added.dds"), b"dds").unwrap();
+    let before = h.state().scan_rev();
+    let m = h.state_mut();
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let t = Instant::now();
+    m.poll();
+    while m.scanning() || m.rows_loading() {
+        assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
+    assert_eq!(m.error, None);
+    assert_eq!(m.scan_rev(), before + 1, "a completed scan");
+    // The reload ended the clean session; the next one reaches the same popup state.
+    assert!(m.edit.is_none());
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    h.run_steps(4);
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("added.dds");
+}
+
 /// GH7: the form shows the set editor's name for a True PBR slot, and keeps its own where the set editor has none.
 #[test]
 fn true_pbr_slots_use_the_set_editors_names() {
@@ -19033,7 +19077,9 @@ fn a_later_shape_link_during_a_rescan_replaces_the_first() {
         m.rows_loading(),
         "the completed scan's reload reads the rows"
     );
-    assert_eq!(m.selected_nif, Some(x), "not on the scan's end alone");
+    // Note IW5: the reload under the picked mod waits for the rows like Any mod, so nothing is selected yet.
+    assert_eq!(m.selected_nif, None, "not on the scan's end alone");
+    assert_eq!(m.search, "y.nif", "no link opened yet");
     wait_shape_rows(&mut m, &[x, y]);
     assert_eq!(m.selected_nif, Some(y));
     assert_eq!(m.card_sel, Some((yb, yn)));

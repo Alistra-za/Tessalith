@@ -867,13 +867,13 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, commit: &mut Option<String>) {
             .desired_width(320.0),
     );
     crate::ui::name_input(r, "Filter textures");
-    // One query per filter, not per frame.
-    let cached: Option<(String, Vec<String>)> = ui.data(|d| d.get_temp(cid));
+    // One query per filter and completed scan, not per frame (Note IW6).
+    let cached: Option<(String, u64, Vec<String>)> = ui.data(|d| d.get_temp(cid));
     let list = match cached {
-        Some((f, l)) if f == filter => l,
+        Some((f, r, l)) if f == filter && r == m.scan_rev() => l,
         _ => {
             let l = m.texture_paths(&filter, BROWSE_LIMIT);
-            ui.data_mut(|d| d.insert_temp(cid, (filter.clone(), l.clone())));
+            ui.data_mut(|d| d.insert_temp(cid, (filter.clone(), m.scan_rev(), l.clone())));
             l
         }
     };

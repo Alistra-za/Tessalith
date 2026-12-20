@@ -1,7 +1,9 @@
 //! The Advanced Skin card (Note GN) under a FaceGen (4) or FaceGen RGB tint (5) shape's card: RFAOS and wetness map
 //! picks (Auto / a mod list or project texture) and a wet amount slider, for the 3D preview only.
 use crate::model::known_paths::filter;
-use crate::model::meshes::skin_preview::{SkinMap, SkinPick, PROJECT_KEY};
+use crate::model::meshes::skin_preview::{
+    project_cut_hint, SkinMap, SkinPick, PROJECT_KEY, PROJECT_LIMIT,
+};
 use crate::model::meshes::MeshesModel;
 use crate::ui::path_picker;
 use eframe::egui;
@@ -147,15 +149,25 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
     );
     crate::ui::name_input(r, "Filter textures");
     ui.data_mut(|d| d.insert_temp(fid, q.clone()));
-    let mods = path_picker::cached(ui, "skin-card-mods", (0, hash(&q)), || {
-        m.texture_paths(&q, MOD_LIMIT)
-    });
+    // Note IW6: a completed scan changes the list a filter finds.
+    let mods = path_picker::cached(
+        ui,
+        "skin-card-mods",
+        (m.scan_rev() as usize, hash(&q)),
+        || m.texture_paths(&q, MOD_LIMIT),
+    );
     let bucket = (ui.input(|i| i.time) / PROJECT_TTL_SECS) as usize;
     let root = m.nif_export_root.as_deref().map(|p| p.to_string_lossy());
     let project = path_picker::cached(ui, "skin-card-project", (bucket, hash(&root)), || {
         m.project_textures()
     });
-    let project_hits = filter(&project, &q, path_picker::LIMIT);
+    let cut = project_cut_hint(project.len());
+    // The walk holds one name past the limit to tell it was cut; that one is not listed.
+    let project_hits = filter(
+        &project[..project.len().min(PROJECT_LIMIT)],
+        &q,
+        path_picker::LIMIT,
+    );
     let mut picked = None;
     egui::ScrollArea::vertical()
         .id_salt(("skin-card-browse-scroll", salt))
@@ -175,7 +187,9 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
             if root.is_none() {
                 ui.weak("No Textures export folder is set.");
             } else if project_hits.is_empty() {
-                ui.weak("No exported DDS matches.");
+                ui.weak(cut.unwrap_or("No exported DDS matches."));
+            } else if let Some(hint) = cut {
+                ui.weak(hint);
             }
             for p in project_hits {
                 if ui.selectable_label(false, p).clicked() {

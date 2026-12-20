@@ -1083,6 +1083,26 @@ fn a_nif_selected_under_any_mod_is_selected_again_after_a_reload() {
     assert!(!m.shapes.is_empty(), "its details are back");
 }
 
+/// Note IW5: picking a mod never deselects, so a reload under a picked mod that does not hold the NIF keeps it too
+/// (the rows are the whole list, the picker only hides some).
+#[test]
+fn a_reload_under_a_picked_mod_keeps_a_nif_that_mod_does_not_hold() {
+    let (_d, mut m) = scanned();
+    let oak = m.nif_at(1).0.copy_id;
+    m.select_nif(oak);
+    let b = m.mods.iter().find(|r| r.name == "B").unwrap().id;
+    m.select_mod(b);
+    assert!(
+        m.nifs.iter().all(|n| n.path != "meshes/tree/oak.nif"),
+        "B has no oak"
+    );
+    assert_eq!(m.selected_nif, Some(oak), "picking a mod never deselects");
+    m.reload();
+    wait(&mut m);
+    assert_eq!(m.selected_mod, Some(b));
+    assert_eq!(m.selected_nif, Some(oak));
+}
+
 /// Note GC test 8 (rules 3.1, 3.4, 3.6): at 1100 px a long path is cut in its own column, Path | Mod | chips keep
 /// their order, and nothing of the row reaches past the column's edge.
 #[test]

@@ -138,6 +138,118 @@ fn a_project_pick_shows_and_x_goes_back_to_auto() {
     h.get_by_label("Wetness map of block 5: Auto");
 }
 
+/// A model over a real scan of mod A (x.nif, textures/old.dds) with `model()`'s shapes and selection on top.
+fn scanned_model() -> (tempfile::TempDir, MeshesModel) {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    let game = r.join("Game");
+    std::fs::create_dir_all(game.join("Data")).unwrap();
+    std::fs::write(
+        r.join("ModOrganizer.ini"),
+        format!(
+            "[General]\ngamePath=@ByteArray({})\nselected_profile=@ByteArray(Default)\n",
+            game.display().to_string().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(r.join("overwrite")).unwrap();
+    std::fs::create_dir_all(r.join("profiles/Default")).unwrap();
+    std::fs::write(r.join("profiles/Default/modlist.txt"), "+A\n").unwrap();
+    std::fs::write(
+        r.join("profiles/Default/settings.ini"),
+        "[General]\nLocalSettings=true\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(r.join("mods/A/meshes")).unwrap();
+    std::fs::create_dir_all(r.join("mods/A/textures")).unwrap();
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
+        ),
+        r.join("mods/A/meshes/x.nif"),
+    )
+    .unwrap();
+    std::fs::write(r.join("mods/A/textures/old.dds"), b"dds").unwrap();
+    let mut m = MeshesModel::new(
+        Some(r.join("scan.db")),
+        sdc_gui::settings::MeshesSettings::default(),
+    );
+    m.procs = sdc_gui::model::meshes::no_procs;
+    m.activate_with(None);
+    m.use_instance(r.to_path_buf(), "Default".into());
+    rescan(&mut m);
+    let a = m.mods.iter().find(|x| x.name == "A").unwrap().id;
+    m.select_mod(a);
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    m.shapes = vec![shape(5, "Body", 5)];
+    m.shapes_col = true;
+    (d, m)
+}
+
+/// A completed scan, waited for with its row read.
+fn rescan(m: &mut MeshesModel) {
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let t = std::time::Instant::now();
+    m.poll();
+    while m.scanning() || m.rows_loading() {
+        assert!(t.elapsed().as_secs() < 60, "scan did not end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        m.poll();
+    }
+    assert_eq!(m.error, None);
+}
+
+/// Note IW6: the skin card's Browse list follows the scan, not only the filter text.
+#[test]
+fn the_skin_card_browse_shows_a_texture_a_rescan_added() {
+    let (d, m) = scanned_model();
+    let mut h = harness(m);
+    h.run();
+    let browse = "Browse for the RFAOS of block 5";
+    h.get_by_label(browse).click();
+    h.run();
+    h.get_by_label_contains("old.dds");
+    h.get_by_label(browse).click(); // closed
+    h.run();
+    std::fs::write(d.path().join("mods/A/textures/added.dds"), b"dds").unwrap();
+    let before = h.state().scan_rev();
+    rescan(h.state_mut());
+    assert_eq!(h.state().scan_rev(), before + 1, "a completed scan");
+    h.state_mut().shapes = vec![shape(5, "Body", 5)]; // the reload read the file's own shapes
+    h.run();
+    h.get_by_label(browse).click();
+    h.run();
+    h.get_by_label_contains("added.dds");
+}
+
+/// Note IW6: the walk stops at `limit + 1` names, so the caller sees the list was cut; the names are sorted.
+#[test]
+fn the_project_walk_holds_one_past_the_limit_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["e", "c", "a", "d", "b"] {
+        std::fs::write(dir.path().join(format!("{n}.dds")), b"dds").unwrap();
+    }
+    let got = sdc_gui::model::meshes::skin_preview::dds_under(dir.path(), 3);
+    assert_eq!(got.len(), 4, "limit + 1: more than the limit were found");
+    assert!(got.windows(2).all(|w| w[0] < w[1]), "sorted: {got:?}");
+    let all = sdc_gui::model::meshes::skin_preview::dds_under(dir.path(), 5);
+    assert_eq!(all, ["a.dds", "b.dds", "c.dds", "d.dds", "e.dds"]);
+}
+
+#[test]
+fn the_cut_hint_shows_only_past_the_limit() {
+    use sdc_gui::model::meshes::skin_preview::project_cut_hint;
+    assert_eq!(
+        project_cut_hint(20_001),
+        Some("Only the first 20,000 files are listed; the rest of the folder is not searched.")
+    );
+    assert_eq!(project_cut_hint(20_000), None);
+}
+
 #[test]
 fn a_mod_pick_not_in_the_scan_changes_nothing() {
     let mut m = model();

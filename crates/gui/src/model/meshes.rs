@@ -1272,14 +1272,10 @@ impl MeshesModel {
         match keep {
             Some(id) => {
                 self.select_mod(id);
-                if !ended {
-                    return;
-                }
-                if !self.store_settled() {
-                    // Note GQ4: select_nif refuses now; the next completed scan's reload takes it
+                // Note IW5: the picker only hides rows, so the NIF stays selected even when this mod does not hold it;
+                // like Any mod, it waits for the rows (`apply_reselect`, Note GQ4 while the store is unsettled).
+                if ended {
                     self.reselect = nif;
-                } else if let Some(c) = nif.filter(|c| self.nifs.iter().any(|n| n.copy_id == *c)) {
-                    self.select_row(c, false); // a reselect: a waiting shape link stays
                 }
             }
             // Any mod, or a picked mod that is gone: the picker's own path back, then the NIF waits for the rows.
