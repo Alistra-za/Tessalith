@@ -177,7 +177,18 @@ fn a_reload_between_the_rounds_starts_the_cleanup_again() {
                 std::fs::write(&toml, &reread).unwrap();
                 assert_eq!(m.check_sources(), 1, "premise: the hand edit is seen");
             }
-            _ => m.resolve_external_change(DocKind::Project, false),
+            _ => {
+                let path = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+                let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+                text.push_str("# by another editor\n");
+                std::fs::write(&path, text).unwrap();
+                m.resolve_external_change(DocKind::Project, false);
+                let read = m.sets_doc.as_ref().unwrap().saved_text();
+                assert!(
+                    read.contains("# by another editor"),
+                    "the reload read the changed file"
+                );
+            }
         }
         let pinned = how != "sets document";
         assert_eq!(own(&m, SK, "format").is_some(), pinned, "premise: {how}");
