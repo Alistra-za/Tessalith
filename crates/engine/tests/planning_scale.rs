@@ -6,13 +6,15 @@ use engine::discover::{InputFile, InputKind};
 use engine::group::TextureSet;
 use engine::helper::plan::{plan_fills, AlphaFacts, FillPlan};
 use engine::helper::report::reports;
-use engine::helper::{FillJob, HelperRole};
+use engine::helper::{FillJob, HelperRead, HelperRole};
+use engine::overrides::parse_set;
+use engine::pack::plan::{plan_packing, PackPlan};
 use engine::pack::PackSource;
 use engine::policy::*;
 use engine::presets::PresetRegistry;
 use engine::visits::{self, Row};
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 /// A batch this size makes any lookup that visits every set for every file count in the tens of millions.
 const N: usize = 6000;
@@ -249,4 +251,117 @@ fn a_large_batch_picks_fill_targets_without_scanning_every_job() {
     assert_eq!(plan.candidates.len(), N);
     let seen = visits::get(Row::FillTargets);
     assert!(seen <= 8 * N as u64, "{seen} job visits for {N} helpers");
+}
+
+/// Note DY: a recipe's raw sources in `plan_packing`; set `x` has a roughness, a metallic and an AO map.
+fn raw_batch(n: usize) -> (Vec<TextureSet>, Vec<InputFile>, Vec<ResolvedJob>) {
+    let mut files = vec![];
+    let mut jobs = vec![];
+    let mut sets = vec![];
+    for i in 0..n {
+        let s = format!("s{i:05}");
+        let first = files.len();
+        for (suffix, role) in [
+            ("roughness", RawMap::Roughness),
+            ("metallic", RawMap::Metallic),
+            ("ao", RawMap::Ao),
+        ] {
+            let f = file(&s, &format!("{s}_{suffix}.png"));
+            jobs.push(job(
+                &f,
+                &s,
+                Subtype::GenericData,
+                JobStatus::PackingInput { role },
+            ));
+            files.push(f);
+        }
+        sets.push(set(&s, (first..files.len()).collect(), vec![]));
+    }
+    (sets, files, jobs)
+}
+
+fn pack(
+    ctx: &ResolveCtx,
+    sets: &[TextureSet],
+    files: &[InputFile],
+    jobs: &mut Vec<ResolvedJob>,
+) -> PackPlan {
+    plan_packing(
+        ctx,
+        sets,
+        files,
+        jobs,
+        &[],
+        &[],
+        &mut vec![],
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &FillPlan::default(),
+        Path::new("out"),
+    )
+}
+
+/// Note DY: a recipe source's explicit read comes from the first image input with its path, so a hand-set
+/// `helper.read` reaches the recipe. A pin of today's answer: the DDS twin of the path matches the same override, so
+/// this test alone would not catch a lookup that drops the image-kind filter.
+#[test]
+fn a_recipe_source_takes_its_read_from_the_first_image_input() {
+    let (_, mut files, mut jobs) = raw_batch(1);
+    // A kept DDS twin of the roughness path comes first and is no image input.
+    let mut twin = files[0].clone();
+    twin.kind = InputKind::Dds;
+    files.insert(0, twin);
+    let sets = vec![set("s00000", vec![1, 2, 3], vec![])];
+    let overrides = vec![parse_set("file:**/s00000_roughness.png.helper.read=g").unwrap()];
+    let reg = registry();
+    let allow = Default::default();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::High,
+        allow: &allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let plan = pack(&ctx, &sets, &files, &mut jobs);
+    assert_eq!(plan.candidates.len(), 1);
+    let reads: Vec<(String, Option<HelperRead>)> = plan.candidates[0]
+        .job
+        .sources
+        .iter()
+        .map(|s| {
+            (
+                s.path.file_name().unwrap().to_string_lossy().into_owned(),
+                s.read,
+            )
+        })
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            ("s00000_roughness.png".to_string(), Some(HelperRead::G)),
+            ("s00000_metallic.png".to_string(), None),
+            ("s00000_ao.png".to_string(), None),
+        ]
+    );
+}
+
+#[test]
+fn a_large_batch_reads_recipe_sources_without_scanning_every_file() {
+    let n = N / 2;
+    let (sets, files, mut jobs) = raw_batch(n);
+    visits::reset();
+    let plan = with_ctx(|ctx| pack(ctx, &sets, &files, &mut jobs));
+    assert_eq!(plan.candidates.len(), n);
+    let seen = visits::get(Row::PackImages);
+    let files = files.len() as u64;
+    assert!(seen <= 4 * files, "{seen} file visits for {files} files");
 }
