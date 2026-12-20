@@ -477,15 +477,89 @@ impl Scene {
         model: &Mat3x4,
         feature_values: &[(String, Vec<f64>)],
     ) -> Vec<&'static str> {
-        write_static(w, feature_values);
-        SceneFields::resolve(w).write_all(w, self, v, model);
-        ["World", "PreviousWorld"]
-            .into_iter()
-            .chain(VIEW_NAMES)
-            .chain(LIGHT_NAMES)
-            .chain(STATIC_NAMES)
-            .filter(|n| w.has(n))
-            .collect()
+        let mut ok = vec![];
+        let mut put = |w: &mut CbWriter, name: &'static str, data: &[f32]| {
+            if w.set(name, data) {
+                ok.push(name);
+            }
+        };
+        let world = rows(&v.world(model));
+        put(w, "World", &world);
+        put(w, "PreviousWorld", &world);
+        // Camera-relative: the eye is the origin.
+        put(w, "EyePosition", &[0.0, 0.0, 0.0, 0.0]);
+        put(w, "ViewProj", &rows(&v.view_proj));
+        // Skinned draws: identity bones, the camera position as the pivot (Skinned.hlsli subtracts it).
+        put(w, "BonesPivot", &v.eye);
+        put(w, "PreviousBonesPivot", &v.eye);
+        // Vertex fog off: FogParam.w (max fog) = 0, and log2 of 0 → exp2(−inf) = 0, no NaN.
+        put(w, "FogParam", &[0.0, 0.0, 1.0, 0.0]);
+        let l = self.dir_light;
+        put(
+            w,
+            "DirLightDirection",
+            &[l.direction[0], l.direction[1], l.direction[2], 0.0],
+        );
+        let sun = self.sun_color();
+        put(w, "DirLightColor", &[sun[0], sun[1], sun[2], 0.0]);
+        let ambient = self.ambient();
+        put(w, "DirectionalAmbient", &rows(&dalc(&ambient)));
+        let sh = dalc_to_sh(&ambient);
+        put(w, "AmbientSHR", &sh[0]);
+        put(w, "AmbientSHG", &sh[1]);
+        put(w, "AmbientSHB", &sh[2]);
+        // b0 PS: colour clamps (captured 1,1,1).
+        put(w, "ColourOutputClamp", &[1.0, 1.0, 1.0, 0.0]);
+        put(
+            w,
+            "AmbientSpecularTintAndFresnelPower",
+            &[0.0, 0.0, 0.0, 1.0],
+        );
+        put(w, "SSRParams", &[0.1, 0.1, 1.0, 1.0]);
+        let (fw, fh) = (v.width.max(1) as f32, v.height.max(1) as f32);
+        put(w, "BufferDim", &[fw, fh, 1.0 / fw, 1.0 / fh]);
+        put(w, "VPOSOffset", &[1.0 / fw, 1.0 / fh, 0.0, 0.0]);
+        // (far, near, far − near, far · near), as captured.
+        put(
+            w,
+            "CameraData",
+            &[v.far, v.near, v.far - v.near, v.far * v.near],
+        );
+        put(w, "Timer", &[self.time]);
+        put(w, "WaterSystemHeight", &[f32::MIN]);
+        put(w, "WaterData", &[0.58, 0.58, 0.58, f32::MIN].repeat(25));
+        for (n, vals) in POINT_NAMES.iter().zip(PointValues::new(self, v).values) {
+            w.set(n, &vals);
+        }
+        put(w, "CameraView", &rows(&v.view));
+        put(w, "CameraProj", &rows(&v.proj));
+        put(w, "CameraProjUnjittered", &rows(&v.proj));
+        for n in [
+            "CameraViewProj",
+            "CameraViewProjUnjittered",
+            "CameraPreviousViewProjUnjittered",
+        ] {
+            put(w, n, &rows(&v.view_proj));
+        }
+        put(w, "CameraViewInverse", &rows(&inverse4(&v.view)));
+        put(w, "CameraProjInverse", &rows(&inverse4(&v.proj)));
+        put(w, "CameraProjUnjitteredInverse", &rows(&inverse4(&v.proj)));
+        put(w, "CameraViewProjInverse", &rows(&inverse4(&v.view_proj)));
+        put(w, "CameraPosAdjust", &[v.eye[0], v.eye[1], v.eye[2], 0.0]);
+        put(
+            w,
+            "CameraPreviousPosAdjust",
+            &[v.eye[0], v.eye[1], v.eye[2], 0.0],
+        );
+        // x = 1/gamma as captured; y/z = 0 keeps the forward fog lerp off (iLH `FrameParams.y && .z`).
+        put(w, "FrameParams", &[1.0, 0.0, 0.0, 0.0]);
+        put(w, "DynamicResolutionParams1", &[1.0; 4]);
+        put(w, "DynamicResolutionParams2", &[1.0; 4]);
+        if w.set_u32("InInterior", &[1]) {
+            ok.push("InInterior");
+        }
+        write_feature_data(w, feature_values);
+        ok
     }
 }
 
@@ -669,13 +743,6 @@ impl SceneFields {
         any
     }
 
-    /// Writes every per-frame field of `s` seen from `v` for a shape at `model`.
-    fn write_all(&self, w: &mut CbWriter, s: &Scene, v: &View, model: &Mat3x4) {
-        self.write_view(w, &ViewValues::new(v), &rows(&v.world(model)));
-        self.write_lights(w, &LightValues::new(s));
-        self.write_point(w, &PointValues::new(s, v));
-    }
-
     /// Writes the point-light fields. True if this cbuffer has any of them.
     pub fn write_point(&self, w: &mut CbWriter, p: &PointValues) -> bool {
         let mut any = false;
@@ -700,21 +767,6 @@ impl SceneFields {
         any
     }
 }
-
-/// The names [`write_static`] writes, for [`Scene::write`]'s list of accepted names.
-const STATIC_NAMES: [&str; 11] = [
-    "EyePosition",
-    "FogParam",
-    "ColourOutputClamp",
-    "AmbientSpecularTintAndFresnelPower",
-    "SSRParams",
-    "WaterSystemHeight",
-    "WaterData",
-    "FrameParams",
-    "DynamicResolutionParams1",
-    "DynamicResolutionParams2",
-    "InInterior",
-];
 
 /// Every field [`Scene::write`] writes that depends on neither the camera nor the lights: constants and the
 /// FeatureData block (03 §7 "static"). Written when a draw is built and after every material rewrite (the
