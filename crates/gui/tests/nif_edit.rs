@@ -4932,6 +4932,78 @@ fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
     assert_eq!(op_values(m), [(20.0, 7.5)], "the destination's session");
 }
 
+/// Note IW: Take source and Revert in one frame each remove an op by the index the panel drew; the first removal must
+/// not shift the second (three ops [A, B, C], A conflicting: Take source on A and Revert on B leave exactly [C]).
+#[test]
+fn take_source_and_revert_in_one_frame_remove_the_rows_they_name() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    gloss(&mut m, 12.5);
+    let e = m.edit.as_ref().unwrap();
+    let lt = &e.model.lighting[&shader].lighting;
+    let (spec, emis) = (lt.params.specular_strength, lt.params.emissive_multiple);
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    let b = Op::SetField {
+        at: at.clone(),
+        field: Field::SpecularStrength,
+        value: Value::F32(3.5f32.to_bits()),
+        base: Value::F32(spec.to_bits()),
+    };
+    let c = Op::SetField {
+        at,
+        field: Field::EmissiveMultiple,
+        value: Value::F32(2.5f32.to_bits()),
+        base: Value::F32(emis.to_bits()),
+    };
+    m.edit_push(vec![b], None);
+    m.edit_push(vec![c.clone()], None);
+    // the source's own glossiness changes on disk: A conflicts
+    let e = m.edit.as_ref().unwrap();
+    let cur = nif::model::read_model(&e.source).unwrap().lighting[&shader]
+        .lighting
+        .params
+        .glossiness;
+    let theirs = nif::edit::apply(
+        &e.source,
+        &[Op::SetField {
+            at: nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap(),
+            field: Field::Glossiness,
+            value: Value::F32(7.0f32.to_bits()),
+            base: Value::F32(cur.to_bits()),
+        }],
+    )
+    .unwrap()
+    .bytes;
+    std::fs::write(d.path().join("mods/A/meshes/x.nif"), &theirs).unwrap();
+    let r = export(&mut m);
+    assert!(m.edit.as_ref().unwrap().doc.has_conflicts(), "{r:?}");
+    assert_eq!(ops(&m).len(), 3);
+    let mut h = view(m);
+    h.run_steps(3);
+    // a conflict row opens the pending list by itself (Meshes UI T3)
+    let clicks: Vec<_> = ["Take source 1: ", "Revert 2: "]
+        .into_iter()
+        .map(|l| {
+            let button = egui_kittest::kittest::By::new()
+                .role(AkRole::Button)
+                .label_contains(l);
+            let (target_node, target_tree) = h.get(button).accesskit_node().locate();
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node,
+                target_tree,
+                data: None,
+            })
+        })
+        .collect();
+    h.input_mut().events.extend(clicks);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(ops(h.state()), [c], "only C is left");
+}
+
 /// Note HS15 (pin: it passed before the fix too, and fails if the `same_slot` drop is removed): the same slot's Fix
 /// clicked while a path is typed is dropped (the typed path wins), never a Conflict.
 #[test]
@@ -11658,6 +11730,41 @@ fn pos_keys(m: &MeshesModel, ctrl: u32) -> KeyGroup<[f32; 3]> {
         Ok(KeyData::Pos(g)) => g.clone(),
         k => panic!("{k:?}"),
     }
+}
+
+/// Note IW: two removals in one frame leave the rows below them indexing the shortened keys (no panic, one key left).
+#[test]
+fn two_colour_key_removals_in_one_frame_leave_one_key() {
+    let (m, ctrl) = colour_scene([0.2, 0.4, 0.6], [0.8, 0.6, 0.4]);
+    let mut h = view(m);
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    h.get_by_role_and_label(AkRole::Button, "Add key to Emissive colour")
+        .click();
+    h.run_steps(3);
+    assert_eq!(pos_keys(h.state(), ctrl).keys.len(), 3);
+    let clicks: Vec<_> = [
+        "Remove Emissive colour key 1",
+        "Remove Emissive colour key 2",
+    ]
+    .iter()
+    .map(|l| {
+        let (target_node, target_tree) = h
+            .get_by_role_and_label(AkRole::Button, l)
+            .accesskit_node()
+            .locate();
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        })
+    })
+    .collect();
+    h.input_mut().events.extend(clicks);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(pos_keys(h.state(), ctrl).keys.len(), 1);
 }
 
 /// B-P35 minor: a colour key's handle moves its own channel only.

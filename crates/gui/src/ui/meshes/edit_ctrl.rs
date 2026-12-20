@@ -660,11 +660,11 @@ fn key_table(
                 ui.label("");
                 ui.end_row();
                 // Note IW: every change of this frame builds on the data the earlier ones left, so a value edit and a
-                // removal both survive; `removed` shifts the rows below the removed key.
-                let mut removed: Option<usize> = None;
+                // removal both survive; `removed` counts this frame's removals, which shift the rows below.
+                let mut removed = 0usize;
                 for k in 0..n {
                     let num = k + 1;
-                    let at_k = k - usize::from(removed.is_some_and(|r| r < k));
+                    let at_k = k - removed;
                     ui.label(num.to_string());
                     let (t, done) =
                         cell(ui, curve::time(keys, k), &format!("{title} key {num} time"));
@@ -672,7 +672,7 @@ fn key_table(
                     if let Some(t) = t {
                         let mut d = evolved(&next, keys).clone();
                         curve::set_time(&mut d, at_k, t);
-                        next = Some((d, removed.is_none()));
+                        next = Some((d, removed == 0));
                     }
                     if nch == 3 {
                         let (d, done) = swatch(
@@ -683,7 +683,7 @@ fn key_table(
                         );
                         act.flush |= done;
                         if let Some(d) = d {
-                            next = Some((d, removed.is_none()));
+                            next = Some((d, removed == 0));
                         }
                     }
                     for &p in &parts {
@@ -694,7 +694,7 @@ fn key_table(
                             if let Some(v) = v {
                                 let mut d = evolved(&next, keys).clone();
                                 curve::set(&mut d, at_k, ch, p, v);
-                                next = Some((d, removed.is_none()));
+                                next = Some((d, removed == 0));
                             }
                         }
                     }
@@ -708,7 +708,7 @@ fn key_table(
                     );
                     if r.clicked() {
                         next = Some((without_key(evolved(&next, keys), at_k), false));
-                        removed = Some(k);
+                        removed += 1;
                     }
                     ui.end_row();
                 }
