@@ -1577,7 +1577,7 @@ fn the_size_of_each_row_walks_the_keys_once_for_all() {
     let run = |n: usize| {
         let d = tempfile::tempdir().unwrap();
         let (mut m, keys) = bulk_project(d.path(), n, "_d", "", Keyed::Half);
-        // A real resize override on every second texture.
+        // Owning and not owning a resize must both occur, whether or not the texture already has a [files] entry.
         let doc = m.project.as_mut().unwrap();
         for k in keys.iter().step_by(2) {
             doc.set_file_value(k, "resize", &json!("half"));
