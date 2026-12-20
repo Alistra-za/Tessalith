@@ -2,6 +2,8 @@
 //! bundled CS on WARP. The built-in sphere (radius 32 at the origin) above the built-in plane turned to face +Z at
 //! z = -40 and scaled to ±160; the sun straight down. The maps are 512 (sun) and 256 (cube face) through
 //! `set_shadow_sizes`, so WARP stays fast. A GPU test file: run it alone.
+mod common;
+use common::{bundled, shared_cache};
 use nif::material::MaterialState;
 use render3d::device::Gpu;
 use render3d::scene::{Background, Camera, DirLight, PointLight, Scene, View};
@@ -69,29 +71,6 @@ fn floor_and_ball() -> Vec<ParsedShape> {
 }
 
 /// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
-fn renderer(cache: &std::path::Path, deferred: bool, shapes: Vec<ParsedShape>) -> Renderer {
-    let mut r = Renderer::with_gpu_source(
-        Gpu::new_warp().unwrap(),
-        render3d::ShaderSource::Bundled,
-        cache.to_path_buf(),
-    )
-    .unwrap();
-    r.set_deferred(deferred).unwrap();
-    r.set_shadow_sizes(512, 256);
-    let rep = r.load_parsed(
-        &ParsedNif {
-            shapes,
-            ..Default::default()
-        },
-        &|_| None,
-    );
-    assert!(
-        rep.errors.is_empty() && rep.compile_errors.is_empty(),
-        "{rep:?}"
-    );
-    r
-}
-
 /// The camera on the −Y side, 0.5 rad above the plane's centre; the sun straight down at 0.6, dim ambient, so the
 /// lit plane does not clip and its shadow is far darker.
 fn scene(shadows: bool) -> Scene {
@@ -184,8 +163,7 @@ fn shadowed_under_and_corner_unchanged(r: &Renderer, s: &Scene, off: &[u8], on: 
 
 #[test]
 fn the_sun_shadows_the_plane_under_the_sphere() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let off = r.render(&scene(false), W, H).unwrap();
     let on = r.render(&scene(true), W, H).unwrap();
     shadowed_under_and_corner_unchanged(&r, &scene(true), &off, &on, "sun");
@@ -205,13 +183,12 @@ fn the_sun_shadows_the_plane_under_the_sphere() {
 #[test]
 fn shadows_off_is_byte_identical_to_today() {
     let at = [0.0, 0.0, 80.0];
-    let (ca, cb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut a = renderer(ca.path(), false, floor_and_ball());
+    let mut a = bundled(shared_cache(), false, floor_and_ball());
     a.render(&point_scene(true, at), W, H).unwrap();
     assert!(a.has_shadow_maps(), "a shadow frame makes the maps");
     let a_off = a.render(&point_scene(false, at), W, H).unwrap();
     assert!(!a.has_shadow_maps(), "an off frame drops them");
-    let mut b = renderer(cb.path(), false, floor_and_ball());
+    let mut b = bundled(shared_cache(), false, floor_and_ball());
     let b_off = b.render(&point_scene(false, at), W, H).unwrap();
     assert!(!b.has_shadow_maps());
     assert!(a_off == b_off, "off after on equals never on");
@@ -219,8 +196,7 @@ fn shadows_off_is_byte_identical_to_today() {
 
 #[test]
 fn the_point_light_shadows_too() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let above = [0.0, 0.0, 80.0];
     let off = r.render(&point_scene(false, above), W, H).unwrap();
     let on = r.render(&point_scene(true, above), W, H).unwrap();
@@ -257,8 +233,7 @@ fn the_point_light_shadows_too() {
 /// Review Focus 2: a point light at brightness 0 makes no cube, and the frame is the sun-only frame.
 #[test]
 fn point_off_means_no_point_shadow() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let sun_only = r.render(&scene(true), W, H).unwrap();
     assert!(r.has_shadow_maps() && !r.has_point_shadow_map());
     let mut dark = scene(true);
@@ -282,9 +257,8 @@ fn point_off_means_no_point_shadow() {
 /// Review Focus 4: a blended sphere that does not write depth casts nothing.
 #[test]
 fn blended_shapes_cast_no_shadow() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(
-        cache.path(),
+    let mut r = bundled(
+        shared_cache(),
         false,
         vec![sphere(0, blended(false)), plane(1, opaque(), -40.0)],
     );
@@ -303,8 +277,7 @@ fn blended_shapes_cast_no_shadow() {
 /// Review Focus 3: the mask is made again at the new size and the shadow still sits under the sphere.
 #[test]
 fn mask_follows_a_resize() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     for (w, h) in [(256, 256), (320, 200)] {
         let off = r.render(&scene(false), w, h).unwrap();
         let on = r.render(&scene(true), w, h).unwrap();
@@ -326,9 +299,8 @@ fn mask_follows_a_resize() {
 
 #[test]
 fn deferred_and_forward_shadow_alike() {
-    let (ca, cb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut f = renderer(ca.path(), false, floor_and_ball());
-    let mut d = renderer(cb.path(), true, floor_and_ball());
+    let mut f = bundled(shared_cache(), false, floor_and_ball());
+    let mut d = bundled(shared_cache(), true, floor_and_ball());
     let off = d.render(&scene(false), W, H).unwrap();
     let (fwd, def) = (
         f.render(&scene(true), W, H).unwrap(),
@@ -351,8 +323,7 @@ fn deferred_and_forward_shadow_alike() {
 /// Where no geometry is drawn (depth at the far plane) the mask is 1 in both light channels.
 #[test]
 fn the_mask_is_unshadowed_where_nothing_is_drawn() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let mut s = point_scene(true, [60.0, 0.0, 80.0]);
     s.sun_brightness = 1.0;
     s.background = Background::Solid([0.0, 0.0, 1.0]);
@@ -384,11 +355,10 @@ fn the_mask_is_unshadowed_where_nothing_is_drawn() {
 #[test]
 fn a_lone_builtin_sphere_does_not_shadow_itself() {
     for sizes in [Some((512, 256)), None] {
-        let cache = tempfile::tempdir().unwrap();
         let mut r = Renderer::with_gpu_source(
             Gpu::new_warp().unwrap(),
             render3d::ShaderSource::Bundled,
-            cache.path().to_path_buf(),
+            shared_cache().to_path_buf(),
         )
         .unwrap();
         if let Some((sun, point)) = sizes {
@@ -484,11 +454,10 @@ fn shadow_bits(r: &Renderer, id: u32) -> u32 {
 /// the mask under it holds whatever is behind; it receives no shadow bits. The plane (testing and writing) does.
 #[test]
 fn a_shape_that_does_not_test_depth_gets_no_shadow_bits() {
-    let cache = tempfile::tempdir().unwrap();
     let mut untested = opaque();
     untested.slsf1 &= !(1 << 31); // ZBuffer_Test clear, ZBuffer_Write still set
-    let mut r = renderer(
-        cache.path(),
+    let mut r = bundled(
+        shared_cache(),
         false,
         vec![sphere(0, untested), plane(1, opaque(), -40.0)],
     );
@@ -565,8 +534,7 @@ fn a_shadow_flip_reaches_a_draw_whose_edit_is_still_compiling() {
 /// one that succeeds shadows again.
 #[test]
 fn a_mask_that_cannot_be_made_leaves_the_frame_unshadowed_and_is_told_once() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let off = r.render(&scene(false), W, H).unwrap();
     r.set_fault(Some((render3d::Fault::ShadowMask, "out of memory")));
     let on = r
@@ -602,8 +570,7 @@ fn a_mask_that_cannot_be_made_leaves_the_frame_unshadowed_and_is_told_once() {
 /// as it was; a sun map that cannot be made leaves the frame unshadowed.
 #[test]
 fn a_light_map_that_cannot_be_made_turns_off_only_its_shadows() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let mut s = point_scene(true, [60.0, 0.0, 80.0]);
     s.sun_brightness = 1.0;
     r.set_fault(Some((render3d::Fault::PointCube, "no cube")));
@@ -626,8 +593,7 @@ fn a_light_map_that_cannot_be_made_turns_off_only_its_shadows() {
         "kept for that size"
     );
 
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let off = r.render(&scene(false), W, H).unwrap();
     r.set_fault(Some((render3d::Fault::SunMap, "no sun map")));
     let on = r
@@ -643,8 +609,7 @@ fn a_light_map_that_cannot_be_made_turns_off_only_its_shadows() {
 /// again.
 #[test]
 fn a_removed_device_while_making_shadows_is_still_an_error() {
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(cache.path(), false, floor_and_ball());
+    let mut r = bundled(shared_cache(), false, floor_and_ball());
     let off = r.render(&scene(false), W, H).unwrap();
     let lost = format!("{}: hung (shadow mask)", render3d::device::DEVICE_REMOVED);
     r.set_fault(Some((render3d::Fault::ShadowMask, &lost)));
@@ -665,14 +630,13 @@ fn a_removed_device_while_making_shadows_is_still_an_error() {
 /// blended shape that read it would darken.
 #[test]
 fn blended_shapes_are_not_shadowed() {
-    let cache = tempfile::tempdir().unwrap();
     let mut over = blended(true);
     over.alpha = Some(nif::props::Alpha {
         flags: 0x00ED, // blend on, SrcAlpha / InvSrcAlpha
         threshold: 0,
     });
-    let mut r = renderer(
-        cache.path(),
+    let mut r = bundled(
+        shared_cache(),
         false,
         vec![
             sphere(0, opaque()),
