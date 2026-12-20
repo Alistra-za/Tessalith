@@ -406,18 +406,41 @@ fn reads_red(r: &Renderer) -> MaterialState {
     m
 }
 
+/// A 2x2 texture whose four texels differ, so a wrong UV constant shows in pixels.
+fn asymmetric() -> Vec<u8> {
+    common::dds_rgba8(
+        2,
+        2,
+        &[
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ],
+    )
+}
+
 /// H16 and H18 parity: three UV edits leave a draw with the constants and pixels of a fresh load of the final
-/// material.
+/// material, on a texture that differs by position (so the UV constants reach the pixels).
 #[test]
 fn three_uv_edits_write_what_a_fresh_load_writes() {
     let cache = tempfile::tempdir().unwrap();
-    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 0.5));
-    frame(&mut r);
-    let mut m = material_of(&r, CYL1);
+    let resolve = finds_red(asymmetric());
+    let m0 = reads_red(&furniture(cache.path(), FEATURE_DATA, settings(true, 0.5)));
+    let (mut r, _) = furniture_with(
+        cache.path(),
+        FEATURE_DATA,
+        settings(true, 0.5),
+        true,
+        Some((CYL1, m0.clone())),
+        &resolve,
+    );
+    let first = frame(&mut r);
+    let mut m = m0;
     for i in 0..3 {
         m.params.uv_scale = [2.5 + i as f32, 3.0];
         assert_eq!(
-            r.set_material(CYL1, m.clone(), &none),
+            r.set_material(CYL1, m.clone(), &resolve),
             Ok(EditKind::Cbuffer)
         );
     }
@@ -426,9 +449,11 @@ fn three_uv_edits_write_what_a_fresh_load_writes() {
         settings(true, 0.5),
         true,
         Some((CYL1, m)),
-        &none,
+        &resolve,
     );
-    assert_eq!(frame(&mut r), frame(&mut fresh));
+    let last = frame(&mut r);
+    assert_ne!(last.0, first.0, "the final UV edit changes pixels");
+    assert_eq!(last, frame(&mut fresh));
 }
 
 /// H18 parity: a settings change that leaves the defines alone gives every draw the constants and pixels of a
@@ -458,6 +483,12 @@ fn a_settings_change_with_equal_defines_clears_the_feature_values() {
     assert!(render3d::counters::feature_cache_clears() > clears);
     let after = frame(&mut r);
     assert_ne!(after.1, before.1);
+    // The revision advanced before the rewrite, so a UV edit now hits the values the rewrite built.
+    let builds = render3d::counters::feature_value_builds();
+    let mut m = material_of(&r, CYL1);
+    m.params.uv_scale = [4.0, 5.0];
+    assert_eq!(r.set_material(CYL1, m, &none), Ok(EditKind::Cbuffer));
+    assert_eq!(render3d::counters::feature_value_builds(), builds);
     let mut fresh = fresh(cache.path(), settings(true, 0.5), true, None, &none);
     assert_eq!(after, frame(&mut fresh));
 }
@@ -482,13 +513,18 @@ fn a_material_texture_edit_clears_the_feature_values() {
     let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 0.5));
     frame(&mut r);
     let m = reads_red(&r);
-    let clears = render3d::counters::feature_cache_clears();
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        render3d::counters::feature_value_builds(),
+    );
     let resolve = finds_red(red());
     assert_eq!(
         r.set_material(CYL1, m.clone(), &resolve),
         Ok(EditKind::Textures)
     );
     assert!(render3d::counters::feature_cache_clears() > clears);
+    // The edited draw's values are built again; read before the reference's own builds can hide a missing drop.
+    assert_eq!(render3d::counters::feature_value_builds(), builds + 1);
     let mut fresh = fresh(
         cache.path(),
         settings(true, 0.5),
@@ -507,12 +543,17 @@ fn replacing_a_bound_texture_clears_the_feature_values() {
     let edit = Some((CYL1, m.clone()));
     let mut r = fresh(cache.path(), settings(true, 0.5), true, edit, &none);
     frame(&mut r);
-    let clears = render3d::counters::feature_cache_clears();
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        render3d::counters::feature_value_builds(),
+    );
     let touched = r
         .replace_texture("textures/standin/red.dds", &red(), Variant::Source)
         .unwrap();
     assert!(!touched.is_empty(), "the shape reads the path");
     assert!(render3d::counters::feature_cache_clears() > clears);
+    // One draw went from the default to a real texture: its values are built again (before the reference builds any).
+    assert_eq!(render3d::counters::feature_value_builds(), builds + 1);
     let resolve = finds_red(red());
     let mut loaded = fresh(
         cache.path(),

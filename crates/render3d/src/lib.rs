@@ -3130,7 +3130,7 @@ impl Renderer {
                     if let Some(c) = self.composite.as_mut() {
                         let fv =
                             c.feature_values(&self.settings, self.settings_rev, self.features_on);
-                        c.write_scene(gpu, scene, &view, &fv);
+                        c.write_frame(gpu, &inputs, &fv);
                         let inputs = composite::Inputs {
                             depth: target.depth_srv.as_ref(),
                             env: self.env.as_ref().map(|e| &e.1),

@@ -8,6 +8,7 @@ pub(crate) enum Counter {
     FeatureValueBuilds,
     ReflectedFieldBuilds,
     FeatureCacheClears,
+    AmbientIntegrations,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -16,7 +17,7 @@ mod hooks {
     use std::cell::Cell;
 
     thread_local! {
-        static COUNTS: [Cell<usize>; 5] = const { [const { Cell::new(0) }; 5] };
+        static COUNTS: [Cell<usize>; 6] = const { [const { Cell::new(0) }; 6] };
     }
 
     pub(crate) fn bump(c: Counter) {
@@ -52,14 +53,19 @@ mod hooks {
     pub fn feature_cache_clears() -> usize {
         read(Counter::FeatureCacheClears)
     }
+
+    /// `Environment::ambient6_at` integrations on this thread.
+    pub fn ambient_integrations() -> usize {
+        read(Counter::AmbientIntegrations)
+    }
 }
 
 #[cfg(feature = "test-hooks")]
 pub(crate) use hooks::bump;
 #[cfg(feature = "test-hooks")]
 pub use hooks::{
-    draw_order_sorts, feature_cache_clears, feature_value_builds, material_classifications,
-    reflected_field_builds,
+    ambient_integrations, draw_order_sorts, feature_cache_clears, feature_value_builds,
+    material_classifications, reflected_field_builds,
 };
 
 #[cfg(not(feature = "test-hooks"))]

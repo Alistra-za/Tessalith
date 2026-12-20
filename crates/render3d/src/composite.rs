@@ -10,9 +10,9 @@
 use crate::compile::{compile, to_defines, Reflection, SrvKind};
 use crate::cs_settings::{self, FeatureCache, FeatureValues};
 use crate::device::{Gpu, Target};
-use crate::draw::{cbuffers, upload, Cb};
+use crate::draw::{cbuffers, upload, Cb, FrameInputs};
 use crate::hdri::{self, Hdr};
-use crate::scene::{Mat3x4, Scene, View};
+use crate::scene::{world_rows, write_static, Mat3x4};
 use crate::source::SourceSet;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -410,16 +410,21 @@ impl Composite {
         self.fv = None;
     }
 
-    /// The scene by name into every cbuffer (BufferDim, the camera inverses, DynamicResolutionParams2), uploaded.
-    pub fn write_scene(
+    /// The frame's values into every cbuffer, uploaded: the camera, light and point values the shapes got (the
+    /// ambient integrated once for the frame), the static block and `feature_values`. The bytes are those of
+    /// `Scene::write` by name. World and PreviousWorld are the identity model, camera-relative like every draw's.
+    pub fn write_frame(
         &mut self,
         gpu: &Gpu,
-        scene: &Scene,
-        view: &View,
+        f: &FrameInputs,
         feature_values: &[(String, Vec<f64>)],
     ) {
+        let world = world_rows(f.view, &IDENT);
         for cb in &mut self.cbs {
-            scene.write(&mut cb.writer, view, &IDENT, feature_values);
+            write_static(&mut cb.writer, feature_values);
+            cb.fields.write_lights(&mut cb.writer, f.lights);
+            cb.fields.write_point(&mut cb.writer, f.point);
+            cb.fields.write_view(&mut cb.writer, f.view_values, &world);
             upload(gpu, cb);
         }
     }
