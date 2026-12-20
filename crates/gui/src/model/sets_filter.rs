@@ -70,7 +70,6 @@ impl PartialEq for CountsKey {
 struct CountBase {
     views: Arc<Vec<SetView>>,
     flagged: Arc<bottom::Flagged>,
-    exporting: std::collections::HashSet<String>,
 }
 
 #[derive(PartialEq)]
@@ -185,7 +184,6 @@ impl AppModel {
         CountBase {
             views: sets::views(self),
             flagged: bottom::flagged(self),
-            exporting: self.cm_exporting(),
         }
     }
 
@@ -193,9 +191,14 @@ impl AppModel {
     fn count_with(&self, base: &CountBase, p: Part) -> usize {
         let f = with_part(&self.sets_filter, p);
         let q = engine::sets::fold_id(f.search.trim());
+        let exporting = if f.no_json {
+            self.cm_exporting()
+        } else {
+            Default::default()
+        };
         base.views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.exporting, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, &exporting, &q))
             .count()
     }
 
@@ -231,11 +234,16 @@ impl AppModel {
             ..self.sets_filter.clone()
         };
         let q = engine::sets::fold_id(f.search.trim());
+        let exporting = if f.no_json {
+            self.cm_exporting()
+        } else {
+            Default::default()
+        };
         let mut counts = vec![0; shaders.len()];
         for v in base
             .views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.exporting, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, &exporting, &q))
         {
             let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
                 continue;

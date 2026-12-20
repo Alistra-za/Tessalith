@@ -1693,11 +1693,13 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
     doc.set_cm_export(&ids[1], true);
     m.invalidate_views();
     let _ = m.visible_sets();
+    // The open shader popup asks every frame, with No JSON off: it reads no export.
+    let (_, popup_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
     let (counts, count_calls, _) = counted(|| m.set_counts());
     m.sets_filter.no_json = true;
     let (list, list_calls, _) = counted(|| m.visible_sets());
     eprintln!(
-        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}",
+        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}; shader popup: {popup_calls}",
         ids.len(),
         list.len()
     );
@@ -1711,6 +1713,10 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
         "the pill counts made {count_calls} allocation calls, budget {SET_COUNTS_CALLS}"
     );
     assert!(
+        popup_calls <= SHADER_POPUP_CALLS,
+        "the shader popup made {popup_calls} allocation calls, budget {SHADER_POPUP_CALLS}"
+    );
+    assert!(
         list_calls <= NO_JSON_LIST_CALLS,
         "the No JSON list made {list_calls} allocation calls, budget {NO_JSON_LIST_CALLS}"
     );
@@ -1719,6 +1725,9 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
 // ids folded across the entries for every set. Each is the measured count times 1.10, rounded up to three figures.
 const SET_COUNTS_CALLS: u64 = 11_600;
 const NO_JSON_LIST_CALLS: u64 = 11_600;
+// Measured 2026-12-20: 1 call for the popup's count with No JSON off (6,012 when the export set was built for every count).
+// Ten is the measured count plus a margin of nine.
+const SHADER_POPUP_CALLS: u64 = 10;
 
 /// No-set keys in the no-set test (the sweep's case: a hundred names).
 const NO_SET_KEYS: usize = 100;
