@@ -655,7 +655,7 @@ pub enum SizeError {
 }
 
 impl SizeError {
-    /// The CLI and Pack dialog wording: lower case, the input quoted.
+    /// The CLI and Pack dialog wording: lower case, the input quoted as typed (no escaping, as the name errors do).
     pub fn message(&self, text: &str, bare: SizeUnit) -> String {
         let unit = match bare {
             SizeUnit::Bytes => "bytes",
@@ -663,56 +663,67 @@ impl SizeError {
         };
         match self {
             SizeError::Empty => {
-                format!("the size is empty: give {unit}, or a number with K, M or G")
+                format!("\"{text}\" is empty: give {unit}, or a number with K, M or G")
             }
             SizeError::NotANumber => {
-                format!("{text:?} is not a size: give {unit}, or a number with K, M or G")
+                format!("\"{text}\" is not a size: give {unit}, or a number with K, M or G")
             }
-            SizeError::NotPositive => "the size must be more than 0".into(),
-            SizeError::TooBig => format!("{text:?} is over the 2 GiB limit of an archive"),
+            SizeError::NotPositive => format!("\"{text}\" is not a size: it must be more than 0"),
+            SizeError::TooBig => format!("\"{text}\" is over the 2 GiB limit of an archive"),
             SizeError::FractionalBytes => {
-                format!("{text:?} is a fraction of a byte: give whole bytes, or add K, M or G")
+                format!("\"{text}\" is a fraction of a byte: give whole bytes, or add K, M or G")
             }
         }
     }
 }
 
-/// Reads a size: a decimal with `.` or one `,`, then optionally K, M or G (any case, then `B` or `iB`, spaces
-/// before it allowed). A bare number is in `bare`. Integer arithmetic on the decimal, rounded to the nearest byte
-/// (halves up). A result above `DEFAULT_MAX_SIZE` and at most 2 GiB is `DEFAULT_MAX_SIZE` (so `2G` and a Create
-/// field's `2` agree); above 2 GiB is `TooBig`. Note IW3.
-///
-/// shortcut: only 15 decimals are read, so a tie at the 16th is not seen; read them all if a size ever needs it.
+/// Reads a size: a decimal with `.` or one `,` (digits after it, at most 30), then optionally K, M or G (any case,
+/// then `B` or `iB`, spaces before it allowed). A bare number is in `bare`. Integer arithmetic on every digit,
+/// rounded to the nearest byte (halves up). A result above `DEFAULT_MAX_SIZE` and at most 2 GiB is
+/// `DEFAULT_MAX_SIZE` (so `2G` and a Create field's `2` agree); above 2 GiB is `TooBig`. No allocation (Pack calls
+/// it each frame). Note IW3.
 pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
-    let t = s.trim().to_ascii_lowercase();
-    if t.is_empty() {
+    let t = s.trim().as_bytes();
+    let n = t.len();
+    if n == 0 {
         return Err(SizeError::Empty);
     }
-    let body = t
-        .strip_suffix("ib")
-        .or_else(|| t.strip_suffix('b'))
-        .unwrap_or(&t);
-    let (num, factor, suffixed) = match body.as_bytes().last() {
-        Some(b'k') => (&body[..body.len() - 1], 1u128 << 10, true),
-        Some(b'm') => (&body[..body.len() - 1], 1 << 20, true),
-        Some(b'g') => (&body[..body.len() - 1], 1 << 30, true),
-        _ => (
-            t.as_str(),
-            match bare {
-                SizeUnit::Bytes => 1,
-                SizeUnit::GiB => 1 << 30,
-            },
-            false,
-        ),
+    let ci = |i: usize, c: u8| t[i].eq_ignore_ascii_case(&c);
+    let body = if n >= 2 && ci(n - 2, b'i') && ci(n - 1, b'b') {
+        n - 2
+    } else if ci(n - 1, b'b') {
+        n - 1
+    } else {
+        n
     };
-    let num = num.trim_end();
-    let (negative, num) = num.strip_prefix('-').map_or((false, num), |n| (true, n));
-    let (int, frac) = num.split_once(['.', ',']).unwrap_or((num, ""));
-    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
-    if !digits(int) || !digits(frac) || int.len() + frac.len() == 0 {
+    // `shift` is the unit as a power of two: K 10, M 20, G 30.
+    let (end, shift, suffixed) = match body.checked_sub(1).map(|i| t[i].to_ascii_lowercase()) {
+        Some(b'k') => (body - 1, 10u32, true),
+        Some(b'm') => (body - 1, 20, true),
+        Some(b'g') => (body - 1, 30, true),
+        _ => (n, if bare == SizeUnit::GiB { 30 } else { 0 }, false),
+    };
+    let num = t[..end].trim_ascii_end();
+    let (negative, num) = match num {
+        [b'-', rest @ ..] => (true, rest),
+        _ => (false, num),
+    };
+    let (int, frac, sep) = match num.iter().position(|&c| c == b'.' || c == b',') {
+        Some(i) => (&num[..i], &num[i + 1..], true),
+        None => (num, &num[..0], false),
+    };
+    let digits = |d: &[u8]| d.iter().all(u8::is_ascii_digit);
+    // A trailing separator (`1.`) is no number; 30 decimals keep every sum below in a u128.
+    if !digits(int)
+        || !digits(frac)
+        || int.len() + frac.len() == 0
+        || (sep && frac.is_empty())
+        || frac.len() > 30
+    {
         return Err(SizeError::NotANumber);
     }
-    let (int, frac) = (int.trim_start_matches('0'), frac.trim_end_matches('0'));
+    let int = &int[int.iter().position(|&c| c != b'0').unwrap_or(int.len())..];
+    let frac = &frac[..frac.iter().rposition(|&c| c != b'0').map_or(0, |i| i + 1)];
     if negative || int.is_empty() && frac.is_empty() {
         return Err(SizeError::NotPositive);
     }
@@ -722,10 +733,18 @@ pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
     if int.len() > 12 {
         return Err(SizeError::TooBig);
     }
-    let frac = &frac[..frac.len().min(15)];
-    let n: u128 = format!("{int}{frac}").parse().unwrap_or(0);
-    let d = 10u128.pow(frac.len() as u32);
-    match (n * factor + d / 2) / d {
+    let acc = |d: &[u8]| d.iter().fold(0u128, |a, &c| a * 10 + u128::from(c - b'0'));
+    // frac / 10^k * 2^shift, rounded half up: both sides divided by 2^min(k, shift) so nothing overflows.
+    let k = frac.len() as u32;
+    let from_frac = if k == 0 {
+        0
+    } else {
+        let m = k.min(shift);
+        let num = acc(frac) << (shift - m);
+        let den = 10u128.pow(k) >> m;
+        (2 * num + den) / (2 * den)
+    };
+    match (acc(int) << shift) + from_frac {
         0 => Err(SizeError::NotPositive),
         b if b > MAX_MAX_SIZE as u128 + 1 => Err(SizeError::TooBig),
         b => Ok((b as u64).min(DEFAULT_MAX_SIZE)),

@@ -299,7 +299,7 @@ fn parse_size_cases() {
     assert_eq!(parse_size("4k"), Ok(4096));
     // Note IW3: one reader for the CLI, the Pack dialog and the Create field; integer arithmetic on the decimal.
     const CAP: u64 = 2_115_271_393;
-    let bytes = |s| parse_size_in(s, SizeUnit::Bytes);
+    let bytes = |s: &str| parse_size_in(s, SizeUnit::Bytes);
     for text in ["1.5G", "1,5G", "1.5 GiB", " 1.5 g ", "1.5gb"] {
         assert_eq!(bytes(text), Ok(1_610_612_736), "{text:?}");
     }
@@ -312,6 +312,18 @@ fn parse_size_cases() {
     assert_eq!(bytes("2.0000000001G"), Ok(CAP));
     assert_eq!(bytes("2147483649"), Err(SizeError::TooBig));
     assert_eq!(bytes("2.5G"), Err(SizeError::TooBig));
+    // Rounding looks at every digit: 2^31 + 0.49999999 bytes still clamps, 2^31 + 0.5000000136 is 2^31 + 1.
+    assert_eq!(bytes("2.0000000004656612G"), Ok(CAP));
+    assert_eq!(bytes("2.0000000004656613G"), Err(SizeError::TooBig));
+    // Thirty decimals are read, more are not a size; a separator with nothing after it is not one either.
+    assert_eq!(bytes(&format!("1.{}G", "0".repeat(30))), Ok(1 << 30));
+    assert_eq!(
+        bytes(&format!("1.{}G", "0".repeat(31))),
+        Err(SizeError::NotANumber)
+    );
+    for text in ["1.", "1,", "1.G", "1, G"] {
+        assert_eq!(bytes(text), Err(SizeError::NotANumber), "{text:?}");
+    }
     assert_eq!(bytes("99999999999999999999999G"), Err(SizeError::TooBig));
     assert_eq!(bytes("1.5"), Err(SizeError::FractionalBytes));
     assert_eq!(bytes("1.0"), Ok(1));
@@ -326,7 +338,7 @@ fn parse_size_cases() {
     ] {
         assert_eq!(bytes(text), Err(SizeError::NotANumber), "{text:?}");
     }
-    let gib = |s| parse_size_in(s, SizeUnit::GiB);
+    let gib = |s: &str| parse_size_in(s, SizeUnit::GiB);
     assert_eq!(gib("2"), Ok(CAP));
     assert_eq!(gib("1.5"), Ok(1_610_612_736));
     assert_eq!(gib("1,5"), Ok(1_610_612_736));
@@ -340,6 +352,18 @@ fn parse_size_cases() {
     );
     let why = parse_size("1.5").unwrap_err();
     assert!(why.contains("\"1.5\"") && why.contains("fraction"), "{why}");
+    // Every message quotes the input as typed, a backslash once (not the doubled Debug form).
+    for (text, want) in [
+        ("", "\"\" is empty: give bytes, or a number with K, M or G"),
+        ("0", "\"0\" is not a size: it must be more than 0"),
+        ("-1", "\"-1\" is not a size: it must be more than 0"),
+        (
+            r"C:\x",
+            "\"C:\\x\" is not a size: give bytes, or a number with K, M or G",
+        ),
+    ] {
+        assert_eq!(parse_size(text).unwrap_err(), want, "{text:?}");
+    }
 }
 
 #[test]

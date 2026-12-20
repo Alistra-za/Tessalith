@@ -46,7 +46,8 @@ pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
 pub const NO_INPUT: &str = "Choose a folder to pack";
 pub const NO_DEST: &str = "Choose where the archives go";
-/// The Split archives at field's errors, one per `vfs::pack::SizeError` (Note IW3).
+/// The Split archives at field's errors, one message per `vfs::pack::SizeError` the field can reach (Note IW3);
+/// `FractionalBytes` needs a bare number in bytes, so it shares `SIZE_FORMAT`.
 pub const SIZE_EMPTY: &str = "Enter a size in GiB, for example 1.5";
 pub const SIZE_FORMAT: &str = "Enter the size as a number in GiB, for example 1.5";
 pub const SIZE_NOT_POSITIVE: &str = "Enter a size above 0 GiB, for example 1.5";
