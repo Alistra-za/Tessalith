@@ -7950,6 +7950,7 @@ mod tests {
         assert!(m.project.as_ref().is_some_and(|p| p.read_only()));
         assert!(!m.also_skipped("sets/7"));
         assert!(m.recipe_set().is_none());
+        assert!(!m.has_recipe_set());
     }
 
     #[test]

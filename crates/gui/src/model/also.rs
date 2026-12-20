@@ -165,6 +165,14 @@ impl AppModel {
         })
     }
 
+    /// Whether `recipe_set` finds a set: any PBR set. Review draws its "Recipe settings…" link by this each frame, and
+    /// building the target would search the skip list for it.
+    pub fn has_recipe_set(&self) -> bool {
+        sets::views(self)
+            .iter()
+            .any(|v| is_pbr_set(v) || document_pbr_set(v))
+    }
+
     /// C2: set `id` is in `[export] skip`.
     pub fn also_skipped(&self, id: &str) -> bool {
         self.with_also_config(|c| c.skip.iter().any(|s| engine::sets::same_id(s, id)))

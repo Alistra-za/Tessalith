@@ -694,7 +694,7 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
     .response
     .on_disabled_hover_text(off.as_deref().unwrap_or_default());
     // Note JI2 (correction 6): the recipe is on a PBR set's Also export tab, so with no PBR set there is no link.
-    if m.recipe_set().is_some()
+    if m.has_recipe_set()
         && ui
             .link("Recipe settings…")
             .on_hover_text(

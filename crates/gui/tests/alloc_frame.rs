@@ -706,6 +706,67 @@ fn a_settled_bulk_selection_frame_stays_within_its_allocation_budget() {
 // Measured 2026-12-20, 5 frames: 6716 calls in each. 6716 * 1.10 = 7388, rounded up to two significant figures.
 const BULK_FRAME_CALLS: u64 = 7_400;
 
+/// `n` PBR landscape sets, each a diffuse, a normal and a roughness map decided in `sdc.toml`, with `extra` appended
+/// to it, opened as the app opens a folder.
+fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::model::AppModel {
+    let names: Vec<String> = (0..n).map(|i| format!("landscape/p{i:04}")).collect();
+    let files: Vec<String> = names
+        .iter()
+        .flat_map(|s| {
+            [
+                format!("{s}.png"),
+                format!("{s}_normal.png"),
+                format!("{s}_roughness.png"),
+            ]
+        })
+        .collect();
+    let mut toml: String = names
+        .iter()
+        .map(|s| {
+            format!(
+                "[files.\"{s}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{s}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+            )
+        })
+        .collect();
+    toml.push_str(extra);
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    support::textures_fixture(dir, &refs, &toml)
+}
+
+/// PBR sets, every one of them in `[export] skip`, in the Review tests.
+const SKIPPED_PBR_SETS: usize = 300;
+
+/// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
+/// link would open, which searches the skip list for a set that is not skipped.
+#[test]
+fn review_asks_for_a_recipe_set_without_searching_the_skip_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let skip: Vec<String> = (0..SKIPPED_PBR_SETS)
+        .map(|i| format!("\"landscape/p{i:04}\""))
+        .collect();
+    let m = pbr_landscape_sets(
+        tmp.path(),
+        SKIPPED_PBR_SETS,
+        &format!("[export]\nskip = [{}]\n", skip.join(", ")),
+    );
+    assert!(
+        m.also_skipped("landscape/p0000"),
+        "the skip list is not read"
+    );
+    let (found, before, _) = counted(|| m.recipe_set().is_some());
+    let (has, calls, _) = counted(|| m.has_recipe_set());
+    eprintln!(
+        "recipe_set over {SKIPPED_PBR_SETS} skipped sets: {before} calls, has_recipe_set: {calls}"
+    );
+    assert!(found && has, "no PBR set was found");
+    assert!(
+        before > 1000,
+        "the search no longer costs, so this test measures nothing"
+    );
+    assert_eq!(calls, 0, "has_recipe_set allocated");
+}
+
 /// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
 /// come from what is there already.
 #[test]
