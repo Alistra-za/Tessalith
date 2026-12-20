@@ -321,3 +321,18 @@ fn growing_one_axis_does_not_copy_the_other() {
         "resize made {bytes} bytes for a {image_bytes}-byte image"
     );
 }
+
+/// The curl check of a normal map keeps three slope rows live, not one per row: a 256 x 256 map made 256 vectors.
+#[test]
+fn the_curl_check_reuses_three_slope_rows() {
+    use engine::image::Rgba32F;
+    let _x = exclusive();
+    let mut img = Rgba32F::new(256, 256, [0.5, 0.5, 1.0, 1.0]);
+    for (i, p) in img.px.iter_mut().enumerate() {
+        p[0] = 0.5 + ((i * 7) % 11) as f32 / 100.0;
+    }
+    let (c, calls, _) = counted_here(|| engine::checks::curl(&img));
+    assert!(c.as_stored > 0.0, "the fixture must have curl: {c:?}");
+    eprintln!("curl of 256 x 256: {calls} allocation calls");
+    assert!(calls <= 4, "curl made {calls} allocation calls");
+}

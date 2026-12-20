@@ -125,16 +125,20 @@ pub fn curl(img: &Rgba32F) -> Curl {
     let (w, h) = (img.width as usize, img.height as usize);
     let (mut a, mut f, mut n) = (0.0f64, 0.0f64, 0u64);
     if w >= 3 && h >= 3 {
-        let row = |y: usize| -> Vec<(f64, f64)> {
-            img.px[y * w..(y + 1) * w]
-                .iter()
-                .map(|&p| texel_slope(p))
-                .collect()
+        let fill = |y: usize, out: &mut Vec<(f64, f64)>| {
+            out.clear();
+            out.extend(img.px[y * w..(y + 1) * w].iter().map(|&p| texel_slope(p)));
         };
-        // Rolling rows y - 1, y, y + 1: each texel's slopes are decoded once.
-        let (mut up, mut mid) = (row(0), row(1));
+        // Rolling rows y - 1, y, y + 1: each texel's slopes are decoded once, into three buffers that rotate.
+        let (mut up, mut mid, mut down) = (
+            Vec::with_capacity(w),
+            Vec::with_capacity(w),
+            Vec::with_capacity(w),
+        );
+        fill(0, &mut up);
+        fill(1, &mut mid);
         for y in 1..h - 1 {
-            let down = row(y + 1);
+            fill(y + 1, &mut down);
             for x in 1..w - 1 {
                 let qx = mid[x + 1].1 - mid[x - 1].1;
                 let py = down[x].0 - up[x].0;
@@ -143,7 +147,8 @@ pub fn curl(img: &Rgba32F) -> Curl {
                     (a, f, n) = (a + s, f + t, n + 1);
                 }
             }
-            (up, mid) = (mid, down);
+            std::mem::swap(&mut up, &mut mid);
+            std::mem::swap(&mut mid, &mut down);
         }
     }
     let n = n.max(1) as f64;
@@ -408,6 +413,46 @@ mod tests {
         assert_eq!((c.as_stored, c.flipped), (0.0, 0.0));
         let c = curl(&Rgba32F::new(0, 0, [0.0; 4]));
         assert_eq!((c.as_stored, c.flipped), (0.0, 0.0));
+    }
+
+    /// The rolling three-row curl equals one made from the whole slope table (bitwise, same summing order), on
+    /// sizes around the 3 x 3 minimum and with a non-finite texel.
+    #[test]
+    fn rolling_curl_equals_the_whole_table_curl() {
+        for (w, h) in [(2u32, 5u32), (3, 3), (4, 3), (3, 7), (9, 6), (17, 13)] {
+            let mut img = Rgba32F::new(w, h, [0.0; 4]);
+            let mut s = w * 31 + h;
+            for p in &mut img.px {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let (a, b) = (
+                    (s >> 8) as f32 / 16_777_216.0,
+                    (s >> 4 & 0xfff) as f32 / 4096.0,
+                );
+                *p = [a, b, 1.0, 1.0];
+            }
+            if w * h > 8 {
+                img.px[(w * h / 2) as usize][0] = f32::NAN;
+            }
+            let (w, h) = (w as usize, h as usize);
+            let slopes: Vec<(f64, f64)> = img.px.iter().map(|&p| texel_slope(p)).collect();
+            let (mut a, mut f, mut n) = (0.0f64, 0.0f64, 0u64);
+            if w >= 3 && h >= 3 {
+                for y in 1..h - 1 {
+                    for x in 1..w - 1 {
+                        let qx = slopes[y * w + x + 1].1 - slopes[y * w + x - 1].1;
+                        let py = slopes[(y + 1) * w + x].0 - slopes[(y - 1) * w + x].0;
+                        let (s, t) = ((qx - py).powi(2), (-qx - py).powi(2));
+                        if s.is_finite() && t.is_finite() {
+                            (a, f, n) = (a + s, f + t, n + 1);
+                        }
+                    }
+                }
+            }
+            let n = n.max(1) as f64;
+            let c = curl(&img);
+            assert_eq!(c.as_stored.to_bits(), (a / n).to_bits(), "{w}x{h}");
+            assert_eq!(c.flipped.to_bits(), (f / n).to_bits(), "{w}x{h}");
+        }
     }
 
     #[test]
