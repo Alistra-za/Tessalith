@@ -727,29 +727,47 @@ fn fit_writes_line(ui: &egui::Ui, font: &egui::FontId, data: &str, export: &str)
     )
 }
 
-fn apply(m: &mut MeshesModel, act: Act) {
+fn apply(m: &mut MeshesModel, mut act: Act) {
     // Note HS15: the same slot's Fix clicked while its path was typed is dropped: after the path its base is stale,
     // so it would only become a Conflict.
-    let same_slot = match (&act.path, &act.push) {
-        (Some((p, _)), Some((q, _))) => matches!(
-            (p.as_slice(), q.as_slice()),
-            ([Op::SetTexturePath { at: a, slot: s, .. }], [Op::SetTexturePath { at: b, slot: t, .. }])
-                if a == b && s == t
-        ),
-        _ => false,
-    };
-    let push = if same_slot { None } else { act.push };
-    // the typed path first: the click that ended the typing came after it
-    let mut pushed = false;
-    for (ops, merge) in [act.path, push].into_iter().flatten() {
-        m.edit_push(ops, merge);
-        pushed = true;
+    if let Some((p, _)) = &act.path {
+        act.pushes.retain(|(q, _)| {
+            !matches!(
+                (p.as_slice(), q.as_slice()),
+                ([Op::SetTexturePath { at: a, slot: s, .. }], [Op::SetTexturePath { at: b, slot: t, .. }])
+                    if a == b && s == t
+            )
+        });
     }
-    if let (true, Some(e)) = (pushed, &mut m.edit) {
-        e.notice = act.notice;
-    }
-    if let (true, Some(e)) = (act.flush, &mut m.edit) {
-        e.flush();
+    // the typed path first: the click that ended the typing came after it; then Note IW: every push, in widget order
+    // One guarded call for everything that changes the draft: a save retry by one push could finish a project switch,
+    // and a later push or a row action (its index is the original session's) would land on the destination's draft.
+    let pushed = act.path.is_some() || !act.pushes.is_empty();
+    let rows = act.keep_mine.is_some() || act.take_source.is_some() || act.revert.is_some();
+    if pushed || act.flush || rows {
+        m.edit_with(|e| {
+            for (ops, merge) in act.path.into_iter().chain(act.pushes) {
+                e.push(ops, merge);
+            }
+            if pushed {
+                e.notice = act.notice;
+            }
+            if act.flush {
+                e.flush();
+            }
+            if let Some(i) = act.keep_mine {
+                e.keep_mine(i);
+            }
+            // Take source is a Revert (`NifEdit::take_source`); both name the index the panel drew, so the higher
+            // goes first and the first removal cannot shift the second.
+            let mut gone = [act.take_source, act.revert];
+            gone.sort_unstable_by(|a, b| b.cmp(a));
+            for (n, i) in gone.into_iter().flatten().enumerate() {
+                if n == 0 || Some(i) != gone[0] {
+                    e.revert(i);
+                }
+            }
+        });
     }
     // v2 B6: a curve click jumps the clock (B3) and pauses it; tick_anim later this frame sends the materials.
     if let (Some(t), Some(c)) = (act.scrub, m.v3.clock.as_mut()) {
@@ -764,15 +782,6 @@ fn apply(m: &mut MeshesModel, act: Act) {
     }
     if let Some(on) = act.check {
         m.set_edit_check_exists(on);
-    }
-    if let Some(i) = act.keep_mine {
-        m.edit_with(|e| e.keep_mine(i));
-    }
-    if let Some(i) = act.take_source {
-        m.edit_with(|e| e.take_source(i));
-    }
-    if let Some(i) = act.revert {
-        m.edit_with(|e| e.revert(i));
     }
     if act.open.is_some() {
         m.open_in_textures = act.open;

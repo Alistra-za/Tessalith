@@ -12,7 +12,7 @@ use crate::discover::{canonicalise_outputs, discover_reporting, InputFile, Input
 use crate::encode::{route_at, unsigned_route_at, Bc7Route};
 use crate::events::{EventKind, Reporter, SkipKind, Stage};
 use crate::group::{
-    group_sets_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
+    group_only_with, join_detail_n, join_skin_wet, member_split, SuffixSplit, TextureSet,
 };
 use crate::image::SourceInfo;
 use crate::load::{load_image_meta, LoadError};
@@ -2839,7 +2839,7 @@ impl Engine {
         let key = |out: &Path| output_key(&req.output_root, out);
         // M3b planning sequence (spec §2.1, DECISIONS P1). It is load-bearing:
         // 1. `discover`, then `[inputs]` aliases (`apply_read_as`, F3b), then `canonicalise_outputs` (above).
-        // 2. `group_sets_with` gives the automatic sets; its duplicate-output groups are ignored from now on. On cs,
+        // 2. `group_only_with` gives the automatic sets (`group_sets_with` without its duplicate-output groups). On cs,
         //    `join_skin_wet` then moves a skin `_wet` member into its Advanced skin set.
         // 3. `apply_set_edits`. Set keys are fixed from here on: output overrides never change a key.
         // 4. `apply_output_paths` (Task 3).
@@ -2853,7 +2853,7 @@ impl Engine {
         //     members against a clone holding `f`, and its `set_resolved` reads a copy with `f`.
         let scope_root =
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
-        let (mut sets, _) = group_sets_with(&files, registry.alias_table());
+        let mut sets = group_only_with(&files, registry.alias_table());
         let (file_overrides, mut file_allow) = match &project_config {
             Some(c) => c.file_entries().map_err(config_err)?,
             None => (vec![], BTreeMap::new()),
@@ -4344,15 +4344,32 @@ impl Engine {
             output_root: &req.output_root,
             borrowed: &borrowed,
         };
-        let mut baking = crate::bake::plan::plan_bakes(&bake_cx, &mut jobs);
-        // Note CL40: the opt-in complex `_m` gloss bake, any target.
-        baking.extend(crate::bake::plan::plan_gloss_bakes(&bake_cx, &mut jobs));
+        let baking = {
+            let by_set = crate::bake::plan::jobs_by_set(&jobs);
+            let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
+            // Note CL40: the opt-in complex `_m` gloss bake, any target.
+            baking.extend(crate::bake::plan::plan_gloss_bakes_in(
+                &bake_cx, &mut jobs, &by_set,
+            ));
+            baking
+        };
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
+        let mut keys: BTreeSet<&String> = BTreeSet::new();
+        if scope.is_none() {
+            keys.extend(file_scopes.allow.keys());
+            keys.extend(file_scopes.overrides.iter().filter_map(|o| match &o.scope {
+                Scope::Path(k) => Some(k),
+                _ => None,
+            }));
+        }
         let mut rels: Vec<String> = vec![];
-        if let (Some(root), None) = (&file_scopes.root, scope) {
+        // No key to check (the usual plan, and every partial one): no match forms are built.
+        if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
             let rel_of_path = |p: &Path| -> Option<String> {
+                #[cfg(feature = "test-hooks")]
+                KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
                 let f = InputFile {
                     path: p.to_path_buf(),
                     rel: PathBuf::from(p.file_name()?),
@@ -4426,12 +4443,7 @@ impl Engine {
                 std::iter::once(full).chain(stem)
             })
             .collect();
-        let mut keys: BTreeSet<&String> = file_scopes.allow.keys().collect();
-        keys.extend(file_scopes.overrides.iter().filter_map(|o| match &o.scope {
-            Scope::Path(k) => Some(k),
-            _ => None,
-        }));
-        for key in keys.into_iter().filter(|_| scope.is_none()) {
+        for key in keys {
             if !matched.contains(&key.to_lowercase()) {
                 rep.emit(
                     None,
@@ -5721,6 +5733,17 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "panic".into())
+}
+
+#[cfg(feature = "test-hooks")]
+static KEY_PATH_FORMS: AtomicU64 = AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many paths the unmatched `[files]` key check has turned into match
+/// forms in this process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn key_path_forms() -> u64 {
+    KEY_PATH_FORMS.load(Ordering::Relaxed)
 }
 
 /// Test hook (`test-hooks` feature only): when `SDC_TEST_CANCEL_ON` names an input's file name, planning cancels

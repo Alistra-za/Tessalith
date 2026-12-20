@@ -1187,8 +1187,9 @@ pub fn plan_packing(
     // recipes planned after it too (DECISIONS AF7). A recipe that writes nothing (a failed or cancelled source,
     // packing off, sources of different aspect ratios) holds no path. The planning loop below walks `heads` in this same
     // order, so a recipe's index here is its `me` there.
+    // Only an explicit packed path reads this list, so a plan with none skips the prepass.
     let mut outputs: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for (set, members, _, recipes, _) in &heads {
+    for (set, members, _, recipes, _) in heads.iter().filter(|_| !packed_outputs.is_empty()) {
         for recipe in recipes {
             let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
             let mut vin = virtual_input(members[&sources[0]], recipe.kind);
@@ -1329,7 +1330,7 @@ pub fn plan_packing(
             // (`PackedSource`), never a conflict; on a size mismatch its own job stays, as M9 keeps one.
             if let Some(own) = pre.filter(|f| sources.contains(&f.path)) {
                 if mismatch.is_some() {
-                    kept = Some(name(&own.path));
+                    kept = Some(name(&own.path).into_owned());
                 } else {
                     jobs.retain(|j| j.input != own.path);
                 }
@@ -1367,7 +1368,7 @@ pub fn plan_packing(
                 }
                 if mismatch.is_some() {
                     // The recipe fails below; the pre-packed job stays: no `retain`, no `PACK-CONFLICT` skip.
-                    kept = Some(name(&pre));
+                    kept = Some(name(&pre).into_owned());
                 } else {
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));

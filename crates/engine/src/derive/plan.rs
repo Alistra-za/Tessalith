@@ -15,6 +15,7 @@ use crate::group::TextureSet;
 use crate::image::SourceInfo;
 use crate::manifest::slash;
 use crate::pack::assemble::{check_file_sizes, PackError};
+use crate::pack::file_name as name;
 use crate::pack::plan::{
     recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as,
 };
@@ -54,13 +55,6 @@ pub struct DerivePlan {
     pub picks: BTreeMap<String, ShaderPick>,
     /// The vanilla set key of each removed member's job or skip, for [`report_unread`]'s skips.
     pub member_sets: BTreeMap<PathBuf, String>,
-}
-
-fn name(p: &Path) -> String {
-    p.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn source_path(c: &ChannelSource) -> Option<&Path> {

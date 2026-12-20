@@ -308,6 +308,14 @@ pub fn group_sets_with(
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
 ) -> (Vec<TextureSet>, Vec<Vec<usize>>) {
+    (group_only_with(files, aliases), duplicate_outputs(files))
+}
+
+/// `group_sets_with`'s sets alone, for a caller that checks duplicate outputs later on its own final paths.
+pub(crate) fn group_only_with(
+    files: &[InputFile],
+    aliases: &BTreeMap<String, String>,
+) -> Vec<TextureSet> {
     let mut sets: BTreeMap<String, TextureSet> = BTreeMap::new();
     // (file, its own set key, the key of the set it would join, split) for each `x_detail` / `x_detailnorm`.
     let mut details: Vec<(usize, String, String, DetailSplit)> = vec![];
@@ -365,7 +373,7 @@ pub fn group_sets_with(
         set.members.sort_unstable();
         set.suffixes.insert(d.spelling.to_string());
     }
-    (sets.into_values().collect(), duplicate_outputs(files))
+    sets.into_values().collect()
 }
 
 /// Note GW1: the two spellings of the detail map that are no §6.1 suffix (`_detail_n` is [`SKIN_DETAIL`]).
@@ -730,12 +738,24 @@ pub fn duplicate_details(
         .collect()
 }
 
+#[cfg(feature = "test-hooks")]
+static DUPLICATE_OUTPUT_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many times `duplicate_outputs_with` has run in this process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn duplicate_output_passes() -> u64 {
+    DUPLICATE_OUTPUT_PASSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Groups of two or more inputs that map to one output path, compared case-insensitively, among the inputs
 /// `include` accepts. A DDS takes part only when it is re-encoded (DECISIONS S6).
 pub fn duplicate_outputs_with(
     files: &[InputFile],
     include: impl Fn(&InputFile) -> bool,
 ) -> Vec<Vec<usize>> {
+    #[cfg(feature = "test-hooks")]
+    DUPLICATE_OUTPUT_PASSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut outs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, f) in files.iter().enumerate() {
         if include(f) {

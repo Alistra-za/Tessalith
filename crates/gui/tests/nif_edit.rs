@@ -4769,6 +4769,241 @@ fn a_path_typed_without_enter_survives_a_click_on_a_later_control() {
     );
 }
 
+/// Note IW: a numeric field edited in the frame a flag's Fix is clicked is two edits in one frame; both apply.
+#[test]
+fn two_edits_in_one_frame_both_apply() {
+    let (_d, mut m) = export_session();
+    m.open_edit();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let e = m.edit.as_ref().unwrap();
+    let f1 = e.model.lighting[&shader].lighting.slsf1;
+    assert_eq!(f1 & (1 << 21), 0, "precondition: the skin tint flag is off");
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetBits {
+            at,
+            field: Field::Slsf1,
+            mask: 1 << 21,
+            value: 1 << 21,
+            base: f1,
+        }],
+        None,
+    );
+    let mut h = view(m);
+    h.run_steps(3);
+    let clear = format!("Clear the flag: {SKIN_TINT} (Shader flags 1)");
+    h.get_by_role_and_label(AkRole::Button, &clear)
+        .scroll_to_me();
+    h.run_steps(3);
+    gloss_and_fix_in_one_frame(&mut h, &[&clear]);
+    let m = h.state();
+    let at_gloss = |o: &Op| {
+        matches!(
+            o,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
+        )
+    };
+    let at_clear = |o: &Op| {
+        matches!(
+            o,
+            Op::SetBits { field: Field::Slsf1, mask, value: 0, .. } if *mask & (1 << 21) != 0
+        )
+    };
+    let all = ops(m);
+    let (g, c) = (all.iter().position(at_gloss), all.iter().position(at_clear));
+    assert!(g.is_some() && c.is_some(), "both edits are kept: {all:?}");
+    assert!(g < c, "widget order: Glossiness, then the Fix: {all:?}");
+    assert!(!m.edit.as_ref().unwrap().doc.has_conflicts());
+}
+
+/// Types 77.5 into the focused-able Glossiness field and presses the buttons `clicks`, all in one frame.
+fn gloss_and_fix_in_one_frame(h: &mut Harness<'static, MeshesModel>, clicks: &[&str]) {
+    h.get_by_label("Glossiness").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    // `Harness::step` runs one frame per queued event, so the events go straight into the frame's input: the typed
+    // value commits on Enter in the frame the buttons are pressed (a pointer press would end the typing first).
+    let mut events = vec![
+        egui::Event::Text("77.5".into()),
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    for label in clicks {
+        let (target_node, target_tree) = h
+            .get_by_role_and_label(AkRole::Button, label)
+            .accesskit_node()
+            .locate();
+        events.push(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node,
+                target_tree,
+                data: None,
+            },
+        ));
+    }
+    h.input_mut().events.extend(events);
+    h.step();
+    h.run_steps(4);
+}
+
+/// Note IW: a save retry by the frame's first edit finishes a waiting project switch; the frame's second edit and a
+/// Revert click still land on the original draft, not on the destination's (which holds an op of its own).
+#[test]
+fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
+    let (d, mut m, p) = session_in_project("p", None);
+    let q = project_folder(&d, "q");
+    project_with_a_draft(&mut m, &q);
+    m.set_project_root(Some(&p));
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    assert_eq!(doc_values(&draft(&p)), [12.5], "premise: saved in P");
+    let moved = d.path().join("moved");
+    std::fs::rename(&p, &moved).unwrap();
+    let blocker = d.path().join("nif-edits");
+    std::fs::write(&blocker, b"no fallback here").unwrap();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let e = m.edit.as_ref().unwrap();
+    let f1 = e.model.lighting[&shader].lighting.slsf1;
+    assert_eq!(f1 & (1 << 21), 0, "precondition: the skin tint flag is off");
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetBits {
+            at,
+            field: Field::Slsf1,
+            mask: 1 << 21,
+            value: 1 << 21,
+            base: f1,
+        }],
+        None,
+    );
+    m.set_project_root(Some(&q));
+    std::fs::rename(moved, &p).unwrap();
+    std::fs::remove_file(blocker).unwrap();
+    let mut h = view(m);
+    h.run_steps(3);
+    let clear = format!("Clear the flag: {SKIN_TINT} (Shader flags 1)");
+    h.get_by_role_and_label(AkRole::Button, &clear)
+        .scroll_to_me();
+    h.run_steps(3);
+    assert_eq!(h.state().edit.as_ref().unwrap().draft_path, draft(&p));
+    h.get_by_label("Pending edits (2)").click();
+    h.run_steps(3);
+    let revert = format!("Revert 1: {}: Glossiness", "cylinder_1");
+    gloss_and_fix_in_one_frame(&mut h, &[&clear, &revert]);
+    let in_p = load(&draft(&p)).unwrap().unwrap().ops;
+    assert!(
+        !in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 12.5f32.to_bits()
+        )),
+        "the Revert took the original draft's first op: {in_p:?}"
+    );
+    assert!(
+        in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetBits {
+                field: Field::Slsf1,
+                value: 0,
+                ..
+            }
+        )),
+        "the Fix reached the original draft: {in_p:?}"
+    );
+    assert!(
+        in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
+        )),
+        "the typed value reached the original draft: {in_p:?}"
+    );
+    // the destination's session is open (the switch finished) and keeps its own op, nothing of the frame's
+    let m = h.state();
+    assert_eq!(m.edit.as_ref().unwrap().draft_path, draft(&q));
+    assert_eq!(doc_values(&draft(&q)), [7.5], "the destination's draft");
+    assert_eq!(op_values(m), [(20.0, 7.5)], "the destination's session");
+}
+
+/// Note IW: Take source and Revert in one frame each remove an op by the index the panel drew; the first removal must
+/// not shift the second (three ops [A, B, C], A conflicting: Take source on A and Revert on B leave exactly [C]).
+#[test]
+fn take_source_and_revert_in_one_frame_remove_the_rows_they_name() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    gloss(&mut m, 12.5);
+    let e = m.edit.as_ref().unwrap();
+    let lt = &e.model.lighting[&shader].lighting;
+    let (spec, emis) = (lt.params.specular_strength, lt.params.emissive_multiple);
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    let b = Op::SetField {
+        at: at.clone(),
+        field: Field::SpecularStrength,
+        value: Value::F32(3.5f32.to_bits()),
+        base: Value::F32(spec.to_bits()),
+    };
+    let c = Op::SetField {
+        at,
+        field: Field::EmissiveMultiple,
+        value: Value::F32(2.5f32.to_bits()),
+        base: Value::F32(emis.to_bits()),
+    };
+    m.edit_push(vec![b], None);
+    m.edit_push(vec![c.clone()], None);
+    // the source's own glossiness changes on disk: A conflicts
+    let e = m.edit.as_ref().unwrap();
+    let cur = nif::model::read_model(&e.source).unwrap().lighting[&shader]
+        .lighting
+        .params
+        .glossiness;
+    let theirs = nif::edit::apply(
+        &e.source,
+        &[Op::SetField {
+            at: nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap(),
+            field: Field::Glossiness,
+            value: Value::F32(7.0f32.to_bits()),
+            base: Value::F32(cur.to_bits()),
+        }],
+    )
+    .unwrap()
+    .bytes;
+    std::fs::write(d.path().join("mods/A/meshes/x.nif"), &theirs).unwrap();
+    let r = export(&mut m);
+    assert!(m.edit.as_ref().unwrap().doc.has_conflicts(), "{r:?}");
+    assert_eq!(ops(&m).len(), 3);
+    let mut h = view(m);
+    h.run_steps(3);
+    // a conflict row opens the pending list by itself (Meshes UI T3)
+    let clicks: Vec<_> = ["Take source 1: ", "Revert 2: "]
+        .into_iter()
+        .map(|l| {
+            let button = egui_kittest::kittest::By::new()
+                .role(AkRole::Button)
+                .label_contains(l);
+            let (target_node, target_tree) = h.get(button).accesskit_node().locate();
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node,
+                target_tree,
+                data: None,
+            })
+        })
+        .collect();
+    h.input_mut().events.extend(clicks);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(ops(h.state()), [c], "only C is left");
+}
+
 /// Note HS15 (pin: it passed before the fix too, and fails if the `same_slot` drop is removed): the same slot's Fix
 /// clicked while a path is typed is dropped (the typed path wins), never a Conflict.
 #[test]
@@ -11497,6 +11732,41 @@ fn pos_keys(m: &MeshesModel, ctrl: u32) -> KeyGroup<[f32; 3]> {
     }
 }
 
+/// Note IW: two removals in one frame leave the rows below them indexing the shortened keys (no panic, one key left).
+#[test]
+fn two_colour_key_removals_in_one_frame_leave_one_key() {
+    let (m, ctrl) = colour_scene([0.2, 0.4, 0.6], [0.8, 0.6, 0.4]);
+    let mut h = view(m);
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    h.get_by_role_and_label(AkRole::Button, "Add key to Emissive colour")
+        .click();
+    h.run_steps(3);
+    assert_eq!(pos_keys(h.state(), ctrl).keys.len(), 3);
+    let clicks: Vec<_> = [
+        "Remove Emissive colour key 1",
+        "Remove Emissive colour key 2",
+    ]
+    .iter()
+    .map(|l| {
+        let (target_node, target_tree) = h
+            .get_by_role_and_label(AkRole::Button, l)
+            .accesskit_node()
+            .locate();
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        })
+    })
+    .collect();
+    h.input_mut().events.extend(clicks);
+    h.step();
+    h.run_steps(3);
+    assert_eq!(pos_keys(h.state(), ctrl).keys.len(), 1);
+}
+
 /// B-P35 minor: a colour key's handle moves its own channel only.
 #[test]
 fn dragging_one_colour_channel_changes_only_it() {
@@ -13832,6 +14102,47 @@ fn remove_last_key_shrinks_stop() {
     assert_eq!(ctrl_times(h.state(), 2), (0.0, 1.0));
     edit_number(&mut h, "Emissive multiple key 1 time", "-0.5");
     assert_eq!(ctrl_times(h.state(), 2), (-0.5, 1.0));
+}
+
+/// Note IW: a key's value edited and another key removed in one frame both reach the keys.
+#[test]
+fn a_key_value_edit_and_a_key_removal_in_one_frame_both_apply() {
+    let mut h = keyed_view();
+    click_add_key(&mut h);
+    let cell = "Emissive multiple key 1 value";
+    h.get_by_label(cell).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    let (target_node, target_tree) = h
+        .get_by_role_and_label(AkRole::Button, "Remove Emissive multiple key 3")
+        .accesskit_node()
+        .locate();
+    // one frame: the typed value commits on Enter as the Remove is pressed
+    h.input_mut().events.extend([
+        egui::Event::Text("0.3".into()),
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        }),
+    ]);
+    h.step();
+    h.run_steps(3);
+    let got: Vec<(f32, f32)> = float_keys(h.state(), 2)
+        .keys
+        .iter()
+        .map(|k| (k.time, k.value))
+        .collect();
+    assert_eq!(got, [(0.0, 0.3), (1.0, 1.0)], "{:?}", ops(h.state()));
 }
 
 /// B-P44: a clip's keys never move its sequence's start and stop.
@@ -17726,6 +18037,50 @@ fn texture_slots_are_numbered_from_one_with_the_nif_index_on_hover() {
     h.get_by_label_contains("NIF texture index 0");
 }
 
+/// Note IW6: the edit Browse list follows the scan, not only the filter text: a texture a completed rescan found is
+/// listed when the popup is opened again with the same (empty) filter.
+#[test]
+fn the_edit_browse_shows_a_texture_a_rescan_added() {
+    let (d, mut m) = session(false);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(2);
+    let browse = "Browse for Diffuse (slot 1)";
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("new.dds");
+    h.get_by_role_and_label(AkRole::Button, browse).click(); // closed
+    h.run_steps(4);
+    std::fs::write(d.path().join("mods/A/textures/added.dds"), b"dds").unwrap();
+    let before = h.state().scan_rev();
+    let m = h.state_mut();
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let t = Instant::now();
+    m.poll();
+    while m.scanning() || m.rows_loading() {
+        assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
+    assert_eq!(m.error, None);
+    assert_eq!(m.scan_rev(), before + 1, "a completed scan");
+    // The reload ended the clean session; the next one reaches the same popup state.
+    assert!(m.edit.is_none());
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    h.run_steps(4);
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("added.dds");
+}
+
 /// GH7: the form shows the set editor's name for a True PBR slot, and keeps its own where the set editor has none.
 #[test]
 fn true_pbr_slots_use_the_set_editors_names() {
@@ -19034,6 +19389,7 @@ fn a_later_shape_link_during_a_rescan_replaces_the_first() {
         "the completed scan's reload reads the rows"
     );
     assert_eq!(m.selected_nif, Some(x), "not on the scan's end alone");
+    assert_eq!(m.search, "y.nif", "no link opened yet");
     wait_shape_rows(&mut m, &[x, y]);
     assert_eq!(m.selected_nif, Some(y));
     assert_eq!(m.card_sel, Some((yb, yn)));

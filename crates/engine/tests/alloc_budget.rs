@@ -287,3 +287,151 @@ fn a_kept_dds_reference_is_read_by_its_header() {
         "a 4096 px reference made {big} bytes against {small} for 2048 px"
     );
 }
+
+/// A texture that grows on one axis only is not copied for the axis that keeps its size: 255 x 512 becomes 256 x 512
+/// (diffuse, alpha-weighted), and 512 x 255 likewise: the unchanged axis costs no copy of the image.
+#[test]
+fn growing_one_axis_does_not_copy_the_other() {
+    use engine::config::{AlphaPolicy, Subtype, Target};
+    use engine::image::Rgba32F;
+    use engine::ops::{Domain, Work};
+    use engine::presets::PresetRegistry;
+    let _x = exclusive();
+    let mut p = PresetRegistry::builtin()
+        .unwrap()
+        .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+        .unwrap();
+    p.alpha.policy = AlphaPolicy::Blend;
+    // Width-only growth, then height-only growth.
+    for ((w, h), to) in [((255, 512), (256, 512)), ((512, 255), (512, 256))] {
+        let img = Rgba32F::new(w, h, [0.25, 0.5, 0.75, 0.5]);
+        let image_bytes = u64::from(w) * u64::from(h) * 16;
+        let mut work = Work {
+            img,
+            alpha_present: true,
+            domain: Domain::LinearLight,
+            roughness_r_squared: false,
+            nonfinite_samples: 0,
+            source_coverage: None,
+        };
+        let ((), _, bytes) = counted_here(|| engine::resize::resize_work(&mut work, &p));
+        assert_eq!((work.img.width, work.img.height), to);
+        eprintln!("resize {w}x{h} to {to:?}: {bytes} bytes, image {image_bytes}");
+        // The premultiplied copy, its pass and the plain pass are 3 images; a clone for the unchanged axis adds 2.
+        assert!(
+            bytes <= image_bytes * 7 / 2,
+            "{w}x{h}: resize made {bytes} bytes for a {image_bytes}-byte image"
+        );
+    }
+}
+
+/// The curl check of a normal map allocates its three slope rows once, not one vector per row.
+#[test]
+fn the_curl_check_reuses_three_slope_rows() {
+    use engine::image::Rgba32F;
+    let _x = exclusive();
+    let mut img = Rgba32F::new(256, 256, [0.5, 0.5, 1.0, 1.0]);
+    for (i, p) in img.px.iter_mut().enumerate() {
+        p[0] = 0.5 + ((i * 7) % 11) as f32 / 100.0;
+    }
+    let (c, calls, _) = counted_here(|| engine::checks::curl(&img));
+    assert!(c.as_stored > 0.0, "the fixture must have curl: {c:?}");
+    eprintln!("curl of 256 x 256: {calls} allocation calls");
+    assert!(calls <= 4, "curl made {calls} allocation calls");
+}
+
+/// A plan groups the inputs by their output paths once (after the output paths are final), not a second time while it
+/// builds the automatic sets.
+#[test]
+fn a_plan_checks_duplicate_outputs_once() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let before = engine::group::duplicate_output_passes();
+    session
+        .engine()
+        .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+        .unwrap();
+    let passes = engine::group::duplicate_output_passes() - before;
+    eprintln!("duplicate-output passes in one plan: {passes}");
+    assert_eq!(passes, 1);
+}
+
+/// Both bake passes of a plan read one job-by-set index, built once.
+#[test]
+fn a_plan_builds_the_bake_job_index_once() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let before = engine::bake::plan::job_index_builds();
+    session
+        .engine()
+        .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+        .unwrap();
+    let builds = engine::bake::plan::job_index_builds() - before;
+    eprintln!("bake job indexes built in one plan: {builds}");
+    assert_eq!(builds, 1);
+}
+
+/// The unmatched `[files]` key check turns no path into match forms when the project has no key to check, and still
+/// does when it has (the fast fixture's keys).
+#[test]
+fn the_unmatched_key_check_builds_nothing_without_keys() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let plan = |req: BatchRequest| {
+        let before = engine::api::key_path_forms();
+        session
+            .engine()
+            .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+            .unwrap();
+        engine::api::key_path_forms() - before
+    };
+    let with_keys = plan(req.clone());
+    let mut bare = req;
+    bare.project_config_inline = Some(engine::presets::ConfigFile::parse("", "no keys").unwrap());
+    let without = plan(bare);
+    eprintln!("match forms built: {with_keys} with keys, {without} without");
+    assert!(with_keys > 0, "the fixture's keys must reach the check");
+    assert_eq!(without, 0);
+}
+
+/// A plan with no explicit packed output path reads no recipe source's file header in the output prepass; one explicit
+/// path still brings the full prepass back (every recipe is compared against it, DECISIONS AF7).
+#[test]
+fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
+    use engine::sets::OutputKey;
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let plan = |req: BatchRequest| {
+        let before = engine::pack::assemble::size_checks();
+        let plan = session
+            .engine()
+            .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+            .unwrap();
+        (plan, engine::pack::assemble::size_checks() - before)
+    };
+    let (base, none) = plan(req.clone());
+    let packed = base
+        .jobs
+        .iter()
+        .find(|j| j.pack.is_some())
+        .expect("a packed job");
+    let key = OutputKey::Packed {
+        set: packed.set_key.clone(),
+        suffix: packed.pack.as_ref().unwrap().kind.suffix().to_string(),
+    };
+    let rel = packed
+        .output
+        .strip_prefix(&req.output_root)
+        .unwrap()
+        .to_path_buf();
+    let mut explicit = req;
+    explicit.output_paths.insert(key, rel);
+    let (_, some) = plan(explicit);
+    eprintln!("recipe header probes: {none} with no explicit path, {some} with one");
+    assert_eq!(none, 0);
+    // The fixture plans 5 recipes over 8 sources (one recipe writes no job; the jobs hold the other 4 and 7).
+    assert_eq!(
+        some, 8,
+        "an explicit path must bring the whole prepass back"
+    );
+}

@@ -435,16 +435,41 @@ fn shared_normal(
 /// the `_n`'s `mips.normal = renormalize_bake` with provenance `set`, and appends the `SET-*` codes to the jobs they
 /// concern. Returns the keys of the sets that bake (`set_resolved.bake`).
 pub fn plan_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
+    plan_bakes_in(cx, jobs, &jobs_by_set(jobs))
+}
+
+/// Job indices per set key. Both bake passes read it, and neither changes a job's set key or the job order.
+pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> {
+    #[cfg(feature = "test-hooks")]
+    JOB_INDEX_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, j) in jobs.iter().enumerate() {
+        by_set.entry(j.set_key.clone()).or_default().push(i);
+    }
+    by_set
+}
+
+#[cfg(feature = "test-hooks")]
+static JOB_INDEX_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many job-by-set indexes bake planning has built in this process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn job_index_builds() -> u64 {
+    JOB_INDEX_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// [`plan_bakes`] over a [`jobs_by_set`] the caller already built (Audit EP-5, Note BJ).
+pub(crate) fn plan_bakes_in(
+    cx: &BakeCtx,
+    jobs: &mut [ResolvedJob],
+    by_set: &BTreeMap<String, Vec<usize>>,
+) -> BTreeSet<String> {
     let outside = Outside {
         batch: cx.files.iter().map(|f| f.path.clone()).collect(),
         dirs: Default::default(),
     };
     let mut baking = BTreeSet::new();
-    // Audit EP-5 (Note BJ): job indices per set, built once; set keys never change below.
-    let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, j) in jobs.iter().enumerate() {
-        by_set.entry(j.set_key.clone()).or_default().push(i);
-    }
     let of = |key: &str| by_set.get(key).map_or(&[][..], Vec::as_slice);
     // A normal used by a borrower's roughness, or verified for a shared output below, has a companion (M4-final-1, LE).
     let mut lent: BTreeSet<usize> = cx
@@ -479,7 +504,7 @@ pub fn plan_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
         {
             continue;
         }
-        match shared_normal(group, cx.output_root, jobs, &by_set) {
+        match shared_normal(group, cx.output_root, jobs, by_set) {
             Ok(n) => {
                 lent.insert(n);
                 if bake_set(jobs, n, &[m]) {
@@ -574,11 +599,16 @@ pub(crate) fn gloss_bake_opted(nj: &ResolvedJob) -> bool {
 /// undecided `_n` bakes nothing, silently; a derived CM `_m` (Track A) has no `_n` in its plan, so it never bakes.
 /// A borrowed Normal slot is not followed. Returns the keys of the sets that bake (`set_resolved.bake`).
 pub fn plan_gloss_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
+    plan_gloss_bakes_in(cx, jobs, &jobs_by_set(jobs))
+}
+
+/// [`plan_gloss_bakes`] over a [`jobs_by_set`] the caller already built.
+pub(crate) fn plan_gloss_bakes_in(
+    cx: &BakeCtx,
+    jobs: &mut [ResolvedJob],
+    by_set: &BTreeMap<String, Vec<usize>>,
+) -> BTreeSet<String> {
     let mut baking = BTreeSet::new();
-    let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, j) in jobs.iter().enumerate() {
-        by_set.entry(j.set_key.clone()).or_default().push(i);
-    }
     for set in cx.sets {
         let Some(idx) = by_set.get(&set.key) else {
             continue;

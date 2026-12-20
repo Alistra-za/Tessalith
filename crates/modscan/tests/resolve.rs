@@ -117,6 +117,37 @@ fn higher_priority_origin_provides_the_bsa() {
     assert_eq!(b[0].providing_mod.as_deref(), Some("B"));
 }
 
+/// A linked archive in a mod folder counts like the file it points to; a link to a folder and a broken link do not
+/// (Note IW).
+#[test]
+fn a_symlinked_bsa_in_a_loose_origin_is_indexed() {
+    let d = instance_fixture("+A\n");
+    let r = d.path();
+    std::fs::write(
+        r.join("profiles/Default/plugins.txt"),
+        "*A.esp\n*Dir.esp\n*Gone.esp\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(r.join("Real/Dir")).unwrap();
+    std::fs::write(r.join("Real/a.bsa"), b"").unwrap();
+    let a = r.join("mods/A");
+    if !common::symlink(&r.join("Real/a.bsa"), &a.join("A.bsa"), false) {
+        return;
+    }
+    assert!(common::symlink(
+        &r.join("Real/Dir"),
+        &a.join("Dir.bsa"),
+        true
+    ));
+    assert!(common::symlink(
+        &r.join("Real/gone"),
+        &a.join("Gone.bsa"),
+        false
+    ));
+    let (b, _) = bsas(r, None);
+    assert_eq!(names(&b), ["A.bsa"]);
+}
+
 /// Owner rule: vanilla `Skyrim - *.bsa` in the game Data folder are always active, first, in SSE order,
 /// with no INI anywhere; a missing archive list is only a note.
 #[test]

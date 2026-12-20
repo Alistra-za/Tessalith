@@ -6,6 +6,7 @@ use crate::config::{Category, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind};
 use crate::group::TextureSet;
 use crate::pack::common_size;
+use crate::pack::file_name as name;
 use crate::pack::plan::{raw_role, resized_warning, size_mismatch_warning};
 use crate::pack::PackSource;
 use crate::policy::{helper_requested, JobStatus, ResolveCtx, ResolvedJob};
@@ -90,13 +91,6 @@ fn what(t: AlphaTarget) -> &'static str {
         AlphaTarget::S => "_s",
         AlphaTarget::Cnr => "_cnr",
     }
-}
-
-fn name(p: &Path) -> String {
-    p.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Ruling 4: a plain file job (no recipe, derive or cube) that converts.

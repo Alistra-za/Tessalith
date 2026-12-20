@@ -421,6 +421,33 @@ fn validate_applies_the_remove_guarantee_only_when_the_policy_is_remove() {
 }
 
 #[test]
+fn validate_with_both_subtype_and_policy_given_still_fails_stored_alpha() {
+    // Nothing is inferred with both flags, but the file's own alpha (239 in a corner) still fails `remove`.
+    let d = tempfile::tempdir().unwrap();
+    let dds = converted_rgba(
+        d.path(),
+        "plate_d",
+        |x, y| if x < 2 && y < 2 { 239 } else { 255 },
+        &["--set", "subtype:diffuse.alpha.policy=data"],
+    );
+    let o = validate(
+        &["--subtype", "diffuse", "--alpha-policy", "remove", "--json"],
+        &dds,
+    );
+    assert_eq!(code(&o), 4, "{}", text(&o.stdout));
+    let v: serde_json::Value = serde_json::from_str(text(&o.stdout).trim()).unwrap();
+    assert_eq!(v["alpha_policy"], "remove");
+    assert!(
+        v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "VAL-ALPHA-GUARANTEE"),
+        "{v}"
+    );
+}
+
+#[test]
 fn validate_infers_remove_for_a_flat_opaque_file() {
     let d = tempfile::tempdir().unwrap();
     let dds = converted_rgba(d.path(), "wall_d", |_, _| 255, &[]);
