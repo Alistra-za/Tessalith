@@ -95,7 +95,13 @@ fn list_prints_the_header_and_every_file() {
         ),
         "{first}"
     );
-    assert!(first.ends_with(" MiB"), "{first}");
+    // B12: a small archive prints bytes or KiB, not `0.0 MiB`.
+    let size = std::fs::metadata(&a).unwrap().len();
+    assert!(
+        first.ends_with(&format!("  {}", vfs::fmt::human(size))),
+        "{first}"
+    );
+    assert!(first.ends_with("  458 B"), "{first}");
     let r = rows(&out);
     assert_eq!(r.len(), 3, "{out}");
     assert!(r.iter().all(|c| c.len() == 4), "{out}");
@@ -107,6 +113,17 @@ fn list_prints_the_header_and_every_file() {
     assert_eq!(r[0][0], "500");
     assert_eq!(r[0][2], "lz4");
     assert!(r[0][1].parse::<u64>().unwrap() < 500, "{out}");
+}
+
+/// B12 guard: from 1 MiB up the unit is MiB.
+#[test]
+fn list_header_says_mib_from_one_mib() {
+    let fx = Fx::new();
+    let a = fx.archive(&[rec(b"meshes", b"big.nif", &noise(1 << 21, 5), false)]);
+    let (code, out, err) = run(&["list", &s(&a)]);
+    assert_eq!(code, 0, "{err}");
+    let first = out.lines().next().unwrap();
+    assert!(first.ends_with("  2.0 MiB"), "{first}");
 }
 
 #[test]
@@ -193,7 +210,8 @@ fn extract_writes_the_files() {
     let out = fx.out();
     let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out)]);
     assert_eq!(code, 0, "{err}");
-    assert!(so.starts_with("extracted 3 files (0.0 MiB) to "), "{so}");
+    // B12: 12 + 300 + 70 bytes.
+    assert!(so.starts_with("extracted 3 files (382 B) to "), "{so}");
     assert!(so.contains(&s(&out)), "{so}");
     assert_eq!(
         std::fs::read(out.join("meshes").join("A.NIF")).unwrap(),
@@ -771,6 +789,32 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
     assert_eq!(std::fs::read(&theirs).unwrap(), bytes);
 }
 
+/// B9: the foreign file's time reads like the GUI's, not as seconds since the epoch.
+#[test]
+fn a_foreign_archive_shows_its_time_as_local_date_and_minute() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::create_dir(fx.out()).unwrap();
+    let theirs = fx.out().join("MyMod.bsa");
+    std::fs::write(&theirs, b"someone else's archive").unwrap();
+    // 2001-09-09 01:46:40 UTC: the date shifts with the zone, so the expected text comes from the shared helper.
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&theirs)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    let want = sdc_gui::model::archives::local_date_time(when).unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(
+        err.contains(&format!(" B, {want}, not written by")),
+        "{err}"
+    );
+    assert!(!err.contains("since Unix epoch"), "{err}");
+}
+
 #[test]
 fn a_folder_in_the_way_gets_the_move_hint_with_or_without_the_flag() {
     let fx = Fx::new();
@@ -1044,6 +1088,39 @@ fn create_exclude_leaves_files_loose() {
     assert!(listed
         .iter()
         .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
+}
+
+/// B26 / Note IW4: a file Create could not store warns on stderr and the exit stays 0; an excluded or at-root file never does.
+#[test]
+fn create_warns_about_a_file_it_could_not_store() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::write(input.join("scripts").join("caf\u{e9}.pex"), b"pex").unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("loose: 2 files\n"), "{so}");
+    assert!(
+        err.lines().any(|l| l
+            == "sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"),
+        "{err}"
+    );
+
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "*.pex",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(
+        so.contains("(excluded)") && so.contains("(not in a folder)"),
+        "{so}"
+    );
+    assert!(!err.contains("could not be stored"), "{err}");
 }
 
 /// Note IW1: `--exclude scripts/` is the folder `scripts\**`.

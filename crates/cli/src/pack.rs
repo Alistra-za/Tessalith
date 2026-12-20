@@ -7,7 +7,7 @@ use std::io::IsTerminal;
 use std::sync::atomic::AtomicU32;
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
-use vfs::pack::{default_name, pack, PackError, PackOptions, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, pack, Loose, LooseReason, PackError, PackOptions, DEFAULT_MAX_SIZE};
 
 macro_rules! out {
     ($($t:tt)*) => {{
@@ -107,6 +107,33 @@ pub(crate) fn map_error(e: &PackError) -> (i32, String) {
     }
 }
 
+/// How many loose files the archives could not store: a bad name or a file over the reader limit. Excluded, at-root and
+/// not-a-texture files are left out on purpose and never count (Note IW4).
+pub(crate) fn unstored_count(loose: &[Loose]) -> usize {
+    loose
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.reason,
+                LooseReason::Name(_) | LooseReason::OverReaderLimit
+            )
+        })
+        .count()
+}
+
+/// The stderr line for those files; the exit code stays 0 (Note IW4).
+pub(crate) fn unstored_warning(loose: &[Loose]) -> Option<String> {
+    let n = unstored_count(loose);
+    let (noun, verb) = if n == 1 {
+        ("file", "was")
+    } else {
+        ("files", "were")
+    };
+    (n != 0).then(|| {
+        format!("sdc: warning: {n} {noun} could not be stored and {verb} left loose (see the loose: list)")
+    })
+}
+
 /// Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already done); 2 a usage
 /// error or a refusal before publishing; 3 an I/O or compress error, and the second Ctrl-C.
 pub fn run(a: PackArgs) -> Result<i32, EngineError> {
@@ -158,9 +185,9 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     };
     for ar in &rep.archives {
         out!(
-            "{}  {:.1} MiB  {} files",
+            "{}  {}  {} files",
             ar.file_name,
-            ar.bytes as f64 / (1024.0 * 1024.0),
+            vfs::human(ar.bytes),
             ar.files
         );
     }
@@ -176,6 +203,9 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     }
     if let Some(line) = rep.saving_line() {
         out!("{line}");
+    }
+    if let Some(line) = unstored_warning(&rep.loose) {
+        err!("{line}");
     }
     for w in &rep.warnings {
         err!("sdc: warning: {w}");

@@ -1,26 +1,25 @@
 //! `sdc bsa`: lists or extracts the files of a Skyrim SE BSA (Note IL3). A thin caller of `vfs::archive`.
 use crate::args::{BsaArgs, BsaCmd};
-use crate::pack::{install_ctrlc, map_error, report_every, Counts, PROGRESS_EVERY};
+use crate::pack::{
+    install_ctrlc, map_error, report_every, unstored_warning, Counts, PROGRESS_EVERY,
+};
 use engine::api::{CancelToken, EngineError};
 use std::collections::{HashMap, HashSet};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
     ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
 use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
-use vfs::VfsError;
+use vfs::{human, local_date_time, VfsError};
 
 macro_rules! out {
     ($($t:tt)*) => {{
         let _ = writeln!(std::io::stdout().lock(), $($t)*);
     }};
 }
-
-const MIB: f64 = 1024.0 * 1024.0;
 
 /// A stored name for one line of output: a byte below 0x20 or 0x7F is `\xNN`, so a name never breaks a line or a
 /// column.
@@ -137,13 +136,13 @@ fn list_lines(
     let f = ar.facts();
     writeln!(
         o,
-        "{file_name}  v{}  flags {}  file flags {}  {} files  {} folders  {:.1} MiB",
+        "{file_name}  v{}  flags {}  file flags {}  {} files  {} folders  {}",
         f.version,
         archive_flags_text(f.archive_flags),
         file_flags_text(f.file_flags),
         f.files,
         f.folders,
-        f.len as f64 / MIB
+        human(f.len)
     )?;
     let mut order: Vec<(String, usize)> = (0..f.files)
         .map(|i| (ar.stored_name(i).to_ascii_lowercase(), i))
@@ -351,9 +350,9 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     let pack = &rep.pack;
     for ar in &pack.archives {
         out!(
-            "{}  {:.1} MiB  {} ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
+            "{}  {}  {} ({} LZ4, {} stored)  flags 0x{:X}  file flags 0x{:X}",
             ar.file_name,
-            ar.bytes as f64 / MIB,
+            human(ar.bytes),
             files(ar.files),
             ar.lz4,
             ar.stored,
@@ -380,21 +379,13 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
     if let Some(line) = rep.saving_line() {
         out!("{line}");
     }
+    if let Some(line) = unstored_warning(&pack.loose) {
+        err!("{line}");
+    }
     for w in &pack.warnings {
         err!("sdc: warning: {}", shown(w));
     }
     Ok(0)
-}
-fn modified_text(time: SystemTime) -> String {
-    let (sign, duration) = match time.duration_since(UNIX_EPOCH) {
-        Ok(duration) => ("", duration),
-        Err(error) => ("-", error.duration()),
-    };
-    format!(
-        "{sign}{}.{:09} s since Unix epoch",
-        duration.as_secs(),
-        duration.subsec_nanos()
-    )
 }
 
 fn create_row(file: &ForeignFile) -> String {
@@ -403,7 +394,10 @@ fn create_row(file: &ForeignFile) -> String {
     let metadata = file.seen.as_ref().map_or_else(
         || "-, -".to_owned(),
         |seen| {
-            let time = seen.modified.map_or_else(|| "-".to_owned(), modified_text);
+            let time = seen
+                .modified
+                .and_then(local_date_time)
+                .unwrap_or_else(|| "-".to_owned());
             format!("{} B, {time}", seen.len)
         },
     );
@@ -507,9 +501,9 @@ fn files(n: usize) -> String {
 
 fn summary(rep: &ExtractReport, dest: &Path) {
     out!(
-        "extracted {} ({:.1} MiB) to {}",
+        "extracted {} ({}) to {}",
         files(rep.written + rep.replaced),
-        rep.bytes as f64 / MIB,
+        human(rep.bytes),
         dest.display()
     );
     if rep.replaced != 0 {

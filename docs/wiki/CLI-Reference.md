@@ -525,7 +525,7 @@ Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of 
 sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
 ```
 
-Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->; it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->, and a texture it couldn't store also gets one `sdc: warning: <n> file(s) could not be stored and were left loose` line on stderr (exit 0); it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
 
 | Argument | Meaning |
 |---|---|
@@ -545,7 +545,7 @@ sdc pack export\MyMod --out release --max-size 1900M
 sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
-Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
+Exit codes: 0 written (even with a texture left loose that Pack could not store, which warns on stderr); 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
 ## sdc bsa
 
@@ -570,7 +570,7 @@ A file whose data can't be read prints `-` in the columns it lacks, `sdc: warnin
 
 ### sdc bsa extract
 
-Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>` (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size>) to <dir>` (`148 B` below 1 KiB, then `KiB`, `MiB` or `GiB` with one decimal) (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
@@ -609,7 +609,7 @@ Exit codes: 0 everything written or unchanged, and a `list` with no unreadable f
 
 ### sdc bsa create
 
-Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <size>  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. A file Create could not store (a name that isn't plain ASCII, a file over 512 MiB) also gets one line on stderr, `sdc: warning: <n> file(s) could not be stored and were left loose`, and the exit code stays 0. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
@@ -644,7 +644,7 @@ sdc bsa create export\MyMod --out release --loader-plugin
 sdc bsa create export\MyMod --out release --exclude *.psd --exclude source\** --except source\keep.txt
 ```
 
-Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
+Exit codes: 0 written (even with a file left loose that Create could not store, which warns on stderr); 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
 ## Cubemaps from the command line
 
 Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On the command line:

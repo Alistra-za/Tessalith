@@ -888,60 +888,7 @@ fn question_row_of(f: &ForeignFile) -> QuestionRow {
     }
 }
 
-fn unix_nanoseconds(t: std::time::SystemTime) -> i128 {
-    match t.duration_since(std::time::UNIX_EPOCH) {
-        Ok(d) => d.as_nanos() as i128,
-        Err(e) => -(e.duration().as_nanos() as i128),
-    }
-}
-
-/// `YYYY-MM-DD HH:MM` in the local time zone, with that date's daylight saving when Windows can convert it.
-#[cfg(windows)]
-pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    /// FILETIME counts 100 ns ticks since 1601-01-01.
-    const EPOCH_TICKS: i128 = 116_444_736_000_000_000;
-    let ticks = u64::try_from(EPOCH_TICKS + unix_nanoseconds(t).div_euclid(100)).ok()?;
-    let ft = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    // SAFETY: both calls only read the structs passed by pointer and write the ones passed for output; a null time
-    // zone means the system's current one.
-    let local = unsafe {
-        let mut utc: SYSTEMTIME = std::mem::zeroed();
-        let mut local: SYSTEMTIME = std::mem::zeroed();
-        (FileTimeToSystemTime(&ft, &mut utc) != 0
-            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0)
-            .then_some(local)
-    }?;
-    Some(format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
-    ))
-}
-
-/// shortcut: UTC off Windows (the GUI ships for Windows only); use the platform's local time when it ships elsewhere.
-#[cfg(not(windows))]
-pub fn local_date_time(t: std::time::SystemTime) -> Option<String> {
-    let s = unix_nanoseconds(t).div_euclid(1_000_000_000);
-    // Days to a civil date (Howard Hinnant's algorithm).
-    let z = s.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i128::from(month <= 2);
-    Some(format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
-        s.div_euclid(3600).rem_euclid(24),
-        s.div_euclid(60).rem_euclid(60)
-    ))
-}
+pub use vfs::fmt::local_date_time;
 
 /// One extract as it was asked for; a retry replays this, never the page's current state.
 #[derive(Clone)]

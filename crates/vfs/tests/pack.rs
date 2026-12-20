@@ -316,6 +316,15 @@ fn pack_names_checked() {
     }
 }
 
+/// B1: the name is quoted as typed; Debug quoting printed the backslash twice.
+#[test]
+fn a_name_error_prints_one_backslash() {
+    assert_eq!(
+        check_pack_name(r"sub\name").unwrap_err(),
+        r#"the name "sub\name" contains a character Windows does not allow in names"#
+    );
+}
+
 /// Packs `fx` with `o` into a fresh dest and checks names, caps and that every input file is in exactly one archive.
 fn check_layout(fx: &Fx, o: &PackOptions, want: &[&str], per_archive: &[usize]) {
     let r = run(o).unwrap_or_else(|e| panic!("{want:?}: {e}"));
