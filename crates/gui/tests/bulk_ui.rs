@@ -1873,3 +1873,40 @@ fn the_bulk_type_pick_follows_its_selection_not_the_view_that_shows_it() {
         "three other textures start without a pick"
     );
 }
+
+/// Note LM8 (G-H11): a pick made in one project is not carried into another that has textures of the same names.
+#[test]
+fn a_bulk_type_pick_does_not_follow_the_selection_into_another_folder() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut m = nine_waiting(a.path());
+    let other = b.path().join("textures/clutter");
+    std::fs::create_dir_all(&other).unwrap();
+    for i in 1..=9 {
+        gradient(&other.join(format!("x{i}_bump.png")));
+    }
+    m.select_all_visible();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Type for 9 textures").click();
+    h.run();
+    h.get_by_label("Height (parallax)").scroll_to_me();
+    h.run();
+    h.get_by_label("Height (parallax)").click();
+    h.run();
+    assert!(!h.get_by_label("Apply to 9").accesskit_node().is_disabled());
+    h.state_mut().open_folder(b.path().join("textures"));
+    assert!(h.state_mut().wait_idle(WAIT));
+    h.run();
+    h.state_mut().select_all_visible();
+    h.run();
+    let keys = h.state().selected_undecided();
+    assert_eq!(keys.len(), 9, "{keys:?}");
+    assert!(
+        h.get_by_label("Apply to 9").accesskit_node().is_disabled(),
+        "the pick from the first folder is still there"
+    );
+    assert_eq!(
+        h.get_by_label("Type for 9 textures").value().as_deref(),
+        Some("Choose a type")
+    );
+}

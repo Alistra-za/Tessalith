@@ -38,6 +38,10 @@ fn typed_peers_line(m: usize) -> String {
     }
 }
 
+/// The picker's stored pick: the folder it was made in (`folder_epoch`; another project can hold the same relative
+/// names), the textures it was made for, and the type.
+type Pick = (u64, Vec<String>, Option<Subtype>);
+
 /// Task 10 (3d-R3): the selected textures that wait for a type, asked once for all of them. `typed` counts the
 /// selected textures that already have one. Drawn only when some selected texture asks.
 fn undecided_card(
@@ -64,8 +68,10 @@ fn undecided_card(
     // Compared in place: the pick is read and written without copying the keys.
     let mut chosen: Option<Subtype> = ui
         .data_mut(|d| {
-            let (ks, st) = d.get_temp_mut_or_default::<(Vec<String>, Option<Subtype>)>(id);
-            (ks == keys).then_some(*st).flatten()
+            let (epoch, ks, st) = d.get_temp_mut_or_default::<Pick>(id);
+            (*epoch == model.folder_epoch && ks == keys)
+                .then_some(*st)
+                .flatten()
         })
         .filter(|st| offered_to_all(*st));
     if let Some(st) = likely_buttons(ui, likely) {
@@ -96,9 +102,9 @@ fn undecided_card(
         super::helper_panel::named(&r, egui::Role::ComboBox, &name, Some(&shown));
     });
     ui.data_mut(|d| {
-        let stored = d.get_temp_mut_or_default::<(Vec<String>, Option<Subtype>)>(id);
-        if stored.0 != keys || stored.1 != chosen {
-            *stored = (keys.to_vec(), chosen);
+        let stored = d.get_temp_mut_or_default::<Pick>(id);
+        if stored.0 != model.folder_epoch || stored.1 != keys || stored.2 != chosen {
+            *stored = (model.folder_epoch, keys.to_vec(), chosen);
         }
     });
     let off = model.fix_off().or_else(|| {
@@ -117,7 +123,7 @@ fn undecided_card(
     }
     ui.add_space(4.0);
     if act.is_some() {
-        ui.data_mut(|d| d.remove::<(Vec<String>, Option<Subtype>)>(id));
+        ui.data_mut(|d| d.remove::<Pick>(id));
     }
     act
 }
