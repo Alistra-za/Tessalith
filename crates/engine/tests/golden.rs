@@ -1252,9 +1252,11 @@ fn hdr_emissive() -> DynamicImage {
 }
 
 /// Spec §4.1/§4.2/§10: a float `_g` in a PBR set is BC6H UF16 (tag n/a); BC6H is not an 8-bit-endpoint format and
-/// keeps values above 1, so LOSS-CLAMP-HDR does not apply; the peak holds (no VAL-BC6H-PEAK).
+/// keeps values above 1, so LOSS-CLAMP-HDR does not apply; the peak holds (no VAL-BC6H-PEAK). Its content is linear:
+/// §4.1 `pbr_emissive` takes "sRGB (8/16-bit) or linear (float)" and §4.2 decodes only an 8/16-bit `_g` from sRGB, so a
+/// float source is linear radiance and must reach BC6H unchanged (up to BC6H error).
 #[test]
-fn hdr_float_emissive_is_bc6h() {
+fn hdr_float_emissive_is_bc6h_with_linear_content() {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "textures/pbr/lamp_g.tif", hdr_emissive());
     let o = convert(d.path(), Target::Cs, &[], &[]);
@@ -1278,28 +1280,13 @@ fn hdr_float_emissive_is_bc6h() {
         "bc6h_uf16",
     );
     assert_eq!(planned(&o, "lamp_g.tif")["profile"]["color"]["tag"], "n/a");
-    assert_dds(
-        &dds(d.path(), "textures/pbr/lamp_g.dds"),
-        DdsPixelFormat::Bc6hUf16,
-        HeaderKind::Dx10,
-        7,
-    );
+    let f = dds(d.path(), "textures/pbr/lamp_g.dds");
+    assert_dds(&f, DdsPixelFormat::Bc6hUf16, HeaderKind::Dx10, 7);
     assert!(validation_of(&o, "lamp_g.tif").bc6h_peak_ratio.unwrap() >= 0.8);
-}
-
-/// Spec §4.1 `pbr_emissive` content: "sRGB (8/16-bit) or linear (float)"; §4.2: only an 8/16-bit `_g` is
-/// decoded from sRGB. A float source is linear radiance and must reach BC6H unchanged (up to BC6H error).
-#[test]
-fn hdr_float_emissive_content_is_linear() {
-    let d = tempfile::tempdir().unwrap();
-    put(d.path(), "textures/pbr/lamp_g.tif", hdr_emissive());
-    let o = convert(d.path(), Target::Cs, &[], &[]);
-    assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     assert_eq!(
         planned(&o, "lamp_g.tif")["profile"]["color"]["content"],
         "linear"
     );
-    let f = dds(d.path(), "textures/pbr/lamp_g.dds");
     let (w, h, r) = f.levels[0].clone();
     let Decoded::Hdr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
         panic!("BC6H decodes to float");
