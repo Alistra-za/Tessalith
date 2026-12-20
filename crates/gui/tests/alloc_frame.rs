@@ -12,7 +12,7 @@ mod manifest;
 mod support;
 
 use eframe::egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -678,8 +678,9 @@ fn the_sets_selection_summary_does_not_copy_every_visible_key() {
         "the summary made {calls} allocation calls, budget {SUMMARY_CALLS}"
     );
 }
-// Measured 2026-12-20: 7 calls, 3 of them the text. Ten is the measured count plus a margin of three.
-const SUMMARY_CALLS: u64 = 10;
+// Measured 2026-12-20, 5 runs: 7 calls in all five, 3 of them the text. 7 * 1.10 = 7.7, rounded up to a whole call
+// (Note PN).
+const SUMMARY_CALLS: u64 = 8;
 
 /// A settled frame with every one of `BULK_SETS` sets selected: the bulk panel over the selection and the Sets column's
 /// summary line. (9719 calls before H09 and H12.)
@@ -1442,6 +1443,533 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
         "the About dialog added {extra} allocation calls to a settled frame, budget {ABOUT_EXTRA_CALLS}"
     );
 }
+
+/// Sets in the plan-view tests: one texture each (the owner's FL8 load has 2,920 sets).
+const PLAN_SETS: usize = 1_500;
+
+/// What `planned` returns: the plan, its events, the session that planned it and the texture root.
+type Planned = (
+    engine::api::Plan,
+    Vec<engine::events::EngineEvent>,
+    engine::session::Session,
+    std::path::PathBuf,
+);
+
+/// A plan over `n` one-file sets (`s0000.png`, ...), as the worker builds a `PlanView` from it.
+fn planned(dir: &std::path::Path, n: usize) -> Planned {
+    let files: Vec<String> = (0..n).map(|i| format!("s{i:04}.png")).collect();
+    planned_files(dir, &files, "")
+}
+
+/// A plan over `files` (each a small image) under the `sdc.toml` text `toml`.
+fn planned_files(dir: &std::path::Path, files: &[String], toml: &str) -> Planned {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    for f in files {
+        std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+        image::ImageBuffer::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 9, y as u8 * 9, 90u8]))
+            .save(root.join(f))
+            .unwrap();
+    }
+    if !toml.is_empty() {
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    }
+    let mut req = engine::api::BatchRequest::new(
+        vec![root.clone()],
+        dir.join("export"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    let session = engine::session::Session::new().unwrap();
+    let events = std::sync::Arc::new(engine::events::VecSink::default());
+    let rep = engine::events::Reporter::new(events.clone(), "t");
+    let plan = session
+        .plan_and_keep(req, &rep, &engine::api::CancelToken::default())
+        .unwrap();
+    (plan, events.take(), session, root)
+}
+
+/// H13 (Note PM1): `PlanView::build` lowercases each item key once to sort, not once per comparison. (Two keys for
+/// every comparison before: 2,998 calls over 1,500 items already in order.)
+#[test]
+fn a_plan_view_lowercases_each_sort_key_once() {
+    use sdc_gui::model::{hot_calls, items::PlanView, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let (plan, events, session, root) = planned(tmp.path(), PLAN_SETS);
+    let before = hot_calls(Hot::SortKeys);
+    let (view, calls, _) = counted(|| PlanView::build(&plan, &events, &session, &root));
+    let keys = hot_calls(Hot::SortKeys) - before;
+    eprintln!(
+        "PlanView::build over {} items: {keys} sort keys, {calls} allocation calls",
+        view.items.len()
+    );
+    assert_eq!(view.items.len(), PLAN_SETS);
+    assert_eq!(view.sets.len(), PLAN_SETS, "one resolved set each");
+    assert_eq!(keys, view.items.len() as u64, "a sort key per item");
+}
+
+/// `PBR_SETS` landscape sets (a diffuse, a normal and a roughness map, decided in `sdc.toml`), planned, so each set has a
+/// packed output.
+const PBR_SETS: usize = 500;
+
+fn pbr_plan(dir: &std::path::Path, n: usize) -> Planned {
+    let names: Vec<String> = (0..n).map(|i| format!("landscape/p{i:04}")).collect();
+    let files: Vec<String> = names
+        .iter()
+        .flat_map(|s| {
+            [
+                format!("{s}.png"),
+                format!("{s}_normal.png"),
+                format!("{s}_roughness.png"),
+            ]
+        })
+        .collect();
+    let toml: String = names
+        .iter()
+        .map(|s| {
+            format!(
+                "[files.\"{s}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{s}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+            )
+        })
+        .collect();
+    planned_files(dir, &files, &toml)
+}
+
+/// H03 (Note PM1): a set's packed outputs are read from a bucket per set key, not by testing every item for each
+/// resolved set. (1,000,000 item visits over 500 sets before.)
+#[test]
+fn a_plan_view_finds_a_sets_packed_outputs_without_visiting_every_item() {
+    use sdc_gui::model::items::{ItemKind, PlanView};
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let (plan, events, session, root) = pbr_plan(tmp.path(), PBR_SETS);
+    let before = hot_calls(Hot::PackedJoinVisits);
+    let (view, calls, _) = counted(|| PlanView::build(&plan, &events, &session, &root));
+    let visits = hot_calls(Hot::PackedJoinVisits) - before;
+    let packed = view
+        .items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Packed)
+        .count();
+    eprintln!(
+        "PlanView::build over {} items ({packed} packed) in {} sets: {visits} visits, {calls} allocation calls",
+        view.items.len(),
+        view.sets.len()
+    );
+    assert!(packed >= PBR_SETS, "{packed} packed items: a set has none");
+    assert_eq!(view.sets.len(), PBR_SETS);
+    // Note HS2: each set's members are its raw maps and its own packed output, sorted.
+    for s in &view.sets {
+        let id = s.key.rsplit('/').next().unwrap();
+        let want: Vec<String> = ["", "_normal", "_rmaos", "_roughness"]
+            .iter()
+            .map(|x| {
+                format!(
+                    "landscape/{id}{x}{}",
+                    if *x == "_rmaos" { "" } else { ".png" }
+                )
+            })
+            .collect();
+        assert_eq!(s.members, want, "{}", s.key);
+    }
+    assert!(
+        calls <= PLAN_VIEW_CALLS,
+        "PlanView::build made {calls} allocation calls, budget {PLAN_VIEW_CALLS}"
+    );
+    // At least one visit per packed item: the counter must see the join, so a build that never counts it fails too.
+    assert!(
+        (packed as u64..=2 * packed as u64).contains(&visits),
+        "{visits} item visits for {packed} packed items"
+    );
+}
+// Measured 2026-12-20: 211,127 calls over 500 PBR sets (2,000 items). 211127 * 1.10 = 232240, rounded up to three figures.
+const PLAN_VIEW_CALLS: u64 = 233_000;
+
+/// H04 (Note PM1): a cold set-view rebuild joins each set to its sets-doc entry through one folded index, not by
+/// folding ids across the entries and the views for every set. Every set has a matching entry here.
+#[test]
+fn a_cold_set_view_rebuild_joins_entries_through_an_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), PLAN_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for id in &ids {
+        doc.create_set(id);
+    }
+    m.invalidate_views();
+    let (views, calls, _) = counted(|| sdc_gui::model::sets::views(&m));
+    eprintln!(
+        "cold views over {} sets with matching entries: {calls} allocation calls",
+        views.len()
+    );
+    assert_eq!(views.len(), PLAN_SETS);
+    assert!(
+        calls <= COLD_VIEWS_CALLS,
+        "a cold set-view rebuild made {calls} allocation calls, budget {COLD_VIEWS_CALLS}"
+    );
+}
+// Measured 2026-12-20: 136,563 calls over 1,500 sets (13,629,062 with the ids folded across the entries and views for each
+// set). 136563 * 1.10 = 150219, rounded up to three figures.
+const COLD_VIEWS_CALLS: u64 = 151_000;
+
+/// H18 (Note PM1): a plan that lands over a selection of 500 sets keeps or drops each selected set without searching the
+/// plan's sets for it. (125,251 sets visited by `has_card` before: 500 * 501 / 2 and the active set's own check.)
+#[test]
+fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    let first = m.sets[0].key.clone();
+    m.select_set(&first);
+    m.select_all_visible();
+    assert_eq!(m.selected_sets().len(), PBR_SETS, "every set is selected");
+    let before = hot_calls(Hot::SetKeyScans);
+    m.replan();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let visited = hot_calls(Hot::SetKeyScans) - before;
+    eprintln!("prune over {PBR_SETS} selected sets: {visited} sets visited");
+    assert_eq!(m.selected_sets().len(), PBR_SETS, "the selection survives");
+    // The one visit is the landing's own has_card for the active set, which stays.
+    assert_eq!(
+        visited, 1,
+        "{visited} sets visited: a selected set was looked up by key"
+    );
+}
+
+/// Undecided textures in the bulk Apply test.
+const APPLY_KEYS: usize = 2_000;
+
+/// H07 (Note PM2): a bulk type Apply over 2,000 selected textures tests each supplied key against the selection once,
+/// not against every key of it and of the answer so far.
+#[test]
+fn a_bulk_type_apply_tests_each_key_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), APPLY_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    let keys = m.selected_undecided();
+    assert!(
+        keys.len() >= APPLY_KEYS,
+        "{} undecided selected",
+        keys.len()
+    );
+    let before = hot_calls(Hot::KeyTests);
+    m.decide_many(&keys, engine::config::Subtype::Diffuse);
+    let tests = hot_calls(Hot::KeyTests) - before;
+    eprintln!("Apply to {} keys: {tests} key tests", keys.len());
+    assert_eq!(
+        tests,
+        keys.len() as u64,
+        "one membership probe per key, each type check passing"
+    );
+}
+
+/// H05 (Note PM1): the Sets pill counts and a No JSON list look each set up among the document's complex-material
+/// exports through one folded set of ids, not by folding ids across the entries for every set.
+#[test]
+fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), PLAN_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for id in &ids {
+        doc.create_set(id);
+    }
+    // Two sets export a complex-material JSON; the others write none.
+    doc.set_cm_export(&ids[0], true);
+    doc.set_cm_export(&ids[1], true);
+    m.invalidate_views();
+    let _ = m.visible_sets();
+    // The open shader popup asks every frame, with No JSON off: it reads no export.
+    let (_, popup_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    let (counts, count_calls, _) = counted(|| m.set_counts());
+    m.sets_filter.no_json = true;
+    let (list, list_calls, _) = counted(|| m.visible_sets());
+    // The export set is read once per unchanged document: with No JSON on, the popup and the counts find it kept.
+    let (_, popup_on_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    m.sets_filter.ready = false;
+    m.sets_filter.attention = false;
+    let (on_counts, on_calls, _) = counted(|| m.set_counts());
+    assert_eq!(on_counts.no_json, counts.no_json);
+    assert!(
+        popup_on_calls <= POPUP_ON_CALLS && on_calls <= COUNTS_ON_CALLS,
+        "No JSON on: the popup made {popup_on_calls} allocation calls (budget {POPUP_ON_CALLS}), the counts {on_calls} (budget {COUNTS_ON_CALLS})"
+    );
+    eprintln!(
+        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}; shader popup: {popup_calls}; No JSON on: popup {popup_on_calls}, counts {on_calls}",
+        ids.len(),
+        list.len()
+    );
+    assert_eq!(
+        counts.no_json,
+        PLAN_SETS - 2,
+        "the two exporting sets write a JSON"
+    );
+    assert_eq!(
+        list.len(),
+        counts.no_json,
+        "a count is what its click shows"
+    );
+    assert!(
+        count_calls <= SET_COUNTS_CALLS,
+        "the pill counts made {count_calls} allocation calls, budget {SET_COUNTS_CALLS}"
+    );
+    assert!(
+        popup_calls <= SHADER_POPUP_CALLS,
+        "the shader popup made {popup_calls} allocation calls, budget {SHADER_POPUP_CALLS}"
+    );
+    assert!(
+        list_calls <= NO_JSON_LIST_CALLS,
+        "the No JSON list made {list_calls} allocation calls, budget {NO_JSON_LIST_CALLS}"
+    );
+}
+// Measured 2026-12-20 over 1,500 sets: 10,514 calls for the counts and 10,525 for the list; 6,754,503 and 6,754,514 with the
+// ids folded across the entries for every set. Each is the measured count times 1.10, rounded up to three figures.
+// With No JSON on the popup folds each set's id once (4,501 calls) and the counts do twice (9,003); the export set itself is
+// read once per document. 10,512 and 27,036 when it was built for every call. Measured times 1.10, rounded up.
+const POPUP_ON_CALLS: u64 = 5_000;
+const COUNTS_ON_CALLS: u64 = 10_000;
+const SET_COUNTS_CALLS: u64 = 11_600;
+// Re-measured 2026-12-20, 5 runs: the No JSON list of 1,498 sets makes 4514 calls in all five (the counts, 10515, stay under
+// SET_COUNTS_CALLS: 10515 * 1.10 = 11567 rounds up to 12,000, above its 11,600, so that one is kept). 4514 * 1.10 = 4965,
+// rounded up to two significant figures (Note PN). POPUP_ON_CALLS (4501) and COUNTS_ON_CALLS (9003) re-measure to the same
+// 5,000 and 10,000.
+const NO_JSON_LIST_CALLS: u64 = 5_000;
+// Measured 2026-12-20: 1 call for the popup's count with No JSON off (the counts vector; 2 while the off filter still built an Arc, 6,012 when the export set was built for every count).
+// Re-measured 2026-12-20, 5 runs: 1 call in all five. 1 * 1.10 = 1.1, rounded up to a whole call (Note PN).
+const SHADER_POPUP_CALLS: u64 = 2;
+
+/// No-set keys in the no-set test (the sweep's case: a hundred names).
+const NO_SET_KEYS: usize = 100;
+
+/// H06 (Note PM1): `is_no_set`, asked for every item a frame draws, folds the item's path once and looks it up among the
+/// folded no-set keys, instead of folding every key for every item. Twenty items that match no key.
+#[test]
+fn is_no_set_folds_the_item_once_not_every_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::opened(tmp.path());
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for i in 0..NO_SET_KEYS {
+        doc.set_no_set(&format!("Elsewhere/Skip{i:03}.png"), true);
+    }
+    assert!(
+        m.is_no_set("elsewhere/skip007.png"),
+        "a listed key is in no set"
+    );
+    let items: Vec<String> = (0..20).map(|i| format!("folder/x{i}.png")).collect();
+    let (hits, calls, _) = counted(|| items.iter().filter(|k| m.is_no_set(k)).count());
+    eprintln!(
+        "is_no_set over {} items and {NO_SET_KEYS} keys: {calls} allocation calls",
+        items.len()
+    );
+    assert_eq!(hits, 0);
+    assert!(
+        calls <= 4 * items.len() as u64,
+        "{calls} allocation calls for {} items: a key is folded for each item",
+        items.len()
+    );
+}
+
+/// Added files that no item has, and shared files that one does, in the references test.
+const ABSENT_REFS: usize = 100;
+const SHARED_REFS: usize = 10;
+
+/// H17 (Note PM1): a cold set-view rebuild finds the item a set's `add`, `remove` and `share` lines name through one index
+/// of the plan's items, built when a line first needs it, not by folding every item's key for every line.
+#[test]
+fn set_lines_find_their_items_through_one_index() {
+    use sdc_gui::model::sets::{views, Missing};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    let ids: Vec<String> = views(&m).iter().map(|v| v.id.clone()).collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for (i, id) in ids.iter().take(ABSENT_REFS).enumerate() {
+        doc.add_member(id, &format!("absent/F{i:03}.png"));
+    }
+    // A share names an item of another set, under the spelling of a `[files]` key (any case, extension optional).
+    for (i, id) in ids.iter().skip(ABSENT_REFS).take(SHARED_REFS).enumerate() {
+        doc.add_share(id, &format!("Landscape/P{:04}_Normal", 400 + i));
+    }
+    m.invalidate_views();
+    let (all, calls, _) = counted(|| views(&m));
+    eprintln!("cold views with {ABSENT_REFS} absent and {SHARED_REFS} shared lines: {calls} allocation calls");
+    for (i, id) in ids.iter().take(ABSENT_REFS).enumerate() {
+        let v = all.iter().find(|v| &v.id == id).unwrap();
+        let want = Missing::File(format!("absent/F{i:03}.png"));
+        assert!(v.missing.contains(&want), "{id}: {:?}", v.missing);
+    }
+    for (i, id) in ids.iter().skip(ABSENT_REFS).take(SHARED_REFS).enumerate() {
+        let v = all.iter().find(|v| &v.id == id).unwrap();
+        let want = format!("landscape/p{:04}_normal.png", 400 + i);
+        assert_eq!(v.shared_helpers, [want], "{id}");
+    }
+    assert!(
+        calls <= SET_LINES_CALLS,
+        "a cold set-view rebuild made {calls} allocation calls, budget {SET_LINES_CALLS}"
+    );
+}
+// Measured 2026-12-20 over 500 PBR sets with 110 lines: 63,845 calls (987,344 with every item's key folded for each line).
+// 63845 * 1.10 = 70230, rounded up to three figures.
+const SET_LINES_CALLS: u64 = 70_300;
+
+/// Undecided textures selected in the bulk type card test.
+const CARD_KEYS: usize = 600;
+
+/// H11 (Note PM2): a settled bulk frame with the type picker closed looks no texture up: which types every selected
+/// texture is offered is worked out when the BulkView rebuilds, not per frame. (Ten types over 600 textures, 6,000 lookups a frame before.)
+#[test]
+fn a_closed_bulk_type_picker_looks_no_texture_up() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), CARD_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    assert!(m.selected_undecided().len() >= CARD_KEYS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label_contains("What kind are these").is_some(),
+        "the bulk type card is not on screen, so the frames would not measure it"
+    );
+    let before = hot_calls(Hot::ItemLookups);
+    for _ in 0..5 {
+        h.step();
+    }
+    let lookups = hot_calls(Hot::ItemLookups) - before;
+    eprintln!("5 settled bulk frames over {CARD_KEYS} undecided textures: {lookups} item lookups");
+    assert!(
+        lookups <= BULK_CARD_LOOKUPS,
+        "{lookups} item lookups in 5 frames"
+    );
+}
+// Measured 2026-12-20, 5 frames: 180 lookups in all (36 a frame, none of them the card's); 99,185 with the picker's groups
+// built every frame. 180 * 1.10 = 198, rounded up to two significant figures.
+const BULK_CARD_LOOKUPS: u64 = 200;
+
+/// H10 (Note PM1): a warm JSON editor frame over 300 entries that each hold one error finds a set's errors and the
+/// entries with an error through folded buckets made with the editor's cache, not by folding ids across every error for
+/// every entry (the list of error spots and each entry's own lines).
+#[test]
+fn a_warm_json_editor_frame_with_an_error_on_every_entry_stays_within_its_allocation_budget() {
+    use eframe::egui;
+    use egui_kittest::Harness;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), JSON_SETS, "");
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    // Two features that cannot both be on block the export of the set that has them.
+    m.edit_docs("Seed feature clashes", None, true, move |_, d| {
+        for id in &ids {
+            d.set_value(id, "hair", Some(serde_json::json!(true)));
+            d.set_value(id, "glint_on", Some(serde_json::json!(true)));
+        }
+    });
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    m.json_editor_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    assert!(
+        h.query_by_label_contains(&format!("{JSON_SETS} errors"))
+            .is_some()
+            || h.query_by_label_contains(&format!("{JSON_SETS} error"))
+                .is_some(),
+        "the editor does not show an error on every entry, so the frame would not measure them"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!(
+        "warm JSON editor frame, an error on every entry: calls {calls:?}, largest {largest} calls"
+    );
+    assert!(
+        largest <= JSON_ERRORS_FRAME_CALLS,
+        "a warm JSON editor frame made {largest} allocation calls, budget {JSON_ERRORS_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 95,768 calls in each; 906,676 with the errors found by folding ids across them for each
+// entry. 95768 * 1.10 = 105345, rounded up to three figures.
+const JSON_ERRORS_FRAME_CALLS: u64 = 105_400;
+
+/// H11 (Note PM2): with a type picked, a settled bulk frame still asks no texture which types it is offered and copies no
+/// key list: the answer is kept with the cached view and the pick is compared with the selection in place.
+#[test]
+fn a_settled_bulk_frame_with_a_picked_type_looks_no_texture_up_and_copies_no_keys() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), CARD_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    let n = m.selected_undecided().len();
+    assert!(n >= CARD_KEYS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    h.get_by_label(&format!("Type for {n} textures")).click();
+    h.run();
+    h.get_by_label("Height (parallax)").scroll_to_me();
+    h.run();
+    h.get_by_label("Height (parallax)").click();
+    h.run();
+    app_harness::quiet(&mut h);
+    assert!(
+        !h.get_by_label(&format!("Apply to {n}"))
+            .accesskit_node()
+            .is_disabled(),
+        "the pick is not stored, so the frames would not measure it"
+    );
+    let before = hot_calls(Hot::ItemLookups);
+    let calls = five_frames(&mut h);
+    let lookups = hot_calls(Hot::ItemLookups) - before;
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("5 bulk frames with a pick over {n} textures: {lookups} lookups, calls {calls:?}");
+    assert!(
+        lookups <= BULK_CARD_LOOKUPS,
+        "{lookups} item lookups in 5 frames"
+    );
+    assert!(
+        largest <= BULK_PICKED_FRAME_CALLS,
+        "a settled bulk frame with a pick made {largest} allocation calls, budget {BULK_PICKED_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 2,767 calls in each (3,180 item lookups in all with the answer asked of each texture every
+// frame, 180 now). 2767 * 1.10 = 3044, rounded up to two significant figures.
+const BULK_PICKED_FRAME_CALLS: u64 = 3_100;
 
 /// A Meshes frame's own harness: the view alone, with the system fonts as the app has them.
 fn meshes_harness(

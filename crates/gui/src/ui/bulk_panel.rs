@@ -38,6 +38,11 @@ fn typed_peers_line(m: usize) -> String {
     }
 }
 
+/// The picker's stored pick: the folder and the new selection it was made under (`folder_epoch`, since another project
+/// can hold the same relative names, and `new_selections`, since a cleared selection abandons it), the textures it was
+/// made for, and the type.
+type Pick = ((u64, u64), Vec<String>, Option<Subtype>);
+
 /// Task 10 (3d-R3): the selected textures that wait for a type, asked once for all of them. `typed` counts the
 /// selected textures that already have one. Drawn only when some selected texture asks.
 fn undecided_card(
@@ -45,6 +50,7 @@ fn undecided_card(
     model: &AppModel,
     keys: &[String],
     typed: usize,
+    offered: &[Subtype],
     likely: &[(Subtype, String)],
 ) -> Option<Act> {
     if keys.is_empty() {
@@ -58,19 +64,19 @@ fn undecided_card(
         format!("What kind are these {n} textures?")
     });
     let id = ui.scope_id().with("bulk-undecided-type");
-    // The pick belongs to this set of textures and to a type every one of them is offered: another selection, a
-    // changed target or a changed grass context shows no pick (and Apply stays off) rather than a stale one.
-    let offered_to_all = |st: Subtype| keys.iter().all(|k| model.type_offered_to(k, st));
+    let pick_owner = (model.folder_epoch, model.new_selections);
+    // The pick belongs to this folder, this set of textures and a type every one of them is offered (offered;
+    // complex_grass depends on the texture): another folder, selection, target or grass context shows no pick and
+    // leaves Apply off. It is compared in place, and a frame with no pick stores no key list, so a stable frame copies
+    // none.
     let mut chosen: Option<Subtype> = ui
-        .data(|d| d.get_temp::<(Vec<String>, Subtype)>(id))
-        .filter(|(ks, st)| ks == keys && offered_to_all(*st))
-        .map(|(_, st)| st);
-    // `complex_grass` is the one type that depends on the texture, so the shared list starts from the grass one.
-    let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
-        .into_iter()
-        .map(|(h, ms)| (h, ms.into_iter().filter(|st| offered_to_all(*st)).collect()))
-        .filter(|(_, ms): &(&str, Vec<Subtype>)| !ms.is_empty())
-        .collect();
+        .data_mut(|d| {
+            let (epoch, ks, st) = d.get_temp_mut_or_default::<Pick>(id);
+            (*epoch == pick_owner && ks == keys)
+                .then_some(*st)
+                .flatten()
+        })
+        .filter(|st| offered.contains(st));
     if let Some(st) = likely_buttons(ui, likely) {
         chosen = Some(st);
     }
@@ -80,6 +86,18 @@ fn undecided_card(
         let r = egui::ComboBox::from_id_salt(id)
             .selected_text(&shown)
             .show_ui_036(ui, |ui| {
+                // The list starts from the grass one, since `complex_grass` is the one type
+                // that depends on the texture; `offered` keeps what every selected texture is offered.
+                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
+                    .into_iter()
+                    .map(|(h, ms)| {
+                        (
+                            h,
+                            ms.into_iter().filter(|st| offered.contains(st)).collect(),
+                        )
+                    })
+                    .filter(|(_, ms): &(&str, Vec<Subtype>)| !ms.is_empty())
+                    .collect();
                 for (heading, members) in &groups {
                     ui.label(egui::RichText::new(*heading).weak());
                     for &st in members {
@@ -91,11 +109,15 @@ fn undecided_card(
             .response;
         super::helper_panel::named(&r, egui::Role::ComboBox, &name, Some(&shown));
     });
-    ui.data_mut(|d| match chosen {
-        Some(c) => {
-            d.insert_temp(id, (keys.to_vec(), c));
+    ui.data_mut(|d| {
+        let stored = d.get_temp_mut_or_default::<Pick>(id);
+        if chosen.is_none() {
+            if stored.2.is_some() {
+                *stored = Pick::default();
+            }
+        } else if stored.0 != pick_owner || stored.1 != keys || stored.2 != chosen {
+            *stored = (pick_owner, keys.to_vec(), chosen);
         }
-        None => d.remove::<(Vec<String>, Subtype)>(id),
     });
     let off = model.fix_off().or_else(|| {
         chosen
@@ -113,7 +135,7 @@ fn undecided_card(
     }
     ui.add_space(4.0);
     if act.is_some() {
-        ui.data_mut(|d| d.remove::<(Vec<String>, Subtype)>(id));
+        ui.data_mut(|d| d.remove::<Pick>(id));
     }
     act
 }
@@ -193,7 +215,14 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
         ui.weak(r);
     }
     reencode_row(ui, model, &view.reencode, &mut acts);
-    if let Some(a) = undecided_card(ui, model, &view.undecided.0, view.undecided.1, &view.likely) {
+    if let Some(a) = undecided_card(
+        ui,
+        model,
+        &view.undecided.0,
+        view.undecided.1,
+        &view.offered_to_all,
+        &view.likely,
+    ) {
         acts.push(a);
     }
     // Options come from the active texture's job, else the first target's (design §3.2).

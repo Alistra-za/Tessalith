@@ -4290,3 +4290,28 @@ fn a_read_only_sdc_toml_still_opens_a_problem_s_group() {
     h.run();
     assert!(h.query_by_label_contains("Mipmaps, expanded").is_some());
 }
+
+/// Note FB3 (G-H07): the Green Apply takes the keys it was sent that are still selected, once each: a repeated key and
+/// one that is not selected change neither what is written nor the report's count (the document keeps its own order).
+#[test]
+fn green_apply_takes_each_selected_key_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    let _ = select(&mut m, &GREEN_KEYS);
+    let ask = ["g/b_n.png", "g/a_n.png", "g/b_n.png", "g/not_selected.png"].map(String::from);
+    let probes = sdc_gui::model::hot_calls(sdc_gui::model::Hot::KeyTests);
+    assert_eq!(m.decide_many_green(&ask, GreenConvention::Opengl), Ok(2));
+    assert_eq!(
+        sdc_gui::model::hot_calls(sdc_gui::model::Hot::KeyTests) - probes,
+        4,
+        "one probe per key sent"
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Green: OpenGL written to 2 of 2")
+    );
+    for k in ["g/a_n.png", "g/b_n.png"] {
+        assert_eq!(green_of(&m, k), Some(json!("opengl")), "{k}");
+    }
+}

@@ -94,6 +94,9 @@ pub struct BulkView {
     pub reencode: (Vec<String>, Vec<String>),
     /// `type_card_split`: the selected textures the type card asks about, and the count of typed ones beside them.
     pub undecided: (Vec<String>, usize),
+    /// The types every one of those textures is offered (`complex_grass` depends on the texture, so each is asked),
+    /// kept with the view so a settled frame asks no texture again; the view's inputs cover the target and the items.
+    pub offered_to_all: Vec<Subtype>,
     /// `likely::likely_types` over the textures the type card asks about (Task 11).
     pub likely: Vec<(Subtype, String)>,
     /// The header summaries and marks of the groups the panel draws, in panel order (`bulk_summary`); empty when no
@@ -415,6 +418,7 @@ impl AppModel {
             }
         }
         self.put_selection(keys, active, sets);
+        self.new_selections += 1;
         self.bulk = BulkState::default();
     }
 
@@ -513,19 +517,18 @@ impl AppModel {
             return;
         }
         let sets = self.multi.sets;
-        let live: Vec<String> = self
-            .multi
-            .keys
-            .iter()
-            .filter(|k| {
-                if sets {
-                    super::sets::has_card(self, k)
-                } else {
-                    self.item(k).is_some()
-                }
-            })
-            .cloned()
-            .collect();
+        let live: Vec<String> = {
+            let has_card = sets.then(|| super::sets::has_card_fn(self));
+            self.multi
+                .keys
+                .iter()
+                .filter(|k| match &has_card {
+                    Some(has_card) => has_card(k),
+                    None => self.item(k).is_some(),
+                })
+                .cloned()
+                .collect()
+        };
         let active = self
             .active_of(sets)
             .filter(|a| live.iter().any(|k| k == a))
@@ -1345,6 +1348,11 @@ fn projected(
 
 /// "Format: written to 9 of 12; locked on 3 of 12: BC1 only".
 fn report(label: &str, plan: &[(String, Change)]) -> String {
+    report_with(label, plan, "locked on")
+}
+
+/// `report` with `skipped` as the word before a reason's count: Copy settings says "skipped on".
+pub(super) fn report_with(label: &str, plan: &[(String, Change)], skip_word: &str) -> String {
     let n = plan.len();
     let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
     let mut skipped: Vec<(&str, usize)> = vec![];
@@ -1358,11 +1366,31 @@ fn report(label: &str, plan: &[(String, Change)]) -> String {
     }
     let mut s = format!("{label}: written to {written} of {n}");
     for (r, k) in skipped {
-        let _ = write!(s, "; locked on {k} of {n}: {r}");
+        let _ = write!(s, "; {skip_word} {k} of {n}: {r}");
     }
     s
 }
 
+/// The keys of `keys` that `keep` accepts and that `current` holds, each once, in the order of `keys`.
+fn in_order_once(keys: &[String], current: &[String], keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut left = Remaining(current.iter().map(String::as_str).collect());
+    keys.iter()
+        .filter(|k| keep(k) && left.take(k))
+        .cloned()
+        .collect()
+}
+
+/// The keys not yet taken: a key is in the answer once, and only if the selection holds it.
+struct Remaining<'a>(std::collections::HashSet<&'a str>);
+
+impl Remaining<'_> {
+    /// Takes `key` if it is left. Each call counts as one membership probe for the tests.
+    fn take(&mut self, key: &str) -> bool {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::KeyTests);
+        self.0.remove(key)
+    }
+}
 impl AppModel {
     pub(super) fn toml_writable(&self) -> bool {
         self.project.as_ref().is_some_and(|p| !p.read_only())
@@ -1410,13 +1438,9 @@ impl AppModel {
         if self.fix_off().is_some() {
             return;
         }
-        let current = self.selected_undecided();
-        let mut eligible: Vec<String> = vec![];
-        for k in keys {
-            if self.type_offered_to(k, st) && current.contains(k) && !eligible.contains(k) {
-                eligible.push(k.clone());
-            }
-        }
+        let eligible = in_order_once(keys, &self.selected_undecided(), |k| {
+            self.type_offered_to(k, st)
+        });
         if eligible.is_empty() {
             return;
         }
@@ -1436,13 +1460,7 @@ impl AppModel {
         if let Some(why) = self.fix_off() {
             return Err(why);
         }
-        let current = self.bulk_targets();
-        let mut kept: Vec<String> = vec![];
-        for k in keys {
-            if current.contains(k) && !kept.contains(k) {
-                kept.push(k.clone());
-            }
-        }
+        let kept = in_order_once(keys, &self.bulk_targets(), |_| true);
         if kept.is_empty() {
             return Ok(0);
         }
@@ -1520,7 +1538,7 @@ impl AppModel {
     }
 
     /// Note NS9: write the Effort rung `rung` on every texture of `keys` whose format has it, each in its own field,
-    /// as one step "Change Effort on {n} textures"; the report is `report("Effort", ..)`.
+    /// as one step "Change Effort on {n} textures".
     pub fn apply_bulk_effort(&mut self, keys: &[String], rung: &str) {
         if !self.toml_writable() {
             return;
@@ -2132,6 +2150,15 @@ impl AppModel {
         let reencode = self.reencode_split(&keys);
         let undecided = self.type_card_split();
         let likely = super::likely::likely_types(self, &undecided.0);
+        let offered_to_all: Vec<Subtype> = if undecided.0.is_empty() {
+            vec![]
+        } else {
+            crate::ui::settings_panel::offered_groups(self.target, true)
+                .into_iter()
+                .flat_map(|(_, ms)| ms)
+                .filter(|st| undecided.0.iter().all(|k| self.type_offered_to(k, *st)))
+                .collect()
+        };
         let job = self.bulk_job(&keys);
         // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
         let locked = locked_items(self);
@@ -2174,6 +2201,7 @@ impl AppModel {
             chips,
             reencode,
             undecided,
+            offered_to_all,
             likely,
             groups,
         });
@@ -2858,5 +2886,31 @@ impl AppModel {
             self.status_line.clone_from(&e);
             self.messages.notify(super::messages::Severity::Warning, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> Vec<(String, Change)> {
+        let skip = |k: &str, why: &str| (k.to_string(), Change::Skip(why.to_string()));
+        vec![
+            ("a".to_string(), Change::Write),
+            skip("b", "y"),
+            skip("c", "x"),
+            ("d".to_string(), Change::Write),
+            skip("e", "y"),
+        ]
+    }
+
+    /// Note FB3 (G-C01): the reasons come first-seen first ("y" before "x", not alphabetical), and the word before the counts is the report's own.
+    #[test]
+    fn the_report_counts_each_reason_once_in_first_seen_order() {
+        assert_eq!(
+            report("Row", &plan()),
+            "Row: written to 2 of 5; locked on 2 of 5: y; locked on 1 of 5: x"
+        );
+        assert_eq!(report("Row", &[]), "Row: written to 0 of 0");
     }
 }

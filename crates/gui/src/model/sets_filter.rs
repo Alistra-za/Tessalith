@@ -52,7 +52,14 @@ pub struct SetCounts {
 pub(crate) struct SetsFilterCache {
     list: Option<(ListKey, Arc<Vec<usize>>)>,
     counts: Option<(CountsKey, SetsFilter, SetCounts)>,
+    cm: Option<CmExports>,
 }
+
+/// The document entries cm_exporting read, and the folded ids of the sets that export, from them.
+type CmExports = (
+    Arc<Vec<crate::sets_doc::SetEntry>>,
+    Arc<std::collections::HashSet<String>>,
+);
 
 #[derive(Clone)]
 struct CountsKey {
@@ -70,7 +77,6 @@ impl PartialEq for CountsKey {
 struct CountBase {
     views: Arc<Vec<SetView>>,
     flagged: Arc<bottom::Flagged>,
-    entries: Arc<Vec<crate::sets_doc::SetEntry>>,
 }
 
 #[derive(PartialEq)]
@@ -84,11 +90,15 @@ struct ListKey {
 /// entry, or a PGPatcher JSON set; never an Advanced skin set.
 pub fn writes_json(m: &AppModel, v: &SetView) -> bool {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    writes_json_in(m, &entries, v)
+    writes_json_in(m, &cm_json::exporting_ids(&entries), v)
 }
 
-fn writes_json_in(m: &AppModel, entries: &[crate::sets_doc::SetEntry], v: &SetView) -> bool {
-    cm_json::exports(entries, &v.id)
+fn writes_json_in(
+    m: &AppModel,
+    exporting: &std::collections::HashSet<String>,
+    v: &SetView,
+) -> bool {
+    exporting.contains(&engine::sets::fold_id(&v.id))
         || if sets::is_pbr_landscape(v) {
             m.cs_records_written(v) || m.pgp_written(v)
         } else if v.skin {
@@ -124,11 +134,7 @@ impl AppModel {
         let flagged = bottom::flagged(self);
         let f = &self.sets_filter;
         let q = engine::sets::fold_id(f.search.trim());
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
+        let exporting = f.no_json.then(|| self.cm_exporting());
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
         } else {
@@ -138,7 +144,8 @@ impl AppModel {
                 .filter(|(_, v)| {
                     // A created set with no key passes only an empty filter, and a set created under this filter
                     // stays shown until the filter changes (Note FC13, CD16).
-                    key.new_sets.contains(&v.id) || self.passes(f, v, &flagged, &entries, &q)
+                    key.new_sets.contains(&v.id)
+                        || self.passes(f, v, &flagged, exporting.as_deref(), &q)
                 })
                 .map(|(n, _)| n)
                 .collect()
@@ -154,16 +161,34 @@ impl AppModel {
         f: &SetsFilter,
         v: &SetView,
         flagged: &bottom::Flagged,
-        entries: &[crate::sets_doc::SetEntry],
+        exporting: Option<&std::collections::HashSet<String>>,
         q: &str,
     ) -> bool {
         !v.key.is_empty()
             && (q.is_empty() || engine::sets::fold_id(&v.id).contains(q))
             && (!f.attention || !bottom::set_ready_in(flagged, v))
             && (!f.ready || bottom::set_ready_in(flagged, v))
-            && (!f.no_json || !writes_json_in(self, entries, v))
+            && exporting.is_none_or(|e| !writes_json_in(self, e, v))
             && f.shader
                 .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
+    }
+
+    /// The folded ids of the sets whose first matching set entry (one without a CM block included) exports, kept for the document entries it was read
+    /// from (`SetsDoc::entries` hands out the same `Arc` until the document changes or another one is open).
+    fn cm_exporting(&self) -> Arc<std::collections::HashSet<String>> {
+        let entries = self
+            .sets_doc
+            .as_ref()
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        if let Some((e, ids)) = &self.sets_filter_cache.borrow().cm {
+            if Arc::ptr_eq(e, &entries) {
+                return ids.clone();
+            }
+        }
+        let ids = Arc::new(cm_json::exporting_ids(&entries));
+        self.sets_filter_cache.borrow_mut().cm = Some((entries, ids.clone()));
+        ids
     }
 
     /// What every count reads, built once per call that makes several (Note HP).
@@ -171,11 +196,6 @@ impl AppModel {
         CountBase {
             views: sets::views(self),
             flagged: bottom::flagged(self),
-            entries: self
-                .sets_doc
-                .as_ref()
-                .map(|d| d.entries())
-                .unwrap_or_default(),
         }
     }
 
@@ -183,9 +203,10 @@ impl AppModel {
     fn count_with(&self, base: &CountBase, p: Part) -> usize {
         let f = with_part(&self.sets_filter, p);
         let q = engine::sets::fold_id(f.search.trim());
+        let exporting = f.no_json.then(|| self.cm_exporting());
         base.views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.entries, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, exporting.as_deref(), &q))
             .count()
     }
 
@@ -221,11 +242,12 @@ impl AppModel {
             ..self.sets_filter.clone()
         };
         let q = engine::sets::fold_id(f.search.trim());
+        let exporting = f.no_json.then(|| self.cm_exporting());
         let mut counts = vec![0; shaders.len()];
         for v in base
             .views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.entries, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, exporting.as_deref(), &q))
         {
             let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
                 continue;

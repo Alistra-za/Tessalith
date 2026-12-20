@@ -140,3 +140,39 @@ fn sets_and_textures_never_mix_and_select_item_ends_the_multi_selection() {
     assert_eq!(m.selected_items(), strings(&[ODD]));
     assert!(!m.in_bulk());
 }
+
+/// Note GY5, HF1 (G-H18): after a plan a selected set whose files are gone leaves the multi-selection, and the last
+/// remaining key becomes active when the active one leaves.
+#[test]
+fn the_set_selection_survives_a_plan_and_drops_sets_that_are_gone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let keys: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .filter(|v| !v.key.is_empty())
+        .map(|v| v.key.clone())
+        .collect();
+    assert!(keys.len() >= 3, "{keys:?}");
+    m.click_set(&keys[0], false, false);
+    m.click_set(&keys[1], true, false);
+    m.click_set(&keys[2], true, false);
+    assert_eq!(m.selected_sets(), keys[0..=2].to_vec());
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.selected_sets(), keys[0..=2].to_vec());
+    // The active set's files are deleted: it leaves, and the last remaining key becomes active.
+    let gone = m
+        .sets
+        .iter()
+        .find(|s| s.key == keys[2])
+        .unwrap()
+        .members
+        .clone();
+    for f in gone {
+        let _ = std::fs::remove_file(d.path().join("textures").join(f));
+    }
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(m.selected_sets(), keys[0..=1].to_vec());
+    assert_eq!(m.selection, Selection::Set(keys[1].clone()));
+}

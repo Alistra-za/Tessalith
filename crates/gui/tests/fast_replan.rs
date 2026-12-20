@@ -2994,3 +2994,55 @@ fn the_copy_checklist_drops_bc1_weighting_after_the_full_plan() {
 fn the_copy_checklist_drops_bc1_weighting_after_the_fast_replan() {
     copy_checklist_after_landing(engine::config::Format::Bc7, true);
 }
+
+/// Note N2, HH1 (G-H17): a set's add, remove and share lines resolve to the first item of the plan that their key names
+/// (an extensionless key, another case, a stem), a share of one of the set's own members is left out, an absent file is
+/// missing, and a partial that splices the set says the same as a fresh build and as the full plan after it.
+#[test]
+fn set_lines_after_a_partial_equal_a_fresh_build_and_the_full_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), wall);
+    m.hold_plan_results = false;
+    m.edit_docs("lines", None, true, |_, s| {
+        // A share of another set's file (another case, no extension), of one of its own members, and an absent one.
+        s.add_share("landscape/leaf", "LANDSCAPE/WALL_N");
+        s.add_share("landscape/leaf", LEAF);
+        s.add_member("landscape/leaf", "absent/Nope.png");
+        s.add_remove_line("landscape/leaf", "absent/gone");
+    });
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let lines = |m: &AppModel| {
+        let v = view_of(m, "landscape/leaf");
+        (v.shared_helpers.clone(), v.missing.clone())
+    };
+    let (shared, missing) = lines(&m);
+    assert_eq!(
+        shared,
+        [WALL_N.to_string()],
+        "the member share is left out: {shared:?}"
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|x| format!("{x:?}").contains("absent/Nope.png"))
+            && missing
+                .iter()
+                .any(|x| format!("{x:?}").contains("absent/gone")),
+        "{missing:?}"
+    );
+    m.decide(LEAF, Answer::Subtype(Subtype::Normal));
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    let spliced = lines(&m);
+    let spliced_views = views(&m);
+    m.invalidate_views();
+    assert_eq!(
+        *spliced_views,
+        *views(&m),
+        "the partial equals a fresh build"
+    );
+    assert_eq!(spliced, lines(&m));
+    finish(&mut m, full);
+    assert_eq!(spliced, lines(&m), "the full plan after it says the same");
+}

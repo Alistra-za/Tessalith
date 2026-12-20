@@ -498,3 +498,94 @@ fn reordering_never_changes_membership() {
         assert_eq!(stored(&m), before, "{id} to {to}");
     }
 }
+
+/// Note GY5 (G-H04): an entry whose id folds to a set the plan holds, or to another entry already shown, makes no
+/// second view; one that names no set makes one.
+#[test]
+fn entries_naming_a_shown_set_or_each_other_make_one_view_each() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    let before = ids(&m);
+    let doc = m.sets_doc.as_mut().expect("the sets file");
+    for id in ["G/A", "g/new", "G/NEW"] {
+        doc.create_set(id);
+    }
+    m.invalidate_views();
+    let after = ids(&m);
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(
+        after
+            .iter()
+            .filter(|i| i.eq_ignore_ascii_case("g/new"))
+            .count(),
+        1,
+        "{after:?}"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|i| i.eq_ignore_ascii_case("g/a"))
+            .count(),
+        1,
+        "{after:?}"
+    );
+}
+
+/// Note HF1, N2 (G-H06): the folded lookup `is_no_set` makes says what the engine's rule says (`no_set_names`) for every
+/// pairing of a key with a path: the path, or the path without its last extension, in any case.
+#[test]
+fn is_no_set_agrees_with_the_engine_rule() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    let keys = [
+        "g/a.png",
+        "G/B",
+        "g/c.tar",
+        "É/x",
+        "dir.v2/file",
+        ".hidden",
+        "g/.hidden",
+        "plain",
+        "a.b.c",
+    ];
+    for k in keys {
+        m.sets_doc.as_mut().unwrap().set_no_set(k, true);
+    }
+    let held = m.sets_doc.as_ref().unwrap().no_set();
+    assert!(held.len() >= keys.len() - 1, "{held:?}");
+    let paths = [
+        "g/a.png",
+        "G/A.PNG",
+        "g/a",
+        "g/b.png",
+        "g/b.tar.gz",
+        "g/c.tar.gz",
+        "g/c.tar",
+        "é/x.dds",
+        "É/X.png",
+        "dir.v2/file.png",
+        "dir.v2/file",
+        "dir/file.png",
+        ".hidden",
+        ".hidden.png",
+        "g/.hidden",
+        "g/.hidden.png",
+        "plain.png",
+        "plain",
+        "x/plain.png",
+        "a.b.c",
+        "a.b",
+        "a",
+        "",
+    ];
+    let mut any = 0;
+    for p in paths {
+        let want = held.iter().any(|k| engine::sets::no_set_names(k, p));
+        any += usize::from(want);
+        assert_eq!(m.is_no_set(p), want, "{p:?} against {held:?}");
+    }
+    assert!(
+        any >= 8,
+        "{any} of the paths are in no set: the fixture matches too little"
+    );
+}

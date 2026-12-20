@@ -469,6 +469,7 @@ pub fn export_blocks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
 /// A write decision refreshes the on-disk overlap check for both scopes. Problems copies the blocker rows,
 /// flagged counts them, and the whole-project header caches both counts (3c-167).
 pub(super) fn drop_blocks(m: &AppModel) {
+    m.blocks_rev.set(m.blocks_rev.get() + 1);
     for cache in [&m.views, &m.whole_views] {
         let mut c = cache.borrow_mut();
         c.blocks = None;
