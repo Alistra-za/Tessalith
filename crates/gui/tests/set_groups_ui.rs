@@ -299,6 +299,39 @@ fn the_status_dot_takes_the_worst_member() {
     }
 }
 
+/// Notes HF4, HF6 (H01): a set a hand edit lists in two groups is counted and drawn under the first; the column's
+/// cached membership follows a later edit of the document, and the fold stays live.
+#[test]
+fn a_set_in_two_groups_belongs_to_the_first_and_the_counts_follow_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = sets_named(d.path(), &["a", "b", "c"]);
+    group(&mut m, "A", &["g/a", "g/b"]);
+    group(&mut m, "B", &["g/c"]);
+    let listed = doc(&m);
+    let text = listed.replace("sets = [\"g/c\"]", "sets = [\"g/b\", \"g/c\"]");
+    assert_ne!(text, listed, "the hand edit changed the file");
+    m.sets_doc.as_mut().unwrap().restore(&text);
+    let mut h = harness(m);
+    h.run();
+    assert_eq!(header_label(&h, "A"), "Group A, 2 sets, ready, expanded");
+    assert_eq!(header_label(&h, "B"), "Group B, 1 set, ready, expanded");
+    let order = |h: &H| ["g/a", "g/b", "g/c"].map(|id| card_rect(h, id).top());
+    let tops = order(&h);
+    assert!(tops[0] < tops[1] && tops[1] < header(&h, "B").rect().top());
+    assert!(header(&h, "B").rect().top() < tops[2]);
+    // The fold is read each frame: it hides A's members and leaves B's.
+    click_header(&mut h, "A");
+    assert_eq!(header_label(&h, "A"), "Group A, 2 sets, ready, collapsed");
+    assert!(card(&h, "g/a").is_none() && card(&h, "g/b").is_none() && card(&h, "g/c").is_some());
+    // An edit of the document is read on the next frame: c moves to A, and B has no member left.
+    h.state_mut()
+        .move_to_group(&s(&["g/c"]), GroupTarget::Existing("A".into()))
+        .expect("moved");
+    h.run();
+    assert_eq!(header_label(&h, "A"), "Group A, 3 sets, ready, collapsed");
+    assert!(header_opt(&h, "B").is_none());
+}
+
 #[test]
 fn members_are_indented_by_12() {
     let d = tempfile::tempdir().unwrap();

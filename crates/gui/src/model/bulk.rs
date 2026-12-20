@@ -58,7 +58,7 @@ type CacheInputs = (
     u64,
     u64,
     u64,
-    String,
+    engine::config::Target,
     u64,
     bool,
 );
@@ -452,27 +452,39 @@ impl AppModel {
             return None;
         }
         let keys = &self.multi.keys;
-        let shown: std::collections::HashSet<String> = if sets {
-            self.set_order(false)
-        } else {
-            self.shown_keys()
-        }
-        .into_iter()
-        .collect();
         // Note FB12: a selected helper in a collapsed Helpers group is hidden by the fold, not by a filter.
-        let folded: std::collections::HashSet<String> = if !sets && self.filter.hide_helpers {
-            self.visible_helpers_shared()
+        let (hidden, in_fold) = if sets {
+            // The selected keys are looked up in the visible views in place, so a frame copies none of the thousands
+            // of keys the column may hold.
+            let views = super::sets::views(self);
+            let visible = self.visible_sets();
+            let selected: std::collections::HashSet<&str> =
+                keys.iter().map(String::as_str).collect();
+            let shown: std::collections::HashSet<&str> = visible
                 .iter()
-                .map(|&i| self.items[i].key.clone())
-                .collect()
+                .map(|&i| views[i].key.as_str())
+                .filter(|k| selected.contains(k))
+                .collect();
+            (
+                keys.iter().filter(|k| !shown.contains(k.as_str())).count(),
+                0,
+            )
         } else {
-            Default::default()
+            let shown: std::collections::HashSet<String> = self.shown_keys().into_iter().collect();
+            let folded: std::collections::HashSet<String> = if self.filter.hide_helpers {
+                self.visible_helpers_shared()
+                    .iter()
+                    .map(|&i| self.items[i].key.clone())
+                    .collect()
+            } else {
+                Default::default()
+            };
+            let hidden = keys
+                .iter()
+                .filter(|k| !shown.contains(*k) && !folded.contains(*k))
+                .count();
+            (hidden, keys.iter().filter(|k| folded.contains(*k)).count())
         };
-        let in_fold = keys.iter().filter(|k| folded.contains(*k)).count();
-        let hidden = keys
-            .iter()
-            .filter(|k| !shown.contains(*k) && !folded.contains(*k))
-            .count();
         let mut s = format!("{} selected", keys.len());
         match (hidden, in_fold) {
             (0, 0) => {}
@@ -2053,11 +2065,25 @@ impl AppModel {
             self.items_rev,
             self.inputs_rev,
             self.sets_doc.as_ref().map_or(0, |d| d.rev()),
-            format!("{:?}", self.target),
+            self.target,
             // Note FB3: an edit changes the document before the plan lands, and the view reads the document then.
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
         )
+    }
+
+    /// `inputs == self.bulk_cache_inputs()`, compared in place: this runs each frame, and the selection can hold
+    /// thousands of keys.
+    fn bulk_cache_current(&self, inputs: &CacheInputs) -> bool {
+        inputs.0 == self.multi
+            && inputs.1 == self.selection
+            && inputs.2 == self.bulk.kind
+            && inputs.3 == self.items_rev
+            && inputs.4 == self.inputs_rev
+            && inputs.5 == self.sets_doc.as_ref().map_or(0, |d| d.rev())
+            && inputs.6 == self.target
+            && inputs.7 == self.project.as_ref().map_or(0, |p| p.rev())
+            && inputs.8 == self.planning.is_some()
     }
 
     /// The model-wide inputs the single panel's cache reads (`settings_panel::panel_cache`), beside the drawn key: the
@@ -2091,7 +2117,7 @@ impl AppModel {
     /// input revisions change.
     pub fn bulk_view(&mut self) -> std::sync::Arc<BulkView> {
         if let Some(c) = &self.bulk.cache {
-            if c.inputs == self.bulk_cache_inputs() {
+            if self.bulk_cache_current(&c.inputs) {
                 return c.view.clone();
             }
         }

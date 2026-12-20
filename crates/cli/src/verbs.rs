@@ -4,7 +4,7 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
-use crate::human::{skip_line, warning_line, TeeSink};
+use crate::human::{skip_line, warning_line};
 use engine::api::{CancelToken, Engine, EngineError};
 use engine::codes::{Code, Warning};
 use engine::config::*;
@@ -273,25 +273,50 @@ fn print_event(ev: &EngineEvent) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lower-casings `strip_root`'s general path made on this thread.
+    static LOWERINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Strips the mapped root off the front of `s`, so a path inside it reads relative to it. `root` is
 /// '/'-separated and lower-case; `set` keys are lower-case already, `output` paths keep their case.
 fn strip_root(s: &str, root: &str) -> Option<String> {
     let norm = s.replace('\\', "/");
-    // `root` is the lower-cased form, which can be longer than the original ('İ' lowers to two chars), so
-    // grow the candidate prefix a char at a time and lower-case it as a whole string (a final 'Σ' lowers
-    // to 'ς', which a per-char lower-casing would miss) until it reaches the root's length.
-    let mut head = String::new();
-    let mut end = 0;
-    for c in norm.chars() {
-        if head.len() >= root.len() {
-            break;
+    // An ASCII root against an ASCII candidate prefix of its length needs no lower-casing of the whole string. A
+    // non-ASCII char in the prefix ('K' Kelvin lowers to 'k') takes the general path below.
+    let n = root.len();
+    let end = match norm.as_bytes().get(..n) {
+        Some(p) if root.is_ascii() && p.is_ascii() => {
+            if !p.eq_ignore_ascii_case(root.as_bytes()) {
+                return None;
+            }
+            n
         }
-        end += c.len_utf8();
-        head = norm[..end].to_lowercase();
-    }
-    if head != root {
-        return None;
-    }
+        // An ASCII string shorter than an ASCII root cannot be under it (a non-ASCII one may: 'K' is 3 bytes, 1 once
+        // lowered).
+        None if root.is_ascii() && norm.is_ascii() => return None,
+        _ => {
+            // `root` is the lower-cased form, which can be longer than the original ('İ' lowers to two chars), so
+            // grow the candidate prefix a char at a time and lower-case it as a whole string (a final 'Σ' lowers
+            // to 'ς', which a per-char lower-casing would miss) until it reaches the root's length.
+            let mut head = String::new();
+            let mut end = 0;
+            for c in norm.chars() {
+                if head.len() >= root.len() {
+                    break;
+                }
+                end += c.len_utf8();
+                head = norm[..end].to_lowercase();
+                #[cfg(test)]
+                LOWERINGS.with(|n| n.set(n.get() + 1));
+            }
+            if head != root {
+                return None;
+            }
+            end
+        }
+    };
     let rest = &norm[end..];
     // Only whole components: `sdc-inspect-abc` is not under `sdc-inspect-ab`.
     if !rest.is_empty() && !rest.starts_with('/') {
@@ -330,6 +355,20 @@ impl EventSink for RelativeRoot {
             })
             .and_then(|v| serde_json::from_value::<EngineEvent>(v).ok());
         self.inner.emit(rewritten.as_ref().unwrap_or(ev));
+    }
+}
+
+/// What the relative-root adapter of a dry-run `inspect` feeds: in JSON mode the JSON lines alone (nothing reads the
+/// plan's events back, so none are kept), otherwise the collecting sink the text report prints from.
+fn inspect_inner(
+    json: bool,
+    events: &Arc<VecSink>,
+    out: impl std::io::Write + Send + 'static,
+) -> Arc<dyn EventSink> {
+    if json {
+        Arc::new(JsonLinesSink::new(out))
+    } else {
+        events.clone()
     }
 }
 
@@ -398,17 +437,13 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
 
     req.dry_run = true;
     let events = Arc::new(VecSink::default());
-    let mut sinks: Vec<Arc<dyn EventSink>> = vec![events.clone()];
-    if json {
-        sinks.push(Arc::new(JsonLinesSink::new(std::io::stdout())));
-    }
     let sink = RelativeRoot {
         root: root
             .path()
             .to_string_lossy()
             .replace('\\', "/")
             .to_lowercase(),
-        inner: Arc::new(TeeSink(sinks)),
+        inner: inspect_inner(json, &events, std::io::stdout()),
     };
     let rep = Reporter::new(Arc::new(sink), new_batch_id());
     let plan = engine.plan(req, &rep, &CancelToken::default())?;
@@ -466,6 +501,25 @@ struct Mip0Alpha {
     speck: bool,
 }
 
+/// The mip-0 alpha that sub-type or alpha-policy inference reads: with `--subtype` and `--alpha-policy` both given
+/// nothing infers, so the level is not decoded (validation decodes what it judges on its own).
+fn inferred_alpha(
+    file: &DdsFile,
+    subtype: Option<Subtype>,
+    policy: Option<AlphaPolicy>,
+) -> Option<Mip0Alpha> {
+    if subtype.is_some() && policy.is_some() {
+        return None;
+    }
+    mip0_alpha(file)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Mip-0 decodes `mip0_alpha` made on this thread.
+    static MIP0_DECODES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Mip-0 alpha, for formats that carry alpha (`None` for others and on decode errors). A cube's `min` is the
 /// lowest over all six faces' mip 0 (Note DS12: the marker keeps alpha 0 in faces 1-5); `speck` is face 0's.
 fn mip0_alpha(file: &DdsFile) -> Option<Mip0Alpha> {
@@ -473,6 +527,8 @@ fn mip0_alpha(file: &DdsFile) -> Option<Mip0Alpha> {
         return None;
     }
     let (w, h, r) = file.levels.first()?;
+    #[cfg(test)]
+    MIP0_DECODES.with(|n| n.set(n.get() + 1));
     match decode_level(file.format, *w, *h, &file.data[r.clone()]) {
         Ok(Decoded::Ldr(px)) => {
             let low = |i: usize| engine::analyse::is_low_alpha(f32::from(px[i][3]) / 255.0);
@@ -672,7 +728,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 continue;
             }
         };
-        let alpha = mip0_alpha(&file);
+        let alpha = inferred_alpha(&file, explicit, explicit_policy);
         let alpha_min = alpha.map(|a| a.min);
         let (st, mut note) = match explicit {
             Some(st) => (st, None),
@@ -1007,5 +1063,171 @@ mod tests {
         );
         assert_eq!(s("in/rock_n.png"), None);
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
+    }
+
+    /// With `--subtype` and `--alpha-policy` both given nothing infers, so the mip-0 level is not decoded; with either
+    /// one missing it is.
+    #[test]
+    fn mip0_is_decoded_only_when_an_inference_reads_it() {
+        use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+        let desc = DdsDesc {
+            width: 8,
+            height: 8,
+            format: Format::Bc3,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rock_d.dds");
+        std::fs::write(&path, dds_bytes(&desc, &[vec![0x40; 64]]).unwrap()).unwrap();
+        let decodes = |subtype: Option<&str>, policy: Option<&str>| {
+            MIP0_DECODES.with(|n| n.set(0));
+            let a = ValidateArgs {
+                dds: vec![path.clone()],
+                target: None,
+                subtype: subtype.map(str::to_string),
+                alpha_policy: policy.map(str::to_string),
+                exact_opaque: false,
+                json: true,
+            };
+            validate_files(a).unwrap();
+            MIP0_DECODES.with(std::cell::Cell::get)
+        };
+        assert_eq!(decodes(Some("diffuse"), Some("remove")), 0);
+        assert_eq!(decodes(Some("diffuse"), None), 1);
+        assert_eq!(decodes(None, Some("remove")), 1);
+        assert_eq!(decodes(None, None), 1);
+    }
+
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A dry-run plan of one image, with every timestamp fixed: a batch start, a planned job and more, in order.
+    fn fixed_events(root: &Path) -> Vec<EngineEvent> {
+        let (inp, out) = (root.join("in"), root.join("out"));
+        std::fs::create_dir_all(&inp).unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 255]))
+            .save(inp.join("rock_n.png"))
+            .unwrap();
+        let mut req = engine::api::BatchRequest::new(vec![inp], out, Target::Cs);
+        req.dry_run = true;
+        let rec = Arc::new(VecSink::default());
+        let rep = Reporter::new(rec.clone(), "batch");
+        Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default())
+            .unwrap();
+        let mut events = rec.take();
+        events
+            .iter_mut()
+            .for_each(|e| e.ts = "2026-01-01T00:00:00.000Z".into());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::FilePlanned { .. })),
+            "the plan must hold a planned job"
+        );
+        assert!(events.len() > 2);
+        events
+    }
+
+    /// JSON mode retains no event and writes exactly the bytes a tee of the collector and the JSON lines writes;
+    /// text mode collects the events in emission order for the report.
+    #[test]
+    fn json_inspect_streams_without_keeping_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = fixed_events(dir.path());
+        let root = dir
+            .path()
+            .join("out")
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        let feed = |inner: Arc<dyn EventSink>| {
+            let sink = RelativeRoot {
+                root: root.clone(),
+                inner,
+            };
+            events.iter().for_each(|e| sink.emit(e));
+        };
+        let old = {
+            let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+            let json: Arc<dyn EventSink> = Arc::new(JsonLinesSink::new(Buf(Arc::clone(&out))));
+            feed(Arc::new(crate::human::TeeSink(vec![kept.clone(), json])));
+            let bytes = out.lock().unwrap().clone();
+            (bytes, kept.take())
+        };
+        let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+        feed(inspect_inner(true, &kept, Buf(Arc::clone(&out))));
+        assert_eq!(kept.take().len(), 0, "JSON mode kept its events");
+        let new_bytes = out.lock().unwrap().clone();
+        assert_eq!(new_bytes, old.0, "JSON bytes differ from the tee's");
+        let text = String::from_utf8(new_bytes).unwrap();
+        assert_eq!(text.lines().count(), events.len());
+        assert!(text.ends_with('\n') && !text.contains('\r'));
+        assert!(text.contains("rock_n"), "the planned job is in the output");
+        assert!(!text.to_lowercase().contains(&root), "paths are relative");
+
+        let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+        feed(inspect_inner(false, &kept, Buf(Arc::clone(&out))));
+        let collected = kept.take();
+        assert!(out.lock().unwrap().is_empty(), "text mode writes no JSON");
+        let ser = |v: &[EngineEvent]| {
+            v.iter()
+                .map(|e| serde_json::to_string(e).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ser(&collected), ser(&old.1), "text mode order and content");
+        let seqs: Vec<u64> = collected.iter().map(|e| e.seq).collect();
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "emission order {seqs:?}"
+        );
+    }
+
+    /// The ASCII fast path gives the general algorithm's answer: a Kelvin sign in the candidate lowers to an ASCII
+    /// 'k', a short or foreign path is no match, and the component boundary holds.
+    #[test]
+    fn strip_root_ascii_fast_path_agrees_with_the_general_path() {
+        let root = "c:/tmp/sdc-k";
+        let s = |v| strip_root(v, root);
+        assert_eq!(s("C:\\tmp\\SDC-K\\a.dds").as_deref(), Some("a.dds"));
+        assert_eq!(s("C:/tmp/sdc-\u{212A}/a.dds").as_deref(), Some("a.dds"));
+        assert_eq!(s("C:/tmp/sdc-k").as_deref(), Some(""));
+        assert_eq!(s("C:/tmp/sdc-kk/a.dds"), None);
+        assert_eq!(s("C:/tmp/sdc-"), None);
+        assert_eq!(s(""), None);
+        assert_eq!(s("D:/tmp/sdc-k/a.dds"), None);
+        assert_eq!(strip_root("any/path", ""), None);
+        assert_eq!(strip_root("/any/path", "").as_deref(), Some("any/path"));
+    }
+
+    /// 100 long matching paths and short event strings under a 64-character ASCII root lower-case nothing.
+    #[test]
+    fn strip_root_lowercases_nothing_for_an_ascii_root() {
+        let root = "c:/users/someone/appdata/local/temp/sdc-inspect-abcdef0123456789";
+        assert!(root.len() > 60);
+        let path =
+            "C:\\Users\\Someone\\AppData\\Local\\Temp\\sdc-inspect-ABCDEF0123456789\\a\\Rock.dds";
+        LOWERINGS.with(|n| n.set(0));
+        for _ in 0..100 {
+            assert_eq!(strip_root(path, root).as_deref(), Some("a/Rock.dds"));
+        }
+        for short in ["file_planned", "textures/a", "", "c:/users/someone"] {
+            assert_eq!(strip_root(short, root), None, "{short}");
+        }
+        assert_eq!(LOWERINGS.with(std::cell::Cell::get), 0);
+        // A non-ASCII prefix still takes the general path (and is counted).
+        assert!(strip_root("C:/users/\u{130}x/a", "c:/users/i\u{307}x").is_some());
+        assert!(LOWERINGS.with(std::cell::Cell::get) > 0);
     }
 }

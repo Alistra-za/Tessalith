@@ -316,6 +316,54 @@ pub fn identity_work() -> u64 {
     IDENTITY_WORK.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static ITEM_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note PJ): items a frame's whole-list counts visited on this thread, one per item per scan.
+#[cfg(feature = "test-hooks")]
+pub(crate) fn count_item_scans(n: usize) {
+    ITEM_SCANS.with(|c| c.set(c.get() + n as u64));
+}
+
+#[cfg(feature = "test-hooks")]
+pub fn item_scans() -> u64 {
+    ITEM_SCANS.with(std::cell::Cell::get)
+}
+
+/// Tests (Note PJ): the costly calls a settled frame must not make, counted where each is made.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy)]
+pub enum Hot {
+    /// `AppModel::item`.
+    ItemLookups,
+    /// `AppModel::recipe_set`, which searches the skip list.
+    RecipeSearches,
+    /// `AppModel::review_json`, which copies every line.
+    JsonCopies,
+    /// `slot_gives`, which finds its set by name.
+    SlotNameLookups,
+    /// `AppModel::row_reveal_with`, which owns the path it chooses.
+    RevealCopies,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static HOT: [std::cell::Cell<u64>; 5] = const { [const { std::cell::Cell::new(0) }; 5] };
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn hot(h: Hot) {
+    HOT.with(|c| c[h as usize].set(c[h as usize].get() + 1));
+}
+
+/// Calls of `h` made on this thread so far.
+#[cfg(feature = "test-hooks")]
+pub fn hot_calls(h: Hot) -> u64 {
+    HOT.with(|c| c[h as usize].get())
+}
+
 pub struct ResolvedSelection {
     pub selection: Selection,
     pub target: Option<SetTarget>,
@@ -1068,6 +1116,9 @@ pub struct AppModel {
     pub history: history::History,
     pub target: Target,
     pub items: Vec<TextureItem>,
+    /// How many of items are flagged changed_on_disk: set by the source check and by every landing that replaces items,
+    /// so the Textures column reads it without a pass over the items.
+    changed_count: usize,
     input_count: usize,
     pub sets: Vec<SetItem>,
     pub producers: BTreeMap<String, Vec<items::Producer>>,
@@ -1589,6 +1640,7 @@ impl AppModel {
             history: history::History::default(),
             target: Target::Cs,
             items: vec![],
+            changed_count: 0,
             input_count: 0,
             items_rev: 0,
             item_content_rev: 0,
@@ -1913,6 +1965,7 @@ impl AppModel {
             self.opening = Some((previous, recent, kept.0, kept.1));
         }
         self.items.clear();
+        self.changed_count = 0;
         self.input_count = 0;
         self.check_state.plans_applied += 1;
         self.invalidate_views();
@@ -2863,9 +2916,14 @@ impl AppModel {
     fn plan_failed(&mut self, f: PlanFailure) {
         self.next_step_pending = false;
         self.export_after_plan = false;
-        self.queued_intent = None;
+        let approval = self.queued_intent.take().is_some();
         self.disarm_write();
-        self.continue_after_plan = None;
+        let carried = self
+            .continue_after_plan
+            .take()
+            .is_some_and(|c| c.carries_intent());
+        // Review's preview shows the approval a waiting press carries; it is gone with the press.
+        self.intent_dropped(carried || approval);
         // An error naming the user config is not the project's fault; ignoring `sdc.toml` would not help.
         let from_user_config = self
             .user_config
@@ -3105,7 +3163,7 @@ impl AppModel {
 
     /// Note LY: the documents' revisions summed. Each revision comes from one rising counter, so any change to either
     /// document raises the sum.
-    fn project_revision(&self) -> u64 {
+    pub(super) fn project_revision(&self) -> u64 {
         let p = self.project.as_ref().map_or(0, ProjectDoc::rev);
         let s = self
             .sets_doc
@@ -4172,7 +4230,8 @@ impl AppModel {
         for (item, flag) in self.items.iter_mut().zip(&flags) {
             item.changed_on_disk = *flag;
         }
-        (flags.into_iter().filter(|f| *f).count(), hand_edited)
+        self.changed_count = flags.iter().filter(|f| **f).count();
+        (self.changed_count, hand_edited)
     }
 
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.
@@ -4720,6 +4779,7 @@ impl AppModel {
         }
         self.input_count = view.input_count;
         let old_items = std::mem::replace(&mut self.items, view.items);
+        self.changed_count = 0;
         self.request_dds_thumbs();
         // K1: the checks run on this plan's analyses at the end of the poll that lands it.
         self.check_state.plans_applied += 1;
@@ -4874,6 +4934,7 @@ impl AppModel {
         // Stable, as `PlanView::build`'s sort.
         items.sort_by_cached_key(|i| i.key.to_lowercase());
         self.items = items;
+        self.changed_count = self.items.iter().filter(|i| i.changed_on_disk).count();
         // `partial_landed` checked that the view holds exactly the scope's sets, each a set of the landed plan.
         for s in view.sets {
             if let Some(x) = self.sets.iter_mut().find(|x| x.key == s.key) {
@@ -5339,13 +5400,22 @@ impl AppModel {
     }
 
     pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        #[cfg(feature = "test-hooks")]
+        hot(Hot::ItemLookups);
         self.item_index
             .get(key)
             .and_then(|&i| self.items.get(i))
             .filter(|i| i.key == key)
     }
 
+    /// How many textures changed on disk since the plan read them (the Textures column's Reload row).
+    pub fn changed_on_disk_count(&self) -> usize {
+        self.changed_count
+    }
+
     pub fn undecided(&self) -> usize {
+        #[cfg(feature = "test-hooks")]
+        count_item_scans(self.items.len());
         self.items
             .iter()
             .filter(|i| i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
@@ -7950,6 +8020,7 @@ mod tests {
         assert!(m.project.as_ref().is_some_and(|p| p.read_only()));
         assert!(!m.also_skipped("sets/7"));
         assert!(m.recipe_set().is_none());
+        assert!(!m.has_recipe_set());
     }
 
     #[test]

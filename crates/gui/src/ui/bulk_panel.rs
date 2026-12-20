@@ -160,10 +160,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
     let mut acts = vec![];
     // Chips and rows come from one cached view (F3a: nothing recomputed per frame).
     let view = model.bulk_view();
-    let sets = model.selected_sets();
-    if sets.len() >= 2 {
-        ui.heading(format!("{} sets selected", sets.len()));
-        let chips = &view.chips;
+    // The cached view holds chips only for two or more selected sets, and its All chip counts them.
+    let chips = &view.chips;
+    let set_count = chips.first().map_or(0, |c| c.sets_with);
+    if set_count >= 2 {
+        ui.heading(format!("{set_count} sets selected"));
         ui.horizontal_wrapped(|ui| {
             for c in chips {
                 let on = model.bulk.kind == c.kind;
@@ -177,9 +178,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
         });
         if let Some(c) = chips
             .iter()
-            .find(|c| c.kind == model.bulk.kind && c.sets_with < sets.len())
+            .find(|c| c.kind == model.bulk.kind && c.sets_with < set_count)
         {
-            ui.weak(format!("applies to {} of {} sets", c.sets_with, sets.len()));
+            ui.weak(format!("applies to {} of {set_count} sets", c.sets_with));
         }
     }
     let keys = &view.keys;

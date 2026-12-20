@@ -2692,14 +2692,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     // Note FI3: why the re-encode button is off (read-only first), and whether it would write over its source. Only a
     // skipped DDS draws that button, so nothing else pays for the scan or the file-system check each frame.
     let skipped_dds = kind == ItemKind::Dds && job.is_none();
-    let reencode_off = edit_off
-        .clone()
-        .or_else(|| skipped_dds.then(|| model.reencode_blocker(key)).flatten());
-    let into_source = skipped_dds
-        && engine::dds::same_file(
-            &model.item(key).map(|i| i.input.clone()).unwrap_or_default(),
-            &model.sets_root().join(&job_key),
-        );
+    let reencode_off = edit_off.clone().or_else(|| {
+        skipped_dds
+            .then(|| cached_blocker(ui.ctx(), model, key))
+            .flatten()
+    });
     let reencoding = model.reencode_on(key);
     let mut actions = vec![];
     if !compact {
@@ -2770,13 +2767,12 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 );
                 // Note FI3: the S6 `reencode` selector from a button, not a hand edit.
                 let mut hover = String::from("Decode it and encode it again with this project's settings. Block-compressed files lose some quality.");
-                if into_source {
+                if writes_into_source(ui.ctx(), model, key, &job_key) {
                     hover.push_str(" It cannot be written into the folder it comes from.");
                 }
                 let r = ui
                     .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
-                    .on_hover_text(hover);
-                let r = match &reencode_off {
+                    .on_hover_text(hover);                let r = match &reencode_off {
                     Some(why) => super::disabled_reason(r, why),
                     None => r,
                 };
@@ -3069,6 +3065,55 @@ pub(super) fn size_unknown_text(pending: bool) -> &'static str {
     } else {
         "Output size unknown: the source size could not be read."
     }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SAME_FILE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `engine::dds::same_file` calls the re-encode hover has made on this thread (tests: a settled frame makes at most one a second).
+#[cfg(feature = "test-hooks")]
+pub fn same_file_calls() -> u64 {
+    SAME_FILE_CALLS.get()
+}
+
+/// How long a same-file answer is reused: the hover text is presentation only, the re-encode checks the paths itself.
+const SAME_FILE_TTL: f64 = 1.0;
+
+/// Whether re-encoding DDS `key` would write over its own source (Note FI3): the output path is the input's file. The
+/// check reads the file system, and the button's accessible description needs it on every frame, so it is kept for
+/// `SAME_FILE_TTL` per (key, job key) and items revision (a landing that moves the output root advances it).
+fn writes_into_source(ctx: &egui::Context, model: &AppModel, key: &str, job_key: &str) -> bool {
+    let id = egui::Id::unique(("reencode-same-file", key, job_key));
+    let now = ctx.input(|i| i.time);
+    let rev = model.items_rev();
+    if let Some((at, at_rev, same)) = ctx.data(|d| d.get_temp::<(f64, u64, bool)>(id)) {
+        if at_rev == rev && now - at < SAME_FILE_TTL {
+            return same;
+        }
+    }
+    #[cfg(feature = "test-hooks")]
+    SAME_FILE_CALLS.set(SAME_FILE_CALLS.get() + 1);
+    let same = engine::dds::same_file(
+        &model.item(key).map(|i| i.input.clone()).unwrap_or_default(),
+        &model.sets_root().join(job_key),
+    );
+    ctx.data_mut(|d| d.insert_temp(id, (now, rev, same)));
+    same
+}
+/// `AppModel::reencode_blocker`, kept for the items revision: it scans every item and the panel asks each frame.
+fn cached_blocker(ctx: &egui::Context, model: &AppModel, key: &str) -> Option<String> {
+    let id = egui::Id::unique(("reencode-blocker", key));
+    let rev = model.items_rev();
+    if let Some((r, answer)) = ctx.data(|d| d.get_temp::<(u64, Option<String>)>(id)) {
+        if r == rev {
+            return answer;
+        }
+    }
+    let answer = model.reencode_blocker(key);
+    ctx.data_mut(|d| d.insert_temp(id, (rev, answer.clone())));
+    answer
 }
 
 #[cfg(test)]
