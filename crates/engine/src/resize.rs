@@ -188,16 +188,7 @@ fn lerp_axis(img: &Rgba32F, n: u32, along_x: bool, edge: AxisEdge) -> Rgba32F {
             *o = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
         }
     };
-    match profile::capture() {
-        None => rows.for_each(interpolate),
-        Some(cap) => {
-            let _join = profile::span(Timing::RowJoin);
-            rows.for_each(|row| {
-                let _row = cap.span(Timing::ResizeRows);
-                interpolate(row);
-            });
-        }
-    }
+    profile::for_each_row(rows, Timing::ResizeRows, interpolate);
     out
 }
 
