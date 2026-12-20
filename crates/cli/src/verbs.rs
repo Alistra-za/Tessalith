@@ -293,6 +293,9 @@ fn strip_root(s: &str, root: &str) -> Option<String> {
             }
             n
         }
+        // An ASCII string shorter than an ASCII root cannot be under it (a non-ASCII one may: 'K' is 3 bytes, 1 once
+        // lowered).
+        None if root.is_ascii() && norm.is_ascii() => return None,
         _ => {
             // `root` is the lower-cased form, which can be longer than the original ('İ' lowers to two chars), so
             // grow the candidate prefix a char at a time and lower-case it as a whole string (a final 'Σ' lowers
@@ -1167,6 +1170,9 @@ mod tests {
         LOWERINGS.with(|n| n.set(0));
         for _ in 0..100 {
             assert_eq!(strip_root(path, root).as_deref(), Some("a/Rock.dds"));
+        }
+        for short in ["file_planned", "textures/a", "", "c:/users/someone"] {
+            assert_eq!(strip_root(short, root), None, "{short}");
         }
         assert_eq!(LOWERINGS.with(std::cell::Cell::get), 0);
         // A non-ASCII prefix still takes the general path (and is counted).
