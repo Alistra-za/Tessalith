@@ -1895,21 +1895,28 @@ mod tests {
             "base".into(),
             engine::presets::default_preset_for(Target::Cs).into(),
         );
-        let mut m = PresetsModel::new(None, Target::Cs);
-        m.draft = Some(Draft {
-            saved: table.clone(),
-            table,
-            orig: Some("mine".into()),
-            read_only: true,
-            source: Some("id = 'mine'\n".into()),
-            stamp: engine::policy::SourceStamp::of(&file),
-            sha256: Some("abc".into()),
-            file: Some(file),
-        });
+        // Each action starts from a fully claimed draft of its own, so neither can lean on what the other cleared.
+        let claimed = || {
+            let mut m = PresetsModel::new(None, Target::Cs);
+            let stamp = engine::policy::SourceStamp::of(&file);
+            assert!(stamp.is_some(), "the file's stamp exists before the action");
+            m.draft = Some(Draft {
+                saved: table.clone(),
+                table: table.clone(),
+                orig: Some("mine".into()),
+                read_only: true,
+                source: Some("id = 'mine'\n".into()),
+                stamp,
+                sha256: Some("abc".into()),
+                file: Some(file.clone()),
+            });
+            m
+        };
+        let mut m = claimed();
         m.duplicate();
         assert_fresh(m.draft.as_ref().unwrap());
         assert_eq!(m.id(), "mine-copy");
-        m.draft.as_mut().unwrap().file = Some("claimed.toml".into());
+        let mut m = claimed();
         m.new_preset(Target::Cs);
         assert_fresh(m.draft.as_ref().unwrap());
         assert_eq!(m.id(), "");

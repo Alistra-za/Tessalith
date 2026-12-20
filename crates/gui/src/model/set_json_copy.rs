@@ -97,6 +97,11 @@ pub fn ticked(rows: &[(JsonRow, bool)]) -> Vec<JsonRow> {
     rows.iter().filter(|r| r.1).map(|r| r.0.clone()).collect()
 }
 
+/// One report line for a row: how many targets took it and, per reason, how many skipped it.
+fn copy_report(label: &str, plan: &[(String, Change)]) -> String {
+    report_with(label, plan, "skipped on")
+}
+
 /// Whether `row` turns a feature switch (or the Foliage subsurface switch) on: the only rows `feature_clash` checks.
 fn feature_turned_on(row: &JsonRow) -> bool {
     is_switch(row) && row.value == Value::Bool(true)
@@ -739,11 +744,7 @@ impl AppModel {
             .zip(&plan)
             .map(|(r, p)| {
                 (
-                    report_with(
-                        &format!("{}: {}", r.group.heading(), r.label),
-                        p,
-                        "skipped on",
-                    ),
+                    copy_report(&format!("{}: {}", r.group.heading(), r.label), p),
                     p.iter().any(|(_, c)| matches!(c, Change::Skip(_))),
                 )
             })
@@ -785,23 +786,20 @@ mod tests {
         let skip = |k: &str, why: &str| (k.to_string(), Change::Skip(why.to_string()));
         vec![
             ("a".to_string(), Change::Write),
-            skip("b", "x"),
-            skip("c", "y"),
+            skip("b", "y"),
+            skip("c", "x"),
             ("d".to_string(), Change::Write),
-            skip("e", "x"),
+            skip("e", "y"),
         ]
     }
 
-    /// Note FB3 (G-C01): the reason counts come first-seen first, and the word before them is the report's own.
+    /// Note FB3 (G-C01): the reasons come first-seen first ("y" before "x", not alphabetical), and the word before the counts is the report's own.
     #[test]
     fn the_report_counts_each_reason_once_in_first_seen_order() {
         assert_eq!(
-            report_with("Row", &plan(), "skipped on"),
-            "Row: written to 2 of 5; skipped on 2 of 5: x; skipped on 1 of 5: y"
+            copy_report("Row", &plan()),
+            "Row: written to 2 of 5; skipped on 2 of 5: y; skipped on 1 of 5: x"
         );
-        assert_eq!(
-            report_with("Row", &[], "skipped on"),
-            "Row: written to 0 of 0"
-        );
+        assert_eq!(copy_report("Row", &[]), "Row: written to 0 of 0");
     }
 }
