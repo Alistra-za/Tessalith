@@ -584,18 +584,18 @@ pub fn default_name(input: &Path) -> String {
 /// Whether Windows reserves `name` for a device: `CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, any case, any
 /// extension (the rule of the GUI's `check_file_name`; `vfs` cannot depend on the GUI).
 fn is_device_name(name: &str) -> bool {
-    let device = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
+    let device = name.split('.').next().unwrap_or_default().trim_end();
+    // Allocation-free: the Pack dialog checks the name each frame.
     let numbered = |p: &str| {
-        device
-            .strip_prefix(p)
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() && n != "0")
+        device.len() == 4
+            && device.as_bytes()[..3].eq_ignore_ascii_case(p.as_bytes())
+            && matches!(device.as_bytes()[3], b'1'..=b'9')
     };
-    ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || numbered("COM") || numbered("LPT")
+    ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|d| device.eq_ignore_ascii_case(d))
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// A name every archive and plugin name is built from (Note IK2): ASCII, a valid Windows file name, and never one

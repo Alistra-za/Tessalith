@@ -4796,7 +4796,7 @@ fn two_edits_in_one_frame_both_apply() {
     h.get_by_role_and_label(AkRole::Button, &clear)
         .scroll_to_me();
     h.run_steps(3);
-    gloss_and_fix_in_one_frame(&mut h, &clear);
+    gloss_and_fix_in_one_frame(&mut h, &[&clear]);
     let m = h.state();
     let at_gloss = |o: &Op| {
         matches!(
@@ -4817,19 +4817,15 @@ fn two_edits_in_one_frame_both_apply() {
     assert!(!m.edit.as_ref().unwrap().doc.has_conflicts());
 }
 
-/// Types 77.5 into the focused-able Glossiness field and presses the flag Fix `clear`, all in one frame.
-fn gloss_and_fix_in_one_frame(h: &mut Harness<'static, MeshesModel>, clear: &str) {
+/// Types 77.5 into the focused-able Glossiness field and presses the buttons `clicks`, all in one frame.
+fn gloss_and_fix_in_one_frame(h: &mut Harness<'static, MeshesModel>, clicks: &[&str]) {
     h.get_by_label("Glossiness").focus();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
     // `Harness::step` runs one frame per queued event, so the events go straight into the frame's input: the typed
-    // value commits on Enter in the frame the Fix is pressed (a pointer press would end the typing first).
-    let (target_node, target_tree) = h
-        .get_by_role_and_label(AkRole::Button, clear)
-        .accesskit_node()
-        .locate();
-    h.input_mut().events.extend([
+    // value commits on Enter in the frame the buttons are pressed (a pointer press would end the typing first).
+    let mut events = vec![
         egui::Event::Text("77.5".into()),
         egui::Event::Key {
             key: egui::Key::Enter,
@@ -4838,23 +4834,37 @@ fn gloss_and_fix_in_one_frame(h: &mut Harness<'static, MeshesModel>, clear: &str
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         },
-        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-            action: egui::accesskit::Action::Click,
-            target_node,
-            target_tree,
-            data: None,
-        }),
-    ]);
+    ];
+    for label in clicks {
+        let (target_node, target_tree) = h
+            .get_by_role_and_label(AkRole::Button, label)
+            .accesskit_node()
+            .locate();
+        events.push(egui::Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node,
+                target_tree,
+                data: None,
+            },
+        ));
+    }
+    h.input_mut().events.extend(events);
     h.step();
     h.run_steps(4);
 }
 
-/// Note IW: a save retry by the frame's first edit finishes a waiting project switch; the frame's second edit still
-/// lands on the original draft, not on the destination's.
+/// Note IW: a save retry by the frame's first edit finishes a waiting project switch; the frame's second edit and a
+/// Revert click still land on the original draft, not on the destination's (which holds an op of its own).
 #[test]
 fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
-    let (d, mut m, p) = saved_in_p();
+    let (d, mut m, p) = session_in_project("p", None);
     let q = project_folder(&d, "q");
+    project_with_a_draft(&mut m, &q);
+    m.set_project_root(Some(&p));
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    assert_eq!(doc_values(&draft(&p)), [12.5], "premise: saved in P");
     let moved = d.path().join("moved");
     std::fs::rename(&p, &moved).unwrap();
     let blocker = d.path().join("nif-edits");
@@ -4885,8 +4895,18 @@ fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
         .scroll_to_me();
     h.run_steps(3);
     assert_eq!(h.state().edit.as_ref().unwrap().draft_path, draft(&p));
-    gloss_and_fix_in_one_frame(&mut h, &clear);
+    h.get_by_label("Pending edits (2)").click();
+    h.run_steps(3);
+    let revert = format!("Revert 1: {}: Glossiness", "cylinder_1");
+    gloss_and_fix_in_one_frame(&mut h, &[&clear, &revert]);
     let in_p = load(&draft(&p)).unwrap().unwrap().ops;
+    assert!(
+        !in_p.iter().any(|o| matches!(
+            &o.op,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 12.5f32.to_bits()
+        )),
+        "the Revert took the original draft's first op: {in_p:?}"
+    );
     assert!(
         in_p.iter().any(|o| matches!(
             &o.op,
@@ -4905,14 +4925,11 @@ fn two_edits_in_one_frame_stay_in_one_session_across_a_switch() {
         )),
         "the typed value reached the original draft: {in_p:?}"
     );
-    // the destination's session is open (the switch finished) and holds none of the frame's edits
+    // the destination's session is open (the switch finished) and keeps its own op, nothing of the frame's
     let m = h.state();
     assert_eq!(m.edit.as_ref().unwrap().draft_path, draft(&q));
-    assert!(
-        ops(m).is_empty(),
-        "the destination stays untouched: {:?}",
-        ops(m)
-    );
+    assert_eq!(doc_values(&draft(&q)), [7.5], "the destination's draft");
+    assert_eq!(op_values(m), [(20.0, 7.5)], "the destination's session");
 }
 
 /// Note HS15 (pin: it passed before the fix too, and fails if the `same_slot` drop is removed): the same slot's Fix
@@ -13978,6 +13995,47 @@ fn remove_last_key_shrinks_stop() {
     assert_eq!(ctrl_times(h.state(), 2), (0.0, 1.0));
     edit_number(&mut h, "Emissive multiple key 1 time", "-0.5");
     assert_eq!(ctrl_times(h.state(), 2), (-0.5, 1.0));
+}
+
+/// Note IW: a key's value edited and another key removed in one frame both reach the keys.
+#[test]
+fn a_key_value_edit_and_a_key_removal_in_one_frame_both_apply() {
+    let mut h = keyed_view();
+    click_add_key(&mut h);
+    let cell = "Emissive multiple key 1 value";
+    h.get_by_label(cell).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    let (target_node, target_tree) = h
+        .get_by_role_and_label(AkRole::Button, "Remove Emissive multiple key 3")
+        .accesskit_node()
+        .locate();
+    // one frame: the typed value commits on Enter as the Remove is pressed
+    h.input_mut().events.extend([
+        egui::Event::Text("0.3".into()),
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        }),
+    ]);
+    h.step();
+    h.run_steps(3);
+    let got: Vec<(f32, f32)> = float_keys(h.state(), 2)
+        .keys
+        .iter()
+        .map(|k| (k.time, k.value))
+        .collect();
+    assert_eq!(got, [(0.0, 0.3), (1.0, 1.0)], "{:?}", ops(h.state()));
 }
 
 /// B-P44: a clip's keys never move its sequence's start and stop.

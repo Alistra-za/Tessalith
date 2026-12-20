@@ -659,22 +659,31 @@ fn key_table(
                 }
                 ui.label("");
                 ui.end_row();
+                // Note IW: every change of this frame builds on the data the earlier ones left, so a value edit and a
+                // removal both survive; `removed` shifts the rows below the removed key.
+                let mut removed: Option<usize> = None;
                 for k in 0..n {
                     let num = k + 1;
+                    let at_k = k - usize::from(removed.is_some_and(|r| r < k));
                     ui.label(num.to_string());
                     let (t, done) =
                         cell(ui, curve::time(keys, k), &format!("{title} key {num} time"));
                     act.flush |= done;
                     if let Some(t) = t {
-                        let mut d = keys.clone();
-                        curve::set_time(&mut d, k, t);
-                        next = Some((d, true));
+                        let mut d = evolved(&next, keys).clone();
+                        curve::set_time(&mut d, at_k, t);
+                        next = Some((d, removed.is_none()));
                     }
                     if nch == 3 {
-                        let (d, done) = swatch(ui, keys, k, &format!("{title} key {num} colour"));
+                        let (d, done) = swatch(
+                            ui,
+                            evolved(&next, keys),
+                            at_k,
+                            &format!("{title} key {num} colour"),
+                        );
                         act.flush |= done;
-                        if d.is_some() {
-                            next = d.map(|d| (d, true));
+                        if let Some(d) = d {
+                            next = Some((d, removed.is_none()));
                         }
                     }
                     for &p in &parts {
@@ -683,9 +692,9 @@ fn key_table(
                             let (v, done) = cell(ui, curve::get(keys, k, ch, p), &name);
                             act.flush |= done;
                             if let Some(v) = v {
-                                let mut d = keys.clone();
-                                curve::set(&mut d, k, ch, p, v);
-                                next = Some((d, true));
+                                let mut d = evolved(&next, keys).clone();
+                                curve::set(&mut d, at_k, ch, p, v);
+                                next = Some((d, removed.is_none()));
                             }
                         }
                     }
@@ -698,7 +707,8 @@ fn key_table(
                         None,
                     );
                     if r.clicked() {
-                        next = Some((without_key(keys, k), false));
+                        next = Some((without_key(evolved(&next, keys), at_k), false));
+                        removed = Some(k);
                     }
                     ui.end_row();
                 }
@@ -707,6 +717,11 @@ fn key_table(
     if let Some((d, merge)) = next {
         push_keys(act, e, c, at, clip, d, keys, merge);
     }
+}
+
+/// The key data with this frame's changes so far (`keys` when there are none).
+fn evolved<'a>(next: &'a Option<(KeyData, bool)>, keys: &'a KeyData) -> &'a KeyData {
+    next.as_ref().map_or(keys, |(d, _)| d)
 }
 
 /// `keys` without key `k`; the last key going leaves the empty group (`key_type: None`).

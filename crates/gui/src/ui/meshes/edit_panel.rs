@@ -740,21 +740,31 @@ fn apply(m: &mut MeshesModel, mut act: Act) {
         });
     }
     // the typed path first: the click that ended the typing came after it; then Note IW: every push, in widget order
-    // One guarded call: a save retry between two pushes could finish a project switch and land the second on the
-    // destination's draft.
+    // One guarded call for everything that changes the draft: a save retry by one push could finish a project switch,
+    // and a later push or a row action (its index is the original session's) would land on the destination's draft.
     let pushed = act.path.is_some() || !act.pushes.is_empty();
-    if pushed {
+    let rows = act.keep_mine.is_some() || act.take_source.is_some() || act.revert.is_some();
+    if pushed || act.flush || rows {
         m.edit_with(|e| {
             for (ops, merge) in act.path.into_iter().chain(act.pushes) {
                 e.push(ops, merge);
             }
+            if pushed {
+                e.notice = act.notice;
+            }
+            if act.flush {
+                e.flush();
+            }
+            if let Some(i) = act.keep_mine {
+                e.keep_mine(i);
+            }
+            if let Some(i) = act.take_source {
+                e.take_source(i);
+            }
+            if let Some(i) = act.revert {
+                e.revert(i);
+            }
         });
-    }
-    if let (true, Some(e)) = (pushed, &mut m.edit) {
-        e.notice = act.notice;
-    }
-    if let (true, Some(e)) = (act.flush, &mut m.edit) {
-        e.flush();
     }
     // v2 B6: a curve click jumps the clock (B3) and pauses it; tick_anim later this frame sends the materials.
     if let (Some(t), Some(c)) = (act.scrub, m.v3.clock.as_mut()) {
@@ -769,15 +779,6 @@ fn apply(m: &mut MeshesModel, mut act: Act) {
     }
     if let Some(on) = act.check {
         m.set_edit_check_exists(on);
-    }
-    if let Some(i) = act.keep_mine {
-        m.edit_with(|e| e.keep_mine(i));
-    }
-    if let Some(i) = act.take_source {
-        m.edit_with(|e| e.take_source(i));
-    }
-    if let Some(i) = act.revert {
-        m.edit_with(|e| e.revert(i));
     }
     if act.open.is_some() {
         m.open_in_textures = act.open;
