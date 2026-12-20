@@ -426,5 +426,9 @@ fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
     let (_, some) = plan(explicit);
     eprintln!("recipe header probes: {none} with no explicit path, {some} with one");
     assert_eq!(none, 0);
-    assert!(some > 0, "an explicit path must bring the prepass back");
+    // The fixture plans 5 recipes over 8 sources (one recipe writes no job; the jobs hold the other 4 and 7).
+    assert_eq!(
+        some, 8,
+        "an explicit path must bring the whole prepass back"
+    );
 }
