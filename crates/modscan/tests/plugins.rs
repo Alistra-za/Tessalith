@@ -397,6 +397,17 @@ fn unchanged_plugins_are_cached_and_a_reorder_remaps() {
     assert_eq!(formid(&s, "Z2"), 0xFE00_0804);
 }
 
+/// H11: a warm scan reads each active plugin's metadata once (size and mtime from the same read).
+#[test]
+fn a_warm_scan_reads_one_metadata_per_active_plugin() {
+    let d = load_order(ORDER);
+    drop(scan(&d).0);
+    let before = modscan::plugins::plugin_stats();
+    let (_s, st) = scan(&d);
+    assert_eq!((st.n, st.cached), (5, 5));
+    assert_eq!(modscan::plugins::plugin_stats() - before, st.n);
+}
+
 /// Review Focus 3: a row stored after a failed read (size NULL) never counts as cached.
 #[test]
 fn a_plugin_whose_read_failed_is_read_again() {

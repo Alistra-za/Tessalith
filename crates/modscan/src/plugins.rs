@@ -2,7 +2,7 @@
 use crate::archives::active_plugins;
 use crate::mo2::{Instance, LooseOrigin};
 use crate::plugin_store::{PluginFile, PluginRow};
-use crate::scan::{file_mtime, Progress};
+use crate::scan::{md_mtime, Progress};
 use crate::store::Store;
 use crate::ScanError;
 use esp::PluginFacts;
@@ -91,6 +91,22 @@ pub struct PluginStats {
     pub problems: Vec<(String, String)>,
 }
 
+/// Metadata reads of `scan_plugins`'s active-plugin step on this thread (not `plugin_files`, not the BSA walk).
+#[cfg(feature = "test-hooks")]
+pub fn plugin_stats() -> usize {
+    test_hooks::STATS.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+mod test_hooks {
+    thread_local! {
+        pub(super) static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    pub(super) fn count_stat() {
+        STATS.with(|c| c.set(c.get() + 1));
+    }
+}
+
 /// An active plugin found on disk.
 struct Found {
     name: String,
@@ -135,12 +151,14 @@ pub fn scan_plugins(
             }
             continue;
         };
+        #[cfg(feature = "test-hooks")]
+        test_hooks::count_stat();
         match std::fs::metadata(path) {
             Ok(md) => active.push(Found {
                 name: name.clone(),
                 path: path.clone(),
                 size: md.len(),
-                mtime: file_mtime(path),
+                mtime: md_mtime(&md),
             }),
             Err(e) => st.problems.push((name.clone(), e.to_string())),
         }
@@ -152,9 +170,7 @@ pub fn scan_plugins(
         .filter(|&i| {
             let a = &active[i];
             before.get(&a.name.to_ascii_lowercase()).is_none_or(|r| {
-                r.path != a.path.display().to_string()
-                    || r.size != Some(a.size)
-                    || r.mtime != a.mtime
+                r.path != a.path.to_string_lossy() || r.size != Some(a.size) || r.mtime != a.mtime
             })
         })
         .collect();
