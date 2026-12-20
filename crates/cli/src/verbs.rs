@@ -498,6 +498,25 @@ struct Mip0Alpha {
     speck: bool,
 }
 
+/// The mip-0 alpha that sub-type or alpha-policy inference reads: with `--subtype` and `--alpha-policy` both given
+/// nothing infers, so the level is not decoded (validation decodes what it judges on its own).
+fn inferred_alpha(
+    file: &DdsFile,
+    subtype: Option<Subtype>,
+    policy: Option<AlphaPolicy>,
+) -> Option<Mip0Alpha> {
+    if subtype.is_some() && policy.is_some() {
+        return None;
+    }
+    mip0_alpha(file)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Mip-0 decodes `mip0_alpha` made on this thread.
+    static MIP0_DECODES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Mip-0 alpha, for formats that carry alpha (`None` for others and on decode errors). A cube's `min` is the
 /// lowest over all six faces' mip 0 (Note DS12: the marker keeps alpha 0 in faces 1-5); `speck` is face 0's.
 fn mip0_alpha(file: &DdsFile) -> Option<Mip0Alpha> {
@@ -505,6 +524,8 @@ fn mip0_alpha(file: &DdsFile) -> Option<Mip0Alpha> {
         return None;
     }
     let (w, h, r) = file.levels.first()?;
+    #[cfg(test)]
+    MIP0_DECODES.with(|n| n.set(n.get() + 1));
     match decode_level(file.format, *w, *h, &file.data[r.clone()]) {
         Ok(Decoded::Ldr(px)) => {
             let low = |i: usize| engine::analyse::is_low_alpha(f32::from(px[i][3]) / 255.0);
@@ -704,7 +725,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 continue;
             }
         };
-        let alpha = mip0_alpha(&file);
+        let alpha = inferred_alpha(&file, explicit, explicit_policy);
         let alpha_min = alpha.map(|a| a.min);
         let (st, mut note) = match explicit {
             Some(st) => (st, None),
@@ -1039,6 +1060,34 @@ mod tests {
         );
         assert_eq!(s("in/rock_n.png"), None);
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
+    }
+
+    /// With `--subtype` and `--alpha-policy` both given nothing infers, so the mip-0 level is not decoded; with either
+    /// one missing it is, and inference reads the same alpha as before.
+    #[test]
+    fn mip0_is_decoded_only_when_an_inference_reads_it() {
+        use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+        let desc = DdsDesc {
+            width: 8,
+            height: 8,
+            format: Format::Bc3,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        let bytes = dds_bytes(&desc, &[vec![0x40; 64]]).unwrap();
+        let file = read_dds(&bytes).unwrap();
+        let (st, pol) = (Some(Subtype::Diffuse), Some(AlphaPolicy::Remove));
+        let decodes = |st, pol| {
+            MIP0_DECODES.with(|n| n.set(0));
+            let a = inferred_alpha(&file, st, pol).map(|a| a.min);
+            (a, MIP0_DECODES.with(std::cell::Cell::get))
+        };
+        assert_eq!(decodes(st, pol), (None, 0));
+        let want = mip0_alpha(&file).map(|a| a.min);
+        assert!(want.is_some(), "the fixture must decode");
+        assert_eq!(decodes(st, None), (want, 1));
+        assert_eq!(decodes(None, pol), (want, 1));
+        assert_eq!(decodes(None, None), (want, 1));
     }
 
     struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
