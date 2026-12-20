@@ -153,6 +153,18 @@ fn scope_takes_only_what_it_names() {
     );
     assert_eq!(n, []);
 
+    // The scope matches its text exactly (the CLI trims a trailing separator, Note IW1); `""` is the GUI's
+    // "(no folder)" row and keeps the root-level entries, and a lone separator names nothing.
+    let (_d2, root) = open(&[("", "r.nif"), ("meshes", "d.nif")]);
+    for f in ["/", "\\"] {
+        let e = plan_extract(&root, &Scope::Folder(f.into())).unwrap_err();
+        assert!(e.contains("no files under"), "{f}: {e}");
+    }
+    // A root entry has no safe place on disk, so it comes back as a refusal: item 0 only, never `meshes`.
+    let (c, n) = plan_extract(&root, &Scope::Folder(String::new())).unwrap();
+    assert!(c.is_empty());
+    assert_eq!(n.iter().map(|n| n.item).collect::<Vec<_>>(), [0]);
+
     assert!(plan_extract(&a, &Scope::Folder("nope".into())).is_err());
     assert!(plan_extract(&a, &Scope::Items(vec![99])).is_err());
     assert!(plan_extract(&a, &Scope::Items(vec![])).is_err());

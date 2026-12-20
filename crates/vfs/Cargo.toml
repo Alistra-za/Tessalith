@@ -21,7 +21,7 @@ tempfile.workspace = true
 # Pack deletes a moved-aside file through the handle it hashed it with (Note IK5); 0.61.2 is the version tempfile and
 # the GUI already use.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Time"] }
 
 [features]
 # `pack_with_hooks` and its fault actions, for vfs's own tests (Note IK).

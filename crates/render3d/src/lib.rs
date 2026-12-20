@@ -1785,7 +1785,19 @@ impl Renderer {
         std::mem::take(&mut self.jobs)
     }
 
-    /// A finished job. Always memoised under its key; applied to every shape that waits for that key (a late
+    /// Forgets a memoised failure that is not a property of the program (a worker panic, or no compiler message)
+    /// so the next edit retries (Note IW). Called after the waiting shapes have read it; `pair` prefixes `vs: `,
+    /// hence `contains`.
+    fn forget_transient(&mut self, key: &ProgramKey) {
+        if matches!(self.compiled.get(key),
+            Some(Err(e)) if e.starts_with(pool::PANIC_PREFIX) || e.contains(compile::TRANSIENT))
+        {
+            self.compiled.remove(key);
+        }
+    }
+
+    /// A finished job. Memoised under its key while the waiting shapes read it, then a worker panic or a compile with
+    /// no compiler message is forgotten again (`forget_transient`); applied to every shape that waits for that key (a late
     /// result for a shape that moved on only warms the memo). True when a shape's draw or status changed (the
     /// host re-renders and refreshes its shape list).
     pub fn apply_compiled(&mut self, done: CompileDone) -> bool {
@@ -1811,10 +1823,7 @@ impl Renderer {
                 }
             }
         }
-        // A worker panic is not a property of the program: forget it so the next edit retries.
-        if matches!(self.compiled.get(&key), Some(Err(e)) if e.starts_with(pool::PANIC_PREFIX)) {
-            self.compiled.remove(&key);
-        }
+        self.forget_transient(&key);
         if !waiting.is_empty() {
             self.sort_draw_order();
         }
@@ -2212,8 +2221,10 @@ impl Renderer {
                 // Sync mode (no pool) compiles inline, as the old `program()` did.
                 Lookup::Waiting if !self.async_compile => {
                     let d = run_job(w.job(&self.cache_dir, &self.load_epoch));
-                    self.compiled.insert(d.key, d.result);
-                    match self.lookup(&w) {
+                    self.compiled.insert(d.key.clone(), d.result);
+                    let looked = self.lookup(&w);
+                    self.forget_transient(&d.key);
+                    match looked {
                         Lookup::Ready(p) => p,
                         Lookup::Failed(e) => return Err(e),
                         Lookup::Waiting => return Err("the program is not compiled".into()),

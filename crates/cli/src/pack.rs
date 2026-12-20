@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::io::IsTerminal;
 use std::sync::{mpsc, Mutex, PoisonError};
 use std::time::Duration;
-use vfs::pack::{default_name, pack, PackError, PackOptions, DEFAULT_MAX_SIZE};
+use vfs::pack::{default_name, pack, Loose, LooseReason, PackError, PackOptions, DEFAULT_MAX_SIZE};
 
 /// How often the file count is printed to a terminal.
 pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(2);
@@ -81,6 +81,33 @@ pub(crate) fn map_error(e: &PackError) -> (i32, String) {
     }
 }
 
+/// How many loose files the archives could not store: a bad name or a file over the reader limit. Excluded, at-root and
+/// not-a-texture files are left out on purpose and never count (Note IW4).
+pub(crate) fn unstored_count(loose: &[Loose]) -> usize {
+    loose
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.reason,
+                LooseReason::Name(_) | LooseReason::OverReaderLimit
+            )
+        })
+        .count()
+}
+
+/// The stderr line for those files; the exit code stays 0 (Note IW4).
+pub(crate) fn unstored_warning(loose: &[Loose]) -> Option<String> {
+    let n = unstored_count(loose);
+    let (noun, verb) = if n == 1 {
+        ("file", "was")
+    } else {
+        ("files", "were")
+    };
+    (n != 0).then(|| {
+        format!("sdc: warning: {n} {noun} could not be stored and {verb} left loose (see the loose: list)")
+    })
+}
+
 /// Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already done); 2 a usage
 /// error or a refusal before publishing; 3 an I/O or compress error, and the second Ctrl-C.
 pub fn run(a: PackArgs) -> Result<i32, EngineError> {
@@ -119,9 +146,9 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     };
     for ar in &rep.archives {
         out!(
-            "{}  {:.1} MiB  {} files",
+            "{}  {}  {} files",
             ar.file_name,
-            ar.bytes as f64 / (1024.0 * 1024.0),
+            vfs::human(ar.bytes),
             ar.files
         );
     }
@@ -138,6 +165,9 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     if let Some(line) = rep.saving_line() {
         out!("{line}");
     }
+    if let Some(line) = unstored_warning(&rep.loose) {
+        err!("{line}");
+    }
     for w in &rep.warnings {
         err!("sdc: warning: {w}");
     }
@@ -150,6 +180,23 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
     use vfs::pack::Op;
+
+    #[test]
+    fn only_a_bad_name_or_an_over_limit_file_counts_as_unstored() {
+        let at = |reason| Loose {
+            rel: PathBuf::from("x"),
+            reason,
+        };
+        let loose = [
+            at(LooseReason::OverReaderLimit),
+            at(LooseReason::Excluded),
+            at(LooseReason::AtRoot),
+            at(LooseReason::NotTexture),
+        ];
+        assert_eq!(unstored_count(&loose), 1);
+        assert_eq!(unstored_count(&loose[1..]), 0);
+        assert_eq!(unstored_warning(&loose[1..]), None);
+    }
 
     #[test]
     fn publish_stopped_is_exit_1_and_names_what_was_written() {

@@ -40,6 +40,35 @@ pub fn put(root: &std::path::Path, rel: &str, bytes: &[u8]) {
     fs::write(p, bytes).unwrap();
 }
 
+/// Makes `link` a symlink to `real` (a file link, or a directory link when `dir`). False, after printing the skip,
+/// when the account may not make symlinks (Windows error 1314); any other error panics.
+#[allow(
+    dead_code,
+    reason = "not every test binary that includes this file uses this helper"
+)]
+pub fn symlink(real: &std::path::Path, link: &std::path::Path, dir: bool) -> bool {
+    #[cfg(windows)]
+    let r = if dir {
+        std::os::windows::fs::symlink_dir(real, link)
+    } else {
+        std::os::windows::fs::symlink_file(real, link)
+    };
+    #[cfg(unix)]
+    let r = {
+        let _ = dir;
+        std::os::unix::fs::symlink(real, link)
+    };
+    match r {
+        Ok(()) => true,
+        // ERROR_PRIVILEGE_NOT_HELD: neither developer mode nor elevation
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: no privilege to make a file symlink");
+            false
+        }
+        Err(e) => panic!("making the symlink: {e}"),
+    }
+}
+
 /// An uncompressed v105 BSA (archive flags 0x1|0x2) of (folder, file, bytes) entries; the entries of one folder must be
 /// adjacent. Uncompressed so modscan needs no lz4 dev-dependency (Cargo.lock unchanged).
 #[allow(

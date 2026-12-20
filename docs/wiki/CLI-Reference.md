@@ -525,14 +525,14 @@ Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of 
 sdc pack <FOLDER> --out <dir> [--name <name>] [--max-size <size>] [--keep-main-bsa-free] [--loader-plugin]
 ```
 
-Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->; it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
+Packs the `.dds` files under `textures\` of a folder (normally your export folder) into Skyrim SE BSA archives, so a mod uploads as a few files instead of thousands. Everything else stays loose: files outside `textures\`, files that are not `.dds`, and any texture Pack can't store (a name that isn't plain ASCII, a path over 255 bytes, a file over 512 MiB). `sdc pack` lists each of those it scans with its reason <!-- D:IK6 -->, and when any texture couldn't be stored, a successful run prints one summary line on stderr for the whole run, `sdc: warning: <n> files could not be stored and were left loose` (`1 file ... was left loose` for one; exit 0); it skips any `_sdc` folder and a destination nested inside the folder, so files there are not listed. It never changes a loose source file. Archives and Pack's `_sdc` folder go to `--out`; if that is the folder you pack, they land inside it.
 
 | Argument | Meaning |
 |---|---|
 | `<FOLDER>` | The folder to pack. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
 | `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 
@@ -545,7 +545,7 @@ sdc pack export\MyMod --out release --max-size 1900M
 sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
-Exit codes: 0 written; 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
+Exit codes: 0 written (even with a texture left loose that Pack could not store, which warns on stderr); 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
 ## sdc bsa
 
@@ -570,13 +570,13 @@ A file whose data can't be read prints `-` in the columns it lacks, `sdc: warnin
 
 ### sdc bsa extract
 
-Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size> MiB) to <dir>` (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
+Writes the files below `--out`, in the same folders the archive stores them in, with the names as stored (case kept). Prints `extracted <n> files (<size>) to <dir>` (`148 B` below 1 KiB, then `KiB`, `MiB` or `GiB` with one decimal) (`extracted 1 file` for one), then `replaced: <n>` and `unchanged: <n>` when they aren't 0. On a terminal it also prints `extracting <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
 | `<ARCHIVE>` | The `.bsa` to read. |
 | `--out <dir>` | The folder the files go into. Created when missing. Required. |
-| `--folder <folder>` | Extract only this folder of the archive and everything below it. Can't be combined with `--file`. |
+| `--folder <folder>` | Extract only this folder of the archive and everything below it; a `\` or `/` at the end is the same folder (`meshes\armor\`, `meshes/armor/`). Can't be combined with `--file`. |
 | `--file <name>` | Extract only this file, by its stored name (`meshes\a.nif`; `/` and `\` are the same, and so are upper and lower case ASCII letters, but `CAFÉ` and `café` are different names). Give it more than once for more files. A name that several entries share takes all of them. |
 | `--overwrite` | Replace files that are already there and differ. |
 
@@ -609,21 +609,21 @@ Exit codes: 0 everything written or unchanged, and a `list` with no unreadable f
 
 ### sdc bsa create
 
-Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <MiB> MiB  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <size>  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. Files Create could not store (a name that isn't plain ASCII, a file over 512 MiB) get the same stderr summary line as in `sdc pack` on a successful run, and the exit code stays 0. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
+| `--max-size <size>` | The largest archive, written as for `sdc pack` (`1.5G`, `1900M`, `2G` for the default). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 | `--overwrite` | Allow Create to replace or remove existing archives. |
-| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. Upper and lower case are the same. |
+| `--exclude <rule>` | Leave matching files out. Give it more than once. A rule is `*.psd` (a name, `*` and `?` as wildcards, matched on the file's name at any depth), `source\**` (a path below the folder; `**` stands for any number of folders) or one exact path. A rule that ends in `\` or `/` names that folder and everything below it: `scripts\` is `scripts\**`. Write it without quotes (`scripts\`) or with a forward slash (`scripts/`), because on Windows `"scripts\"` reaches the program as `scripts"`. Upper and lower case are the same. |
 | `--except <rule>` | Pack matching files although an `--exclude` rule matches them. Give it more than once. |
 
-An `--exclude` rule that matches no file prints a warning, and so does an `--except` rule that keeps no excluded file. When Tessalith recognizes a likely cause, the warning adds a hint, for example that a folder needs `\**`. <!-- D:IM4 -->
+An `--exclude` rule that matches no file prints a warning, and so does an `--except` rule that keeps no excluded file. When Tessalith recognizes a likely cause, the warning adds a hint, for example that a one-part rule such as `textures` names a file, so a folder is written `textures\` or `textures\**`. <!-- D:IM4 -->
 
 Files fill the archives in this order: everything that is not a texture first, then the textures, each in the byte order of its lowercase path. The first archive is `<Name>.bsa`. A texture that doesn't fit the open `<Name>.bsa` goes into `<Name> - Textures.bsa`, and a file that doesn't fit what is open starts `<Name>1.bsa`, then `<Name>1 - Textures.bsa`, `<Name>2.bsa` and so on. The numbered archives need a plugin of their own name to load, so Create writes `<Name>1.esp`, `<Name>2.esp` and so on; `--loader-plugin` adds `<Name>.esp` for the first ones.
 
@@ -644,7 +644,7 @@ sdc bsa create export\MyMod --out release --loader-plugin
 sdc bsa create export\MyMod --out release --exclude *.psd --exclude source\** --except source\keep.txt
 ```
 
-Exit codes: 0 written; 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
+Exit codes: 0 written (even with a file left loose that Create could not store, which warns on stderr); 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
 ## Cubemaps from the command line
 
 Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On the command line:

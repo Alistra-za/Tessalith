@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use vfs::archive::{
-    check_exclude, create, exclude_key, excluded, stored_by_rule, Archive, CreateError,
+    check_exclude, create, exclude_key, excluded, rule_key, stored_by_rule, Archive, CreateError,
     CreateOptions, CreateReport, Fate, ForeignFile, ForeignWhy, LeftOut, Mode, OldFile, OldState,
 };
 use vfs::bsa_hash::file_hash;
@@ -2069,7 +2069,6 @@ fn bad_rules_are_usage_errors() {
         "",
         r"\",
         r"\a",
-        r"a\",
         r"a\\b",
         r".\a",
         r"a\..\b",
@@ -2831,6 +2830,25 @@ fn exclude_key_folds_and_refuses() {
     assert!(e.contains("\"a**b\""), "{e}");
     assert!(check_exclude(r"x\***").is_err());
     assert!(check_exclude("..").is_err());
+}
+
+/// Note IW1: one trailing separator on a rule means the folder and everything below it; a stored name still refuses it.
+#[test]
+fn a_rule_with_a_trailing_separator_names_the_folder() {
+    assert!(check_exclude("textures\\").is_ok());
+    assert!(check_exclude("textures/").is_ok());
+    assert_eq!(rule_key("textures\\").unwrap(), r"textures\**");
+    assert_eq!(
+        rule_key("Textures/").unwrap(),
+        rule_key(r"textures\**").unwrap()
+    );
+    assert_eq!(rule_key("*.psd").unwrap(), "*.psd");
+    // Two separators: the error quotes the rule less its last separator, not the keyed `a\\**`.
+    let e = check_exclude("a\\\\").unwrap_err();
+    assert!(e.contains("\"a\\\" "), "{e}");
+    assert!(!e.contains("**"), "{e}");
+    assert!(check_exclude("\\").is_err());
+    assert!(exclude_key("a\\").is_err());
 }
 
 #[test]

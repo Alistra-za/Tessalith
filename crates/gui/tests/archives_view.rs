@@ -1554,6 +1554,67 @@ fn the_folder_column_keeps_what_is_stored() {
     assert_eq!(cell(&h, "meshes\\\\deep\\d.nif").as_deref(), Some("\\deep"));
 }
 
+/// The `meshes\` tree row (the one slash after `meshes` is the row's path) extracts only what it shows: the file
+/// stored under `meshes\\deep`, never `meshes\b.nif` or `meshes\sub\c.nif` (Note IW1: the library matches exactly).
+#[test]
+fn a_folder_row_with_a_trailing_separator_extracts_only_its_subtree() {
+    let fx = Fx::new();
+    let p = fx.put(
+        "s.bsa",
+        &build(
+            &[
+                rec(b"meshes", b"b.nif", b"b", false),
+                rec(b"meshes\\sub", b"c.nif", b"c", false),
+                rec(b"meshes\\\\deep", b"d.nif", b"d", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let dest = fx.dir.path().join("out");
+    let mut h = open_done(p);
+    let row = open_of(&h)
+        .tree
+        .iter()
+        .position(|r| r.path == "meshes\\")
+        .expect("the meshes\\ row");
+    h.state_mut().select_folder(Some(row));
+    h.state_mut().extract_dest = Some(dest.clone());
+    h.run();
+    assert_eq!(
+        h.state().extract_scope(),
+        Some(Scope::Folder("meshes\\".into()))
+    );
+    let label = extract_text(&h);
+    h.get_by_role_and_label(Role::Button, &label).click();
+    wait(&mut h, "the extract", extracted);
+    // A finished run whose only refusal is the unsafe `d.nif`; a run that failed before writing would not pass.
+    let (report, cancelled) = result_of(h.state());
+    assert!(!cancelled);
+    assert!(
+        matches!(&report.not_written[..], [n] if n.stored.ends_with("d.nif") && matches!(n.why, vfs::archive::Why::Unsafe(_))),
+        "{:?}",
+        report.not_written
+    );
+    let mut written = vec![];
+    let mut stack = vec![dest];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                written.push(p.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(
+        !written.iter().any(|n| n == "b.nif" || n == "c.nif"),
+        "{written:?}"
+    );
+}
+
 /// 5,000 files in one folder: two blocks of sizes. Decoded sizes vary, and every file is LZ4 so Packed differs
 /// from Size.
 fn many(fx: &Fx) -> PathBuf {
@@ -2871,7 +2932,7 @@ use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
     max_size_from_gb, CreateFailure, LeafKind, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH,
     KEPT_DEST, KEPT_NAME, NOT_A_FILE_PICK, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST,
-    SIZE_FORMAT, SIZE_OVER,
+    SIZE_EMPTY, SIZE_FORMAT, SIZE_NOT_POSITIVE, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -3299,7 +3360,12 @@ fn create_says_why_it_is_off() {
     assert_eq!(off(&h, CREATE_BUTTON), None);
     for (text, why) in [
         ("abc", Some(SIZE_FORMAT)),
+        ("", Some(SIZE_EMPTY)),
+        ("0", Some(SIZE_NOT_POSITIVE)),
+        ("-1", Some(SIZE_NOT_POSITIVE)),
         ("2.5", Some(SIZE_OVER)),
+        ("2,5", Some(SIZE_OVER)),
+        ("1,5", None),
         ("1.5", None),
     ] {
         retype(&mut h, Role::TextInput, SIZE_FIELD, &[text]);
@@ -3338,12 +3404,25 @@ fn the_size_field_is_in_gb() {
     ] {
         assert_eq!(max_size_from_gb(text), Ok(bytes), "{text:?}");
     }
-    for text in ["2.0000001", "2.01", "2.5", "3", "1e9"] {
+    // Note IW3: a comma is a decimal point, and a K, M or G after the number is read.
+    assert_eq!(max_size_from_gb("1,5"), Ok(1_610_612_736));
+    assert_eq!(max_size_from_gb("1900M"), Ok(1_992_294_400));
+    for text in ["2.0000001", "2.01", "2.5", "2,5", "3"] {
         assert_eq!(max_size_from_gb(text), Err(SIZE_OVER.into()), "{text:?}");
     }
-    // 0.0000000001 GB is 0.107 bytes, which rounds to 0.
-    for text in ["0", "-1", "NaN", "inf", "", "abc", "2,5", "0.0000000001"] {
-        assert_eq!(max_size_from_gb(text), Err(SIZE_FORMAT.into()), "{text:?}");
+    // Each reason has its own message. 0.0000000001 GiB is 0.107 bytes, which rounds to 0.
+    for (text, why) in [
+        ("", SIZE_EMPTY),
+        ("   ", SIZE_EMPTY),
+        ("0", SIZE_NOT_POSITIVE),
+        ("-1", SIZE_NOT_POSITIVE),
+        ("0.0000000001", SIZE_NOT_POSITIVE),
+        ("abc", SIZE_FORMAT),
+        ("1e9", SIZE_FORMAT),
+        ("NaN", SIZE_FORMAT),
+        ("inf", SIZE_FORMAT),
+    ] {
+        assert_eq!(max_size_from_gb(text), Err(why.into()), "{text:?}");
     }
 }
 
@@ -5049,9 +5128,10 @@ fn the_suggested_size_fits() {
     let (mut h, _dest) = create_tab(&fx, &input);
     let message = run_with_cap(&mut h, "0.0001").expect("too big");
     assert!(
-        message.contains("more than the \"Split archives at\" size (0.0001 GB)"),
+        message.contains("more than the \"Split archives at\" size (0.0001 GiB)"),
         "{message}"
     );
+    assert!(message.contains(" GiB on its own,"), "{message}");
     assert!(
         message.contains(" No archive was written. Set "),
         "{message}"
@@ -5074,7 +5154,20 @@ fn the_suggested_size_fits() {
     assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
 }
 
-/// `c.dds` fails at 0.0003 GB in the main layout; at the size that layout needs it would fail again in a textures
+/// A typed suffix is stated as typed, with no unit added (Note IW3): 100K is 102,400 bytes, under the 300,000-byte file.
+#[test]
+fn a_cap_with_a_suffix_is_stated_as_typed() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 300_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, " 100K ").expect("too big");
+    assert!(
+        message.contains("more than the \"Split archives at\" size (100K)"),
+        "{message}"
+    );
+}
+
+/// `c.dds` fails at 0.0003 GiB in the main layout; at the size that layout needs it would fail again in a textures
 /// archive, which embeds the name.
 #[test]
 fn the_suggested_size_holds_a_texture_that_moves() {
@@ -5108,7 +5201,7 @@ fn the_cap_is_stated_as_typed() {
     assert_eq!(max_size_from_gb("0.00011"), Ok(118_112));
     let message = run_with_cap(&mut h, "0.00011").expect("too big");
     assert!(
-        message.contains("more than the \"Split archives at\" size (0.00011 GB)"),
+        message.contains("more than the \"Split archives at\" size (0.00011 GiB)"),
         "{message}"
     );
     assert!(
@@ -5335,6 +5428,36 @@ fn picks_last_one_run() {
     let r = create_ok(h.state());
     assert!(excluded_rows(r).is_empty());
     assert_eq!(summary(r), mymod_only(7, 3, 4));
+}
+
+/// Note IW1: a Leave-out line that ends in a separator names the folder.
+#[test]
+fn a_leave_out_line_with_a_trailing_separator_leaves_the_folder_out() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("MyMod");
+    for rel in ["scripts/a.pex", "meshes/a.nif"] {
+        let p = input.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"fixture").unwrap();
+    }
+    let dest = fx.dir.path().join("out");
+    let path = fx.dir.path().join("gui.toml");
+    let mut h = app_create(&path, &input, &dest);
+    retype(
+        &mut h,
+        Role::MultilineTextInput,
+        EXCLUDE_NAME,
+        &["scripts\\"],
+    );
+    wait(&mut h, "the count", ready);
+    assert_eq!(off(&h, CREATE_BUTTON), None);
+    run_create(&mut h);
+    let archive = vfs::archive::Archive::open(&dest.join("MyMod.bsa")).unwrap();
+    let names: Vec<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(names, ["meshes\\a.nif"]);
+    h.get_by_label("scripts\\a.pex (excluded)");
 }
 
 #[test]
@@ -7992,21 +8115,21 @@ fn create_shows_three_sections_with_options_folded() {
 fn the_folded_options_summarise_their_values() {
     let fx = Fx::new();
     let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
-    h.get_by_label("LZ4 · split at 2 GB");
+    h.get_by_label("LZ4 · split at 2 GiB");
     // A blank line is no pattern.
     h.state_mut().create.exclude_text = "*.psd\n\nsource\\**\n".into();
     h.run();
-    h.get_by_label("LZ4 · split at 2 GB · 2 leave-out patterns");
+    h.get_by_label("LZ4 · split at 2 GiB · 2 leave-out patterns");
     h.state_mut().create.mode = Mode::Stored;
     h.state_mut().create.max_size_text = "1.5".into();
     h.state_mut().create.exclude_text = "*.psd".into();
     h.run();
-    h.get_by_label("Not compressed · split at 1.5 GB · 1 leave-out pattern");
+    h.get_by_label("Not compressed · split at 1.5 GiB · 1 leave-out pattern");
     h.state_mut().create.except_text = "keep.psd".into();
     h.state_mut().create.exclude_files = vec!["meshes\\a\\one.nif".into()];
     h.run();
     h.get_by_label(
-        "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 1 picked file",
+        "Not compressed · split at 1.5 GiB · 1 leave-out pattern · 1 still-pack pattern · 1 picked file",
     );
     // Another pick alone moves the count the line reads.
     h.state_mut()
@@ -8015,12 +8138,36 @@ fn the_folded_options_summarise_their_values() {
         .push("meshes\\a\\two.nif".into());
     h.run();
     h.get_by_label(
-        "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 2 picked files",
+        "Not compressed · split at 1.5 GiB · 1 leave-out pattern · 1 still-pack pattern · 2 picked files",
     );
+    // A typed suffix is shown as typed, with no unit added.
+    h.state_mut().create.max_size_text = " 1900M ".into();
+    h.run();
+    h.get_by_label_contains("split at 1900M · 1 leave-out");
     // Open, the summary is the section's own content.
     h.get_by_role_and_label(Role::Button, "Options").click();
     h.run();
     assert!(h.query_by_label_contains("split at").is_none());
+}
+
+/// The size field's message line is always there, so a message does not push the controls below it down.
+#[test]
+fn the_size_message_does_not_move_the_form() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    let below = |h: &H| {
+        (
+            top_of(h, Role::Label, "Compression"),
+            top_of(h, Role::MultilineTextInput, "Leave-out patterns"),
+        )
+    };
+    let without = below(&h);
+    h.state_mut().create.max_size_text = "abc".into();
+    h.run();
+    h.get_by_label(SIZE_FORMAT);
+    assert_eq!(below(&h), without);
 }
 
 #[test]
