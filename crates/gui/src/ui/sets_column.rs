@@ -938,8 +938,8 @@ fn status_pill(ui: &mut egui::Ui, model: &AppModel, flagged: &Flagged, v: &SetVi
         });
 }
 
-/// What the chip functions of one card share: what they read (the model, the set view, the selection), the thumbnail
-/// cache, and the act queue and menu flag they write. Built once per card in `pill`.
+/// Every chip and dock of one card shares one action queue and one menu state, so a right-click on any of them sets the
+/// card's single `member_menu`.
 struct CardCtx<'a> {
     model: &'a AppModel,
     thumbs: &'a mut ThumbCache,
