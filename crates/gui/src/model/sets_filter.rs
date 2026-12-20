@@ -52,6 +52,10 @@ pub struct SetCounts {
 pub(crate) struct SetsFilterCache {
     list: Option<(ListKey, Arc<Vec<usize>>)>,
     counts: Option<(CountsKey, SetsFilter, SetCounts)>,
+    cm: Option<(
+        Arc<Vec<crate::sets_doc::SetEntry>>,
+        Arc<std::collections::HashSet<String>>,
+    )>,
 }
 
 #[derive(Clone)]
@@ -130,7 +134,7 @@ impl AppModel {
         let exporting = if f.no_json {
             self.cm_exporting()
         } else {
-            Default::default()
+            Arc::default()
         };
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
@@ -169,14 +173,22 @@ impl AppModel {
                 .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
     }
 
-    /// The folded ids of the sets whose first [sets.cm] entry exports, read once per list or count.
-    fn cm_exporting(&self) -> std::collections::HashSet<String> {
+    /// The folded ids of the sets whose first `[sets.cm]` entry exports, kept for the document entries it was read
+    /// from (`SetsDoc::entries` hands out the same `Arc` until the document changes or another one is open).
+    fn cm_exporting(&self) -> Arc<std::collections::HashSet<String>> {
         let entries = self
             .sets_doc
             .as_ref()
             .map(|d| d.entries())
             .unwrap_or_default();
-        cm_json::exporting_ids(&entries)
+        if let Some((e, ids)) = &self.sets_filter_cache.borrow().cm {
+            if Arc::ptr_eq(e, &entries) {
+                return ids.clone();
+            }
+        }
+        let ids = Arc::new(cm_json::exporting_ids(&entries));
+        self.sets_filter_cache.borrow_mut().cm = Some((entries, ids.clone()));
+        ids
     }
 
     /// What every count reads, built once per call that makes several (Note HP).
@@ -194,7 +206,7 @@ impl AppModel {
         let exporting = if f.no_json {
             self.cm_exporting()
         } else {
-            Default::default()
+            Arc::default()
         };
         base.views
             .iter()
@@ -237,7 +249,7 @@ impl AppModel {
         let exporting = if f.no_json {
             self.cm_exporting()
         } else {
-            Default::default()
+            Arc::default()
         };
         let mut counts = vec![0; shaders.len()];
         for v in base

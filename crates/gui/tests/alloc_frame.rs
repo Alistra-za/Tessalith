@@ -1698,6 +1698,16 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
     let (counts, count_calls, _) = counted(|| m.set_counts());
     m.sets_filter.no_json = true;
     let (list, list_calls, _) = counted(|| m.visible_sets());
+    // The export set is read once per unchanged document: with No JSON on, the popup and the counts find it kept.
+    let (_, popup_on_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    m.sets_filter.ready = false;
+    m.sets_filter.attention = false;
+    let (on_counts, on_calls, _) = counted(|| m.set_counts());
+    assert_eq!(on_counts.no_json, counts.no_json);
+    assert!(
+        popup_on_calls <= POPUP_ON_CALLS && on_calls <= COUNTS_ON_CALLS,
+        "No JSON on: the popup made {popup_on_calls} allocation calls (budget {POPUP_ON_CALLS}), the counts {on_calls} (budget {COUNTS_ON_CALLS})"
+    );
     eprintln!(
         "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}; shader popup: {popup_calls}",
         ids.len(),
@@ -1723,6 +1733,10 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
 }
 // Measured 2026-12-20 over 1,500 sets: 10,514 calls for the counts and 10,525 for the list; 6,754,503 and 6,754,514 with the
 // ids folded across the entries for every set. Each is the measured count times 1.10, rounded up to three figures.
+// With No JSON on the popup folds each set's id once (4,501 calls) and the counts do twice (9,003); the export set itself is
+// read once per document. 10,512 and 27,036 when it was built for every call. Measured times 1.10, rounded up.
+const POPUP_ON_CALLS: u64 = 5_000;
+const COUNTS_ON_CALLS: u64 = 10_000;
 const SET_COUNTS_CALLS: u64 = 11_600;
 const NO_JSON_LIST_CALLS: u64 = 11_600;
 // Measured 2026-12-20: 1 call for the popup's count with No JSON off (6,012 when the export set was built for every count).
