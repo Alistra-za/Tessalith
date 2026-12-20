@@ -83,19 +83,15 @@ fn counted_here<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 
 // A run with captured output reads 2 calls higher; the cause is not traced. The counter is process-wide, so allocations
 // by the test harness's own threads can land in the measured window (`MEASURE` keeps out only this file's tests).
-// Measured 2026-11-22 with `--nocapture`, 5 runs, jobs = 1, after the Rust audit changes (Notes LH4, LH5):
-// 106930 to 106932 calls (106931 in three, 11053705 bytes, 34 jobs); 112683 calls before (Note LF3).
-// 106932 * 1.10 = 117625, rounded up to two significant figures. The owner lowered it on purpose although it would not
-// fail the earlier code (2026-11-22, Note LK1).
-const WARM_PLAN_CALLS: u64 = 120_000;
-// Measured 2026-11-22 with `--nocapture`, 5 runs, jobs = 1, after the same changes: 23133 calls in all five (2211771
-// bytes, 5 jobs); 25691 calls before (Note LH4). 23133 * 1.10 = 25447, rounded up to two significant figures. The
-// owner lowered it on purpose although it would not fail the earlier code (2026-11-22, Note LK1).
-const REPLAN_CALLS: u64 = 26_000;
-// Measured 2026-11-22 with `--nocapture`, 5 runs, jobs = 1, after the re-plan began sharing what a patch does not
-// write (Note LH5): 17888 calls in all five (1550583 bytes); 20446 calls in all five before (1859388 bytes).
-// 17888 * 1.10 = 19677, rounded up to two significant figures.
-const PATCH_CALLS: u64 = 20_000;
+// Measured 2026-12-20 with `--exact --nocapture`, 5 runs, jobs = 1: 95976 calls in all five (9823324 bytes, 34 jobs).
+// 95976 * 1.10 = 105574, rounded up to two significant figures (Note PN).
+const WARM_PLAN_CALLS: u64 = 110_000;
+// Measured 2026-12-20 with `--exact --nocapture`, 5 runs, jobs = 1: 21924 calls in four, 21925 in one (about 2.09 MB, 5
+// jobs). 21925 * 1.10 = 24118, rounded up to two significant figures (Note PN).
+const REPLAN_CALLS: u64 = 25_000;
+// Measured 2026-12-20 with `--exact --nocapture`, 5 runs, jobs = 1: 16588 calls in all five (1392184 bytes).
+// 16588 * 1.10 = 18247, rounded up to two significant figures (Note PN).
+const PATCH_CALLS: u64 = 19_000;
 // Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 89 * 1.10 = 98. Cloning
 // each field's value before reading it reads 113.
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
