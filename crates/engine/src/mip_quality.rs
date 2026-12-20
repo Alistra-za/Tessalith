@@ -1403,7 +1403,8 @@ fn the_rebuild_takes_the_signed_route_and_checks_its_levels() {
 }
 
 /// Note PC6: a data job with varying alpha takes the signed route, and the rebuild encodes that alpha on the levels it
-/// checks (mip 1 and the last) as the export did: its payload is the written one, and differs from the stock one there.
+/// checks (mip 1 and the last) as the export did: its payload is the written one at both, and mip 1 tells the signed
+/// payload from the stock one. The scorer takes the same job with both facts set alike.
 /// Catches `check_opaque` holding a data job to the opaque claim, and a rebuild on another route.
 #[test]
 fn the_rebuild_of_a_data_job_with_varying_alpha_takes_the_signed_route() {
@@ -1441,6 +1442,16 @@ fn the_rebuild_of_a_data_job_with_varying_alpha_takes_the_signed_route() {
     assert!(
         !score.isa_skipped && score.row.get("why").is_none(),
         "{}",
+        score.row
+    );
+    let both = ResolvedJob {
+        opaque_alpha: true,
+        ..job.clone()
+    };
+    let score = score_job(&both, &out);
+    assert!(
+        !score.isa_skipped && score.row.get("why").is_none(),
+        "both facts: {}",
         score.row
     );
     let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
