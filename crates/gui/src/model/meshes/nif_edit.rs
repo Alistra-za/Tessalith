@@ -253,7 +253,7 @@ pub struct NifEdit {
     /// The shapes the last `tick_anim` animated (D15: one that leaves gets its file material back).
     anim_last: Vec<ShapeId>,
     /// v2 B8 fix F1: per shape, the files that can patch it (keyed on its slots and the JSON generation) and its
-    /// last simulation (keyed on its parsed material, the JSON generation and the scan). The NIF path is the
+    /// last simulation (keyed on its parsed material, the JSON generation and the presence epoch). The NIF path is the
     /// session's own, so it needs no key.
     sim_cache: BTreeMap<ShapeId, SimCache>,
     /// `simulate_shape` calls so far (the cache's misses).
@@ -276,7 +276,8 @@ pub struct NifEdit {
 }
 
 /// One shape's cached In game work (fix F1): the candidate files for (slots, JSON generation) and the simulation
-/// for (parsed material, JSON generation, scan revision).
+/// for (parsed material, JSON generation, presence epoch: `pg_entries::Presence`, moved by every scan and store
+/// change; `u64::MAX` marks a result that met an errored lookup and is never reused).
 #[derive(Default)]
 struct SimCache {
     #[allow(
@@ -286,7 +287,7 @@ struct SimCache {
     cands: Option<(Vec<nif::path::TexPath>, u64, Vec<(usize, Vec<usize>)>)>,
     #[allow(
         clippy::type_complexity,
-        reason = "a cache entry: the key fields (material, JSON generation, scan revision) then the cached value, matched by position where the cache is read and filled; a named struct would only rename the tuple fields"
+        reason = "a cache entry: the key fields (material, JSON generation, presence epoch) then the cached value, matched by position where the cache is read and filled; a named struct would only rename the tuple fields"
     )]
     out: Option<(MaterialState, u64, u64, (MaterialState, Vec<String>))>,
 }
@@ -3081,7 +3082,7 @@ impl NifEdit {
         &mut self,
         files: &[PgFile],
         gen: u64,
-        rev: u64,
+        epoch: u64,
         exists: &dyn Fn(&str) -> bool,
         unknown: &std::cell::Cell<bool>,
     ) -> Vec<(ShapeId, MaterialState, Vec<String>)> {
@@ -3115,7 +3116,7 @@ impl NifEdit {
             let hit = c
                 .out
                 .as_ref()
-                .filter(|(m, g, r, _)| *m == s.material && *g == gen && *r == rev);
+                .filter(|(m, g, r, _)| *m == s.material && *g == gen && *r == epoch);
             let (m, mut notes) = match hit {
                 Some((_, _, _, out)) => out.clone(),
                 None => {
@@ -3141,8 +3142,8 @@ impl NifEdit {
                     unknown.set(false);
                     let out = simulate_shape(files, &cands, &nif_path, &s.material, exists);
                     // u64::MAX is no epoch: an errored lookup's result is never a hit
-                    let rev = if unknown.get() { u64::MAX } else { rev };
-                    c.out = Some((s.material.clone(), gen, rev, out.clone()));
+                    let epoch = if unknown.get() { u64::MAX } else { epoch };
+                    c.out = Some((s.material.clone(), gen, epoch, out.clone()));
                     #[cfg(feature = "test-hooks")]
                     {
                         self.sim_runs += 1;

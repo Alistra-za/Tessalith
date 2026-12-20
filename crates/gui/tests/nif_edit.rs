@@ -21141,6 +21141,14 @@ fn an_origin_disabled_behind_the_model_is_seen_by_the_next_simulation() {
         "no origin has the PBR set"
     );
     assert!(notes(&m, shape)[0].contains(" is not applied ("));
+    // the shape that was not touched is simulated again too: its cached PBR patch is not served
+    let other = m.edit.as_ref().unwrap().model.shapes[1].block;
+    let rows = m.edit.as_ref().unwrap().in_game.clone().expect("In game");
+    let row = rows.iter().find(|r| r.0 .0 == other).unwrap();
+    assert_eq!(
+        row.1.slots[0].raw, r"textures\white.dds",
+        "the untouched shape"
+    );
 }
 
 /// H19: while a scan runs (or left the store unsettled) nothing is reused; a settled store answers from the cache again.
@@ -21168,30 +21176,54 @@ fn presence_is_not_reused_while_the_store_is_unsettled() {
     assert_eq!(presence_queries(), settled, "settled again: from the cache");
 }
 
-/// H19: a scan that starts and does not complete (here: another process holds the scan lock) leaves the store
-/// unsettled, and what the model knew of it is dropped (the scan may have changed the store under it).
-#[cfg(windows)]
-#[test]
-fn a_scan_that_does_not_complete_drops_the_presence_answers() {
-    use std::os::windows::fs::OpenOptionsExt;
+static SCAN_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A process lister that waits for the test, so a scan can be cancelled before it gets anywhere.
+fn gated_procs() -> Vec<String> {
+    while !SCAN_GATE.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    vec![]
+}
+
+fn pgpatcher_runs() -> Vec<String> {
+    vec!["pgpatcher.exe".to_string()]
+}
+
+fn lister_panics() -> Vec<String> {
+    panic!("the process lister fails")
+}
+
+/// A session in game whose presence answers and unchanged-material simulations are warm.
+fn warmed_session() -> (tempfile::TempDir, MeshesModel) {
     let d = pg_files();
     let mut m = pg_session_on(&d, &lit_shapes(2));
     in_game(&mut m);
-    let e = m.edit.as_ref().unwrap();
-    let (shape, shader) = (e.model.shapes[0].block, e.model.shapes[0].shader.unwrap());
-    uv_tick(&mut m, shape, shader, 0.1);
-    uv_tick(&mut m, shape, shader, 0.2);
-    let asked = presence_queries();
-    let _lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .share_mode(0)
-        .open(d.path().join("scan.lock"))
-        .unwrap();
+    assert_eq!(flip_cost(&mut m), (0, 0), "premise: a warm flip is free");
+    (d, m)
+}
+
+/// What a request with no change to the material (both sides of the toggle) costs: (simulations, store lookups).
+fn flip_cost(m: &mut MeshesModel) -> (usize, usize) {
+    let (runs, asked) = (m.edit.as_ref().unwrap().sim_runs, presence_queries());
+    m.set_view_source(true);
+    m.set_view_source(false);
+    (
+        m.edit.as_ref().unwrap().sim_runs - runs,
+        presence_queries() - asked,
+    )
+}
+
+/// Starts a scan with the lister `procs` and polls until it ends.
+fn run_scan_with(m: &mut MeshesModel, procs: fn() -> Vec<String>, cancel: bool) {
+    m.procs = procs;
     m.request_scan();
     assert!(m.take_request());
     m.start();
+    if cancel {
+        m.cancel_scan();
+        SCAN_GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let t = Instant::now();
     while m.scanning() {
         assert!(
@@ -21201,14 +21233,87 @@ fn a_scan_that_does_not_complete_drops_the_presence_answers() {
         std::thread::sleep(Duration::from_millis(10));
         m.poll();
     }
-    assert!(!m.scan_completed && !m.store_settled(), "premise");
-    uv_tick(&mut m, shape, shader, 0.3);
+    m.procs = sdc_gui::model::meshes::no_procs;
+}
+
+/// After the event the warm answers and simulations are gone: the same request asks the store and simulates again.
+fn assert_expired(m: &mut MeshesModel, what: &str) {
+    let (sims, asked) = flip_cost(m);
+    assert!(sims > 0 && asked > 0, "{what}: ({sims}, {asked})");
+    if m.store_settled() {
+        assert_eq!(flip_cost(m), (0, 0), "{what}: and warm again");
+    }
+}
+
+/// H19 (D3): a settled reload drops the answers. It also ends the session, so the next one is the witness: with the
+/// answers kept it would simulate without asking the store (the store did not change).
+#[test]
+fn a_reload_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    let asked = presence_queries();
+    m.close_edit();
+    m.reload();
+    let t = Instant::now();
+    while m.rows_loading() {
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "the rows did not load"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        m.poll();
+    }
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    m.open_edit();
+    in_game(&mut m);
     assert!(
         presence_queries() > asked,
-        "the answers did not survive the scan"
+        "the new session asked the store"
     );
 }
 
+/// H19 (D3): a scan cancelled before it parses anything (the lister waits for the cancel, and a new NIF gives the
+/// parse loop its first chunk to refuse): the answers expire.
+#[test]
+fn a_cancelled_scan_drops_the_presence_answers() {
+    let (d, mut m) = warmed_session();
+    put(d.path(), "mods/A/meshes/z.nif", None);
+    SCAN_GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    run_scan_with(&mut m, gated_procs, true);
+    assert!(m.status.contains("cancelled"), "{}", m.status);
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "cancelled scan");
+}
+/// H19 (D3): a scan that panics.
+#[test]
+fn a_panicked_scan_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    run_scan_with(&mut m, lister_panics, false);
+    assert!(
+        m.error
+            .as_deref()
+            .is_some_and(|e| e.contains("internal error in the scan")),
+        "{:?}",
+        m.error
+    );
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "panicked scan");
+}
+
+/// H19 (D3): a PGPatcher pause stops the scan before it touches the store (Note CW2): the store is settled again
+/// with the same `data_version`, so only the scan's own clearing (not the unsettled-store guard, not a moved
+/// `data_version`) expires the answers. No simulation runs while the scan does, so none re-warms them.
+#[test]
+fn a_pgpatcher_pause_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    run_scan_with(&mut m, pgpatcher_runs, false);
+    assert_eq!(m.banner, Some(sdc_gui::model::meshes::Banner::PgpRunning));
+    assert!(m.store_settled(), "premise: the store is as it was");
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "pgpatcher pause");
+}
 // ---- H23 ----
 
 /// A pending edit whose export path holds a NIF Tessalith did not write (foreign).
@@ -21371,4 +21476,34 @@ fn a_frame_reads_the_review_row_once() {
         "export-path metadata reads"
     );
     assert_eq!(review_row_builds() - rows, 1, "review rows built");
+}
+
+/// H23 (Note IX): a real pass of the panel's context publishes the row's fact without the panel being drawn in it;
+/// the pass ends (`on_end_pass`), the export file changes, and the panel's next observation, outside any pass, reads
+/// the file again: the new state and exactly one read. With the end-of-pass registration gone the stale fact stands.
+#[test]
+fn a_fact_from_a_pass_that_skipped_the_panel_is_not_used_later() {
+    let (_t, _d, mut h) = review_app();
+    h.run_steps(4); // the panel registers its pass marker on its first draw
+    let (_, out_path, _) = nif_out(&h);
+    assert!(
+        !h.state().meshes.review_foreign(),
+        "no file at the export path"
+    );
+    let ctx = h.ctx.clone();
+    let rows = review_row_builds();
+    // a pass that builds the row (the app's `take_nif_review`) and draws nothing
+    let _ = ctx.run_logic(&egui::RawInput::default(), |_| {
+        h.state().meshes.nif_review_rows();
+    });
+    assert_eq!(
+        review_row_builds() - rows,
+        1,
+        "premise: the pass built the row"
+    );
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    let reads = review_observations();
+    assert!(h.state().meshes.review_foreign(), "the file is foreign now");
+    assert_eq!(review_observations() - reads, 1, "one fresh observation");
 }
