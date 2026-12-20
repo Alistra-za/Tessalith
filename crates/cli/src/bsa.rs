@@ -1,11 +1,11 @@
 //! `sdc bsa`: lists or extracts the files of a Skyrim SE BSA (Note IL3). A thin caller of `vfs::archive`.
 use crate::args::{BsaArgs, BsaCmd};
-use crate::pack::{install_ctrlc, map_error, report_every, Counts, PROGRESS_EVERY};
+use crate::cancel::{install, FILES_NOTE};
+use crate::pack::{map_error, with_progress};
 use engine::api::{CancelToken, EngineError};
 use std::collections::{HashMap, HashSet};
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::Path;
-use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vfs::archive::{
     archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
@@ -13,12 +13,6 @@ use vfs::archive::{
 };
 use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::VfsError;
-
-macro_rules! out {
-    ($($t:tt)*) => {{
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
 
 const MIB: f64 = 1024.0 * 1024.0;
 
@@ -98,7 +92,7 @@ fn open(path: &Path) -> Result<Archive, EngineError> {
 fn list(path: &Path, sha: bool) -> Result<i32, EngineError> {
     let ar = open(path)?;
     let cancel = CancelToken::default();
-    if let Err(e) = install_ctrlc(cancel.clone()) {
+    if let Err(e) = install(cancel.clone(), FILES_NOTE) {
         err!(
             "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
@@ -242,7 +236,7 @@ fn extract_cmd(
         None => Scope::Items(items_named(&ar, files)?),
     };
     let cancel = CancelToken::default();
-    if let Err(e) = install_ctrlc(cancel.clone()) {
+    if let Err(e) = install(cancel.clone(), FILES_NOTE) {
         err!(
             "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
@@ -256,23 +250,10 @@ fn extract_cmd(
             Overwrite::No
         },
     };
-    let counts = Counts::default();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let tty = std::io::stderr().is_terminal();
-    let result = std::thread::scope(|s| {
-        if tty {
-            let counts = &counts;
-            s.spawn(move || {
-                report_every(&stop_rx, PROGRESS_EVERY, "extracting", counts, |l| {
-                    err!("{l}")
-                });
-            });
-        }
-        let r = extract(&ar, &opts, &|| cancel.is_cancelled(), &mut |p| {
+    let result = with_progress("extracting", |counts| {
+        extract(&ar, &opts, &|| cancel.is_cancelled(), &mut |p| {
             counts.set(p.files_done, p.files_total);
-        });
-        drop(stop_tx);
-        r
+        })
     });
     match result {
         Ok(rep) => {
@@ -295,22 +276,13 @@ fn extract_cmd(
 /// I/O or compress error.
 fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
-    if let Err(e) = install_ctrlc(cancel.clone()) {
+    if let Err(e) = install(cancel.clone(), FILES_NOTE) {
         err!(
             "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
     }
-    let tty = std::io::stderr().is_terminal();
-    let counts = Counts::default();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let result = std::thread::scope(|s| {
-        if tty {
-            let counts = &counts;
-            s.spawn(move || {
-                report_every(&stop_rx, PROGRESS_EVERY, "packing", counts, |l| err!("{l}"))
-            });
-        }
-        let r = create(
+    let result = with_progress("packing", |counts| {
+        create(
             &opts,
             &|| cancel.is_cancelled(),
             &mut |p| {
@@ -324,9 +296,7 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
                 }
                 overwrite
             },
-        );
-        drop(stop_tx);
-        r
+        )
     });
     let rep = match result {
         Ok(r) => r,
