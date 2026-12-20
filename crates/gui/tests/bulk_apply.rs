@@ -1240,7 +1240,7 @@ fn every_bulk_row_does_its_project_wide_work_once() {
                 let fields = ["mips.filter".to_string(), "encoder.effort".to_string()];
                 m.apply_copy_settings(COPY_SOURCE, k, &fields);
             },
-            |m, k| has(m, k, "mips.filter", "tent"),
+            |m, k| has(m, k, "mips.filter", "tent") && has(m, k, "encoder.effort", "fast"),
         ),
         (
             "Reset levels",
@@ -1257,7 +1257,10 @@ fn every_bulk_row_does_its_project_wide_work_once() {
         (
             "BC3 Effort",
             |m, k| set(m, k, BC3_SEARCH, "max"),
-            |m, k| has(m, k, "encoder.bc45_search_radius", "max"),
+            |m, k| {
+                has(m, k, "encoder.bc45_search_radius", "max")
+                    && has(m, k, "encoder.bc1_search", "default")
+            },
         ),
         (
             "Weighting",
@@ -1573,12 +1576,18 @@ fn the_note_of_new_sets_does_not_compare_every_pair() {
 fn the_size_of_each_row_walks_the_keys_once_for_all() {
     let run = |n: usize| {
         let d = tempfile::tempdir().unwrap();
-        let (m, keys) = bulk_project(d.path(), n, "_d", "", Keyed::Half);
-        let before = sdc_gui::project::key_walks();
-        for k in &keys {
-            m.row_owns(k);
+        let (mut m, keys) = bulk_project(d.path(), n, "_d", "", Keyed::Half);
+        // A real resize override on every second texture.
+        let doc = m.project.as_mut().unwrap();
+        for k in keys.iter().step_by(2) {
+            doc.set_file_value(k, "resize", &json!("half"));
         }
-        sdc_gui::project::key_walks() - before
+        let before = sdc_gui::project::key_walks();
+        let owns: Vec<bool> = keys.iter().map(|k| m.row_owns(k).resize).collect();
+        let walks = sdc_gui::project::key_walks() - before;
+        let want: Vec<bool> = (0..n).map(|i| i % 2 == 0).collect();
+        assert_eq!(owns, want, "each row owns its resize, for {n}");
+        walks
     };
     let (few, many) = (run(40), run(400));
     assert_eq!(few, many, "for 40 and for 400");
