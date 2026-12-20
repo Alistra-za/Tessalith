@@ -863,6 +863,60 @@ fn the_files_drawer_chooses_its_reveal_target_without_owning_a_path() {
     );
 }
 
+/// PBR landscape sets in the JSON editor test.
+const JSON_SETS: usize = 300;
+
+/// H16 (Note PJ3): a warm JSON editor frame whose search matches none of 300 entries. The match list is made once for
+/// the count and the rows, with the search folded once and each name tested before any path is built.
+#[test]
+fn a_warm_json_editor_search_stays_within_its_allocation_budget() {
+    use eframe::egui;
+    use egui_kittest::Harness;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), JSON_SETS, "");
+    m.json_editor_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    h.query_all_by_role(Role::TextInput).nth(1).unwrap().click();
+    h.run();
+    h.query_all_by_role(Role::TextInput)
+        .nth(1)
+        .unwrap()
+        .type_text("zzz");
+    h.run();
+    assert!(
+        h.query_by_label_contains(&format!("showing 0 of {JSON_SETS}"))
+            .is_some(),
+        "the editor does not list {JSON_SETS} entries, so the frame would not measure the search"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("warm JSON editor frame with a search: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= JSON_SEARCH_FRAME_CALLS,
+        "a warm JSON editor frame made {largest} allocation calls, budget {JSON_SEARCH_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 3337 calls (3338 in one); 8738 before the match list was shared and the search folded
+// once. 3338 * 1.10 = 3672, rounded up to two significant figures.
+const JSON_SEARCH_FRAME_CALLS: u64 = 3_700;
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 

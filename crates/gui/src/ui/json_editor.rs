@@ -207,7 +207,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         if sections.len() == 1 { "" } else { "s" },
     ));
     let spots = error_spots(entries, issues);
-    let (prev, next) = toolbar(ui, &mut nav, issues, entries, &spots);
+    let (prev, next, mut shown) = toolbar(ui, &mut nav, issues, entries, &spots);
     // Trace #19: egui matches plain F8 with an extra Shift, so Shift+F8 is consumed first.
     let key_prev = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8));
     let key_next = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8));
@@ -219,7 +219,10 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         None
     };
     if let Some(spot) = dir.and_then(|fwd| step(&spots, &nav.current, fwd)) {
-        jump(&mut nav, entries, spot);
+        // A jump that clears the search shows every entry again.
+        if jump(&mut nav, entries, spot) {
+            shown = (0..entries.len()).collect();
+        }
     }
     json_text(ui, &built.text);
     ui.separator();
@@ -232,8 +235,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                     ui.weak("No PBR set has an entry yet.");
                 }
                 general_box(ui, issues, &mut nav);
-                let q = nav.query.clone();
-                for (v, _) in entries.iter().filter(|(v, e)| matches(v, e, &q)) {
+                for (v, _) in shown.iter().map(|&i| &entries[i]) {
                     set_entry(ui, model, v, &hits, issues, &mut nav, &mut acts);
                     ui.add_space(6.0);
                 }
@@ -1109,56 +1111,77 @@ fn step(spots: &[Spot], cur: &Option<Spot>, forward: bool) -> Option<Spot> {
     spots.get(i).cloned()
 }
 
-/// Go to `spot`: unfold it, scroll to it, and drop a search that hides it.
-fn jump(nav: &mut Nav, entries: &Entries, spot: Spot) {
+/// Go to `spot`: unfold it, scroll to it, and drop a search that hides it. Whether the search was dropped.
+fn jump(nav: &mut Nav, entries: &Entries, spot: Spot) -> bool {
+    let mut cleared = false;
     if let Spot::Entry(id) = &spot {
         nav.closed.remove(id);
+        let q = folded_query(&nav.query);
         let hidden = entries
             .iter()
-            .any(|(v, e)| same_id(&v.id, id) && !matches(v, e, &nav.query));
+            .any(|(v, e)| same_id(&v.id, id) && !matches(v, e, q.as_deref()));
         if hidden {
             nav.query.clear();
+            cleared = true;
         }
     }
     nav.scroll = Some(spot.clone());
     nav.current = Some(spot);
+    cleared
 }
 
-/// Whether the entry shows under the search text: a case-insensitive substring of the set's name or of any path in it.
-fn matches(v: &SetView, e: &EntryInput, query: &str) -> bool {
+/// The search text as `matches` reads it: trimmed and lower case, `None` when empty (every entry shows).
+fn folded_query(query: &str) -> Option<String> {
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
+    (!q.is_empty()).then_some(q)
+}
+
+/// Whether `s` holds `q`, a lower-case search text, ignoring case. Plain ASCII on both sides, the usual case, is
+/// compared in place; anything else folds as `str::to_lowercase` does.
+fn holds_folded(s: &str, q: &str) -> bool {
+    if s.is_ascii() && q.is_ascii() {
+        return s
+            .as_bytes()
+            .windows(q.len())
+            .any(|w| w.eq_ignore_ascii_case(q.as_bytes()));
     }
-    let paths = active_matches(&e.settings, &e.derived_match)
-        .into_iter()
-        .map(|(_, p)| p)
-        .chain(e.slots.values().cloned())
-        .chain(
-            e.settings
-                .iter()
-                .filter(|(k, _)| is_match_key(k) || k.starts_with("slot"))
-                .filter_map(|(_, val)| val.as_str().map(str::to_string)),
-        );
-    std::iter::once(v.id.clone())
-        .chain(paths)
-        .any(|s| s.to_lowercase().contains(&q))
+    s.to_lowercase().contains(q)
+}
+
+/// Whether the entry shows under the search text `q` (`folded_query`): a case-insensitive substring of the set's name or
+/// of any path in it. The name is tested before any path is built.
+fn matches(v: &SetView, e: &EntryInput, q: Option<&str>) -> bool {
+    let Some(q) = q else {
+        return true;
+    };
+    holds_folded(&v.id, q)
+        || active_matches(&e.settings, &e.derived_match)
+            .iter()
+            .any(|(_, p)| holds_folded(p, q))
+        || e.slots.values().any(|p| holds_folded(p, q))
+        || e.settings
+            .iter()
+            .filter(|(k, _)| is_match_key(k) || k.starts_with("slot"))
+            .filter_map(|(_, val)| val.as_str())
+            .any(|p| holds_folded(p, q))
 }
 
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-/// The counts, Prev / Next error, and the search box. Returns whether Prev and Next were clicked.
+/// The counts, Prev / Next error, and the search box. Returns whether Prev and Next were clicked, and the entries
+/// (indices) the search leaves shown, matched once for the count and the rows.
 fn toolbar(
     ui: &mut egui::Ui,
     nav: &mut Nav,
     issues: &JsonIssues,
     entries: &Entries,
     spots: &[Spot],
-) -> (bool, bool) {
+) -> (bool, bool, Vec<usize>) {
     let (errors, warnings) = (issues.error_count(), issues.warning_count());
     let mut clicked = (false, false);
+    let mut shown = vec![];
     ui.horizontal_wrapped(|ui| {
         let text = format!(
             "{}, {}",
@@ -1189,13 +1212,16 @@ fn toolbar(
             ),
             "Search sets and paths",
         );
-        let shown = entries
+        let q = folded_query(&nav.query);
+        shown = entries
             .iter()
-            .filter(|(v, e)| matches(v, e, &nav.query))
-            .count();
-        ui.weak(format!("showing {shown} of {}", entries.len()));
+            .enumerate()
+            .filter(|(_, (v, e))| matches(v, e, q.as_deref()))
+            .map(|(i, _)| i)
+            .collect();
+        ui.weak(format!("showing {} of {}", shown.len(), entries.len()));
     });
-    clicked
+    (clicked.0, clicked.1, shown)
 }
 
 /// Errors and warnings that belong to no entry.
