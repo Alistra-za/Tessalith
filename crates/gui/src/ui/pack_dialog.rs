@@ -6,11 +6,9 @@
 //! once done Enter and Esc close, which acknowledges the result.
 use super::dialogs::{dialog, footer_dialog, Footer, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
-use crate::model::export::fmt_duration;
 use crate::model::picker::BUSY_HOVER;
 use crate::model::{AppModel, PackFailure, PackState};
 use eframe::egui;
-use std::fmt::Write as _;
 use std::time::Instant;
 use vfs::pack::{Loose, PackReport};
 
@@ -50,22 +48,17 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     match model.pack_state() {
         PackState::Editing => editing(ctx, model, &mut act),
         PackState::Running { progress, pace } => {
-            let line = if model.pack.stopping() {
-                "Stopping: Pack ends at its next file, or once it has put the archives in place."
-                    .to_owned()
-            } else if progress.files_done == 0 {
-                // Pack reports a file only after its batch is compressed: no count is not a stuck pack.
-                "Packing: starting…".to_owned()
-            } else {
-                let (done, total) = (progress.files_done, progress.files_total);
-                let mut s = format!("Packing {done}/{total}");
-                if let Some(eta) = pace.eta(done, total, Instant::now()) {
-                    let _ = write!(s, " · ETA {}", fmt_duration(eta));
-                }
-                s
-            };
-            // Once stopping, a second Cancel could do nothing more (ui-rules: a control that cannot act is off).
             let stopping = model.pack.stopping();
+            let line = super::archives::progress_text(
+                "Packing",
+                progress,
+                pace,
+                Instant::now(),
+                stopping.then_some(
+                    "Stopping: Pack ends at its next file, or once it has put the archives in place.",
+                ),
+            );
+            // Once stopping, a second Cancel could do nothing more (ui-rules: a control that cannot act is off).
             let buttons = [("Cancel", Role::Plain, !stopping)];
             let hovers = [stopping.then_some(STOPPING_HOVER)];
             let footer = described(&buttons, &hovers);
@@ -161,14 +154,29 @@ pub(super) fn path_row(
     busy: bool,
 ) -> bool {
     let full = path.display().to_string();
+    path_row_with(ui, what, &full, choose, busy, |ui| {
+        field_label(ui, what);
+        super::header::elide_middle(&full, PATH_CHARS).into()
+    })
+}
+
+/// A path row's frame, shared with Archives: `left` draws any label and returns the text shown for `full`; the whole
+/// path is on hover and in the accessible name; the Choose… button sits at the right end.
+pub(super) fn path_row_with<'a>(
+    ui: &mut egui::Ui,
+    what: &str,
+    full: &'a str,
+    choose: &str,
+    busy: bool,
+    left: impl FnOnce(&mut egui::Ui) -> std::borrow::Cow<'a, str>,
+) -> bool {
     let (_, clicked) = egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
-            field_label(ui, what);
-            let shown = super::header::elide_middle(&full, PATH_CHARS);
-            let r = ui.add(egui::Label::new(shown).truncate());
+            let shown = left(ui);
+            let r = ui.add(egui::Label::new(shown.as_ref()).truncate());
             super::name_input(r, &format!("{what}: {full}")).on_hover_ui(|ui| {
-                ui.label(&full);
+                ui.label(full);
             });
         },
         |ui| {

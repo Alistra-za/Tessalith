@@ -1632,29 +1632,12 @@ fn path_row(
 ) -> bool {
     let full = path.display().to_string();
     let id = ui.scope_id().with(what);
-    let (_, clicked) = egui::Sides::new().shrink_left().truncate().show(
-        ui,
-        |ui| {
-            if let Some(label) = label {
-                field_label(ui, label, LABEL_COLUMN);
-            }
-            let shown = fit_path(ui, id, &full, ui.available_width());
-            let r = ui.add(egui::Label::new(shown.as_ref()).truncate());
-            super::name_input(r, &format!("{what}: {full}")).on_hover_ui(|ui| {
-                ui.label(&full);
-            });
-        },
-        |ui| {
-            let r = super::name_input(ui.add_enabled(!busy, egui::Button::new("Choose…")), choose);
-            if busy {
-                super::disabled_reason(r, BUSY_HOVER);
-                false
-            } else {
-                r.clicked()
-            }
-        },
-    );
-    clicked
+    super::pack_dialog::path_row_with(ui, what, &full, choose, busy, |ui| {
+        if let Some(label) = label {
+            field_label(ui, label, LABEL_COLUMN);
+        }
+        fit_path(ui, id, &full, ui.available_width())
+    })
 }
 
 /// The most characters of `full` that `elide_middle` can keep while `too_wide` still says the result fits: all of
