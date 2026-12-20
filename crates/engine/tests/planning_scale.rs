@@ -307,18 +307,33 @@ fn pack(
     )
 }
 
-/// Note DY: a recipe source's explicit read comes from the first image input with its path, so a hand-set
-/// `helper.read` reaches the recipe. A pin of today's answer: the DDS twin of the path matches the same override, so
-/// this test alone would not catch a lookup that drops the image-kind filter.
+/// Note DY: a recipe source's explicit read comes from the first image input with its path. Three records share the
+/// roughness path, each read by an override of its own (relative paths differ): a DDS twin first (`r`), the image
+/// (`g`), then a second image (`b`). Dropping the image-kind filter gives `r`; last-wins gives `b`.
 #[test]
 fn a_recipe_source_takes_its_read_from_the_first_image_input() {
     let (_, mut files, mut jobs) = raw_batch(1);
-    // A kept DDS twin of the roughness path comes first and is no image input.
-    let mut twin = files[0].clone();
-    twin.kind = InputKind::Dds;
+    let base = files[0].clone();
+    let as_at = |rel: &str, kind| {
+        let mut f = base.clone();
+        f.rel = PathBuf::from(rel);
+        f.game_path = format!("textures/{rel}");
+        f.kind = kind;
+        f
+    };
+    files[0].rel = PathBuf::from("one/rough.png");
+    files[0].game_path = "textures/one/rough.png".into();
+    let twin = as_at("dds/rough.png", InputKind::Dds);
+    let second = as_at("two/rough.png", InputKind::Image);
     files.insert(0, twin);
+    files.push(second);
+    // Members: the roughness image (1), metallic (2) and AO (3).
     let sets = vec![set("s00000", vec![1, 2, 3], vec![])];
-    let overrides = vec![parse_set("file:**/s00000_roughness.png.helper.read=g").unwrap()];
+    let overrides = vec![
+        parse_set("file:dds/rough.png.helper.read=r").unwrap(),
+        parse_set("file:one/rough.png.helper.read=g").unwrap(),
+        parse_set("file:two/rough.png.helper.read=b").unwrap(),
+    ];
     let reg = registry();
     let allow = Default::default();
     let ctx = ResolveCtx {
