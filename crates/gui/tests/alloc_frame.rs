@@ -1750,3 +1750,50 @@ fn is_no_set_folds_the_item_once_not_every_key() {
         items.len()
     );
 }
+
+/// Added files that no item has, and shared files that one does, in the references test.
+const ABSENT_REFS: usize = 100;
+const SHARED_REFS: usize = 10;
+
+/// H17 (Note PM1): a cold set-view rebuild finds the item a set's `add`, `remove` and `share` lines name through one index
+/// of the plan's items, built when a line first needs it, not by folding every item's key for every line.
+#[test]
+fn set_lines_find_their_items_through_one_index() {
+    use sdc_gui::model::sets::{views, Missing};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    let ids: Vec<String> = views(&m).iter().map(|v| v.id.clone()).collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for (i, id) in ids.iter().take(ABSENT_REFS).enumerate() {
+        doc.add_member(id, &format!("absent/F{i:03}.png"));
+    }
+    // A share names an item of another set, under the spelling of a `[files]` key (any case, extension optional).
+    for (i, id) in ids.iter().skip(ABSENT_REFS).take(SHARED_REFS).enumerate() {
+        doc.add_share(id, &format!("Landscape/P{:04}_Normal", 400 + i));
+    }
+    m.invalidate_views();
+    let (all, calls, _) = counted(|| views(&m));
+    eprintln!("cold views with {ABSENT_REFS} absent and {SHARED_REFS} shared lines: {calls} allocation calls");
+    for (i, id) in ids.iter().take(ABSENT_REFS).enumerate() {
+        let v = all.iter().find(|v| &v.id == id).unwrap();
+        let want = Missing::File(format!("absent/F{i:03}.png"));
+        assert!(
+            v.missing.iter().any(|x| *x == want),
+            "{id}: {:?}",
+            v.missing
+        );
+    }
+    for (i, id) in ids.iter().skip(ABSENT_REFS).take(SHARED_REFS).enumerate() {
+        let v = all.iter().find(|v| &v.id == id).unwrap();
+        let want = format!("landscape/p{:04}_normal.png", 400 + i);
+        assert_eq!(v.shared_helpers, [want], "{id}");
+    }
+    assert!(
+        calls <= SET_LINES_CALLS,
+        "a cold set-view rebuild made {calls} allocation calls, budget {SET_LINES_CALLS}"
+    );
+}
+// Measured 2026-12-20 over 500 PBR sets with 110 lines: 63,845 calls (987,344 with every item's key folded for each line).
+// 63845 * 1.10 = 70230, rounded up to three figures.
+const SET_LINES_CALLS: u64 = 70_300;

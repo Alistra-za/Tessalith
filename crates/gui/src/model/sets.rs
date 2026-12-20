@@ -1658,9 +1658,10 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             .map(|(_, s)| s.clone())
     };
     let lender_borrow = |id: &str, n: u8| first_entry(id).and_then(|e| e.borrow.get(&n).cloned());
+    let by_key = ItemsByKey::new(&m.items);
     for v in &mut views {
         if let Some(e) = first_entry(&v.id) {
-            entry_view(m, v, e, own, lender_borrow);
+            entry_view(m, &by_key, v, e, own, lender_borrow);
         }
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
@@ -1987,10 +1988,43 @@ fn lent_file(
         .ok_or(true)
 }
 
+/// The plan's items by the forms a `[files]`-style key matches (Note N2), built when the first line needs it: the first
+/// item (in plan order) of a key, as `m.items.iter().find(|i| path_key_matches(key, &i.key))` finds it. Keyed by the
+/// plan's items; a rebuild makes its own.
+struct ItemsByKey<'a> {
+    items: &'a [TextureItem],
+    first: std::cell::OnceCell<HashMap<String, usize>>,
+}
+
+impl<'a> ItemsByKey<'a> {
+    fn new(items: &'a [TextureItem]) -> Self {
+        ItemsByKey {
+            items,
+            first: Default::default(),
+        }
+    }
+
+    fn find(&self, key: &str) -> Option<&'a TextureItem> {
+        let first = self.first.get_or_init(|| {
+            let mut first = HashMap::with_capacity(self.items.len());
+            for (n, i) in self.items.iter().enumerate() {
+                let (full, stem) = key_forms(&i.key);
+                first.entry(full).or_insert(n);
+                if let Some(stem) = stem {
+                    first.entry(stem).or_insert(n);
+                }
+            }
+            first
+        });
+        first.get(&key.to_lowercase()).map(|&n| &self.items[n])
+    }
+}
+
 /// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
 /// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
     m: &AppModel,
+    items: &ItemsByKey,
     v: &mut SetView,
     e: &SetEntry,
     own: impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
@@ -2009,14 +2043,14 @@ fn entry_view(
         v.missing.push(Missing::NoFilesLeft);
     }
     for f in e.add.iter().chain(&e.remove).chain(&e.share) {
-        if !m.items.iter().any(|i| path_key_matches(f, &i.key)) {
+        if items.find(f).is_none() {
             v.missing.push(Missing::File(f.clone()));
         }
     }
     v.shared_helpers = e
         .share
         .iter()
-        .filter_map(|f| m.items.iter().find(|i| path_key_matches(f, &i.key)))
+        .filter_map(|f| items.find(f))
         .map(|i| i.key.clone())
         // The engine ignores a share of a member (Note HH1).
         .filter(|k| !v.members.contains(k))
@@ -2221,6 +2255,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         })
         .collect();
     let mut rebuilt = vec![];
+    let by_key = ItemsByKey::new(&m.items);
     for &i in &affected {
         let old = &views[i];
         let mut v = match set_of(&old.key) {
@@ -2228,7 +2263,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
         if let Some(e) = entry_of(&entries, &v.id) {
-            entry_view(m, &mut v, e, own, lender_borrow);
+            entry_view(m, &by_key, &mut v, e, own, lender_borrow);
         }
         finish_view(m, &mut v);
         v.short.clone_from(&old.short);
@@ -3376,7 +3411,7 @@ fn hand_over(s: &mut SetsDoc, h: &Handoff) {
 
 /// The two forms a `[files]`-style key is compared with (Note N2): `rel` lower-cased, and that without the last
 /// extension of its file name when a stem is left. `engine::overrides::KeyForms` keeps its fields private, so this
-/// repeats it; `is_no_set_agrees_with_the_engine_rule` holds the two together.
+/// repeats it for `is_no_set` and `ItemsByKey`; `is_no_set_agrees_with_the_engine_rule` holds the two together.
 fn key_forms(rel: &str) -> (String, Option<String>) {
     let full = rel.to_lowercase();
     let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
