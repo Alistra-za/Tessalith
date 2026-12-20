@@ -6,7 +6,7 @@ use super::type_picker::{self, TypeKind};
 use crate::model::code_text::{
     ack_label, ack_label_for_texture, alpha_confirm_text, change_line, code_line, not_a_cube,
 };
-use crate::model::items::{alpha_asked, Decision};
+use crate::model::items::{alpha_asked, Decision, TextureItem};
 use crate::model::picker::{self, PickerPurpose, PickerSpec};
 use crate::model::review::{
     DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT, NO_EXPORT_FOLDER,
@@ -56,7 +56,7 @@ pub fn undecided_row(
         if ui.link(&item.name).clicked() {
             pick = Some(RowPick::Select(key.to_string()));
         }
-        if let Some(p) = fix_buttons_on(ui, model, key, off, "Review") {
+        if let Some(p) = fix_buttons_on(ui, model, item, key, off, "Review") {
             pick = Some(p);
         }
     });
@@ -119,27 +119,26 @@ pub fn fix_buttons(
     key: &str,
     off: Option<&str>,
 ) -> Option<RowPick> {
-    fix_buttons_on(ui, model, key, off, "Problems")
+    let item = model.item(key)?;
+    fix_buttons_on(ui, model, item, key, off, "Problems")
 }
 
-/// `fix_buttons` on the surface `surface` names (the accessible name of the alpha dropdown).
+/// `fix_buttons` for the texture `item` (the one `key` names) on the surface `surface` names (the accessible name of
+/// the alpha dropdown). A row asks once for its texture and passes it on.
 fn fix_buttons_on(
     ui: &mut egui::Ui,
     model: &AppModel,
+    item: &TextureItem,
     key: &str,
     off: Option<&str>,
     surface: &str,
 ) -> Option<RowPick> {
-    let item = model.item(key)?;
     let why = off.unwrap_or_default();
     let mut pick = None;
-    let mut decisions: Vec<_> = item.decisions.iter().collect();
     // A Problems row adds its buttons right to left; keep them in reading order.
-    if ui.layout().prefer_right_to_left() {
-        decisions.reverse();
-    }
+    let reversed = ui.layout().prefer_right_to_left();
     ui.add_enabled_ui(off.is_none(), |ui| {
-        for d in decisions {
+        let mut button = |d: &Decision| {
             match d {
                 // Note FB9 (owner amendment A): `[Set type: {suggestion} ✓] ▾`, the main part accepts, ▾ opens the
                 // picker; without a suggestion the plain "Set type…" opens it.
@@ -152,7 +151,7 @@ fn fix_buttons_on(
                         Decision::Subtype { suggested } => *suggested,
                         _ => None,
                     };
-                    if let Some(p) = set_type_button(ui, model, key, suggested, why) {
+                    if let Some(p) = set_type_button_for(ui, model, item, key, suggested, why) {
                         pick = Some(p);
                     }
                 }
@@ -183,6 +182,11 @@ fn fix_buttons_on(
                 // Note JF3: any other code Acknowledge cannot clear has no button: its sentence names the fix.
                 Decision::Change(_) => {}
             }
+        };
+        if reversed {
+            item.decisions.iter().rev().for_each(&mut button);
+        } else {
+            item.decisions.iter().for_each(&mut button);
         }
     });
     pick
@@ -199,6 +203,18 @@ pub(super) fn set_type_button(
     why: &str,
 ) -> Option<RowPick> {
     let item = model.item(key)?;
+    set_type_button_for(ui, model, item, key, suggested, why)
+}
+
+/// `set_type_button` for the texture `item` that `key` names, for a row that has it already.
+fn set_type_button_for(
+    ui: &mut egui::Ui,
+    model: &AppModel,
+    item: &TextureItem,
+    key: &str,
+    suggested: Option<Subtype>,
+    why: &str,
+) -> Option<RowPick> {
     let mut pick = None;
     let opener = match suggested {
         Some(st) => {

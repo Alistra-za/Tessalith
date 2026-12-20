@@ -917,6 +917,37 @@ fn a_warm_json_editor_search_stays_within_its_allocation_budget() {
 // once. 3338 * 1.10 = 3672, rounded up to two significant figures.
 const JSON_SEARCH_FRAME_CALLS: u64 = 3_700;
 
+/// Undecided textures in the Review test, each a colour map that only asks for its type.
+const REVIEW_ROWS: usize = 1_000;
+
+/// H19 (Note PJ4): a settled Review frame over 1,000 undecided rows. A row builds no list of its decisions and looks
+/// its texture up once, whichever layout draws it.
+#[test]
+fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.open_review();
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_all_by_label_contains("mystery_999.png").count() > 0,
+        "the last undecided row is not on screen, so the frame would not measure the rows"
+    );
+    let calls = five_frames(&mut h);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= REVIEW_FRAME_CALLS,
+        "a settled Review frame made {largest} allocation calls, budget {REVIEW_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 24389 calls in each; 25390 before the rows stopped collecting their decisions.
+// 24389 * 1.10 = 26828, rounded up to two significant figures.
+const REVIEW_FRAME_CALLS: u64 = 27_000;
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 
