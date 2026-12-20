@@ -1640,3 +1640,34 @@ fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
         "{visited} sets visited: a selected set was looked up by key"
     );
 }
+
+/// Undecided textures in the bulk Apply test.
+const APPLY_KEYS: usize = 2_000;
+
+/// H07 (Note PM1): a bulk type Apply over 2,000 selected textures tests each supplied key against the selection once,
+/// not against every key of it and of the answer so far.
+#[test]
+fn a_bulk_type_apply_tests_each_key_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), APPLY_KEYS);
+    let mut m =
+        support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    m.select_all_visible();
+    let keys = m.selected_undecided();
+    assert!(
+        keys.len() >= APPLY_KEYS,
+        "{} undecided selected",
+        keys.len()
+    );
+    let before = hot_calls(Hot::KeyTests);
+    m.decide_many(&keys, engine::config::Subtype::Diffuse);
+    let tests = hot_calls(Hot::KeyTests) - before;
+    eprintln!("Apply to {} keys: {tests} key tests", keys.len());
+    assert!(
+        (keys.len() as u64..=2 * keys.len() as u64).contains(&tests),
+        "{tests} key tests for {} keys",
+        keys.len()
+    );
+}

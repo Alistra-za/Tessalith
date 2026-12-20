@@ -352,11 +352,13 @@ pub enum Hot {
     PackedJoinVisits,
     /// The sets has_card visits while it looks for a set by key.
     SetKeyScans,
+    /// The keys a bulk Apply tests against the selection: one per supplied key, or one per key pair compared.
+    KeyTests,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 8] = const { [const { std::cell::Cell::new(0) }; 8] };
+    static HOT: [std::cell::Cell<u64>; 9] = const { [const { std::cell::Cell::new(0) }; 9] };
 }
 
 #[cfg(feature = "test-hooks")]

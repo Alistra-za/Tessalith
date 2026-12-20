@@ -1804,3 +1804,36 @@ fn a_packed_output_writes_its_own_mip_levels() {
     assert_eq!(saved.file_value(packed, field), Some(json!("none")));
     assert_eq!(saved.file_value(src, field), None);
 }
+
+/// Note FB3 (G-H07): Apply writes the keys it was given that are still selected and ask for a type, once each, whatever
+/// the order the card sent them in: a repeated key, a key that is not selected and a reversed list change nothing in
+/// what is written or in the step's one plan.
+#[test]
+fn apply_to_undecided_takes_each_selected_key_once_in_the_order_given() {
+    let write = |ask: &dyn Fn(&[String]) -> Vec<String>| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = nine_waiting(d.path());
+        m.select_all_visible();
+        let keys = m.selected_undecided();
+        assert_eq!(keys.len(), 9);
+        let ask = ask(&keys);
+        let steps = m.history.undo.len();
+        m.decide_many(&ask, Subtype::Height);
+        assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
+        assert!(m.wait_idle(WAIT));
+        (docs(&m).0, m.selected_undecided().len())
+    };
+    let clean = write(&|k| vec![k[8].clone(), k[2].clone(), k[0].clone()]);
+    let messy = write(&|k| {
+        vec![
+            k[8].clone(),
+            k[2].clone(),
+            k[8].clone(),
+            "no/such.png".to_string(),
+            k[0].clone(),
+            k[2].clone(),
+        ]
+    });
+    assert_eq!(clean.1, 6, "three of nine were decided");
+    assert_eq!(messy, clean);
+}

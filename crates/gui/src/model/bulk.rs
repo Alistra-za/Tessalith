@@ -1362,6 +1362,18 @@ fn report(label: &str, plan: &[(String, Change)]) -> String {
     s
 }
 
+/// The keys of `keys` that `keep` accepts and that `current` holds, each once, in the order of `keys`.
+fn in_order_once(keys: &[String], current: &[String], keep: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut left: std::collections::HashSet<&str> = current.iter().map(String::as_str).collect();
+    keys.iter()
+        .filter(|k| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::KeyTests);
+            keep(k) && left.remove(k.as_str())
+        })
+        .cloned()
+        .collect()
+}
 impl AppModel {
     pub(super) fn toml_writable(&self) -> bool {
         self.project.as_ref().is_some_and(|p| !p.read_only())
@@ -1409,13 +1421,9 @@ impl AppModel {
         if self.fix_off().is_some() {
             return;
         }
-        let current = self.selected_undecided();
-        let mut eligible: Vec<String> = vec![];
-        for k in keys {
-            if self.type_offered_to(k, st) && current.contains(k) && !eligible.contains(k) {
-                eligible.push(k.clone());
-            }
-        }
+        let eligible = in_order_once(keys, &self.selected_undecided(), |k| {
+            self.type_offered_to(k, st)
+        });
         if eligible.is_empty() {
             return;
         }
@@ -1435,13 +1443,7 @@ impl AppModel {
         if let Some(why) = self.fix_off() {
             return Err(why);
         }
-        let current = self.bulk_targets();
-        let mut kept: Vec<String> = vec![];
-        for k in keys {
-            if current.contains(k) && !kept.contains(k) {
-                kept.push(k.clone());
-            }
-        }
+        let kept = in_order_once(keys, &self.bulk_targets(), |_| true);
         if kept.is_empty() {
             return Ok(0);
         }
