@@ -643,7 +643,7 @@ fn every_set_selected(dir: &std::path::Path) -> sdc_gui::model::AppModel {
     m
 }
 
-/// H09 (Note PJ2): a bulk view that is cached costs no allocation to ask for, however many sets are selected: the
+/// H09 (Note PJ1): a bulk view that is cached costs no allocation to ask for, however many sets are selected: the
 /// cache is compared with the selection in place, not with a copy of it. (1003 calls before.)
 #[test]
 fn a_cached_bulk_view_does_not_copy_the_selection() {
@@ -658,7 +658,7 @@ fn a_cached_bulk_view_does_not_copy_the_selection() {
     assert_eq!(calls, 0, "a cached bulk view allocated");
 }
 
-/// H12 (Note PJ2): the Sets column's "N selected" line looks the selected keys up among the visible sets in place; it
+/// H12 (Note PJ1): the Sets column's "N selected" line looks the selected keys up among the visible sets in place; it
 /// copies none of the 1,000 visible keys (1015 calls before, 7 now: the two small tables and the text).
 #[test]
 fn the_sets_selection_summary_does_not_copy_every_visible_key() {

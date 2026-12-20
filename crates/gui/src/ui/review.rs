@@ -848,8 +848,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
             }
             list.push(Footer::Written(m.written_text()));
-            // Note FC5: the Keep/Overwrite question moved to Blockers. The JSON rows follow list, indexed in place
-            // (a project can write hundreds), then E7's line of the files besides the outputs the export saves or records.
+            // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
+            // (a project can write hundreds).
             let also = !writes.also_updated.is_empty();
             let lead = list.len() + json.len() + usize::from(also);
             let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]

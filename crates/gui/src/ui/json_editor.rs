@@ -219,7 +219,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         None
     };
     if let Some(spot) = dir.and_then(|fwd| step(&spots, &nav.current, fwd)) {
-        // A jump that clears the search shows every entry again.
+        // `shown` was made under the search the jump may clear, so the rows follow it.
         if jump(&mut nav, entries, spot) {
             shown = (0..entries.len()).collect();
         }
