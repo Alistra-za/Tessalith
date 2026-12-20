@@ -1833,3 +1833,64 @@ fn a_closed_bulk_type_picker_looks_no_texture_up() {
 // Measured 2026-12-20, 5 frames: 180 lookups in all (36 a frame, none of them the card's); 99,185 with the picker's groups
 // built every frame. 180 * 1.10 = 198, rounded up to two significant figures.
 const BULK_CARD_LOOKUPS: u64 = 200;
+
+/// H10 (Note PM1): a warm JSON editor frame over 300 entries that each hold one error finds a set's errors and the
+/// entries with an error through folded buckets made with the editor's cache, not by folding ids across every error for
+/// every entry (the list of error spots and each entry's own lines).
+#[test]
+fn a_warm_json_editor_frame_with_an_error_on_every_entry_stays_within_its_allocation_budget() {
+    use eframe::egui;
+    use egui_kittest::Harness;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), JSON_SETS, "");
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    // Two features that cannot both be on block the export of the set that has them.
+    m.edit_docs("Seed feature clashes", None, true, move |_, d| {
+        for id in &ids {
+            d.set_value(id, "hair", Some(serde_json::json!(true)));
+            d.set_value(id, "glint_on", Some(serde_json::json!(true)));
+        }
+    });
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    m.json_editor_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    assert!(
+        h.query_by_label_contains(&format!("{JSON_SETS} errors"))
+            .is_some()
+            || h.query_by_label_contains(&format!("{JSON_SETS} error"))
+                .is_some(),
+        "the editor does not show an error on every entry, so the frame would not measure them"
+    );
+    let calls: Vec<u64> = (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect();
+    let largest = *calls.iter().max().unwrap();
+    eprintln!(
+        "warm JSON editor frame, an error on every entry: calls {calls:?}, largest {largest} calls"
+    );
+    assert!(
+        largest <= JSON_ERRORS_FRAME_CALLS,
+        "a warm JSON editor frame made {largest} allocation calls, budget {JSON_ERRORS_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 95,768 calls in each; 906,676 with the errors found by folding ids across them for each
+// entry. 95768 * 1.10 = 105345, rounded up to three figures.
+const JSON_ERRORS_FRAME_CALLS: u64 = 105_400;

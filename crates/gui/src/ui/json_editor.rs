@@ -20,11 +20,11 @@ use crate::pgp::settings::{start_number, start_rgb, Settings};
 use crate::pgp::writer::{document, to_text, EntryInput, FIXED_NUMBERS};
 use eframe::egui;
 use engine::config::Target;
-use engine::sets::same_id;
+use engine::sets::{fold_id, same_id};
 use serde_json::{json, Value};
 #[cfg(feature = "test-hooks")]
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub const WINDOW_TITLE: &str = "PGPatcher JSON";
@@ -206,8 +206,8 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         sections.len(),
         if sections.len() == 1 { "" } else { "s" },
     ));
-    let spots = error_spots(entries, issues);
-    let (prev, next, mut shown) = toolbar(ui, &mut nav, issues, entries, &spots);
+    let spots = &built.spots;
+    let (prev, next, mut shown) = toolbar(ui, &mut nav, issues, entries, spots);
     // Trace #19: egui matches plain F8 with an extra Shift, so Shift+F8 is consumed first.
     let key_prev = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8));
     let key_next = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F8));
@@ -218,7 +218,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     } else {
         None
     };
-    if let Some(spot) = dir.and_then(|fwd| step(&spots, &nav.current, fwd)) {
+    if let Some(spot) = dir.and_then(|fwd| step(spots, &nav.current, fwd)) {
         // `shown` was made under the search the jump may clear, so the rows follow it.
         if jump(&mut nav, entries, spot) {
             shown = (0..entries.len()).collect();
@@ -236,7 +236,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                 }
                 general_box(ui, issues, &mut nav);
                 for (v, _) in shown.iter().map(|&i| &entries[i]) {
-                    set_entry(ui, model, v, &hits, issues, &mut nav, &mut acts);
+                    set_entry(ui, model, v, &hits, &built.lines, &mut nav, &mut acts);
                     ui.add_space(6.0);
                 }
                 if !sections.is_empty() {
@@ -660,19 +660,13 @@ fn set_entry(
     model: &AppModel,
     v: &SetView,
     hits: &[DeleteHit],
-    issues: &JsonIssues,
+    lines: &IssueLines,
     nav: &mut Nav,
     acts: &mut Vec<Act>,
 ) {
     let owner = Owner::Set(v.id.clone());
     let mine: Vec<&DeleteHit> = hits.iter().filter(|h| same_id(&h.set_id, &v.id)).collect();
-    let mine_of = |l: &[(String, String)]| -> Vec<String> {
-        l.iter()
-            .filter(|(id, _)| same_id(id, &v.id))
-            .map(|(_, t)| t.clone())
-            .collect()
-    };
-    let (errors, warnings) = (mine_of(&issues.errors), mine_of(&issues.warnings));
+    let (errors, warnings) = lines.of_set(&v.id);
     let open = !nav.closed.contains(&v.id);
     let stroke = if !errors.is_empty() {
         RED
@@ -1025,6 +1019,8 @@ struct Built {
     entries: Arc<Vec<(SetView, EntryInput)>>,
     text: Arc<String>,
     issues: Arc<JsonIssues>,
+    lines: Arc<IssueLines>,
+    spots: Arc<Vec<Spot>>,
 }
 
 fn built(ui: &egui::Ui, model: &AppModel) -> Built {
@@ -1053,10 +1049,14 @@ fn built(ui: &egui::Ui, model: &AppModel) -> Built {
             }),
     );
     let ids: Vec<&str> = entries.iter().map(|(v, _)| v.id.as_str()).collect();
+    let issues = json_issues(model, &ids);
+    let lines = IssueLines::of(&issues);
     let b = Built {
         key,
         text: Arc::new(to_text(&document(&inputs))),
-        issues: Arc::new(json_issues(model, &ids)),
+        spots: Arc::new(error_spots(&entries, &issues, &lines)),
+        lines: Arc::new(lines),
+        issues: Arc::new(issues),
         entries: Arc::new(entries.clone()),
     };
     ui.data_mut(|d| d.insert_temp(id, b.clone()));
@@ -1084,15 +1084,48 @@ struct Nav {
 
 type Entries = [(SetView, EntryInput)];
 
+/// The editor's issue lines by set, each list in the order the issues came, found by the set id folded as `same_id`
+/// folds it (two entries of one id show the same lines).
+#[derive(Default)]
+struct IssueLines {
+    errors: HashMap<String, Vec<String>>,
+    warnings: HashMap<String, Vec<String>>,
+}
+
+impl IssueLines {
+    fn of(issues: &JsonIssues) -> Self {
+        let by_id = |l: &[(String, String)]| {
+            let mut m: HashMap<String, Vec<String>> = HashMap::new();
+            for (id, text) in l {
+                m.entry(fold_id(id)).or_default().push(text.clone());
+            }
+            m
+        };
+        IssueLines {
+            errors: by_id(&issues.errors),
+            warnings: by_id(&issues.warnings),
+        }
+    }
+
+    /// The errors and the warnings of set `id`.
+    fn of_set(&self, id: &str) -> (&[String], &[String]) {
+        fn get<'a>(m: &'a HashMap<String, Vec<String>>, key: &str) -> &'a [String] {
+            m.get(key).map_or(&[], Vec::as_slice)
+        }
+        let key = fold_id(id);
+        (get(&self.errors, &key), get(&self.warnings, &key))
+    }
+}
+
 /// The spots with an error, in the order they are shown (never filtered, AG108).
-fn error_spots(entries: &Entries, issues: &JsonIssues) -> Vec<Spot> {
+fn error_spots(entries: &Entries, issues: &JsonIssues, lines: &IssueLines) -> Vec<Spot> {
     let general = (!issues.general_errors.is_empty()).then_some(Spot::General);
     general
         .into_iter()
         .chain(
             entries
                 .iter()
-                .filter(|(v, _)| issues.errors.iter().any(|(id, _)| same_id(id, &v.id)))
+                .filter(|(v, _)| lines.errors.contains_key(&fold_id(&v.id)))
                 .map(|(v, _)| Spot::Entry(v.id.clone())),
         )
         .collect()
