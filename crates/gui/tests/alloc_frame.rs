@@ -948,6 +948,67 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
 // 24389 * 1.10 = 26828, rounded up to two significant figures.
 const REVIEW_FRAME_CALLS: u64 = 27_000;
 
+/// Packed outputs the helper rows' pack lines are searched among.
+const PACKED_JOBS: usize = 1_000;
+
+/// H21 (Note PJ3): a helper row's AccessKit description and a tile's hover ask which packed outputs a source feeds. The
+/// answer comes from one index of the packed outputs' sources, kept for the plan's revision, not from a scan of every
+/// output with a path built for each of its sources.
+#[test]
+fn pack_lines_read_one_index_of_the_packed_sources() {
+    use sdc_gui::model::items::ItemKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::pbr_opened(tmp.path());
+    let packed = m
+        .items
+        .iter()
+        .find(|i| i.kind == ItemKind::Packed)
+        .cloned()
+        .expect("the PBR set's packed output");
+    let source_key = "landscape/rock01_roughness.png";
+    // Other outputs packing other sources, three each (the owner's packed jobs have three).
+    for n in 0..PACKED_JOBS {
+        let mut other = packed.clone();
+        other.key = format!("{}{n}", packed.key);
+        other.job_key = format!("{}{n}", packed.job_key);
+        let root = m.root.clone().unwrap();
+        for (i, s) in other
+            .job
+            .as_mut()
+            .and_then(|j| j.pack.as_mut())
+            .expect("a pack plan")
+            .sources
+            .iter_mut()
+            .enumerate()
+        {
+            s.path = root.join(format!("landscape/other_{n}_{i}.png"));
+        }
+        m.items.push(other);
+    }
+    m.invalidate_views();
+    let item = m.item(source_key).expect("a packed source");
+    let first = sdc_gui::ui::columns::tile_tooltip(&m, item, false);
+    assert!(
+        first.contains("Packed into pbr/landscape/rock01_rmaos.dds:"),
+        "the pack line is missing: {first}"
+    );
+    // The hover of ten helper rows, after the first built the index.
+    let (_, calls, _) = counted(|| {
+        for _ in 0..10 {
+            std::hint::black_box(sdc_gui::ui::columns::tile_tooltip(&m, item, false));
+        }
+    });
+    eprintln!("ten pack-line asks over {PACKED_JOBS} packed outputs: {calls} allocation calls");
+    assert!(
+        calls <= PACK_LINES_CALLS,
+        "ten asks made {calls} allocation calls, budget {PACK_LINES_CALLS}"
+    );
+}
+// Measured 2026-12-20: 110 calls for ten asks (the first builds the index, outside the count); 320,270 with a scan per\r
+// ask. 110 * 1.10 = 121, rounded up to 125.
+const PACK_LINES_CALLS: u64 = 125;
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 

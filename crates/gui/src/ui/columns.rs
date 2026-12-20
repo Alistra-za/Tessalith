@@ -254,28 +254,11 @@ fn join_and(names: &[String]) -> String {
 
 /// The outputs (their keys, once each, sorted) whose actual source list holds `item`.
 fn packed_into_keys(model: &AppModel, item: &TextureItem) -> Vec<String> {
-    let Some(root) = model.root.as_deref() else {
-        return vec![];
-    };
-    let mut outs: Vec<String> = model
-        .items
-        .iter()
-        .filter(|o| o.kind == ItemKind::Packed)
-        .filter(|o| {
-            o.job
-                .as_ref()
-                .and_then(|j| j.pack.as_ref())
-                .is_some_and(|p| {
-                    p.sources
-                        .iter()
-                        .any(|s| crate::model::items::key_of(root, &s.path) == item.key)
-                })
-        })
-        .map(|o| o.job_key.clone())
-        .collect();
-    outs.sort();
-    outs.dedup();
-    outs
+    model
+        .packed_into_index()
+        .get(&item.key)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// What a bulk edit or a change does to a packed output or to a source packed into one; empty for other files.
