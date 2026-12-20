@@ -625,9 +625,9 @@ fn a_profile_layering_ranks_the_overrides_once() {
     assert_eq!(lists, 1);
 }
 
-/// A profile layering reads the preset chain's tables and the config's tables by reference: cloning them was the bulk
-/// of its allocations (hot-path sweep E-H19). The project config is large enough that cloning its two tables alone
-/// shows: its layering costs a bounded number of calls more than the same file without a config.
+/// A profile layering reads the preset chain's tables and the config's tables by reference (hot-path sweep E-H19). The
+/// project config is large enough that cloning its two tables alone shows: its layering costs a bounded number of calls
+/// more than the same file without a config.
 #[test]
 fn a_profile_layering_does_not_clone_the_config_tables() {
     use engine::policy::{layered_profile, FileFacts};

@@ -30,7 +30,6 @@ fn a_late_cache_hit_is_used_by_the_worker_and_cancellation_after_admission_holds
         .unwrap();
     }
     let reporter = Reporter::new(Arc::new(VecSink::default()), "t");
-    // Another session's analyses of the same files.
     let donor = Session::new().unwrap();
     let first = donor
         .plan(request(tmp.path()), &reporter, &CancelToken::default())
@@ -48,7 +47,6 @@ fn a_late_cache_hit_is_used_by_the_worker_and_cancellation_after_admission_holds
         .collect();
     assert_eq!(late.len(), FILES);
 
-    // The files miss at dispatch and are admitted by size; the disk store gains each one before its worker starts.
     worker_boundary::set(Some(Boundary {
         late_disk_hits: late.clone(),
         cancel_on: None,
@@ -69,7 +67,7 @@ fn a_late_cache_hit_is_used_by_the_worker_and_cancellation_after_admission_holds
     assert_eq!(plan.jobs, first.jobs);
     assert_eq!(worker_boundary::admitted_after_last_plan(), (0, 0));
 
-    // Cancelled once f010 is admitted: its worker never starts, and nothing after it is dispatched.
+    // A cancel after admission keeps the file's Load from running, and the file is listed as cancelled.
     worker_boundary::set(Some(Boundary {
         late_disk_hits: late,
         cancel_on: Some("f010.png".into()),
