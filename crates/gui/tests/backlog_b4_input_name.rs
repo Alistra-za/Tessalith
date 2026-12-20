@@ -1,18 +1,11 @@
 //! Backlog batch B4 (Note FT): input-name edits (T34, T35).
-mod support;
+use crate::support;
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const ROCK_SET: &str = "landscape/rock01";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 /// T34: an input rename moves the set's `[export] skip` entry to the new automatic id.
 #[test]
@@ -20,11 +13,11 @@ fn an_input_rename_moves_the_skip_entry() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.set_skip_also(ROCK_SET, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped(ROCK_SET));
     m.set_input_name(ROCK_SET, "textures/landscape/rock02")
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped("landscape/rock02"), "the skip follows");
     assert!(!m.also_skipped(ROCK_SET), "no skip left on the old id");
 }
@@ -48,14 +41,14 @@ fn an_input_rename_keeps_the_export_comments() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.set_skip_also(ROCK_SET, true);
-    idle(&mut m);
+    idle_long(&mut m);
     comment_the_export_table(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped(ROCK_SET));
     assert!(m.project.as_ref().unwrap().text().contains(EXPORT_COMMENT));
     m.set_input_name(ROCK_SET, "textures/landscape/rock02")
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped("landscape/rock02"), "the skip follows");
     assert!(!m.also_skipped(ROCK_SET), "no skip left on the old id");
     assert!(
@@ -81,7 +74,7 @@ fn the_box_shows_and_takes_the_name_without_the_diffuses_suffix() {
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(root);
-    idle(&mut m);
+    idle_long(&mut m);
     choose_export(&mut m, d.path().join("export"));
     m.decide(
         "landscape/rock01_albedo.png",
@@ -95,7 +88,7 @@ fn the_box_shows_and_takes_the_name_without_the_diffuses_suffix() {
         "landscape/rock01_normal.png",
         Answer::Green(GreenConvention::Directx),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.input_name_of(ROCK_SET).as_deref(),
         Some("textures/landscape/rock01")
@@ -112,7 +105,7 @@ fn the_box_shows_and_takes_the_name_without_the_diffuses_suffix() {
     // A new name typed with the suffix does not double it.
     m.set_input_name(ROCK_SET, "textures/landscape/rock02_albedo")
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let new = "landscape/rock02";
     assert_eq!(
         m.input_name_of(new).as_deref(),
@@ -121,7 +114,7 @@ fn the_box_shows_and_takes_the_name_without_the_diffuses_suffix() {
     assert_eq!(m.input_name_tail(new), "_albedo");
     // And one typed without it follows.
     m.set_input_name(new, "textures/landscape/rock03").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.input_name_of("landscape/rock03").as_deref(),
         Some("textures/landscape/rock03")
@@ -148,7 +141,7 @@ fn the_sets_current_name_in_another_case_is_refused() {
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(root);
-    idle(&mut m);
+    idle_long(&mut m);
     choose_export(&mut m, d.path().join("export"));
     m.decide("landscape/Rock01.png", Answer::Subtype(Subtype::PbrAlbedo));
     m.decide(
@@ -159,7 +152,7 @@ fn the_sets_current_name_in_another_case_is_refused() {
         "landscape/Rock01_normal.png",
         Answer::Green(GreenConvention::Directx),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     let id = "landscape/rock01";
     let steps = m.history.undo.len();
     for typed in [

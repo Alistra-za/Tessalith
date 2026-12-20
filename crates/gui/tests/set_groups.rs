@@ -1,18 +1,14 @@
 //! Note HF4: set groups in the model and the project file. Membership lives in `[[groups]]`; what a group shows reads
 //! the views (a set with no card is not shown in it and a group never keeps a card); the view order pulls members
 //! behind the first one.
-mod support;
+use crate::support;
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::set_groups::{GroupTarget, SetGroup};
 use sdc_gui::model::sets::set_views;
 use sdc_gui::model::AppModel;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 /// `textures/g`: five sets `g/a` .. `g/e`, each a colour map and a `_n` normal.
 fn five(dir: &Path) -> AppModel {

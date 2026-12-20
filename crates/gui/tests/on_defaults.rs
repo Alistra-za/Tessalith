@@ -2,7 +2,7 @@
 //! and strength when those are unset or zero (a value the user set stays); the JSON editor's + menu starts a number
 //! where it does something; the CS PBR texture-set ticks start subsurface and fuzz visible. Each test checks the
 //! stored settings and the JSON the export writes.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

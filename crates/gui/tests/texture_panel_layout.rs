@@ -1,6 +1,6 @@
 //! Note HI1: the texture panel's rows share one label column and one control column, at every width it is drawn at
 //! (the centre, the 3D settings window, the preview's 280 px strip).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, Rect};
 use egui_kittest::kittest::{by, NodeT, Queryable};
 use egui_kittest::Harness;
@@ -1066,7 +1066,7 @@ fn picking_a_format_keeps_the_tag() {
     let (st, srgb) = Subtype::ALL
         .into_iter()
         .map(|st| {
-            let a = engine::policy::allowed_encodings_for(st, Target::Cs, false);
+            let a = engine::policy::allowed_encodings(st, Target::Cs);
             let srgb: Vec<Format> = a
                 .iter()
                 .filter(|(_, t)| *t == ColorTag::Srgb)

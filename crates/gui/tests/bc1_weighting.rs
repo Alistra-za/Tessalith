@@ -1,7 +1,7 @@
 //! DECISIONS Note NF4: the "BC1/BC3 weighting" dropdown (Linear, Perceptual, Channel weighted) replaces the texture
 //! panel's Perceptual tick on BC1 and BC3. One row, two fields: `encoder.perceptual` and `encoder.bc1_weights`, as the
 //! BC7 row is over `encoder.bc7_weights` (Note CP, `bc7_weighting.rs`).
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -17,6 +17,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -24,10 +25,6 @@ const LEAF: &str = "landscape/leaf.png";
 const ODD: &str = "landscape/odd.png";
 const NAME: &str = "BC1/BC3 weighting";
 const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 /// The fixture decided, with `sdc_toml` (if any) written into the project folder first as an inherited layer.
 fn ready_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {
@@ -338,7 +335,7 @@ fn an_rmaos_can_pick_channel_but_not_perceptual() {
     let fmt = [Format::Bc1, Format::Bc3]
         .into_iter()
         .find(|f| {
-            engine::policy::allowed_encodings_for(Subtype::Rmaos, Target::Cs, false)
+            engine::policy::allowed_encodings(Subtype::Rmaos, Target::Cs)
                 .contains(&(*f, ColorTag::Unorm))
         })
         .expect("an _rmaos may be BC1 or BC3 under cs");

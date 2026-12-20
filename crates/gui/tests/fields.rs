@@ -1,9 +1,12 @@
-mod support;
+use crate::support;
 use engine::config::*;
 use engine::presets::PresetRegistry;
 use sdc_gui::model::fields::*;
 use sdc_gui::model::panel_groups::{panel_group, PanelGroup};
+use std::sync::LazyLock;
 use support::*;
+
+static REG: LazyLock<PresetRegistry> = LazyLock::new(|| PresetRegistry::builtin().unwrap());
 
 #[test]
 fn format_labels_state_bc_format_and_colour_space() {
@@ -21,8 +24,7 @@ fn format_labels_state_bc_format_and_colour_space() {
 
 #[test]
 fn locks_say_why() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Vanilla, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Vanilla, Subtype::Diffuse);
     assert_eq!(
         field_lock(Target::Vanilla, &p, "color.tag"),
         Some("_SRGB is only written under cs")
@@ -41,14 +43,14 @@ fn locks_say_why() {
     assert!(field_hidden(&b, "mips.coverage"));
     p.alpha.policy = AlphaPolicy::Cutout;
     assert_eq!(field_lock(Target::Vanilla, &p, "alpha.threshold"), None);
-    let n = reg.base_profile(Target::Cs, Subtype::Normal);
+    let n = REG.base_profile(Target::Cs, Subtype::Normal);
     assert_eq!(field_lock(Target::Cs, &n, "mips.normal"), None);
     assert_eq!(
         field_lock(Target::Cs, &p, "mips.normal"),
         Some("normal maps only")
     );
     // BC6H wins over the target for the tag; perceptual needs colour, no data alpha and BC7.
-    let mut h = reg.base_profile(Target::Cs, Subtype::HdrSky);
+    let mut h = REG.base_profile(Target::Cs, Subtype::HdrSky);
     h.format = Format::Bc6hUf16;
     assert_eq!(
         field_lock(Target::Cs, &h, "color.tag"),
@@ -95,9 +97,7 @@ fn field_views_mark_edited_fields() {
 #[test]
 fn bits_per_pixel_are_the_written_ones() {
     use engine::policy::resolve_bc3_storage;
-    let base = PresetRegistry::builtin()
-        .unwrap()
-        .base_profile(Target::Cs, Subtype::Diffuse);
+    let base = REG.base_profile(Target::Cs, Subtype::Diffuse);
     let table = [
         (Format::Bc1, 4),
         (Format::Bc3, 8),
@@ -131,8 +131,7 @@ fn bits_per_pixel_are_the_written_ones() {
 
 #[test]
 fn format_choices_show_no_tag() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     let c = format_choices(Target::Cs, &p);
     assert!(!c.is_empty());
     for (_, label) in &c {
@@ -148,12 +147,7 @@ fn format_choices_show_no_tag() {
 fn mixed_tags() -> (Subtype, Vec<(Format, ColorTag)>) {
     Subtype::ALL
         .into_iter()
-        .map(|st| {
-            (
-                st,
-                engine::policy::allowed_encodings_for(st, Target::Cs, false),
-            )
-        })
+        .map(|st| (st, engine::policy::allowed_encodings(st, Target::Cs)))
         .find(|(_, a)| {
             a.iter().filter(|(_, t)| *t == ColorTag::Srgb).count() >= 2
                 && a.iter().any(|(f, _)| !a.contains(&(*f, ColorTag::Srgb)))
@@ -163,14 +157,13 @@ fn mixed_tags() -> (Subtype, Vec<(Format, ColorTag)>) {
 
 #[test]
 fn format_choices_keep_the_current_tag() {
-    let reg = PresetRegistry::builtin().unwrap();
     let (st, allowed) = mixed_tags();
     let srgb: Vec<Format> = allowed
         .iter()
         .filter(|(_, t)| *t == ColorTag::Srgb)
         .map(|(f, _)| *f)
         .collect();
-    let mut p = reg.base_profile(Target::Cs, st);
+    let mut p = REG.base_profile(Target::Cs, st);
     (p.format, p.color.tag) = (srgb[0], ColorTag::Srgb);
     let c = format_choices(Target::Cs, &p);
     let value = |f: Format| c.iter().find(|((x, _), _)| *x == f).unwrap().0;
@@ -186,11 +179,10 @@ fn format_choices_keep_the_current_tag() {
 
 #[test]
 fn format_choices_keep_a_stray_pair_marked() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     // A CS diffuse is linear only, so BC7 _SRGB is a stray pair beside the allowed BC7 UNORM.
     (p.format, p.color.tag) = (Format::Bc7, ColorTag::Srgb);
-    let allowed = engine::policy::allowed_encodings_for(p.subtype, Target::Cs, false);
+    let allowed = engine::policy::allowed_encodings(p.subtype, Target::Cs);
     assert!(
         !allowed.contains(&(Format::Bc7, ColorTag::Srgb)),
         "a stray pair"
@@ -306,9 +298,8 @@ fn keep_help_covers_coat_and_lower_mips() {
 
 #[test]
 fn normal_base_level_is_a_normal_map_field() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let n = reg.base_profile(Target::Cs, Subtype::PbrNormal);
-    let d = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let n = REG.base_profile(Target::Cs, Subtype::PbrNormal);
+    let d = REG.base_profile(Target::Cs, Subtype::Diffuse);
     assert!(FIELDS.iter().any(|(f, _)| *f == "mips.normal_base"));
     assert_eq!(field_lock(Target::Cs, &n, "mips.normal_base"), None);
     assert_eq!(
@@ -320,8 +311,7 @@ fn normal_base_level_is_a_normal_map_field() {
 
 #[test]
 fn skin_detail_locks_the_normal_base_level() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::SkinDetail);
+    let mut p = REG.base_profile(Target::Cs, Subtype::SkinDetail);
     for format in [Format::Bc5, Format::Bc7] {
         p.format = format;
         assert_eq!(
@@ -333,8 +323,7 @@ fn skin_detail_locks_the_normal_base_level() {
 
 #[test]
 fn xy_normal_formats_lock_the_normal_base_level() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::CoatNormal);
+    let mut p = REG.base_profile(Target::Cs, Subtype::CoatNormal);
     for format in [Format::Bc5, Format::Bc4, Format::Rg8, Format::R8] {
         p.format = format;
         assert_eq!(
@@ -368,9 +357,8 @@ fn uncompressed_format_labels_say_so() {
 
 #[test]
 fn uncompressed_formats_are_offered_and_rgba16f_only_under_cs() {
-    let reg = PresetRegistry::builtin().unwrap();
     let formats = |t: Target, st: Subtype| -> Vec<Format> {
-        encoding_options(t, &reg.base_profile(t, st))
+        encoding_options(t, &REG.base_profile(t, st))
             .into_iter()
             .map(|((f, _), _)| f)
             .collect()
@@ -388,9 +376,8 @@ fn uncompressed_formats_are_offered_and_rgba16f_only_under_cs() {
 /// Note FM37: a Gray map's Format dropdown lists BC4 and R8 only, whatever the target.
 #[test]
 fn the_gray_format_dropdown_has_two_entries() {
-    let reg = PresetRegistry::builtin().unwrap();
     for t in [Target::Cs, Target::Vanilla] {
-        let o = encoding_options(t, &reg.base_profile(t, Subtype::Gray));
+        let o = encoding_options(t, &REG.base_profile(t, Subtype::Gray));
         let formats: Vec<_> = o.iter().map(|((f, tag), _)| (*f, *tag)).collect();
         assert_eq!(
             formats,
@@ -405,8 +392,7 @@ fn the_gray_format_dropdown_has_two_entries() {
 
 #[test]
 fn uncompressed_locks_explain_themselves() {
-    let reg = engine::presets::PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Height);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Height);
     p.format = Format::R8;
     assert_eq!(
         field_lock(Target::Cs, &p, "color.tag"),
@@ -440,13 +426,12 @@ fn filter_and_edge_stay_in_the_basic_mipmaps_group() {
 #[test]
 fn filter_options_lock_per_s_mips_2() {
     use MipFilter::*;
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.alpha.policy = AlphaPolicy::Remove;
     for f in [Box, Tent, Mitchell, Kaiser] {
         assert_eq!(filter_option_lock(&p, f), None, "diffuse {f:?}");
     }
-    let n = reg.base_profile(Target::Cs, Subtype::Normal);
+    let n = REG.base_profile(Target::Cs, Subtype::Normal);
     assert_eq!(filter_option_lock(&n, Box), None);
     for f in [Tent, Mitchell, Kaiser] {
         assert!(filter_option_lock(&n, f).is_some(), "normal {f:?}");
@@ -460,7 +445,7 @@ fn filter_options_lock_per_s_mips_2() {
     );
     assert_eq!(filter_option_lock(&c, Kaiser), None, "cutout Kaiser");
     // Note LZ2: an unweighted HDR colour output takes tent or Kaiser; Mitchell stays locked.
-    let mut e = reg.base_profile(Target::Cs, Subtype::PbrEmissive);
+    let mut e = REG.base_profile(Target::Cs, Subtype::PbrEmissive);
     e.format = Format::Bc6hUf16;
     e.alpha.policy = AlphaPolicy::Remove;
     assert_eq!(filter_option_lock(&e, Tent), None);
@@ -482,13 +467,12 @@ fn filter_options_lock_per_s_mips_2() {
 #[test]
 fn the_filter_menu_offers_tent_and_kaiser_for_a_cutout_texture() {
     use MipFilter::*;
-    let reg = PresetRegistry::builtin().unwrap();
     for policy in [
         AlphaPolicy::Cutout,
         AlphaPolicy::Blend,
         AlphaPolicy::CutoutBlend,
     ] {
-        let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+        let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
         p.alpha.policy = policy;
         assert_eq!(filter_option_lock(&p, Box), None, "{policy:?}");
         assert_eq!(filter_option_lock(&p, Tent), None, "{policy:?}");
@@ -502,13 +486,12 @@ fn the_filter_menu_offers_tent_and_kaiser_for_a_cutout_texture() {
 #[test]
 fn kaiser_carries_a_note_on_see_through_colour() {
     use MipFilter::*;
-    let reg = PresetRegistry::builtin().unwrap();
     for policy in [
         AlphaPolicy::Cutout,
         AlphaPolicy::Blend,
         AlphaPolicy::CutoutBlend,
     ] {
-        let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+        let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
         p.alpha.policy = policy;
         assert_eq!(filter_option_lock(&p, Kaiser), None, "{policy:?}");
         assert_eq!(
@@ -518,7 +501,7 @@ fn kaiser_carries_a_note_on_see_through_colour() {
         );
         assert_eq!(filter_option_note(&p, Tent), None, "{policy:?}");
     }
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.alpha.policy = AlphaPolicy::Remove;
     assert_eq!(filter_option_note(&p, Kaiser), None);
 }
@@ -529,8 +512,7 @@ fn kaiser_carries_a_note_on_see_through_colour() {
 #[test]
 fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     use MipFilter::*;
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.alpha.policy = AlphaPolicy::Cutout;
     assert_eq!(filter_option_lock(&p, Tent), None);
     let mut r = p.clone();
@@ -548,8 +530,7 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
 
 #[test]
 fn edge_is_locked_while_the_filter_is_box() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.mips.filter = MipFilter::Box;
     assert_eq!(
         field_lock(Target::Cs, &p, "mips.edge"),
@@ -638,9 +619,7 @@ fn a_hand_set_auto_edge_is_shown_and_kept() {
 /// row offers powers of two.
 #[test]
 fn the_resize_row_offers_the_halving_steps() {
-    let p = PresetRegistry::builtin()
-        .unwrap()
-        .base_profile(Target::Cs, Subtype::Diffuse);
+    let p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     let values = |f: &str| -> Vec<serde_json::Value> {
         sdc_gui::ui::presets::field_options(f, Target::Cs, &p)
             .into_iter()
@@ -668,15 +647,14 @@ fn the_resize_row_offers_the_halving_steps() {
 /// Owner, 2026-10-13: the format pickers list only what the engine allows (`policy::allowed_encodings`).
 #[test]
 fn format_pickers_offer_only_compatible_encodings() {
-    let reg = PresetRegistry::builtin().unwrap();
     let pairs = |st: Subtype| -> Vec<(Format, ColorTag)> {
-        let p = reg.base_profile(Target::Cs, st);
+        let p = REG.base_profile(Target::Cs, st);
         encoding_options(Target::Cs, &p)
             .into_iter()
             .map(|(e, _)| e)
             .collect()
     };
-    let grass = reg.base_profile(Target::Cs, Subtype::ComplexGrass);
+    let grass = REG.base_profile(Target::Cs, Subtype::ComplexGrass);
     assert_eq!(
         encoding_options(Target::Cs, &grass),
         vec![((Format::Bc7, ColorTag::Unorm), "BC7 · linear".to_string())]
@@ -691,12 +669,12 @@ fn format_pickers_offer_only_compatible_encodings() {
     assert!(n
         .iter()
         .all(|(f, _)| !matches!(f, Format::Bc4 | Format::Bc6hUf16)));
-    let mut emissive = reg.base_profile(Target::Cs, Subtype::PbrEmissive);
+    let mut emissive = REG.base_profile(Target::Cs, Subtype::PbrEmissive);
     assert!(encoding_options(Target::Cs, &emissive)
         .iter()
         .any(|(e, _)| *e == (Format::Bc6hUf16, ColorTag::NotApplicable)));
     // Vanilla has no HDR.
-    let d = reg.base_profile(Target::Vanilla, Subtype::Diffuse);
+    let d = REG.base_profile(Target::Vanilla, Subtype::Diffuse);
     assert!(encoding_options(Target::Vanilla, &d)
         .iter()
         .all(|((f, t), _)| !f.is_hdr() && *t == ColorTag::Unorm));
@@ -710,8 +688,7 @@ fn format_pickers_offer_only_compatible_encodings() {
 /// An incompatible current value (an old project, a hand edit) stays listed, marked, never rewritten.
 #[test]
 fn an_incompatible_current_encoding_is_kept_and_marked() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut n = reg.base_profile(Target::Cs, Subtype::Normal);
+    let mut n = REG.base_profile(Target::Cs, Subtype::Normal);
     n.format = Format::Bc4;
     let o = encoding_options(Target::Cs, &n);
     assert!(o.contains(&(
@@ -719,7 +696,7 @@ fn an_incompatible_current_encoding_is_kept_and_marked() {
         format!("BC4 · linear (one channel){NOT_VALID}")
     )));
     assert_eq!(o.iter().filter(|(_, l)| l.ends_with(NOT_VALID)).count(), 1);
-    let mut a = reg.base_profile(Target::Cs, Subtype::PbrAlbedo);
+    let mut a = REG.base_profile(Target::Cs, Subtype::PbrAlbedo);
     a.color.tag = ColorTag::Unorm;
     assert!(encoding_options(Target::Cs, &a).contains(&(
         (Format::Bc7, ColorTag::Unorm),
@@ -754,8 +731,7 @@ fn every_format_label_starts_with_its_one_name() {
 /// A `skin_wet` picker never offers R8 as valid: CS's loader reads no one-channel skin map, grey source or not.
 #[test]
 fn a_skin_wet_picker_never_offers_r8() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::SkinWet);
+    let mut p = REG.base_profile(Target::Cs, Subtype::SkinWet);
     let r8 = |p: &Profile| {
         encoding_options(Target::Cs, p)
             .into_iter()
@@ -774,8 +750,7 @@ fn the_one_bit_alpha_box_shows_only_for_bc1() {
     const F: &str = "encoder.bc1_alpha";
     assert!(FIELDS.contains(&(F, "1-bit alpha")));
     assert_eq!(panel_group(F), Some(PanelGroup::Alpha));
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.format = Format::Bc7;
     assert_eq!(hidden_reason(&p, F), Some("BC1 only"));
     p.format = Format::Bc1;
@@ -847,7 +822,6 @@ fn the_one_bit_alpha_box_shows_only_for_bc1() {
 /// Note FM38: RGB8 is listed beside RGBA8 UNORM, linear only; a cubemap and a Gray map keep their own lists.
 #[test]
 fn the_dropdown_offers_rgb8_where_rgba8_unorm_is_offered() {
-    let reg = PresetRegistry::builtin().unwrap();
     assert_eq!(
         format_label(Format::Rgb8, ColorTag::Unorm),
         "RGB8 · linear (uncompressed)"
@@ -859,7 +833,7 @@ fn the_dropdown_offers_rgb8_where_rgba8_unorm_is_offered() {
             Subtype::Envmask,
             Subtype::Height,
         ] {
-            let o: Vec<_> = encoding_options(t, &reg.base_profile(t, st))
+            let o: Vec<_> = encoding_options(t, &REG.base_profile(t, st))
                 .into_iter()
                 .map(|(pair, _)| pair)
                 .collect();
@@ -871,13 +845,13 @@ fn the_dropdown_offers_rgb8_where_rgba8_unorm_is_offered() {
             assert!(!o.contains(&(Format::Rgb8, ColorTag::Srgb)), "{st:?} {t:?}");
         }
     }
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     p.format = Format::Rgb8;
     assert_eq!(
         field_lock(Target::Cs, &p, "color.tag"),
         Some("RGB8 has no _SRGB form")
     );
-    let o = encoding_options(Target::Cs, &reg.base_profile(Target::Cs, Subtype::Diffuse));
+    let o = encoding_options(Target::Cs, &REG.base_profile(Target::Cs, Subtype::Diffuse));
     assert!(o
         .iter()
         .any(|((f, _), l)| *f == Format::Rgb8 && !l.ends_with(NOT_VALID)));
@@ -919,8 +893,7 @@ fn value_of_agrees_with_the_field_views() {
 /// outside BC1 and BC3 (Note JI4: the Effort row writes it on BC1; the lock is the bulk skip reason).
 #[test]
 fn the_bc1_search_row_follows_the_radius_row_and_defaults() {
-    let reg = PresetRegistry::builtin().unwrap();
-    let mut p = reg.base_profile(Target::Cs, Subtype::Diffuse);
+    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     // `value_of` reads a key the profile does not serialise through `unset_default`.
     assert_eq!(
         sdc_gui::ui::presets::value_of(&p, "encoder.bc1_search"),
@@ -1223,16 +1196,15 @@ fn kaiser_on_a_cutout_shows_its_note_and_can_be_picked() {
 /// offered it (Note IP3), though a current BC5 stays listed.
 #[test]
 fn a_pbr_normal_is_offered_bc5_and_a_coat_normal_is_not() {
-    let reg = PresetRegistry::builtin().unwrap();
     let has_bc5 = |p: &Profile| {
         format_choices(Target::Cs, p)
             .iter()
             .any(|((f, _), _)| *f == Format::Bc5)
     };
-    let pbr = reg.base_profile(Target::Cs, Subtype::PbrNormal);
+    let pbr = REG.base_profile(Target::Cs, Subtype::PbrNormal);
     assert!(has_bc5(&pbr), "{:?}", format_choices(Target::Cs, &pbr));
     for st in [Subtype::CoatNormal, Subtype::Normal] {
-        assert!(!has_bc5(&reg.base_profile(Target::Cs, st)), "{st:?}");
+        assert!(!has_bc5(&REG.base_profile(Target::Cs, st)), "{st:?}");
     }
     let mut keep = pbr.clone();
     keep.mips.normal_base = NormalBase::Keep;
@@ -1309,9 +1281,8 @@ fn bulk_and_presets_format_pickers_list_bare_formats() {
         assert!(!label.contains('·'), "{label}");
         assert!(value.is_string(), "a bare format: {value}");
     }
-    let reg = PresetRegistry::builtin().unwrap();
     for st in [Subtype::Diffuse, Subtype::PbrAlbedo, Subtype::Normal] {
-        let p = reg.base_profile(Target::Cs, st);
+        let p = REG.base_profile(Target::Cs, st);
         let opts = sdc_gui::ui::presets::field_options("format", Target::Cs, &p);
         assert!(!opts.is_empty());
         let mut seen = vec![];
@@ -1336,11 +1307,10 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
     let item = m.item("landscape/rock01.png").unwrap();
     let opaque = item.analysis.as_deref().unwrap();
     assert_eq!(opaque.alpha, engine::presets::AlphaContent::None);
-    let reg = PresetRegistry::builtin().unwrap();
     let (mut three, mut four) = (0, 0);
     for target in [Target::Cs, Target::Vanilla] {
         for st in Subtype::ALL {
-            let allowed = engine::policy::allowed_encodings_for(st, target, false);
+            let allowed = engine::policy::allowed_encodings(st, target);
             let grey = st.category() == Category::Grayscale;
             let has = |f: Format| !grey && allowed.iter().any(|p| p.0 == f);
             // (policy, analysis, whether the alpha is gone)
@@ -1360,7 +1330,7 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
                 for header in [HeaderForm::Auto, HeaderForm::Dx10] {
                     let mut job = item.job.clone().unwrap();
                     job.shader = None;
-                    job.profile = reg.base_profile(target, st);
+                    job.profile = REG.base_profile(target, st);
                     job.profile.alpha.policy = policy;
                     job.profile.header = header;
                     assert!(!matches!(job.profile.format, Format::Rgba8 | Format::Rgb8));
@@ -1423,7 +1393,6 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
         (Blend, Some(&varying), None, true, true),
         (CutoutBlend, Some(&varying), None, true, true),
     ];
-    let reg = PresetRegistry::builtin().unwrap();
     let mut types = 0;
     for target in [Target::Cs, Target::Vanilla] {
         for st in Subtype::ALL {
@@ -1439,7 +1408,7 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
                 let at = format!("{target:?} {st:?} {policy:?} {swizzle:?}");
                 let mut job = item.job.clone().unwrap();
                 job.shader = None;
-                job.profile = reg.base_profile(target, st);
+                job.profile = REG.base_profile(target, st);
                 job.profile.alpha.policy = policy;
                 job.profile.channels.swizzle = swizzle.map(Into::into);
                 let offered = |job: &engine::policy::ResolvedJob, f: Format| {
@@ -1507,13 +1476,12 @@ fn a_colour_texture_is_not_offered_one_or_two_channels() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let item = m.item("landscape/rock01.png").unwrap();
-    let reg = PresetRegistry::builtin().unwrap();
     let (mut colour, mut other) = (0, 0);
     for target in [Target::Cs, Target::Vanilla] {
         for st in Subtype::ALL {
             let mut job = item.job.clone().unwrap();
             job.shader = None;
-            job.profile = reg.base_profile(target, st);
+            job.profile = REG.base_profile(target, st);
             let was = job.profile.format;
             for f in [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8] {
                 let of =
@@ -1545,7 +1513,7 @@ fn a_colour_texture_is_not_offered_one_or_two_channels() {
 /// only entry the plain type refuses.
 #[test]
 fn a_pbr_normal_list_adds_only_the_two_channel_formats() {
-    let of = |st| engine::policy::allowed_encodings_for(st, Target::Cs, false);
+    let of = |st| engine::policy::allowed_encodings(st, Target::Cs);
     let plain = of(Subtype::Normal);
     let added: Vec<_> = of(Subtype::PbrNormal)
         .into_iter()
@@ -1565,9 +1533,8 @@ fn a_pbr_normal_list_adds_only_the_two_channel_formats() {
 /// labels. Under cs a type takes one BC7 tag: sRGB for PBR colour, linear for the rest.
 #[test]
 fn the_set_editor_still_offers_pair_labels() {
-    let reg = PresetRegistry::builtin().unwrap();
     let labels = |st| -> Vec<String> {
-        encoding_options(Target::Cs, &reg.base_profile(Target::Cs, st))
+        encoding_options(Target::Cs, &REG.base_profile(Target::Cs, st))
             .into_iter()
             .map(|(_, l)| l)
             .collect()

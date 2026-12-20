@@ -1,5 +1,5 @@
 //! Task 11 (item 13, DECISIONS AG91-AG95): progress while a folder opens, Cancel, stale results, the scan row ETA.
-mod support;
+use crate::support;
 
 use sdc_gui::model::export::{ETA_MIN_FILES, ETA_MIN_TIME};
 use sdc_gui::model::meshes::MeshesModel;

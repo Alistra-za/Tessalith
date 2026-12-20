@@ -1,6 +1,6 @@
 //! DECISIONS AJ7-AJ11: a set's feature keys turn on by themselves from its member textures (the "(auto)" layer);
 //! an explicit value always wins and nothing is stored.
-mod support;
+use crate::support;
 use sdc_gui::model::auto_flags::{auto_flags, resolved};
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{SlotFill, SlotKind};

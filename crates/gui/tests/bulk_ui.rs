@@ -1,5 +1,5 @@
 //! M6 Track F3a: the selection gestures and the bulk panel, drawn.
-mod support;
+use crate::support;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

@@ -1,6 +1,6 @@
 //! Note NR9: the scan's clamp mode reaches the plan of an `mips.edge = auto` output, and the settled plan records the
 //! verdict into `[files]` as a plain value, so `sdc convert` (which never reads scan.db) plans the same edges.
-mod support;
+use crate::support;
 use engine::config::{MipEdge, Target};
 use engine::presets::ConfigFile;
 use image::{ImageBuffer, Rgb};

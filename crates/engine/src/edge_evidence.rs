@@ -55,7 +55,6 @@ pub fn recordable(e: &EdgeEvidence) -> Option<MipEdge> {
 mod tests {
     use super::*;
     use crate::config::{CubeLayout, Target};
-    use crate::policy::JobStatus;
 
     fn job(game: &str, out: &str, st: Subtype, edge: MipEdge, cube: bool) -> ResolvedJob {
         let mut profile = crate::presets::PresetRegistry::builtin()
@@ -63,34 +62,11 @@ mod tests {
             .base_profile(Target::Cs, st);
         profile.mips.edge = edge;
         ResolvedJob {
-            input: game.into(),
-            output: out.into(),
-            game_path: game.into(),
-            set_key: String::new(),
-            profile,
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
             cube: cube.then(|| crate::cube::CubeJob {
                 layout: CubeLayout::Faces,
                 sources: vec![],
             }),
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
+            ..ResolvedJob::ready_job(game, out, game, "", profile)
         }
     }
 

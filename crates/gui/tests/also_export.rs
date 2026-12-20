@@ -1,6 +1,6 @@
 //! Track A Task 11 (DECISIONS Note CN): the GUI model of "Also export as" Vanilla / CM: the ticks, Review's gate,
 //! the worker and the Files rows (C1 under layout v2: Review opens while a tick is on; its Export is the only way out).
-mod support;
+use crate::support;
 use eframe::egui::{accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use engine::codes::{Code, Warning};
@@ -13,6 +13,7 @@ use sdc_gui::model::review::DiskState;
 use sdc_gui::model::{AppModel, SetTarget};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::idle_long;
 
 const WAIT: Duration = Duration::from_secs(120);
 
@@ -42,19 +43,15 @@ fn project(d: &Path) -> AppModel {
     support::opened_as_the_app(m, d.join("out"))
 }
 
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(WAIT), "the model did not settle");
-}
-
 /// Export as a user would through Review: Export, acknowledge, Review's Export, wait.
 fn export(m: &mut AppModel) {
     support::export_through(m);
-    idle(m);
+    idle_long(m);
 }
 
 fn tick(m: &mut AppModel, t: AlsoTarget) {
     m.set_also_tick(t, true);
-    idle(m);
+    idle_long(m);
     assert!(m.also_on(), "the tick took: {}", m.status_line);
 }
 
@@ -99,10 +96,10 @@ fn a_tick_opens_review_and_reviews_export_is_the_only_way_out() {
     m.close_review();
     m.replan();
     m.export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.review.is_some() && m.export.summary.is_none());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.dialog, None, "{:?}", m.export.notes);
     let [p, v, c] = m.also_folders();
     assert!(p.join("textures/pbr/arm/steel.dds").is_file());
@@ -127,7 +124,7 @@ fn nothing_ticked_exports_exactly_as_today() {
     if m.review.is_some() {
         m.export_from_review();
     }
-    idle(&mut m);
+    idle_long(&mut m);
     let out = d.path().join("out");
     assert!(out.join("textures/pbr/arm/steel.dds").is_file());
     let names: Vec<_> = std::fs::read_dir(&out)
@@ -152,7 +149,7 @@ fn a_tick_is_one_undo_step_and_exports_three_folders() {
     assert_eq!(m.also_ticks(), (false, true));
     assert_eq!(m.undo_label(), Some("Also export as"));
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!m.also_on());
     assert_eq!(m.project.as_ref().unwrap().text(), before);
     tick(&mut m, AlsoTarget::Cm);
@@ -222,7 +219,7 @@ fn a_read_only_sdc_toml_disables_reviews_export_with_the_reason() {
     let reason = "sdc.toml is read-only: Also export settings could not be saved";
     assert_eq!(m.review_gate(), Err(reason.to_string()));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none(), "nothing exported");
     assert!(m.status_line.contains(reason), "{}", m.status_line);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -230,7 +227,7 @@ fn a_read_only_sdc_toml_disables_reviews_export_with_the_reason() {
     set_ro(false);
     assert_eq!(m.review_gate(), Err(reason.to_string()));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some());
 }
 
@@ -240,7 +237,7 @@ fn a_drive_root_input_makes_the_also_gate_show_the_engines_problem() {
     let mut m = project(d.path());
     tick(&mut m, AlsoTarget::Vanilla);
     m.set_also_location(&d.path().join("mods"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_gate(), Ok(()));
     m.root = Some(PathBuf::from(r"C:\"));
     let why = m.also_gate().unwrap_err();
@@ -263,15 +260,15 @@ fn a_bad_location_is_the_reviews_reason() {
     tick(&mut m, AlsoTarget::Vanilla);
     let root = m.root.clone().unwrap();
     m.set_also_location(&root);
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
     let why = m.review_gate().unwrap_err();
     assert!(why.contains("must not be the opened folder"), "{why}");
     // The MO2 layout (the location holds the opened folder) is fine.
     m.set_also_location(&d.path().join("mods"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{}", m.status_line);
     assert!(d.path().join("mods/Mod Vanilla").is_dir());
 }
@@ -293,7 +290,7 @@ fn the_pbr_json_in_the_pbr_folder_is_ours_on_the_next_export() {
     assert!(m.review_json().iter().all(|l| l.state != DiskState::Edited));
     assert!(!m.pgp_json_edited());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     // Note FC5: nothing waits for a Keep/Overwrite answer, so the export ran.
     assert!(m.export.summary.is_some(), "{}", m.status_line);
 }
@@ -385,7 +382,7 @@ fn the_count_is_the_pbr_folders_and_the_other_folders_are_named() {
             "{hover}"
         );
         m.export_from_review();
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(m.dialog, None, "{:?}", m.export.notes);
         let written: Vec<usize> = m
             .also_folders()
@@ -456,7 +453,7 @@ fn vanilla_counts_the_unused_packing_source_in_its_own_events() {
         .join("textures/clutter/orphan_opacity.png");
     png(&path, [90, 90, 90, 255]);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     tick(&mut m, AlsoTarget::Vanilla);
     export(&mut m);
     let r = m.export.result.as_ref().unwrap();
@@ -523,7 +520,7 @@ fn renamed_folders_are_used_and_saved_in_export_names() {
             cm: Some("C".into()),
         }
     });
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.undo_label(), Some("Also export settings"));
     export(&mut m);
     let out = d.path().join("out");
@@ -541,16 +538,16 @@ fn the_also_location_is_stored_per_project() {
     let one = m.root.clone().unwrap();
     let l1 = d.path().join("l1");
     m.set_also_location(&l1);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_location(), l1);
     m.save().unwrap();
     let two = d.path().join("two");
     png(&two.join("a.png"), [1, 2, 3, 255]);
     m.open_folder(two);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_location(), m.export_root());
     m.open_folder(one.clone());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_location(), l1);
     let text = std::fs::read_to_string(one.join("sdc-project.toml")).unwrap();
     assert!(text.contains("also_location"), "{text}");
@@ -562,14 +559,14 @@ fn renaming_a_skipped_set_keeps_its_opt_out() {
     let mut m = project(d.path());
     let steel = steel_id(&m);
     m.set_skip_also(&steel, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_config().skip, [steel.as_str()]);
     let iron = steel.replace("steel", "iron");
     m.rename_set(&steel, &iron).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_config().skip, [iron.as_str()]);
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.also_config().skip, [steel], "one undo step");
 }
 
@@ -635,7 +632,7 @@ fn a_location_inside_the_opened_folder_is_not_planned_as_inputs() {
     export(&mut m);
     assert!(inside.join("Mod Vanilla").is_dir());
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.items.iter().all(|i| !i.key.starts_with("out/")),
         "{:?}",
@@ -651,7 +648,7 @@ fn a_tick_is_refused_in_the_vanilla_mode() {
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path());
     m.set_target(engine::config::Target::Vanilla);
-    idle(&mut m);
+    idle_long(&mut m);
     let before = m.project.as_ref().unwrap().text();
     m.set_also_tick(AlsoTarget::Vanilla, true);
     assert!(!m.also_on());
@@ -708,7 +705,7 @@ fn every_export_field_round_trips_through_sdc_toml() {
         c.legacy.brightness = 0.8;
         c.legacy.keep_metal_brightness = true;
     });
-    idle(&mut m);
+    idle_long(&mut m);
     let p = m.project.as_ref().unwrap();
     assert!(p.is_dirty());
     let text = p.text();
@@ -740,7 +737,7 @@ fn a_stale_tick_in_the_vanilla_mode_changes_no_root() {
         "P16"
     );
     m.set_target(engine::config::Target::Vanilla);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on(), "the tick stays");
     assert_eq!(m.output_root(), m.export_root());
     assert_eq!(m.nif_export_root(), Some(m.export_root()));
@@ -760,7 +757,7 @@ fn a_folder_name_collision_is_the_reviews_reason() {
     let mut m = project(d.path());
     tick(&mut m, AlsoTarget::Vanilla);
     m.set_also_settings(|c| c.names.vanilla = Some("Mod PBR".into()));
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
     let why = m.review_gate().unwrap_err();
     assert!(why.contains("export.names.vanilla"), "{why}");
@@ -813,7 +810,7 @@ fn reviewing(d: &Path, w: f32) -> H {
         std::fs::create_dir_all(job.output.parent().unwrap()).unwrap();
     }
     m.export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.review.is_some());
     m.review.as_mut().unwrap().options_open = true;
     let mut h = ui_harness(m, w);
@@ -981,7 +978,7 @@ fn reviews_export_stays_disabled_with_the_also_reason() {
     };
     set_ro(true);
     m.export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     let reason = sdc_gui::model::also::TOML_READ_ONLY;
     assert_eq!(m.review_gate(), Err(reason.to_string()));
     let mut h = ui_harness(m, 1600.0);
@@ -1382,14 +1379,14 @@ fn recipe_set_prefers_the_selected_pbr_set_then_the_first_unskipped() {
         "not PBR: the first"
     );
     m.set_skip_also(&pbr[0].1, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.recipe_set().as_ref(),
         Some(&pbr[1].0),
         "the first not skipped"
     );
     m.set_skip_also(&pbr[1].1, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.recipe_set().as_ref(),
         Some(&pbr[0].0),
@@ -1406,12 +1403,12 @@ fn recipe_set_prefers_the_selected_pbr_set_then_the_first_unskipped() {
     m.select_target(target.clone());
     m.set_skip_also(&steel_id(&m), false);
     m.set_skip_also(&steel_key(&m), true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.recipe_set(), Some(target.clone()), "selected by id");
     m.select_set(&cup);
     m.set_skip_also(&steel_id(&m), true);
     m.set_skip_also(&steel_key(&m), false);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.recipe_set(), Some(target), "the unskipped key-less set");
 }
 
@@ -1423,7 +1420,7 @@ fn add_keyless_pbr(m: &mut AppModel) -> SetTarget {
         doc.create_set(&id);
         doc.set_borrow(&id, 1, Some(&source));
     });
-    idle(m);
+    idle_long(m);
     let all = sdc_gui::model::sets::views(m);
     assert!(all.iter().any(|v| v.key == id && v.id == source));
     assert!(all.iter().any(|v| v.key.is_empty() && v.id == id && v.pbr));
@@ -1437,7 +1434,7 @@ fn recipe_link_opens_the_keyless_pbr_cards_also_tab() {
     tick(&mut m, AlsoTarget::Vanilla);
     let target = add_keyless_pbr(&mut m);
     m.set_skip_also(&steel_id(&m), true);
-    idle(&mut m);
+    idle_long(&mut m);
     let views = sdc_gui::model::sets::views(&m);
     let cup = views.iter().find(|v| v.key.ends_with("cup")).unwrap();
     m.select_set(&cup.key);
@@ -1591,7 +1588,7 @@ fn a_stale_tick_can_be_cleared_in_the_vanilla_mode() {
         let mut m = project(d.path());
         tick(&mut m, AlsoTarget::Vanilla);
         m.set_target(engine::config::Target::Vanilla);
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(m.also_on());
         let label = if from_review {
             m.open_review();
@@ -1885,12 +1882,12 @@ fn clearing_the_read_only_flag_reopens_reviews_export() {
     std::fs::set_permissions(&path, p).unwrap();
     // An unsaved edit: the flag is cleared without a reload, and Save writes it.
     m.set_field(&m.items[0].key.clone(), "format", serde_json::json!("bc7"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.open_review();
     assert!(m.review_gate().is_err());
     m.clear_read_only_flag(&path).unwrap();
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.review_gate().map(|_| ()), Ok(()));
 }
 
@@ -1908,7 +1905,7 @@ fn a_curves_generated_row_is_also_only() {
         .save(&file)
         .unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let item = m.item(KEY).expect("the generated file is a source");
     assert!(
         item.warnings.iter().any(|w| w.code == Code::PackUnusedInput

@@ -1,6 +1,6 @@
 //! Task 6 (item 7; DECISIONS AG40-AG44): file pickers run off the UI thread through one service. Every test uses a
 //! fake backend; no real dialog opens.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::meshes::{MeshesModel, ScanTarget};

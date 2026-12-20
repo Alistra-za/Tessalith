@@ -1,5 +1,5 @@
 //! Task 14 (item 22, DECISIONS AG118-AG120): the DDS size estimate, the totals and the cache by plan revision.
-mod support;
+use crate::support;
 use engine::config::{
     ColorTag, Format, HeaderForm, MipKeyword, MipLevels, Profile, ResizeMode, Subtype, Target,
 };

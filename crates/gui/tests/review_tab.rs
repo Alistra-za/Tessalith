@@ -1,5 +1,5 @@
 //! Layout v2 Task 1.4 (B2; R4, R11): the Review tab in the bottom panel.
-mod support;
+use crate::support;
 use eframe::egui::{self, Key, Modifiers};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};

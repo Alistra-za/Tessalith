@@ -1,5 +1,5 @@
 //! Note FI1: a skipped DDS input's tile shows its stored image, decoded by the GUI off the UI thread.
-mod support;
+use crate::support;
 use engine::config::Format;
 use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
 use sdc_gui::model::preview::dds_thumbnail;

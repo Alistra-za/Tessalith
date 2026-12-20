@@ -1,7 +1,7 @@
 //! Note FM33: the TruePBR editors show a feature's card only while the feature is on, or while the JSON still holds its
 //! values (then with "kept, not used"). Parallax has no card: its Displacement scale is a row of Material. Each rule
 //! runs against the set editor's TruePBR panel and the PGPatcher JSON editor.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

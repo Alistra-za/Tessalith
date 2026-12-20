@@ -1,6 +1,6 @@
 //! DECISIONS Note CP (owner, 2026-10-21): the "BC7 weighting" dropdown replaces the Perceptual check box. One row,
 //! two fields: `encoder.perceptual` and `encoder.bc7_weights`.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -15,6 +15,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -40,10 +41,6 @@ fn ready_with(dir: &Path, sdc_toml: &str) -> AppModel {
     idle(&mut m);
     decide_all(&mut m);
     m
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
 /// A texture's own `encoder.perceptual` and `encoder.bc7_weights`.

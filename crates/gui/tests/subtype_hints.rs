@@ -1,6 +1,6 @@
 //! Note FC13 (CL1/CL2): a sub-type a `[files]` entry gives a file with no suffix picks its analysis hints, so the file
 //! is measured again for its new type.
-mod support;
+use crate::support;
 use engine::config::Subtype;
 use sdc_gui::model::Answer;
 use std::time::Duration;

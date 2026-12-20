@@ -2,7 +2,7 @@
 //! `CFG-UNAVAILABLE` without a fallback sub-type stay blocked whatever `allow` holds (`engine::policy::resolve`), so
 //! their question never offers it. A type the mode does not have offers the type picker; a skin map in a format
 //! Community Shaders cannot load never asks, because Note JG3 resets that format when the plan settles.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -13,17 +13,13 @@ use image::{ImageBuffer, Rgb};
 use sdc_gui::model::items::{Decision, ItemStatus};
 use sdc_gui::model::{Answer, AppModel};
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 
 const SKIN: &str = "clutter/body_rfaos.png";
 const SKIN_TOML: &str =
     "[files.\"clutter/body_rfaos.png\"]\nsubtype = \"skin_rfaos\"\nformat = \"rgb8\"\n";
 const RMAOS: &str = "clutter/cup_rmaos.png";
 const RMAOS_TOML: &str = "[files.\"clutter/cup_rmaos.png\"]\nsubtype = \"rmaos\"\n";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 /// `textures/<key>` (64 px) with `toml` as the project's `sdc.toml`, planned under `target`.
 fn one_file(dir: &Path, key: &str, toml: &str, target: Target) -> AppModel {

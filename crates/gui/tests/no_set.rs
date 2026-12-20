@@ -1,6 +1,6 @@
 //! Note HF1: a texture can be in no set, and any set can be deleted. A no-set texture is on no card, written nowhere,
 //! and its warnings and questions count for nothing; Remove from set and Delete set put textures there.
-mod support;
+use crate::support;
 use engine::sets::SetEdit;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::bottom::{problems, At};
@@ -8,7 +8,7 @@ use sdc_gui::model::items::{ItemKind, ItemStatus};
 use sdc_gui::model::sets::{engine_inputs, set_views, DropChoice, DropOutcome, Missing};
 use sdc_gui::model::{Answer, AppModel};
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
@@ -16,10 +16,6 @@ const NORMAL: &str = "landscape/rock01_normal.png";
 const ROUGH: &str = "landscape/rock01_roughness.png";
 const AO: &str = "landscape/rock01_ao.png";
 const LEAF: &str = "landscape/leaf.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 fn no_set(m: &AppModel) -> Vec<String> {
     m.sets_doc.as_ref().unwrap().no_set()

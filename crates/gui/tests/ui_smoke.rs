@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::{AppModel, Selection};
@@ -1344,10 +1344,12 @@ fn export_is_disabled_while_sdc_toml_is_ignored() {
         .is_disabled());
 }
 
-#[test]
-fn a_double_click_on_a_set_member_expands_it() {
-    let d = tempfile::tempdir().unwrap();
-    let mut model = opened(d.path());
+/// The set `rock01` open in the app at a short frame step (two clicks must land within egui's double-click delay),
+/// its key, and the centre of its `rock01_normal.png` member's thumbnail, hovered.
+fn member_thumbnail(
+    dir: &std::path::Path,
+) -> (Harness<'static, AppModel>, String, eframe::egui::Pos2) {
+    let mut model = opened(dir);
     let key = model
         .sets
         .iter()
@@ -1356,7 +1358,6 @@ fn a_double_click_on_a_set_member_expands_it() {
         .key
         .clone();
     model.select_set(&key);
-    // Two clicks must land within egui's double-click delay: shorten the simulated frame.
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -1389,6 +1390,13 @@ fn a_double_click_on_a_set_member_expands_it() {
         .center();
     h.hover_at(at);
     h.run();
+    (h, key, at)
+}
+
+#[test]
+fn a_double_click_on_a_set_member_expands_it() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _, at) = member_thumbnail(d.path());
     assert!(h.state().expanded.is_none());
     for _ in 0..2 {
         for pressed in [true, false] {
@@ -1410,46 +1418,7 @@ fn a_double_click_on_a_set_member_expands_it() {
 #[test]
 fn a_single_click_on_a_set_member_selects_it_after_the_double_click_delay() {
     let d = tempfile::tempdir().unwrap();
-    let mut model = opened(d.path());
-    let key = model
-        .sets
-        .iter()
-        .find(|s| s.key.ends_with("rock01"))
-        .unwrap()
-        .key
-        .clone();
-    model.select_set(&key);
-    let mut h = Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(eframe::egui::vec2(1280.0, 800.0))
-        .with_step_dt(0.02)
-        .build_ui_state(
-            |ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model),
-            model,
-        );
-    h.run();
-    let label = h
-        .query_all_by_label_contains("rock01_normal.png")
-        // Review E4: the status line's reason for this member names it too.
-        .filter(|n| {
-            !n.accesskit_node()
-                .label()
-                .is_some_and(|l| l.contains("go to the fix"))
-        })
-        .map(|n| n.rect())
-        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
-        .expect("the member in the set view");
-    // Layout v2 A2: the thumbnail sits left of the name, on the same slot row.
-    let at = h
-        .query_all_by_label_contains(" thumbnail")
-        .map(|n| n.rect())
-        .find(|r| r.y_range().contains(label.center().y))
-        .expect("the member's thumbnail")
-        .center();
-    h.hover_at(at);
-    h.run();
+    let (mut h, key, at) = member_thumbnail(d.path());
     for pressed in [true, false] {
         h.event(eframe::egui::Event::PointerButton {
             pos: at,
@@ -1473,46 +1442,7 @@ fn a_single_click_on_a_set_member_selects_it_after_the_double_click_delay() {
 #[test]
 fn a_stale_pending_member_click_does_not_replace_a_set_opened_later() {
     let d = tempfile::tempdir().unwrap();
-    let mut model = opened(d.path());
-    let key = model
-        .sets
-        .iter()
-        .find(|s| s.key.ends_with("rock01"))
-        .unwrap()
-        .key
-        .clone();
-    model.select_set(&key);
-    let mut h = Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(eframe::egui::vec2(1280.0, 800.0))
-        .with_step_dt(0.02)
-        .build_ui_state(
-            |ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model),
-            model,
-        );
-    h.run();
-    let label = h
-        .query_all_by_label_contains("rock01_normal.png")
-        // Review E4: the status line's reason for this member names it too.
-        .filter(|n| {
-            !n.accesskit_node()
-                .label()
-                .is_some_and(|l| l.contains("go to the fix"))
-        })
-        .map(|n| n.rect())
-        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
-        .expect("the member in the set view");
-    // Layout v2 A2: the thumbnail sits left of the name, on the same slot row.
-    let at = h
-        .query_all_by_label_contains(" thumbnail")
-        .map(|n| n.rect())
-        .find(|r| r.y_range().contains(label.center().y))
-        .expect("the member's thumbnail")
-        .center();
-    h.hover_at(at);
-    h.run();
+    let (mut h, key, at) = member_thumbnail(d.path());
     for pressed in [true, false] {
         h.event(eframe::egui::Event::PointerButton {
             pos: at,

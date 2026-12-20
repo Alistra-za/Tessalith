@@ -1,5 +1,5 @@
 //! M6 Track F3a D1: the multi-selection over textures and sets.
-mod support;
+use crate::support;
 use sdc_gui::model::*;
 use std::time::Duration;
 use support::*;

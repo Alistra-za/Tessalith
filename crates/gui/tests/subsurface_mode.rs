@@ -1,5 +1,5 @@
 //! DECISIONS AG101-AG104: the Subsurface Off / Standard / Foliage selector, its auto mode and its pitfalls.
-mod support;
+use crate::support;
 use sdc_gui::model::auto_flags::{auto_flags_for, resolved_for, SsHint};
 use sdc_gui::model::meshes::mesh_evidence;
 use sdc_gui::model::sets::{SlotFill, SlotKind};

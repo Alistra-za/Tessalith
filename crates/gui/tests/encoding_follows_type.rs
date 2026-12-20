@@ -1,6 +1,6 @@
 //! Task 9 (owner, 2026-10-13; DECISIONS Z11): when a texture's sub-type changes, its explicit format and tag that
 //! the new sub-type does not allow are cleared, so the new type's default applies; a note says so.
-mod support;
+use crate::support;
 use engine::config::{ColorTag, Format, Subtype, Target};
 use engine::policy::allowed_encodings;
 use engine::shader::Shader;
@@ -9,15 +9,9 @@ use sdc_gui::model::sets::set_views;
 use sdc_gui::model::AppModel;
 use serde_json::json;
 use std::time::Duration;
+use support::idle;
 
 const KEY: &str = "plants/g.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn file(m: &AppModel, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(KEY, f)

@@ -1,6 +1,6 @@
 //! The set preview's model (P1-A Tasks 13–14): encodes, fingerprint and change classification, query keys,
 //! PGPatcher simulation per shape, and the orchestration without a GPU.
-mod support;
+use crate::support;
 use engine::config::Subtype;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::items::{ItemKind, ItemStatus};
@@ -1196,53 +1196,6 @@ fn a_crashing_json_makes_the_set_preview_red_and_unpatched() {
     assert!(matches!(s.rows[0].outcome, Outcome::Patched { .. }));
 }
 
-fn lighting_shape(block: u32, slots: &[&str]) -> nif::scan::ShapeRow {
-    use nif::props::{Lighting, LightingParams, LightingTrailer};
-    use nif::shape_head::{ShapeHead, ShapeKind};
-    nif::scan::ShapeRow {
-        block,
-        head: ShapeHead {
-            kind: ShapeKind::BSTriShape,
-            name: Some("Rock".into()),
-            skinned: false,
-            shader: 1,
-            alpha: -1,
-            vertex_desc: None,
-            num_triangles: Some(1),
-            num_vertices: Some(3),
-        },
-        shader: nif::scan::Shader::Lighting(
-            Lighting {
-                name: None,
-                shader_type: 0,
-                slsf1: 0,
-                slsf2: 0,
-                texture_set: 2,
-                params: LightingParams {
-                    uv_offset: [0.0; 2],
-                    uv_scale: [1.0; 2],
-                    emissive_color: [0.0; 3],
-                    emissive_multiple: 1.0,
-                    texture_clamp_mode: 3,
-                    alpha: 1.0,
-                    refraction_strength: 0.0,
-                    glossiness: 80.0,
-                    specular_color: [1.0; 3],
-                    specular_strength: 1.0,
-                    lighting_effect_1: 0.3,
-                    lighting_effect_2: 2.0,
-                    trailer: LightingTrailer::None,
-                },
-            },
-            slots
-                .iter()
-                .map(|p| nif::path::canon_texture(p.as_bytes()))
-                .collect(),
-        ),
-        alpha: None,
-    }
-}
-
 /// A scan DB with one winning NIF (not on disk) whose block 3 uses `slots`.
 pub fn scan_db(dir: &Path, slots: &[&str]) -> PathBuf {
     scan_db_with(dir, slots, false)
@@ -1271,7 +1224,7 @@ pub fn scan_db_with(dir: &Path, slots: &[&str], le_mesh: bool) -> PathBuf {
     let scan = nif::scan::NifScan {
         bsver: 100,
         le_mesh,
-        shapes: vec![lighting_shape(3, slots)],
+        shapes: vec![lighting_shape(3, "Rock", slots)],
         problems: vec![],
         index3d: Default::default(),
     };

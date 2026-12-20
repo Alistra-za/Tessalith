@@ -1,5 +1,5 @@
 //! Trace-debug #56: switching a JSON editor match pill's mode (exact <-> path contains) is one undo step.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

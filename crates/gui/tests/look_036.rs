@@ -1,6 +1,6 @@
 //! Note JL2: egui 0.36.2's geometry where the doc shots showed a widget moving on egui 0.37. The numbers come from a
 //! probe that drew the same ui on egui 0.36.2 and 0.37.0 with the app's font and pinned spacing.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;

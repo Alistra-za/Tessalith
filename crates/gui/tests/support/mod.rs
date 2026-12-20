@@ -1,6 +1,6 @@
 #![allow(
     dead_code,
-    reason = "every GUI test file declares this module for itself (Note HU1) and each uses a subset"
+    reason = "the `it` binary compiles this module once and each standalone [[test]] binary compiles it on its own (Note PF1); each uses a different subset"
 )]
 //! A folder like a small mod: a diffuse with varying alpha (needs an alpha decision), a normal with no stated green
 //! convention, a 3 px diffuse (blocked by DIM-SMALL), a plain diffuse, and roughness + AO that pack `_rmaos`.
@@ -17,6 +17,127 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type RecordedSpecs = Arc<Mutex<Vec<PickerSpec>>>;
+
+/// Waits up to 60 s for the model to settle.
+#[track_caller]
+pub fn idle(m: &mut AppModel) {
+    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
+}
+
+/// `idle` with the 120 s deadline of the tests that plan a large project.
+#[track_caller]
+pub fn idle_long(m: &mut AppModel) {
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "model did not settle"
+    );
+}
+
+/// A BSTriShape `name` at block `block` with a lighting shader whose texture set holds `slots`.
+pub fn lighting_shape(block: u32, name: &str, slots: &[&str]) -> nif::scan::ShapeRow {
+    use nif::props::{Lighting, LightingParams, LightingTrailer};
+    use nif::shape_head::{ShapeHead, ShapeKind};
+    nif::scan::ShapeRow {
+        block,
+        head: ShapeHead {
+            kind: ShapeKind::BSTriShape,
+            name: Some(name.into()),
+            skinned: false,
+            shader: 1,
+            alpha: -1,
+            vertex_desc: None,
+            num_triangles: Some(1),
+            num_vertices: Some(3),
+        },
+        shader: nif::scan::Shader::Lighting(
+            Lighting {
+                name: None,
+                shader_type: 0,
+                slsf1: 0,
+                slsf2: 0,
+                texture_set: 2,
+                params: LightingParams {
+                    uv_offset: [0.0; 2],
+                    uv_scale: [1.0; 2],
+                    emissive_color: [0.0; 3],
+                    emissive_multiple: 1.0,
+                    texture_clamp_mode: 3,
+                    alpha: 1.0,
+                    refraction_strength: 0.0,
+                    glossiness: 80.0,
+                    specular_color: [1.0; 3],
+                    specular_strength: 1.0,
+                    lighting_effect_1: 0.3,
+                    lighting_effect_2: 2.0,
+                    trailer: LightingTrailer::None,
+                },
+            },
+            slots
+                .iter()
+                .map(|p| nif::path::canon_texture(p.as_bytes()))
+                .collect(),
+        ),
+        alpha: None,
+    }
+}
+
+/// `textures/<f>` for each of `files` (a colour ramp for a name with no `_`, a grey ramp otherwise), `toml` as the
+/// `sdc.toml`, opened as the app opens a folder.
+pub fn textures_fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
+    let root = dir.join("textures");
+    for f in files {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        if p.file_stem().unwrap().to_string_lossy().contains('_') {
+            ImageBuffer::from_fn(64, 64, |x, y| Luma([(x * 3 + y) as u8]))
+                .save(p)
+                .unwrap();
+        } else {
+            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
+                .save(p)
+                .unwrap();
+        }
+    }
+    if !toml.is_empty() {
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    }
+    let mut m = opened_as_the_app(root, dir.join("export"));
+    idle(&mut m);
+    m
+}
+
+/// A folder with `files` (a diffuse for `<base>.png`, flat normals for `_n` and `_cnr`, grey ramps for the rest) and
+/// `toml` as its `sdc.toml`, opened with high-confidence suggestions accepted.
+pub fn flat_fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
+    for f in files {
+        let p = dir.join(f);
+        if f.ends_with("_n.png") || f.ends_with("_cnr.png") {
+            ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 255]))
+                .save(p)
+                .unwrap();
+        } else if !f.contains('_') {
+            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
+                .save(p)
+                .unwrap();
+        } else {
+            ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
+                .save(p)
+                .unwrap();
+        }
+    }
+    if !toml.is_empty() {
+        std::fs::write(dir.join("sdc.toml"), toml).unwrap();
+    }
+    let settings = GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.open_folder(dir.to_path_buf());
+    idle(&mut m);
+    m
+}
 
 pub fn instant_tips(ctx: &eframe::egui::Context) {
     ctx.global_style_mut(|s| {

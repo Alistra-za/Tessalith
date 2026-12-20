@@ -1,7 +1,7 @@
 //! Note HF9: Export set, Export group, Export N sets and Exclude from export. A scoped export writes the chosen sets
 //! and the sets they borrow from; an excluded group's sets are left out of a whole export. Files of sets outside the
 //! run stay as they are on disk, and their per-set JSON and PGPatcher entries stay while their files exist.
-mod support;
+use crate::support;
 use engine::config::Target;
 use engine::presets::AlsoTarget;
 use image::{ImageBuffer, Rgb, Rgba};
@@ -16,13 +16,8 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use support::idle_long;
 use support::*;
-
-const WAIT: Duration = Duration::from_secs(120);
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(WAIT), "the model did not settle");
-}
 
 /// `support::project_with`: sets `ready` and a set per `warn` with an undecided alpha, opened as the app opens it.
 fn plain(dir: &Path, ready: &[&str], warn: &[&str]) -> AppModel {
@@ -45,7 +40,7 @@ fn pbr_with(dir: &Path, iron_rmaos: bool) -> AppModel {
         }
     }
     let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -83,7 +78,7 @@ fn share(m: &mut AppModel, item: &str, to: &str) {
         m.drop_replace(item, to, DropChoice::Share, kind, &existing)
             .unwrap();
     }
-    idle(m);
+    idle_long(m);
 }
 
 /// Through Review when it opens, as a user would, then wait for the export.
@@ -91,7 +86,7 @@ fn finish(m: &mut AppModel) {
     if m.review.is_some() {
         m.export_from_review();
     }
-    idle(m);
+    idle_long(m);
 }
 
 fn export_sets(m: &mut AppModel, ids: &[&str], label: &str) {
@@ -101,9 +96,9 @@ fn export_sets(m: &mut AppModel, ids: &[&str], label: &str) {
 }
 
 fn whole(m: &mut AppModel) {
-    idle(m);
+    idle_long(m);
     export_through(m);
-    idle(m);
+    idle_long(m);
 }
 
 fn out(m: &AppModel, rel: &str) -> PathBuf {
@@ -151,7 +146,7 @@ fn removing_a_borrow_in_review_leaves_the_previous_host_out_of_export() {
     assert!(m.export_scope().unwrap().keys.contains(&host));
     m.set_slot_command("g/u", 2, sdc_gui::model::sets::SlotCommand::FromSet)
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!m.export_scope().unwrap().keys.contains(&host));
     finish(&mut m);
     assert!(out(&m, "textures/g/u.dds").is_file(), "{}", notes(&m));
@@ -202,7 +197,7 @@ fn a_clean_scoped_export_opens_its_review_and_writes_from_there() {
     assert!(m.export.running.is_none() && !m.export_queued());
     assert!(!out(&m, "textures/g/a.dds").exists());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(out(&m, "textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(!out(&m, "textures/g/b.dds").exists());
 }
@@ -251,7 +246,7 @@ fn others_problems_do_not_block() {
         m.review_gate()
     );
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(out(&m, "textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(!out(&m, "textures/g/w.dds").exists());
 }
@@ -411,7 +406,7 @@ fn a_hand_edited_json_is_kept_and_listed() {
     m.export_sets(k, "Export set pbr/arm/steel".into());
     assert!(m.review.is_some());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{}", m.status_line);
     assert!(std::fs::read_to_string(&p).unwrap().contains("edited"));
     let listed: Vec<_> = m
@@ -445,7 +440,7 @@ fn per_set_files_only_for_the_run_cs_pbr_and_xpmf() {
         .as_mut()
         .unwrap()
         .set_xpmf(ROCK, json!({"shelterFade": 40}).as_object().cloned());
-    idle(&mut m);
+    idle_long(&mut m);
     let txst = out(&m, "PBRTextureSets/LandscapeRock01.json");
     let xpmf = m
         .output_root()
@@ -474,7 +469,7 @@ fn per_set_files_only_for_the_run_cs_pbr_and_xpmf() {
         "landscape/leaf.png",
         Answer::Alpha(engine::config::AlphaPolicy::Cutout),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     export_sets(&mut m, &[LEAF], "Export set landscape/leaf");
     assert!(!txst.exists(), "{}", notes(&m));
     assert!(!xpmf.exists(), "{}", notes(&m));
@@ -510,14 +505,14 @@ fn per_set_files_only_for_the_run_complex_material() {
     );
     m.accept = engine::policy::AcceptSuggestions::High;
     m.open_folder(d.path().join("src"));
-    idle(&mut m);
+    idle_long(&mut m);
     choose_export(&mut m, d.path().join("export"));
     assert_eq!(m.target, Target::Cs);
     for id in ["m/iron", "m/axe"] {
         m.set_cm_export(id, true);
         m.set_cm_value(id, "glossiness", Some(json!(80)));
     }
-    idle(&mut m);
+    idle_long(&mut m);
     let k = keys(&m, &["m/iron", "m/w"]);
     m.export_sets(k, "Export 2 sets".into());
     assert!(m.review.is_some(), "w's question opens Review");
@@ -549,7 +544,7 @@ fn per_set_files_only_for_the_run_cs_skin() {
     for id in [&a, &b] {
         m.set_skin_value(id, "Roughness", Some(json!(0.6)));
     }
-    idle(&mut m);
+    idle_long(&mut m);
     let k = keys(&m, &[&a, &w]);
     m.export_sets(k, "Export 2 sets".into());
     assert!(m.review.is_some(), "w's question opens Review");
@@ -579,7 +574,7 @@ fn no_orphan_notes_on_a_partial_or_excluding_run() {
     );
     // Two is no longer bound: a whole export would report it.
     m.set_cs_edids(ROCK, Kind::Txst, &["One".into()]);
-    idle(&mut m);
+    idle_long(&mut m);
     let orphan = |m: &AppModel| notes(m).contains("no set binds this EDID");
     export_sets(&mut m, &[ROCK], "Export set landscape/rock01");
     assert!(!orphan(&m), "scoped: {}", notes(&m));
@@ -619,7 +614,7 @@ fn also_project(d: &Path) -> AppModel {
     px(&t.join("clutter/cup_n.png"), [128, 128, 255, 255]);
     let mut m = opened_as_the_app(d.join("mods/Mod"), d.join("out"));
     m.set_also_tick(AlsoTarget::Vanilla, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on());
     m
 }
@@ -643,7 +638,7 @@ fn also_does_not_run_on_a_scoped_export() {
         m.review_button_text()
     );
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let [p, v, _] = m.also_folders();
     assert!(
         p.join("textures/clutter/cup.dds").is_file(),
@@ -698,7 +693,7 @@ fn an_excluded_grass_set_gives_also_no_grass() {
     let mut m = also_project(d.path());
     let steel = id_ending(&m, "arm/steel");
     m.set_shader(&steel, Some(engine::shader::Shader::PbrGrass));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_grass());
     group(&mut m, "Grass", &[&steel]);
     m.set_group_excluded("Grass", true).unwrap();
@@ -742,7 +737,7 @@ fn a_dropped_queued_export_ends_the_scope() {
     assert!(m.export_queued(), "waits for the read");
     assert!(m.export_scope().is_some());
     m.dialog = Some(sdc_gui::model::Dialog::Error("x".into()));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.status_line.starts_with("Export not started"),
         "{}",
@@ -751,7 +746,7 @@ fn a_dropped_queued_export_ends_the_scope() {
     // An open dialog may park a scoped export, so the scope waits for its answer.
     assert!(m.export_scope().is_some(), "kept while the dialog is open");
     m.dialog = None;
-    idle(&mut m);
+    idle_long(&mut m);
     // The Review that queued the export is still open, so it keeps its scope until it closes.
     assert!(m.export_scope().is_some(), "Review keeps its scope");
     m.close_review();
@@ -774,7 +769,7 @@ fn a_queued_scoped_export_writes_only_its_set() {
         m.review.is_some() && !m.export_queued(),
         "3c-25: the scoped Review opens at once, nothing queues"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     // E3 (3c-20): the landed plan opens the scoped Review and writes nothing; Review's Export then writes only the
     // scope.
     assert!(m.review.is_some(), "a different count opens Review");
@@ -784,7 +779,7 @@ fn a_queued_scoped_export_writes_only_its_set() {
         Some("Export set g/a")
     );
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(out(&m, "textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(
         !out(&m, "textures/g/b.dds").exists(),
@@ -815,7 +810,7 @@ fn a_queued_scoped_export_that_covers_the_whole_project_still_opens_its_review()
             m.review.is_some() && !m.export_queued(),
             "via_group={via_group}: the scoped Review opens at once (3c-25)"
         );
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(
             m.writes_without_review(),
             "guard: the landed plan is clean under the scope, and its count is the project's"
@@ -852,10 +847,10 @@ fn a_scoped_click_during_a_plan_opens_its_review_at_once() {
         !m.export_queued(),
         "Review's Export during the plan queues nothing"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!out(&m, "textures/g/a.dds").exists());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(out(&m, "textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(!out(&m, "textures/g/b.dds").exists());
 }
@@ -868,7 +863,7 @@ fn export_set_is_off_for_a_set_with_no_files() {
     let d = tempfile::tempdir().unwrap();
     let mut m = plain(d.path(), &["a"], &[]);
     m.edit_docs("New set", None, true, |_, s| s.create_set("g/ghost"));
-    idle(&mut m);
+    idle_long(&mut m);
     let ghost = set_views(&m)
         .into_iter()
         .find(|v| v.id == "g/ghost")
@@ -931,7 +926,7 @@ fn export_sets_is_off_while_an_export_runs() {
         m.export_scope().is_none(),
         "no scope under a running export"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(out(&m, "textures/g/b.dds").is_file(), "{}", notes(&m));
 }
 
@@ -973,7 +968,7 @@ fn the_scope_keys_the_texture_counts_and_lists() {
     let before = (m.filter_counts().needs_decision, m.visible_items().len());
     // The first ask starts the size reads; once they land the folder total has every estimate.
     m.folder_size();
-    idle(&mut m);
+    idle_long(&mut m);
     let size = m.folder_size();
     assert_eq!(size.1, 0, "every estimate is in");
     assert_eq!(before.0, 2);
@@ -1064,21 +1059,21 @@ fn export_set_survives_choosing_the_folder_from_review() {
     }
     let mut m = AppModel::new(GuiSettings::default(), None, session());
     m.open_folder(d.path().join("textures"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export_folder_chosen().is_none());
     let k = keys(&m, &["g/a"]);
     m.export_sets(k, "Export set g/a".into());
     assert!(m.review.is_some() && m.export_scope().is_some());
     let export = d.path().join("export");
     m.set_export_folder(export.clone());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.export_scope().map(|s| s.keys.clone()),
         Some(keys(&m, &["g/a"]))
     );
     assert_eq!(m.export_files(), 2);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(export.join("textures/g/a.dds").is_file(), "{}", notes(&m));
     assert!(export.join("textures/g/a_n.dds").is_file());
     assert!(!export.join("textures/g/b.dds").exists());
@@ -1094,14 +1089,14 @@ fn export_set_survives_a_folder_change_while_review_is_open() {
     assert!(m.review.is_some());
     let export2 = d.path().join("export2");
     m.set_export_folder(export2.clone());
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(
         "g/w.png",
         Answer::Alpha(engine::config::AlphaPolicy::Cutout),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(export2.join("textures/g/w.dds").is_file(), "{}", notes(&m));
     assert!(!export2.join("textures/g/a.dds").exists());
 }
@@ -1118,14 +1113,14 @@ fn a_scoped_set_gone_after_the_folder_change_does_not_stop_the_others() {
     }
     let export2 = d.path().join("export2");
     m.set_export_folder(export2.clone());
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(
         "g/w.png",
         Answer::Alpha(engine::config::AlphaPolicy::Cutout),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(export2.join("textures/g/w.dds").is_file(), "{}", notes(&m));
     assert!(!export2.join("textures/g/x.dds").exists());
     assert!(m.dialog.is_none(), "{:?}", m.dialog);
@@ -1140,7 +1135,7 @@ fn scoped_cup_export(m: &mut AppModel) {
     // E3: a scoped export opens its Review; Review's Export runs the same guards (`export_stopped`).
     assert!(m.review.is_some(), "a scoped export opens Review");
     m.export_from_review();
-    idle(m);
+    idle_long(m);
 }
 
 #[test]
@@ -1148,7 +1143,7 @@ fn a_scoped_export_with_a_tick_checks_the_pbr_folder_it_writes() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
     m.set_export_folder(d.path().join("mods"));
-    idle(&mut m);
+    idle_long(&mut m);
     scoped_cup_export(&mut m);
     assert!(m.dialog.is_none(), "{:?}", m.dialog);
     let pbr = d.path().join("mods/Mod PBR");
@@ -1166,9 +1161,9 @@ fn a_scoped_export_with_a_tick_never_writes_into_the_source_mod() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
     m.set_also_location(&d.path().join("mods"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_also_settings(|c| c.names.pbr = Some("Mod".into()));
-    idle(&mut m);
+    idle_long(&mut m);
     scoped_cup_export(&mut m);
     let cup = d.path().join("mods/Mod/textures/clutter/cup.dds");
     assert!(
@@ -1202,12 +1197,12 @@ fn guard_project(dir: &Path) -> AppModel {
     for n in ["arch/stone_n.png", "arch/iron_n.png"] {
         m.decide(n, Answer::Green(GreenConvention::Directx));
     }
-    idle(&mut m);
+    idle_long(&mut m);
     m.edit_docs("chain", None, true, |_, s| {
         s.set_borrow("arch/leaf", 4, Some("arch/stone"));
         s.set_borrow("arch/stone", 4, Some("arch/wall"));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     m.add_cs_block("arch/iron", CsKind::Txst);
     m.set_cs_statics("arch/iron", Statics::Never);
     m.set_json_value(
@@ -1215,7 +1210,7 @@ fn guard_project(dir: &Path) -> AppModel {
         "slot5",
         Some(json!(r"textures\cubemaps\shiny_e.dds")),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -1271,7 +1266,7 @@ fn with_no_link_and_no_clear_export_blocks_and_writes_what_it_did() {
     assert_eq!(blocks, GUARD_BLOCKS);
     group(&mut m, "Clash", &["arch/lacq"]);
     m.set_group_excluded("Clash", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         sdc_gui::model::pbr_export::export_blocks(&m).is_empty(),
         "{:?}",
@@ -1302,7 +1297,7 @@ fn no_command_project(dir: &Path) -> AppModel {
         ],
     );
     m.decide("arch/stone_n.png", Answer::Green(GreenConvention::Directx));
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -1362,7 +1357,7 @@ fn with_no_slot_command_an_excluded_set_is_written_as_main_writes_it() {
     whole(&mut m);
     m.decide("arch/lacq_f.png", Answer::Subtype(Subtype::PbrFuzz));
     m.set_json_value("arch/stone", "emissive", Some(json!(true)));
-    idle(&mut m);
+    idle_long(&mut m);
     let blocks = |m: &AppModel| -> Vec<String> {
         sdc_gui::model::pbr_export::export_blocks(m)
             .iter()
@@ -1379,7 +1374,7 @@ fn with_no_slot_command_an_excluded_set_is_written_as_main_writes_it() {
     );
     group(&mut m, "Bad", &["arch/lacq", "arch/stone"]);
     m.set_group_excluded("Bad", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(blocks(&m).is_empty(), "{:?}", blocks(&m));
     whole(&mut m);
     assert_eq!(pgp_text(&m), NO_COMMAND_JSON, "{}", notes(&m));
@@ -1416,7 +1411,7 @@ fn leaf_takes_stone(m: &mut AppModel, by_link: bool) {
             s.set_borrow("arch/leaf", 4, Some("arch/stone"))
         });
     }
-    idle(m);
+    idle_long(m);
 }
 
 /// Every file under `root`, as `/`-separated paths relative to it, sorted. An unreadable folder or entry fails the
@@ -1472,7 +1467,7 @@ fn a_scoped_export_treats_a_linked_lender_as_a_borrowed_one() {
         m.export_sets(keys(&m, &["arch/leaf"]), "Export set arch/leaf".into());
         let n = m.export_files();
         assert!(n < whole);
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(m.header_answer().files, whole);
         let writes = m.review_writes();
         let dds: Vec<_> = writes
@@ -1485,7 +1480,7 @@ fn a_scoped_export_treats_a_linked_lender_as_a_borrowed_one() {
         assert!(!dds.iter().any(|o| o.path.ends_with("arch/wall_p.dds")));
         m.export_from_review();
         assert_eq!(m.export.progress(), (0, n));
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(m.export.progress(), (n, n));
         assert_eq!(m.export.result.as_ref().unwrap().primary.written, n);
         what_the_run_left(&m)
@@ -1504,7 +1499,7 @@ fn linking_a_lender_in_open_scoped_review_refreshes_the_preview() {
     let d = tempfile::tempdir().unwrap();
     let mut m = lender_project(d.path());
     m.export_sets(keys(&m, &["arch/leaf"]), "Export set arch/leaf".into());
-    idle(&mut m);
+    idle_long(&mut m);
     let lender = |m: &AppModel| {
         m.review_writes()
             .outputs
@@ -1552,7 +1547,7 @@ fn excluded_unicode_lender(by_link: bool) {
     let d = tempfile::tempdir().unwrap();
     let mut m = lender_project(d.path());
     m.set_json_value("arch/stone", "rename", Some(json!(r"textures\İ\stone")));
-    idle(&mut m);
+    idle_long(&mut m);
     leaf_takes_stone(&mut m, by_link);
     whole(&mut m);
     let slot = what_the_run_left(&m).1.unwrap()["slot4"]
@@ -1632,7 +1627,7 @@ fn an_entry_left_out_of_the_run_is_held_when_its_own_checks_refuse_it() {
     m.set_json_value("arch/leaf", "slot4", Some(json!("")));
     group(&mut m, "Leaf", &["arch/leaf"]);
     m.set_group_excluded("Leaf", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         sdc_gui::model::pbr_export::export_blocks(&m).is_empty(),
         "an entry outside the run blocks nothing: {:?}",

@@ -1,17 +1,13 @@
 //! The JSON hashes are recorded at write time in `<project root>/_sdc/generated.json` (Note FC11). The stale-outputs
 //! list these tests once shared a file with is gone (Note FM).
-mod support;
+use crate::support;
 use sdc_gui::model::review::{DiskState, JsonKind};
 use sdc_gui::model::AppModel;
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
-const WAIT: Duration = Duration::from_secs(120);
 const ROCK_SET: &str = "landscape/rock01";
 
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(WAIT), "the model did not settle");
-}
 /// Task 13: an export whose hash record meets a sidecar that is not JSON keeps the file and lists it as a `Sidecar`
 /// row with the hashes it still has to record; Overwrite from the row writes valid JSON holding them, and the list
 /// is not stale afterwards. Catches a write that replaces the unreadable file, and a row that drops its pending hashes.
@@ -21,12 +17,12 @@ fn a_malformed_sidecar_is_listed_and_overwritten_from_its_row() {
     use sdc_gui::model::export::RowKind;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
     std::fs::create_dir_all(side.parent().unwrap()).unwrap();
     std::fs::write(&side, b"{not json").unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "kept");
     let rows: Vec<_> = m
@@ -101,10 +97,10 @@ fn a_cs_pbr_record_the_sidecar_missed_is_retried_by_the_next_export() {
     let mut m = pbr_opened_plain(d.path());
     m.add_cs_block(ROCK_SET, Kind::Txst);
     m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
-    idle(&mut m);
+    idle_long(&mut m);
     let blocker = block_sidecar(&m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let json = m
         .export_root()
         .join("PBRTextureSets")
@@ -118,7 +114,7 @@ fn a_cs_pbr_record_the_sidecar_missed_is_retried_by_the_next_export() {
     );
     std::fs::remove_file(&blocker).unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         sdc_gui::model::history::sha256_of(&json).as_ref(),
         Some(&sha),
@@ -140,7 +136,7 @@ fn a_pgpatcher_record_the_sidecar_missed_is_retried_by_the_next_export() {
     let mut m = pbr_opened_plain(d.path());
     let blocker = block_sidecar(&m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let json = pgp_json_path(&m);
     let sha = sdc_gui::model::history::sha256_of(&json).expect("the PGPatcher JSON is written");
     let key = sdc_gui::model::history::record_key(&json);
@@ -151,7 +147,7 @@ fn a_pgpatcher_record_the_sidecar_missed_is_retried_by_the_next_export() {
     );
     std::fs::remove_file(&blocker).unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         sidecar_record(&m, "pgp_json_sha256", &json),
         Some(sha),
@@ -167,7 +163,7 @@ fn a_copy_record_the_sidecar_missed_is_retried_by_the_next_export() {
     let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
     let blocker = block_sidecar(&m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let sha = sdc_gui::model::history::sha256_of(&copy).expect("the copy is written");
     let key = sdc_gui::model::history::record_key(&copy);
     assert_eq!(
@@ -177,7 +173,7 @@ fn a_copy_record_the_sidecar_missed_is_retried_by_the_next_export() {
     );
     std::fs::remove_file(&blocker).unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         sidecar_record(&m, "copy_sha256", &copy),
         Some(sha),
@@ -227,7 +223,7 @@ fn an_export_does_not_restore_a_legacy_copy_key_another_instance_removed() {
         "guard: the other instance removed it"
     );
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         sidecar_record(&m, "copy_sha256", &copy).is_some(),
         "guard: the copy is recorded: {:?}",
@@ -253,7 +249,7 @@ fn a_stale_legacy_copy_spelling_never_grants_replacing_the_copy() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let exact = record_key(&copy);
     let new = sha256_of(&copy).expect("the copy is written");
     assert_eq!(
@@ -277,7 +273,7 @@ fn a_stale_legacy_copy_spelling_never_grants_replacing_the_copy() {
         .record_table(HashTable::Copy, &both, &BTreeSet::new())
         .unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         std::fs::read(&copy).unwrap(),
         old,
@@ -299,14 +295,14 @@ fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
     let mut m = pbr_opened_chosen_decided(d.path());
     m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr));
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
     std::fs::create_dir_all(side.parent().unwrap()).unwrap();
     std::fs::write(&side, b"{not json").unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "guard: kept");
     for r in &mut m.export.not_written {
         r.selected = matches!(r.kind, RowKind::Sidecar { .. });
@@ -325,17 +321,17 @@ fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
     m.add_cs_block(ROCK_SET, Kind::Txst);
     m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.header_export_clicked();
     assert!(m.review.is_some(), "guard: Review is open");
-    idle(&mut m);
+    idle_long(&mut m);
     let listed = m
         .review_writes()
         .also_updated
         .iter()
         .any(|e| e.hover == HOVER_GENERATED && e.path == side);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let json = m
         .export_root()
         .join("PBRTextureSets")
@@ -361,7 +357,7 @@ fn cs_project(dir: &std::path::Path) -> AppModel {
     m.add_cs_block(ROCK_SET, Kind::Txst);
     m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -385,7 +381,7 @@ fn review_and_export(m: &mut AppModel) -> (bool, bool) {
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
     m.header_export_clicked();
     assert!(m.review.is_some(), "guard: Review is open");
-    idle(m);
+    idle_long(m);
     let definite = m
         .review_writes()
         .also_updated
@@ -393,7 +389,7 @@ fn review_and_export(m: &mut AppModel) -> (bool, bool) {
         .any(|e| e.hover == HOVER_GENERATED && e.path == side && !e.marked);
     let before = std::fs::read(&side).ok();
     m.export_from_review();
-    idle(m);
+    idle_long(m);
     (definite, std::fs::read(&side).ok() != before)
 }
 
@@ -408,22 +404,22 @@ fn a_failed_repair_of_approved_malformed_bytes_keeps_the_refusal() {
     let d = tempfile::tempdir().unwrap();
     let mut m = cs_project(d.path());
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
     let bad = b"{not json".to_vec();
     std::fs::write(&side, &bad).unwrap();
     // The CS PBR and PGPatcher records are refused: one row approving the malformed bytes.
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     select_sidecar_rows(&mut m);
     // A valid file again, and an export without the CS PBR JSON: its write clears the flag and settles only the
     // PGPatcher path, so the carried row keeps the CS PBR record and its approval of the malformed bytes.
     std::fs::write(&side, b"{}").unwrap();
     m.remove_cs_block(ROCK_SET, Kind::Txst);
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         sidecar_record(&m, "pgp_json_sha256", &pgp_json_path(&m)).is_some(),
         "guard: the export wrote the sidecar: {:?}",
@@ -441,7 +437,7 @@ fn a_failed_repair_of_approved_malformed_bytes_keeps_the_refusal() {
     m.add_cs_block(ROCK_SET, Kind::Txst);
     m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let (definite, changed) = review_and_export(&mut m);
     std::fs::set_permissions(&side, writable).unwrap();
     assert_eq!(ran, Ok(()), "guard: the Overwrite ran");
@@ -463,9 +459,9 @@ fn an_overwrite_refused_as_changed_adopts_the_valid_sidecar_it_read() {
     std::fs::create_dir_all(side.parent().unwrap()).unwrap();
     std::fs::write(&side, b"{not json").unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let (approved, pending) = select_sidecar_rows(&mut m);
     let mut other = SetsDoc::open(side.parent().unwrap().parent().unwrap());
     assert!(
@@ -501,7 +497,7 @@ fn json_hash_survives_a_discard() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let json = pgp_json_path(&m);
     assert!(json.is_file());
     // BD2: the hash record lived only in the unsaved document; strip it from sdc-project.toml, which is what a
@@ -516,7 +512,7 @@ fn json_hash_survives_a_discard() {
     std::fs::write(&toml, stripped).unwrap();
     let state = |m: &mut AppModel| {
         m.reload_documents();
-        idle(m);
+        idle_long(m);
         assert!(
             !m.sets_doc.as_ref().unwrap().is_dirty(),
             "reconciling the sidecar on open does not dirty the document"
@@ -547,9 +543,9 @@ fn json_hash_survives_a_discard() {
 fn the_sidecar_wins_and_reconcile_is_quiet() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let root = d.path().join("textures");
     let toml = root.join("sdc-project.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
@@ -565,7 +561,7 @@ fn the_sidecar_wins_and_reconcile_is_quiet() {
     )
     .unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let doc = m.sets_doc.as_ref().unwrap();
     assert_eq!(
         doc.cs_pbr_shas().get("a.json").map(String::as_str),
@@ -573,7 +569,7 @@ fn the_sidecar_wins_and_reconcile_is_quiet() {
     );
     assert!(!doc.is_dirty(), "open reconciles quietly");
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         !m.sets_doc.as_ref().unwrap().is_dirty(),
         "Discard leaves a clean document"
@@ -584,7 +580,7 @@ fn the_sidecar_wins_and_reconcile_is_quiet() {
     m.sets_doc.as_mut().unwrap().set_order(&order);
     assert!(m.sets_doc.as_ref().unwrap().is_dirty());
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let saved = std::fs::read_to_string(&toml).unwrap();
     assert!(
         saved.contains("\"side\"") && !saved.contains("\"hand\""),
@@ -594,7 +590,7 @@ fn the_sidecar_wins_and_reconcile_is_quiet() {
     // A files-only Save must also persist a quiet sidecar difference.
     std::fs::write(&toml, saved.replace("\"side\"", "\"hand\"")).unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_alpha("landscape/rock01.png", engine::config::AlphaPolicy::Blend);
     assert!(!m.sets_doc.as_ref().unwrap().is_dirty());
     m.save().unwrap();

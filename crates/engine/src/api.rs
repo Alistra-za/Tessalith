@@ -3826,7 +3826,7 @@ impl Engine {
                     c.job
                         .sources
                         .iter()
-                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone(), PathBuf::new())),
+                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                 );
                 cancelled.push(path);
                 continue;
@@ -3844,7 +3844,7 @@ impl Engine {
                         c.job
                             .sources
                             .iter()
-                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone(), PathBuf::new())),
+                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                     );
                     failed.push(FailedFile {
                         path,
@@ -3860,7 +3860,7 @@ impl Engine {
         let lost: Vec<_> = packed
             .lost
             .iter()
-            .filter_map(|(s, k, p, _)| {
+            .filter_map(|(s, k, p)| {
                 let f = files.iter().find(|f| f.path == *p)?;
                 Some((s.clone(), *k, p.clone(), f.output.clone()))
             })
@@ -5888,7 +5888,10 @@ fn check_up_front(
     // Spec §8: an unsupported setting for the whole batch exits 2 before work starts.
     for o in req.overrides.iter().filter(|o| o.scope == Scope::All) {
         let bad = match o.field.as_str() {
-            "format" => o.value == "bc6h_uf16" && target != Target::Cs,
+            "format" => {
+                target != Target::Cs
+                    && serde_json::from_value::<Format>(o.value.clone()).is_ok_and(Format::is_hdr)
+            }
             "color.tag" => o.value == "srgb" && target != Target::Cs,
             "subtype" => serde_json::from_value::<Subtype>(o.value.clone())
                 .is_ok_and(|st| !matches!(availability(target, st), Availability::Available)),
@@ -6145,35 +6148,15 @@ mod tests {
     fn png_job(dir: &Path, name: &str, (w, h): (u32, u32), subtype: Subtype) -> ResolvedJob {
         let input = dir.join(name);
         image::RgbImage::new(w, h).save(&input).unwrap();
-        ResolvedJob {
+        ResolvedJob::ready_job(
             input,
-            output: dir.join("out.dds"),
-            game_path: "a".into(),
-            set_key: "x/a".into(),
-            profile: PresetRegistry::builtin()
+            dir.join("out.dds"),
+            "a",
+            "x/a",
+            PresetRegistry::builtin()
                 .unwrap()
                 .base_profile(Target::Cs, subtype),
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        }
+        )
     }
 
     fn job_bytes(job: &ResolvedJob) -> u64 {
@@ -6418,35 +6401,15 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let png = d.path().join("a.png");
         image::GrayImage::new(48, 40).save(&png).unwrap();
-        let mut job = ResolvedJob {
-            input: png,
-            output: d.path().join("a.dds"),
-            game_path: "a".into(),
-            set_key: "x/a".into(),
-            profile: PresetRegistry::builtin()
+        let mut job = ResolvedJob::ready_job(
+            png,
+            d.path().join("a.dds"),
+            "a",
+            "x/a",
+            PresetRegistry::builtin()
                 .unwrap()
                 .base_profile(Target::Cs, Subtype::Diffuse),
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        };
+        );
         let texels = 48 * 40;
         // `mips.levels = "none"` keeps the 48x40 size (Note FM29).
         let full = std::mem::replace(
@@ -8689,33 +8652,13 @@ mod tests {
         let src = d.path().join("rock.png");
         std::fs::write(&src, b"source bytes").unwrap();
         let reg = PresetRegistry::builtin().unwrap();
-        let job0 = ResolvedJob {
-            input: src.clone(),
-            output: d.path().join("rock.dds"),
-            game_path: "rock".into(),
-            set_key: "x/rock".into(),
-            profile: reg.base_profile(Target::Cs, Subtype::Diffuse),
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        };
+        let job0 = ResolvedJob::ready_job(
+            src.clone(),
+            d.path().join("rock.dds"),
+            "rock",
+            "x/rock",
+            reg.base_profile(Target::Cs, Subtype::Diffuse),
+        );
         assert_eq!(job0.profile.format, Format::Bc7);
         std::fs::write(&job0.output, b"dds").unwrap();
         let enc = EncoderVersions::current(Bc7Route::Std);
@@ -9442,33 +9385,13 @@ mod tests {
             });
             lines.push_str(&line.to_string());
             lines.push('\n');
-            jobs.push(ResolvedJob {
-                input: src.clone(),
+            jobs.push(ResolvedJob::ready_job(
+                src.clone(),
                 output,
-                game_path: "rock".into(),
-                set_key: "x/rock".into(),
+                "rock",
+                "x/rock",
                 profile,
-                provenance: Default::default(),
-                suggestions: vec![],
-                warnings: vec![],
-                status: JobStatus::Ready,
-                suffix_alias: None,
-                source: None,
-                pack: None,
-                bake: None,
-                derive: None,
-                shader: None,
-                cube: None,
-                fill: None,
-                unknown_suffix: false,
-                format_from_preset: false,
-                bc1_alpha_before_storage: None,
-                read_by_non_pbr: false,
-                hdr_source: false,
-                opaque_alpha: false,
-                data_alpha: false,
-                offer: Default::default(),
-            });
+            ));
         }
         std::fs::create_dir_all(root.join("_sdc")).unwrap();
         std::fs::write(root.join("_sdc").join("manifest.jsonl"), lines).unwrap();
@@ -9697,33 +9620,13 @@ mod tests {
             });
             lines.push_str(&line.to_string());
             lines.push('\n');
-            jobs.push(ResolvedJob {
-                input: src.clone(),
+            jobs.push(ResolvedJob::ready_job(
+                src.clone(),
                 output,
-                game_path: "rock".into(),
-                set_key: "x/rock".into(),
+                "rock",
+                "x/rock",
                 profile,
-                provenance: Default::default(),
-                suggestions: vec![],
-                warnings: vec![],
-                status: JobStatus::Ready,
-                suffix_alias: None,
-                source: None,
-                pack: None,
-                bake: None,
-                derive: None,
-                shader: None,
-                cube: None,
-                fill: None,
-                unknown_suffix: false,
-                format_from_preset: false,
-                bc1_alpha_before_storage: None,
-                read_by_non_pbr: false,
-                hdr_source: false,
-                opaque_alpha: false,
-                data_alpha: false,
-                offer: Default::default(),
-            });
+            ));
         }
         std::fs::create_dir_all(root.join("_sdc")).unwrap();
         std::fs::write(root.join("_sdc").join("manifest.jsonl"), lines).unwrap();
@@ -9791,33 +9694,13 @@ mod tests {
         let mut profile = reg.base_profile(Target::Cs, Subtype::Diffuse);
         profile.format = format;
         profile.encoder.effort = job_effort;
-        let job = ResolvedJob {
-            input: src.clone(),
-            output: d.path().join("sky.dds"),
-            game_path: "sky".into(),
-            set_key: "x/sky".into(),
+        let job = ResolvedJob::ready_job(
+            src.clone(),
+            d.path().join("sky.dds"),
+            "sky",
+            "x/sky",
             profile,
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        };
+        );
         std::fs::write(&job.output, b"dds").unwrap();
         let mut was = job.profile.clone();
         was.encoder.effort = rec_effort;

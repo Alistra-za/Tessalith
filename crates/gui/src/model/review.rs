@@ -8,6 +8,7 @@ use super::{
     Continue, ExportPress, ItemStatus,
 };
 use engine::api::{CancelToken, PreviewVerdict};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -281,8 +282,10 @@ impl ReviewWrites {
 }
 
 /// What `AppModel::review_writes` reads besides the disk (see `writes_key`), as revisions and small values the model
-/// already holds (ruling 3c-49): a lookup compares them in place (`writes_key_is`) and builds nothing.
-pub(super) struct WritesKey {
+/// already holds (ruling 3c-49): a lookup builds one over borrows and compares it with the cached one, so a hit clones
+/// and allocates nothing.
+#[derive(PartialEq)]
+pub(super) struct WritesKey<'a> {
     currency: u64,
     items: u64,
     inputs: u64,
@@ -292,14 +295,14 @@ pub(super) struct WritesKey {
     project: u64,
     target: engine::config::Target,
     scan: super::cs_pbr::Stamp,
-    scan_db: Option<PathBuf>,
+    scan_db: Option<Cow<'a, Path>>,
     known: u64,
     target_mod: u64,
     scope: u64,
     /// The opened folder (the project name of the Also folders and the fallback export folder).
-    root: Option<PathBuf>,
+    root: Option<Cow<'a, Path>>,
     /// `gui.toml`'s export folder, used with no project document.
-    settings_export: Option<PathBuf>,
+    settings_export: Option<Cow<'a, Path>>,
     project_unsaved: bool,
     doc_dirty: bool,
     /// FS-C58: a read under the lock can see a link without moving `doc` (the empty map it leaves may be unchanged).
@@ -310,8 +313,20 @@ pub(super) struct WritesKey {
     evidence: u64,
 }
 
+impl WritesKey<'_> {
+    fn into_owned(self) -> WritesKey<'static> {
+        let own = |p: Option<Cow<'_, Path>>| p.map(|p| Cow::Owned(p.into_owned()));
+        WritesKey {
+            scan_db: own(self.scan_db),
+            root: own(self.root),
+            settings_export: own(self.settings_export),
+            ..self
+        }
+    }
+}
+
 pub(super) struct WritesCache {
-    key: WritesKey,
+    key: WritesKey<'static>,
     at: Instant,
     value: Arc<ReviewWrites>,
 }
@@ -650,14 +665,14 @@ impl AppModel {
         #[cfg(feature = "test-hooks")]
         let _probe = WritesProbe::on(&self.review_writes_probe);
         if let Some(c) = &*self.review_writes_cache.borrow() {
-            if c.at.elapsed() < REVIEW_JSON_TTL && self.writes_key_is(&c.key) {
+            if c.at.elapsed() < REVIEW_JSON_TTL && self.writes_key() == c.key {
                 return c.value.clone();
             }
         }
         #[cfg(feature = "test-hooks")]
         self.review_writes_builds
             .set(self.review_writes_builds.get() + 1);
-        let key = self.writes_key();
+        let key = self.writes_key().into_owned();
         let value = Arc::new(self.build_review_writes(&self.review_json_parts().1));
         *self.review_writes_cache.borrow_mut() = Some(WritesCache {
             key,
@@ -676,10 +691,11 @@ impl AppModel {
         }
     }
 
-    /// Everything `build_review_writes` reads besides the disk, built on a miss only. `output_root()` follows from
-    /// these: the Also ticks are `sdc.toml` text (`project`), the Also location and the export folder `sdc-project.toml`
-    /// text (`doc`), the folder names the opened folder (`root`) and, with no document, `gui.toml`'s folder.
-    fn writes_key(&self) -> WritesKey {
+    /// Everything `build_review_writes` reads besides the disk, over borrows (`into_owned` for the cache).
+    /// `output_root()` follows from these: the Also ticks are `sdc.toml` text (`project`), the Also location and the
+    /// export folder `sdc-project.toml` text (`doc`), the folder names the opened folder (`root`) and, with no
+    /// document, `gui.toml`'s folder.
+    fn writes_key(&self) -> WritesKey<'_> {
         WritesKey {
             currency: self.currency.revision,
             items: self.items_rev,
@@ -694,12 +710,12 @@ impl AppModel {
                 .map_or(0, crate::project::ProjectDoc::rev),
             target: self.target,
             scan: self.scan_stamp,
-            scan_db: self.scan_db.clone(),
+            scan_db: self.scan_db.as_deref().map(Cow::Borrowed),
             known: self.known_rev,
             target_mod: self.target_mod_rev,
             scope: self.view_scope_rev(),
-            root: self.root.clone(),
-            settings_export: self.settings.export_folder.clone(),
+            root: self.root.as_deref().map(Cow::Borrowed),
+            settings_export: self.settings.export_folder.as_deref().map(Cow::Borrowed),
             project_unsaved: self.pending_files_save().is_some(),
             doc_dirty: self.sets_doc.as_ref().is_some_and(|s| s.is_dirty()),
             side_link: self
@@ -710,41 +726,6 @@ impl AppModel {
             nif_rows: self.nif_rows_rev,
             evidence: self.evidence_rev,
         }
-    }
-
-    /// `writes_key() == *k`, compared field by field in place: no clone, no file query.
-    fn writes_key_is(&self, k: &WritesKey) -> bool {
-        k.currency == self.currency.revision
-            && k.items == self.items_rev
-            && k.inputs == self.inputs_rev
-            && k.doc
-                == self
-                    .sets_doc
-                    .as_ref()
-                    .map_or(0, crate::sets_doc::SetsDoc::rev)
-            && k.project
-                == self
-                    .project
-                    .as_ref()
-                    .map_or(0, crate::project::ProjectDoc::rev)
-            && k.target == self.target
-            && k.scan == self.scan_stamp
-            && k.scan_db == self.scan_db
-            && k.known == self.known_rev
-            && k.target_mod == self.target_mod_rev
-            && k.scope == self.view_scope_rev()
-            && k.root == self.root
-            && k.settings_export == self.settings.export_folder
-            && k.project_unsaved == self.pending_files_save().is_some()
-            && k.doc_dirty == self.sets_doc.as_ref().is_some_and(|s| s.is_dirty())
-            && k.side_link
-                == self
-                    .sets_doc
-                    .as_ref()
-                    .is_some_and(crate::sets_doc::SetsDoc::sidecar_is_link)
-            && k.reencode_all == self.reencode_all
-            && k.nif_rows == self.nif_rows_rev
-            && k.evidence == self.evidence_rev
     }
 
     /// Ruling 3c-50: a write decided only from what exists before the run (the documents, a destination and its recorded

@@ -1,6 +1,6 @@
 //! Note CF4-CF6: every set card shows its place in the full order, and "Move to…" moves a set by number or name,
 //! also while a Sets filter is on (owner decision a, b; R2, R3).
-mod support;
+use crate::support;
 use eframe::egui::{
     self,
     accesskit::{Role, Toggled},

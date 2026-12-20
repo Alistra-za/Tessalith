@@ -1,7 +1,7 @@
 //! v2 artist checks, Task 2 (DECISIONS Note CL): the GUI turns the engine's check stats into `CHK-*` warnings,
 //! lists the Warning-level ones as `Level::Check` Problems rows that never change "ready", and shows them on the set
 //! card's "ⓘ n" badge.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

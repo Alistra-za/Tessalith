@@ -1,24 +1,12 @@
 //! `sdc pack`: puts the `.dds` files under `textures\` of a folder into Skyrim SE BSAs (Note IK).
 use crate::args::PackArgs;
-use crate::cancel::on_interrupt;
+use crate::cancel::{install, FILES_NOTE};
 use engine::api::{CancelToken, EngineError};
 use std::fmt::Write as _;
 use std::io::IsTerminal;
-use std::sync::atomic::AtomicU32;
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Mutex, PoisonError};
 use std::time::Duration;
 use vfs::pack::{default_name, pack, Loose, LooseReason, PackError, PackOptions, DEFAULT_MAX_SIZE};
-
-macro_rules! out {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
-/// The note a helper thread prints after the first Ctrl-C (never the handler).
-const CANCELLING_NOTE: &str =
-    "cancelling: finishing the current files... (Ctrl-C again to exit immediately)";
 
 /// How often the file count is printed to a terminal.
 pub(crate) const PROGRESS_EVERY: Duration = Duration::from_secs(2);
@@ -52,34 +40,20 @@ pub(crate) fn report_every(
     }
 }
 
-/// Installs this command's Ctrl-C handler, with `cancel.rs`'s rules: the handler does no I/O, the first Ctrl-C sets
-/// the flag and wakes the thread that prints the note, a second one exits 3 at once.
-pub(crate) fn install_ctrlc(cancel: CancelToken) -> Result<(), ctrlc::Error> {
-    let (tx, rx) = mpsc::channel::<()>();
-    // Without the helper thread the note is simply not printed; cancelling still works.
-    let _ = std::thread::Builder::new()
-        .name("sdc-ctrlc-note".into())
-        .spawn(move || {
-            if rx.recv().is_ok() {
-                err!("{CANCELLING_NOTE}");
-            }
-        });
-    let seen = Arc::new(AtomicU32::new(0));
-    #[allow(
-        clippy::exit,
-        reason = "the second Ctrl-C ends the process at once, as in cancel.rs"
-    )]
-    let abort = |c| std::process::exit(c);
-    ctrlc::set_handler(move || {
-        on_interrupt(
-            &seen,
-            &cancel,
-            || {
-                // Never blocks (unbounded channel); an error only means the helper thread is gone.
-                let _ = tx.send(());
-            },
-            abort,
-        )
+/// Runs `work` and, when stderr is a terminal, prints `"<word> <done>/<total>"` every [`PROGRESS_EVERY`] from a timer
+/// thread. The count is printed by a timer, not by the callback: a command reports a file only after its whole batch is
+/// compressed, so a callback-driven line can stay silent for the slow part. `work` reports into the [`Counts`].
+pub(crate) fn with_progress<R>(word: &str, work: impl FnOnce(&Counts) -> R) -> R {
+    let counts = Counts::default();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        if std::io::stderr().is_terminal() {
+            let counts = &counts;
+            s.spawn(move || report_every(&stop_rx, PROGRESS_EVERY, word, counts, |l| err!("{l}")));
+        }
+        let r = work(&counts);
+        drop(stop_tx);
+        r
     })
 }
 
@@ -138,7 +112,7 @@ pub(crate) fn unstored_warning(loose: &[Loose]) -> Option<String> {
 /// error or a refusal before publishing; 3 an I/O or compress error, and the second Ctrl-C.
 pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
-    if let Err(e) = install_ctrlc(cancel.clone()) {
+    if let Err(e) = install(cancel.clone(), FILES_NOTE) {
         err!(
             "sdc: warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
@@ -151,23 +125,10 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
         keep_main_free: a.keep_main_bsa_free,
         loader_plugin: a.loader_plugin,
     };
-    let tty = std::io::stderr().is_terminal();
-    let counts = Counts::default();
-    let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    // The count is printed by a timer, not by Pack's per-file callback: Pack reports a file only after its whole
-    // batch is compressed, so a callback-driven line can stay silent for the slow part.
-    let result = std::thread::scope(|s| {
-        if tty {
-            let counts = &counts;
-            s.spawn(move || {
-                report_every(&stop_rx, PROGRESS_EVERY, "packing", counts, |l| err!("{l}"))
-            });
-        }
-        let r = pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
+    let result = with_progress("packing", |counts| {
+        pack(&opts, &|| cancel.is_cancelled(), &mut |p| {
             counts.set(p.files_done, p.files_total);
-        });
-        drop(stop_tx);
-        r
+        })
     });
     let rep = match result {
         Ok(r) => r,

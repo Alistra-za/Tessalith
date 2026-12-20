@@ -1,6 +1,6 @@
 //! The set's 3D view inside the whole Textures view (no GPU, no scan DB). AG78: the 2D | 3D switch swaps the
 //! centre pane in place; there is no side panel, and the 3D image stays inside the centre.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

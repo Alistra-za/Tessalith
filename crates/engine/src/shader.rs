@@ -2019,35 +2019,15 @@ mod tests {
     }
 
     fn rj(input: &str, set: &str, output: &str) -> crate::policy::ResolvedJob {
-        crate::policy::ResolvedJob {
-            input: input.into(),
-            output: output.into(),
-            game_path: input.into(),
-            set_key: set.into(),
-            profile: crate::presets::PresetRegistry::builtin()
+        crate::policy::ResolvedJob::ready_job(
+            input,
+            output,
+            input,
+            set,
+            crate::presets::PresetRegistry::builtin()
                 .unwrap()
                 .base_profile(Target::Cs, Subtype::Diffuse),
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: crate::policy::JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        }
+        )
     }
 
     /// One index per plan replaces a scan of every job per set: lookups by input and by set keep plan order.

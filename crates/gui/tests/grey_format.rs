@@ -2,7 +2,7 @@
 //! GUI. No picker offers another format, no GUI write lands one, and one already in the project or a preset resolves
 //! itself on the settled plan, with an Info row. More generally, a (format, tag) pair the type does not allow is never
 //! kept: an own pin is dropped so the type's default applies, else the best allowed format is pinned.
-mod support;
+use crate::support;
 use engine::config::{Category, ColorTag, Format, Subtype, Target};
 use engine::presets::PresetRegistry;
 use sdc_gui::model::bulk::BulkOp;
@@ -12,6 +12,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 
 const SK: &str = "landscape/body_sk.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
@@ -19,13 +20,6 @@ const GREY_OK: [(Format, ColorTag); 2] = [
     (Format::Bc4, ColorTag::Unorm),
     (Format::R8, ColorTag::Unorm),
 ];
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn grey_types() -> impl Iterator<Item = Subtype> {
     Subtype::ALL
@@ -140,6 +134,20 @@ fn the_bulk_format_row_names_a_current_format_it_does_not_offer() {
         .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
         .collect();
     assert_eq!(shown, ["BC7"]);
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    let list: Vec<String> = h
+        .query_all_by_label_contains(" bpp")
+        .map(|n| n.accesskit_node().label().unwrap().to_string())
+        .collect();
+    assert!(
+        list.iter().any(|l| l.starts_with("BC4")) && list.iter().any(|l| l.starts_with("R8")),
+        "the open list offers the grey formats: {list:?}"
+    );
+    assert!(
+        !list.iter().any(|l| l.starts_with("BC7")),
+        "the open list leaves the current BC7 out: {list:?}"
+    );
 }
 
 /// Both `[files]` and the type's layer give `body_sk.png` BC7, so its cleanup takes two rounds: clear, then pin.
@@ -183,7 +191,18 @@ fn a_reload_between_the_rounds_starts_the_cleanup_again() {
                 std::fs::write(&toml, &reread).unwrap();
                 assert_eq!(m.check_sources(), 1, "premise: the hand edit is seen");
             }
-            _ => m.resolve_external_change(DocKind::Project, false),
+            _ => {
+                let path = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+                let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+                text.push_str("# by another editor\n");
+                std::fs::write(&path, text).unwrap();
+                m.resolve_external_change(DocKind::Project, false);
+                let read = m.sets_doc.as_ref().unwrap().saved_text();
+                assert!(
+                    read.contains("# by another editor"),
+                    "the reload read the changed file"
+                );
+            }
         }
         let pinned = how != "sets document";
         assert_eq!(own(&m, SK, "format").is_some(), pinned, "premise: {how}");
@@ -216,7 +235,7 @@ fn every_grey_picker_lists_bc4_and_r8_only() {
     for t in [Target::Cs, Target::Vanilla] {
         for st in grey_types() {
             let p = reg.base_profile(t, st);
-            let engine = engine::policy::allowed_encodings_for(st, t, true);
+            let engine = engine::policy::allowed_encodings(st, t);
             let gui: Vec<_> = encoding_options(t, &p)
                 .into_iter()
                 .map(|(e, _)| e)
@@ -357,7 +376,7 @@ fn a_disallowed_pair_on_any_type_resolves_on_open() {
     let (st, f, t) = pair(&m, NORMAL);
     assert_eq!(st, Subtype::Normal);
     assert!(
-        engine::policy::allowed_encodings_for(st, m.target, false).contains(&(f, t)),
+        engine::policy::allowed_encodings(st, m.target).contains(&(f, t)),
         "{f:?} {t:?}"
     );
     assert_eq!(own(&m, NORMAL, "format"), None);

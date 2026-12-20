@@ -156,7 +156,7 @@ fn saving_is_atomic_and_keeps_an_unreadable_file_as_gui_toml_bad() {
     assert_eq!(leftovers.len(), 2, "no temporary file stays: {leftovers:?}");
 }
 
-mod support;
+use crate::support;
 
 /// Audit 2026-10-15 item 15: a field edited by hand while the app runs survives the app's next save; a field the
 /// app changed since its last write wins.

@@ -1,7 +1,7 @@
 //! `support::shown_containing` against the two cases it must tell apart on egui 0.37: a visible Label whose AccessKit
 //! name and hover text are both its full text (Tessalith's rule for a cut-short text), and an unnamed widget whose
 //! name egui copied from its hover text.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::{RenderState, RendererOptions};
 use engine::config::Format;

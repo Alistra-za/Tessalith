@@ -1,23 +1,16 @@
 //! F3a Task 8 (ledger R8): a per-slot lock keeps a set's slot as it is.
-mod support;
+use crate::support;
 use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkOp, Change};
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;
 use serde_json::json;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const SET: &str = "landscape/rock01";
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
 const ODD: &str = "landscape/odd.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn strings(k: &[&str]) -> Vec<String> {
     k.iter().map(|s| s.to_string()).collect()

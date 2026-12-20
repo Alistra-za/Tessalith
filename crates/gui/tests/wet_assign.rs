@@ -1,6 +1,6 @@
 //! Hostile UI review 2026-11-15, finding 6: "Assign…" on an Advanced skin set's empty Skin wet or Skin detail slot
 //! (slots 9 and 10) must be able to put a file there, as the other slots' Assign menus can.
-mod support;
+use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -13,19 +13,12 @@ use sdc_gui::model::sets::{set_views, SetView, SlotFill, SlotKind};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 
 fn colour(dir: &Path, name: &str) {
     ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
         .save(dir.join(name))
         .unwrap();
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn view(m: &AppModel, id: &str) -> SetView {

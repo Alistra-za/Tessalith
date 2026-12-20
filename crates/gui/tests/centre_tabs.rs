@@ -1,6 +1,6 @@
 //! Note FB7 (review C6, amendment F): Presets and the TruePBR JSON editor open as centre-column tabs, never as
 //! floating windows; Pop out moves a view to an OS window of its own and Dock brings it back.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
