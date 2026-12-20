@@ -401,6 +401,80 @@ fn a_failed_write_of_the_listing_is_exit_3() {
     );
 }
 
+/// A stdout whose reader is already gone: every write fails with a broken pipe, with no timing involved.
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
+}
+
+/// A closed pipe is the reader going away, not a failed write: the listing stops quietly and the exit stays 0.
+#[test]
+fn a_listing_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let o = common::sdc()
+        .args(["bsa", "list", &s(&a)])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn an_extract_summary_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4)
+    );
+}
+
+#[test]
+fn a_failed_write_of_the_extract_summary_is_exit_3_and_keeps_the_not_written_rows() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let mine = out.join("meshes").join("A.NIF");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, b"my own edit").unwrap();
+    // A read-only handle as stdout: every write to it fails.
+    let ro = std::fs::File::open(fx.put("ro.txt", b"x")).unwrap();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(ro)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("cannot write the summary"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert_eq!(std::fs::read(&mine).unwrap(), b"my own edit");
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4),
+        "the files are written before the summary"
+    );
+}
+
 #[test]
 fn not_written_rows_sort_by_path_before_the_reason() {
     let fx = Fx::new();

@@ -25,13 +25,13 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Meshes view: BA, BT, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB
 - GUI Preview and 3D: N, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB
-- GUI Archives: IL, IM, IN, IQ, IS, NS, NW, PB
+- GUI Archives: IL, IM, IN, IQ, IS, NS, NW, PB, PH
 - modscan: BE, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR
-- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ
+- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, PH
 - lz4f: IJ, LP
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG
-- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO
+- render3d: BT, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH
 - pgpsim: AU, CM, GE, IG, IO
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE
 
@@ -3478,3 +3478,9 @@ The owner on 2026-12-17: remove the levels production never uses. Production use
 ## Note PF - GUI test support compiled once (main team, 2026-12-19)
 
 - **PF1 `tests/support/mod.rs` is one module of the `it` binary (agent ruling, refactor sweep M01).** `it/main.rs` declares it with `#[path = "../support/mod.rs"] mod support;`, and a module of `it` that uses it says `use crate::support;` instead of its own `mod support;`, so the file is compiled once for the binary, not once per module. A `[[test]]` binary (`app_shell`, `nif_edit`, `ui_proof`, and the others in `Cargo.toml`) keeps its own `mod support;`, because each is a crate of its own. `it::no_it_module_changes_process_state` still scans `support/mod.rs`: it reads every `#[path = "../` line of `main.rs`, and this is one. The `clippy::duplicate_mod` allow stays for the files that declare the nif, esp or modscan fixture builder for themselves. Amends HU1, whose old wording ("each keeps its own `mod support;`") is in the archive. `support` also holds `idle` (60 s) and `idle_long` (120 s), the shared wait of the tests (M02); a failed wait names "model did not settle" in either.
+
+## Note PH - Refactor batch D in the NIF-team crates (main team, NIF session agreed 2026-12-19)
+
+- **PH1 Scope.** The NIF session agreed (2026-12-19) that the main team's refactor batch D edits `crates/vfs` and `crates/render3d` for these rows only, on `refactor/d-nif`; no behaviour, output byte or message changes. `vfs/src/pack.rs`: `CreateOptions` derives `Clone` and the GUI's `copy_options` is gone (M13). `render3d`: one `mesh::buffer` serves `mesh.rs` and `replay.rs` (M14); `CbWriter::set_u32_at` had no caller and is deleted (M15); `Scene::write` stays as it was (M16 was reverted after review); the floor and shadow tests share one bundled-CS renderer helper and one shader cache (M29). `nif`'s `as_u32` stays: a parked NIF branch uses it.
+- **PH2 Parity test.** `tests/frame.rs::resolved_fields_write_same_bytes_as_by_name` now also writes a lit, shadowed point light through the resolved path and pins the names `Scene::write` accepts (camera, light and static fields the layout has; never the point or material fields), so a later delegation of `write` to the resolved writers is checked against this reference.
+- **PH3 Cold caches.** `tests/common::shared_cache` is one shader cache for the tests that only draw, a folder under `CARGO_TARGET_TMPDIR` named for the test binary and reused across runs. A test that depends on a cold compile (`shadow.rs::a_shadow_flip_reaches_a_draw_whose_edit_is_still_compiling`: a disk hit skips `Pending`) makes its own tempdir.

@@ -938,25 +938,51 @@ fn status_pill(ui: &mut egui::Ui, model: &AppModel, flagged: &Flagged, v: &SetVi
         });
 }
 
+/// Every chip and dock of one card shares one action queue and one menu state, so a right-click on any of them sets the
+/// card's single `member_menu`.
+struct CardCtx<'a> {
+    model: &'a AppModel,
+    thumbs: &'a mut ThumbCache,
+    v: &'a SetView,
+    sel_items: &'a HashSet<String>,
+    acts: &'a mut Vec<Act>,
+    member_menu: &'a mut bool,
+}
+
+/// The six fields of a `CardCtx`, the shared ones with the context's own lifetime so a result may outlive the borrow.
+type CardParts<'a, 'b> = (
+    &'a AppModel,
+    &'a SetView,
+    &'a HashSet<String>,
+    &'b mut ThumbCache,
+    &'b mut Vec<Act>,
+    &'b mut bool,
+);
+
+impl<'a> CardCtx<'a> {
+    fn parts(&mut self) -> CardParts<'a, '_> {
+        (
+            self.model,
+            self.v,
+            self.sel_items,
+            &mut *self.thumbs,
+            &mut *self.acts,
+            &mut *self.member_menu,
+        )
+    }
+}
+
 /// A member's thumbnail, with the slot menu and an optional extra line on hover.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view, member key, slot kind and remove flag, the drag and note of one chip, the selection, and the act queue and menu flag it writes; they come from the card loop's own locals, so a struct would be built per chip only to be taken apart here"
-)]
 fn member_chip(
     ui: &mut egui::Ui,
-    model: &AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
+    cx: &mut CardCtx<'_>,
     mk: &str,
     kind: Option<SlotKind>,
     remove: bool,
     drag: ChipDrag<'_>,
     note: Option<&dyn Fn() -> String>,
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
 ) -> Option<egui::Response> {
+    let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
     let item = model.item(mk)?;
     let (locked, pgp) = chip_locks(v, kind);
     let r = member(ui, item, sel_items.contains(mk), locked, pgp, thumbs, note);
@@ -1210,22 +1236,14 @@ fn paint_helper(
 }
 
 /// Note JW7: a helper that has no dock gets a BADGE thumbnail in a BADGE_HIT square with no painted tag.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view, the helper's key and role, the selection, and the act queue and menu flag it writes; they come from the card loop's own locals, so a struct would be built per tile only to be taken apart here"
-)]
 fn helper_tile(
     ui: &mut egui::Ui,
-    model: &AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
+    cx: &mut CardCtx<'_>,
     mk: &str,
     role: &str,
     detail: Option<&str>,
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
 ) -> Option<egui::Response> {
+    let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
     let item = model.item(mk)?;
     let (hit, r) =
         ui.allocate_exact_size(egui::Vec2::splat(BADGE_HIT), egui::Sense::click_and_drag());
@@ -1398,21 +1416,12 @@ fn plan_dock<'a>(
 
 /// Note HP: clamps every dock hit rect of one card at once (they must not meet each other, a chip, a tile or the
 /// combo, nor leave the card), then draws the docks. Returns after the chips, so badges sit on top.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view, the dock plans with the fixed and card rects they are placed against, the selection, and the act queue and menu flag; they come from the card's own locals, so a struct would be built per card only to be taken apart here"
-)]
 fn draw_docks(
     ui: &mut egui::Ui,
-    model: &AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
+    cx: &mut CardCtx<'_>,
     plans: &[DockPlan],
     fixed: &[egui::Rect],
     card: egui::Rect,
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
 ) {
     let hits: Vec<(egui::Rect, usize)> = plans
         .iter()
@@ -1425,28 +1434,15 @@ fn draw_docks(
     let mut clamped = clamp_hits(&hits, fixed, card).into_iter();
     for p in plans {
         let hits: Vec<egui::Rect> = clamped.by_ref().take(p.cells.len()).collect();
-        draw_dock(ui, model, thumbs, v, p, &hits, sel_items, acts, member_menu);
+        draw_dock(ui, cx, p, &hits);
     }
 }
 
 /// Note HN: the helpers that fill one chip, drawn on its top corners. A badge is the helper's thumbnail with the
 /// member behaviours (JX1-JX3). `+K` lists the folded helpers.
 /// `hits` are the clamped hit rects of `plan.cells`, in order.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view, one dock plan with its hit rects, the selection, and the act queue and menu flag; they come from the card's own locals, so a struct would be built per dock only to be taken apart here"
-)]
-fn draw_dock(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
-    plan: &DockPlan,
-    hits: &[egui::Rect],
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
-) {
+fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[egui::Rect]) {
+    let (model, v, sel_items, thumbs, acts, member_menu) = cx.parts();
     for ((pos, cell), &hit) in plan.cells.iter().zip(hits) {
         let (rect, _) = badge_rects(plan.chip, *pos);
         let pos = *pos;
@@ -3319,32 +3315,24 @@ fn pill(
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(DOCK_GAP_X, DOCK_GAP_Y);
                             ui.horizontal_wrapped(|ui| {
-                                let (plans, fixed) = chip_row(
-                                    ui,
+                                let mut cx = CardCtx {
                                     model,
                                     thumbs,
                                     v,
+                                    sel_items,
+                                    acts,
+                                    member_menu: &mut member_menu,
+                                };
+                                let (plans, fixed) = chip_row(
+                                    ui,
+                                    &mut cx,
                                     &dock,
                                     folded,
                                     editing,
-                                    sel_items,
-                                    acts,
-                                    &mut member_menu,
                                     std::mem::take(&mut fixed),
                                 );
                                 // Badges last: they register after every chip and sit on top of it.
-                                draw_docks(
-                                    ui,
-                                    model,
-                                    thumbs,
-                                    v,
-                                    &plans,
-                                    &fixed,
-                                    card_rect,
-                                    sel_items,
-                                    acts,
-                                    &mut member_menu,
-                                );
+                                draw_docks(ui, &mut cx, &plans, &fixed, card_rect);
                             });
                         });
                 });
@@ -3448,21 +3436,13 @@ fn pill(
 /// Review E1: the chip of a slot that holds a link: the linked item's thumbnail, or a filled letter box when no item
 /// is known (a typed path); `link_mark` sits at its top centre. `cell` is the slot's kind, letter and link.
 /// Returns the chip's rect.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view, the linked slot's cell, the selection, the act queue and menu flag, and the set of chipped paths it adds to; they come from the card loop's own locals, so a struct would be built per chip only to be taken apart here"
-)]
 fn linked_chip<'a>(
     ui: &mut egui::Ui,
-    model: &AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
+    cx: &mut CardCtx<'_>,
     cell: (SlotKind, &str, &'a SlotLink),
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
     chipped: &mut HashSet<&'a str>,
 ) -> egui::Rect {
+    let v = cx.v;
     let (k, letter, l) = cell;
     // names and hovers are built when read, not per frame
     let name = || linked_chip_name(letter, l);
@@ -3477,20 +3457,7 @@ fn linked_chip<'a>(
     let thumb = l.item.as_deref().and_then(|mk| {
         chipped.insert(mk);
         // Note JW4: an explicit link has no drag payload.
-        member_chip(
-            ui,
-            model,
-            thumbs,
-            v,
-            mk,
-            Some(k),
-            false,
-            ChipDrag::None,
-            Some(&hover),
-            sel_items,
-            acts,
-            member_menu,
-        )
+        member_chip(ui, cx, mk, Some(k), false, ChipDrag::None, Some(&hover))
     });
     let rect = match thumb {
         Some(r) => {
@@ -3510,7 +3477,7 @@ fn linked_chip<'a>(
             let r = r.on_hover_ui(|ui| {
                 ui.label(hover());
             });
-            slot_box_menu(model, v, k, &r, acts, member_menu);
+            slot_box_menu(cx.model, v, k, &r, cx.acts, cx.member_menu);
             r.rect
         }
     };
@@ -3533,23 +3500,15 @@ fn chip_link_mark(ui: &egui::Ui, rect: egui::Rect) {
 /// Note JW1: the chip row of a card: one chip per displayed fill or clear, the missing entries, then the
 /// members that fill no chip. Returns each filled chip's dock plan and every rect a badge's hit must keep clear of
 /// (`fixed` comes in holding the combo's).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the Ui, the model and thumbnail cache, the set view and its docked members, the folded and editing state, the selection, the act queue and menu flag, and the fixed rects it extends; they come from the card's own locals, so a struct would be built per row only to be taken apart here"
-)]
 fn chip_row<'a>(
     ui: &mut egui::Ui,
-    model: &'a AppModel,
-    thumbs: &mut ThumbCache,
-    v: &SetView,
+    cx: &mut CardCtx<'a>,
     dock: &'a [Docked],
     folded: &mut FoldedBySlice,
     editing: &Editing,
-    sel_items: &HashSet<String>,
-    acts: &mut Vec<Act>,
-    member_menu: &mut bool,
     mut fixed: Vec<egui::Rect>,
 ) -> (Vec<DockPlan<'a>>, Vec<egui::Rect>) {
+    let (model, v) = (cx.model, cx.v);
     let row = view_row(v);
     let mut represented: HashSet<&str> = HashSet::new();
     let mut plans: Vec<DockPlan> = vec![];
@@ -3558,17 +3517,7 @@ fn chip_row<'a>(
         let letter = || chip_letter(v, k);
         let (mk, from) = match slot_shown(v, k) {
             SlotShown::Linked(l) => {
-                let rect = linked_chip(
-                    ui,
-                    model,
-                    thumbs,
-                    v,
-                    (k, &letter(), l),
-                    sel_items,
-                    acts,
-                    member_menu,
-                    &mut represented,
-                );
+                let rect = linked_chip(ui, cx, (k, &letter(), l), &mut represented);
                 fixed.push(rect);
                 continue;
             }
@@ -3597,7 +3546,7 @@ fn chip_row<'a>(
                 let r = r.on_hover_ui(|ui| {
                     ui.label(hover());
                 });
-                slot_box_menu(model, v, k, &r, acts, member_menu);
+                slot_box_menu(model, v, k, &r, cx.acts, cx.member_menu);
                 fixed.push(r.rect);
                 continue;
             }
@@ -3638,17 +3587,12 @@ fn chip_row<'a>(
         // Note JW4: a displayed borrow shares its source, including at the end of a chain.
         let Some(r) = member_chip(
             ui,
-            model,
-            thumbs,
-            v,
+            cx,
             mk,
             Some(k),
             from.is_none(),
             from.map_or(ChipDrag::Item, ChipDrag::Borrow),
             Some(&note),
-            sel_items,
-            acts,
-            member_menu,
         ) else {
             fixed.push(letter_box(ui, &letter, None, None).rect);
             continue;
@@ -3692,7 +3636,7 @@ fn chip_row<'a>(
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Missing: {text}"))
         });
         let r = r.on_hover_text(format!("no file matches {text}"));
-        *member_menu |= r.secondary_clicked();
+        *cx.member_menu |= r.secondary_clicked();
         let open = r.context_menu(|ui| {
             let (label, act) = match m {
                 Missing::NoFilesLeft => ("Delete set", Act::Delete(v.id.clone())),
@@ -3703,11 +3647,11 @@ fn chip_row<'a>(
             };
             let b = ui.add_enabled(editing.on, egui::Button::new(label));
             if b.on_disabled_hover_text(editing.why).clicked() {
-                acts.push(act);
+                cx.acts.push(act);
                 ui.close();
             }
         });
-        *member_menu |= open.is_some();
+        *cx.member_menu |= open.is_some();
     }
     for (_, cell) in plans.iter().flat_map(|plan| &plan.cells) {
         match cell {
@@ -3760,18 +3704,7 @@ fn chip_row<'a>(
             if item.helper.as_ref().is_some_and(|h| h.fills.is_empty()) {
                 ui.multiply_opacity(ui.visuals().disabled_alpha());
             }
-            let r = helper_tile(
-                ui,
-                model,
-                thumbs,
-                v,
-                mk,
-                &role,
-                detail,
-                sel_items,
-                acts,
-                member_menu,
-            );
+            let r = helper_tile(ui, cx, mk, &role, detail);
             ui.set_opacity(was);
             r
         } else {
@@ -3779,20 +3712,7 @@ fn chip_row<'a>(
                 Some(d) => format!("{role}\n{d}"),
                 None => role.clone(),
             };
-            let r = member_chip(
-                ui,
-                model,
-                thumbs,
-                v,
-                mk,
-                kind,
-                true,
-                ChipDrag::Item,
-                Some(&note),
-                sel_items,
-                acts,
-                member_menu,
-            );
+            let r = member_chip(ui, cx, mk, kind, true, ChipDrag::Item, Some(&note));
             if let Some(r) = &r {
                 paint_letter(ui, r.rect, &tile_tag(model, v, mk, kind), false, CHIP - 2.0);
                 r.widget_info(|| {
@@ -5390,17 +5310,20 @@ mod tests {
                 });
             })
             .build_ui(move |ui| {
+                let mut cx = CardCtx {
+                    model: &model,
+                    thumbs: &mut thumbs,
+                    v: &v,
+                    sel_items: &HashSet::new(),
+                    acts: &mut vec![],
+                    member_menu: &mut false,
+                };
                 chip_row(
                     ui,
-                    &model,
-                    &mut thumbs,
-                    &v,
+                    &mut cx,
                     &[],
                     &mut FoldedBySlice::new(),
                     &editing,
-                    &HashSet::new(),
-                    &mut vec![],
-                    &mut false,
                     vec![],
                 );
             });
@@ -5432,17 +5355,20 @@ mod tests {
                 crate::fonts::install_system_fonts(ctx).expect("system fonts");
             })
             .build_ui(move |ui| {
+                let mut cx = CardCtx {
+                    model: &model,
+                    thumbs: &mut thumbs,
+                    v,
+                    sel_items: &HashSet::new(),
+                    acts: &mut vec![],
+                    member_menu: &mut false,
+                };
                 let (_, fixed) = chip_row(
                     ui,
-                    &model,
-                    &mut thumbs,
-                    v,
+                    &mut cx,
                     &[],
                     &mut FoldedBySlice::new(),
                     &editing,
-                    &HashSet::new(),
-                    &mut vec![],
-                    &mut false,
                     vec![],
                 );
                 out.set(fixed.len());

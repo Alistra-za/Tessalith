@@ -15,13 +15,6 @@ const ISLAND: u8 = 255;
 const TOO_CLOSE: u8 = 191;
 const PADDING: u8 = 127;
 
-macro_rules! out {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
 /// The padding a texture of this size wants, in texels: 2, or 1/256 of the longer side (512 to 2, 4096 to 16).
 pub fn pad_for(w: u32, l: u32) -> u32 {
     (w.max(l) / 256).max(2)

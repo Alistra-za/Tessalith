@@ -31,23 +31,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// `println!` to stdout that ignores write errors: a reader that closes the pipe early (`| head -n1`) is not a
-/// crash (audit REPORT #1, Note BC). The engine's JSON sink ignores them the same way.
-macro_rules! out {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
-/// [`out!`] without the newline (`print!`).
-macro_rules! out_raw {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = write!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
 /// Formats whose decoded RGBA carries a meaningful alpha channel.
 fn carries_alpha(f: DdsPixelFormat) -> bool {
     use DdsPixelFormat::*;
@@ -901,7 +884,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                 (SchemaKind::All, Some(dir)) => {
                     let w = engine::schemas::write_all(&dir, overwrite);
                     // The kept files first, then the error that stopped the run: the list survives it (review I5).
-                    crate::not_written::print(&w.kept, SCHEMA_HINT);
+                    crate::not_written::print(&w.kept, crate::not_written::OVERWRITE_HINT);
                     if let Some(e) = w.error {
                         return Err(EngineError::Fatal(format!("{}: {e}", dir.display())));
                     }
@@ -921,7 +904,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                     match kept {
                         None => out!("wrote {} to {}", kind.file_name(), dir.display()),
                         Some(nw) => {
-                            crate::not_written::print(&[nw], SCHEMA_HINT);
+                            crate::not_written::print(&[nw], crate::not_written::OVERWRITE_HINT);
                             return Ok(1);
                         }
                     }
@@ -932,9 +915,6 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         }
     }
 }
-
-/// The last line of the `Not written` section of `presets schema --out`.
-const SCHEMA_HINT: &str = "run again with --overwrite";
 
 /// `alias→canonical, ...`, or `None` when there are no aliases.
 fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
