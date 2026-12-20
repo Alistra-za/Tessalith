@@ -1792,10 +1792,47 @@ impl ResolvedJob {
         profile: Profile,
         status: JobStatus,
     ) -> ResolvedJob {
+        Self::from_parts(
+            vin.path.clone(),
+            vin.output.clone(),
+            vin.game_path.clone(),
+            set_key,
+            profile,
+            status,
+        )
+    }
+
+    /// A `Ready` job over these paths, for unit tests whose fixtures set only the fields they read.
+    #[cfg(test)]
+    pub(crate) fn ready_job(
+        input: impl Into<PathBuf>,
+        output: impl Into<PathBuf>,
+        game_path: &str,
+        set_key: &str,
+        profile: Profile,
+    ) -> ResolvedJob {
+        Self::from_parts(
+            input.into(),
+            output.into(),
+            game_path.to_string(),
+            set_key,
+            profile,
+            JobStatus::Ready,
+        )
+    }
+
+    fn from_parts(
+        input: PathBuf,
+        output: PathBuf,
+        game_path: String,
+        set_key: &str,
+        profile: Profile,
+        status: JobStatus,
+    ) -> ResolvedJob {
         ResolvedJob {
-            input: vin.path.clone(),
-            output: vin.output.clone(),
-            game_path: vin.game_path.clone(),
+            input,
+            output,
+            game_path,
             set_key: set_key.to_string(),
             profile,
             provenance: BTreeMap::new(),

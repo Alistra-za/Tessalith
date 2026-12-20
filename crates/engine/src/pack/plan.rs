@@ -1694,35 +1694,15 @@ overrides = { alpha = { policy = "data" } }
     }
 
     fn job(input: &str, game_path: &str) -> ResolvedJob {
-        ResolvedJob {
-            input: input.into(),
-            output: PathBuf::new(),
-            game_path: game_path.into(),
-            set_key: String::new(),
-            profile: crate::presets::PresetRegistry::builtin()
+        ResolvedJob::ready_job(
+            input,
+            PathBuf::new(),
+            game_path,
+            "",
+            crate::presets::PresetRegistry::builtin()
                 .unwrap()
                 .base_profile(Target::Cs, Subtype::Diffuse),
-            provenance: Default::default(),
-            suggestions: vec![],
-            warnings: vec![],
-            status: JobStatus::Ready,
-            suffix_alias: None,
-            source: None,
-            pack: None,
-            bake: None,
-            derive: None,
-            shader: None,
-            cube: None,
-            fill: None,
-            unknown_suffix: false,
-            format_from_preset: false,
-            bc1_alpha_before_storage: None,
-            read_by_non_pbr: false,
-            hdr_source: false,
-            opaque_alpha: false,
-            data_alpha: false,
-            offer: Default::default(),
-        }
+        )
     }
 
     /// Note HS2: the own stem when the names agree but for letter case (ASCII or not), else the job's own name.
