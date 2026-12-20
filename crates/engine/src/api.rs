@@ -34,7 +34,7 @@ use crate::suggest::{is_pbr_set, SuggestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -4512,6 +4512,7 @@ impl Engine {
             }
         }
         let index = crate::shader::JobIndex::new(&jobs);
+        let kept_dds = KeptDds::new(&skipped);
         let mut pbr_sets = BTreeSet::new();
         for set in &sets {
             // Fuzz-1a: the `_f` the fuzz map writes counts here, on a copy (`with_f`), as it does for the other
@@ -4544,7 +4545,7 @@ impl Engine {
                         &f_sets,
                         files,
                         &index,
-                        &skipped,
+                        &kept_dds,
                         registry.alias_table(),
                         target,
                     );
@@ -5642,6 +5643,28 @@ pub(crate) fn pre_edit_shaders(
     out
 }
 
+/// The first kept-DDS record (`InDdsSkipped`) of each path of a plan, keyed by path.
+struct KeptDds<'a>(HashMap<&'a Path, &'a SkippedFile>);
+
+impl<'a> KeptDds<'a> {
+    fn new(skipped: &'a [SkippedFile]) -> Self {
+        let mut first = HashMap::new();
+        for s in skipped
+            .iter()
+            .filter(|s| s.code == Some(Code::InDdsSkipped))
+        {
+            visit!(SkippedPaths, 1);
+            first.entry(s.path.as_path()).or_insert(s);
+        }
+        KeptDds(first)
+    }
+
+    fn get(&self, path: &Path) -> Option<&'a SkippedFile> {
+        visit!(SkippedPaths, 1);
+        self.0.get(path).copied()
+    }
+}
+
 /// The members the shader map check sees (spec §5): each non-raw member with its ordinary job (or as a kept DDS
 /// input with the sub-type its suffix suggests, not the set's own earlier output), then each packed output of the
 /// set. Raw maps are left out by role, because
@@ -5658,7 +5681,7 @@ fn map_members(
     f_sets: &BTreeSet<String>,
     files: &[InputFile],
     jobs: &crate::shader::JobIndex,
-    skipped: &[SkippedFile],
+    kept_dds: &KeptDds,
     aliases: &BTreeMap<String, String>,
     target: Target,
 ) -> Vec<crate::shader::MemberMap> {
@@ -5691,10 +5714,7 @@ fn map_members(
                 suffix: suffix(f),
                 subtype: Some(j.profile.subtype),
             });
-        } else if let Some(s) = skipped
-            .iter()
-            .find(|s| s.path == f.path && s.code == Some(Code::InDdsSkipped))
-        {
+        } else if let Some(s) = kept_dds.get(&f.path) {
             // Audit 08b-2: an in-place run's own earlier output is not a member map; any other kept DDS fills the
             // slot its suffix suggests (`_n.dds` fills `_n`).
             if jobs
@@ -5967,6 +5987,138 @@ pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotW
 mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
+
+    fn kept_dds_file(set: &str) -> InputFile {
+        InputFile {
+            path: format!("in/{set}_n.dds").into(),
+            rel: format!("{set}_n.dds").into(),
+            game_path: format!("textures/{set}_n.dds"),
+            output: format!("out/{set}_n.dds").into(),
+            kind: InputKind::Dds,
+            real_rel: None,
+        }
+    }
+
+    fn kept_record(f: &InputFile, output: &str) -> SkippedFile {
+        SkippedFile {
+            path: f.path.clone(),
+            output: output.into(),
+            set: None,
+            code: Some(Code::InDdsSkipped),
+            reason: String::new(),
+        }
+    }
+
+    /// Runs `check` on the maps of each of `sets`, a kept DDS member each, with `jobs` planned.
+    fn kept_dds_maps<R>(
+        sets: &[TextureSet],
+        files: &[InputFile],
+        jobs: &[ResolvedJob],
+        skipped: &[SkippedFile],
+        mut check: impl FnMut(&TextureSet, Vec<crate::shader::MemberMap>) -> R,
+    ) -> Vec<R> {
+        let registry = PresetRegistry::builtin().unwrap();
+        let allow = BTreeSet::new();
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &[],
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &crate::overrides::NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+        };
+        let index = crate::shader::JobIndex::new(jobs);
+        let kept = KeptDds::new(skipped);
+        sets.iter()
+            .map(|s| {
+                let maps = map_members(
+                    &ctx,
+                    s,
+                    &BTreeSet::new(),
+                    files,
+                    &index,
+                    &kept,
+                    &BTreeMap::new(),
+                    Target::Cs,
+                );
+                check(s, maps)
+            })
+            .collect()
+    }
+
+    fn dds_set(set: &str, member: usize) -> TextureSet {
+        TextureSet {
+            key: format!("textures/{set}"),
+            members: vec![member],
+            ..keyed_set("")
+        }
+    }
+
+    /// E-H15: a kept DDS member fills the slot its suffix suggests, named by the first kept record of its path, unless
+    /// the set's own job writes that file (an in-place run's earlier output).
+    #[test]
+    fn a_kept_dds_member_takes_the_first_record_and_skips_its_own_output() {
+        let kept = kept_dds_file("a");
+        let own = kept_dds_file("b");
+        let files = vec![kept.clone(), own.clone()];
+        let sets = vec![dds_set("a", 0), dds_set("b", 1)];
+        let skipped = vec![
+            kept_record(&kept, "out/first_n.dds"),
+            kept_record(&kept, "out/second_n.dds"),
+            kept_record(&own, "out/b_n.dds"),
+        ];
+        let registry = PresetRegistry::builtin().unwrap();
+        let jobs = vec![ResolvedJob::ready_job(
+            "in/b.png",
+            own.path.clone(),
+            "",
+            "textures/b",
+            registry.base_profile(Target::Cs, Subtype::Normal),
+        )];
+        let got = kept_dds_maps(&sets, &files, &jobs, &skipped, |s, maps| {
+            let v: Vec<_> = maps
+                .into_iter()
+                .map(|m| (m.name, m.suffix, m.subtype))
+                .collect();
+            (s.key.clone(), v)
+        });
+        assert_eq!(
+            got,
+            [
+                (
+                    "textures/a".to_string(),
+                    vec![(
+                        "first_n.dds".to_string(),
+                        Some("n".to_string()),
+                        Some(Subtype::Normal)
+                    )]
+                ),
+                ("textures/b".to_string(), vec![]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_large_batch_names_kept_dds_members_without_scanning_the_records() {
+        let n = 5000;
+        let files: Vec<InputFile> = (0..n).map(|i| kept_dds_file(&format!("s{i:05}"))).collect();
+        let sets: Vec<TextureSet> = (0..n).map(|i| dds_set(&format!("s{i:05}"), i)).collect();
+        let skipped: Vec<SkippedFile> = files
+            .iter()
+            .map(|f| kept_record(f, "out/x_n.dds"))
+            .collect();
+        crate::visits::reset();
+        let named = kept_dds_maps(&sets, &files, &[], &skipped, |_, maps| maps.len());
+        assert!(named.iter().all(|&c| c == 1));
+        let seen = crate::visits::get(crate::visits::Row::SkippedPaths);
+        assert!(seen <= 4 * n as u64, "{seen} record visits for {n} members");
+    }
 
     fn keyed_set(key: &str) -> TextureSet {
         TextureSet {
