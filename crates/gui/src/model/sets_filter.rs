@@ -212,14 +212,29 @@ impl AppModel {
         self.count_with(&self.count_base(), Part::Shader(s))
     }
 
-    /// `sets_with_shader` for each of `shaders`, reading the views, problems and entries once.
-    // shortcut: one pass over the views per shader each popup frame; cache by revision when set counts reach the thousands.
+    /// `sets_with_shader` for each of `shaders`, in one pass over the views: a pick differs from the filter now on
+    /// only in its shader (`with_part`), so each set is tested against the search and the pills once.
     pub fn sets_with_shaders(&self, shaders: &[Shader]) -> Vec<usize> {
         let base = self.count_base();
-        shaders
+        let f = SetsFilter {
+            shader: None,
+            ..self.sets_filter.clone()
+        };
+        let q = engine::sets::fold_id(f.search.trim());
+        let mut counts = vec![0; shaders.len()];
+        for v in base
+            .views
             .iter()
-            .map(|s| self.count_with(&base, Part::Shader(*s)))
-            .collect()
+            .filter(|v| self.passes(&f, v, &base.flagged, &base.entries, &q))
+        {
+            let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
+                continue;
+            };
+            for (n, s) in shaders.iter().enumerate() {
+                counts[n] += usize::from(*s == own);
+            }
+        }
+        counts
     }
 
     /// Any pill, the shader or search text is on.

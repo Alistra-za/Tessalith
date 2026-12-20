@@ -773,6 +773,41 @@ fn slot_commands_describe_the_slots_of_the_view_they_found() {
 // Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), 48011 by name. One more for margin.
 const SLOT_GIVES_CALLS: u64 = 12;
 
+/// H22 (Note PJ3): the shader filter's popup counts the sets of every shader in one pass over the views, folding each
+/// id against the search once, not once per shader. The counts are the ones `sets_with_shader` gives one by one.
+#[test]
+fn the_shader_popup_counts_every_shader_in_one_pass() {
+    use engine::shader::Shader;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
+    m.sets_filter.search = "landscape".into();
+    let (one_by_one, before, _) = counted(|| Shader::ALL.map(|s| m.sets_with_shader(s)).to_vec());
+    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL));
+    eprintln!(
+        "15 shader counts over {SKIPPED_PBR_SETS} sets: one by one {before} calls, in one pass {calls}"
+    );
+    assert_eq!(together, one_by_one);
+    let landscape = Shader::ALL
+        .iter()
+        .position(|s| *s == Shader::PbrLandscape)
+        .unwrap();
+    assert_eq!(
+        together[landscape], SKIPPED_PBR_SETS,
+        "the PBR landscape sets are not counted, so the counts would not tell the passes apart"
+    );
+    assert!(
+        before > 10_000,
+        "the pass no longer costs, so this measures nothing"
+    );
+    assert!(
+        calls <= SHADER_COUNT_CALLS,
+        "{calls} calls, budget {SHADER_COUNT_CALLS}"
+    );
+}
+// Measured 2026-12-20: 905 calls in one pass, 222,402 one shader at a time. 905 * 1.10 = 996, rounded up to 1,000.
+const SHADER_COUNT_CALLS: u64 = 1_000;
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 
