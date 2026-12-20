@@ -126,6 +126,19 @@ fn name_defaults_to_folder() {
     assert_eq!(fx.names(), ["MyMod - Textures.bsa"]);
 }
 
+/// B3 (Note IY1): the default name goes through the same check, so the folder's own name can be refused.
+#[test]
+fn a_folder_named_like_a_textures_archive_needs_a_name() {
+    let fx = Fx::new("Foo - Textures");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    let (code, _, err) = run(&[&s(&fx.input), "--out", &s(&fx.out)]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("Tessalith adds to the textures archive's name"),
+        "{err}"
+    );
+}
+
 #[test]
 fn max_size_flag_and_layout() {
     let fx = Fx::new("Mod");

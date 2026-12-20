@@ -383,6 +383,31 @@ fn pack_names_checked() {
     }
 }
 
+/// B3 (Note IY1): a name is the base Tessalith adds `.bsa`, ` - Textures.bsa` and `1.esp` to.
+#[test]
+fn pack_name_refuses_an_archive_extension_or_the_textures_suffix() {
+    for bad in [
+        "x.bsa",
+        "X.BSA",
+        "x.ba2",
+        "My Mod - Textures",
+        "my mod - textures",
+    ] {
+        assert!(check_pack_name(bad).is_err(), "{bad:?} accepted");
+    }
+    for good in ["Textures", "My Mod - Textures2", "x.bsax", "My Mod"] {
+        assert_eq!(check_pack_name(good), Ok(()), "{good:?} refused");
+    }
+    let e = check_pack_name("X.BSA").unwrap_err();
+    assert!(
+        e.contains(r#"ends in ".BSA": leave the extension out"#),
+        "{e}"
+    );
+    assert!(check_pack_name("a - Textures")
+        .unwrap_err()
+        .contains("- Textures"));
+}
+
 /// B1: the name is quoted as typed; Debug quoting printed the backslash twice.
 #[test]
 fn a_name_error_prints_one_backslash() {
