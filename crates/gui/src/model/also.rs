@@ -150,6 +150,8 @@ impl AppModel {
     /// Note JI2 (correction 6): the set Review's "Recipe settings…" opens: the selected set when it is PBR, else
     /// the first PBR set in list order that is not skipped, else the first PBR set; `None` without a PBR set.
     pub fn recipe_set(&self) -> Option<SetTarget> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::RecipeSearches);
         let all = sets::views(self);
         let pbr = || all.iter().filter(|v| is_pbr_set(v) || document_pbr_set(v));
         if let Some(target) = self.selection.set_target() {
@@ -163,6 +165,14 @@ impl AppModel {
                 .or_else(|| pbr().next())
                 .map(SetTarget::view)
         })
+    }
+
+    /// Whether `recipe_set` finds a set: any PBR set. Review draws its "Recipe settings…" link by this each frame, and
+    /// building the target would search the skip list for it.
+    pub fn has_recipe_set(&self) -> bool {
+        sets::views(self)
+            .iter()
+            .any(|v| is_pbr_set(v) || document_pbr_set(v))
     }
 
     /// C2: set `id` is in `[export] skip`.

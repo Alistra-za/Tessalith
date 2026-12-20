@@ -253,7 +253,7 @@ pub struct NifEdit {
     /// The shapes the last `tick_anim` animated (D15: one that leaves gets its file material back).
     anim_last: Vec<ShapeId>,
     /// v2 B8 fix F1: per shape, the files that can patch it (keyed on its slots and the JSON generation) and its
-    /// last simulation (keyed on its parsed material, the JSON generation and the scan). The NIF path is the
+    /// last simulation (keyed on its parsed material, the JSON generation and the presence epoch). The NIF path is the
     /// session's own, so it needs no key.
     sim_cache: BTreeMap<ShapeId, SimCache>,
     /// `simulate_shape` calls so far (the cache's misses).
@@ -276,7 +276,8 @@ pub struct NifEdit {
 }
 
 /// One shape's cached In game work (fix F1): the candidate files for (slots, JSON generation) and the simulation
-/// for (parsed material, JSON generation, scan revision).
+/// for (parsed material, JSON generation, presence epoch: `pg_entries::Presence`, moved by every scan and store
+/// change; `u64::MAX` marks a result that met an errored lookup and is never reused).
 #[derive(Default)]
 struct SimCache {
     #[allow(
@@ -286,7 +287,7 @@ struct SimCache {
     cands: Option<(Vec<nif::path::TexPath>, u64, Vec<(usize, Vec<usize>)>)>,
     #[allow(
         clippy::type_complexity,
-        reason = "a cache entry: the key fields (material, JSON generation, scan revision) then the cached value, matched by position where the cache is read and filled; a named struct would only rename the tuple fields"
+        reason = "a cache entry: the key fields (material, JSON generation, presence epoch) then the cached value, matched by position where the cache is read and filled; a named struct would only rename the tuple fields"
     )]
     out: Option<(MaterialState, u64, u64, (MaterialState, Vec<String>))>,
 }
@@ -382,6 +383,60 @@ pub(super) struct InstalledNif {
 }
 
 pub(super) type ForeignCache = Option<(ForeignKey, Result<Option<[u8; 32]>, String>)>;
+
+/// H23 (Note IX): whether a pass of the egui context the edit panel draws in is running, and which one. The panel
+/// registers it through `on_begin_pass` / `on_end_pass`; the model holds it with no egui type.
+#[derive(Default)]
+pub struct PassMarker {
+    active: std::sync::atomic::AtomicBool,
+    generation: AtomicU64,
+}
+
+impl PassMarker {
+    /// A pass begins: a new generation.
+    pub fn begin(&self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.active.store(true, Ordering::Relaxed);
+    }
+
+    /// The pass ends: nothing is published until the next one.
+    pub fn end(&self) {
+        self.active.store(false, Ordering::Relaxed);
+    }
+
+    fn now(&self) -> Option<u64> {
+        self.active
+            .load(Ordering::Relaxed)
+            .then(|| self.generation.load(Ordering::Relaxed))
+    }
+}
+
+/// What one pass's review row said about the file at the export path, for the edit panel's Diff… button: `key` is
+/// `review_key` of the edit it was read from, `generation` the pass.
+pub(super) struct ReviewFact {
+    generation: u64,
+    key: u64,
+    foreign: bool,
+}
+
+/// Everything `nif_review_rows` reads for `foreign` besides the file: the revision, a drag in progress (its digest
+/// expires at release), the export path, the expected hashes and the ownership. 64-bit SipHash: a clash needs a
+/// second change landing on the same value between two uses in one frame.
+fn review_key(e: &NifEdit) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        e.rev,
+        e.drag.is_none(),
+        &e.export_path,
+        &e.data_path,
+        &e.record_sha,
+        &e.partial,
+        e.other_owner(),
+    )
+        .hash(&mut h);
+    h.finish()
+}
 
 /// `NifEdit::pending_cache`: (rev, op count, the export record's ops hash) and the pending state for them.
 type PendingKey = (u64, usize, Option<String>, bool);
@@ -2870,7 +2925,7 @@ impl NifEdit {
             && !matches!(ops.first(), Some(Op::SplitAlpha { .. }));
         self.drag = merge.clone().map(|k| (k, n + usize::from(lead)));
         let label = ops.first().map(op_name).unwrap_or_default();
-        self.history.record(self.doc.to_text(), &label, merge);
+        self.history.record(|| self.doc.to_text(), &label, merge);
         let mut old: Vec<DocOp> = match same_drag {
             true => self.doc.ops.split_off(self.doc.ops.len() - tail),
             false => vec![],
@@ -2966,7 +3021,7 @@ impl NifEdit {
         }
         self.drag = None;
         let label = format!("Revert: {}", op_name(&self.doc.ops[i].op));
-        self.history.record(self.doc.to_text(), &label, None);
+        self.history.record(|| self.doc.to_text(), &label, None);
         self.doc.ops.remove(i);
         self.reapply();
         self.ops_changed(true);
@@ -2982,7 +3037,8 @@ impl NifEdit {
             }
         };
         self.drag = None;
-        self.history.record(self.doc.to_text(), "Keep mine", None);
+        self.history
+            .record(|| self.doc.to_text(), "Keep mine", None);
         for (d, op) in self.doc.ops.iter_mut().zip(ops) {
             d.op = op;
         }
@@ -3000,8 +3056,8 @@ impl NifEdit {
     fn preview_nif(&self) -> ParsedNif {
         let mut p = (*self.parsed).clone();
         if let Some(rows) = &self.in_game {
-            for s in &mut p.shapes {
-                if let Some((_, m, _)) = rows.iter().find(|(id, _, _)| *id == s.id) {
+            for (i, s) in p.shapes.iter_mut().enumerate() {
+                if let Some((_, m, _)) = row_of(rows, i, s.id, |r| r.0) {
                     s.material = m.clone();
                 }
             }
@@ -3019,13 +3075,16 @@ impl NifEdit {
     /// v2 B8 (closes R11): each shape's material as PGPatcher would leave the edited NIF (`pg_entries::simulate_shape`
     /// over `files`, the JSON of read `gen`), with its lines. Shapes without a texture set keep their material and get no
     /// line; PG_IGNORE ones keep it with `PG_IGNORED`; with a crashing JSON loaded both get its lines first (GE15). Those two checks run every time; only the simulation is cached
-    /// (fix F1, keyed on the parsed material, `gen` and the scan `rev`). From the parsed edit (not `preview_nif`).
+    /// (fix F1, keyed on the parsed material, `gen` and the presence `epoch`, which every scan and store change moves).
+    /// `unknown` is set by `exists` when a store lookup erred: that shape's result still shows (the var-8 warning reads
+    /// it) but is not reused, so the next request asks the store again. From the parsed edit (not `preview_nif`).
     pub fn in_game_materials(
         &mut self,
         files: &[PgFile],
         gen: u64,
-        rev: u64,
+        epoch: u64,
         exists: &dyn Fn(&str) -> bool,
+        unknown: &std::cell::Cell<bool>,
     ) -> Vec<(ShapeId, MaterialState, Vec<String>)> {
         let nif_path = self.data_path.replace('/', "\\");
         let parsed = self.parsed.clone();
@@ -3057,7 +3116,7 @@ impl NifEdit {
             let hit = c
                 .out
                 .as_ref()
-                .filter(|(m, g, r, _)| *m == s.material && *g == gen && *r == rev);
+                .filter(|(m, g, r, _)| *m == s.material && *g == gen && *r == epoch);
             let (m, mut notes) = match hit {
                 Some((_, _, _, out)) => out.clone(),
                 None => {
@@ -3080,8 +3139,11 @@ impl NifEdit {
                             v
                         }
                     };
+                    unknown.set(false);
                     let out = simulate_shape(files, &cands, &nif_path, &s.material, exists);
-                    c.out = Some((s.material.clone(), gen, rev, out.clone()));
+                    // u64::MAX is no epoch: an errored lookup's result is never a hit
+                    let epoch = if unknown.get() { u64::MAX } else { epoch };
+                    c.out = Some((s.material.clone(), gen, epoch, out.clone()));
                     #[cfg(feature = "test-hooks")]
                     {
                         self.sim_runs += 1;
@@ -3111,8 +3173,8 @@ impl NifEdit {
         rows: &[(ShapeId, MaterialState, Vec<String>)],
     ) -> Vec<String> {
         let (mut replaced, mut kept) = (BTreeSet::new(), BTreeSet::new());
-        for s in &self.parsed.shapes {
-            let sim = rows.iter().find(|(id, ..)| *id == s.id).map(|(_, m, _)| m);
+        for (i, s) in self.parsed.shapes.iter().enumerate() {
+            let sim = row_of(rows, i, s.id, |r| r.0).map(|(_, m, _)| m);
             for (i, t) in s.material.slots.iter().enumerate() {
                 if t.norm.is_empty() {
                     continue;
@@ -3192,26 +3254,27 @@ impl NifEdit {
                 span / freq.abs()
             }
         };
-        let ends: Vec<f32> = match self.playing {
+        // f32::max would drop a NaN: keep it, so the range is rejected.
+        let mut end = 0.0_f32;
+        let mut fold = |e: f32| {
+            end = if end.is_nan() || e.is_nan() {
+                f32::NAN
+            } else {
+                end.max(e)
+            };
+        };
+        match self.playing {
             Playing::Clip(seq) => {
                 let s = self.model.sequences.iter().find(|s| s.block == seq)?;
-                vec![cycle(s.start, s.stop, s.frequency, s.cycle == 1)]
+                fold(cycle(s.start, s.stop, s.frequency, s.cycle == 1));
             }
             Playing::Free => self
                 .anim
                 .iter()
                 .flat_map(|(_, _, t)| t)
-                .map(|t| cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1))
-                .collect(),
-        };
-        // f32::max would drop a NaN: keep it, so the range is rejected.
-        Some(ends.into_iter().fold(0.0, |a: f32, e| {
-            if a.is_nan() || e.is_nan() {
-                f32::NAN
-            } else {
-                a.max(e)
-            }
-        }))
+                .for_each(|t| fold(cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1))),
+        }
+        Some(end)
     }
 
     /// Each animated shape's material at clock time `t`: `apply_anim` over the cached tracks, nothing parsed.
@@ -3226,6 +3289,15 @@ impl NifEdit {
             })
             .collect()
     }
+}
+
+/// The row of shape `id` among rows kept in the shapes' order: the one at the shape's own index `i` when it is that
+/// shape's, else the first with its id (as before, so a reordered or short list gives the same row). Ids are block
+/// numbers, so they are unique.
+fn row_of<T>(rows: &[T], i: usize, id: ShapeId, id_of: impl Fn(&T) -> ShapeId) -> Option<&T> {
+    rows.get(i)
+        .filter(|r| id_of(r) == id)
+        .or_else(|| rows.iter().find(|r| id_of(r) == id))
 }
 
 /// The tracks of every shape in `p` (its shader's and its alpha property's), for `playing`; shapes with none are
@@ -3371,22 +3443,8 @@ pub(crate) fn card_ctrls(m: &NifModel) -> HashMap<u32, String> {
 /// Meshes UI T2: where Edit opens. The card picked outside edit mode (same block and name, else the only shape with
 /// that name, since the shown copy may be PGPatcher's and numbered differently), else the only shape, else Root.
 pub fn first_selection(m: &NifModel, picked: Option<&(u32, Option<String>)>) -> Selection {
-    if let Some((block, name)) = picked {
-        let same = m
-            .shapes
-            .iter()
-            .find(|s| s.block == *block && s.name.as_deref() == name.as_deref());
-        let mut named = m
-            .shapes
-            .iter()
-            .filter(|s| name.is_some() && s.name.as_deref() == name.as_deref());
-        let by_name = match (named.next(), named.next()) {
-            (Some(s), None) => Some(s),
-            _ => None,
-        };
-        if let Some(s) = same.or(by_name) {
-            return Selection::Shape(s.block);
-        }
+    if let Some(block) = picked.and_then(|(b, n)| super::edit_counterpart(m, *b, n.as_deref())) {
+        return Selection::Shape(block);
     }
     match m.shapes.as_slice() {
         [only] => Selection::Shape(only.block),
@@ -3506,6 +3564,9 @@ fn next_key() -> u64 {
 thread_local! {
     static INSTALLED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OBSERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ANIM_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BACKUP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AFTER_RESERVE: std::cell::RefCell<Option<ReserveHook>> = const { std::cell::RefCell::new(None) };
 }
@@ -3537,6 +3598,18 @@ pub fn installed_reads() -> usize {
     INSTALLED_READS.with(std::cell::Cell::get)
 }
 
+/// How many times a review row read the export path's metadata on this thread (H23's test: one per frame).
+#[cfg(feature = "test-hooks")]
+pub fn review_observations() -> usize {
+    OBSERVATIONS.with(std::cell::Cell::get)
+}
+
+/// How many review rows `nif_review_rows` built on this thread (H23's test: one per frame).
+#[cfg(feature = "test-hooks")]
+pub fn review_row_builds() -> usize {
+    ROW_BUILDS.with(std::cell::Cell::get)
+}
+
 #[cfg(feature = "test-hooks")]
 pub fn backup_probes() -> usize {
     BACKUP_PROBES.with(std::cell::Cell::get)
@@ -3548,7 +3621,47 @@ pub fn block_check_count() -> usize {
     CHECKS.with(std::cell::Cell::get)
 }
 
+/// How many times `tick_anim` ran its departure and restoration pass on this thread (H14's test: a settled
+/// animation runs none).
+#[cfg(feature = "test-hooks")]
+pub fn anim_scans() -> usize {
+    ANIM_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+impl NifEdit {
+    /// The animated shapes' materials are on screen for the clock's time (`anim_shown` is set).
+    pub fn anim_settled(&self) -> bool {
+        self.anim_shown.is_some()
+    }
+
+    /// The state after a failed texture lookup: the next `edit_changed` asks the store for every shape (a retry).
+    pub fn fail_lookup_for_test(&mut self) {
+        self.lookup_failed = true;
+    }
+
+    /// Changes what the installed NIF is judged against with no new revision (H23's test): the expected hash and the
+    /// record's owner.
+    pub fn set_expectation_for_test(&mut self, sha: Option<String>, owner: Option<String>) {
+        (self.record_sha, self.record_owner) = (sha, owner);
+    }
+
+    /// `supplied_by` over injected simulation rows.
+    pub fn supplied_by_for_test(
+        &self,
+        rows: &[(ShapeId, MaterialState, Vec<String>)],
+    ) -> Vec<String> {
+        self.supplied_by(rows)
+    }
+}
+
 impl MeshesModel {
+    /// `edit_changed` with `before` as the materials from before the change.
+    #[cfg(feature = "test-hooks")]
+    pub fn edit_changed_for_test(&mut self, before: Vec<(ShapeId, MaterialState)>) {
+        self.edit_changed(before);
+    }
+
     /// Attempts of the project switch's two saves so far, by the open session and the ones before it (ruling r4-2).
     #[cfg(feature = "test-hooks")]
     pub fn switch_save_attempts_for_test(&self) -> u32 {
@@ -3911,7 +4024,16 @@ impl MeshesModel {
     pub fn tick_anim(&mut self, dt: f32) {
         // A shape animated last frame that no longer is (a removed controller, B7's clip switch) shows its file
         // material again: nothing else resends it, its static material did not change.
-        if let Some(e) = self.edit.as_mut() {
+        // The pass runs only when the animated set changed since last frame (the ordered ids are compared first).
+        let changed = |e: &NifEdit| {
+            !e.anim
+                .iter()
+                .map(|(id, _, _)| *id)
+                .eq(e.anim_last.iter().copied())
+        };
+        if let Some(e) = self.edit.as_mut().filter(|e| changed(e)) {
+            #[cfg(feature = "test-hooks")]
+            ANIM_SCANS.with(|n| n.set(n.get() + 1));
             let now: Vec<ShapeId> = e.anim.iter().map(|(id, _, _)| *id).collect();
             if e.anim_last.iter().any(|id| !now.contains(id)) {
                 let gone: Vec<_> = e
@@ -4040,6 +4162,7 @@ impl MeshesModel {
 
     /// The session's error, the missing-file check when it is on, the export block and the session's NIF badge.
     fn edit_checks(&mut self) {
+        let settled = self.store_settled();
         let Some(e) = &mut self.edit else { return };
         self.messages.append(&mut e.open_lines);
         if let Some(err) = e.error.take() {
@@ -4047,9 +4170,9 @@ impl MeshesModel {
         }
         let mut validated = false;
         if let (true, Some(store)) = (e.check_exists, &self.store) {
-            let exists = |n: &str| matches!(store.texture_location(n), Ok(Some(_)));
-            // shortcut: with the check on, every change queries the store once per slot, drag ticks included, upgrade
-            // by caching the lookups per slot path if a drag stalls on a slow store.
+            // Note IX: the answers are the simulation's too (`Presence`); an error is missing here, as before.
+            self.presence.sync(store, settled);
+            let exists = |n: &str| self.presence.lookup(store, n).unwrap_or(false);
             e.warnings = validate(&e.model, Some(&exists));
             demote_source(&e.source_warnings, &mut e.warnings);
             validated = true;
@@ -4095,6 +4218,7 @@ impl MeshesModel {
     /// The open session's result line after an export, and the preview (a changed source re-applied the ops).
     fn after_export(&mut self, before: Vec<(ShapeId, MaterialState)>, out: &ExportOutcome) {
         self.foreign_cache.take();
+        self.review_fact.take();
         let Some(e) = &mut self.edit else { return };
         e.export_note = match out {
             ExportOutcome::Written { rerun_pgpatcher } => Some((
@@ -4135,6 +4259,8 @@ impl MeshesModel {
         let Some(e) = self.reviewed_edit() else {
             return vec![];
         };
+        #[cfg(feature = "test-hooks")]
+        ROW_BUILDS.with(|n| n.set(n.get() + 1));
         let mut blocked = e.blocked.clone();
         let installed = match e.export_path.as_os_str().is_empty() {
             true => InstalledNif::default(),
@@ -4144,6 +4270,14 @@ impl MeshesModel {
             }),
         };
         let foreign = installed.foreign;
+        // H23: a pass of the edit panel's context is running: the panel reads this instead of observing again.
+        if let Some(generation) = self.review_pass.as_ref().and_then(|p| p.now()) {
+            *self.review_fact.borrow_mut() = Some(ReviewFact {
+                generation,
+                key: review_key(e),
+                foreign: foreign.is_some(),
+            });
+        }
         let mut answer = None;
         if let (Some(f), Some((c, h))) = (
             foreign,
@@ -4184,8 +4318,38 @@ impl MeshesModel {
         }]
     }
 
+    /// H23 (Note IX): whether the first review row has a foreign file, for the edit panel. The fact this pass's
+    /// `nif_review_rows` published stands while the edit still hashes to its key; with no marker, another pass's
+    /// fact, or a change in between, the row is read again.
+    pub fn review_foreign(&self) -> bool {
+        let Some(e) = self.reviewed_edit() else {
+            return false; // the row is gone: nothing to read
+        };
+        let now = self.review_pass.as_ref().and_then(|p| p.now());
+        let fact = match &*self.review_fact.borrow() {
+            Some(f) if Some(f.generation) == now && f.key == review_key(e) => Some(f.foreign),
+            _ => None,
+        };
+        fact.unwrap_or_else(|| {
+            self.nif_review_rows()
+                .first()
+                .is_some_and(|r| r.foreign.is_some())
+        })
+    }
+
+    /// The edit panel's marker for the egui context it draws in (registered once).
+    pub fn set_review_pass(&mut self, marker: Arc<PassMarker>) {
+        self.review_pass = Some(marker);
+    }
+
+    pub fn has_review_pass(&self) -> bool {
+        self.review_pass.is_some()
+    }
+
     /// Cache ownership and byte equality from the same read of the installed NIF.
     fn disk_state(&self, e: &NifEdit) -> Result<InstalledNif, String> {
+        #[cfg(feature = "test-hooks")]
+        OBSERVATIONS.with(|n| n.set(n.get() + 1));
         let meta = file_meta(&e.export_path);
         // A digest read on the last drag tick expires at release even if the edit revision stays the same.
         let committed_rev = e.drag.is_none().then_some(e.rev);
@@ -4417,8 +4581,9 @@ impl MeshesModel {
         keep_snapshot: bool,
     ) -> Result<usize, String> {
         self.foreign_cache.take(); // check again at write time
-                                   // ruling E6-S3: what the Export read then is said before the rows are filtered on pending edits: a record that
-                                   // cannot be read, or (with no ops, after edits) an installed NIF with no record. Nothing is written for it.
+        self.review_fact.take();
+        // ruling E6-S3: what the Export read then is said before the rows are filtered on pending edits: a record that
+        // cannot be read, or (with no ops, after edits) an installed NIF with no record. Nothing is written for it.
         let mut refused: Option<(String, String)> = None;
         if let Some(e) = &self.edit {
             refused = match &e.record_err {
@@ -4743,7 +4908,8 @@ impl MeshesModel {
         let pairs: Vec<(&ParsedShape, Option<&MaterialState>)> = next
             .shapes
             .iter()
-            .map(|s| (s, before.iter().find(|(id, _)| *id == s.id).map(|(_, m)| m)))
+            .enumerate()
+            .map(|(i, s)| (s, row_of(&before, i, s.id, |r| r.0).map(|(_, m)| m)))
             .collect();
         // The store is asked only for shapes whose shader type or slot paths changed (the only inputs of
         // `texture_sources`): a drag tick on a float field changes a material but names no new texture.

@@ -412,6 +412,34 @@ fn texture_path_fix_removes_leading_data() {
     assert_eq!(path, "textures\\a.dds");
 }
 
+/// H09 parity pin: the owner of a texture set is the first shape of the first lighting property that has one. Here the
+/// first user (3) is an orphan and the shaders run against shape order, so the fix anchors on "B" (block 1), not "A".
+#[test]
+fn texture_path_fix_anchors_on_the_first_shaded_owner() {
+    let b = scenes::reversed_owners("Data\\textures\\a.dds");
+    let w = warnings(&b);
+    let x = only(&w, REL, Level::Warn);
+    assert_eq!(x.target, Target::Slot { set: 2, slot: 0 });
+    assert_eq!(w.len(), 1, "{w:#?}");
+    let Some(Op::SetTexturePath { at, slot, path, .. }) = x.fix.clone() else {
+        panic!("{x:#?}")
+    };
+    assert_eq!((at.block, at.shape.as_deref()), (1, Some("B")));
+    assert_eq!((slot, path.as_str()), (0, "textures\\a.dds"));
+    let fixed = apply(&b, &[x.fix.unwrap()]).unwrap();
+    assert_eq!(fixed.outcomes, vec![nif::edit::Outcome::Applied]);
+    // The set is shared, so the fix gives B's shader (4) a copy (block 6); the others keep the original.
+    let m = read_model(&fixed.bytes).unwrap();
+    let set = |l: u32| m.lighting[&l].texture_set;
+    assert_eq!((set(3), set(4), set(5)), (Some(2), Some(6), Some(2)));
+    assert_eq!(m.texsets[&6].raw.slots[0], b"textures\\a.dds");
+    assert_eq!(m.texsets[&2].raw.slots[0], b"Data\\textures\\a.dds");
+    let fnv = fixed.bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &c| {
+        (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!((fixed.bytes.len(), fnv), (781, 12203151296914945102));
+}
+
 /// trace 2026-10-28 #44: validate decodes like apply (Windows-1252). The builder writes "é" as UTF-8, so the slot holds
 /// the non-ASCII bytes C3 A9; the fix applies without a Conflict and keeps those bytes.
 #[test]

@@ -332,6 +332,26 @@ fn open_export_folder_is_disabled_until_the_folder_exists() {
     assert_eq!(h.state_mut().0.take_shell(), vec![ShellRequest::Open(out)]);
 }
 
+/// H23 through the drawer: its rows choose what Show in Explorer reveals without owning a path (only a click does).
+#[test]
+fn the_files_list_owns_no_reveal_path_while_drawing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = drawer_harness(model_with(d.path(), d.path(), big()));
+    h.run();
+    let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::RevealCopies);
+    h.run();
+    h.run();
+    let owned = sdc_gui::model::hot_calls(sdc_gui::model::Hot::RevealCopies) - before;
+    assert!(
+        h.query_all_by_label_contains("t/f").count() > 0,
+        "no row is drawn"
+    );
+    assert_eq!(
+        owned, 0,
+        "the drawer owned {owned} reveal paths while drawing"
+    );
+}
+
 #[test]
 fn the_files_list_draws_only_the_rows_on_screen() {
     let d = tempfile::tempdir().unwrap();

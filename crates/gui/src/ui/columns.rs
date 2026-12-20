@@ -252,35 +252,10 @@ fn join_and(names: &[String]) -> String {
     }
 }
 
-/// The outputs (their keys, once each, sorted) whose actual source list holds `item`.
-fn packed_into_keys(model: &AppModel, item: &TextureItem) -> Vec<String> {
-    let Some(root) = model.root.as_deref() else {
-        return vec![];
-    };
-    let mut outs: Vec<String> = model
-        .items
-        .iter()
-        .filter(|o| o.kind == ItemKind::Packed)
-        .filter(|o| {
-            o.job
-                .as_ref()
-                .and_then(|j| j.pack.as_ref())
-                .is_some_and(|p| {
-                    p.sources
-                        .iter()
-                        .any(|s| crate::model::items::key_of(root, &s.path) == item.key)
-                })
-        })
-        .map(|o| o.job_key.clone())
-        .collect();
-    outs.sort();
-    outs.dedup();
-    outs
-}
-
 /// What a bulk edit or a change does to a packed output or to a source packed into one; empty for other files.
-/// It scans the outputs, so only a hover builds it, and a helper row's AccessKit description (ruling 3d-T19-1);
-/// a tile's AccessKit node never does (`tile_access_text`, ruling 3d-F-9b).
+/// The source side reads the packed-into index (one build per items revision), but the lines are strings built per
+/// ask, so only a hover builds them, and a helper row's AccessKit description (ruling 3d-T19-1); a tile's AccessKit
+/// node never does (`tile_access_text`, ruling 3d-F-9b).
 fn pack_lines(model: &AppModel, item: &TextureItem) -> Vec<String> {
     if item.kind == ItemKind::Packed {
         let names = pack_source_names(model, item);
@@ -292,7 +267,10 @@ fn pack_lines(model: &AppModel, item: &TextureItem) -> Vec<String> {
             join_and(&names)
         )];
     }
-    let mut lines: Vec<String> = packed_into_keys(model, item)
+    // The outputs (their keys, once each, sorted) whose actual source list holds `item`.
+    let index = model.packed_into_index();
+    let outputs = index.get(&item.key).map_or(&[][..], Vec::as_slice);
+    let mut lines: Vec<String> = outputs
         .iter()
         .map(|j| format!("Packed into {j}: changing this file changes {j}."))
         .collect();
@@ -574,7 +552,8 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     // Note FB13 (C23): one line however many are selected. The "undecided" link keeps its place on the right;
     // the selection count truncates, with the full text on hover.
     let stats = column_stats(ui.ctx(), model);
-    let n = model.undecided();
+    // The pill counts are cached by the items revision: this is the count `undecided` makes.
+    let n = model.filter_counts().needs_decision;
     let mut open_undecided = false;
     ui.horizontal(|ui| {
         collapse_arrow(ui, model, crate::ui::Column::Textures);
@@ -595,7 +574,7 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     if open_undecided {
         model.open_problems(Some(crate::model::bottom::ProblemsFilter::Undecided));
     }
-    let changed = model.items.iter().filter(|i| i.changed_on_disk).count();
+    let changed = model.changed_on_disk_count();
     if changed > 0 {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(AMBER, format!("{changed} changed on disk"));

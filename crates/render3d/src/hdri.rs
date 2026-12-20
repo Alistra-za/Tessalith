@@ -315,9 +315,11 @@ impl Environment {
     }
 
     /// The ambient of the environment turned by `yaw` (radians about +Z), [`AMBIENT_SCALE`] applied. About 12k
-    /// multiply-adds per call; `Scene::ambient` calls it at most twice a frame.
+    /// multiply-adds per call; a rendered frame calls it once (`LightValues::new`; the composite
+    /// reuses those values).
     /// shortcut: no memo; add a `(yaw bits, result)` memo if a profile shows it.
     pub fn ambient6_at(&self, yaw: f32) -> [[f32; 3]; 6] {
+        crate::counters::bump(crate::counters::Counter::AmbientIntegrations);
         integrate(&self.cells, yaw).map(|c| c.map(|v| v * AMBIENT_SCALE))
     }
 }

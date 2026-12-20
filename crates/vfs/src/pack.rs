@@ -828,7 +828,7 @@ pub(crate) enum Recipe {
 struct Excludes {
     rules: Vec<String>,
     except: Vec<String>,
-    files: Vec<String>,
+    files: HashSet<String>,
     given_rules: Vec<String>,
     given_except: Vec<String>,
 }

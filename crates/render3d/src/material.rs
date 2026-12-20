@@ -491,13 +491,13 @@ pub enum EditKind {
 
 /// Which texture each slot feeds: `(register, canonical path)` per slot (`textures::register_for_slot`), then the
 /// skin card's picks at t71 / t74 (Note GN).
-fn bindings(m: &MaterialState) -> Vec<(Option<u32>, &str)> {
+fn bindings(m: &MaterialState) -> impl Iterator<Item = (Option<u32>, &str)> {
     let msn = bit(m.slsf1, 12);
     let p = m.skin();
     m.slots
         .iter()
         .enumerate()
-        .map(|(i, s)| {
+        .map(move |(i, s)| {
             (
                 crate::textures::register_for_slot(m.shader_type, m.is_pbr(), msn, i),
                 s.norm.as_str(),
@@ -507,7 +507,6 @@ fn bindings(m: &MaterialState) -> Vec<(Option<u32>, &str)> {
             (Some(71), p.rfaos.as_deref().unwrap_or("")),
             (Some(74), p.wet_map.as_deref().unwrap_or("")),
         ])
-        .collect()
 }
 
 /// Sorts an edit by what it costs. The permutation oracle is `permutation::defines` (03 §1.2): `Permutation`
@@ -529,12 +528,17 @@ pub fn classify(
         deferred && pipe(old).blend.is_none(),
         deferred && pipe(new).blend.is_none(),
     );
-    for stage in [Stage::Vertex, Stage::Pixel] {
-        if defines(&a, stage, features, da) != defines(&b, stage, features, db) {
-            return EditKind::Permutation;
+    // `defines` is a function of exactly these inputs: equal inputs give equal define sets, so none are built. Unequal
+    // ones (and a NaN strength, which is never equal to itself) go through `defines`, the oracle.
+    if a != b || da != db {
+        crate::counters::bump(crate::counters::Counter::MaterialClassifications);
+        for stage in [Stage::Vertex, Stage::Pixel] {
+            if defines(&a, stage, features, da) != defines(&b, stage, features, db) {
+                return EditKind::Permutation;
+            }
         }
     }
-    if bindings(old) != bindings(new) {
+    if !bindings(old).eq(bindings(new)) {
         EditKind::Textures
     } else {
         EditKind::Cbuffer

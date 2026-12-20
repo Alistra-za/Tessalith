@@ -1,5 +1,6 @@
 //! What Create stores as it is, and the file flags it sets, by a stored name's top-level folder (Note IL6). The
 //! stored names here are Create's: `\`-separated and ASCII-lowercased.
+use std::collections::HashSet;
 
 /// How Create writes its archives: every file an LZ4 frame unless a rule stores it, or every file as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,14 +175,15 @@ impl RuleHits {
     }
 
     /// The exclusion decision for one walked key, counting hits in the same pass; `Picked` wins over an Except rule.
+    /// `files` is the picked keys as a set, so a walked file costs one lookup, not a scan of every pick.
     pub(crate) fn decide(
         &mut self,
         rules: &[String],
         except: &[String],
-        files: &[String],
+        files: &HashSet<String>,
         key: &str,
     ) -> Decision {
-        let picked = files.iter().any(|f| f == key);
+        let picked = files.contains(key);
         // Every rule is tried, without stopping at the first match, so a rule that only overlaps another still counts.
         let mut matched = false;
         for (hit, rule) in self.exclude.iter_mut().zip(rules) {
@@ -366,6 +368,10 @@ mod tests {
         list.iter().map(|r| exclude_key(r).unwrap()).collect()
     }
 
+    fn none() -> HashSet<String> {
+        HashSet::new()
+    }
+
     fn given(list: &[&str]) -> Vec<String> {
         list.iter().map(|r| r.to_string()).collect()
     }
@@ -376,9 +382,10 @@ mod tests {
         let except = [r"source\keep.txt"];
         let picked = [r"source\keep.txt"];
         let (rules, saves, files) = (keys(&exclude), keys(&except), keys(&picked));
+        let set: HashSet<String> = files.iter().cloned().collect();
         let mut hits = RuleHits::new(&given(&exclude), &given(&except));
         let mut decide = |key: &str| {
-            let d = hits.decide(&rules, &saves, &files, key);
+            let d = hits.decide(&rules, &saves, &set, key);
             assert_eq!(
                 d != Decision::Keep,
                 excluded(&rules, &saves, &files, key),
@@ -421,22 +428,57 @@ mod tests {
         let wall = r"meshes\archive\wall.nif";
         let mut fed = RuleHits::new(&given(&[r"**\archive\**"]), &[]);
         let nested = keys(&[r"**\archive\**"]);
-        assert_eq!(fed.decide(&nested, &[], &[], wall), Decision::Pattern);
+        assert_eq!(fed.decide(&nested, &[], &none(), wall), Decision::Pattern);
         assert_eq!(fed.exclude[0].files, 1);
         let top = keys(&[r"archive\**"]);
         let mut fed = RuleHits::new(&given(&[r"archive\**"]), &[]);
-        assert_eq!(fed.decide(&top, &[], &[], wall), Decision::Keep);
+        assert_eq!(fed.decide(&top, &[], &none(), wall), Decision::Keep);
+    }
+
+    /// H05 cost check by derivation (D1): 10,000 entries and 1,000 picks. Each `decide` is one set lookup for the pick,
+    /// not a scan of the 1,000 picked keys (9,500,500 string comparisons over the loop before), and every ordinary
+    /// rule is still tried, so a picked file still counts for the rules it matches.
+    #[test]
+    fn decide_over_many_entries_and_picks() {
+        let key = |i: usize| {
+            format!(
+                r"meshes\g{}\f{i}.{}",
+                i % 50,
+                ["txt", "psd"][usize::from(i.is_multiple_of(7))]
+            )
+        };
+        let rules = keys(&["*.psd"]);
+        let saves = keys(&[r"g1\**"]);
+        let files: Vec<String> = (0..10_000usize).filter(|i| i % 10 == 3).map(key).collect();
+        assert_eq!(files.len(), 1000);
+        let set: HashSet<String> = files.into_iter().collect();
+        let mut hits = RuleHits::new(&given(&["*.psd"]), &given(&[r"g1\**"]));
+        let mut seen = [0usize; 3];
+        for i in 0..10_000 {
+            let d = hits.decide(&rules, &saves, &set, &key(i));
+            seen[d as usize] += 1;
+        }
+        let psd = (0..10_000usize).filter(|i| i.is_multiple_of(7)).count();
+        let picked = (0..10_000usize).filter(|i| i % 10 == 3).count();
+        let pattern = (0..10_000usize)
+            .filter(|i| i.is_multiple_of(7) && i % 10 != 3)
+            .count();
+        assert_eq!((seen[1], seen[2]), (picked, pattern));
+        assert_eq!(seen[0], 10_000 - picked - pattern);
+        assert_eq!(hits.exclude[0].files, psd);
+        // `g1\**` has two parts and matches a whole key, so it saves nothing here.
+        assert_eq!(hits.except[0].files, 0);
     }
 
     #[test]
     fn a_nested_folder_becomes_top_when_a_later_file_has_it_first() {
         let rules = keys(&["art"]);
         let mut hits = RuleHits::new(&given(&["art"]), &[]);
-        hits.decide(&rules, &[], &[], r"meshes\art\a.nif");
+        hits.decide(&rules, &[], &none(), r"meshes\art\a.nif");
         assert_eq!(hits.exclude[0].folder, Some(FolderAt::Nested));
-        hits.decide(&rules, &[], &[], r"art\b.nif");
+        hits.decide(&rules, &[], &none(), r"art\b.nif");
         assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
-        hits.decide(&rules, &[], &[], r"meshes\art\c.nif");
+        hits.decide(&rules, &[], &none(), r"meshes\art\c.nif");
         assert_eq!(hits.exclude[0].folder, Some(FolderAt::Top));
     }
 
@@ -446,7 +488,7 @@ mod tests {
         let mut hits = RuleHits::new(&given(&["*.psd"]), &given(&["textures"]));
         let art = r"meshes\textures\art.psd";
         for key in [r"textures\wall.dds", art] {
-            hits.decide(&rules, &saves, &[], key);
+            hits.decide(&rules, &saves, &none(), key);
         }
         assert_eq!(
             hits.unmatched(),
@@ -457,7 +499,7 @@ mod tests {
         // The hinted rule saves the file.
         let hinted = keys(&[r"**\textures\**"]);
         let mut fed = RuleHits::new(&given(&["*.psd"]), &given(&[r"**\textures\**"]));
-        assert_eq!(fed.decide(&rules, &hinted, &[], art), Decision::Keep);
+        assert_eq!(fed.decide(&rules, &hinted, &none(), art), Decision::Keep);
         assert_eq!(fed.except[0].files, 1);
     }
 

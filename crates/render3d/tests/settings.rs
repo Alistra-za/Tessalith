@@ -2,10 +2,11 @@
 //! test is the pool, as in async_compile.rs: it takes the jobs and runs them with `run_job`.
 mod common;
 use common::{cache_files, channel, covered, fixture, renderer, standin_root, FLAT};
+use nif::material::MaterialState;
 use render3d::cs_settings::CsSettings;
 use render3d::device::Gpu;
 use render3d::scene::Scene;
-use render3d::{parse, run_job, Renderer, ShapeStatus};
+use render3d::{parse, run_job, EditKind, Renderer, ShapeId, ShapeStatus, Variant};
 use std::path::Path;
 
 /// FLAT plus the stand-in's FeatureData hook: the flat colour × `linearLightingSettings.ambientMult`.
@@ -50,17 +51,44 @@ fn drain(r: &mut Renderer) -> usize {
 
 /// The furniture fixture (2 Lighting shapes) with `features` and settings `s`, async, every program compiled.
 fn furniture(cache: &Path, features: &[&str], s: CsSettings) -> Renderer {
+    let (r, jobs) = furniture_with(cache, features, s, true, None, &none);
+    assert!(jobs >= 1);
+    assert_eq!(statuses(&r), vec![ShapeStatus::Drawing; 2]);
+    r
+}
+
+/// [`furniture`] with the toggle `features_on` set first, one shape's material replaced before the load, and the
+/// textures `resolve` finds; also how many compile jobs the load queued (none when the cache already holds them).
+fn furniture_with(
+    cache: &Path,
+    features: &[&str],
+    s: CsSettings,
+    features_on: bool,
+    edit: Option<(ShapeId, MaterialState)>,
+    resolve: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> (Renderer, usize) {
     let mut r = renderer(cache, features);
     r.set_async_compile(true);
+    if !features_on {
+        r.set_features_on(false);
+    }
     r.set_settings(s);
-    let rep = r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
+    let mut parsed = parse(&fixture("TestNifFile_Furniture_Col_SE.nif"));
+    if let Some((id, m)) = edit {
+        parsed
+            .shapes
+            .iter_mut()
+            .find(|p| p.id == id)
+            .unwrap()
+            .material = m;
+    }
+    let rep = r.load_parsed(&parsed, resolve);
     assert!(
         rep.errors.is_empty() && rep.compile_errors.is_empty(),
         "{rep:?}"
     );
-    assert!(drain(&mut r) >= 1);
-    assert_eq!(statuses(&r), vec![ShapeStatus::Drawing; 2]);
-    r
+    let jobs = drain(&mut r);
+    (r, jobs)
 }
 
 /// 03 T-S6: LL off → on is a define change: every shape goes through the permutation path, old draws on screen.
@@ -323,4 +351,231 @@ fn the_display_encode_follows_the_ll_generation_of_the_source() {
         "old LL, no key"
     );
     assert_eq!(on(&standin_root()), (true, vec![true, true]), "new LL");
+}
+
+// ---- H16, H18: feature values kept per draw ----
+
+/// Every cbuffer of every shape's draw as written, whole, by shape.
+type Written = Vec<(ShapeId, Option<Vec<(&'static str, u32, Vec<u8>)>>)>;
+
+const CYL1: ShapeId = ShapeId(9);
+
+/// A frame's pixels and the constants every draw holds after it.
+fn frame(r: &mut Renderer) -> (Vec<u8>, Written) {
+    let px = r.render(&Scene::neutral(), N, N).unwrap();
+    let written = r
+        .shapes()
+        .iter()
+        .map(|s| (s.id, r.draw_cb_bytes(s.id)))
+        .collect();
+    (px, written)
+}
+
+fn material_of(r: &Renderer, id: ShapeId) -> MaterialState {
+    r.shapes()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+        .material
+}
+
+/// The reference every test below compares with: [`furniture_with`] on a cache that may be warm, so no job count.
+fn fresh(
+    cache: &Path,
+    s: CsSettings,
+    features_on: bool,
+    edit: Option<(ShapeId, MaterialState)>,
+    resolve: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Renderer {
+    furniture_with(cache, FEATURE_DATA, s, features_on, edit, resolve).0
+}
+
+/// A 1x1 red DDS.
+fn red() -> Vec<u8> {
+    common::dds_rgba8(1, 1, &[[255, 0, 0, 255]])
+}
+
+fn finds_red(bytes: Vec<u8>) -> impl Fn(&str) -> Option<Vec<u8>> {
+    move |p| (p == "textures/standin/red.dds").then(|| bytes.clone())
+}
+
+/// CYL1 reading the red texture's path in slot 0.
+fn reads_red(r: &Renderer) -> MaterialState {
+    let mut m = material_of(r, CYL1);
+    m.set_slot_raw(0, "Textures\\Standin\\Red.dds");
+    m
+}
+
+/// A 2x2 texture whose four texels differ, so a wrong UV constant shows in pixels.
+fn asymmetric() -> Vec<u8> {
+    common::dds_rgba8(
+        2,
+        2,
+        &[
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ],
+    )
+}
+
+/// H16 and H18 parity: three UV edits leave a draw with the constants and pixels of a fresh load of the final
+/// material, on a texture that differs by position (so the UV constants reach the pixels).
+#[test]
+fn three_uv_edits_write_what_a_fresh_load_writes() {
+    let cache = tempfile::tempdir().unwrap();
+    let resolve = finds_red(asymmetric());
+    let m0 = reads_red(&furniture(cache.path(), FEATURE_DATA, settings(true, 0.5)));
+    let (mut r, _) = furniture_with(
+        cache.path(),
+        FEATURE_DATA,
+        settings(true, 0.5),
+        true,
+        Some((CYL1, m0.clone())),
+        &resolve,
+    );
+    let first = frame(&mut r);
+    let mut m = m0;
+    for i in 0..3 {
+        m.params.uv_scale = [2.5 + i as f32, 3.0];
+        assert_eq!(
+            r.set_material(CYL1, m.clone(), &resolve),
+            Ok(EditKind::Cbuffer)
+        );
+    }
+    let mut fresh = fresh(
+        cache.path(),
+        settings(true, 0.5),
+        true,
+        Some((CYL1, m)),
+        &resolve,
+    );
+    let last = frame(&mut r);
+    assert_ne!(last.0, first.0, "the final UV edit changes pixels");
+    assert_eq!(last, frame(&mut fresh));
+}
+
+/// H18 parity: a settings change that leaves the defines alone gives every draw the constants and pixels of a
+/// load under the new settings.
+#[test]
+fn a_settings_change_writes_what_a_fresh_load_writes() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 1.0));
+    let before = frame(&mut r);
+    r.set_settings(settings(true, 0.5));
+    let after = frame(&mut r);
+    assert_ne!(after.1, before.1, "ambientMult reaches the draw's cbuffer");
+    let mut fresh = fresh(cache.path(), settings(true, 0.5), true, None, &none);
+    assert_eq!(after, frame(&mut fresh));
+}
+
+// D3: one test per event that clears the cached feature values. Each asserts the clear count grew and compares the
+// constants with a fresh build, because a clear can leave every value equal.
+
+#[test]
+fn a_settings_change_with_equal_defines_clears_the_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 1.0));
+    let before = frame(&mut r);
+    let clears = render3d::counters::feature_cache_clears();
+    r.set_settings(settings(true, 0.5));
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    let after = frame(&mut r);
+    assert_ne!(after.1, before.1);
+    // The revision advanced before the rewrite, so a UV edit now hits the values the rewrite built.
+    let builds = render3d::counters::feature_value_builds();
+    let mut m = material_of(&r, CYL1);
+    m.params.uv_scale = [4.0, 5.0];
+    assert_eq!(r.set_material(CYL1, m, &none), Ok(EditKind::Cbuffer));
+    assert_eq!(render3d::counters::feature_value_builds(), builds);
+    let mut fresh = fresh(cache.path(), settings(true, 0.5), true, None, &none);
+    assert_eq!(after, frame(&mut fresh));
+}
+
+#[test]
+fn a_feature_toggle_clears_the_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 0.5));
+    frame(&mut r);
+    let clears = render3d::counters::feature_cache_clears();
+    r.set_features_on(false);
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    drain(&mut r);
+    assert_eq!(statuses(&r), vec![ShapeStatus::Drawing; 2]);
+    let mut off = fresh(cache.path(), settings(true, 0.5), false, None, &none);
+    assert_eq!(frame(&mut r), frame(&mut off));
+}
+
+#[test]
+fn a_material_texture_edit_clears_the_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 0.5));
+    frame(&mut r);
+    let m = reads_red(&r);
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        render3d::counters::feature_value_builds(),
+    );
+    let resolve = finds_red(red());
+    assert_eq!(
+        r.set_material(CYL1, m.clone(), &resolve),
+        Ok(EditKind::Textures)
+    );
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    // The edited draw's values are built again; read before the reference's own builds can hide a missing drop.
+    assert_eq!(render3d::counters::feature_value_builds(), builds + 1);
+    let mut fresh = fresh(
+        cache.path(),
+        settings(true, 0.5),
+        true,
+        Some((CYL1, m)),
+        &resolve,
+    );
+    assert_eq!(frame(&mut r), frame(&mut fresh));
+}
+
+#[test]
+fn replacing_a_bound_texture_clears_the_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let m = reads_red(&furniture(cache.path(), FEATURE_DATA, settings(true, 0.5)));
+    // Loaded with no file for the path: the shape draws the default, then the texture arrives.
+    let edit = Some((CYL1, m.clone()));
+    let mut r = fresh(cache.path(), settings(true, 0.5), true, edit, &none);
+    frame(&mut r);
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        render3d::counters::feature_value_builds(),
+    );
+    let touched = r
+        .replace_texture("textures/standin/red.dds", &red(), Variant::Source)
+        .unwrap();
+    assert!(!touched.is_empty(), "the shape reads the path");
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    // One draw went from the default to a real texture: its values are built again (before the reference builds any).
+    assert_eq!(render3d::counters::feature_value_builds(), builds + 1);
+    let resolve = finds_red(red());
+    let mut loaded = fresh(
+        cache.path(),
+        settings(true, 0.5),
+        true,
+        Some((CYL1, m)),
+        &resolve,
+    );
+    assert_eq!(frame(&mut r), frame(&mut loaded));
+}
+
+#[test]
+fn replacing_the_device_clears_the_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path(), FEATURE_DATA, settings(true, 0.5));
+    frame(&mut r);
+    let clears = render3d::counters::feature_cache_clears();
+    r.rebuild_device_on(Gpu::new_warp().unwrap()).unwrap();
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
+    drain(&mut r);
+    assert_eq!(statuses(&r), vec![ShapeStatus::Drawing; 2]);
+    let mut fresh = fresh(cache.path(), settings(true, 0.5), true, None, &none);
+    assert_eq!(frame(&mut r), frame(&mut fresh));
 }

@@ -18,6 +18,7 @@ use nif::material::{SLSF1_NAMES, SLSF2_NAMES, SLSF2_TRUE_PBR};
 use nif::model::ShapeModel;
 use nif::props::LightingTrailer;
 use render3d::material::{engine_blend, verified_blend};
+use std::sync::Arc;
 
 /// What the user did this frame; applied after the panel is drawn (the widgets only borrow the session).
 #[derive(Default)]
@@ -862,6 +863,38 @@ fn path_field(
     }
 }
 
+/// The Browse popup's kept record: the filter and scan rev it answers, and its rows. Its `Clone` is the cost H08
+/// removed (a deep copy of every name and the filter text), so a test build counts it.
+#[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
+struct Rows {
+    filter: String,
+    rev: u64,
+    names: Vec<String>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Clone for Rows {
+    fn clone(&self) -> Self {
+        BROWSE_LIST_CLONES.with(|n| n.set(n.get() + 1));
+        Rows {
+            filter: self.filter.clone(),
+            rev: self.rev,
+            names: self.names.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static BROWSE_LIST_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Deep copies of the edit Browse list this thread made.
+#[cfg(feature = "test-hooks")]
+pub fn browse_list_clones() -> usize {
+    BROWSE_LIST_CLONES.with(std::cell::Cell::get)
+}
+
 /// The Browse popup: a filter and the scanned winning textures that match it; a click picks `textures\…`.
 fn browse(ui: &mut egui::Ui, m: &MeshesModel, commit: &mut Option<String>) {
     let fid = egui::Id::unique("meshes-edit-browse-filter");
@@ -875,15 +908,22 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, commit: &mut Option<String>) {
     );
     crate::ui::name_input(r, "Filter textures");
     // One query per filter and completed scan, not per frame (Note IW6).
-    let cached: Option<(String, u64, Vec<String>)> = ui.data(|d| d.get_temp(cid));
-    let list = match cached {
-        Some((f, r, l)) if f == filter && r == m.scan_rev() => l,
+    // Key: (filter, scan rev); the scan rev rises on a completed scan, which clears it. The whole record is one `Arc`,
+    // so a frame that reads it copies neither the names nor the filter text (H08).
+    let rev = m.scan_rev();
+    let list = match ui.data(|d| d.get_temp::<Arc<Rows>>(cid)) {
+        Some(l) if l.rev == rev && l.filter == filter => l,
         _ => {
-            let l = m.texture_paths(&filter, BROWSE_LIMIT);
-            ui.data_mut(|d| d.insert_temp(cid, (filter.clone(), m.scan_rev(), l.clone())));
+            let l = Arc::new(Rows {
+                filter: filter.clone(),
+                rev,
+                names: m.texture_paths(&filter, BROWSE_LIMIT),
+            });
+            ui.data_mut(|d| d.insert_temp(cid, l.clone()));
             l
         }
     };
+    let list = &list.names;
     ui.data_mut(|d| d.insert_temp(fid, filter));
     if list.is_empty() {
         ui.weak("No scanned texture matches.");
@@ -892,7 +932,7 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, commit: &mut Option<String>) {
         .id_salt("meshes-edit-browse-scroll")
         .max_height(260.0)
         .show(ui, |ui| {
-            for p in &list {
+            for p in list {
                 if ui.selectable_label(false, p.as_str()).clicked() {
                     let p = p.replace('/', "\\");
                     *commit = Some(if p.to_ascii_lowercase().starts_with("textures\\") {

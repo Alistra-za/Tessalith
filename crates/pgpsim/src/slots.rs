@@ -3,6 +3,12 @@
 use crate::json::{flag, get_bool};
 use serde_json::{Map, Value};
 
+/// The `slot1`..`slot8` keys, by slot. Eight, not nine: slot 8 (index 8) has no override key (H06: static, so no key
+/// string is built per call).
+const SLOT_KEYS: [&str; 8] = [
+    "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8",
+];
+
 /// `applyOnePatchSlots` [Src 1.2.0 TP:865-965; slot 5 as 2.5.0]. `slots` are PGPatcher's lower-cased strings; `mp` is
 /// the entry's `matchedPath`, and an empty one is not special (2.5.0 has no guard; Note IO2).
 pub(crate) fn apply_slots(slots: &mut [String; 9], e: &Map<String, Value>, mp: &str) {
@@ -54,8 +60,8 @@ pub(crate) fn apply_slots(slots: &mut [String; 9], e: &Map<String, Value>, mp: &
         };
     }
     // slot1..slot8 last: lower-cased, "textures\" prepended unless present, "" clears.
-    for (i, slot) in slots.iter_mut().enumerate().take(8) {
-        if let Some(v) = e.get(&format!("slot{}", i + 1)).and_then(Value::as_str) {
+    for (slot, key) in slots.iter_mut().zip(SLOT_KEYS) {
+        if let Some(v) = e.get(key).and_then(Value::as_str) {
             let mut v = v.to_ascii_lowercase();
             if !v.is_empty() && !v.starts_with("textures\\") {
                 v.insert_str(0, "textures\\");

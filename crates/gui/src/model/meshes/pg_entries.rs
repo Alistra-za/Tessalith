@@ -2,6 +2,7 @@
 use super::{MeshesModel, ScanTarget};
 use crate::model::set_preview::canon;
 use modscan::mo2::{loose_origins, Instance};
+use modscan::store::Store;
 use nif::extra::ExtraValue;
 use nif::material::MaterialState;
 use nif::model::{NifModel, ShapeModel};
@@ -35,6 +36,67 @@ pub const READING_JSON: &str = "Reading PGPatcher JSON…";
 pub const INSTANCE_UNREADABLE: &str = "In game: the MO2 instance could not be read:";
 /// The middle of a skip line, "In game: {file} is not applied ({why}).".
 const NOT_APPLIED: &str = " is not applied (";
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PRESENCE_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many store presence lookups (`Store::texture_location`, for the simulation and the missing-file check) this
+/// thread made; an answer served from `Presence` is not one (H19).
+#[cfg(feature = "test-hooks")]
+pub fn presence_queries() -> usize {
+    PRESENCE_QUERIES.with(std::cell::Cell::get)
+}
+
+/// H19 (Note IX): the store's presence answers, present and absent, by the exact path asked. Valid while the store's
+/// `data_version` is the one `sync` last sampled (once per simulation or validation batch); `clear` drops them on a
+/// store activation, reload, scan start and scan end. An error is never kept. `epoch` moves each time they are
+/// dropped, and a simulation cached under another epoch is not reused (`NifEdit::sim_cache`).
+#[derive(Default)]
+pub(super) struct Presence {
+    answers: std::cell::RefCell<HashMap<String, bool>>,
+    version: Option<i64>,
+    epoch: u64,
+    /// No answer is kept: a scan runs or left the store unsettled, or `data_version` could not be read.
+    off: bool,
+}
+
+impl Presence {
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.answers.get_mut().clear();
+        self.version = None;
+        self.epoch += 1;
+    }
+
+    /// Samples `data_version` once for the batch that follows. Nothing is reused while the store is unsettled.
+    pub(super) fn sync(&mut self, store: &Store, settled: bool) {
+        let now = settled.then(|| store.data_version().ok()).flatten();
+        self.off = now.is_none();
+        if self.off || self.version != now {
+            self.clear();
+            self.version = now;
+        }
+    }
+
+    /// Whether the store holds `path` (an enabled origin's winner); None when the store errs.
+    pub(super) fn lookup(&self, store: &Store, path: &str) -> Option<bool> {
+        if let Some(&p) = self.answers.borrow().get(path) {
+            return Some(p);
+        }
+        #[cfg(feature = "test-hooks")]
+        PRESENCE_QUERIES.with(|n| n.set(n.get() + 1));
+        let present = store.texture_location(path).ok()?.is_some();
+        if !self.off {
+            self.answers.borrow_mut().insert(path.to_owned(), present);
+        }
+        Some(present)
+    }
+}
 
 /// One PGPatcher config file: its data-relative path as the winning copy spells it, and its entries already
 /// prepared with the file's `default` (so they go to pgpsim with `Value::Null`).
@@ -360,7 +422,8 @@ impl MeshesModel {
             self.ensure_pg();
         }
         let show = open && !self.view_source;
-        let (store, rev) = (&self.store, self.scan_rev);
+        let settled = self.store_settled();
+        let (store, presence) = (&self.store, &mut self.presence);
         let Some(e) = self.edit.as_mut() else { return };
         e.pg_supplied.clear();
         if !show {
@@ -369,18 +432,25 @@ impl MeshesModel {
         if !open {
             return;
         }
+        if let Some(s) = store {
+            presence.sync(s, settled);
+        }
         // Unknown (a store error) counts as existing: an error must never show a false skip (as set_preview).
+        let unknown = std::cell::Cell::new(false);
         let exists = |p: &str| {
-            store
-                .as_ref()
-                .is_none_or(|s| !matches!(s.texture_location(&canon(p)), Ok(None)))
+            store.as_ref().is_none_or(|s| {
+                presence.lookup(s, &canon(p)).unwrap_or_else(|| {
+                    unknown.set(true);
+                    true
+                })
+            })
         };
         let rows = match &self.pg {
             Some(PgJson {
                 gen,
                 state: PgState::Done(Ok(files)),
                 ..
-            }) => Some(e.in_game_materials(files, *gen, rev, &exists)),
+            }) => Some(e.in_game_materials(files, *gen, presence.epoch(), &exists, &unknown)),
             _ => None,
         };
         if show {

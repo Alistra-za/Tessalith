@@ -717,6 +717,9 @@ pub struct MeshesModel {
     move_asides_frozen: bool,
     /// Note GD2: the export path's state for the Review row (it reads the disk), keyed on `nif_edit::ForeignKey`.
     foreign_cache: std::cell::RefCell<nif_edit::ForeignCache>,
+    /// H23: the edit panel's pass marker, and the review fact the running pass's row published for it (Note IX).
+    review_pass: Option<Arc<nif_edit::PassMarker>>,
+    review_fact: std::cell::RefCell<Option<nif_edit::ReviewFact>>,
     /// Note GD1: a worklist fix's tab and field for the edit panel, taken when it draws.
     pub nif_tab: Option<(NifTab, Option<nif::fields::Field>)>,
     /// `nif_problems` without an edit: one `Arc`, so a cache keyed on it holds.
@@ -740,7 +743,13 @@ pub struct MeshesModel {
     pub pg_reads: u64,
     /// Completed scans so far: a rescan reads the JSON again and drops the cached In game rows (fix F5).
     pub(crate) mods_rev: u64,
+    /// Origin name to the kind of its first exact entry in `mods` (what a row's BSA or game Data chip reads), derived
+    /// and empty origins included. Filled by `set_mods` with `mods_rev` (Note IX); first exact name wins, as the scan
+    /// it replaces did.
+    mod_kinds: HashMap<String, i32>,
     scan_rev: u64,
+    /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
+    presence: pg_entries::Presence,
 }
 
 impl MeshesModel {
@@ -841,6 +850,8 @@ impl MeshesModel {
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
             foreign_cache: Default::default(),
+            review_pass: None,
+            review_fact: Default::default(),
             nif_tab: None,
             no_problems: Arc::default(),
             procs: system_procs,
@@ -856,7 +867,9 @@ impl MeshesModel {
             pg: None,
             pg_reads: 0,
             mods_rev: 0,
+            mod_kinds: HashMap::new(),
             scan_rev: 0,
+            presence: Default::default(),
         }
     }
 
@@ -893,6 +906,7 @@ impl MeshesModel {
             match Store::open(&p) {
                 Ok(store) => {
                     self.store = Some(store);
+                    self.presence.clear();
                     self.reload();
                 }
                 Err(e) => self.error = Some(db_err(format!("{}: {e}", p.display()))),
@@ -1081,8 +1095,9 @@ impl MeshesModel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         (self.unsettled_before, self.store_unsettled) = (self.store_unsettled, true);
-        // Note GC14: a row read still out may read the origins this scan disables; its answer is dropped, and the
-        // lists on screen stay until the scan ends.
+        self.presence.clear(); // the scan disables every origin
+                               // Note GC14: a row read still out may read the origins this scan disables; its answer is dropped, and the
+                               // lists on screen stay until the scan ends.
         self.rows_rx = None;
         // Note GQ4: so is a pill read still out (its answer would be the disabled store's).
         self.project_read = None;
@@ -1125,6 +1140,7 @@ impl MeshesModel {
                 }
                 WorkerMsg::Scanned(r) => self.finished(r),
                 WorkerMsg::Panicked { message, .. } => {
+                    self.presence.clear();
                     self.store_unsettled = true;
                     self.scan_completed = false;
                     self.store_untouched = false;
@@ -1162,7 +1178,8 @@ impl MeshesModel {
     }
 
     fn finished(&mut self, r: Result<Report, ScanError>) {
-        // PGPatcher running stops the scan before `begin_scan`: the store is as it was (Note CW2).
+        self.presence.clear(); // success, failure, cancel or a pause: the scan may have changed the store
+                               // PGPatcher running stops the scan before `begin_scan`: the store is as it was (Note CW2).
         self.store_unsettled = match &r {
             Ok(_) => false,
             Err(ScanError::PgpRunning) => self.unsettled_before,
@@ -1222,25 +1239,45 @@ impl MeshesModel {
         }
     }
 
+    /// Takes `mods` as the list (what `reload` does with the store's): the one place `mods_rev` advances and the
+    /// origin index is rebuilt. Assigning `mods` directly leaves both as they were.
+    pub fn set_mods(&mut self, mods: Vec<ModRow>) {
+        let mut kinds = HashMap::with_capacity(mods.len());
+        for r in &mods {
+            kinds.entry(r.name.clone()).or_insert(r.kind);
+        }
+        self.mod_kinds = kinds;
+        self.mods = mods;
+        self.mods_rev += 1;
+    }
+
+    /// The kind of the first origin named exactly `name` (any origin, as `Store::mods` lists them), for a row's chip.
+    pub fn mod_kind(&self, name: &str) -> Option<i32> {
+        #[cfg(feature = "test-hooks")]
+        MOD_KIND_PROBES.with(|n| n.set(n.get() + 1));
+        self.mod_kinds.get(name).copied()
+    }
+
     /// Reads the mod list again and the list's rows (on a worker), and keeps the picked mod when it is still there,
     /// holds NIFs and is not PGPatcher-derived. The selected NIF is selected again when it is still listed.
     pub fn reload(&mut self) {
         self.rows_current = false; // the store changed under the rows on hand
+        self.presence.clear();
         self.drop_foreign_request();
-        let Some(store) = &self.store else {
+        let Some(read) = self.store.as_ref().map(Store::mods) else {
             return;
         };
-        match store.mods() {
-            Ok(mods) => {
-                self.mods = mods;
-                self.mods_rev += 1;
-            }
+        match read {
+            Ok(mods) => self.set_mods(mods),
             Err(e) => {
                 self.error = Some(db_err(e));
                 self.take_shape_request(); // no rows will be read: a waiting link says so
                 return;
             }
         }
+        let Some(store) = &self.store else {
+            return;
+        };
         self.scan_source = (!self.mods.is_empty())
             .then(|| ScanSource {
                 root: scan_root(store),
@@ -1491,7 +1528,12 @@ impl MeshesModel {
     /// The mod picker's entries after "Any mod": the mods that hold NIFs, in `Store::mods` order. PGPatcher-derived
     /// mods are left out (their meshes show through their source mods).
     pub fn picker_mods(&self) -> impl Iterator<Item = &ModRow> {
-        self.mods.iter().filter(|r| r.nifs > 0 && !r.derived)
+        self.mods.iter().filter(|r| picker_lists(r))
+    }
+
+    /// `picker_mods` as indices into `mods`, for the picker's cached list.
+    pub fn picker_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.mods.len()).filter(|&i| picker_lists(&self.mods[i]))
     }
 
     /// A mod's name, or "" for an id not in `mods`.
@@ -2220,8 +2262,8 @@ fn read_shapes(store: &Store, copy: i64) -> Result<ShapesRead, ScanError> {
 }
 
 /// The edit's shape for the scan's shape at `block` named `name`: the same block and name, else the only shape with
-/// that name (the shown copy may be PGPatcher's, numbered differently; `nif_edit::first_selection`'s match). None
-/// when neither holds: unlike `first_selection` there is no fallback to the only shape or Root.
+/// that name (the shown copy may be PGPatcher's, numbered differently). None when neither holds: unlike
+/// `nif_edit::first_selection`, which calls this and then falls back to the only shape or Root, there is no fallback.
 fn edit_counterpart(m: &nif::model::NifModel, block: u32, name: Option<&str>) -> Option<u32> {
     let same = m
         .shapes
@@ -2269,7 +2311,17 @@ fn mesh_spec(
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static TEXTURE_SOURCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOD_KIND_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// Entries `mod_kind` looked at on this thread: one per call (a hash probe); a scan would add one per name compared.
+#[cfg(feature = "test-hooks")]
+pub fn mod_kind_probes() -> usize {
+    MOD_KIND_PROBES.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+pub use pg_entries::presence_queries;
 
 /// How many `texture_sources` store lookups this thread made (Note GP9's test: none for a float edit).
 #[cfg(feature = "test-hooks")]
@@ -2284,6 +2336,11 @@ pub fn texture_sources_for_test(
     paths: &[(u32, Vec<String>)],
 ) -> Result<HashMap<String, FileSource>, ScanError> {
     texture_sources(store, paths)
+}
+
+/// Whether the mod picker offers `r`: it holds NIFs and is not PGPatcher-derived.
+fn picker_lists(r: &ModRow) -> bool {
+    r.nifs > 0 && !r.derived
 }
 
 /// The skin shape's Auto texture guesses the resolver must be able to find: the RFAOS candidates and the wetness

@@ -6,6 +6,7 @@ pub mod cbuffer;
 pub mod compile;
 pub mod composite;
 mod convert;
+pub mod counters;
 pub mod cs_settings;
 pub mod debug;
 pub mod device;
@@ -42,7 +43,7 @@ pub use replay::{load_fixture, Replay, ReplayOut};
 
 use background::{Backdrop, Gradient};
 use compile::{cached, program_key, CompiledPair, ProgramKey, SrvKind};
-use cs_settings::CsSettings;
+use cs_settings::{CsSettings, FeatureCache, FeatureValues};
 use device::{Gpu, Target};
 use draw::{cbuffers, create_program, FrameInputs, Program, ShapeDraw};
 use material::{
@@ -350,15 +351,25 @@ fn program_fields(p: &Program) -> BTreeSet<String> {
     )
 }
 
-/// One draw's FeatureData values: the settings against that draw's program (P1-D: exceptions keyed on its fields).
+/// One draw's FeatureData values: the settings against that draw's program (P1-D: exceptions keyed on its fields),
+/// kept in `cache` (the draw's own) under the settings revision, the toggle and the effective head flag.
 fn values_for(
+    cache: &mut Option<FeatureCache>,
     s: &CsSettings,
+    revision: u64,
     features_on: bool,
     head_part: bool,
     fields: &BTreeSet<String>,
     m: &MaterialState,
-) -> Vec<(String, Vec<f64>)> {
-    cs_settings::feature_data(s, fields, features_on, is_head(m, head_part))
+) -> FeatureValues {
+    FeatureCache::get(
+        cache,
+        s,
+        revision,
+        fields,
+        features_on,
+        is_head(m, head_part),
+    )
 }
 
 /// CS's head (bodyTiling = 1): a geometry under a `BSFaceGenNiNode` (advanced-skin Renderer.cpp:133-134). That
@@ -403,6 +414,9 @@ pub struct Renderer {
     features: Vec<String>,
     /// The CS settings in force (P1-C C11): [`cs_settings::defaults`] until a test replaces them.
     settings: CsSettings,
+    /// Advanced by every `set_settings`; with the toggle and the head flag it keys the kept FeatureData values
+    /// ([`FeatureCache`]), so settings that compare equal still count as changed.
+    settings_rev: u64,
     /// The "Community Shaders features" toggle (C8): off, the settings add no define.
     features_on: bool,
     /// The shaders are an old Linear Lighting build (P1-D); memoised from the expanded source.
@@ -730,6 +744,7 @@ impl Renderer {
             cache_dir,
             features: cs_settings::preview_defines(cs_settings::defaults(), true),
             settings: cs_settings::defaults().clone(),
+            settings_rev: 0,
             features_on: true,
             old_ll: std::cell::OnceCell::new(),
             programs: HashMap::new(),
@@ -786,6 +801,8 @@ impl Renderer {
     #[cfg(feature = "test-hooks")]
     pub fn set_settings(&mut self, s: CsSettings) {
         self.settings = s;
+        self.settings_rev += 1;
+        self.clear_feature_values();
         self.apply_settings_defines();
     }
 
@@ -797,6 +814,7 @@ impl Renderer {
     /// encode; applied through `apply_settings_defines`.
     pub fn set_features_on(&mut self, on: bool) {
         self.features_on = on;
+        self.clear_feature_values();
         self.apply_settings_defines();
     }
 
@@ -841,6 +859,19 @@ impl Renderer {
         }
     }
 
+    /// Drops the kept FeatureData values of every draw and of the composite (each rebuilds on its next use). Called
+    /// by `set_settings`, `set_features_on` and `rebuild_device_on`; the texture edit, rebind and composite rebuild
+    /// drop their own draw's or composite's values where they happen. All six count in `feature_cache_clears`.
+    fn clear_feature_values(&mut self) {
+        counters::bump(counters::Counter::FeatureCacheClears);
+        for d in self.shapes.values_mut().filter_map(|s| s.draw.as_mut()) {
+            d.fv = None;
+        }
+        if let Some(c) = self.composite.as_mut() {
+            c.clear_feature_values();
+        }
+    }
+
     /// New FeatureData values on every `Drawing` shape: the cbuffer-edit path of `apply_in_place` with the
     /// shape's current material. Pending/failed shapes keep their old draw constants (P1-B); a pending one gets
     /// the new values when its program lands.
@@ -853,7 +884,9 @@ impl Renderer {
             }
             if let Some(d) = s.draw.as_mut() {
                 let fv = values_for(
+                    &mut d.fv,
                     &self.settings,
+                    self.settings_rev,
                     self.features_on,
                     self.head_part,
                     &d.fields,
@@ -1064,6 +1097,8 @@ impl Renderer {
     }
 
     fn make_composite(&mut self) -> Result<(), String> {
+        // The old composite takes its kept FeatureData values with it; the new one starts with none.
+        counters::bump(counters::Counter::FeatureCacheClears);
         self.composite = None;
         let c = Composite::new(
             &self.gpu,
@@ -1607,7 +1642,16 @@ impl Renderer {
         };
         let ll = self.linear_lighting();
         let fields = program_fields(program);
-        let fv = values_for(&self.settings, self.features_on, self.head_part, &fields, m);
+        let mut kept = None;
+        let fv = values_for(
+            &mut kept,
+            &self.settings,
+            self.settings_rev,
+            self.features_on,
+            self.head_part,
+            &fields,
+            m,
+        );
         let receives = self.shadows && shadow_receiver(m, self.fixed_pipeline);
         for cb in vs_cbs.iter_mut().chain(ps_cbs.iter_mut()) {
             write_material(
@@ -1645,6 +1689,7 @@ impl Renderer {
             built: m.clone(),
             stale: true,
             fields,
+            fv: kept,
         })
     }
 
@@ -1884,7 +1929,10 @@ impl Renderer {
         let mut n = Renderer::build(gpu, self.source.clone(), self.cache_dir.clone())?;
         n.features = std::mem::take(&mut self.features);
         n.settings = std::mem::take(&mut self.settings);
+        n.settings_rev = self.settings_rev;
         n.features_on = self.features_on;
+        // Every draw and the composite die with the old device; the new renderer holds no kept values.
+        n.clear_feature_values();
         n.encode_srgb = self.encode_srgb;
         n.async_compile = self.async_compile;
         n.load_variant = self.load_variant;
@@ -2176,13 +2224,24 @@ impl Renderer {
             !evict
         });
         let mut scratch = LoadReport::default();
+        let mut resort = true;
         if rebuild {
             if let Some(s) = self.shapes.get_mut(&id) {
                 s.material = m.clone();
             }
             self.begin(id, &m, textures, &mut scratch);
         } else {
+            let blend = |r: &Renderer| {
+                r.shapes
+                    .get(&id)
+                    .and_then(|s| s.draw.as_ref())
+                    .map(|d| d.blend)
+            };
+            let was = blend(self);
             let outcome = self.apply_in_place(id, kind, &m, textures, &mut scratch);
+            // The shape was Drawing with a draw and is not hidden: a successful in-place edit leaves it in the
+            // order, so only a move to the other blend bucket changes it. A failed one keeps the full path.
+            resort = outcome.is_err() || blend(self) != was;
             if let Some(state) = self.shapes.get_mut(&id) {
                 state.status = match outcome {
                     Ok(()) => ShapeStatus::Drawing,
@@ -2194,7 +2253,9 @@ impl Renderer {
                 state.material = m;
             }
         }
-        self.sort_draw_order();
+        if resort {
+            self.sort_draw_order();
+        }
         if !self.async_compile {
             self.settle();
         }
@@ -2241,6 +2302,10 @@ impl Renderer {
             d.srvs = srvs;
             d.built = m.clone();
             d.bound = bound;
+            // Rebound textures clear this draw's kept values (a clearing event of `FeatureCache`, even though
+            // `feature_data` reads no texture): they are built again below.
+            d.fv = None;
+            counters::bump(counters::Counter::FeatureCacheClears);
         }
         let ll = self.linear_lighting();
         let fixed = self.fixed_pipeline;
@@ -2250,7 +2315,9 @@ impl Renderer {
             .and_then(|s| s.draw.as_mut())
             .ok_or("no draw")?;
         let fv = values_for(
+            &mut d.fv,
             &self.settings,
+            self.settings_rev,
             self.features_on,
             self.head_part,
             &d.fields,
@@ -2414,9 +2481,15 @@ impl Renderer {
             } else {
                 d.bound.regs.remove(&reg);
             }
+            // A rebind clears this draw's kept values (a clearing event of `FeatureCache`), whether or not they come
+            // out equal.
+            d.fv = None;
+            counters::bump(counters::Counter::FeatureCacheClears);
             if was != real && applied {
                 let fv = values_for(
+                    &mut d.fv,
                     &self.settings,
+                    self.settings_rev,
                     self.features_on,
                     self.head_part,
                     &d.fields,
@@ -2474,6 +2547,33 @@ impl Renderer {
     #[doc(hidden)]
     pub fn draw_vs_cb_floats(&self, id: ShapeId, var: &str) -> Option<Vec<f32>> {
         cb_floats(&self.shapes.get(&id)?.draw.as_ref()?.vs_cbs, var)
+    }
+
+    /// Test hook: every cbuffer of the shape's draw as last written, whole: (stage, slot, bytes), the vertex stage
+    /// first. `None`: the shape has no draw.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn draw_cb_bytes(&self, id: ShapeId) -> Option<Vec<(&'static str, u32, Vec<u8>)>> {
+        let d = self.shapes.get(&id)?.draw.as_ref()?;
+        let stage = |tag, cbs: &[draw::Cb]| {
+            cbs.iter()
+                .map(|c| (tag, c.slot, c.writer.bytes().to_vec()))
+                .collect::<Vec<_>>()
+        };
+        Some([stage("vs", &d.vs_cbs), stage("ps", &d.ps_cbs)].concat())
+    }
+
+    /// Test hook: the composite's cbuffers as last written, whole: (slot, bytes). `None`: no composite.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn composite_cb_bytes(&self) -> Option<Vec<(u32, Vec<u8>)>> {
+        let c = self.composite.as_ref()?;
+        Some(
+            c.cbs
+                .iter()
+                .map(|c| (c.slot, c.writer.bytes().to_vec()))
+                .collect(),
+        )
     }
 
     /// The blend, cull and depth state the shape's current draw uses (`None`: no draw yet). Test seam and the
@@ -2723,6 +2823,7 @@ impl Renderer {
     /// Opaque first, then alpha-blended (P0 does not sort blended shapes by depth); block order within each.
     /// Hidden shapes and shapes without a draw are left out.
     fn sort_draw_order(&mut self) {
+        counters::bump(counters::Counter::DrawOrderSorts);
         let mut order: Vec<(bool, ShapeId)> = self
             .shapes
             .iter()
@@ -2870,7 +2971,8 @@ impl Renderer {
             Some((s, v)) => (s != *scene, v != view),
             None => (true, true),
         };
-        // Once per frame, not per cbuffer (03 §7): the four inverses, the light rows and the SH.
+        // Once per frame, not per cbuffer (03 §7): the three inverses (the projection one is shared), the light rows
+        // and the SH.
         let view_values = ViewValues::new(&view);
         let light_values = LightValues::new(scene);
         let point_values = PointValues::new(scene, &view);
@@ -3027,13 +3129,9 @@ impl Renderer {
                 }
                 if pass == Some(true) && target.deferred() && self.debug == DebugOutput::Lit {
                     if let Some(c) = self.composite.as_mut() {
-                        let fv = cs_settings::feature_data(
-                            &self.settings,
-                            &c.fields(),
-                            self.features_on,
-                            false,
-                        );
-                        c.write_scene(gpu, scene, &view, &fv);
+                        let fv =
+                            c.feature_values(&self.settings, self.settings_rev, self.features_on);
+                        c.write_frame(gpu, &inputs, &fv);
                         let inputs = composite::Inputs {
                             depth: target.depth_srv.as_ref(),
                             env: self.env.as_ref().map(|e| &e.1),
@@ -3089,12 +3187,11 @@ impl Renderer {
                     let n = if !fresh {
                         0
                     } else if self.reference_writer {
-                        let fv = values_for(
+                        let fv = cs_settings::feature_data(
                             &self.settings,
-                            self.features_on,
-                            self.head_part,
                             &s.fields,
-                            &s.built,
+                            self.features_on,
+                            is_head(&s.built, self.head_part),
                         );
                         s.update_by_name(gpu, scene, &view, &fv)
                     } else {

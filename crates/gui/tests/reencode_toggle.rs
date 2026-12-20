@@ -299,6 +299,25 @@ fn enter_with_nothing_focused_writes_no_reencode() {
     assert!(!toml(h.state()).contains("reencode"), "{}", toml(h.state()));
 }
 
+/// H15: the blocker the panel kept for the items revision follows a plan that lands after it was read: the image twin
+/// goes, and the button is offered on at once.
+#[test]
+fn the_kept_blocker_follows_a_plan_that_removes_the_twin() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| png(&r.join("a.png")));
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    assert!(h.get_by_label(REENCODE).accesskit_node().is_disabled());
+    h.state_mut().items.retain(|i| i.key != "a.png");
+    h.state_mut().invalidate_views();
+    h.run();
+    assert!(
+        !h.get_by_label(REENCODE).accesskit_node().is_disabled(),
+        "the panel still shows the blocker of the plan before"
+    );
+}
 /// Review Focus 4: into its own folder, S6 fails the file at plan: a red Failed row, never a silent skip.
 #[test]
 fn reencode_into_its_own_folder_is_a_failed_row() {
@@ -328,6 +347,65 @@ fn reencode_into_its_own_folder_is_a_failed_row() {
     );
 }
 
+/// The enabled button's accessible description carries the quality warning, and the same-file warning when the output
+/// would land on the source: a screen reader gets what the hover shows (rule 3.3).
+#[test]
+fn the_reencode_button_describes_both_warnings_to_a_screen_reader() {
+    let quality = "Block-compressed files lose some quality.";
+    let same = "It cannot be written into the folder it comes from.";
+    let description = |h: &mut Harness<'static, AppModel>| {
+        h.run();
+        h.get_by_label(REENCODE)
+            .accesskit_node()
+            .description()
+            .unwrap_or_default()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let apart = description(&mut h);
+    assert!(apart.contains(quality), "{apart}");
+    assert!(!apart.contains(same), "{apart}");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    let root = m.root.clone().unwrap();
+    choose_export(&mut m, root);
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let together = description(&mut h);
+    assert!(
+        together.contains(quality) && together.contains(same),
+        "{together}"
+    );
+}
+/// The same-file warning follows a change of the export folder that lands within the second the answer is kept, in
+/// either direction.
+#[test]
+fn the_same_file_warning_follows_the_export_folder_both_ways() {
+    let same = "It cannot be written into the folder it comes from.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    let root = m.root.clone().unwrap();
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let warns = |h: &mut Harness<'static, AppModel>| {
+        h.run();
+        h.get_by_label(REENCODE)
+            .accesskit_node()
+            .description()
+            .unwrap_or_default()
+            .contains(same)
+    };
+    assert!(!warns(&mut h), "guard: a separate export folder");
+    choose_export(h.state_mut(), root);
+    idle(&mut h);
+    assert!(warns(&mut h), "the source folder is the export folder");
+    choose_export(h.state_mut(), d.path().join("export"));
+    idle(&mut h);
+    assert!(!warns(&mut h), "the export folder is separate again");
+}
 /// Note HQ6 (fix round 1): with the export folder above the opened `textures` folder, the output root is the opened
 /// folder (HQ5), so the panel's "into the folder it comes from" check joins the job key there, not to the export
 /// folder.

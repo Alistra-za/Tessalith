@@ -14,6 +14,12 @@ pub(crate) fn pg_slots(slots: &[TexPath]) -> [String; 9] {
     })
 }
 
+/// The `match1`..`match8` keys, by slot. Eight, not nine: the code loops `i < 8`, so slot 8 has no key (H06: static, so
+/// no key string is built per entry or per candidate).
+pub(crate) const MATCH_KEYS: [&str; 8] = [
+    "match1", "match2", "match3", "match4", "match5", "match6", "match7", "match8",
+];
+
 /// A string-valued key; any other JSON type counts as absent here (`simulate` reports wrong types).
 pub(crate) fn str_of<'a>(e: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     e.get(k).and_then(Value::as_str)
@@ -38,8 +44,8 @@ pub(crate) fn tex_name(e: &Map<String, Value>, slots: &[String; 9]) -> Option<St
     }
     // matchN: the full slot path, "textures\" prepended to the value unless it starts with exactly
     // "textures\" (case-sensitive check), then lower-cased; N = 1..8 (the code loops i < 8) [TP:204-217, 499-532].
-    for (i, slot) in slots.iter().enumerate().take(8) {
-        let Some(v) = str_of(e, &format!("match{}", i + 1)) else {
+    for ((i, slot), key) in slots.iter().enumerate().zip(MATCH_KEYS) {
+        let Some(v) = str_of(e, key) else {
             continue;
         };
         let want = if v.is_empty() || v.starts_with("textures\\") {

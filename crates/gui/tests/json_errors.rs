@@ -204,6 +204,21 @@ fn search_finds_a_path_inside_the_entry() {
     h.get_by_label("showing 1 of 2");
 }
 
+/// H16: the search folds a path outside ASCII as `str::to_lowercase` does, in either case, while plain ASCII is
+/// compared in place.
+#[test]
+fn search_folds_a_path_outside_ascii_in_either_case() {
+    for query in ["\u{e9}p\u{e9}e", "\u{c9}P\u{c9}E_ZZZ"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = broken(d.path());
+        m.set_json_value(ROCK, "match2", Some(json!("landscape/\u{c9}P\u{c9}E_zzz")));
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let mut h = harness(m);
+        search(&mut h, query);
+        h.get_by_label("showing 1 of 2");
+    }
+}
+
 #[test]
 fn next_error_clears_a_filter_that_hides_the_error() {
     let d = tempfile::tempdir().unwrap();
