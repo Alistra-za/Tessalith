@@ -4,7 +4,7 @@
 use engine::config::*;
 use engine::discover::{InputFile, InputKind};
 use engine::group::TextureSet;
-use engine::helper::plan::FillPlan;
+use engine::helper::plan::{plan_fills, AlphaFacts, FillPlan};
 use engine::helper::report::reports;
 use engine::helper::{FillJob, HelperRole};
 use engine::pack::PackSource;
@@ -168,4 +168,85 @@ fn a_large_batch_finds_sharers_without_visiting_every_set_per_file() {
         seen <= 4 * N as u64,
         "{seen} set visits for {N} files in {N} sets"
     );
+}
+
+/// Opacity helper and colour file of each of `n` sets: the helper's suggested fill targets the colour file.
+fn opacity_batch(n: usize) -> (Vec<TextureSet>, Vec<InputFile>, Vec<ResolvedJob>) {
+    let mut files = vec![];
+    let mut jobs = vec![];
+    let mut sets = vec![];
+    for i in 0..n {
+        let s = format!("s{i:05}");
+        let colour = file(&s, &format!("{s}.png"));
+        let helper = file(&s, &format!("{s}_opacity.png"));
+        jobs.push(job(&colour, &s, Subtype::Diffuse, JobStatus::Ready));
+        jobs.push(job(
+            &helper,
+            &s,
+            Subtype::GenericData,
+            JobStatus::PackingInput {
+                role: RawMap::Opacity,
+            },
+        ));
+        sets.push(set(&s, vec![files.len(), files.len() + 1], vec![]));
+        files.push(colour);
+        files.push(helper);
+    }
+    (sets, files, jobs)
+}
+
+fn facts(files: &[InputFile]) -> BTreeMap<PathBuf, AlphaFacts> {
+    files
+        .iter()
+        .map(|f| {
+            (
+                f.path.clone(),
+                AlphaFacts {
+                    empty: true,
+                    size: (4, 4),
+                },
+            )
+        })
+        .collect()
+}
+
+/// Note DY (Ruling 8): a helper fills the first by input of the set's plain jobs that accept the alpha, never itself
+/// and never a job of another set's file, whatever the job order.
+#[test]
+fn a_fill_takes_the_first_member_job_by_input() {
+    let b = file("x", "b.png");
+    let a = file("x", "a.png");
+    let helper = file("x", "x_opacity.png");
+    let other = file("y", "0.png");
+    let files = vec![b.clone(), a.clone(), helper.clone(), other.clone()];
+    // `b.png` is first in plan order, `a.png` first by input; `0.png` belongs to another set and sorts before both.
+    let mut jobs = vec![
+        job(&b, "x", Subtype::Diffuse, JobStatus::Ready),
+        job(&other, "y", Subtype::Diffuse, JobStatus::Ready),
+        job(&a, "x", Subtype::Diffuse, JobStatus::Ready),
+        job(
+            &helper,
+            "x",
+            Subtype::GenericData,
+            JobStatus::PackingInput {
+                role: RawMap::Opacity,
+            },
+        ),
+    ];
+    // `0.png` is shared into `x` as well: a shared file is a helper there, never a target.
+    let sets = vec![set("x", vec![0, 1, 2], vec![3])];
+    let plan = with_ctx(|ctx| plan_fills(ctx, &sets, &files, &mut jobs, &facts(&files)));
+    assert_eq!(plan.candidates.len(), 1, "{:?}", plan.not_used);
+    assert_eq!(plan.candidates[0].target, a.path);
+}
+
+#[test]
+fn a_large_batch_picks_fill_targets_without_scanning_every_job() {
+    let (sets, files, mut jobs) = opacity_batch(N);
+    let f = facts(&files);
+    visits::reset();
+    let plan = with_ctx(|ctx| plan_fills(ctx, &sets, &files, &mut jobs, &f));
+    assert_eq!(plan.candidates.len(), N);
+    let seen = visits::get(Row::FillTargets);
+    assert!(seen <= 8 * N as u64, "{seen} job visits for {N} helpers");
 }

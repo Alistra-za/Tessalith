@@ -227,15 +227,15 @@ pub fn plan_fills(
                     continue;
                 }
                 // Two matching jobs in one set: the first by input.
-                let Some(ji) = (0..jobs.len())
+                let Some(ji) = members
+                    .iter()
+                    .flat_map(|m| jobs_of(&m.path))
                     .filter(|&i| {
+                        visit!(FillTargets, 1);
                         let j = &jobs[i];
-                        j.input != h.f.path
-                            && members.iter().any(|m| m.path == j.input)
-                            && plain(j)
-                            && accepts(t, j.profile.subtype)
+                        j.input != h.f.path && plain(j) && accepts(t, j.profile.subtype)
                     })
-                    .min_by(|&a, &b| jobs[a].input.cmp(&jobs[b].input))
+                    .min_by_key(|&i| (&jobs[i].input, i))
                 else {
                     let under = if ctx.target == Target::Vanilla {
                         " under vanilla"
