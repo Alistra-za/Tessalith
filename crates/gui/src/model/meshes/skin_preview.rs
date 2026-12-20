@@ -27,8 +27,8 @@ pub enum SkinPick {
 pub const PROJECT_KEY: &str = "project:";
 
 /// Project DDS files listed at most; a longer list from `project_textures` means the walk was cut (Note IW6, R2).
-// shortcut: the first 20,000 found in directory order, not searched past that; upgrade by filtering during the walk if
-// a project outgrows it.
+// shortcut: the walk stops after 20,001 names in directory order, and the list lists the first 20,000 of those sorted,
+// so which files a cut folder shows depends on the walk; upgrade by filtering during the walk if a project outgrows it.
 pub const PROJECT_LIMIT: usize = 20_000;
 
 /// The shapes that get the card: Lighting shapes of type 4 or 5.

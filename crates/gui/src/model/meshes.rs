@@ -1272,10 +1272,17 @@ impl MeshesModel {
         match keep {
             Some(id) => {
                 self.select_mod(id);
-                // Note IW5: the picker only hides rows, so the NIF stays selected even when this mod does not hold it;
-                // like Any mod, it waits for the rows (`apply_reselect`, Note GQ4 while the store is unsettled).
-                if ended {
-                    self.reselect = nif;
+                if !ended {
+                    return;
+                }
+                // Note IW5: the picker only hides rows, so the NIF stays selected even when this mod does not hold it.
+                // The mod's fresh list holding it selects now (the Shapes column stays open); else it waits for the rows
+                // (`apply_reselect`, Note GQ4 while the store is unsettled).
+                match nif {
+                    Some(c) if self.store_settled() && self.nifs.iter().any(|n| n.copy_id == c) => {
+                        self.select_row(c, false); // a reselect: a waiting shape link stays
+                    }
+                    _ => self.reselect = nif,
                 }
             }
             // Any mod, or a picked mod that is gone: the picker's own path back, then the NIF waits for the rows.
@@ -1328,10 +1335,14 @@ impl MeshesModel {
                     }
                 }
             }
-            Ok(Err(e)) => self.error = Some(e),
+            Ok(Err(e)) => {
+                self.error = Some(e);
+                self.reselect = None; // Note IW5: the rows on hand are from before the scan, not a list to select from
+            }
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.error = Some(db_err("reading the mesh list stopped"));
+                self.reselect = None;
             }
         }
         self.rows_rx = None;

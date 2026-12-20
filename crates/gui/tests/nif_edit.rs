@@ -19077,8 +19077,7 @@ fn a_later_shape_link_during_a_rescan_replaces_the_first() {
         m.rows_loading(),
         "the completed scan's reload reads the rows"
     );
-    // Note IW5: the reload under the picked mod waits for the rows like Any mod, so nothing is selected yet.
-    assert_eq!(m.selected_nif, None, "not on the scan's end alone");
+    assert_eq!(m.selected_nif, Some(x), "not on the scan's end alone");
     assert_eq!(m.search, "y.nif", "no link opened yet");
     wait_shape_rows(&mut m, &[x, y]);
     assert_eq!(m.selected_nif, Some(y));

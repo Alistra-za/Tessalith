@@ -238,6 +238,48 @@ fn the_project_walk_holds_one_past_the_limit_sorted() {
     assert!(got.windows(2).all(|w| w[0] < w[1]), "sorted: {got:?}");
     let all = sdc_gui::model::meshes::skin_preview::dds_under(dir.path(), 5);
     assert_eq!(all, ["a.dds", "b.dds", "c.dds", "d.dds", "e.dds"]);
+    // The walk meets the root's z.dds before the nested file whatever order the filesystem lists names in.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("a")).unwrap();
+    std::fs::write(dir.path().join("z.dds"), b"dds").unwrap();
+    std::fs::write(dir.path().join("a").join("first.dds"), b"dds").unwrap();
+    let got = sdc_gui::model::meshes::skin_preview::dds_under(dir.path(), 5);
+    assert_eq!(got, ["a/first.dds", "z.dds"]);
+}
+
+/// The Browse popup's project part over a list of `n` names `t/00000.dds`, filtered by `q`; the labels it draws.
+fn project_part(n: usize, q: &str) -> Harness<'static, ()> {
+    let list: Vec<String> = (0..n).map(|i| format!("t/{i:05}.dds")).collect();
+    let q = q.to_string();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui(move |ui| {
+            sdc_gui::ui::meshes::project_section(ui, true, &list, &q);
+        });
+    h.run();
+    h
+}
+
+/// Note IW6: a cut list says so above its rows, and an empty result of a cut list says so too, even for a query that
+/// only the one name past the limit would match (it is not listed).
+#[test]
+fn the_cut_hint_is_drawn_above_rows_and_in_place_of_the_empty_line() {
+    const HINT: &str =
+        "Only the first 20,000 files are listed; the rest of the folder is not searched.";
+    let h = project_part(20_001, "t/0000");
+    h.get_by_label(HINT);
+    h.get_by_label("t/00001.dds");
+    let h = project_part(20_001, "t/20000");
+    h.get_by_label(HINT);
+    assert!(h.query_by_label("t/20000.dds").is_none(), "past the limit");
+    assert!(h.query_by_label("No exported DDS matches.").is_none());
+    let h = project_part(20_000, "t/20000");
+    h.get_by_label("No exported DDS matches.");
+    assert!(h.query_by_label(HINT).is_none(), "not cut");
+    let h = project_part(20_000, "t/0000");
+    assert!(h.query_by_label(HINT).is_none());
 }
 
 #[test]

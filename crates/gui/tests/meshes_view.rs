@@ -1103,6 +1103,46 @@ fn a_reload_under_a_picked_mod_keeps_a_nif_that_mod_does_not_hold() {
     assert_eq!(m.selected_nif, Some(oak));
 }
 
+/// Note IW5: a NIF the picked mod still holds is selected again at once, with the row read still out, so the frame
+/// does not see "no selection" and close the Shapes column.
+#[test]
+fn a_picked_mod_rescan_that_still_holds_the_nif_keeps_the_shapes_column_open() {
+    let (_d, mut m) = scanned();
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    let oak = m
+        .nifs
+        .iter()
+        .find(|n| n.path == "meshes/tree/oak.nif")
+        .unwrap()
+        .copy_id;
+    m.select_nif(oak);
+    m.shapes_col = true;
+    m.reload();
+    let _held = m.hold_rows_read(); // the new rows have not landed
+    let mut h = harness(m);
+    h.run_steps(2);
+    assert_eq!(h.state().selected_nif, Some(oak));
+    assert!(h.state().shapes_col, "the column stays open");
+}
+
+/// Note IW5: a NIF the picked mod does not hold waits for the rows, and a read that failed never selects from the
+/// rows on hand (they are from before the scan).
+#[test]
+fn a_failed_row_read_does_not_reselect_from_the_rows_on_hand() {
+    let (_d, mut m) = scanned();
+    let oak = m.nif_at(1).0.copy_id;
+    m.select_nif(oak);
+    let b = m.mods.iter().find(|r| r.name == "B").unwrap().id;
+    m.select_mod(b);
+    m.reload();
+    assert_eq!(m.selected_nif, None, "waiting for the rows");
+    m.hold_rows_read().send(Err("locked".into())).unwrap();
+    m.poll_rows();
+    assert_eq!(m.selected_nif, None, "the stale rows still list oak");
+    assert!(m.winners.iter().any(|(n, _)| n.copy_id == oak));
+}
+
 /// Note GC test 8 (rules 3.1, 3.4, 3.6): at 1100 px a long path is cut in its own column, Path | Mod | chips keep
 /// their order, and nothing of the row reaches past the column's edge.
 #[test]
