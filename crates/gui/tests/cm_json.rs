@@ -1297,3 +1297,71 @@ fn without_a_cm_phase_the_cm_json_follows_the_pbr_phase() {
         );
     }
 }
+
+/// Notes BF, GY5 (G-H04, G-H05): with ids that repeat once folded (other case, non-ASCII), the first entry of an id
+/// decides everywhere the views and the Sets filter read the document, and one id makes one view.
+#[test]
+fn the_views_and_the_no_json_count_follow_the_first_entry_of_a_repeated_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path(), Target::Cs);
+    let (bolt, axe) = (set_id(&m, "m/bolt"), set_id(&m, "m/axe"));
+    let export = d.path().join("export").to_string_lossy().replace('\\', "/");
+    let before = set_views(&m);
+    let base = m.set_counts();
+    for id in [&bolt, &axe] {
+        let v = before.iter().find(|v| &v.id == id).unwrap();
+        assert!(
+            !sdc_gui::model::sets_filter::writes_json(&m, v),
+            "{id}: guard"
+        );
+    }
+    let (upper, lower) = (axe.to_uppercase(), axe.to_lowercase());
+    // bolt: a first entry with no cm block, then one that exports: the first decides, so bolt writes none.
+    // axe (in two spellings): exports in the first entry, not in the second: it writes one.
+    // Ärmor/Z: created twice in two cases, non-ASCII: one view.
+    let toml = format!(
+        "[project]\nexport_folder = \"{export}\"\n\n\
+         [[sets]]\nid = \"{bolt}\"\n\n[[sets]]\nid = \"{bolt}\"\n\n[sets.cm]\nexport = true\n\n\
+         [[sets]]\nid = \"{upper}\"\n\n[sets.cm]\nexport = true\n\n[[sets]]\nid = \"{lower}\"\n\n[sets.cm]\nexport = false\n\n\
+         [[sets]]\nid = \"Ärmor/Z\"\ncreated = true\nhair = true\n\n[[sets]]\nid = \"ärmor/z\"\ncreated = true\nhair = false\n"
+    );
+    let (_t, s) = doc(&toml);
+    m.sets_doc = Some(s);
+    m.invalidate_views();
+    let after = set_views(&m);
+    let ids: Vec<&str> = after.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(
+        ids.iter().filter(|i| i.to_lowercase() == "ärmor/z").count(),
+        1,
+        "{ids:?}"
+    );
+    assert_eq!(
+        ids.iter()
+            .filter(|i| i.to_lowercase() == axe.to_lowercase())
+            .count(),
+        1,
+        "{ids:?}"
+    );
+    assert_eq!(after.len(), before.len() + 1, "{ids:?}: one new view");
+    let by = |id: &str| {
+        after
+            .iter()
+            .find(|v| v.id.eq_ignore_ascii_case(id))
+            .unwrap()
+    };
+    assert!(!sdc_gui::model::sets_filter::writes_json(&m, by(&bolt)));
+    assert!(sdc_gui::model::sets_filter::writes_json(&m, by(&axe)));
+    // The first entry of the repeated created id decides its settings.
+    let z = after
+        .iter()
+        .find(|v| v.id.to_lowercase() == "ärmor/z")
+        .unwrap();
+    assert_eq!(
+        z.settings.get("hair"),
+        Some(&json!(true)),
+        "{:?}",
+        z.settings
+    );
+    // Independent count: the keyed sets that write no JSON are those before, less the one that exports now.
+    assert_eq!(m.set_counts().no_json, base.no_json - 1);
+}

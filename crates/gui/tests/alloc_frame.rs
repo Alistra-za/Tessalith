@@ -1714,6 +1714,11 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
         list.len()
     );
     assert_eq!(
+        counts.no_json,
+        PLAN_SETS - 2,
+        "the two exporting sets write a JSON"
+    );
+    assert_eq!(
         list.len(),
         counts.no_json,
         "a count is what its click shows"
