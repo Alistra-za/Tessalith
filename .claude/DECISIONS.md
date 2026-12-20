@@ -9,7 +9,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 
 ## Index
 
-- Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, NF, NC, NE, LY, NH, LP, NG, NK, NM, NN, IP, NP, IR, NQ, NR, NS, NU, NW, NX, NZ, PA, PB, PC, PG
+- Engine policy (formats, alpha gate, versions, writes): Answers, A, B, D, E, F, I, K, L, M, O, R, S, T, W, Y, AC, AG, AK, AV, AW, AX, AZ, BB, BC, BF, BJ, BL, BQ, BV, DB, DC, DM, DS, DY, FA, FF, FL, GJ, FM, FQ, FV, FZ, HB, HE, GU, GV, GW, GY, HF, IB, HR, HS, HW, HX, HY, HZ, JA, JB, JL, JP, JQ, JT, JU, JS, JZ, JY, LA, LB, LM, LE, LF, LG, LH, LI, LK, LS, LV, LW, LZ, NF, NC, NE, LY, NH, LP, NG, NK, NM, NN, IP, NP, IR, NQ, NR, NS, NU, NW, NX, NZ, PA, PB, PC, PG, PN
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW, NX, PB, PC
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX, PA
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, NF, NC, NE, NH, LP, LY, NG, NK, NM, NL, NN, NR, NS, PC, PD
@@ -20,11 +20,11 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC
 - CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG
-- GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM
-- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM
-- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX
+- GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN
+- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN
+- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX
-- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ
+- GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX
@@ -33,7 +33,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX
 - pgpsim: AU, CM, GE, IG, IO, IX
-- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
 ## Digest
 
@@ -2238,7 +2238,7 @@ This note was written as LG on the branch (its commits Note LG1 to LG3 say so) b
 
 ## Note LK - Warm plan and re-plan budgets (owner, 2026-11-22)
 
-- **LK1 `WARM_PLAN_CALLS` is 120,000 and `REPLAN_CALLS` is 26,000.** Each is the LF1 rule on its measured count (5 runs, `--exact --nocapture`: warm plan 106930 to 106932, re-plan 23133), rounded up to two significant figures. Both are lowered although neither would fail the earlier code they were measured on (warm plan 112683 at LF3, re-plan 25691 at LH4): the owner, 2026-11-22: "Lower the warm plan budget to 120000 anyways, to allow less regression" and "Lower replan to 26000 aswell", so a later regression has less room to hide. `PATCH_CALLS` and `FRAME_CALLS` are unchanged. Amends LF3, LH4 and LH5.
+- **LK1 `WARM_PLAN_CALLS` and `REPLAN_CALLS` are set low on purpose.** The owner, 2026-11-22: "Lower the warm plan budget to 120000 anyways, to allow less regression" and "Lower replan to 26000 aswell", so a later regression has less room to hide: each is the LF1 rule on its measured count, even where the earlier code would not have failed it. Their current values, and every other ceiling's, are in Note PN. Amends LF3, LH4 and LH5.
 
 ## Note LL - Tooling from the 2026-11-22 retro (main team, 2026-11-22)
 
@@ -3531,3 +3531,20 @@ The owner on 2026-12-17: remove the levels production never uses. Production use
 - **PM3 One copy of the engine's key forms.** `engine::overrides::KeyForms` keeps its fields private, so `sets::key_forms` repeats its two forms (Note N2). `is_no_set_agrees_with_the_engine_rule` compares the lookup with `engine::sets::no_set_names` over keys and paths with dots, no extension, a leading dot, other case and non-ASCII letters; change the engine's rule and that test fails until the copy follows.
 - **PM4 Cleanups.** The bulk report and Copy settings' report are one function with the word before a reason's count as an argument ("locked on", "skipped on"). Duplicate and New preset start their draft in one place (`begin_new_draft`): nothing saved, and no file, stamp, hash or original to claim (Note LY).
 - **PM5 Budgets.** `crates/gui/tests/alloc_frame.rs` gains, each with its measurement and the count before beside it: `PlanView::build` over 500 PBR sets (`PLAN_VIEW_CALLS`), a cold set-view rebuild over 1,500 sets with an entry each (`COLD_VIEWS_CALLS`), the pill counts and a No JSON list over 1,500 sets (`SET_COUNTS_CALLS`, `NO_JSON_LIST_CALLS`), a cold rebuild with 110 add and share lines over 500 sets (`SET_LINES_CALLS`), a warm JSON editor frame with an error on each of 300 entries (`JSON_ERRORS_FRAME_CALLS`), and item lookups in five settled bulk frames with the picker closed (`BULK_CARD_LOOKUPS`). Four counters join `model::Hot` behind `test-hooks`: sort keys, packed-join visits, set-key scans in `has_card` and keys tested by a bulk Apply. The existing ceilings stay.
+
+## Note PN - Allocation budgets re-pinned after the hot-path batches (main team, 2026-12-20)
+
+- **PN1 Rule and what moved.** The owner, 2026-12-20: "can you repin the allocation lints". Each ceiling in `crates/engine/tests/alloc_budget.rs` and `crates/gui/tests/alloc_frame.rs` was re-measured on 2026-12-20 under LF1: 5 runs of its test alone with `--exact --nocapture` (for a frame test, the largest frame, LF2), times 1.10, rounded up to two significant figures (a small count to a whole call). A ceiling is set only when that is lower than the current one; where the rule gives a higher value the current ceiling stays (PN2). Exact-count assertions are not budgets and were not touched. The counts repeat to the call (the one spread: `JSON_SEARCH_FRAME_CALLS` frames read 3337 or 3338; `REPLAN_CALLS` 21924 or 21925). Lowered:
+
+  | Ceiling | Old | Measured (5 runs) | New |
+  |---|---|---|---|
+  | `WARM_PLAN_CALLS` | 120,000 | 95976 in all five | 110,000 |
+  | `REPLAN_CALLS` | 26,000 | 21924 (four), 21925 (one) | 25,000 |
+  | `PATCH_CALLS` | 20,000 | 16588 in all five | 19,000 |
+  | `NO_JSON_LIST_CALLS` | 11,600 | 4514 in all five | 5,000 |
+  | `SUMMARY_CALLS` | 10 | 7 in all five | 8 |
+  | `SHADER_POPUP_CALLS` | 10 | 1 in all five | 2 |
+
+- **PN2 Kept.** The rule gives the current value (apart from the NIF-team ones, PN3) for `FRAME_CALLS` (2745), `PANEL_FRAME_CALLS` (6803), `GROUPED_SETS_FRAME_CALLS` (1288), `BULK_FRAME_CALLS` (6664), `SHADER_COUNT_CALLS` (905), `JSON_SEARCH_FRAME_CALLS` (3338), `PACK_LINES_CALLS` (2090), `POPUP_ON_CALLS` (4501), `COUNTS_ON_CALLS` (9003), `BULK_CARD_LOOKUPS` (180), `BULK_PICKED_FRAME_CALLS` (2767), `MANIFEST_READ_CALLS_PER_RECORD` (89), `HELPER_REQUESTED_CALLS_PER_FILE` (4), `LAYERED_PROFILE_CALLS_PER_FILE` (245) and the top of `CONFIG_LAYER_CALLS` (54). It gives a higher value, so the current ceiling stays, for `REVIEW_FRAME_CALLS` (24389, 27,000 against 24,800), `REVIEW_LOOKUPS` (15190, 17,000 against 15,300), `REVIEW_JSON_FRAME_CALLS` (3314, 3,700 against 3,400), `PLAN_VIEW_CALLS` (211127, 240,000 against 233,000), `COLD_VIEWS_CALLS` (136564, 160,000 against 151,000), `SET_COUNTS_CALLS` (10515, 12,000 against 11,600), `SET_LINES_CALLS` (63845, 71,000 against 70,300), `JSON_ERRORS_FRAME_CALLS` (95768, 110,000 against 105,400) and `SLOT_GIVES_CALLS` (11, 13 against 12). `PRESET_FRAME_CALLS` (5195) keeps its own measured-plus-10 margin and `ABOUT_EXTRA_CALLS` (196) its exact count (rule: 5,800 and 220, both higher). `GLOB_RULES_EXTRA_CALLS_PER_FILE` stays 6: the extra is 0 in all five runs, so the rule would make the budget an exact zero, and the 6 was left loose on purpose. `TEXTURES_FRAME_SCANS` is an exact zero.
+- **PN3 NIF-team budgets (Note IX and others).** On the owner's request and with the NIF team's agreement the main team re-pinned these as well, under the same rule: `ARCHIVES_EMPTY_FRAME_CALLS` (439, rule 490, kept), `CREATE_OUTCOME_FRAME_CALLS` (548, rule 610, kept at 600), `LIGHT_CREATE_OPTIONS_FRAME_CALLS` (783, rule 870, kept at 800), `CREATE_RESULT_FRAME_CALLS` (654, rule 720, kept), `QUESTION_FRAME_CALLS` (1757, rule 2,000, kept), `MESHES_LIST_FRAME_CALLS` (2482, rule 2,800, kept) and `MESHES_CARDS_FRAME_CALLS` (3065, rule 3,400, kept). None is lower than its measurement allows, so none changed. `MESHES_*` are IX budgets.
+- **PN4 Test change.** The `the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index` test prints the No JSON on popup and counts it asserts against, so that they can be re-measured.
