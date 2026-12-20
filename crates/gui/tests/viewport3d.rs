@@ -1642,6 +1642,69 @@ fn a_dead_render_thread_does_not_leave_pending_shapes_busy() {
     assert!(!v.busy());
 }
 
+/// Note IW6: a failed or panicked render thread is replaced when the selection changes; the same selection stays.
+#[test]
+fn a_failed_preview_retries_on_the_next_selection() {
+    for panicked in [false, true] {
+        let mut v = Viewport3d::new();
+        let cmds = v.attach_test_thread();
+        v.set_mesh(Some(spec(1, false)));
+        if panicked {
+            v.panic_for_test("boom");
+            v.poll();
+        } else {
+            v.handle(v3::V3Reply::Failed("gone".into()));
+        }
+        assert!(matches!(v.state, V3State::Error(_)));
+        v.set_mesh(Some(spec(1, false)));
+        assert!(matches!(v.state, V3State::Error(_)), "same selection");
+        let cmds2 = v.attach_test_thread();
+        v.set_mesh(Some(spec(2, false)));
+        assert!(
+            !matches!(v.state, V3State::Error(_)),
+            "panicked: {panicked}"
+        );
+        v.request_frame(64, 64);
+        assert!(matches!(cmds2.try_recv(), Ok(v3::V3Cmd::Load { .. })));
+        drop(cmds);
+    }
+}
+
+#[test]
+fn a_read_failure_clears_the_previous_mesh() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut v = real_viewport(cache.path(), MaterialState::builtin_default());
+    let mesh = |nif: PathBuf| v3::MeshSpec {
+        nif: v3::FileSource::Loose(nif),
+        ..spec(1, false)
+    };
+    v.set_mesh(Some(mesh(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
+    )))));
+    run_idle(&mut v);
+    // The stand-in shader fails these shapes' permutations, so they are listed with no bounds; they still show
+    // whether the old model stayed.
+    assert!(!v.shapes.is_empty(), "the real mesh loaded");
+    v.set_mesh(Some(v3::MeshSpec {
+        key: 2,
+        ..mesh(PathBuf::from("C:/nope/missing.nif"))
+    }));
+    let t = Instant::now();
+    loop {
+        v.poll();
+        v.request_frame(64, 64);
+        if !v.busy() && v.report.as_ref().is_some_and(|r| !r.errors.is_empty()) {
+            break;
+        }
+        assert!(t.elapsed().as_secs() < 60, "never went idle");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(v.shapes.is_empty(), "{:?}", v.shapes);
+    assert!(v.bounds.is_none());
+    assert!(v.report.as_ref().unwrap().errors[0].starts_with("NIF:"));
+}
+
 #[test]
 fn a_refresh_frame_replaces_the_image_without_touching_the_render_accounting() {
     let (_d, mut v, cmds) = confirmed();
