@@ -13,12 +13,6 @@ use vfs::archive::{
 use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::{human, local_date_time, VfsError};
 
-macro_rules! out {
-    ($($t:tt)*) => {{
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
 /// A stored name for one line of output: a byte below 0x20 or 0x7F is `\xNN`, so a name never breaks a line or a
 /// column.
 fn shown(name: &str) -> String {
