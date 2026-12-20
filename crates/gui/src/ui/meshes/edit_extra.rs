@@ -148,7 +148,7 @@ fn row(
                     None,
                 );
                 if r.clicked() {
-                    act.push = Some((vec![Op::RemoveExtra { at: at.clone() }], None));
+                    act.push(vec![Op::RemoveExtra { at: at.clone() }], None);
                 }
             }
         },
@@ -165,7 +165,7 @@ fn row(
             base: v.clone(),
         };
         let key = drag.then(|| merge_key(&op));
-        act.push = Some((vec![op], key));
+        act.push(vec![op], key);
     };
     match v {
         ExtraValue::Bsx(bits) => bsx(ui, act, *bits, x.block, root, animated, |a, n| {
@@ -577,7 +577,7 @@ fn add_row(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act, root: bool, at: Anchor
         set_name(&r, egui::Role::Button, label, None, None);
         if r.clicked() {
             let k = EDITABLE[kind];
-            act.push = Some((
+            act.push(
                 vec![Op::AddExtra {
                     at,
                     kind: k.into(),
@@ -585,7 +585,7 @@ fn add_row(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act, root: bool, at: Anchor
                     value: default_value(k),
                 }],
                 None,
-            ));
+            );
             name = prefill(k).to_string();
         }
     });
@@ -646,7 +646,7 @@ fn known_row(
                 // The heel entry has its own row (`heel_row`); nothing to add here (T5b review Minor 8).
                 KnownValue::Heel => return,
             };
-            act.push = Some((
+            act.push(
                 vec![Op::AddExtra {
                     at,
                     kind: k.kind.into(),
@@ -654,7 +654,7 @@ fn known_row(
                     value,
                 }],
                 None,
-            ));
+            );
         } else if let (false, KnownValue::Text(Some(why))) = (ready, k.value) {
             r.on_disabled_hover_text(why);
         }
@@ -830,7 +830,7 @@ fn heel_row(
         None => {}
     }
     if !ops.is_empty() {
-        act.push = Some((ops, None));
+        act.push(ops, None);
     }
     st.z = None;
 }
