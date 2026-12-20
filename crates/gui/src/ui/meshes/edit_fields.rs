@@ -863,15 +863,24 @@ fn path_field(
     }
 }
 
-/// The Browse popup's rows. Its `Clone` is the cost H08 removed (a deep copy of every name), so a test build counts it.
+/// The Browse popup's kept record: the filter and scan rev it answers, and its rows. Its `Clone` is the cost H08
+/// removed (a deep copy of every name and the filter text), so a test build counts it.
 #[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
-struct Rows(Vec<String>);
+struct Rows {
+    filter: String,
+    rev: u64,
+    names: Vec<String>,
+}
 
 #[cfg(feature = "test-hooks")]
 impl Clone for Rows {
     fn clone(&self) -> Self {
         BROWSE_LIST_CLONES.with(|n| n.set(n.get() + 1));
-        Rows(self.0.clone())
+        Rows {
+            filter: self.filter.clone(),
+            rev: self.rev,
+            names: self.names.clone(),
+        }
     }
 }
 
@@ -899,18 +908,22 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, commit: &mut Option<String>) {
     );
     crate::ui::name_input(r, "Filter textures");
     // One query per filter and completed scan, not per frame (Note IW6).
-    // Key: (filter, scan rev); the scan rev rises on a completed scan, which clears it. Shared as an `Arc`, so a frame
-    // that reads it copies no names (H08).
-    let cached: Option<(String, u64, Arc<Rows>)> = ui.data(|d| d.get_temp(cid));
-    let list = match cached {
-        Some((f, r, l)) if f == filter && r == m.scan_rev() => l,
+    // Key: (filter, scan rev); the scan rev rises on a completed scan, which clears it. The whole record is one `Arc`,
+    // so a frame that reads it copies neither the names nor the filter text (H08).
+    let rev = m.scan_rev();
+    let list = match ui.data(|d| d.get_temp::<Arc<Rows>>(cid)) {
+        Some(l) if l.rev == rev && l.filter == filter => l,
         _ => {
-            let l = Arc::new(Rows(m.texture_paths(&filter, BROWSE_LIMIT)));
-            ui.data_mut(|d| d.insert_temp(cid, (filter.clone(), m.scan_rev(), l.clone())));
+            let l = Arc::new(Rows {
+                filter: filter.clone(),
+                rev,
+                names: m.texture_paths(&filter, BROWSE_LIMIT),
+            });
+            ui.data_mut(|d| d.insert_temp(cid, l.clone()));
             l
         }
     };
-    let list = &list.0;
+    let list = &list.names;
     ui.data_mut(|d| d.insert_temp(fid, filter));
     if list.is_empty() {
         ui.weak("No scanned texture matches.");

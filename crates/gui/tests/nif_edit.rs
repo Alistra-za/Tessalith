@@ -18188,10 +18188,26 @@ fn the_edit_browse_copies_its_list_no_frame() {
         0,
         "settled frames copied the list"
     );
-    h.get_by_label_contains("t/000.dds").click();
+    // A nonempty filter too: the kept record holds its text, and a frame must not copy that either.
+    h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
+        .focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
+        .type_text("t/19");
+    h.run_steps(4);
+    h.get_by_label_contains("t/199.dds");
+    assert!(h.query_by_label_contains("t/000.dds").is_none(), "filtered");
+    let before = sdc_gui::ui::meshes::browse_list_clones();
+    h.run_steps(10);
+    assert_eq!(
+        sdc_gui::ui::meshes::browse_list_clones() - before,
+        0,
+        "settled frames copied the list or its filter text"
+    );
+    h.get_by_label_contains("t/190.dds").click();
     h.run_steps(4);
     let field = h.get_by_role_and_label(AkRole::TextInput, "Diffuse path (slot 1)");
-    assert_eq!(field.value().as_deref(), Some("textures\\t\\000.dds"));
+    assert_eq!(field.value().as_deref(), Some("textures\\t\\190.dds"));
 }
 
 /// GH7: the form shows the set editor's name for a True PBR slot, and keeps its own where the set editor has none.

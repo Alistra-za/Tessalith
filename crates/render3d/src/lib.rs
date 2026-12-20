@@ -2971,7 +2971,8 @@ impl Renderer {
             Some((s, v)) => (s != *scene, v != view),
             None => (true, true),
         };
-        // Once per frame, not per cbuffer (03 §7): the four inverses, the light rows and the SH.
+        // Once per frame, not per cbuffer (03 §7): the three inverses (the projection one is shared), the light rows
+        // and the SH.
         let view_values = ViewValues::new(&view);
         let light_values = LightValues::new(scene);
         let point_values = PointValues::new(scene, &view);
