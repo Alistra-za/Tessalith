@@ -730,7 +730,7 @@ fn a_file_glob_matches_the_game_path_the_relative_path_or_the_name() {
 fn a_rule_with_an_uncompilable_glob_matches_nothing() {
     let reg = PresetRegistry::builtin().unwrap();
     let project: ConfigFile = toml::from_str(
-        "[[rules]]\nmatch = { glob = \"**/[a.png\" }\noverrides = { mips = { levels = 1 } }\n[[rules]]\nmatch = { glob = \"**/x.png\" }\noverrides = { mips = { levels = 3 } }\n",
+        "[[rules]]\nmatch = { glob = \"**/[a.png\" }\noverrides = { mips = { filter = \"tent\" } }\n[[rules]]\nmatch = { glob = \"**/x.png\" }\noverrides = { mips = { levels = 3 } }\n",
     )
     .unwrap();
     let allow = BTreeSet::new();
@@ -769,6 +769,14 @@ fn a_rule_with_an_uncompilable_glob_matches_nothing() {
     let (p, prov) = layered_profile(&ctx, &facts, Subtype::Diffuse).unwrap();
     assert_eq!(p.mips.levels, MipLevels::Count(3));
     assert_eq!(prov["mips.levels"], Provenance::Rule("project#1".into()));
+    assert_eq!(
+        p.mips.filter,
+        MipFilter::Box,
+        "the invalid rule's field is untouched"
+    );
+    assert!(!prov
+        .get("mips.filter")
+        .is_some_and(|p| matches!(p, Provenance::Rule(_))));
 }
 
 /// A `[files]` entry sets a helper field and a command-line `--set` of the same field beats it; a field only the entry
