@@ -156,7 +156,11 @@ pub struct GpuMesh {
     pub index_count: u32,
 }
 
-fn buffer(gpu: &Gpu, bytes: &[u8], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer, String> {
+pub(crate) fn buffer(
+    gpu: &Gpu,
+    bytes: &[u8],
+    bind: D3D11_BIND_FLAG,
+) -> Result<ID3D11Buffer, String> {
     let d = D3D11_BUFFER_DESC {
         ByteWidth: u32::try_from(bytes.len()).map_err(|_| "buffer over 4 GiB")?,
         Usage: D3D11_USAGE_IMMUTABLE,

@@ -4,12 +4,12 @@
 //! straight down unless a test says otherwise; the maps are 512 / 256 through `set_shadow_sizes`. A GPU test file: run
 //! it alone.
 mod common;
-use common::test_env;
+use common::{bundled, shared_cache, test_env};
 use nif::material::MaterialState;
 use render3d::background::GRADIENT_FLOOR_SRGB;
 use render3d::device::Gpu;
 use render3d::scene::{Background, Camera, DirLight, Scene, View};
-use render3d::{Builtin, ParsedNif, ParsedShape, Renderer, ShapeId};
+use render3d::{Builtin, ParsedShape, Renderer, ShapeId};
 
 const W: u32 = 256;
 const H: u32 = 256;
@@ -41,30 +41,6 @@ fn ball(id: u32, scale: f32, z: f32) -> ParsedShape {
 
 fn sphere_over_floor() -> Vec<ParsedShape> {
     vec![ball(0, 1.0, 0.0), ball(1, 0.01, -40.0)]
-}
-
-/// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
-fn renderer(cache: &std::path::Path, deferred: bool, shapes: Vec<ParsedShape>) -> Renderer {
-    let mut r = Renderer::with_gpu_source(
-        Gpu::new_warp().unwrap(),
-        render3d::ShaderSource::Bundled,
-        cache.to_path_buf(),
-    )
-    .unwrap();
-    r.set_deferred(deferred).unwrap();
-    r.set_shadow_sizes(512, 256);
-    let rep = r.load_parsed(
-        &ParsedNif {
-            shapes,
-            ..Default::default()
-        },
-        &|_| None,
-    );
-    assert!(
-        rep.errors.is_empty() && rep.compile_errors.is_empty(),
-        "{rep:?}"
-    );
-    r
 }
 
 /// The camera on the −Y side at `pitch` above the horizon, 300 units from the origin; the sun straight down at 0.6,
@@ -119,8 +95,7 @@ fn srgb8(c: f32) -> f32 {
 #[test]
 fn gradient_is_warm_grey_at_the_bottom_and_black_from_the_middle_up() {
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
-        let mut r = renderer(cache.path(), deferred, vec![]);
+        let mut r = bundled(shared_cache(), deferred, vec![]);
         let f = r.render(&scene(0.5, true), W, H).unwrap();
         let [pr, pg, pb] = rgb(&f, (W / 2, H - 1));
         println!("deferred {deferred}: bottom row {pr} {pg} {pb}");
@@ -150,8 +125,7 @@ fn gradient_is_warm_grey_at_the_bottom_and_black_from_the_middle_up() {
 #[test]
 fn the_floor_catches_the_sun_shadow() {
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
-        let mut r = renderer(cache.path(), deferred, sphere_over_floor());
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         let s = scene(0.5, true);
         let f = r.render(&s, W, H).unwrap();
         // Under the sphere, in the sun's shadow disc (radius 32) and in front of the sphere; beside it, outside the disc
@@ -182,8 +156,7 @@ fn the_floor_catches_the_sun_shadow() {
 #[test]
 fn the_floor_has_no_edge() {
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
-        let mut r = renderer(cache.path(), deferred, sphere_over_floor());
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         // A bright sun, so the floor is far lighter than the backdrop behind its rim; far enough back that a row of
         // the frame spans the whole quad (half-size about 145).
         let s = Scene {
@@ -200,8 +173,7 @@ fn the_floor_has_no_edge() {
             ..scene(0.5, true)
         };
         let f = r.render(&s, W, H).unwrap();
-        let c = tempfile::tempdir().unwrap();
-        let backdrop = renderer(c.path(), deferred, vec![])
+        let backdrop = bundled(shared_cache(), deferred, vec![])
             .render(&s, W, H)
             .unwrap();
         // A row in front of the sphere, from one side of the frame to the other, crosses the floor's rim twice.
@@ -242,14 +214,13 @@ fn the_floor_has_no_edge() {
 #[test]
 fn blended_shapes_draw_over_the_floor() {
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
         let mut glass = ball(0, 1.0, 0.0);
         glass.material.alpha = Some(nif::props::Alpha {
             flags: 0x1001,
             threshold: 0,
         });
         glass.material.slsf2 &= !1; // no ZBuffer_Write
-        let mut r = renderer(cache.path(), deferred, vec![glass, ball(1, 0.01, -40.0)]);
+        let mut r = bundled(shared_cache(), deferred, vec![glass, ball(1, 0.01, -40.0)]);
         let s = scene(0.5, true);
         let f = r.render(&s, W, H).unwrap();
         // The sphere's centre pixel has the floor behind it, lit as the floor beside the sphere is.
@@ -302,21 +273,16 @@ fn the_floor_never_covers_the_model() {
     let mut covering = vec![];
     for (what, shapes) in cases {
         for deferred in [false, true] {
-            let (c1, c2, c3) = (
-                tempfile::tempdir().unwrap(),
-                tempfile::tempdir().unwrap(),
-                tempfile::tempdir().unwrap(),
-            );
             let s = scene(0.5, true);
-            let mut with = renderer(c1.path(), deferred, shapes());
-            let mut without = renderer(c2.path(), deferred, shapes());
+            let mut with = bundled(shared_cache(), deferred, shapes());
+            let mut without = bundled(shared_cache(), deferred, shapes());
             without.set_fault(Some((render3d::Fault::Floor, "no floor")));
             let (a, b) = (
                 with.render(&s, W, H).unwrap(),
                 without.render(&s, W, H).unwrap(),
             );
             assert_eq!(without.backdrop_error(), Some("no floor"));
-            let empty = renderer(c3.path(), deferred, vec![])
+            let empty = bundled(shared_cache(), deferred, vec![])
                 .render(&s, W, H)
                 .unwrap();
             // The model's pixels: where the frame without the floor is not the bare background.
@@ -355,9 +321,8 @@ fn the_floor_never_covers_the_model() {
 fn a_revealed_lower_shape_moves_the_floor_and_the_sun_fit() {
     let mut low = ball(2, 0.01, -80.0);
     low.material.hidden = true;
-    let cache = tempfile::tempdir().unwrap();
-    let mut r = renderer(
-        cache.path(),
+    let mut r = bundled(
+        shared_cache(),
         false,
         vec![ball(0, 1.0, 0.0), ball(1, 0.01, -40.0), low],
     );
@@ -400,9 +365,8 @@ fn a_revealed_lower_shape_moves_the_floor_and_the_sun_fit() {
 #[test]
 fn floor_is_hidden_from_below() {
     for deferred in [false, true] {
-        let (c1, c2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut empty = renderer(c1.path(), deferred, vec![]);
-        let mut r = renderer(c2.path(), deferred, sphere_over_floor());
+        let mut empty = bundled(shared_cache(), deferred, vec![]);
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         let s = scene(-0.5, true);
         let backdrop = empty.render(&s, W, H).unwrap();
         let f = r.render(&s, W, H).unwrap();
@@ -432,9 +396,8 @@ fn floor_is_hidden_from_below() {
 #[test]
 fn solid_and_hdri_have_no_floor() {
     for deferred in [false, true] {
-        let (c1, c2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut empty = renderer(c1.path(), deferred, vec![]);
-        let mut r = renderer(c2.path(), deferred, sphere_over_floor());
+        let mut empty = bundled(shared_cache(), deferred, vec![]);
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         for bg in [
             Background::Solid([0.0, 0.0, 1.0]),
             Background::Hdri(test_env()),
@@ -471,8 +434,7 @@ fn solid_and_hdri_have_no_floor() {
 #[test]
 fn the_floor_catches_the_point_light_shadow() {
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
-        let mut r = renderer(cache.path(), deferred, sphere_over_floor());
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         let point = |shadows| Scene {
             sun_brightness: 0.0,
             point_light: render3d::scene::PointLight {
@@ -508,8 +470,7 @@ fn the_floor_catches_the_point_light_shadow() {
 fn the_default_slanted_sun_shadow_lands_on_the_floor() {
     let dir = Scene::neutral().dir_light.direction;
     for deferred in [false, true] {
-        let cache = tempfile::tempdir().unwrap();
-        let mut r = renderer(cache.path(), deferred, sphere_over_floor());
+        let mut r = bundled(shared_cache(), deferred, sphere_over_floor());
         let slanted = |shadows| Scene {
             dir_light: DirLight {
                 direction: dir,
@@ -580,11 +541,10 @@ fn writes_look_check_frames() {
     .unwrap();
     let (w, h) = (768, 768);
     for (name, skinned) in [("sphere", false), ("skinned", true)] {
-        let cache = tempfile::tempdir().unwrap();
         let mut r = Renderer::with_gpu_source(
             Gpu::new_warp().unwrap(),
             render3d::ShaderSource::Bundled,
-            cache.path().to_path_buf(),
+            shared_cache().to_path_buf(),
         )
         .unwrap();
         r.set_deferred(true).unwrap();

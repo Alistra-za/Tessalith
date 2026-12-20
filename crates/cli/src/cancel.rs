@@ -14,16 +14,18 @@
 //! reports the record-less output as `OUT-UNKNOWN-EXISTING` and `--on-existing overwrite` replaces it; the temp
 //! files can be deleted by hand.
 use engine::api::CancelToken;
-use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 
 /// Exit code of the second Ctrl-C (spec §8: fatal).
 pub const ABORT_EXIT_CODE: i32 = 3;
 
-/// The note printed (by a helper thread, never by the handler) after the first Ctrl-C.
-const CANCELLING_NOTE: &str =
+/// The notes printed (by a helper thread, never by the handler) after the first Ctrl-C: `sdc convert`'s, and the one
+/// of `sdc pack` and `sdc bsa`.
+pub const CONVERT_NOTE: &str =
     "cancelling: finishing current bands... (Ctrl-C again to exit immediately)";
+pub const FILES_NOTE: &str =
+    "cancelling: finishing the current files... (Ctrl-C again to exit immediately)";
 
 /// One interrupt. It does no I/O (Codex-CLI 1): a full, undrained stderr pipe would block a write here, and
 /// ctrlc runs its callbacks one at a time, so a blocked first callback would keep the second Ctrl-C from ever
@@ -46,17 +48,17 @@ pub fn on_interrupt(
 
 /// Install the process-wide handler. Call it before planning, so a Ctrl-C during a long scan is not lost.
 ///
-/// The "cancelling" note is printed by a helper thread the handler wakes through a channel, so a blocked
+/// `note` is printed by a helper thread the handler wakes through a channel, so a blocked
 /// stderr can stall only that thread. The second Ctrl-C calls `std::process::exit(3)` without writing anything.
-pub fn install(cancel: CancelToken) -> Result<(), ctrlc::Error> {
+pub fn install(cancel: CancelToken, note: &'static str) -> Result<(), ctrlc::Error> {
     let (tx, rx) = mpsc::channel::<()>();
     // Without the helper thread the note is simply not printed; cancelling still works.
     let _ = std::thread::Builder::new()
         .name("sdc-ctrlc-note".into())
         .spawn(move || {
             if rx.recv().is_ok() {
-                // A closed stderr pipe is ignored: the note is advisory.
-                let _ = writeln!(std::io::stderr(), "{CANCELLING_NOTE}");
+                // `err!` ignores a closed stderr pipe: the note is advisory.
+                err!("{note}");
             }
         });
     let seen = Arc::new(AtomicU32::new(0));

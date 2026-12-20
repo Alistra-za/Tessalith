@@ -511,21 +511,6 @@ impl From<CreateError> for CreateFailure {
     }
 }
 
-/// `CreateOptions` has no `Clone`: the job keeps one copy, the worker another.
-fn copy_options(o: &CreateOptions) -> CreateOptions {
-    CreateOptions {
-        input: o.input.clone(),
-        name: o.name.clone(),
-        dest: o.dest.clone(),
-        max_size: o.max_size,
-        mode: o.mode,
-        loader_plugin: o.loader_plugin,
-        exclude: o.exclude.clone(),
-        exclude_except: o.exclude_except.clone(),
-        exclude_files: o.exclude_files.clone(),
-    }
-}
-
 /// What the Create survey counted for: the folder, the destination, the accepted rule lines and the picked files.
 #[derive(Debug, Clone, PartialEq)]
 struct SurveyKey {
@@ -3373,7 +3358,7 @@ impl ArchivesModel {
         #[cfg(not(feature = "test-hooks"))]
         let drop_result = false;
         let (tx, rx) = std::sync::mpsc::channel();
-        let opts = copy_options(&options);
+        let opts = options.clone();
         let work = move || {
             let mut hold = hold;
             let mut hold_before_question = hold_before_question;

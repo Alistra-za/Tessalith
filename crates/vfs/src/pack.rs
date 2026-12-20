@@ -243,6 +243,7 @@ fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path, who: &str) -> 
 }
 
 /// What Create packs (Note IL6): every file in a sub-folder of `input`, into `<name>.bsa` first.
+#[derive(Clone)]
 pub struct CreateOptions {
     pub input: PathBuf,
     pub name: String,

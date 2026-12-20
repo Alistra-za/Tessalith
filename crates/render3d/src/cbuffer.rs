@@ -79,11 +79,6 @@ impl CbWriter {
         self.put_at(f, data.iter().map(|x| x.to_le_bytes()));
     }
 
-    /// As [`CbWriter::set_u32`] at a resolved field.
-    pub fn set_u32_at(&mut self, f: Field, data: &[u32]) {
-        self.put_at(f, data.iter().map(|x| x.to_le_bytes()));
-    }
-
     /// Writes `data` at `var`'s offset, truncated to the variable's size. False if the variable is not in this
     /// build (the caller logs it). Floats are written contiguously, so a `float4 X[N]` array takes 4·N floats
     /// and a `float3x4` takes its three 16-byte rows in order.
