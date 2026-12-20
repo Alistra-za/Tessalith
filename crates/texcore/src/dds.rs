@@ -213,25 +213,9 @@ pub fn resolve_header(format: Format, srgb: bool, h: HeaderForm) -> ResolvedHead
     }
 }
 
+/// The DXGI number `format` is written under; 0 for `rgb8`, which has none (`header_bytes` refuses a DX10 header for it).
 pub fn dxgi_format(format: Format, srgb: bool) -> u32 {
-    match (format, srgb) {
-        (Format::Bc1, false) => 71,
-        (Format::Bc1, true) => 72,
-        (Format::Bc3, false) => 77,
-        (Format::Bc3, true) => 78,
-        (Format::Bc4, _) => 80,
-        (Format::Bc5, _) => 83,
-        (Format::Bc6hUf16, _) => 95,
-        (Format::Bc7, false) => 98,
-        (Format::Bc7, true) => 99,
-        (Format::Rgba8, false) => 87,
-        (Format::Rgba8, true) => 91,
-        // DXGI has no 24-bit format; `header_bytes` refuses a DX10 header for it, so this is never written.
-        (Format::Rgb8, _) => 0,
-        (Format::R8, _) => 61,
-        (Format::Rg8, _) => 49,
-        (Format::Rgba16f, _) => 10,
-    }
+    format.pixel_format(srgb).dxgi()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
