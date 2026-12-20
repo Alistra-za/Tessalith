@@ -38,9 +38,10 @@ fn typed_peers_line(m: usize) -> String {
     }
 }
 
-/// The picker's stored pick: the folder it was made in (`folder_epoch`; another project can hold the same relative
-/// names), the textures it was made for, and the type.
-type Pick = (u64, Vec<String>, Option<Subtype>);
+/// The picker's stored pick: the folder and the new selection it was made under (`folder_epoch`, since another project
+/// can hold the same relative names, and `new_selections`, since a cleared selection abandons it), the textures it was
+/// made for, and the type.
+type Pick = ((u64, u64), Vec<String>, Option<Subtype>);
 
 /// Task 10 (3d-R3): the selected textures that wait for a type, asked once for all of them. `typed` counts the
 /// selected textures that already have one. Drawn only when some selected texture asks.
@@ -63,6 +64,7 @@ fn undecided_card(
         format!("What kind are these {n} textures?")
     });
     let id = ui.scope_id().with("bulk-undecided-type");
+    let pick_owner = (model.folder_epoch, model.new_selections);
     // The pick belongs to this folder, this set of textures and a type every one of them is offered (offered;
     // complex_grass depends on the texture): another folder, selection, target or grass context shows no pick and
     // leaves Apply off. It is compared in place, and a frame with no pick stores no key list, so a stable frame copies
@@ -70,7 +72,7 @@ fn undecided_card(
     let mut chosen: Option<Subtype> = ui
         .data_mut(|d| {
             let (epoch, ks, st) = d.get_temp_mut_or_default::<Pick>(id);
-            (*epoch == model.folder_epoch && ks == keys)
+            (*epoch == pick_owner && ks == keys)
                 .then_some(*st)
                 .flatten()
         })
@@ -113,8 +115,8 @@ fn undecided_card(
             if stored.2.is_some() {
                 *stored = Pick::default();
             }
-        } else if stored.0 != model.folder_epoch || stored.1 != keys || stored.2 != chosen {
-            *stored = (model.folder_epoch, keys.to_vec(), chosen);
+        } else if stored.0 != pick_owner || stored.1 != keys || stored.2 != chosen {
+            *stored = (pick_owner, keys.to_vec(), chosen);
         }
     });
     let off = model.fix_off().or_else(|| {

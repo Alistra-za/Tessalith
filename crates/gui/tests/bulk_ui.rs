@@ -1886,7 +1886,7 @@ fn the_bulk_type_pick_follows_its_selection_not_the_view_that_shows_it() {
     );
 }
 
-/// Note LM8 (G-H11): a pick made in one project is not carried into another that has textures of the same names.
+/// Note PM (G-H11): a pick made in one project is not carried into another that has textures of the same names.
 #[test]
 fn a_bulk_type_pick_does_not_follow_the_selection_into_another_folder() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -1978,4 +1978,34 @@ fn a_selected_set_whose_files_go_to_no_set_leaves_the_set_selection() {
     assert!(m.delete_set(&id), "{id}");
     assert!(m.wait_idle(WAIT));
     assert_eq!(m.selected_sets(), sets[..1].to_vec());
+}
+
+/// Note PM (G-H11): a pick abandoned when the selection was cleared does not come back with the same textures selected
+/// again; the same selection kept through a plan (the replan test above) keeps it.
+#[test]
+fn a_bulk_type_pick_does_not_come_back_after_the_selection_was_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = nine_waiting(d.path());
+    m.select_all_visible();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Type for 9 textures").click();
+    h.run();
+    h.get_by_label("Height (parallax)").scroll_to_me();
+    h.run();
+    h.get_by_label("Height (parallax)").click();
+    h.run();
+    assert!(!h.get_by_label("Apply to 9").accesskit_node().is_disabled());
+    h.state_mut().clear_selection();
+    h.run();
+    h.state_mut().select_all_visible();
+    h.run();
+    assert!(
+        h.get_by_label("Apply to 9").accesskit_node().is_disabled(),
+        "the abandoned pick came back"
+    );
+    assert_eq!(
+        h.get_by_label("Type for 9 textures").value().as_deref(),
+        Some("Choose a type")
+    );
 }

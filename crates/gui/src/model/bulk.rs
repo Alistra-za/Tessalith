@@ -418,6 +418,7 @@ impl AppModel {
             }
         }
         self.put_selection(keys, active, sets);
+        self.new_selections += 1;
         self.bulk = BulkState::default();
     }
 

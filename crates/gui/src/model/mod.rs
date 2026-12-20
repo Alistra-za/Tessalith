@@ -1068,6 +1068,9 @@ pub struct AppModel {
     /// Advanced when the export blocker list is dropped to be read again from the disk (`drop_blocks`); part of
     /// `json_key`, since the JSON editor's issues come from that list.
     pub(crate) blocks_rev: std::cell::Cell<u64>,
+    /// Counts the new selections (set_selection: select all, clear, a click); a plan that prunes the selection is not one.
+    /// The bulk type picker's pick belongs to the count it was made under.
+    pub(crate) new_selections: u64,
     /// Ruling 3b-F24: bumped when a scan-database read replaces `mesh_votes`, `mesh_alpha`, `edge_evidence`,
     /// `gras_diffuses` or `gras_all_diffuses` with other values (`put_mesh_evidence`); part of `PickKey`.
     mesh_rev: u64,
@@ -1621,6 +1624,7 @@ impl AppModel {
             mesh_tree_anim: Default::default(),
             evidence_rev: 0,
             blocks_rev: std::cell::Cell::new(0),
+            new_selections: 0,
             mesh_rev: 0,
             gras_diffuses: Default::default(),
             gras_all_diffuses: Default::default(),
