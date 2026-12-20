@@ -18154,6 +18154,43 @@ fn the_edit_browse_shows_a_texture_a_rescan_added() {
     h.get_by_label_contains("added.dds");
 }
 
+/// H08: an open texture Browse over 200 scanned results copies the list no frame, and a click still picks the path.
+#[test]
+fn the_edit_browse_copies_its_list_no_frame() {
+    let d = files(false);
+    for i in 0..200 {
+        put(
+            d.path(),
+            &format!("mods/A/textures/t/{i:03}.dds"),
+            Some(b"dds"),
+        );
+    }
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    assert_eq!(m.texture_paths("", 1000).len(), 201);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(2);
+    let browse = "Browse for Diffuse (slot 1)";
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("t/000.dds");
+    let before = sdc_gui::ui::meshes::browse_list_clones();
+    h.run_steps(10);
+    assert_eq!(
+        sdc_gui::ui::meshes::browse_list_clones() - before,
+        0,
+        "settled frames copied the list"
+    );
+    h.get_by_label_contains("t/000.dds").click();
+    h.run_steps(4);
+    let field = h.get_by_role_and_label(AkRole::TextInput, "Diffuse path (slot 1)");
+    assert_eq!(field.value().as_deref(), Some("textures\\t\\000.dds"));
+}
+
 /// GH7: the form shows the set editor's name for a True PBR slot, and keeps its own where the set editor has none.
 #[test]
 fn true_pbr_slots_use_the_set_editors_names() {

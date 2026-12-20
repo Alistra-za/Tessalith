@@ -156,16 +156,29 @@ pub fn strip_dds(p: &str) -> &str {
 
 /// The first `limit` of `list` that contain every word of `query` (case-insensitive, `\` read as `/`).
 pub fn filter<'a>(list: &'a [String], query: &str, limit: usize) -> Vec<&'a str> {
+    let mut out = vec![];
+    matching(list, query, limit, |i| out.push(list[i].as_str()));
+    out
+}
+
+/// The positions in `list` that [`filter`] returns (a popup keeps these, not the strings).
+pub fn filter_indices(list: &[String], query: &str, limit: usize) -> Vec<usize> {
+    let mut out = vec![];
+    matching(list, query, limit, |i| out.push(i));
+    out
+}
+
+/// Calls `hit` with the position of each of the first `limit` names that hold every word of `query`.
+fn matching(list: &[String], query: &str, limit: usize, mut hit: impl FnMut(usize)) {
     let q = query.trim().replace('\\', "/").to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
-    list.iter()
-        .map(String::as_str)
-        .filter(|p| {
-            let l = p.to_lowercase();
-            words.iter().all(|w| l.contains(w))
-        })
-        .take(limit)
-        .collect()
+    let found = list.iter().enumerate().filter(|(_, p)| {
+        let l = p.to_lowercase();
+        words.iter().all(|w| l.contains(w))
+    });
+    for (i, _) in found.take(limit) {
+        hit(i);
+    }
 }
 
 impl AppModel {
