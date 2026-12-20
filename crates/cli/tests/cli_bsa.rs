@@ -619,6 +619,39 @@ fn create_splits_and_writes_plugins() {
     assert!(fx.out().join("X1.esp").is_file());
 }
 
+/// Note IW3: a decimal and the 2 GiB limit are accepted; a bad value names itself and exits 2.
+#[test]
+fn max_size_takes_decimals_and_two_gib() {
+    for size in ["1.5G", "2G"] {
+        let fx = Fx::new();
+        let (input, _) = mod_input(&fx);
+        let (code, so, err) = run(&[
+            "create",
+            &s(&input),
+            "--name",
+            "X",
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            size,
+        ]);
+        assert_eq!(code, 0, "{size}: {so}\n{err}");
+        assert!(fx.out().join("X.bsa").is_file(), "{size}");
+    }
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, _, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "2.5G",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("\"2.5G\" is over the 2 GiB limit"), "{err}");
+}
+
 #[test]
 fn the_suggested_max_size_fits() {
     let fx = Fx::new();

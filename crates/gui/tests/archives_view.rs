@@ -2924,7 +2924,7 @@ use sdc_gui::app::SdcApp;
 use sdc_gui::model::archives::{
     max_size_from_gb, CreateFailure, LeafKind, BEING_CREATED, CREATE_STOPPED, EXCEPTED, KEPT_BOTH,
     KEPT_DEST, KEPT_NAME, NOT_A_FILE_PICK, NO_DEST, NO_INPUT, OUTSIDE_INPUT, OVERWRITE_FIRST,
-    SIZE_FORMAT, SIZE_OVER,
+    SIZE_EMPTY, SIZE_FORMAT, SIZE_NOT_POSITIVE, SIZE_OVER,
 };
 use sdc_gui::settings::{ArchivesSettings, GuiSettings};
 use sdc_gui::ui::archives::{
@@ -3352,7 +3352,12 @@ fn create_says_why_it_is_off() {
     assert_eq!(off(&h, CREATE_BUTTON), None);
     for (text, why) in [
         ("abc", Some(SIZE_FORMAT)),
+        ("", Some(SIZE_EMPTY)),
+        ("0", Some(SIZE_NOT_POSITIVE)),
+        ("-1", Some(SIZE_NOT_POSITIVE)),
         ("2.5", Some(SIZE_OVER)),
+        ("2,5", Some(SIZE_OVER)),
+        ("1,5", None),
         ("1.5", None),
     ] {
         retype(&mut h, Role::TextInput, SIZE_FIELD, &[text]);
@@ -3391,12 +3396,25 @@ fn the_size_field_is_in_gb() {
     ] {
         assert_eq!(max_size_from_gb(text), Ok(bytes), "{text:?}");
     }
-    for text in ["2.0000001", "2.01", "2.5", "3", "1e9"] {
+    // Note IW3: a comma is a decimal point, and a K, M or G after the number is read.
+    assert_eq!(max_size_from_gb("1,5"), Ok(1_610_612_736));
+    assert_eq!(max_size_from_gb("1900M"), Ok(1_992_294_400));
+    for text in ["2.0000001", "2.01", "2.5", "2,5", "3"] {
         assert_eq!(max_size_from_gb(text), Err(SIZE_OVER.into()), "{text:?}");
     }
-    // 0.0000000001 GB is 0.107 bytes, which rounds to 0.
-    for text in ["0", "-1", "NaN", "inf", "", "abc", "2,5", "0.0000000001"] {
-        assert_eq!(max_size_from_gb(text), Err(SIZE_FORMAT.into()), "{text:?}");
+    // Each reason has its own message. 0.0000000001 GiB is 0.107 bytes, which rounds to 0.
+    for (text, why) in [
+        ("", SIZE_EMPTY),
+        ("   ", SIZE_EMPTY),
+        ("0", SIZE_NOT_POSITIVE),
+        ("-1", SIZE_NOT_POSITIVE),
+        ("0.0000000001", SIZE_NOT_POSITIVE),
+        ("abc", SIZE_FORMAT),
+        ("1e9", SIZE_FORMAT),
+        ("NaN", SIZE_FORMAT),
+        ("inf", SIZE_FORMAT),
+    ] {
+        assert_eq!(max_size_from_gb(text), Err(why.into()), "{text:?}");
     }
 }
 
@@ -5102,9 +5120,10 @@ fn the_suggested_size_fits() {
     let (mut h, _dest) = create_tab(&fx, &input);
     let message = run_with_cap(&mut h, "0.0001").expect("too big");
     assert!(
-        message.contains("more than the \"Split archives at\" size (0.0001 GB)"),
+        message.contains("more than the \"Split archives at\" size (0.0001 GiB)"),
         "{message}"
     );
+    assert!(message.contains(" GiB on its own,"), "{message}");
     assert!(
         message.contains(" No archive was written. Set "),
         "{message}"
@@ -5127,7 +5146,20 @@ fn the_suggested_size_fits() {
     assert_eq!(run_with_cap(&mut h, &v), None, "{v} must fit");
 }
 
-/// `c.dds` fails at 0.0003 GB in the main layout; at the size that layout needs it would fail again in a textures
+/// A typed suffix is stated as typed, with no unit added (Note IW3): 100K is 102,400 bytes, under the 300,000-byte file.
+#[test]
+fn a_cap_with_a_suffix_is_stated_as_typed() {
+    let fx = Fx::new();
+    let input = big_texture(&fx, 300_000);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    let message = run_with_cap(&mut h, " 100K ").expect("too big");
+    assert!(
+        message.contains("more than the \"Split archives at\" size (100K)"),
+        "{message}"
+    );
+}
+
+/// `c.dds` fails at 0.0003 GiB in the main layout; at the size that layout needs it would fail again in a textures
 /// archive, which embeds the name.
 #[test]
 fn the_suggested_size_holds_a_texture_that_moves() {
@@ -5161,7 +5193,7 @@ fn the_cap_is_stated_as_typed() {
     assert_eq!(max_size_from_gb("0.00011"), Ok(118_112));
     let message = run_with_cap(&mut h, "0.00011").expect("too big");
     assert!(
-        message.contains("more than the \"Split archives at\" size (0.00011 GB)"),
+        message.contains("more than the \"Split archives at\" size (0.00011 GiB)"),
         "{message}"
     );
     assert!(
@@ -8075,21 +8107,21 @@ fn create_shows_three_sections_with_options_folded() {
 fn the_folded_options_summarise_their_values() {
     let fx = Fx::new();
     let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
-    h.get_by_label("LZ4 · split at 2 GB");
+    h.get_by_label("LZ4 · split at 2 GiB");
     // A blank line is no pattern.
     h.state_mut().create.exclude_text = "*.psd\n\nsource\\**\n".into();
     h.run();
-    h.get_by_label("LZ4 · split at 2 GB · 2 leave-out patterns");
+    h.get_by_label("LZ4 · split at 2 GiB · 2 leave-out patterns");
     h.state_mut().create.mode = Mode::Stored;
     h.state_mut().create.max_size_text = "1.5".into();
     h.state_mut().create.exclude_text = "*.psd".into();
     h.run();
-    h.get_by_label("Not compressed · split at 1.5 GB · 1 leave-out pattern");
+    h.get_by_label("Not compressed · split at 1.5 GiB · 1 leave-out pattern");
     h.state_mut().create.except_text = "keep.psd".into();
     h.state_mut().create.exclude_files = vec!["meshes\\a\\one.nif".into()];
     h.run();
     h.get_by_label(
-        "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 1 picked file",
+        "Not compressed · split at 1.5 GiB · 1 leave-out pattern · 1 still-pack pattern · 1 picked file",
     );
     // Another pick alone moves the count the line reads.
     h.state_mut()
@@ -8098,12 +8130,36 @@ fn the_folded_options_summarise_their_values() {
         .push("meshes\\a\\two.nif".into());
     h.run();
     h.get_by_label(
-        "Not compressed · split at 1.5 GB · 1 leave-out pattern · 1 still-pack pattern · 2 picked files",
+        "Not compressed · split at 1.5 GiB · 1 leave-out pattern · 1 still-pack pattern · 2 picked files",
     );
+    // A typed suffix is shown as typed, with no unit added.
+    h.state_mut().create.max_size_text = " 1900M ".into();
+    h.run();
+    h.get_by_label_contains("split at 1900M · 1 leave-out");
     // Open, the summary is the section's own content.
     h.get_by_role_and_label(Role::Button, "Options").click();
     h.run();
     assert!(h.query_by_label_contains("split at").is_none());
+}
+
+/// The size field's message line is always there, so a message does not push the controls below it down.
+#[test]
+fn the_size_message_does_not_move_the_form() {
+    let fx = Fx::new();
+    let (mut h, _dest) = create_tab(&fx, &my_mod(&fx));
+    h.get_by_role_and_label(Role::Button, "Options").click();
+    h.run();
+    let below = |h: &H| {
+        (
+            top_of(h, Role::Label, "Compression"),
+            top_of(h, Role::MultilineTextInput, "Leave-out patterns"),
+        )
+    };
+    let without = below(&h);
+    h.state_mut().create.max_size_text = "abc".into();
+    h.run();
+    h.get_by_label(SIZE_FORMAT);
+    assert_eq!(below(&h), without);
 }
 
 #[test]

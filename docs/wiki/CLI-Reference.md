@@ -532,7 +532,7 @@ Packs the `.dds` files under `textures\` of a folder (normally your export folde
 | `<FOLDER>` | The folder to pack. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`, not `1.9G`). Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
 | `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 
@@ -616,7 +616,7 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G` (a whole number: `1900M`). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
+| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 | `--overwrite` | Allow Create to replace or remove existing archives. |

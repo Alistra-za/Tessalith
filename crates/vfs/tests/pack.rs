@@ -8,9 +8,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use vfs::bsa::Bsa;
 use vfs::bsa_write::NameError;
 use vfs::pack::{
-    check_pack_name, default_name, pack, pack_with_hooks, parse_size, slot, ArchiveSummary, Fault,
-    Loose, LooseReason, Op, PackError, PackOptions, PackReport, Step, TestHooks, BLANK_PLUGIN,
-    DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, pack, pack_with_hooks, parse_size, parse_size_in, slot,
+    ArchiveSummary, Fault, Loose, LooseReason, Op, PackError, PackOptions, PackReport, SizeError,
+    SizeUnit, Step, TestHooks, BLANK_PLUGIN, DEFAULT_MAX_SIZE,
 };
 
 /// 100 KiB noise files: 12 fit 1 242 112 bytes, 6 fit 621 568, 4 fit 414 720 (72 + n x 102 464 bytes each).
@@ -297,10 +297,49 @@ fn parse_size_cases() {
     assert_eq!(parse_size("1G"), Ok(1 << 30));
     assert_eq!(parse_size("512m"), Ok(1 << 29));
     assert_eq!(parse_size("4k"), Ok(4096));
-    assert_eq!(parse_size("2147483647"), Ok(2_147_483_647));
-    for bad in ["0", "3G", "abc", "", "2G", "1.5G", "-1", "G"] {
-        assert!(parse_size(bad).is_err(), "{bad:?} accepted");
+    // Note IW3: one reader for the CLI, the Pack dialog and the Create field; integer arithmetic on the decimal.
+    const CAP: u64 = 2_115_271_393;
+    let bytes = |s| parse_size_in(s, SizeUnit::Bytes);
+    for text in ["1.5G", "1,5G", "1.5 GiB", " 1.5 g ", "1.5gb"] {
+        assert_eq!(bytes(text), Ok(1_610_612_736), "{text:?}");
     }
+    assert_eq!(bytes("1900M"), Ok(1_992_294_400));
+    assert_eq!(bytes("1900 MB"), Ok(1_992_294_400));
+    // Over the default cap and at most 2 GiB: the default cap, so `2G` here and `2` in the Create field agree.
+    assert_eq!(bytes("2G"), Ok(CAP));
+    assert_eq!(bytes("2147483648"), Ok(CAP));
+    assert_eq!(bytes("2147483647"), Ok(CAP));
+    assert_eq!(bytes("2.0000000001G"), Ok(CAP));
+    assert_eq!(bytes("2147483649"), Err(SizeError::TooBig));
+    assert_eq!(bytes("2.5G"), Err(SizeError::TooBig));
+    assert_eq!(bytes("99999999999999999999999G"), Err(SizeError::TooBig));
+    assert_eq!(bytes("1.5"), Err(SizeError::FractionalBytes));
+    assert_eq!(bytes("1.0"), Ok(1));
+    assert_eq!(bytes("1.0001K"), Ok(1024));
+    for text in ["0", "-1", "-1G", "0.0000000001G", "0.0G"] {
+        assert_eq!(bytes(text), Err(SizeError::NotPositive), "{text:?}");
+    }
+    assert_eq!(bytes(""), Err(SizeError::Empty));
+    assert_eq!(bytes("  "), Err(SizeError::Empty));
+    for text in [
+        "abc", "1.2.3", "1,5,0", "1e9", "G", "1 5", "NaN", "inf", "1.5B", "+1",
+    ] {
+        assert_eq!(bytes(text), Err(SizeError::NotANumber), "{text:?}");
+    }
+    let gib = |s| parse_size_in(s, SizeUnit::GiB);
+    assert_eq!(gib("2"), Ok(CAP));
+    assert_eq!(gib("1.5"), Ok(1_610_612_736));
+    assert_eq!(gib("1,5"), Ok(1_610_612_736));
+    assert_eq!(gib("1900M"), Ok(1_992_294_400));
+    assert_eq!(gib("0.5"), Ok(536_870_912));
+    assert_eq!(gib("2.5"), Err(SizeError::TooBig));
+    // The CLI wording: the input quoted.
+    assert_eq!(
+        parse_size("2.5G").unwrap_err(),
+        "\"2.5G\" is over the 2 GiB limit of an archive"
+    );
+    let why = parse_size("1.5").unwrap_err();
+    assert!(why.contains("\"1.5\"") && why.contains("fraction"), "{why}");
 }
 
 #[test]

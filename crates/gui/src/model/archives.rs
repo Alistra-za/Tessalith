@@ -20,8 +20,8 @@ use vfs::archive::{
     Survey, Why,
 };
 use vfs::pack::{
-    check_pack_name, default_name, ArchiveSummary, ForeignWhy, Loose, LooseReason, PackError,
-    DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, parse_size_in, ArchiveSummary, ForeignWhy, Loose, LooseReason,
+    PackError, SizeError, SizeUnit, DEFAULT_MAX_SIZE,
 };
 
 /// Files whose sizes go to the page in one message.
@@ -46,9 +46,11 @@ pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
 pub const NO_INPUT: &str = "Choose a folder to pack";
 pub const NO_DEST: &str = "Choose where the archives go";
-/// The Split archives at field's two errors.
-pub const SIZE_FORMAT: &str = "Enter a size in GB, for example 2";
-pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GB";
+/// The Split archives at field's errors, one per `vfs::pack::SizeError` (Note IW3).
+pub const SIZE_EMPTY: &str = "Enter a size in GiB, for example 1.5";
+pub const SIZE_FORMAT: &str = "Enter the size as a number in GiB, for example 1.5";
+pub const SIZE_NOT_POSITIVE: &str = "Enter a size above 0 GiB, for example 1.5";
+pub const SIZE_OVER: &str = "An archive cannot be larger than 2 GiB";
 /// The size field's label, and the name its messages call it by.
 pub const SIZE_LABEL: &str = "Split archives at";
 /// What Browse says for an archive opened in a running Create's destination.
@@ -86,33 +88,35 @@ impl LeafKind {
 pub const EXCEPTED: &str = "a still-pack pattern matches this file; it is still left out";
 
 /// The Split archives at field (owner, 2026-12-01: "written as gb with a failure over 2", and 2 means the real maximum
-/// less a margin). 1 GB is 1,073,741,824 bytes. In order: the text is trimmed and read with `str::parse::<f64>` (so
-/// `.` is the decimal point and an exponent is allowed; `2,5` fails); a parse failure, a value that is not finite, or
-/// one not above 0 is `SIZE_FORMAT`. Then, on the GB value before any conversion, above 2 is `SIZE_OVER`. Then the
-/// bytes are `gb × 2^30` rounded to the nearest whole byte, halves up; 0 bytes is `SIZE_FORMAT`. Then the smaller of
-/// that and `DEFAULT_MAX_SIZE` (Pack's default cap, the format's 2,147,483,647 less a safety margin). So "2", "2.0",
-/// " 2 ", "1.99" and "1.98" all give 2,115,271,393, and "1.2" gives 1,288,490,189.
-///
-/// shortcut: a text that `f64` reads as exactly 2 (such as "2.0000000000000001") counts as 2 and gives the default
-/// cap, which is still under the format's limit; parse the decimal exactly if anyone ever cares.
+/// less a margin), read by `vfs::pack::parse_size_in` with a bare number in GiB (1 GiB is 1,073,741,824 bytes; Note
+/// IW3): a decimal with `.` or `,`, an optional K, M or G after it, rounded to the nearest byte. A value above
+/// `DEFAULT_MAX_SIZE` and at most 2 GiB gives `DEFAULT_MAX_SIZE`, so "2", "2.0", " 2 " and "1.99" all give
+/// 2,115,271,393, and "1.2" gives 1,288,490,189. Each refusal has its own `SIZE_*` message.
 pub fn max_size_from_gb(text: &str) -> Result<u64, String> {
-    const GB: f64 = (1u64 << 30) as f64;
-    let gb = text
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|g| g.is_finite() && *g > 0.0)
-        .ok_or_else(|| SIZE_FORMAT.to_owned())?;
-    if gb > 2.0 {
-        return Err(SIZE_OVER.into());
-    }
-    match (gb * GB).round() as u64 {
-        0 => Err(SIZE_FORMAT.into()),
-        bytes => Ok(bytes.min(DEFAULT_MAX_SIZE)),
+    parse_size_in(text, SizeUnit::GiB).map_err(|e| {
+        match e {
+            SizeError::Empty => SIZE_EMPTY,
+            // A bare number is in GiB here, so a fraction of a byte cannot come back; the arm keeps the match whole.
+            SizeError::NotANumber | SizeError::FractionalBytes => SIZE_FORMAT,
+            SizeError::NotPositive => SIZE_NOT_POSITIVE,
+            SizeError::TooBig => SIZE_OVER,
+        }
+        .to_owned()
+    })
+}
+
+/// A size text for a message: a bare number is in GiB (Note IW3), so it gets the unit; one with a typed suffix
+/// (`1900M`) is shown as typed.
+fn with_unit(text: &str) -> String {
+    let t = text.trim();
+    if t.ends_with(|c: char| c.is_ascii_digit()) {
+        format!("{t} GiB")
+    } else {
+        t.to_owned()
     }
 }
 
-/// The smallest GB text, with at most 4 decimals, that `max_size_from_gb` accepts and that holds `bytes`; `None` when
+/// The smallest GiB text, with at most 4 decimals, that `max_size_from_gb` accepts and that holds `bytes`; `None` when
 /// no value up to 2 does. The cap's own bytes come from the parser, so the recommendation never undershoots.
 fn smallest_gb_that_fits(bytes: u64) -> Option<String> {
     const TEN_THOUSANDTHS: u64 = 10_000;
@@ -137,8 +141,8 @@ pub fn too_big_text(name: &str, packed: u64, cap_text: &str) -> String {
         None => "No archive the game loads can hold it; leave that file out.".to_owned(),
     };
     format!(
-        "{name} needs {own} GB on its own, more than the \"{SIZE_LABEL}\" size ({} GB). No archive was written. {fix}",
-        cap_text.trim()
+        "{name} needs {own} GiB on its own, more than the \"{SIZE_LABEL}\" size ({}). No archive was written. {fix}",
+        with_unit(cap_text)
     )
 }
 
@@ -157,7 +161,7 @@ struct Kept {
     at_dest: Option<PathBuf>,
 }
 
-/// The Create tab's fields. `max_size_text` is a number of GB (`max_size_from_gb`); `exclude_text` and `except_text`
+/// The Create tab's fields. `max_size_text` is a number of GiB (`max_size_from_gb`); `exclude_text` and `except_text`
 /// hold one rule per line; `exclude_files` holds the picked files' `exclude_key`s, for one run only.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateDraft {
@@ -210,7 +214,7 @@ fn options_summary(d: &CreateDraft) -> String {
         Mode::Lz4 => "LZ4",
         Mode::Stored => "Not compressed",
     };
-    let mut s = format!("{mode} · split at {} GB", d.max_size_text.trim());
+    let mut s = format!("{mode} · split at {}", with_unit(&d.max_size_text));
     let mut part = |n: usize, one: &str, many: &str| {
         let _ = match n {
             0 => Ok(()),

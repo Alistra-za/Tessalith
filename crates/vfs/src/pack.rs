@@ -637,33 +637,104 @@ pub fn check_pack_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Bytes, or a number with K, M or G (1024-based, any case).
-pub fn parse_size(s: &str) -> Result<u64, String> {
-    let t = s.trim();
-    let (num, unit) = match t.as_bytes().last() {
-        Some(b'k' | b'K') => (&t[..t.len() - 1], 1u64 << 10),
-        Some(b'm' | b'M') => (&t[..t.len() - 1], 1 << 20),
-        Some(b'g' | b'G') => (&t[..t.len() - 1], 1 << 30),
-        _ => (t, 1),
+/// What a number with no K, M or G after it counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeUnit {
+    Bytes,
+    GiB,
+}
+
+/// Why a size text is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeError {
+    Empty,
+    NotANumber,
+    NotPositive,
+    TooBig,
+    FractionalBytes,
+}
+
+impl SizeError {
+    /// The CLI and Pack dialog wording: lower case, the input quoted.
+    pub fn message(&self, text: &str, bare: SizeUnit) -> String {
+        let unit = match bare {
+            SizeUnit::Bytes => "bytes",
+            SizeUnit::GiB => "GiB",
+        };
+        match self {
+            SizeError::Empty => {
+                format!("the size is empty: give {unit}, or a number with K, M or G")
+            }
+            SizeError::NotANumber => {
+                format!("{text:?} is not a size: give {unit}, or a number with K, M or G")
+            }
+            SizeError::NotPositive => "the size must be more than 0".into(),
+            SizeError::TooBig => format!("{text:?} is over the 2 GiB limit of an archive"),
+            SizeError::FractionalBytes => {
+                format!("{text:?} is a fraction of a byte: give whole bytes, or add K, M or G")
+            }
+        }
+    }
+}
+
+/// Reads a size: a decimal with `.` or one `,`, then optionally K, M or G (any case, then `B` or `iB`, spaces
+/// before it allowed). A bare number is in `bare`. Integer arithmetic on the decimal, rounded to the nearest byte
+/// (halves up). A result above `DEFAULT_MAX_SIZE` and at most 2 GiB is `DEFAULT_MAX_SIZE` (so `2G` and a Create
+/// field's `2` agree); above 2 GiB is `TooBig`. Note IW3.
+///
+/// shortcut: only 15 decimals are read, so a tie at the 16th is not seen; read them all if a size ever needs it.
+pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
+    let t = s.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return Err(SizeError::Empty);
+    }
+    let body = t
+        .strip_suffix("ib")
+        .or_else(|| t.strip_suffix('b'))
+        .unwrap_or(&t);
+    let (num, factor, suffixed) = match body.as_bytes().last() {
+        Some(b'k') => (&body[..body.len() - 1], 1u128 << 10, true),
+        Some(b'm') => (&body[..body.len() - 1], 1 << 20, true),
+        Some(b'g') => (&body[..body.len() - 1], 1 << 30, true),
+        _ => (
+            t.as_str(),
+            match bare {
+                SizeUnit::Bytes => 1,
+                SizeUnit::GiB => 1 << 30,
+            },
+            false,
+        ),
     };
-    let too_big = || format!("{s:?} is over the {MAX_MAX_SIZE}-byte limit of an archive");
-    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "{s:?} is not a size: give bytes, or a whole number with K, M or G"
-        ));
+    let num = num.trim_end();
+    let (negative, num) = num.strip_prefix('-').map_or((false, num), |n| (true, n));
+    let (int, frac) = num.split_once(['.', ',']).unwrap_or((num, ""));
+    let digits = |d: &str| d.bytes().all(|b| b.is_ascii_digit());
+    if !digits(int) || !digits(frac) || int.len() + frac.len() == 0 {
+        return Err(SizeError::NotANumber);
     }
-    let v = num
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(unit))
-        .ok_or_else(too_big)?;
-    if v == 0 {
-        return Err("the size must be more than 0".into());
+    let (int, frac) = (int.trim_start_matches('0'), frac.trim_end_matches('0'));
+    if negative || int.is_empty() && frac.is_empty() {
+        return Err(SizeError::NotPositive);
     }
-    if v > MAX_MAX_SIZE {
-        return Err(too_big());
+    if bare == SizeUnit::Bytes && !suffixed && !frac.is_empty() {
+        return Err(SizeError::FractionalBytes);
     }
-    Ok(v)
+    if int.len() > 12 {
+        return Err(SizeError::TooBig);
+    }
+    let frac = &frac[..frac.len().min(15)];
+    let n: u128 = format!("{int}{frac}").parse().unwrap_or(0);
+    let d = 10u128.pow(frac.len() as u32);
+    match (n * factor + d / 2) / d {
+        0 => Err(SizeError::NotPositive),
+        b if b > MAX_MAX_SIZE as u128 + 1 => Err(SizeError::TooBig),
+        b => Ok((b as u64).min(DEFAULT_MAX_SIZE)),
+    }
+}
+
+/// Bytes, or a number with K, M or G (1024-based, any case): the CLI and Pack dialog's reading.
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    parse_size_in(s, SizeUnit::Bytes).map_err(|e| e.message(s, SizeUnit::Bytes))
 }
 
 /// Which archive a slot is. `k == 0` is the unnumbered pair.
