@@ -45,7 +45,7 @@ const OLD_INDEX: usize = 14_000;
 const SHAPES: usize = 100;
 const CANDIDATES: usize = 100;
 const OLD_MATCH: usize = 210_000;
-const OLD_FILE: usize = 106;
+const OLD_FILE: usize = 93;
 
 #[test]
 fn indexing_and_failed_candidates_build_no_match_key_strings() {
@@ -97,11 +97,13 @@ fn one_file_simulation_builds_no_slot_key_strings() {
         "textures\\landscape\\rock01_d.dds",
         "textures\\landscape\\rock01_n.dds",
     ]);
-    let run = || simulate_file(&entries, &sdc_default(), NIF, &source, &|_| true);
+    let default = sdc_default();
+    let run = || simulate_file(&entries, &default, NIF, &source, &|_| true);
     assert!(matches!(run(), SimResult::Patched { .. }));
     let (n, r) = calls(run);
     assert!(matches!(r, SimResult::Patched { .. }));
-    // `apply_slots` runs twice (the missing check and the application), eight `slotN` keys each.
+    // `apply_slots` runs twice (the missing check and the application), eight `slotN` keys each. `OLD_FILE` was
+    // measured with the one-buffer path keys (H10) already in place, so only the key strings differ.
     assert!(
         n + 16 <= OLD_FILE,
         "{n} calls for one simulate_file, {OLD_FILE} before"

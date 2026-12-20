@@ -2513,7 +2513,7 @@ fn a_survey_counts_like_the_run() {
     );
 }
 
-/// H05 parity pin: 10,000 entries, 1,001 picks, one Exclude rule and one Except rule. A picked file an Exclude rule
+/// H05 parity pin: 10,000 entries, 1,000 picks, one Exclude rule and two Except rules. A picked file an Exclude rule
 /// also matches counts for that rule; a picked file an Except rule matches stays out and saves nothing (IL6, IM4);
 /// an unpicked excluded file an Except rule matches is restored. Survey and Create agree, and the members and the
 /// record order are the ones the one-comparison-per-pick code gave.
@@ -2535,8 +2535,10 @@ fn many_picks_over_many_entries_keep_membership_counts_and_record_order() {
     let mut o = fx.opts();
     o.exclude = strs(&["*.psd"]);
     o.exclude_except = strs(&["*.keep.psd", "hold"]);
+    // 999 numbered picks (file 3 is left unpicked) plus the hold file: 1,000.
+    let numbered_pick = |i: usize| i % 10 == 3 && i != 3;
     o.exclude_files = (0..N)
-        .filter(|i| i % 10 == 3)
+        .filter(|&i| numbered_pick(i))
         .map(name)
         .chain([r"hold\p.psd".to_string()])
         .collect();
@@ -2544,7 +2546,7 @@ fn many_picks_over_many_entries_keep_membership_counts_and_record_order() {
     let (mut pattern, mut picked, mut restored, mut stored) = (0, 0, 0, Vec::new());
     let (mut psd, mut saved) = (0, 0);
     for i in 0..N {
-        let (is_psd, keep, pick) = (i.is_multiple_of(7), i.is_multiple_of(21), i % 10 == 3);
+        let (is_psd, keep, pick) = (i.is_multiple_of(7), i.is_multiple_of(21), numbered_pick(i));
         psd += usize::from(is_psd);
         match (pick, is_psd, keep) {
             (true, ..) => picked += 1,
@@ -2590,20 +2592,29 @@ fn many_picks_over_many_entries_keep_membership_counts_and_record_order() {
             picked
         }
     );
+    // Stored names in record order (`stored_name(i)` for i in order), before any sort.
     let mut packed: Vec<String> = r
         .pack
         .archives
         .iter()
-        .flat_map(|a| members(&fx.dest.join(&a.file_name)))
+        .flat_map(|a| {
+            let ar = Archive::open(&fx.dest.join(&a.file_name)).unwrap();
+            (0..ar.items().len())
+                .map(|i| ar.stored_name(i))
+                .collect::<Vec<_>>()
+        })
         .collect();
-    let in_archive_order = sha(packed.join("\n").as_bytes());
+    let digest = |v: &[String]| sha(v.join("\n").as_bytes());
+    let in_record_order = digest(&packed);
+    // The digest is order-sensitive: the reversed record gives another one.
+    packed.reverse();
+    assert_ne!(digest(&packed), in_record_order);
     packed.sort();
-    assert_eq!(packed.len(), stored.len());
     assert_eq!(packed, stored);
     assert_eq!(fx.record_files(), ["X.bsa"]);
     assert_eq!(
-        in_archive_order,
-        "acf7196ed2908e0fed64a3bb152d93f517efd9905461109e603cb3a6604af9d4"
+        in_record_order,
+        "14280935c8ea218195e05d68afad2ec0fa12b88bdb28dc60d956d9aef729bcfe"
     );
 }
 
