@@ -401,6 +401,28 @@ fn a_failed_write_of_the_listing_is_exit_3() {
     );
 }
 
+/// A closed pipe is the reader going away, not a failed write: the listing stops quietly and the exit stays 0.
+#[test]
+fn a_listing_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let mut child = common::sdc()
+        .args(["bsa", "list", &s(&a)])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The listing is written when the archive has been read, long after this handle is closed.
+    drop(child.stdout.take());
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
 #[test]
 fn not_written_rows_sort_by_path_before_the_reason() {
     let fx = Fx::new();
