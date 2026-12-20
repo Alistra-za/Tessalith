@@ -17,6 +17,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const FUZZ: &str = "m/rock01_fuzz.png";
@@ -88,13 +89,6 @@ fn open_unsettled(
 
 fn open_with(dir: &Path, files: &[&str], toml: &str, accept: AcceptSuggestions) -> AppModel {
     open_with_hook(dir, files, toml, accept, |_| {})
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn job_out(m: &AppModel, key: &str) -> String {

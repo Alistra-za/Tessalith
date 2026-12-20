@@ -11,20 +11,13 @@ use sdc_gui::model::bulk::{bulk_encodings, bulk_fields, plan_bulk_edit, BulkOp, 
 use sdc_gui::model::{AppModel, Dialog};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle;
 
 pub(super) const ROCK: &str = "landscape/rock.png";
 const REMOVE: &str = "landscape/remove.png";
 const BLEND: &str = "landscape/blend.png";
 const DIRECT: &str = "direct.png";
 const ONE_BIT: &str = "encoder.bc1_alpha";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not settle"
-    );
-}
 
 pub(super) fn opened(dir: &Path, format: &str, alpha: &str) -> (AppModel, PathBuf) {
     let root = dir.join("textures");

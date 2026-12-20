@@ -13,19 +13,12 @@ use sdc_gui::model::sets::{set_views, SetView, SlotFill, SlotKind};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 
 fn colour(dir: &Path, name: &str) {
     ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
         .save(dir.join(name))
         .unwrap();
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn view(m: &AppModel, id: &str) -> SetView {

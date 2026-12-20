@@ -6,20 +6,13 @@ use sdc_gui::model::*;
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
 const ODD: &str = "landscape/odd.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 fn file(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(k, f)
@@ -63,7 +56,7 @@ fn a_bulk_edit_of_300_textures_is_one_step_and_one_plan() {
         m.bulk.report.as_deref(),
         Some("Format: written to 300 of 300")
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.selected_items().len(), 300, "the selection is kept");
     m.undo();
     assert!(keys.iter().all(|k| file(&m, k, "format").is_none()));
@@ -88,7 +81,7 @@ fn two_sets(dir: &Path) -> AppModel {
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(dir.to_path_buf());
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -107,7 +100,7 @@ fn a_bulk_sub_type_runs_the_pbr_follow_per_set_and_one_undo_restores_both_files(
     let mut auto = m.sets_doc.as_ref().unwrap().auto_pbr();
     auto.sort();
     assert_eq!(auto, strings(&normals));
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     for k in diffuses.iter().map(String::as_str).chain(normals) {
         assert_eq!(file(&m, k, "subtype"), None, "{k}");
@@ -118,7 +111,7 @@ fn a_bulk_sub_type_runs_the_pbr_follow_per_set_and_one_undo_restores_both_files(
     );
     assert!(m.project.as_ref().unwrap().user_dirty());
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!m.unsaved());
 }
 
@@ -146,7 +139,7 @@ fn a_bulk_sub_type_prunes_gone_auto_pbr_entries_and_keeps_live_ones() {
     for k in &diffuses {
         assert_eq!(file(&m, k, "subtype"), Some(json!("pbr_albedo")), "{k}");
     }
-    idle(&mut m);
+    idle_long(&mut m);
     set_auto(&mut m, &[keep, n1, n2, "m/gone_c.png"]);
     m.apply_bulk_edit(&diffuses, "subtype", BulkOp::Clear);
     assert_eq!(auto(&m), strings(&[keep]));
@@ -160,10 +153,10 @@ fn a_read_only_sdc_toml_makes_every_bulk_write_a_no_op() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "format", json!("bc5"));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(d.path().join("textures/sdc.toml"), "this is = [not toml").unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.project.as_ref().unwrap().read_only());
     let (steps, generation) = (m.history.undo.len(), m.generation());
     let ks = strings(&[ROCK, ODD]);
@@ -181,7 +174,7 @@ fn copy_from_active_lists_the_set_fields_and_writes_only_the_ticked_ones() {
     // R13: a valid pair for the targets (BC1 linear is not one for a landscape diffuse).
     m.set_field(LEAF, "format", json!("bc7"));
     m.set_field(LEAF, "encoder.effort", json!("veryfast"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.click_item(ROCK, false, false);
     m.click_item(ODD, true, false);
     m.click_item(LEAF, true, false);
@@ -215,7 +208,7 @@ fn reset_all_removes_the_entries_after_the_confirm_as_one_step() {
     let mut m = opened(d.path());
     m.set_field(ROCK, "format", json!("bc5"));
     m.set_field(ODD, "encoder.effort", json!("veryfast"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.click_item(ROCK, false, false);
     m.click_item(ODD, true, false);
     m.ask_reset_all();
@@ -238,7 +231,7 @@ fn reset_all_keeps_the_acknowledged_warnings() {
     let mut m = opened(d.path());
     m.set_field(ROCK, "format", json!("bc5"));
     m.set_field(ROCK, "allow", json!(["CHAN-NOT-GRAY"]));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.project.as_ref().unwrap().allow(ROCK).len(), 1, "fixture");
     m.reset_all_settings(&strings(&[ROCK]));
     assert_eq!(file(&m, ROCK, "format"), None);
@@ -337,7 +330,7 @@ fn the_shader_locked_sub_type_is_skipped_for_a_set_but_counted() {
         .expect("the grass set")
         .id;
     m.set_shader(&set, Some(Shader::ComplexGrass));
-    idle(&mut m);
+    idle_long(&mut m);
     let ks = strings(&["plants/g.png", "plants/h.png"]);
     m.apply_bulk_edit(&ks, "subtype", BulkOp::Set(json!("landscape_diffuse")));
     let report = m.bulk.report.clone().unwrap();
@@ -393,7 +386,7 @@ fn a_bulk_bc1_write_follows_the_written_alpha_of_a_landscape_diffuse() {
         session(),
     );
     m.open_folder(root);
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_bulk_edit(
         &strings(&["none.png", "swizzled.png", "white.png"]),
         "format",
@@ -453,7 +446,7 @@ fn the_bulk_format_row_offers_the_shared_formats_and_writes_the_pair() {
     use sdc_gui::model::fields::{encoding_options, format_name};
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     let opts = |m: &AppModel, k: &str| {
         let j = m.item(k).unwrap().job.clone().unwrap();
         let mut formats: Vec<Format> = vec![];
@@ -504,7 +497,7 @@ fn copy_settings_copies_the_format_pair_and_skips_where_not_allowed() {
     use engine::policy::allowed_encodings;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     let allowed = |m: &AppModel, k: &str| {
         let st = m.item(k).unwrap().job.as_ref().unwrap().profile.subtype;
         allowed_encodings(st, m.target)
@@ -517,10 +510,10 @@ fn copy_settings_copies_the_format_pair_and_skips_where_not_allowed() {
         .find(|e| e.0 != Format::Bc1 && odd.contains(e) && !rock.contains(e))
         .expect("fixture: such a pair");
     m.set_format(LEAF, f, t);
-    idle(&mut m);
+    idle_long(&mut m);
     let to = strings(&[ODD, ROCK]);
     m.apply_copy_settings(LEAF, &to, &["format".to_string(), "color.tag".to_string()]);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ODD, "format"), Some(json!(f)));
     assert_eq!(file(&m, ODD, "color.tag"), Some(json!(t)));
     assert_eq!(
@@ -546,7 +539,7 @@ fn a_bulk_tag_skips_a_texture_whose_format_has_no_such_tag() {
     use engine::policy::allowed_encodings;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     let pair_ok = |m: &AppModel, k: &str, t: engine::config::ColorTag| {
         let p = &m.item(k).unwrap().job.as_ref().unwrap().profile;
         allowed_encodings(p.subtype, m.target).contains(&(p.format, t))
@@ -560,7 +553,7 @@ fn a_bulk_tag_skips_a_texture_whose_format_has_no_such_tag() {
     .expect("fixture: a tag the albedo takes and the normal map does not");
     let ks = strings(&[ROCK, NORMAL]);
     m.apply_bulk_edit(&ks, "color.tag", BulkOp::Set(json!(t)));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, NORMAL, "color.tag"), None);
     assert_eq!(
         m.bulk.report.as_deref(),
@@ -568,11 +561,11 @@ fn a_bulk_tag_skips_a_texture_whose_format_has_no_such_tag() {
     );
     // Copy settings with only the tag ticked takes the same rule.
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(ROCK, "color.tag", json!(t));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_copy_settings(ROCK, &strings(&[NORMAL]), &["color.tag".to_string()]);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, NORMAL, "color.tag"), None, "copy skips it too");
     let report = m.bulk.report.clone().unwrap_or_default();
     assert!(report.contains("not valid for this map"), "{report}");
@@ -584,7 +577,7 @@ fn a_bulk_tag_skips_a_texture_whose_format_has_no_such_tag() {
 fn copy_with_format_ticked_keeps_a_tag_only_source_tag() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     use engine::config::ColorTag;
     use engine::policy::allowed_encodings;
     let pair_ok = |m: &AppModel, k: &str, t: ColorTag| {
@@ -596,14 +589,14 @@ fn copy_with_format_ticked_keeps_a_tag_only_source_tag() {
         .find(|&t| pair_ok(&m, ODD, t) && pair_ok(&m, LEAF, t))
         .expect("fixture: a tag both diffuses take");
     m.set_field(LEAF, "color.tag", json!(t));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, LEAF, "format"), None);
     m.apply_copy_settings(
         LEAF,
         &strings(&[ODD]),
         &["format".to_string(), "color.tag".to_string()],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ODD, "color.tag"), Some(json!(t)));
 }
 
@@ -624,16 +617,16 @@ fn copy_settings_writes_a_field_that_another_copied_field_unlocks() {
     let mut m = opened(d.path());
     assert!(!is_cutout(&m, ROCK), "precondition: ROCK is not cutout");
     m.set_field(LEAF, "alpha.policy", json!("cutout"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(100));
-    idle(&mut m);
+    idle_long(&mut m);
     let steps = m.history.undo.len();
     m.apply_copy_settings(
         LEAF,
         &strings(&[ROCK]),
         &["alpha.policy".into(), "alpha.threshold".into()],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "alpha.policy"), Some(json!("cutout")));
     assert_eq!(file(&m, ROCK, "alpha.threshold"), Some(json!(100)));
     let report = m.bulk.report.clone().unwrap();
@@ -647,9 +640,9 @@ fn copy_settings_writes_the_edge_with_a_non_box_filter() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "mips.filter", json!("tent"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "mips.edge", json!("clamp"));
-    idle(&mut m);
+    idle_long(&mut m);
     let rock = &m.item(ROCK).unwrap().job.as_ref().unwrap().profile;
     assert_eq!(rock.mips.filter, engine::config::MipFilter::Box, "fixture");
     m.apply_copy_settings(
@@ -657,7 +650,7 @@ fn copy_settings_writes_the_edge_with_a_non_box_filter() {
         &strings(&[ROCK]),
         &["mips.filter".into(), "mips.edge".into()],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "mips.filter"), Some(json!("tent")));
     assert_eq!(file(&m, ROCK, "mips.edge"), Some(json!("clamp")));
     let report = m.bulk.report.clone().unwrap();
@@ -675,9 +668,9 @@ fn copy_settings_lands_a_whole_unlock_chain() {
     // A landscape diffuse takes no BC1 under cs; a plain diffuse does.
     let both = strings(&[LEAF, ROCK]);
     m.apply_bulk_edit(&both, "subtype", BulkOp::Set(json!("diffuse")));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(ROCK, "format", json!("bc7"));
-    idle(&mut m);
+    idle_long(&mut m);
     let allowed = |m: &AppModel, k: &str| {
         let st = m.item(k).unwrap().job.as_ref().unwrap().profile.subtype;
         allowed_encodings(st, m.target)
@@ -691,13 +684,13 @@ fn copy_settings_lands_a_whole_unlock_chain() {
     assert_eq!(p.format, Format::Bc7, "precondition: ROCK is BC7");
     assert!(!is_cutout(&m, ROCK), "precondition: ROCK is not cutout");
     m.set_format(LEAF, f, t);
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.policy", json!("cutout"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(90));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_copy_settings(
         LEAF,
         &strings(&[ROCK]),
@@ -709,7 +702,7 @@ fn copy_settings_lands_a_whole_unlock_chain() {
             "alpha.threshold".into(),
         ],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "format"), Some(json!(f)));
     assert_eq!(file(&m, ROCK, "color.tag"), Some(json!(t)));
     assert_eq!(file(&m, ROCK, "encoder.bc1_alpha"), Some(json!(true)));
@@ -730,9 +723,9 @@ fn copy_settings_lands_a_two_step_unlock_ticked_in_reverse() {
     let mut m = opened(d.path());
     let both = strings(&[LEAF, ROCK]);
     m.apply_bulk_edit(&both, "subtype", BulkOp::Set(json!("diffuse")));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(ROCK, "format", json!("bc7"));
-    idle(&mut m);
+    idle_long(&mut m);
     let allowed = |m: &AppModel, k: &str| {
         let st = m.item(k).unwrap().job.as_ref().unwrap().profile.subtype;
         allowed_encodings(st, m.target)
@@ -744,13 +737,13 @@ fn copy_settings_lands_a_two_step_unlock_ticked_in_reverse() {
         .expect("fixture: a BC1 pair both allow");
     assert!(!is_cutout(&m, ROCK), "precondition: ROCK is not cutout");
     m.set_format(LEAF, f, t);
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.policy", json!("blend"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(90));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_copy_settings(
         LEAF,
         &strings(&[ROCK]),
@@ -762,7 +755,7 @@ fn copy_settings_lands_a_two_step_unlock_ticked_in_reverse() {
             "alpha.policy".into(),
         ],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "encoder.bc1_alpha"), Some(json!(true)));
     assert_eq!(file(&m, ROCK, "alpha.policy"), Some(json!("blend")));
     assert_eq!(file(&m, ROCK, "alpha.threshold"), Some(json!(90)));
@@ -777,11 +770,11 @@ fn copy_settings_still_skips_a_field_nothing_in_the_copy_unlocks() {
     let mut m = opened(d.path());
     assert!(!is_cutout(&m, ROCK), "precondition: ROCK is not cutout");
     m.set_field(LEAF, "alpha.policy", json!("cutout"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(100));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_copy_settings(LEAF, &strings(&[ROCK]), &["alpha.threshold".into()]);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "alpha.threshold"), None);
     assert_eq!(
         m.bulk.report.as_deref(),
@@ -795,7 +788,7 @@ fn writing_an_equal_value_leaves_sdc_toml_clean() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "format", json!("bc5"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     assert!(!m.is_dirty());
     let steps = m.history.undo.len();
@@ -812,7 +805,7 @@ fn a_bulk_write_of_an_equal_value_leaves_the_documents_clean() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "format", json!("bc5"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     assert!(!m.is_dirty());
     let steps = m.history.undo.len();
@@ -830,32 +823,32 @@ fn undo_back_to_the_saved_state_is_not_dirty() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "format", json!("bc5"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     assert!(!m.is_dirty(), "fixture: saved");
     let ks = strings(&[ROCK, ODD]);
     m.apply_bulk_edit(&ks, "format", BulkOp::Set(json!("bc5")));
     assert!(m.is_dirty());
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     assert!(!m.is_dirty(), "Undo to the saved text is clean");
-    idle(&mut m);
+    idle_long(&mut m);
     m.redo();
     assert!(m.is_dirty(), "Redo sets it again");
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     assert!(!m.is_dirty());
-    idle(&mut m);
+    idle_long(&mut m);
     // An edit, an Undo, then a different edit.
     m.set_field(LEAF, "format", json!("bc3"));
     assert!(m.is_dirty());
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     assert!(!m.is_dirty());
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_bulk_edit(&ks, "format", BulkOp::Set(json!("bc3")));
     assert!(m.is_dirty(), "a different edit after an Undo is dirty");
-    idle(&mut m);
+    idle_long(&mut m);
     // Saved, then Undo: the text now differs from the file.
     m.save().unwrap();
     assert!(!m.is_dirty());
@@ -875,14 +868,14 @@ fn the_bulk_notice_clears_on_undo_and_on_selection_change() {
     let ks = strings(&[ROCK, ODD]);
     m.apply_bulk_edit(&ks, "format", BulkOp::Set(json!("bc5")));
     assert!(m.bulk.report.is_some(), "fixture: a notice");
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     assert_eq!(m.bulk.report, None, "Undo clears the notice");
-    idle(&mut m);
+    idle_long(&mut m);
     m.bulk.report = Some("stale".into());
     m.redo();
     assert_eq!(m.bulk.report, None, "Redo clears it too");
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_bulk_edit(&ks, "format", BulkOp::Set(json!("bc3")));
     assert!(m.bulk.report.is_some());
     m.click_item(LEAF, false, false);
@@ -900,9 +893,9 @@ fn a_bulk_bc1_search_skips_other_formats() {
     // Plain diffuses (not landscape ones, which refuse BC1), under the target that takes BC1.
     decide_all(&mut m);
     m.set_target(engine::config::Target::Vanilla);
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "alpha.policy", json!("blend"));
-    idle(&mut m);
+    idle_long(&mut m);
     for (k, f) in [
         (ROCK, Format::Bc1),
         (LEAF, Format::Bc3),
@@ -914,7 +907,7 @@ fn a_bulk_bc1_search_skips_other_formats() {
             .find(|(g, _)| *g == f)
             .unwrap_or_else(|| panic!("fixture: {k} takes {f:?}"));
         m.set_format(k, f, t);
-        idle(&mut m);
+        idle_long(&mut m);
     }
     let format_of = |m: &AppModel, k: &str| m.item(k).unwrap().job.as_ref().unwrap().profile.format;
     assert_eq!(format_of(&m, NORMAL), Format::Bc7, "fixture: a BC7 texture");
@@ -924,7 +917,7 @@ fn a_bulk_bc1_search_skips_other_formats() {
     assert_eq!(plan[1].1, Change::Write);
     assert_eq!(plan[2].1, Change::Skip("BC1 and BC3 only".into()));
     m.apply_bulk_edit(&ks, "encoder.bc1_search", BulkOp::Set(json!("fast")));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "encoder.bc1_search"), Some(json!("fast")));
     assert_eq!(file(&m, LEAF, "encoder.bc1_search"), Some(json!("fast")));
     assert_eq!(file(&m, NORMAL, "encoder.bc1_search"), None);
@@ -961,7 +954,7 @@ fn a_partial_bulk_write_shows_mixed() {
     assert_eq!(file(&m, ROCK, "mips.filter"), Some(json!("kaiser")));
     assert_eq!(file(&m, NORMAL, "mips.filter"), None);
     assert_eq!(filter(&mut m).value, None, "mixed while the plan runs");
-    idle(&mut m);
+    idle_long(&mut m);
     let after = filter(&mut m);
     assert_eq!(after.value, None, "mixed once it lands");
     assert_eq!(after.edited, 1);
@@ -976,11 +969,11 @@ fn a_bulk_bare_format_pick_keeps_each_textures_tag() {
     let mut m = pbr_opened(d.path());
     m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
     m.decide(ODD, Answer::Subtype(Subtype::Envmask));
-    idle(&mut m);
+    idle_long(&mut m);
     // BC7 sRGB (a PBR albedo) and BC1 UNORM (a cs diffuse is linear only).
     m.set_format(ROCK, Format::Bc7, ColorTag::Srgb);
     m.set_format(LEAF, Format::Bc1, ColorTag::Unorm);
-    idle(&mut m);
+    idle_long(&mut m);
     let ks = strings(&[ROCK, LEAF, ODD]);
     let rows = sdc_gui::model::bulk::bulk_fields(&m, &ks);
     let row = rows.iter().find(|r| r.field == "format").unwrap();
@@ -1018,10 +1011,10 @@ fn a_bulk_bare_pick_clears_the_weighting_the_new_format_ignores() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_format(LEAF, Format::Bc7, ColorTag::Unorm);
     m.set_field(LEAF, WEIGHTING, json!("alpha4"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, LEAF, WEIGHTING), Some(json!("alpha4")), "premise");
     let ks = strings(&[LEAF]);
     let rows = sdc_gui::model::bulk::bulk_fields(&m, &ks);
@@ -1139,7 +1132,7 @@ fn bulk_project(
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(root);
-    idle(&mut m);
+    idle_long(&mut m);
     (m, keys)
 }
 
@@ -1179,10 +1172,10 @@ fn rows_work(
         for k in &keys {
             assert!(done(&m, k), "{name}, {keyed:?}: {k}");
         }
-        idle(&mut m);
+        idle_long(&mut m);
         if !cleared_nothing {
             m.undo();
-            idle(&mut m);
+            idle_long(&mut m);
         }
         out.push((*name, did));
     }
@@ -1323,9 +1316,9 @@ fn a_bulk_edit_reaches_all_six_faces_of_a_cube() {
     let cubes: Vec<String> = m.items.iter().map(|i| i.key.clone()).collect();
     assert_eq!(cubes.len(), 2, "fixture: {cubes:?}");
     m.apply_bulk_edit(&cubes, "subtype", BulkOp::Set(json!("cubemap")));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_bulk_edit(&cubes, "encoder.effort", BulkOp::Set(json!("slow")));
-    idle(&mut m);
+    idle_long(&mut m);
     let texts = |m: &AppModel| m.project.as_ref().unwrap().text();
     let (before, steps) = (texts(&m), m.history.undo.len());
     for f in &faces {
@@ -1338,10 +1331,10 @@ fn a_bulk_edit_reaches_all_six_faces_of_a_cube() {
         assert_eq!(file(&m, f, "encoder.effort"), None, "{f}");
     }
     assert_eq!(m.history.undo.len(), steps + 1);
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
     assert_eq!(texts(&m), before);
-    idle(&mut m);
+    idle_long(&mut m);
 }
 
 /// Note IP3 in a batch: a locked texture, one the write guard refuses (its type changed since the plan) and one that
@@ -1362,7 +1355,7 @@ fn a_bulk_report_keeps_its_three_groups() {
         on: true,
     };
     assert_eq!(m.run_menu(lock), None);
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(ROCK, "subtype", json!("skin_sk"));
     m.apply_bulk_edit(
         &strings(&[ODD, ROCK, LEAF]),
@@ -1378,7 +1371,7 @@ fn a_bulk_report_keeps_its_three_groups() {
     assert_eq!(file(&m, ODD, "format"), None);
     assert_eq!(file(&m, ROCK, "format"), None);
     assert_eq!(file(&m, LEAF, "format"), Some(json!("bc3")));
-    idle(&mut m);
+    idle_long(&mut m);
 }
 
 /// A batch whose text ends as it began leaves the document clean, and leaves a type claim that waits for Save waiting.
@@ -1387,7 +1380,7 @@ fn an_equal_bulk_write_keeps_a_pending_type_claim() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_field(LEAF, "format", json!("bc5"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     let state = |m: &AppModel| {
         let p = m.project.as_ref().unwrap();
@@ -1402,9 +1395,9 @@ fn an_equal_bulk_write_keeps_a_pending_type_claim() {
     equal(&mut m);
     assert_eq!(state(&m), (false, false));
     m.set_field(LEAF, "subtype", json!("diffuse"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(state(&m), (false, true), "fixture: the claim waits");
     equal(&mut m);
     assert_eq!(state(&m), (false, true));
@@ -1454,7 +1447,7 @@ fn recorded_sets(dir: &Path, n: usize) -> (AppModel, Vec<String>, Vec<String>) {
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(root);
-    idle(&mut m);
+    idle_long(&mut m);
     let all = |suffix| (0..n).map(|i| key(i, suffix)).collect();
     (m, all(""), all("_n"))
 }
@@ -1497,9 +1490,9 @@ fn a_bulk_type_change_reads_the_recorded_lists_once() {
         );
         pick(&mut m, &normals, "normal");
         assert_eq!(lists(&m), (0, 0, n, vec![]), "the user's now");
-        idle(&mut m);
+        idle_long(&mut m);
         m.undo();
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(texts(&m), start, "one Undo");
 
         pick(&mut m, &diffuses, "pbr_albedo");
@@ -1511,7 +1504,7 @@ fn a_bulk_type_change_reads_the_recorded_lists_once() {
         for k in &normals {
             assert_eq!(file(&m, k, "subtype"), Some(json!("pbr_normal")), "{k}");
         }
-        idle(&mut m);
+        idle_long(&mut m);
         pick(&mut m, &diffuses, "diffuse");
         assert_eq!(
             lists(&m),
@@ -1519,11 +1512,11 @@ fn a_bulk_type_change_reads_the_recorded_lists_once() {
             "and back"
         );
         assert_eq!(file(&m, "many/t000_g.png", "subtype"), None);
-        idle(&mut m);
+        idle_long(&mut m);
         m.undo();
-        idle(&mut m);
+        idle_long(&mut m);
         m.undo();
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(texts(&m), start, "two Undos");
         out
     };
@@ -1561,7 +1554,7 @@ fn the_note_of_new_sets_does_not_compare_every_pair() {
         keys.reverse();
         m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("diffuse")));
         let start = sdc_gui::model::new_set_note::note_probes();
-        idle(&mut m);
+        idle_long(&mut m);
         let last = m.messages.entries().last().unwrap().text.clone();
         let want = format!(
             "{n} new sets: new/t000_albedo2, new/t001_albedo2, new/t002_albedo2 and {} more.",
@@ -1605,7 +1598,7 @@ fn a_bulk_write_of_equal_values_compares_the_text_once() {
     };
     for saved in [false, true] {
         pick(&mut m);
-        idle(&mut m);
+        idle_long(&mut m);
         if saved {
             m.save().unwrap();
         }
@@ -1635,7 +1628,7 @@ fn bulk_weighting_picks_are_one_step_of_flat_work() {
         );
         m.set_field(COPY_SOURCE, ROW, json!("alpha2"));
         m.apply_bulk_edit(&keys, ROW, BulkOp::Set(json!("alpha16")));
-        idle(&mut m);
+        idle_long(&mut m);
         m.hold_plan_results = true;
         let mut out = vec![];
         let mut step = |m: &mut AppModel, run: &dyn Fn(&mut AppModel), want: [Option<&str>; 2]| {
@@ -1688,7 +1681,7 @@ fn bulk_weighting_picks_are_one_step_of_flat_work() {
         m.hold_plan_results = false;
         m.take_held();
         m.replan();
-        idle(&mut m);
+        idle_long(&mut m);
         out
     };
     let (few, many) = (run(40), run(400));

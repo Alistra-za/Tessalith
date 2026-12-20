@@ -14,7 +14,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::{pbr_opened, session};
 
 const ROCK: &str = "landscape/rock01";
@@ -22,13 +22,6 @@ const ROCK: &str = "landscape/rock01";
 const GONE: &str = "landscape/notes.txt";
 /// A texture deleted from disk: its line clears itself (Note HE2).
 const DELETED: &str = "landscape/deleted.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn texts(m: &AppModel) -> (String, String) {
     (

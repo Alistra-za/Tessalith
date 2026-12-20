@@ -18,6 +18,21 @@ use std::time::{Duration, Instant};
 
 type RecordedSpecs = Arc<Mutex<Vec<PickerSpec>>>;
 
+/// Waits up to 60 s for the model to settle.
+#[track_caller]
+pub fn idle(m: &mut AppModel) {
+    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
+}
+
+/// `idle` with the 120 s deadline of the tests that plan a large project.
+#[track_caller]
+pub fn idle_long(m: &mut AppModel) {
+    assert!(
+        m.wait_idle(Duration::from_secs(120)),
+        "model did not settle"
+    );
+}
+
 pub fn instant_tips(ctx: &eframe::egui::Context) {
     ctx.global_style_mut(|s| {
         s.interaction.tooltip_delay = 0.0;

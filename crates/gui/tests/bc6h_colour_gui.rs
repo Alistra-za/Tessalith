@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use support::idle;
 use support::*;
 
 const LO: &str = "a/lo.png";
@@ -32,10 +33,6 @@ const HAS_ALPHA: &str =
 /// A user preset `hdr` (base cs-quality) whose diffuse is BC6H.
 const HDR: &str = "schema_version = 1\nid = \"hdr\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\
 [subtypes.diffuse]\nformat = \"bc6h_uf16\"\ncolor = { tag = \"n/a\" }\n";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 /// `dir/textures` opened as a project, with `sdc_toml` (if any) written first, `presets` (id, text) in `dir/presets`
 /// (the user presets folder) and `files` writing the images into `dir/textures/a`.

@@ -2,6 +2,7 @@ mod support;
 use sdc_gui::model::sets::*;
 use serde_json::json;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
@@ -531,10 +532,6 @@ fn a_borrow_dropped_on_a_filled_slot_asks_to_replace() {
             existing: BorrowOccupant::Own { item: copy }
         })
     );
-}
-
-fn idle(m: &mut sdc_gui::model::AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
 fn view<'a>(v: &'a [SetView], id: &str) -> &'a SetView {

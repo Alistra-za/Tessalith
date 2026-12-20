@@ -10,7 +10,7 @@ use sdc_gui::model::fields::{all_fields, field_help, hidden_reason, FIELDS, WEIG
 use sdc_gui::model::AppModel;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -28,10 +28,6 @@ const A_HOVER: &str = "On: fully opaque 4x4 blocks decode as exactly 255 in BC7,
 const RGB_HOVER: &str = "On: where this channel is exactly 0 or exactly 255 across part of a block, BC7 keeps that value wherever the encoder can. With several channels on, A wins, then G, then B, then R.";
 const A_LOCK: &str = "this map keeps alpha 0 and 255 exact wherever the encoder can, and opaque alpha exactly 255: PGPatcher and ENB read it (ALPHA-EXACT-OFF-M)";
 const ALPHA8_HOVER: &str = "Alpha ×8: favours alpha accuracy over colour; an alternative to BC3 for delicate alpha. On colour it costs about 1 dB of RGB per 2 dB of alpha gained.";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn ready(dir: &Path) -> AppModel {
     let mut m = opened(dir);

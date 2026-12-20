@@ -13,7 +13,7 @@ use sdc_gui::model::sets::{borrowed_normal, views, SlotFill, SlotKind};
 use sdc_gui::model::*;
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 pub(crate) const N: &str = "landscape/rock01_normal.png";
@@ -21,13 +21,6 @@ const LEAF: &str = "landscape/leaf.png";
 const SECOND: &str = "landscape/rock01b_normal.png";
 const LENDER: &str = "landscape/rock01";
 const BORROWER: &str = "landscape/leaf";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 fn file(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
     m.project.as_ref().unwrap().file_value(k, f)
@@ -38,11 +31,11 @@ pub(crate) fn model(dir: &Path, shader: Option<Shader>, keep: bool) -> AppModel 
     let mut m = pbr_opened(dir);
     if let Some(s) = shader {
         m.set_shader("landscape/rock01", Some(s));
-        idle(&mut m);
+        idle_long(&mut m);
     }
     if keep {
         m.set_field(N, "mips.normal_base", json!("keep"));
-        idle(&mut m);
+        idle_long(&mut m);
     }
     let j = m.item(N).unwrap().job.as_ref().unwrap();
     assert_eq!(j.profile.subtype, Subtype::PbrNormal);
@@ -152,7 +145,7 @@ fn the_write_guard_refuses_bc5_on_a_default_or_keep_pbr_normal() {
             let d = tempfile::tempdir().unwrap();
             let mut m = model(d.path(), shader, keep);
             m.set_format(N, format, ColorTag::Unorm);
-            idle(&mut m);
+            idle_long(&mut m);
             assert_eq!(
                 file(&m, N, "format").is_some(),
                 want,
@@ -170,12 +163,12 @@ fn plain_normal(dir: &Path, shader: Shader, alpha: bool) -> AppModel {
             .save(dir.join("textures").join(N))
             .unwrap();
         m.replan();
-        idle(&mut m);
+        idle_long(&mut m);
     }
     m.set_shader(LENDER, Some(shader));
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(N, Answer::Subtype(Subtype::Normal));
-    idle(&mut m);
+    idle_long(&mut m);
     let j = m.item(N).unwrap().job.as_ref().unwrap();
     assert_eq!(j.profile.subtype, Subtype::Normal, "{shader:?}");
     m
@@ -186,7 +179,7 @@ fn with_fields(dir: &Path, fields: &[(&str, &str)]) -> AppModel {
     let mut m = plain_normal(dir, Shader::AdvancedSkin, false);
     for (f, v) in fields {
         m.set_field(N, f, json!(v));
-        idle(&mut m);
+        idle_long(&mut m);
     }
     m
 }
@@ -199,7 +192,7 @@ fn reopened(dir: &Path, edit: impl Fn(String) -> String) -> AppModel {
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, edit(text)).unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let j = m.item(N).unwrap().job.as_ref().unwrap();
     assert_eq!(j.profile.subtype, Subtype::Normal);
     assert_eq!(j.shader.as_ref().unwrap().shader, Shader::AdvancedSkin);
@@ -215,9 +208,9 @@ fn filled(dir: &Path, policy: &str) -> AppModel {
         .save(dir.join("textures").join(SPEC))
         .unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_helper_fills(SPEC, Some(vec![FillTarget::Alpha(AlphaTarget::N)]));
-    idle(&mut m);
+    idle_long(&mut m);
     let j = m.item(N).unwrap().job.as_ref().unwrap();
     assert!(j.fill.is_some(), "premise: the helper fills it");
     assert_eq!(j.profile.subtype, Subtype::Normal);
@@ -269,7 +262,7 @@ fn a_two_channel_pick_never_retypes_the_other_normal_of_a_shared_table() {
     assert_ne!(before.alpha.policy, AlphaPolicy::Remove);
     let text = m.project.as_ref().unwrap().text();
     m.set_format(N, Format::Rg8, ColorTag::Unorm);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(twin(&m), before);
     assert_eq!(m.project.as_ref().unwrap().text(), text);
 }
@@ -284,7 +277,7 @@ fn a_size_pick_leaves_the_other_normal_of_a_shared_table_alone() {
     let p = m.project.as_mut().unwrap();
     p.set_exact_file_value(stem, "resize", &json!("half"));
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let mode = |m: &AppModel, k: &str| m.item(k).unwrap().job.as_ref().unwrap().profile.resize;
     let modes = |m: &AppModel| (mode(m, N), mode(m, TWIN));
     assert_eq!(modes(&m), (ResizeMode::Half, ResizeMode::Half), "premise");
@@ -293,11 +286,11 @@ fn a_size_pick_leaves_the_other_normal_of_a_shared_table_alone() {
     m.clear_own_size(N);
     assert_eq!(m.project.as_ref().unwrap().text(), shared);
     m.set_own_size(N, ResizeMode::Quarter);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(modes(&m), (ResizeMode::Quarter, ResizeMode::Half));
     assert!(m.row_owns(N).resize && !m.row_owns(TWIN).resize);
     m.clear_own_size(N);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(modes(&m), (ResizeMode::Half, ResizeMode::Half));
     assert_eq!(m.project.as_ref().unwrap().text(), shared);
 }
@@ -347,7 +340,7 @@ fn a_two_channel_pick_waits_for_the_plan() {
 
     let m = h.state_mut();
     m.hold_plan_results = false;
-    idle(m);
+    idle_long(m);
     assert_eq!(file(m, N, "format"), None);
     assert_eq!(file(m, N, "subtype"), Some(json!("normal")));
 }
@@ -442,7 +435,7 @@ fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {
         .save(d.path().join("textures").join(N))
         .unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let i = m.item(N).unwrap();
     let job = i.job.as_ref().unwrap();
     let offered: Vec<Format> =
@@ -454,12 +447,12 @@ fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {
     assert_eq!(offered, [Format::Rgba8]);
     let output = job.output.clone();
     m.set_format(N, Format::Rgba8, ColorTag::Unorm);
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
     if m.review.is_some() {
         m.export_from_review();
     }
-    idle(&mut m);
+    idle_long(&mut m);
     let bytes = std::fs::read(&output).expect("the normal was written");
     let dds = engine::dds::read_dds(&bytes).unwrap();
     let top = &dds.data[dds.levels[0].2.clone()];
@@ -495,7 +488,7 @@ fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() 
             |d| {
                 let mut m = plain_normal(d, Shader::AdvancedSkin, true);
                 m.set_field(N, "alpha.policy", json!("remove"));
-                idle(&mut m);
+                idle_long(&mut m);
                 m
             },
             true,
@@ -571,7 +564,7 @@ fn a_plain_normal_of_a_set_that_rebuilds_z_is_offered_the_two_channel_formats() 
             } else {
                 m.set_format(N, format, ColorTag::Unorm);
             }
-            idle(&mut m);
+            idle_long(&mut m);
             let want = if offers {
                 (Some(json!(format)), Some(json!("pbr_normal")))
             } else {
@@ -596,7 +589,7 @@ fn a_two_channel_pick_on_a_plain_normal_is_one_undo_step() {
     let before = text(&m);
     let pushes = m.history.pushes;
     m.set_format(N, Format::Bc5, ColorTag::Unorm);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.history.pushes, pushes + 1);
     assert_eq!(m.undo_label(), Some("Format"));
     for (f, v) in [
@@ -614,7 +607,7 @@ fn a_two_channel_pick_on_a_plain_normal_is_one_undo_step() {
         j.warnings
     );
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(text(&m), before);
 
     m.apply_bulk_edit(
@@ -622,7 +615,7 @@ fn a_two_channel_pick_on_a_plain_normal_is_one_undo_step() {
         "format",
         BulkOp::Set(json!(["bc5", "unorm"])),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(text(&m), before, "a bulk write retypes nothing");
 }
 
@@ -633,13 +626,13 @@ fn a_bulk_bc5_writes_a_keep_normal_too_and_reports_what_landed() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), None, true);
     m.decide(LEAF, Answer::Subtype(Subtype::PbrNormal));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_bulk_edit(
         &[N.to_string(), LEAF.to_string()],
         "format",
         BulkOp::Set(json!(["bc5", "unorm"])),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, N, "format"), Some(json!("bc5")));
     assert_eq!(file(&m, LEAF, "format"), Some(json!("bc5")));
     let report = m.bulk.report.clone().unwrap_or_default();
@@ -652,18 +645,18 @@ fn copy_settings_writes_bc5_and_renormalize_onto_a_keep_normal() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), None, false);
     m.decide(LEAF, Answer::Subtype(Subtype::PbrNormal));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_field(LEAF, "mips.normal_base", json!("keep"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_format(N, Format::Bc5, ColorTag::Unorm);
     m.set_field(N, "mips.normal_base", json!("renormalize"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.apply_copy_settings(
         N,
         &[LEAF.to_string()],
         &["format".to_string(), "mips.normal_base".to_string()],
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, LEAF, "format"), Some(json!("bc5")));
     assert_eq!(
         file(&m, LEAF, "mips.normal_base"),
@@ -685,14 +678,14 @@ fn a_bulk_report_counts_only_what_the_guard_let_through() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), None, false);
     m.decide(LEAF, Answer::Subtype(Subtype::PbrNormal));
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(LEAF, Answer::Subtype(Subtype::Normal));
     m.apply_bulk_edit(
         &[N.to_string(), LEAF.to_string()],
         "format",
         BulkOp::Set(json!(["bc5", "unorm"])),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(file(&m, N, "format"), Some(json!("bc5")));
     assert_eq!(file(&m, LEAF, "format"), None);
     let report = m.bulk.report.clone().unwrap_or_default();
@@ -703,14 +696,14 @@ fn a_bulk_report_counts_only_what_the_guard_let_through() {
 pub(crate) fn lend_to(m: &mut AppModel, shader: Shader, share: bool) {
     m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
-    idle(m);
+    idle_long(m);
     m.set_shader(BORROWER, Some(shader));
-    idle(m);
+    idle_long(m);
     if share {
         m.edit_docs("Borrow the normal", None, true, |_, s| {
             s.set_borrow(BORROWER, 2, Some(LENDER))
         });
-        idle(m);
+        idle_long(m);
     }
     let pick = m.item(LEAF).unwrap().job.as_ref().unwrap().shader.as_ref();
     assert_eq!(pick.map(|p| p.shader), Some(shader), "the borrower's pick");
@@ -749,13 +742,13 @@ fn two_normals(dir: &Path, borrower: Shader, share: bool) -> AppModel {
     m.edit_docs("Join the second normal", None, true, |_, s| {
         s.add_member(LENDER, SECOND)
     });
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(SECOND, Answer::Subtype(Subtype::PbrNormal));
     m.decide(SECOND, Answer::Green(GreenConvention::Directx));
-    idle(&mut m);
+    idle_long(&mut m);
     for k in [N, SECOND] {
         m.set_format(k, Format::Bc5, ColorTag::Unorm);
-        idle(&mut m);
+        idle_long(&mut m);
     }
     for k in [N, SECOND] {
         let j = m.item(k).unwrap().job.as_ref().unwrap();
@@ -811,7 +804,7 @@ fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
         assert_eq!(card_offers_bc5(m), offers, "card, {shader:?}");
         let (_d, mut m) = lent();
         m.set_format(N, Format::Bc5, ColorTag::Unorm);
-        idle(&mut m);
+        idle_long(&mut m);
         assert_eq!(file(&m, N, "format").is_some(), offers, "write, {shader:?}");
     }
 }
@@ -838,7 +831,7 @@ fn a_change_of_the_lent_file_settles_on_the_new_one() {
         }
         let g = m.generation();
         m.decide(&edit, Answer::Subtype(Subtype::Height));
-        idle(&mut m);
+        idle_long(&mut m);
         let delta = m.generation() - g;
         assert_eq!(
             m.item(&edit).unwrap().job.as_ref().unwrap().profile.subtype,

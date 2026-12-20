@@ -11,6 +11,7 @@ use sdc_gui::model::AppModel;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -24,10 +25,6 @@ fn harness(mut m: AppModel) -> Harness<'static, AppModel> {
         .with_size(egui::vec2(1400.0, 900.0))
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     h
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(WAIT), "the model did not settle");
 }
 
 fn row(m: &AppModel, f: impl Fn(&Fix) -> bool) -> Option<Problem> {
@@ -97,7 +94,7 @@ fn clear_read_only_writes_only_on_click() {
         "alpha.policy",
         json!(engine::config::AlphaPolicy::Remove),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.save().is_err());
     assert_eq!(
         m.dialog, None,
@@ -134,7 +131,7 @@ fn a_bad_project_file_is_a_row_with_open_in_editor_and_reload() {
     let file = m.root.clone().unwrap().join("sdc-project.toml");
     std::fs::write(&file, "[[sets]\nid = ").unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let r = row(&m, |f| matches!(f, Fix::OpenInEditor(_))).expect("a P8 row");
     assert_eq!((r.level, &r.at), (Level::Blocks, &At::Project));
     assert!(
@@ -151,7 +148,7 @@ fn a_bad_project_file_is_a_row_with_open_in_editor_and_reload() {
     std::fs::write(&file, "").unwrap();
     // The banner keeps its own Reload; the row's is named for its file (rule 8.4).
     click(&mut h, "Reload sdc-project.toml");
-    idle(h.state_mut());
+    idle_long(h.state_mut());
     assert!(row(h.state(), |f| matches!(f, Fix::OpenInEditor(_))).is_none());
     assert!(h.state().sets_read_only_reason().is_none());
 }
@@ -187,12 +184,12 @@ fn a_1x_also_json_is_no_row_and_survives_an_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
     m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
-    idle(&mut m);
+    idle_long(&mut m);
     let rec = m.also_folders()[0].join("_sdc").join("also.json");
     std::fs::create_dir_all(rec.parent().unwrap()).unwrap();
     std::fs::write(&rec, "{").unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.also_folders()[1].exists(),
         "the export wrote the Vanilla folder"
@@ -248,7 +245,7 @@ fn tag_as_grass_writes_the_subtype() {
     click(&mut h, "Tag as grass");
     assert_eq!(read(h.state()), Some(json!("complex_grass")));
     let m = h.state_mut();
-    idle(m);
+    idle_long(m);
     assert!(row(m, |f| matches!(f, Fix::TagAsGrass(_))).is_none());
     assert_eq!(
         m.item(key)
@@ -381,7 +378,7 @@ fn straight_alpha_writes_the_key() {
     assert_eq!(read(h.state()), None, "drawing the row writes nothing");
     click(&mut h, "Straight alpha");
     assert_eq!(read(h.state()), Some(json!(true)));
-    idle(h.state_mut());
+    idle_long(h.state_mut());
     assert!(row(h.state(), |f| matches!(f, Fix::StraightAlpha(_))).is_none());
     // The texture's settings show the field in its Alpha group (only for an EXR source).
     open_texture_groups(h.state_mut());
@@ -398,7 +395,7 @@ fn remove_match_clears_the_key() {
     let mut m = pbr_opened(d.path());
     let set = "landscape/rock01";
     m.set_json_value(set, "match3", Some(json!("")));
-    idle(&mut m);
+    idle_long(&mut m);
     let own = |m: &AppModel| {
         sdc_gui::model::sets::views(m)
             .iter()
@@ -439,7 +436,7 @@ fn an_alias_clash_row_removes_the_copys_aliases() {
     let mut m = opened(d.path());
     m.user_presets = Some(presets.clone());
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let r = row(&m, |f| matches!(f, Fix::RemoveAliases(..))).expect("an alias clash row");
     assert_eq!(
         r.text,
@@ -466,7 +463,7 @@ fn an_alias_clash_row_removes_the_copys_aliases() {
     );
     assert!(after.starts_with("# my preset\n"), "{after}");
     let m = h.state_mut();
-    idle(m);
+    idle_long(m);
     assert!(m
         .loaded_user_presets
         .iter()
@@ -481,7 +478,7 @@ fn a_focused_problems_row_leaves_save_disabled() {
     use egui_kittest::kittest::NodeT as _;
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     assert!(!m.is_dirty());
     let text = problems(&m)[0].text.clone();
@@ -514,7 +511,7 @@ fn ctrl_s_saves_with_a_focused_problems_row() {
     use egui_kittest::kittest::NodeT as _;
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     let text = problems(&m)[0].text.clone();
     m.set_field("a/x.png", "format", serde_json::json!("bc7"));
@@ -551,7 +548,7 @@ fn an_alias_clash_row_names_the_skipped_file_under_export_naming() {
     let mut m = opened(d.path());
     m.user_presets = Some(presets.clone());
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let r = row(&m, |f| matches!(f, Fix::RemoveAliases(..))).expect("an alias clash row");
     assert_eq!(
         r.text,

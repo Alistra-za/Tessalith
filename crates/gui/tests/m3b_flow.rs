@@ -6,16 +6,12 @@ use sdc_gui::model::pbr_export::{export_blocks, json_name};
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome, SlotCommand};
 use sdc_gui::model::Answer;
 use serde_json::{json, Value};
-use std::time::Duration;
+use support::idle_long;
 use support::*;
-
-fn idle(m: &mut sdc_gui::model::AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(120)));
-}
 
 fn export(m: &mut sdc_gui::model::AppModel) {
     export_through(m);
-    idle(m);
+    idle_long(m);
 }
 
 fn walk(dir: &std::path::Path) -> Vec<(String, std::time::SystemTime)> {
@@ -47,9 +43,9 @@ fn build_sets_export_and_reexport_unchanged() {
         .clone();
     m.decide(&odd, Answer::Subtype(Subtype::PbrAlbedo));
     m.decide(&odd, Answer::Acknowledge(Code::DimSmall));
-    idle(&mut m);
+    idle_long(&mut m);
     let second = m.drop_new_set(&odd).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let rmaos = m
         .items
         .iter()
@@ -74,10 +70,10 @@ fn build_sets_export_and_reexport_unchanged() {
         SlotCommand::Path(r"effects\white.dds".into()),
     )
     .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
 
     m.set_json_value(&second, "parallax", Some(json!(true)));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         export_blocks(&m)
             .iter()
@@ -86,7 +82,7 @@ fn build_sets_export_and_reexport_unchanged() {
         export_blocks(&m)
     );
     m.set_json_value(&second, "parallax", Some(json!(false)));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(*export_blocks(&m), vec![]);
 
     export(&mut m);

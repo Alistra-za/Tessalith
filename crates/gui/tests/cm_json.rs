@@ -4,6 +4,7 @@ mod support;
 use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use support::idle;
 
 fn doc(text: &str) -> (tempfile::TempDir, SetsDoc) {
     let d = tempfile::tempdir().unwrap();
@@ -183,13 +184,6 @@ fn obj(v: Json) -> Map<String, Json> {
 
 fn lines(l: &[&str]) -> String {
     l.join("\n")
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 /// Opens `<dir>/src` (exports under `<dir>/export`), High suggestions accepted, under `target`.

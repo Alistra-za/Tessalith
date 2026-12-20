@@ -18,6 +18,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::{painted_cut, painted_elided, painted_in, session};
 
 const DIFFUSE: &str = "m/rock01.png";
@@ -114,13 +115,6 @@ fn packed_gui_items_and_their_producers_have_the_same_output_key() {
             "{recipe:?} missing from {recipes:?}"
         );
     }
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn subtype(m: &AppModel, key: &str) -> Option<serde_json::Value> {

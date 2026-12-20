@@ -14,6 +14,7 @@ use sdc_gui::ui::sets_column::{Pending, DEFAULT_HINT, DEFAULT_HOVER, DEFAULT_SUF
 use sdc_gui::ui::State;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
@@ -2149,10 +2150,6 @@ fn harness_observing(m: AppModel, after_draw: impl Fn(&egui::Context) + 'static)
         s.interaction.show_tooltips_only_when_still = false;
     });
     h
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
 }
 
 fn choice(item: &str, set: &str, from: &str) -> Pending {

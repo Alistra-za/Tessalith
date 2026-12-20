@@ -9,17 +9,13 @@ use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome, SlotFill, SlotKin
 use sdc_gui::model::{AppModel, Dialog};
 use sdc_gui::pgp::writer::{document, entry_node, to_text, EntryInput};
 use serde_json::{json, Value};
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const SET: &str = "landscape/rock01";
 const STEEL: &str = r"textures\pbr\landscape\steel.dds";
 const STEEL_N: &str = r"textures\pbr\landscape\steel_n.dds";
 const STEEL_RMAOS: &str = r"textures\pbr\landscape\steel_rmaos.dds";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn input(m: &AppModel, id: &str) -> EntryInput {
     json_entries(m)

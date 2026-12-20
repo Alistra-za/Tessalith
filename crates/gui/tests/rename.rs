@@ -6,19 +6,12 @@ use sdc_gui::model::bulk::{BulkOp, MenuAction};
 use sdc_gui::model::rename::*;
 use sdc_gui::model::*;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
 const RMAOS: &str = "landscape/rock01_rmaos";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 fn dialog(m: &mut AppModel) -> &mut RenameDialog {
     match m.dialog.as_mut() {
@@ -100,7 +93,7 @@ fn an_input_alias_is_written_read_and_undone_in_one_step() {
     assert_eq!(m.dialog, None);
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
     assert_eq!(m.generation(), generation + 1, "one plan");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(LEAF).as_deref(), Some("landscape/leaf_n.png"));
     assert!(
         output_of(&m, LEAF).ends_with("export/textures/landscape/leaf_n.dds"),
@@ -109,7 +102,7 @@ fn an_input_alias_is_written_read_and_undone_in_one_step() {
     );
     assert!(d.path().join("textures/landscape/leaf.png").exists());
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(LEAF), None);
     assert!(output_of(&m, LEAF).ends_with("export/textures/landscape/leaf.dds"));
 }
@@ -260,7 +253,7 @@ fn packed_outputs_and_locked_slots_are_skipped_in_inputs_mode() {
         .slot_number()
         .unwrap();
     m.set_slot_lock(&set, diffuse, true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "x_".into();
@@ -281,7 +274,7 @@ fn pbr_leaf(dir: &Path) -> AppModel {
     use sdc_gui::model::Answer;
     let mut m = pbr_opened(dir);
     m.decide(LEAF, Answer::Subtype(engine::config::Subtype::PbrAlbedo));
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -295,18 +288,18 @@ fn a_review_press_during_the_undo_of_a_rename_writes_nothing() {
     m.run_menu(MenuAction::RenameOutputs);
     dialog(&mut m).recipe.prefix = "big_".into();
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(output_of(&m, ROCK).ends_with("landscape/big_rock01.dds"));
     m.open_review();
     assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
     m.undo();
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let rock = d.path().join("export/textures/pbr/landscape/rock01.dds");
     assert!(m.export.summary.is_none() && !rock.exists());
     assert!(m.review.is_some() && output_of(&m, ROCK).ends_with("landscape/rock01.dds"));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(rock.exists());
 }
 
@@ -341,7 +334,7 @@ fn outputs_mode_names_a_set_and_blocks_collisions_and_suffixes() {
     let steps = m.history.undo.len();
     assert!(m.apply_rename());
     assert_eq!(m.history.undo.len(), steps + 1);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.output_name_of(&leaf), None);
     assert_eq!(
         pbr_settings_of(&m, &leaf).unwrap()["rename"],
@@ -365,13 +358,13 @@ fn clear_input_alias_is_offered_only_when_one_is_selected() {
         .typed
         .insert(LEAF.into(), "landscape/leaf_n".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m
         .item_menu()
         .iter()
         .any(|e| e.action == MenuAction::ClearInputAlias));
     m.run_menu(MenuAction::ClearInputAlias);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(LEAF), None);
 }
 
@@ -380,7 +373,7 @@ fn settings_stay_on_the_real_file_across_an_alias() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.decide(LEAF, Answer::Subtype(engine::config::Subtype::Diffuse));
-    idle(&mut m);
+    idle_long(&mut m);
     let before = m.project.as_ref().unwrap().file_value(LEAF, "subtype");
     assert!(before.is_some());
     m.click_item(LEAF, false, false);
@@ -389,7 +382,7 @@ fn settings_stay_on_the_real_file_across_an_alias() {
         .typed
         .insert(LEAF.into(), "landscape/maple.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     let job = m
         .item(LEAF)
         .and_then(|i| i.job.as_ref())
@@ -424,7 +417,7 @@ fn renaming_300_outputs_is_one_step_and_one_plan() {
         "subtype",
         BulkOp::Set(serde_json::json!(Subtype::PbrAlbedo)),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     m.select_all_visible();
     m.open_rename(RenameMode::Outputs);
     assert_eq!(dialog(&mut m).keys.len(), 300);
@@ -451,14 +444,14 @@ fn rename_inputs_moves_set_entry_with_automatic_id() {
     let set = set_id_of(&m, ROCK);
     assert_eq!(set, "landscape/rock01");
     m.set_json_value(&set, "specular_level", Some(serde_json::json!(0.5)));
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
     let steps = m.history.undo.len();
     assert!(m.apply_rename());
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     let s = pbr_settings_of(&m, "landscape/steel_rock01").expect("the set under its new id");
     assert_eq!(s["specular_level"], serde_json::json!(0.5));
@@ -469,7 +462,7 @@ fn rename_inputs_moves_set_entry_with_automatic_id() {
         "no set is left behind under the old id"
     );
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/rock01");
     let s = pbr_settings_of(&m, "landscape/rock01").expect("the set under its old id");
     assert_eq!(s["specular_level"], serde_json::json!(0.5));
@@ -485,7 +478,7 @@ fn rename_inputs_on_a_read_only_sdc_toml_moves_nothing() {
     let mut m = pbr_opened(d.path());
     let set = set_id_of(&m, ROCK);
     m.set_json_value(&set, "specular_level", Some(serde_json::json!(0.5)));
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
@@ -504,7 +497,7 @@ fn alias_rock(m: &mut AppModel) {
     m.open_rename(RenameMode::Inputs);
     dialog(m).recipe.prefix = "steel_".into();
     assert!(m.apply_rename());
-    idle(m);
+    idle_long(m);
     select_members(m, ROCK);
 }
 
@@ -519,13 +512,13 @@ fn clear_input_alias_moves_set_entry_back_with_automatic_id() {
         Some(serde_json::json!(0.5)),
     );
     m.set_skip_also("landscape/rock01", true);
-    idle(&mut m);
+    idle_long(&mut m);
     alias_rock(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     let steps = m.history.undo.len();
     m.run_menu(MenuAction::ClearInputAlias);
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/rock01");
     let s = pbr_settings_of(&m, "landscape/rock01").expect("the set under its own id");
     assert_eq!(s["specular_level"], serde_json::json!(0.5));
@@ -535,7 +528,7 @@ fn clear_input_alias_moves_set_entry_back_with_automatic_id() {
     assert!(m.also_skipped("landscape/rock01"));
     assert!(!m.also_skipped("landscape/steel_rock01"));
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     let s = pbr_settings_of(&m, "landscape/steel_rock01").expect("the set under the alias id");
     assert_eq!(s["specular_level"], serde_json::json!(0.5));
@@ -547,9 +540,9 @@ fn clear_input_alias_keeps_a_user_chosen_set_id() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.rename_set("landscape/rock01", "Cliffs").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_json_value("Cliffs", "specular_level", Some(serde_json::json!(0.5)));
-    idle(&mut m);
+    idle_long(&mut m);
     let renamed_from = |m: &AppModel| {
         m.sets_doc
             .as_ref()
@@ -564,7 +557,7 @@ fn clear_input_alias_keeps_a_user_chosen_set_id() {
     assert_eq!(set_id_of(&m, ROCK), "cliffs");
     assert_eq!(renamed_from(&m).as_deref(), Some("landscape/steel_rock01"));
     m.run_menu(MenuAction::ClearInputAlias);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "cliffs");
     assert_eq!(renamed_from(&m).as_deref(), Some("landscape/rock01"));
     let s = pbr_settings_of(&m, "cliffs").expect("the entry stays under the user's id");
@@ -582,7 +575,7 @@ fn clear_input_alias_on_a_read_only_sdc_project_moves_nothing() {
             "specular_level",
             Some(serde_json::json!(0.5)),
         );
-        idle(&mut m);
+        idle_long(&mut m);
         alias_rock(&mut m);
         let bad = d.path().join("bad");
         std::fs::create_dir_all(&bad).unwrap();
@@ -652,7 +645,7 @@ fn refer_to(m: &mut AppModel, set: &str, other: &str) {
             true,
         );
     });
-    idle(m);
+    idle_long(m);
 }
 
 fn borrow_of_borrower(m: &AppModel) -> Option<String> {
@@ -677,7 +670,7 @@ fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_json_value(
         "landscape/leaf",
         "specular_level",
@@ -688,13 +681,13 @@ fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
         "specular_level",
         Some(serde_json::json!(0.5)),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.click_item(LEAF, true, false);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     assert_eq!(set_id_of(&m, LEAF), "landscape/steel_leaf");
     refer_to(&mut m, "landscape/steel_rock01", "landscape/steel_leaf");
@@ -703,7 +696,7 @@ fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
     let steps = m.history.undo.len();
     assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
-    idle(&mut m);
+    idle_long(&mut m);
     let check = |m: &AppModel| {
         assert_eq!(set_id_of(m, ROCK), "landscape/rock01");
         assert_eq!(set_id_of(m, LEAF), "landscape/leaf");
@@ -721,14 +714,14 @@ fn clear_input_alias_moves_references_for_several_sets_and_redoes() {
     };
     check(&m);
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     assert_eq!(
         borrow_of_borrower(&m).as_deref(),
         Some("landscape/steel_rock01")
     );
     m.redo();
-    idle(&mut m);
+    idle_long(&mut m);
     check(&m);
 }
 
@@ -744,16 +737,16 @@ fn clear_input_alias_keeps_everything_when_the_original_id_has_an_entry() {
         Some(serde_json::json!(0.5)),
     );
     m.set_skip_also("landscape/rock01", true);
-    idle(&mut m);
+    idle_long(&mut m);
     alias_rock(&mut m);
     refer_to(&mut m, "landscape/steel_rock01", "landscape/leaf");
     m.edit_docs("squatter", None, true, |_, d| {
         d.set_borrow("landscape/rock01", 2, Some("landscape/leaf"));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     assert_eq!(m.run_menu(MenuAction::ClearInputAlias), None);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(ROCK), None, "the alias is cleared");
     let text = sets_text(&m);
     assert!(text.contains("steel_rock01"), "{text}");
@@ -785,7 +778,7 @@ fn clear_input_alias_is_refused_while_a_plan_is_pending() {
         "specular_level",
         Some(serde_json::json!(0.5)),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
@@ -802,7 +795,7 @@ fn clear_input_alias_is_refused_while_a_plan_is_pending() {
     assert!(msg.contains("Planning"), "{msg}");
     assert!(!m.clear_input_alias(&[ROCK.into()]));
     assert_eq!(m.read_as_of(ROCK), read_as);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     assert_eq!(
         pbr_settings_of(&m, "landscape/steel_rock01").unwrap()["specular_level"],
@@ -875,12 +868,12 @@ fn rename_inputs_onto_an_existing_entry_says_the_entry_was_kept() {
         "specular_level",
         Some(serde_json::json!(0.25)),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     select_members(&mut m, ROCK);
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.messages
             .entries()
@@ -935,7 +928,7 @@ fn a_case_only_rename_is_stored_as_an_alias() {
     let steps = m.history.undo.len();
     assert!(m.apply_rename());
     assert_eq!(m.history.undo.len(), steps + 1);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.project.as_ref().unwrap().read_as(LEAF).as_deref(),
         Some("landscape/LEAF.png")
@@ -944,7 +937,7 @@ fn a_case_only_rename_is_stored_as_an_alias() {
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.case = Case::Lower;
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.project.as_ref().unwrap().read_as(LEAF), None);
 }
 
@@ -1136,7 +1129,7 @@ fn aliased_selection_keeps_the_selection_order() {
     d2.typed.insert(LEAF.into(), "landscape/maple.png".into());
     d2.typed.insert(ROCK.into(), "landscape/stone.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     m.click_item("landscape/odd.png", false, false);
     m.click_item(ROCK, true, false);
     m.click_item(LEAF, true, false);
@@ -1295,7 +1288,7 @@ fn the_item_and_set_menus_keep_their_rename_entries_in_order() {
     let d2 = dialog(&mut m);
     d2.typed.insert(LEAF.into(), "landscape/maple.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     m.click_item(ROCK, false, false);
     m.click_item(LEAF, true, false);
     assert_eq!(
@@ -1362,9 +1355,9 @@ fn a_textures_view_rename_moves_the_also_opt_out() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.set_skip_also("landscape/rock01", true);
-    idle(&mut m);
+    idle_long(&mut m);
     comment_the_export_table(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped("landscape/rock01"));
     assert!(project_text(&m).contains(EXPORT_COMMENT));
     let before_project = project_text(&m);
@@ -1373,7 +1366,7 @@ fn a_textures_view_rename_moves_the_also_opt_out() {
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.also_skipped("landscape/steel_rock01"),
         "the opt-out follows"
@@ -1387,7 +1380,7 @@ fn a_textures_view_rename_moves_the_also_opt_out() {
         "the [export] comment survives"
     );
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(project_text(&m), before_project);
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before_sets);
     assert!(m.also_skipped("landscape/rock01"));
@@ -1400,16 +1393,16 @@ fn chain(skipped: &str, typed: [(&str, &str); 2], expect_skipped: &str, expect_n
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
-    idle(&mut m);
+    idle_long(&mut m);
     m.edit_docs("aliases", None, true, |p, _| {
         p.set_read_as(ROCK, Some("landscape/a.png"));
         p.set_read_as(LEAF, Some("landscape/b.png"));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/a");
     assert_eq!(set_id_of(&m, LEAF), "landscape/b");
     m.set_skip_also(skipped, true);
-    idle(&mut m);
+    idle_long(&mut m);
     let before = project_text(&m);
     m.click_item(ROCK, false, false);
     m.click_item(LEAF, true, false);
@@ -1423,13 +1416,13 @@ fn chain(skipped: &str, typed: [(&str, &str); 2], expect_skipped: &str, expect_n
         plan(&m).rows
     );
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_skipped(expect_skipped), "the opt-out moved once");
     for id in expect_not {
         assert!(!m.also_skipped(id), "{id} must not be skipped");
     }
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(project_text(&m), before);
     assert!(m.also_skipped(skipped));
 }
@@ -1464,13 +1457,13 @@ fn borrow_fixture(dir: &Path) -> (AppModel, (engine::config::Format, engine::con
         .save(r.join("lamp_g.png"))
         .unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide("landscape/lamp.png", Answer::Subtype(Subtype::PbrAlbedo));
     m.decide(
         "landscape/lamp_g.png",
         Answer::Subtype(Subtype::PbrEmissive),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     m.edit_docs("borrow", None, true, |_, s| {
         s.set_borrow("landscape/rock01", 3, Some("landscape/lamp"))
     });
@@ -1479,7 +1472,7 @@ fn borrow_fixture(dir: &Path) -> (AppModel, (engine::config::Format, engine::con
         "specular_level",
         Some(serde_json::json!(0.5)),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     let st = m.item(ROCK).unwrap().job.as_ref().unwrap().profile.subtype;
     let current = m.item(ROCK).unwrap().job.as_ref().unwrap().profile.format;
     let (f, t) = *engine::policy::allowed_encodings(st, m.target)
@@ -1487,7 +1480,7 @@ fn borrow_fixture(dir: &Path) -> (AppModel, (engine::config::Format, engine::con
         .find(|(f, _)| *f != current)
         .expect("a second format for a TruePBR albedo");
     m.set_format(ROCK, f, t);
-    idle(&mut m);
+    idle_long(&mut m);
     (m, (f, t))
 }
 
@@ -1550,7 +1543,7 @@ fn a_textures_view_rename_of_one_member_keeps_the_sets_settings_and_borrows() {
     m.open_rename(RenameMode::Inputs);
     dialog(&mut m).recipe.prefix = "steel_".into();
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/steel_rock01");
     assert_rock_kept(&m, "landscape/steel_rock01", fmt);
     assert!(
@@ -1558,7 +1551,7 @@ fn a_textures_view_rename_of_one_member_keeps_the_sets_settings_and_borrows() {
         "no entry is left under the old id holding the values"
     );
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before_sets);
     assert_rock_kept(&m, "landscape/rock01", fmt);
 }
@@ -1577,7 +1570,7 @@ fn a_textures_view_rename_of_a_non_diffuse_member_keeps_the_sets_settings_and_bo
         .typed
         .insert(normal.into(), "landscape/rock01_n.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.read_as_of(normal).as_deref(),
         Some("landscape/rock01_n.png")
@@ -1624,13 +1617,13 @@ fn open_rename_refuses_inputs_over_a_set_selection() {
 fn read_as_a_and_b(dir: &Path) -> AppModel {
     let mut m = pbr_opened(dir);
     m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
-    idle(&mut m);
+    idle_long(&mut m);
     m.edit_docs("aliases", None, true, |p, s| {
         p.set_read_as(ROCK, Some("landscape/a.png"));
         p.set_read_as(LEAF, Some("landscape/b.png"));
         s.set_order(&strs(&["landscape/a", "landscape/b"]));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, ROCK), "landscape/a");
     assert_eq!(set_id_of(&m, LEAF), "landscape/b");
     m
@@ -1638,7 +1631,7 @@ fn read_as_a_and_b(dir: &Path) -> AppModel {
 
 fn set_level(m: &mut AppModel, id: &str, v: f64) {
     m.set_json_value(id, "specular_level", Some(serde_json::json!(v)));
-    idle(m);
+    idle_long(m);
 }
 
 /// The `specular_level` the set `id`'s own entry holds.
@@ -1657,13 +1650,13 @@ fn rename_both(m: &mut AppModel, rock: &str, leaf: &str) {
     dialog(m).typed.insert(LEAF.into(), leaf.into());
     assert!(plan(m).can_apply(), "{:?}", plan(m).rows);
     assert!(m.apply_rename());
-    idle(m);
+    idle_long(m);
 }
 
 /// Undo takes both documents back to the exact text they had.
 fn undo_restores(m: &mut AppModel, before: (String, String)) {
     m.undo();
-    idle(m);
+    idle_long(m);
     assert_eq!((project_text(m), sets_text(m)), before);
 }
 
@@ -1742,9 +1735,9 @@ fn a_chain_into_a_kept_set_keeps_every_pair() {
         m.edit_docs("squatter", None, true, |_, s| {
             s.set_borrow("landscape/c", 2, Some("landscape/odd"));
         });
-        idle(&mut m);
+        idle_long(&mut m);
         m.set_skip_also("landscape/a", true);
-        idle(&mut m);
+        idle_long(&mut m);
         refer_to(&mut m, "landscape/a", "landscape/b");
         let before = (project_text(&m), sets_text(&m));
         rename_both(&mut m, "landscape/b.png", "landscape/c.png");
@@ -1768,7 +1761,7 @@ fn a_rename_chain_keeps_a_user_named_sets_source() {
     let d = tempfile::tempdir().unwrap();
     let mut m = read_as_a_and_b(d.path());
     m.rename_set("landscape/a", "cliffs").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     set_level(&mut m, "cliffs", 0.5);
     set_level(&mut m, "landscape/b", 0.25);
     let before = (project_text(&m), sets_text(&m));
@@ -1795,23 +1788,23 @@ fn clearing_aliases_that_form_a_chain_moves_both_sets_at_once() {
             .unwrap();
     }
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     for f in [B, C] {
         m.decide(f, Answer::Subtype(Subtype::PbrAlbedo));
     }
-    idle(&mut m);
+    idle_long(&mut m);
     m.edit_docs("aliases", None, true, |p, s| {
         p.set_read_as(B, Some("landscape/a.png"));
         p.set_read_as(C, Some("landscape/b.png"));
         s.set_order(&strs(&["landscape/a", "landscape/b"]));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, B), "landscape/a");
     assert_eq!(set_id_of(&m, C), "landscape/b");
     set_level(&mut m, "landscape/a", 0.5);
     let before = (project_text(&m), sets_text(&m));
     assert!(m.clear_input_alias(&[B.into(), C.into()]));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(set_id_of(&m, B), "landscape/b");
     assert_eq!(set_id_of(&m, C), "landscape/c");
     assert_eq!(
@@ -1833,7 +1826,7 @@ fn two_keys_on_rock(dir: &Path, stem_alias: &str) -> AppModel {
         let text = p.text() + &keys;
         p.restore(&text);
     });
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -1866,7 +1859,7 @@ fn the_gui_reads_and_clears_the_alias_the_engine_chose() {
         assert_eq!(set_id_of(&m, ROCK), used);
         set_level(&mut m, &used, 0.5);
         assert!(m.clear_input_alias(&[ROCK.into()]));
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(
             !project_text(&m).contains("[inputs"),
             "{}",
@@ -1886,7 +1879,7 @@ fn a_new_alias_on_a_file_with_two_keys_takes_effect() {
     m.edit_docs("alias", None, true, |p, _| {
         p.set_read_as(ROCK, Some("landscape/c.png"))
     });
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/c.png"));
     assert!(
         engine_reads(&m).ends_with("landscape/c.png"),
@@ -1906,7 +1899,7 @@ fn a_chain_whose_end_has_an_entry_keeps_a_set_without_one() {
         s.set_borrow("landscape/c", 2, Some("landscape/odd"));
         s.set_order(&strs(&["landscape/a", "landscape/b", "landscape/c"]));
     });
-    idle(&mut m);
+    idle_long(&mut m);
     refer_to(&mut m, "landscape/a", "landscape/b");
     let before = (project_text(&m), sets_text(&m));
     rename_both(&mut m, "landscape/b.png", "landscape/c.png");
@@ -1937,9 +1930,9 @@ fn a_created_set_keeps_its_also_opt_out() {
         s.create_set(SET);
         s.add_member(SET, ROCK);
     });
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_skip_also(SET, true);
-    idle(&mut m);
+    idle_long(&mut m);
     let kept = |m: &AppModel, what: &str| {
         assert_eq!(set_id_of(m, ROCK), SET, "{what}: the created set stays");
         assert!(m.also_skipped(SET), "{what}: {}", project_text(m));
@@ -1951,13 +1944,13 @@ fn a_created_set_keeps_its_also_opt_out() {
         .typed
         .insert(ROCK.into(), "landscape/b.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     kept(&m, "rename");
     assert!(m.clear_input_alias(&[ROCK.into()]));
-    idle(&mut m);
+    idle_long(&mut m);
     kept(&m, "clear");
     m.set_input_name(SET, "textures/landscape/b").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.read_as_of(ROCK).as_deref(), Some("landscape/b.png"));
     kept(&m, "input name");
 }
@@ -1979,7 +1972,7 @@ fn two_walls(dir: &Path, inputs: &str) -> AppModel {
         p.restore(&text);
     });
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -2015,7 +2008,7 @@ fn clear_and_rename_leave_an_alias_another_file_uses() {
                     .insert(WALL_TGA.into(), "landscape/slab.tga".into());
                 assert!(m.apply_rename(), "{what}");
             }
-            idle(&mut m);
+            idle_long(&mut m);
             let text = project_text(&m);
             assert!(text.contains(SHARED.trim()), "{what}: {text}");
             assert!(!text.contains("brick"), "{what}: {text}");
@@ -2047,7 +2040,7 @@ fn the_shared_key_in_use_is_written_and_cleared() {
         .typed
         .insert(WALL_PNG.into(), "landscape/slab.png".into());
     assert!(m.apply_rename());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(planned_name(&m, WALL_PNG).ends_with("landscape/slab.png"));
     assert!(m.clear_input_alias(&[WALL_PNG.into()]));
     assert!(

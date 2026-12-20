@@ -11,6 +11,7 @@ use sdc_gui::model::fields::field_view;
 use sdc_gui::model::{Answer, AppModel};
 use serde_json::{json, Value};
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -20,13 +21,6 @@ const BC1: &str = "encoder.bc1_search";
 /// The BC3 row's id (`fields::BC3_SEARCH`), spelt out so these tests compile before it exists.
 const BC3: &str = "encoder.bc3_search";
 const LEVELS: [&str; 3] = ["Fast", "Default", "Max"];
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn file(m: &AppModel, k: &str, f: &str) -> Option<Value> {
     m.project.as_ref().unwrap().file_value(k, f)

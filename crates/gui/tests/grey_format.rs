@@ -12,6 +12,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 
 const SK: &str = "landscape/body_sk.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
@@ -19,13 +20,6 @@ const GREY_OK: [(Format, ColorTag); 2] = [
     (Format::Bc4, ColorTag::Unorm),
     (Format::R8, ColorTag::Unorm),
 ];
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn grey_types() -> impl Iterator<Item = Subtype> {
     Subtype::ALL

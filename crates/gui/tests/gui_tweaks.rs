@@ -14,17 +14,10 @@ use sdc_gui::sets_doc::SetsDoc;
 use sdc_gui::ui::set_preview::{PREPARING, SETTINGS_BUTTON};
 use sdc_gui::ui::State;
 use serde_json::json;
-use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const ROCK_SET: &str = "landscape/rock01";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 fn rock_key(m: &AppModel) -> String {
     json_entries(m)
@@ -67,7 +60,7 @@ fn an_input_name_aliases_every_member_and_the_set_keeps_its_settings() {
     m.set_input_name(ROCK_SET, "textures/landscape/rock02")
         .unwrap();
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
-    idle(&mut m);
+    idle_long(&mut m);
     let v = json_entries(&m)
         .into_iter()
         .find(|(v, _)| v.id == "landscape/rock02")
@@ -76,7 +69,7 @@ fn an_input_name_aliases_every_member_and_the_set_keeps_its_settings() {
     assert_eq!(v.settings.get("specular_level"), Some(&json!(0.5)));
     assert!(d.path().join("textures/landscape/rock01.png").exists());
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.input_name_of(ROCK_SET).as_deref(),
         Some("textures/landscape/rock01")
@@ -89,12 +82,12 @@ fn input_name_on_renamed_set_moves_its_entry() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.rename_set(ROCK_SET, "Cliffs").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_json_value("Cliffs", "specular_level", Some(json!(0.5)));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_input_name("Cliffs", "textures/landscape/rock02")
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let entries = m.sets_doc.as_ref().unwrap().entries();
     let e = entries.iter().find(|e| e.id == "Cliffs").expect("entry");
     assert_eq!(e.renamed_from.as_deref(), Some("landscape/rock02"));
@@ -391,7 +384,7 @@ fn fix_path_from_the_3d_view_focuses_the_owning_field() {
     let id = "landscape/other";
     let bad = r"..\name";
     m.set_json_value(id, "rename", Some(json!(bad)));
-    idle(&mut m);
+    idle_long(&mut m);
     let key = rock_key(&m);
     m.select_set(&key);
     m.settings.set_view_3d = true;
@@ -543,7 +536,7 @@ fn the_json_editor_add_menu_hides_grass_ignored_keys_on_a_pbr_grass_set() {
         let mut m = pbr_opened(d.path());
         if grass {
             m.set_shader(ROCK_SET, Some(engine::shader::Shader::PbrGrass));
-            idle(&mut m);
+            idle_long(&mut m);
         }
         m.open_json_editor();
         let mut h = harness(m, false);

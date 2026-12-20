@@ -16,6 +16,7 @@ use sdc_gui::settings::GuiSettings;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::{session, shapes};
 
 pub const X: &str = "textures/s/x";
@@ -65,13 +66,6 @@ pub fn shared(dir: &Path) -> AppModel {
             "textures/s/x_wet.png",
         ],
     )
-}
-
-pub fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 pub fn view(m: &AppModel, id: &str) -> SetView {

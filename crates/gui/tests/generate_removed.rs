@@ -11,7 +11,7 @@ use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK_SET: &str = "landscape/rock01";
@@ -35,13 +35,6 @@ curvature = false
 strength = 1.0
 neutral = "half"
 "#;
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "the model did not settle"
-    );
-}
 
 fn harness(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
     let h = egui_kittest::Harness::builder()

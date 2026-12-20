@@ -14,17 +14,13 @@ use sdc_gui::model::pack_fills::channel_helpers;
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome, SetView, SlotKind};
 use sdc_gui::model::{AppModel, Selection};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const AO: &str = "a/rock_ao.png";
 const A: &str = "a/rock";
 const B: &str = "b/stone";
 const RMAOS: &str = "b/stone_rmaos";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 /// `textures/<f>` for each of `files` (a colour ramp for a name with no `_`, a grey ramp otherwise), `toml` as the
 /// `sdc.toml`, opened as the app opens a folder.

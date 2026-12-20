@@ -7,15 +7,11 @@ use sdc_gui::model::rename::RenameMode;
 use sdc_gui::model::sets::{engine_inputs, views};
 use sdc_gui::model::{Answer, AppModel};
 use std::path::PathBuf;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn has_outputs_entry(entries: Vec<sdc_gui::model::bulk::MenuEntry>) -> bool {
     entries

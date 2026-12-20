@@ -12,19 +12,13 @@ use sdc_gui::model::*;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
 const ODD: &str = "landscape/odd.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "model did not settle"
-    );
-}
 
 #[test]
 fn a_clean_project_exports_without_review() {
@@ -33,7 +27,7 @@ fn a_clean_project_exports_without_review() {
     decide_all(&mut m);
     m.export_clicked();
     assert!(m.review.is_none() && m.dialog.is_none(), "{:?}", m.dialog);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some());
 }
 
@@ -68,7 +62,7 @@ fn a_texture_that_will_fail_is_not_in_the_export_count() {
     let counted = m.export_files();
     let button = m.header_export_text();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     let written = dds_under(&export);
     assert_eq!(written, 1, "the normal map alone");
     assert_eq!(counted, written, "{button}");
@@ -105,7 +99,7 @@ fn a_blocker_disables_review_export_with_its_reason() {
     assert!(m.review.is_some());
     assert_eq!(m.review_gate(), Err("Fix 1 blocker first".to_string()));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none() && m.review.is_some());
 }
 
@@ -116,7 +110,7 @@ fn a_blocker_wins_over_a_pitfall() {
     let mut m = pbr_ready(d.path());
     m.set_json_value("landscape/rock01", "match8", Some(json!(r"x\leaf_s.dds")));
     m.set_json_value("landscape/rock01", "emissive", Some(json!(true)));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!pbr_export::export_asks(&m).is_empty());
     m.export_clicked();
     assert!(m.review.is_some());
@@ -130,7 +124,7 @@ fn a_pitfall_does_not_stop_export_skipping_the_undecided_textures() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     m.set_json_value("landscape/rock01", "match8", Some(json!(r"x\leaf_s.dds")));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.undecided() > 0);
     m.export_clicked();
     assert!(m.review.is_some() && m.dialog.is_none(), "{:?}", m.dialog);
@@ -145,15 +139,15 @@ fn an_export_with_a_pitfall_waits_for_a_plan_in_flight() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     m.set_json_value("landscape/rock01", "match8", Some(json!(r"x\leaf_s.dds")));
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
     m.replan();
     m.export_from_review();
     assert!(!m.export_queued() && m.export.running.is_none());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some());
 }
 
@@ -167,10 +161,10 @@ fn export_from_review_waits_for_a_plan_in_flight() {
     m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
     m.export_from_review();
     assert!(!m.export_queued() && m.export.running.is_none());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = m
         .export
         .summary
@@ -193,18 +187,18 @@ fn export_from_review_reruns_the_blocks() {
     answer_all_but_subtypes(&mut m);
     // Emissive is on with no emissive texture: a block only once rock01 is a PBR set, which it is not yet.
     m.set_json_value("landscape/rock01", "emissive", Some(json!(true)));
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
     assert!(m.review.is_some());
     m.decide(ROCK, Answer::Subtype(Subtype::PbrAlbedo));
-    idle(&mut m);
+    idle_long(&mut m);
     while let Some(k) = m.undecided_keys().first().cloned() {
         let st = m.subtype_question(&k).flatten().unwrap_or(Subtype::Diffuse);
         m.decide(&k, Answer::Subtype(st));
-        idle(&mut m);
+        idle_long(&mut m);
     }
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.running.is_none() && m.export.summary.is_none());
     assert!(m.review_gate().unwrap_err().starts_with("Fix "));
 }
@@ -222,11 +216,11 @@ fn export_from_review_plans_again_when_a_source_changed() {
     let g = m.generation();
     m.export_from_review();
     assert!(m.generation() == g + 1 && !m.export_queued());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none());
     assert!(m.items.iter().all(|i| !i.changed_on_disk));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some());
 }
 
@@ -236,12 +230,12 @@ fn deciding_the_last_undecided_texture_never_exports_by_itself() {
     let mut m = opened(d.path());
     m.export_clicked();
     m.accept_all_suggestions();
-    idle(&mut m);
+    idle_long(&mut m);
     // Accept all leaves the questions that are not a sub-type.
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
     m.decide(NORMAL, Answer::Green(GreenConvention::Directx));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.undecided(), 0, "{:?}", m.undecided_keys());
     assert!(m.export.summary.is_none() && m.review.is_some());
     assert_eq!(
@@ -262,7 +256,7 @@ fn opening_another_folder_closes_review_without_exporting() {
     let d2 = tempfile::tempdir().unwrap();
     let root2 = mod_folder(d2.path());
     assert!(m.request_open(root2.clone()));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.review.is_none());
     assert!(!(m.bottom.open && m.bottom.tab == BottomTab::Review));
     assert!(m.export.summary.is_none());
@@ -280,7 +274,7 @@ fn reload_closes_review_and_drops_its_queued_export() {
     assert!(m.export_queued());
     m.reload_documents();
     assert!(!m.export_queued());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.review.is_none());
     assert!(m.export.summary.is_none() && m.export.running.is_none());
 }
@@ -291,10 +285,10 @@ fn undo_reverts_a_decision_made_in_review() {
     let mut m = opened(d.path());
     m.export_clicked();
     m.decide(ROCK, Answer::Subtype(Subtype::Diffuse));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!m.undecided_keys().contains(&ROCK.to_string()));
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.undecided_keys().contains(&ROCK.to_string()));
     assert!(m.review.is_some() && m.export.summary.is_none());
 }
@@ -308,7 +302,7 @@ fn the_gate_names_a_read_only_project() {
     assert_eq!(m.fix_off(), None);
     std::fs::write(m.root.clone().unwrap().join("sdc.toml"), "nonsense = [").unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     m.open_review();
     let why = m.review_gate().unwrap_err();
     assert!(why.starts_with("sdc.toml is read-only: "), "{why}");
@@ -321,7 +315,7 @@ fn fix_buttons_wait_for_a_plan_in_flight() {
     let mut m = opened(d.path());
     m.replan();
     assert_eq!(m.fix_off().as_deref(), Some("Wait for the plan to finish"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.fix_off(), None);
 }
 
@@ -342,7 +336,7 @@ fn answer_all_but_subtypes(m: &mut AppModel) {
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
     m.decide(NORMAL, Answer::Green(GreenConvention::Directx));
-    idle(m);
+    idle_long(m);
 }
 
 #[test]
@@ -351,7 +345,7 @@ fn a_texture_without_a_sub_type_suggestion_stays_listed_and_undecided() {
     let mut m = opened(d.path());
     // leaf's sub-type is decided; it now waits for its alpha meaning, which Accept all never answers.
     m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.subtype_question(LEAF), None);
     assert!(m.undecided_keys().contains(&LEAF.to_string()));
     m.export_clicked();
@@ -359,7 +353,7 @@ fn a_texture_without_a_sub_type_suggestion_stays_listed_and_undecided() {
     m.accept_all_suggestions();
     assert!(m.undecided_keys().contains(&LEAF.to_string()));
     assert!(m.export.running.is_none());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.undecided_keys().contains(&LEAF.to_string()));
     assert!(!m.undecided_keys().contains(&ROCK.to_string()));
 }
@@ -394,13 +388,13 @@ fn a_scan_read_landing_before_the_plan_never_starts_a_queued_review_export() {
     for x in m.take_held() {
         m.handle_held(x);
     }
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.export.summary.is_none(),
         "the press during the plan wrote"
     );
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "exported on the settled plan");
 }
 
@@ -415,7 +409,7 @@ fn closing_review_drops_its_queued_export() {
     assert!(m.export_queued());
     m.close_review();
     assert!(!m.export_queued());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none() && m.export.running.is_none());
 }
 
@@ -429,12 +423,12 @@ fn closing_review_clears_the_plan_changed_notice() {
         let d = tempfile::tempdir().unwrap();
         let mut m = opened(d.path());
         m.export_clicked();
-        idle(&mut m);
+        idle_long(&mut m);
         m.replan();
         m.export_from_review();
         assert_eq!(m.status_line, NOTICE, "guard: the notice alone");
         if counts_shown {
-            idle(&mut m);
+            idle_long(&mut m);
             assert_eq!(
                 m.status_line,
                 format!("{NOTICE} {}", m.status_line_counts()),
@@ -445,7 +439,7 @@ fn closing_review_clears_the_plan_changed_notice() {
         assert_eq!(m.status_note, None, "counts shown: {counts_shown}");
         assert_eq!(m.status_line, m.status_line_counts());
         assert_eq!(m.messages.entries().filter(|e| e.text == NOTICE).count(), 1);
-        idle(&mut m);
+        idle_long(&mut m);
         m.open_review();
         m.status_note = Some("Another note.".into());
         m.status_line = "Another note. 1 file".into();
@@ -464,7 +458,7 @@ fn export_from_review_needs_review_open() {
     m.replan();
     m.export_from_review();
     assert!(!m.export_queued());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_none() && m.export.running.is_none());
 }
 
@@ -472,14 +466,14 @@ fn export_from_review_needs_review_open() {
 fn reviewing_an_edited_json(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {
     let (mut m, p) = pbr_with_edited_json(dir);
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     m.open_review();
     (m, p)
 }
 
 fn exported_from_review(m: &mut AppModel) {
     m.export_from_review();
-    idle(m);
+    idle_long(m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
 }
 
@@ -533,9 +527,9 @@ fn our_own_pgpatcher_json_does_not_open_review() {
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     m.decide(ODD, Answer::Subtype(Subtype::Diffuse));
     m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
-    idle(&mut m);
+    idle_long(&mut m);
     m.export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     let p = pgp_json_path(&m);
     let l = m
         .review_json()
@@ -545,7 +539,7 @@ fn our_own_pgpatcher_json_does_not_open_review() {
     assert_eq!((l.path, l.state), (p, DiskState::Ours));
     m.export_clicked();
     assert!(m.review.is_none() && m.export.running.is_some());
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.dialog, None);
 }
 
@@ -557,7 +551,7 @@ fn decided_pbr(dir: &std::path::Path) -> AppModel {
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     m.decide(ODD, Answer::Subtype(Subtype::Diffuse));
     m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -568,7 +562,7 @@ fn a_pgpatcher_pitfall_is_a_problems_row_not_a_gate() {
     let d = tempfile::tempdir().unwrap();
     let mut m = decided_pbr(d.path());
     m.set_json_value("landscape/rock01", "match8", Some(json!(r"x\leaf_s.dds")));
-    idle(&mut m);
+    idle_long(&mut m);
     // match8 here raises two pitfalls: its `_s` list, and match slots that point at different textures.
     let asks = pbr_export::export_asks(&m);
     assert_eq!(asks.len(), 2, "{asks:?}");
@@ -582,7 +576,7 @@ fn a_pgpatcher_pitfall_is_a_problems_row_not_a_gate() {
     m.export_clicked();
     assert!(m.review.is_none(), "a pitfall alone opens no Review");
     assert!(m.export.running.is_some(), "{:?}", m.status_line);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some());
     // Review open for another reason: its Export is enabled with the pitfalls listed in Problems.
     m.open_review();
@@ -643,7 +637,7 @@ fn review_has_no_pgpatcher_question() {
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     m.decide(ODD, Answer::Subtype(Subtype::Diffuse));
     m.decide(ODD, Answer::Acknowledge(Code::DimSmall));
-    idle(m);
+    idle_long(m);
     assert_eq!(m.undecided(), 0, "guard: every texture is decided");
     h.run();
     assert_eq!(h.state().review_gate().map(|_| ()), Ok(()));
@@ -836,7 +830,7 @@ fn a_foreign_output_is_listed_under_not_tessaliths() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"foreign").unwrap();
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.written_text(),
         "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
@@ -884,9 +878,9 @@ fn reads_other_files(dir: &std::path::Path) -> AppModel {
     m.set_field(&cube, "subtype", json!("cubemap"));
     m.set_field("a/wall.png", "subtype", json!("diffuse"));
     m.set_field("a/wall.png", "alpha.policy", json!("blend"));
-    idle(&mut m);
+    idle_long(&mut m);
     decide_all(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.undecided(), 0, "fixture: every output is written");
     m
 }
@@ -996,7 +990,7 @@ fn review_notices_a_changed_helper_and_cube_face() {
             .filter(|i| i.changed_on_disk)
             .map(|i| i.key.clone())
             .collect();
-        idle(&mut m);
+        idle_long(&mut m);
         let Some(reader) = reader else {
             all_written(&m);
             assert_eq!(flagged, [""; 0], "{what}");
@@ -1009,7 +1003,7 @@ fn review_notices_a_changed_helper_and_cube_face() {
         assert!(flagged.contains(&reader), "{what}: {flagged:?}");
         assert!(m.items.iter().all(|i| !i.changed_on_disk), "{what}");
         m.export_from_review();
-        idle(&mut m);
+        idle_long(&mut m);
         all_written(&m);
         assert!(output(&m, &reader).is_file(), "{what}: its reader");
     }

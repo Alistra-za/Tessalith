@@ -9,6 +9,7 @@ use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::sets::{set_views, view_row, views, SlotCommand, SlotFill, SlotKind};
 use sdc_gui::model::{AppModel, CentreTab, Selection};
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
@@ -763,13 +764,6 @@ fn on_card_of<'a>(
     h.query_all_by_label(label)
         .filter(|n| card.contains_rect(n.rect()))
         .collect()
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 const DIFFUSE: &str = "landscape/rock01.png";

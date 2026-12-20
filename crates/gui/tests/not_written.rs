@@ -7,6 +7,7 @@ use sdc_gui::model::meshes::NifReviewRow;
 use sdc_gui::model::{AppModel, Dialog, NifExportResult};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::idle_long;
 use support::*;
 
 const WAIT: Duration = Duration::from_secs(120);
@@ -20,10 +21,6 @@ fn export_and_wait(m: &mut AppModel) -> engine::api::BatchSummary {
     assert!(m.export.running.is_some(), "{:?}", m.dialog);
     assert!(m.wait_idle(WAIT));
     m.export.summary.clone().unwrap()
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(WAIT), "the model did not settle");
 }
 
 /// The DDS the plan writes for `textures/g/{name}.png`.
@@ -146,7 +143,7 @@ fn overwrite_selected_writes_the_file_with_the_bytes_seen() {
         m.overwrite_not_written(),
         Err("An export is running.".to_string())
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&a), "the approved file holds Tessalith's DDS");
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
 }
@@ -159,7 +156,7 @@ fn a_file_changed_after_ticking_is_kept() {
     tick_all(&mut m);
     std::fs::write(&a, b"edited after the tick").unwrap();
     m.overwrite_not_written().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         read(&a) == b"edited after the tick",
         "the later edit is kept"
@@ -179,7 +176,7 @@ fn overwrite_after_a_project_edit_is_refused() {
     tick_all(&mut m);
     assert!(!m.not_written_stale());
     m.set_field("g/a.png", "header", serde_json::json!("dx10"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.not_written_stale());
     assert_eq!(m.overwrite_not_written(), Err(STALE.to_string()));
     assert!(m.export.running.is_none() && !m.export_queued() && m.review.is_none());
@@ -194,11 +191,11 @@ fn an_edited_copy_is_a_row_and_overwritable() {
     let (mut m, src, copy) = crate::pbr_export::vanilla_borrow(d.path());
     // The project writes JSON and copies, so the first Export may go through Review.
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(read(&copy), read(&src), "guard: the first export copies");
     std::fs::write(&copy, b"edited by hand").unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(read(&copy), b"edited by hand", "the edit is kept");
     assert_eq!(listed(&m), [(copy.clone(), NotWrittenReason::Changed)]);
     assert_eq!(m.export.not_written[0].kind, RowKind::Copy);
@@ -207,7 +204,7 @@ fn an_edited_copy_is_a_row_and_overwritable() {
     if m.review.is_some() {
         m.export_from_review();
     }
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(read(&copy), read(&src), "the approved copy is the owner's");
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
 }
@@ -220,10 +217,10 @@ fn review_lists_an_approved_copy_and_not_a_linked_one() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, _src, copy) = crate::pbr_export::vanilla_borrow(d.path());
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&copy, b"edited by hand").unwrap();
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(listed(&m), [(copy.clone(), NotWrittenReason::Changed)]);
     let shown: PathBuf = copy.components().collect();
     let in_review = |m: &mut AppModel| {
@@ -239,7 +236,7 @@ fn review_lists_an_approved_copy_and_not_a_linked_one() {
     tick_all(&mut m);
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_some() && m.export.running.is_none(), "guard");
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         in_review(&mut m),
         "the approved copy is previewed as written"
@@ -279,7 +276,7 @@ fn a_cancelled_overwrite_leaves_no_intent() {
     // Cancelled before the worker starts, so nothing can be written first.
     m.before_export_worker = Some(|m| m.export.running.as_ref().unwrap().cancel());
     m.overwrite_not_written().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.export.result.as_ref().unwrap().primary.cancelled > 0,
         "guard: the overwrite ran and was cancelled"
@@ -321,7 +318,7 @@ fn overwrite_during_a_plan_runs_after_the_plan_lands() {
         m.export.running.is_none() && m.export_queued(),
         "the overwrite waits for the plan"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&a), "the queued overwrite kept its approval");
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
 }
@@ -336,7 +333,7 @@ fn a_clean_scoped_retry_writes_without_review() {
     // `b` is Tessalith's and its source changed: any run that includes it writes it again.
     colour(&d.path().join("textures/g/b.png"), 200);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let b_before = read(&b);
     std::fs::write(&a, FOREIGN).unwrap();
     m.export_sets([key_of(&m, "g/a")].into(), "Export set g/a".into());
@@ -344,7 +341,7 @@ fn a_clean_scoped_retry_writes_without_review() {
         m.review.is_none() && m.export.running.is_some(),
         "guard: the scoped export runs without Review"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(listed(&m), [(a.clone(), NotWrittenReason::Changed)]);
     assert_eq!(
         m.export.scope.as_ref().map(|s| s.label.as_str()),
@@ -359,7 +356,7 @@ fn a_clean_scoped_retry_writes_without_review() {
         Some("Export set g/a"),
         "the retry runs the same scope"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&a), "the approved file in the scope is written");
     assert!(read(&b) == b_before, "the set outside the scope is not run");
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
@@ -384,7 +381,7 @@ fn another_export_click_drops_a_queued_overwrite() {
     // The header's Export while the overwrite waits: that click is the user's latest export, with no approval. It
     // cancels the queued overwrite and opens its own Review (review r1, Task 10: the queued click never runs).
     m.header_export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         finished_toasts(&m).len(),
         toasts,
@@ -392,7 +389,7 @@ fn another_export_click_drops_a_queued_overwrite() {
     );
     assert!(m.review.is_some(), "guard: the header's Review is open");
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         finished_toasts(&m).len(),
         toasts + 1,
@@ -416,7 +413,7 @@ fn a_dropped_queued_retry_leaves_no_intent() {
     assert!(m.export_queued(), "guard: the overwrite waits for the plan");
     // A dialog opens before the plan lands: the landing drops the queued export.
     m.dialog = Some(Dialog::Error("a question".into()));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(!m.export_queued() && m.export.running.is_none());
     assert!(
         m.status_line.starts_with("Export not started"),
@@ -438,7 +435,7 @@ fn the_list_waits_for_the_nif_tail() {
     m.export_clicked();
     assert!(m.review.is_some(), "guard: NIF edits open Review");
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{}", m.status_line);
     assert_eq!(
         finished_toasts(&m).len(),
@@ -487,7 +484,7 @@ fn review_opened_by_an_overwrite_previews_the_approvals() {
     export_and_wait(&mut m);
     add_ready_set(d.path(), "c");
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let (a, b, c) = (output(&m, "a"), output(&m, "b"), output(&m, "c"));
     for p in [&a, &b, &c] {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -509,7 +506,7 @@ fn review_opened_by_an_overwrite_previews_the_approvals() {
     assert!(!m.not_written_stale(), "guard: the documents are unchanged");
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_some(), "guard: the NIF edit opens Review");
-    idle(&mut m);
+    idle_long(&mut m);
     m.expire_review_json();
     let w = m.review_writes();
     let shown = |p: &Path| -> PathBuf { p.components().collect() };
@@ -542,7 +539,7 @@ fn overwrite_in_review(dir: &Path, names: &[&str]) -> AppModel {
 
 /// Review's preview after the model settled: whether `p` is listed as written.
 fn previewed_written(m: &mut AppModel, p: &Path) -> bool {
-    idle(m);
+    idle_long(m);
     m.expire_review_json();
     let shown: PathBuf = p.components().collect();
     m.review_writes().outputs.iter().any(|o| o.path == shown)
@@ -573,7 +570,7 @@ fn a_dropped_review_export_leaves_no_approval() {
         "guard: Review's Export waits for the read"
     );
     m.dialog = Some(Dialog::Error("a question".into()));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.running.is_none() && !m.export_queued());
     assert!(
         m.status_line.starts_with("Export not started"),
@@ -588,7 +585,7 @@ fn a_dropped_review_export_leaves_no_approval() {
     );
     m.export_from_review();
     assert!(m.export.running.is_some(), "guard: the second Export runs");
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the dropped click's approval is gone");
     end_nif_tail(&mut m);
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
@@ -610,7 +607,7 @@ fn another_export_click_cancels_a_pressed_review_export() {
     );
     m.header_export_clicked();
     m.export.summary = None;
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.export.summary.is_none() && m.export.running.is_none(),
         "Review's queued Export was cancelled"
@@ -641,7 +638,7 @@ fn a_press_a_dialog_drops_carries_no_approval() {
     );
     m.export_from_review();
     assert!(m.export.running.is_some(), "guard: the second Export runs");
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the dropped press's approval is gone");
     end_nif_tail(&mut m);
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
@@ -671,7 +668,7 @@ fn a_dropped_second_review_press_cancels_the_queued_one() {
     m.dialog = None;
     // The summary of the export before Overwrite.
     m.export.summary = None;
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.export.running.is_none() && m.export.summary.is_none(),
         "the first press ran after the second was dropped"
@@ -703,7 +700,7 @@ fn a_dropped_review_press_drops_a_queued_plain_export_approval() {
     m.dialog = Some(Dialog::Error("a question".into()));
     m.export_from_review();
     m.dialog = None;
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the queued export kept the approval");
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
 }
@@ -727,7 +724,7 @@ fn a_newer_export_set_click_cancels_a_queued_overwrite() {
         m.review.is_some(),
         "guard: the scoped click opens its Review"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.export.running.is_none() && m.review.is_some(),
         "nothing runs before the newer Review is confirmed"
@@ -737,7 +734,7 @@ fn a_newer_export_set_click_cancels_a_queued_overwrite() {
         "the set is not written before its Review"
     );
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         read(&b) != b_before,
         "control: Review's Export writes the set"
@@ -775,18 +772,18 @@ fn a_review_retry_writes_unless_the_project_changed() {
     let mut m = overwrite_in_review(d.path(), &["a"]);
     let a = output(&m, "a");
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&a), "the approved file is written");
 
     let d = tempfile::tempdir().unwrap();
     let mut m = overwrite_in_review(d.path(), &["a"]);
     let a = output(&m, "a");
     m.set_field("g/a.png", "header", serde_json::json!("dx10"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.review.is_some(), "guard: Review stays open");
     m.export_from_review();
     assert!(m.export.running.is_some(), "guard: the export runs");
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(read(&a) == FOREIGN, "the edit made the approval void");
     end_nif_tail(&mut m);
     assert_eq!(listed(&m), [(a, NotWrittenReason::Changed)]);
@@ -797,9 +794,9 @@ const FOREIGN_JSON: &str = "{ \"edited\": \"elsewhere\" }\n";
 
 /// Through Review when the export opens it, then settled.
 fn export_through_and_wait(m: &mut AppModel) {
-    idle(m);
+    idle_long(m);
     export_through(m);
-    idle(m);
+    idle_long(m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
 }
 
@@ -846,7 +843,7 @@ fn an_edited_cs_pbr_json_is_listed_and_overwritable() {
     if m.review.is_some() {
         m.export_from_review();
     }
-    idle(&mut m);
+    idle_long(&mut m);
     let now = read(&f);
     assert_ne!(now, FOREIGN_JSON.as_bytes(), "the approved file is written");
     let key = sdc_gui::model::history::record_key(&f);
@@ -889,9 +886,9 @@ fn a_legacy_single_hash_is_not_a_claim() {
     doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
         .unwrap();
     assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
-    idle(&mut m);
+    idle_long(&mut m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Unrecorded)]);
     assert_eq!(
@@ -927,9 +924,9 @@ fn a_pgpatcher_record_never_grants_the_json_of_a_fold_twin_folder() {
     std::fs::create_dir_all(second.parent().unwrap()).unwrap();
     std::fs::write(&second, &bytes).unwrap();
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.07)));
-    idle(&mut m);
+    idle_long(&mut m);
     export_through(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     assert_eq!(read(&second), bytes, "the foreign file is kept");
     assert!(
@@ -956,7 +953,7 @@ fn review_and_the_export_grant_the_pgpatcher_json_alike() {
     // Tessalith's next text differs from R, so R is never adopted as equal bytes. Before the export that makes the
     // list, which a later edit would make stale (FS-C26).
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     export_through_and_wait(&mut m);
     assert_eq!(
@@ -975,7 +972,7 @@ fn review_and_the_export_grant_the_pgpatcher_json_alike() {
         let previewed = previewed_written(&mut m, &p);
         m.export.summary = None;
         m.export_from_review();
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
         end_nif_tail(&mut m);
         let written = read(&p) != now;
@@ -996,7 +993,7 @@ fn review_and_the_export_grant_the_pgpatcher_json_alike() {
     let previewed = previewed_written(&mut m, &p);
     m.export.summary = None;
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     let written = read(&p) != recorded;
     assert_eq!(
@@ -1021,10 +1018,10 @@ fn review_does_not_read_the_legacy_single_hash_as_ownership() {
     doc.set_last_json_sha256(&sha256_hex(FOREIGN_JSON.as_bytes()))
         .unwrap();
     assert!(doc.pgp_json_shas().is_empty(), "guard: no per-name record");
-    idle(&mut m);
+    idle_long(&mut m);
     m.open_review();
     assert!(m.review.is_some(), "guard: Review is open");
-    idle(&mut m);
+    idle_long(&mut m);
     m.expire_review_json();
     let line = m
         .review_json()
@@ -1047,7 +1044,7 @@ fn review_marks_an_approved_edited_json_and_not_one_edited_again() {
     export_through_and_wait(&mut m);
     let p = pgp_json_path(&m);
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     export_through_and_wait(&mut m);
     assert_eq!(
@@ -1056,7 +1053,7 @@ fn review_marks_an_approved_edited_json_and_not_one_edited_again() {
         "guard"
     );
     let line = |m: &mut AppModel, expire: bool| {
-        idle(m);
+        idle_long(m);
         if expire {
             m.expire_review_json();
         }
@@ -1106,7 +1103,7 @@ fn an_edited_pgpatcher_json_exports_without_review() {
     m.export_clicked();
     assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
     assert!(m.export.running.is_some(), "{:?}", m.status_line);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&dds), "the texture is written");
     assert_eq!(read(&p), edited, "the JSON is kept");
     assert_eq!(listed(&m), [(p.clone(), NotWrittenReason::Changed)]);
@@ -1134,12 +1131,12 @@ fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
     // Tessalith's next text differs from the first export's, so the overwrite must record a new hash. Before the export
     // that makes the list, which a later edit would make stale (FS-C26).
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     let edited = read(&p);
     m.export_clicked();
     assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
@@ -1156,7 +1153,7 @@ fn an_edited_pgpatcher_json_is_a_row_and_overwritable() {
     tick_all(&mut m);
     m.overwrite_not_written().unwrap();
     assert!(m.review.is_none(), "Overwrite opened Review");
-    idle(&mut m);
+    idle_long(&mut m);
     let now = read(&p);
     assert_ne!(now, edited, "the approved JSON is written");
     assert!(
@@ -1187,11 +1184,11 @@ fn a_pgpatcher_json_changed_after_ticking_is_kept() {
     // Tessalith's next text differs from R, so R is never adopted as equal bytes (FS-C1). Before the export that makes
     // the list, which a later edit would make stale (FS-C26).
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     m.export_clicked();
     assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
@@ -1200,7 +1197,7 @@ fn a_pgpatcher_json_changed_after_ticking_is_kept() {
     tick_all(&mut m);
     std::fs::write(&p, &recorded).unwrap();
     m.overwrite_not_written().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.status_line);
     assert_eq!(read(&p), recorded, "the file keeps R");
     assert_eq!(listed(&m), [(p, NotWrittenReason::ChangedSinceApproved)]);
@@ -1215,7 +1212,7 @@ fn a_pgpatcher_json_edited_during_the_overwrite_is_kept() {
     let (mut m, p) = pbr_with_edited_json(d.path());
     m.export_clicked();
     assert!(m.review.is_none(), "an edited PGPatcher JSON opened Review");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
@@ -1225,7 +1222,7 @@ fn a_pgpatcher_json_edited_during_the_overwrite_is_kept() {
     let q = p.clone();
     let _hook = engine::publish::on_before_swap(&p, move || std::fs::write(&q, DURING).unwrap());
     m.overwrite_not_written().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(read(&p), DURING.as_bytes(), "the edit stays");
     assert_eq!(listed(&m), [(p, NotWrittenReason::ChangedDuringExport)]);
 }
@@ -1237,7 +1234,7 @@ fn edited_pgpatcher_json_ticked(dir: &Path) -> (AppModel, PathBuf, Vec<u8>) {
     let edited = read(&p);
     m.export_clicked();
     assert!(m.review.is_none(), "guard: no Review");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
@@ -1258,7 +1255,7 @@ fn a_reload_during_the_overwrite_revokes_its_approval() {
     assert!(m.export.running.is_some(), "guard: the overwrite runs");
     // The finishers run when the model takes the engine's result, so this reload comes before them.
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let summary = m.export.summary.as_ref().expect("the export finished");
     assert!(
         summary.cancelled.is_empty(),
@@ -1289,11 +1286,11 @@ fn a_reload_drops_an_overwrite_that_has_not_started() {
             assert!(m.export.running.is_none() && m.export_queued(), "guard");
         }
         m.reload_documents();
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(m.export.running.is_none() && m.review.is_none(), "guard");
         m.export.summary = None;
         export_through(&mut m);
-        idle(&mut m);
+        idle_long(&mut m);
         assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
         if held_by_review {
             end_nif_tail(&mut m);
@@ -1316,10 +1313,10 @@ fn review_previews_a_linked_pgpatcher_json_as_not_written() {
     // Tessalith's next text differs from A. Before the export that makes the list, which a later edit would make
     // stale (FS-C26).
     m.set_json_value("landscape/rock01", "specular_level", Some(json!(0.06)));
-    idle(&mut m);
+    idle_long(&mut m);
     std::fs::write(&p, FOREIGN_JSON).unwrap();
     m.export_clicked();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         listed(&m),
         [(p.clone(), NotWrittenReason::Changed)],
@@ -1340,7 +1337,7 @@ fn review_previews_a_linked_pgpatcher_json_as_not_written() {
     assert!(!previewed_written(&mut m, &p), "the link is not written");
     m.export.summary = None;
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.export.summary.is_some(), "{:?}", m.review_gate());
     end_nif_tail(&mut m);
     assert!(
@@ -1494,7 +1491,7 @@ fn a_locked_sidecar_row_stays_through_a_mixed_overwrite() {
     m.overwrite_not_written().unwrap();
     child.release();
     assert!(m.export.running.is_some(), "guard: the DDS retry started");
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&output(&m, "a")), "guard: the DDS row was written");
     assert_eq!(sidecar_rows(&m), [NotWrittenReason::Unparsable]);
     assert_eq!(read(&side), b"{not json");
@@ -1514,7 +1511,7 @@ fn a_refused_sidecar_row_stays_through_review() {
     assert!(m.review.is_some() && m.export.running.is_none(), "guard");
     m.export_from_review();
     assert!(m.export.running.is_some(), "guard: Review's Export runs");
-    idle(&mut m);
+    idle_long(&mut m);
     end_nif_tail(&mut m);
     assert!(is_dds(&output(&m, "a")), "guard: the DDS row was written");
     assert_eq!(sidecar_rows(&m), [NotWrittenReason::ChangedSinceApproved]);
@@ -1536,7 +1533,7 @@ fn a_refused_sidecar_row_stays_through_a_queued_overwrite() {
         m.export.running.is_none() && m.export_queued(),
         "guard: the overwrite waits for the plan"
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(is_dds(&output(&m, "a")), "guard: the queued retry ran");
     assert_eq!(sidecar_rows(&m), [NotWrittenReason::ChangedSinceApproved]);
     assert_eq!(read(&side), b"{still not json");
@@ -1751,7 +1748,7 @@ fn overwrite_button_needs_a_tick() {
         m.export.running.is_some() || m.export_queued(),
         "the click runs the export again"
     );
-    idle(m);
+    idle_long(m);
     assert!(is_dds(&a), "the ticked file holds Tessalith's DDS");
 }
 
@@ -1820,7 +1817,7 @@ fn a_stale_list_says_so_and_disables_both_buttons() {
     let mut m = changed_after_export(d.path(), &["a"], &["a"]);
     tick_all(&mut m);
     m.set_field("g/a.png", "header", serde_json::json!("dx10"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.not_written_stale(), "guard: the project changed");
     let mut h = drawer(m);
     h.run();
@@ -2055,7 +2052,7 @@ fn a_stale_list_still_shows_a_linked_sidecar() {
     std::fs::remove_file(&side).unwrap();
     dir_link(&side, &elsewhere);
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     // The record the document holds and the link does not is retried (FS-C54), and the finisher refuses the link.
     export_through_and_wait(&mut m);
     let linked = |m: &AppModel| {
@@ -2070,7 +2067,7 @@ fn a_stale_list_still_shows_a_linked_sidecar() {
         listed(&m)
     );
     m.set_field("landscape/rock01.png", "header", serde_json::json!("dx10"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.not_written_stale(), "guard: the project changed");
     assert!(linked(&m), "guard: the stale list still holds the row");
     assert_eq!(
@@ -2107,7 +2104,7 @@ fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() 
     std::fs::create_dir(&elsewhere).unwrap();
     dir_link(&side, &elsewhere);
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.sets_doc.as_ref().unwrap().sidecar_is_link(),
         "guard: the load saw a link"
@@ -2118,7 +2115,7 @@ fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() 
     );
     let link_line = format!("{}: {LINK_TEXT}", shown(&side));
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let w = m.review_writes();
     assert_eq!(
         w.links,
@@ -2161,7 +2158,7 @@ fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() 
     std::fs::write(&side, b"{}").unwrap();
     let m = h.state_mut();
     m.reload_documents();
-    idle(m);
+    idle_long(m);
     assert!(!m.sets_doc.as_ref().unwrap().sidecar_is_link(), "guard");
     m.show_tab(BottomTab::Files);
     h.run();
@@ -2172,7 +2169,7 @@ fn a_linked_sidecar_shows_in_review_and_the_drawer_until_a_reload_sees_a_file() 
     assert!(h.query_by_label(LINK_TEXT).is_none());
     let m = h.state_mut();
     m.open_review();
-    idle(m);
+    idle_long(m);
     assert!(m.review_writes().links.is_empty());
     h.run();
     assert!(h.query_by_label(&link_line).is_none());

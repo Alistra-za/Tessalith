@@ -10,17 +10,10 @@ use sdc_gui::model::xpmf_json::prepare;
 use sdc_gui::model::AppModel;
 use serde_json::{json, Value as Json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle_long;
 
 const ID: &str = "landscape/rock01";
 const FILE: &str = "SKSE/Plugins/XPMF/tessalith_rock01.json";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "the model did not settle"
-    );
-}
 
 /// As `xpmf_json.rs`: `support::pbr_opened` (rock01 auto PBR Landscape on CS) with a `_noise` and a `_detail` and a
 /// `cs_mato` block `[MatoA, MatoB]`; no `[sets.xpmf]` block yet.
@@ -36,7 +29,7 @@ fn opened(dir: &Path) -> AppModel {
     let mut m = support::pbr_opened(dir);
     m.add_cs_block(ID, Kind::Mato);
     m.set_cs_edids(ID, Kind::Mato, &["MatoA".into(), "MatoB".into()]);
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -46,9 +39,9 @@ fn set_block(m: &mut AppModel, b: Option<Json>) {
 }
 
 fn export(m: &mut AppModel) {
-    idle(m);
+    idle_long(m);
     support::export_through(m);
-    idle(m);
+    idle_long(m);
 }
 
 fn profile_path(m: &AppModel) -> PathBuf {
@@ -107,14 +100,14 @@ fn review_lists_profile() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     set_block(&mut m, Some(json!({"shelterFade": 40})));
-    idle(&mut m);
+    idle_long(&mut m);
     let f = profile_path(&m);
     let l = xpmf_lines(&m);
     assert_eq!(l.len(), 1, "{:?}", m.review_json());
     assert_eq!((l[0].path.clone(), l[0].state), (f.clone(), DiskState::New));
     export(&mut m);
     set_block(&mut m, Some(json!({"shelterFade": 50})));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(xpmf_lines(&m)[0].state, DiskState::Ours, "will be replaced");
     export(&mut m);
     let text = std::fs::read_to_string(&f).unwrap();
@@ -129,13 +122,13 @@ fn review_lists_profile() {
     let d2 = tempfile::tempdir().unwrap();
     let mut m = opened(d2.path());
     set_block(&mut m, Some(json!({})));
-    idle(&mut m);
+    idle_long(&mut m);
     let f = profile_path(&m);
     std::fs::create_dir_all(f.parent().unwrap()).unwrap();
     std::fs::write(&f, "{\"name\": \"theirs\"}").unwrap();
     // The cached lines key on the document: an edit reads the file again.
     set_block(&mut m, Some(json!({"shelterFade": 30})));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(xpmf_lines(&m)[0].state, DiskState::Edited);
     export(&mut m);
     assert_eq!(
@@ -165,14 +158,14 @@ fn an_orphaned_profile_is_left_in_place_with_a_note() {
     assert!(f.is_file(), "{}", notes(&m));
     set_block(&mut m, None);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         prepare(&m).is_some(),
         "a record with no block still reports"
     );
     std::fs::write(&f, "{}\n").unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     // The export leaves it in place and says so.
     export(&mut m);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}\n");
@@ -217,7 +210,7 @@ fn opened_pbr_dir_with(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
     let mut m = AppModel::new(settings, None, support::session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(dir.join("textures"));
-    idle(&mut m);
+    idle_long(&mut m);
     support::choose_export(&mut m, dir.join("export"));
     m.decide(
         "pbr/landscape/rock01.png",
@@ -232,10 +225,10 @@ fn opened_pbr_dir_with(dir: &Path, extra: impl FnOnce(&Path)) -> AppModel {
         Answer::Green(GreenConvention::Directx),
     );
     m.set_shader(PBR_ID, Some(engine::shader::Shader::PbrLandscape));
-    idle(&mut m);
+    idle_long(&mut m);
     m.add_cs_block(PBR_ID, Kind::Mato);
     m.set_cs_edids(PBR_ID, Kind::Mato, &["MatoA".into(), "MatoB".into()]);
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -259,10 +252,10 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
             .as_object()
             .cloned(),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(prepare(&m).unwrap().vanilla.is_none(), "no tick, no copy");
     m.set_also_tick(AlsoTarget::Vanilla, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on(), "{}", m.status_line);
     let p = prepare(&m).unwrap();
     assert_eq!(
@@ -277,14 +270,14 @@ fn also_vanilla_gets_a_pbr_false_copy_and_the_two_maps() {
         p.notes
     );
     m.set_skip_also(PBR_ID, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         prepare(&m).unwrap().vanilla.unwrap().files.len(),
         0,
         "a set left out of Also"
     );
     m.set_skip_also(PBR_ID, false);
-    idle(&mut m);
+    idle_long(&mut m);
     export(&mut m);
     let [pbr, van, _] = m.also_folders();
     let main = read_doc(&pbr.join(FILE));
@@ -363,7 +356,7 @@ fn a_refused_profile_does_not_orphan_the_recorded_vanilla_copy() {
         .as_mut()
         .unwrap()
         .set_xpmf(PBR_ID, json!({"shelterFade": 500}).as_object().cloned());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on(), "{}", m.status_line);
     let p = prepare(&m).unwrap();
     assert!(
@@ -434,7 +427,7 @@ fn a_set_the_vanilla_derive_skips_gets_no_copy() {
         .as_mut()
         .unwrap()
         .set_xpmf(PBR_ID, json!({}).as_object().cloned());
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on(), "{}", m.status_line);
     let p = prepare(&m).unwrap();
     assert_eq!(
@@ -454,7 +447,7 @@ fn the_profile_is_not_noted_as_unwritten() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     m.set_also_tick(AlsoTarget::Vanilla, true);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m.also_on(), "{}", m.status_line);
     set_block(&mut m, Some(json!({})));
     export(&mut m);
@@ -474,12 +467,12 @@ fn a_cancelled_or_failed_export_writes_no_profile() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     set_block(&mut m, Some(json!({})));
-    idle(&mut m);
+    idle_long(&mut m);
     let f = profile_path(&m);
     support::export_through(&mut m);
     assert!(m.export.running.is_some(), "the export started");
     m.cancel_export();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = m.export.summary.as_ref().expect("a cancelled export ends");
     assert!(!s.cancelled.is_empty(), "the cancel came too late: {s:?}");
     assert!(!f.exists(), "{}", notes(&m));
@@ -525,7 +518,7 @@ fn failed_export_writes_no_profile() {
     let mut m = opened(d.path());
     export(&mut m);
     set_block(&mut m, Some(json!({})));
-    idle(&mut m);
+    idle_long(&mut m);
     let f = profile_path(&m);
     for failed in [true, false] {
         let p = prepare(&m).unwrap();
@@ -557,7 +550,7 @@ fn a_failed_vanilla_file_still_writes_the_pbr_folders_profile() {
     let mut m = opened_pbr_dir(d.path());
     set_block_pbr(&mut m);
     m.set_also_tick(AlsoTarget::Vanilla, true);
-    idle(&mut m);
+    idle_long(&mut m);
     let [pbr, van, _] = m.also_folders();
     // Note HQ1: the Vanilla phase's output root is `<folder>\textures`, so the file's folder below it is the file.
     std::fs::create_dir_all(van.join("textures")).unwrap();
@@ -623,5 +616,5 @@ fn set_block_pbr(m: &mut AppModel) {
         .as_mut()
         .unwrap()
         .set_xpmf(PBR_ID, json!({"shelterFade": 40}).as_object().cloned());
-    idle(m);
+    idle_long(m);
 }

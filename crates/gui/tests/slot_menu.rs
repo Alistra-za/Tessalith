@@ -5,20 +5,13 @@ use sdc_gui::model::bulk::{MenuAction, MenuEntry};
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;
 use serde_json::json;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK_SET: &str = "landscape/rock01";
 const LEAF_SET: &str = "landscape/leaf";
 const ROCK: &str = "landscape/rock01.png";
 const LEAF: &str = "landscape/leaf.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn rows(menu: &[MenuEntry]) -> Vec<(MenuAction, &str, Option<&str>)> {
     menu.iter()

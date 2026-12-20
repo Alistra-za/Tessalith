@@ -12,6 +12,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::session;
 
 #[test]
@@ -142,13 +143,6 @@ fn view(m: &AppModel, id: &str) -> SetView {
         .into_iter()
         .find(|v| v.id == id)
         .unwrap_or_else(|| panic!("no set {id}"))
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 #[test]

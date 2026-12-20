@@ -17,6 +17,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -24,10 +25,6 @@ const LEAF: &str = "landscape/leaf.png";
 const ODD: &str = "landscape/odd.png";
 const NAME: &str = "BC1/BC3 weighting";
 const ONE_BIT: &str = "1-bit alpha BC1 keeps the plain or perceptual weights";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 /// The fixture decided, with `sdc_toml` (if any) written into the project folder first as an inherited layer.
 fn ready_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {

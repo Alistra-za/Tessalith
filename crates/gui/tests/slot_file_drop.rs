@@ -8,15 +8,12 @@ use sdc_gui::model::AppModel;
 use sdc_gui::ui::State;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const LEAF: &str = "landscape/leaf";
 const ROCK: &str = "landscape/rock01";
 const NORMAL: &str = "landscape/rock01_normal.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn file(m: &AppModel, key: &str) -> PathBuf {
     m.root.as_ref().unwrap().join(key)

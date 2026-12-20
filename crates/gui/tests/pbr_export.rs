@@ -4,11 +4,8 @@ use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome};
 use sdc_gui::model::Dialog;
 use serde_json::json;
 use std::time::Duration;
+use support::idle;
 use support::*;
-
-fn idle(m: &mut sdc_gui::model::AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 #[test]
 fn a_clean_project_has_no_blocks() {

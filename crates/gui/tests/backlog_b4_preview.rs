@@ -5,15 +5,8 @@ use sdc_gui::model::preview::{dds_preview, SourceState};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
-use std::time::Duration;
+use support::idle_long;
 use support::*;
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(120)),
-        "planning did not finish"
-    );
-}
 
 fn face(dir: &Path, f: &str, n: u32) {
     image::RgbImage::from_pixel(n, n, image::Rgb([5, 6, 7]))
@@ -37,7 +30,7 @@ fn a_blocked_item_shows_its_new_reason() {
     let mut m = AppModel::new(settings, None, session());
     m.accept = engine::policy::AcceptSuggestions::None;
     m.open_folder(d.path().join("textures"));
-    idle(&mut m);
+    idle_long(&mut m);
     let key = m
         .items
         .iter()
@@ -46,14 +39,14 @@ fn a_blocked_item_shows_its_new_reason() {
         .key
         .clone();
     m.expand(&key);
-    idle(&mut m);
+    idle_long(&mut m);
     let SourceState::Failed(first) = &m.preview.source else {
         panic!("{:?}", m.preview.source)
     };
     assert!(first.contains("missing"), "{first}");
     face(&r, "nz", 32);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let SourceState::Failed(now) = &m.preview.source else {
         panic!("{:?}", m.preview.source)
     };

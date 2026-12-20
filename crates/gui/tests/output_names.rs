@@ -6,12 +6,8 @@ use engine::sets::OutputKey;
 use sdc_gui::model::sets::*;
 use sdc_gui::model::AppModel;
 use std::path::PathBuf;
-use std::time::Duration;
+use support::idle;
 use support::*;
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn key_of(m: &AppModel, name: &str) -> String {
     m.items

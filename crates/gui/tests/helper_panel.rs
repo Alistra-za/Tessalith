@@ -11,7 +11,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::session;
 
 type H = Harness<'static, AppModel>;
@@ -47,13 +47,6 @@ fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
     m.open_folder(dir.to_path_buf());
     idle(&mut m);
     m
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 const XSET: [&str; 3] = ["x.png", "x_roughness.png", "x_opacity.png"];

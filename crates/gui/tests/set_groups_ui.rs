@@ -10,14 +10,10 @@ use sdc_gui::model::set_groups::{GroupTarget, SetGroup};
 use sdc_gui::model::sets::set_views;
 use sdc_gui::model::AppModel;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 type H = Harness<'static, AppModel>;
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 fn harness_at(m: AppModel, w: f32, h: f32) -> H {
     let h = Harness::builder()

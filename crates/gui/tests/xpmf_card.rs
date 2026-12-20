@@ -12,7 +12,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::ui::problems::status_of;
 use sdc_gui::ui::status::Status;
 use serde_json::{json, Map, Value as Json};
-use std::time::Duration;
+use support::idle;
 
 const ID: &str = "landscape/rock01";
 const TOGGLE: &str = "Write XPMF profile";
@@ -20,13 +20,6 @@ const NOT_PREVIEWED: &str = "Not shown in the preview";
 const X4_HOVER: &str = "Only this project's cs_mato blocks are checked; PBRMaterialObjects files from other mods are not scanned.";
 
 type H = Harness<'static, AppModel>;
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "the model did not settle"
-    );
-}
 
 /// `support::pbr_opened` (rock01 auto PBR Landscape on CS) with a `cs_mato` block `[MatoA]`, rock01 selected.
 fn opened(dir: &std::path::Path) -> AppModel {

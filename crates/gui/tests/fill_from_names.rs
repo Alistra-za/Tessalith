@@ -8,14 +8,10 @@ use sdc_gui::model::sets::{fill_proposals, set_views, FillProposal, SlotKind};
 use sdc_gui::model::AppModel;
 use sdc_gui::ui::sets_column::Pending;
 use sdc_gui::ui::State;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const SET: &str = "a/wall";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn members(m: &AppModel) -> Vec<String> {
     set_views(m)
