@@ -639,3 +639,134 @@ fn config_layers_apply_defaults_then_subtype_table_per_source() {
     );
     assert_eq!((user, project), (user_before, project_before));
 }
+
+/// A `file:` glob is matched case-insensitively (Unicode) against the game path, the input-relative path with `/`
+/// separators, and, when it has no `/`, the file name. Inputs that differ in only one of the two paths are told apart.
+#[test]
+fn a_file_glob_matches_the_game_path_the_relative_path_or_the_name() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let allow = BTreeSet::new();
+    let globs = [
+        "**/ä.png",
+        "ä.png",
+        "dir/*.png",
+        "textures/ünder/*.png",
+        "DIR\\*.png",
+        "**/ö.png",
+        "ö.png",
+    ];
+    let overrides: Vec<_> = globs
+        .iter()
+        .map(|g| parse_set(&format!("file:{g}.subtype=diffuse")).unwrap())
+        .collect();
+    fn ctx_of<'a>(
+        registry: &'a PresetRegistry,
+        allow: &'a BTreeSet<engine::codes::Code>,
+        overrides: &'a [engine::overrides::SetOverride],
+    ) -> ResolveCtx<'a> {
+        ResolveCtx {
+            target: Target::Cs,
+            registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides,
+            accept: AcceptSuggestions::None,
+            allow,
+            files: &NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+        }
+    }
+    let file = |rel: &str, game: &str| InputFile {
+        path: PathBuf::from(rel),
+        rel: PathBuf::from(rel),
+        game_path: game.into(),
+        output: PathBuf::from("o.dds"),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    // Which of the globs reach the file, one `--set` at a time.
+    let reached = |f: &InputFile| -> Vec<&str> {
+        globs
+            .iter()
+            .zip(&overrides)
+            .filter(|(_, o)| {
+                let ctx = ctx_of(&reg, &allow, std::slice::from_ref(*o));
+                subtype_override(&ctx, f).is_some()
+            })
+            .map(|(g, _)| *g)
+            .collect()
+    };
+    let a = file("Dir\\Ä.PNG", "textures/Ünder/Ä.png");
+    let b = file("Dir\\Ä.PNG", "textures/other/Ö.png");
+    let c = file("Elsewhere\\Ö.PNG", "textures/Ünder/Ä.png");
+    let expect_a = [
+        "**/ä.png",
+        "ä.png",
+        "dir/*.png",
+        "textures/ünder/*.png",
+        "DIR\\*.png",
+    ];
+    for _ in 0..2 {
+        assert_eq!(reached(&a), expect_a.to_vec());
+        assert_eq!(
+            reached(&b),
+            ["**/ä.png", "ä.png", "dir/*.png", "DIR\\*.png", "**/ö.png"].to_vec(),
+            "the relative path decides **/ä.png, the game path **/ö.png"
+        );
+        assert_eq!(
+            reached(&c),
+            ["**/ä.png", "textures/ünder/*.png", "**/ö.png", "ö.png"].to_vec(),
+            "one input's forms never answer for another"
+        );
+    }
+}
+
+/// A rule whose glob does not compile matches nothing (the check at parse time is what reports it), and the rules
+/// after it still apply.
+#[test]
+fn a_rule_with_an_uncompilable_glob_matches_nothing() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let project: ConfigFile = toml::from_str(
+        "[[rules]]\nmatch = { glob = \"**/[a.png\" }\noverrides = { mips = { levels = 1 } }\n[[rules]]\nmatch = { glob = \"**/x.png\" }\noverrides = { mips = { levels = 3 } }\n",
+    )
+    .unwrap();
+    let allow = BTreeSet::new();
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: Some(&project),
+        overrides: &[],
+        accept: AcceptSuggestions::None,
+        allow: &allow,
+        files: &NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let a = analyse(&img, &RGB8);
+    let f = input("textures/a/x.png");
+    let set = TextureSet {
+        key: "x".into(),
+        members: vec![0],
+        suffixes: BTreeSet::new(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let facts = FileFacts {
+        input: &f,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &a,
+        info: &RGB8,
+    };
+    let (p, prov) = layered_profile(&ctx, &facts, Subtype::Diffuse).unwrap();
+    assert_eq!(p.mips.levels, MipLevels::Count(3));
+    assert_eq!(prov["mips.levels"], Provenance::Rule("project#1".into()));
+}

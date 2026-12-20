@@ -156,19 +156,57 @@ fn glob_match_input(glob: &str, input: &InputFile) -> bool {
         static GLOBS: std::cell::RefCell<std::collections::HashMap<String, Option<globset::GlobMatcher>>> =
             Default::default();
     }
-    let rel = input
-        .rel
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase();
-    let name = rel.rsplit('/').next().unwrap_or_default();
-    let game = input.game_path.to_lowercase();
-    GLOBS.with_borrow_mut(|c| {
-        if !c.contains_key(glob) {
-            c.insert(glob.to_owned(), compile_glob(glob).ok());
-        }
-        let Some(m) = &c[glob] else { return false };
-        m.is_match(&game) || m.is_match(&rel) || (!glob.contains('/') && m.is_match(name))
+    /// An input's folded paths, keyed by the `rel` and `game_path` they were folded from.
+    struct Folded {
+        rel_from: std::ffi::OsString,
+        game_from: String,
+        rel: String,
+        game: String,
+    }
+    thread_local! {
+        // shortcut: two inputs per thread (a derived job's source and the job are matched against one override in
+        // turn); a third interleaved input folds again on every call. Widen if a caller ever interleaves more files.
+        static FOLDED: std::cell::RefCell<([Option<Folded>; 2], usize)> = const { std::cell::RefCell::new(([None, None], 0)) };
+    }
+    FOLDED.with_borrow_mut(|(slots, next)| {
+        let at = slots.iter().position(|s| {
+            s.as_ref().is_some_and(|l| {
+                l.rel_from == input.rel.as_os_str() && l.game_from == input.game_path
+            })
+        });
+        let at = at.unwrap_or_else(|| {
+            let i = *next;
+            *next = (i + 1) % slots.len();
+            slots[i] = Some(Folded {
+                rel_from: input.rel.as_os_str().to_owned(),
+                game_from: input.game_path.clone(),
+                rel: input
+                    .rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase(),
+                game: input.game_path.to_lowercase(),
+            });
+            i
+        });
+        let Some(Folded { rel, game, .. }) = &slots[at] else {
+            return false;
+        };
+        let name = rel.rsplit('/').next().unwrap_or_default();
+        let test = |m: &Option<globset::GlobMatcher>| {
+            m.as_ref().is_some_and(|m| {
+                m.is_match(game) || m.is_match(rel) || (!glob.contains('/') && m.is_match(name))
+            })
+        };
+        GLOBS.with_borrow_mut(|c| {
+            if let Some(m) = c.get(glob) {
+                return test(m);
+            }
+            test(
+                c.entry(glob.to_owned())
+                    .or_insert_with(|| compile_glob(glob).ok()),
+            )
+        })
     })
 }
 

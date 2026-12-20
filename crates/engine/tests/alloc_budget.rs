@@ -99,10 +99,13 @@ const PATCH_CALLS: u64 = 20_000;
 // Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 113 before E-H20.
 // 89 * 1.10 = 98.
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
-// Measured 2026-12-20 on the helper selector test (8 overrides): 7 calls a file; 13 before E-H18. 7 * 1.10 = 8.
-const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 8;
-// Measured 2026-12-20 on the config-tables test: 212 calls a file; 286 before E-H19. 212 * 1.10 = 234.
-const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 234;
+// Measured 2026-12-20 on the helper selector test (8 overrides), with E-H21: 4 calls a file; 13 before E-H18 (7 with E-H18, before the glob fold of E-H21). 4 * 1.10 = 5.
+const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 5;
+// Measured 2026-12-20 on the config-tables test, with E-H21: 206 calls a file (212 with E-H19 alone); 286 before E-H19. 206 * 1.10 = 227.
+const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 227;
+// Measured 2026-12-20 on the glob-rules test: 0 extra calls a file for 20 rules (194 a file with or without them; the
+// preset's own glob rules fold the file); 60 extra before E-H21 (3 a rule). The ceiling is left loose enough for noise.
+const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -586,7 +589,7 @@ fn the_helper_selectors_rank_the_overrides_once() {
     let per = calls / FILES;
     eprintln!("helper_requested with 8 overrides: {per} allocation calls a file");
     assert!(
-        (1..=HELPER_REQUESTED_CALLS_PER_FILE).contains(&per),
+        (3..=HELPER_REQUESTED_CALLS_PER_FILE).contains(&per),
         "{per} allocation calls a file"
     );
 }
@@ -652,7 +655,109 @@ fn a_profile_layering_does_not_clone_the_config_tables() {
     let per = calls / FILES;
     eprintln!("layered_profile of one diffuse file: {per} allocation calls");
     assert!(
-        (1..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&per),
+        (190..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&per),
         "{per} allocation calls a file"
+    );
+}
+
+/// A file's glob rules share one fold of its paths, not one each (hot-path sweep E-H21). Over 100 distinct files, twenty
+/// rules whose globs miss cost each file the fold (a few calls), not three calls a rule; the same file again costs
+/// nothing.
+#[test]
+fn glob_rules_fold_a_files_paths_once() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, _, _) = policy_ctx_fixture("format", "bc1", 1);
+    let allow = std::collections::BTreeSet::new();
+    let (info, analysis, set) = facts_parts();
+    let inputs: Vec<InputFile> = (0..100)
+        .map(|i| InputFile {
+            path: format!("f{i}.png").into(),
+            rel: format!("dir\\f{i}.png").into(),
+            game_path: format!("textures/dir/f{i}.png"),
+            output: format!("f{i}.dds").into(),
+            kind: InputKind::Image,
+            real_rel: None,
+        })
+        .collect();
+    let per_file = |rules: usize| {
+        let toml: String = (0..rules)
+            .map(|i| format!("[[rules]]\nmatch = {{ glob = \"**/miss{i}.png\" }}\noverrides = {{ mips = {{ levels = 1 }} }}\n"))
+            .collect();
+        let project: engine::presets::ConfigFile = toml::from_str(&toml).unwrap();
+        let ctx = policy_ctx(&reg, &[], Some(&project), &allow);
+        let layer_all = || {
+            for input in &inputs {
+                let facts = FileFacts {
+                    input,
+                    suffix: None,
+                    alias: None,
+                    set: &set,
+                    analysis: &analysis,
+                    info: &info,
+                };
+                layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+            }
+        };
+        layer_all(); // compiles the globs
+        counted_here(layer_all).1 / 100
+    };
+    let (none, twenty) = (per_file(0), per_file(20));
+    eprintln!(
+        "layered_profile: {none} allocation calls a file with no rule, {twenty} with 20 glob rules"
+    );
+    assert!(none > 100, "the counter must see the layering: {none}");
+    assert!(
+        (175..=215).contains(&twenty),
+        "{twenty} allocation calls a file"
+    );
+    let extra = twenty - none;
+    assert!(
+        extra <= GLOB_RULES_EXTRA_CALLS_PER_FILE,
+        "{extra} extra allocation calls a file for 20 glob rules"
+    );
+}
+
+/// Two inputs matched against one override in turn (a derived job and its source) each keep their fold.
+#[test]
+fn two_interleaved_files_keep_their_glob_folds() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::policy::subtype_override;
+    let _x = exclusive();
+    let (reg, _, _) = policy_ctx_fixture("format", "bc1", 1);
+    let allow = std::collections::BTreeSet::new();
+    let file = |name: &str| InputFile {
+        path: name.into(),
+        rel: format!("dir\\{name}").into(),
+        game_path: format!("textures/dir/{name}"),
+        output: "o.dds".into(),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let (a, b) = (file("a.png"), file("b.png"));
+    let per_pair = |n: usize| {
+        let overrides: Vec<_> = (0..n)
+            .map(|i| {
+                engine::overrides::parse_set(&format!("file:**/miss{i}.png.subtype=diffuse"))
+                    .unwrap()
+            })
+            .collect();
+        let ctx = policy_ctx(&reg, &overrides, None, &allow);
+        let pair = || {
+            assert!(subtype_override(&ctx, &a).is_none() && subtype_override(&ctx, &b).is_none());
+        };
+        pair();
+        counted_here(|| (0..100).for_each(|_| pair())).1 / 100
+    };
+    let (one, twenty) = (per_pair(1), per_pair(20));
+    eprintln!(
+        "a pair of subtype_override calls: {one} allocation calls with 1 glob, {twenty} with 20"
+    );
+    assert!((2..=8).contains(&one), "{one} allocation calls for a pair");
+    let extra = twenty - one;
+    assert!(
+        extra <= 6,
+        "{extra} extra allocation calls for 19 more globs"
     );
 }
