@@ -70,7 +70,6 @@ fn floor_and_ball() -> Vec<ParsedShape> {
     vec![sphere(0, opaque()), plane(1, opaque(), -40.0)]
 }
 
-/// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
 /// The camera on the −Y side, 0.5 rad above the plane's centre; the sun straight down at 0.6, dim ambient, so the
 /// lit plane does not clip and its shadow is far darker.
 fn scene(shadows: bool) -> Scene {

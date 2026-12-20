@@ -43,7 +43,6 @@ fn sphere_over_floor() -> Vec<ParsedShape> {
     vec![ball(0, 1.0, 0.0), ball(1, 0.01, -40.0)]
 }
 
-/// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
 /// The camera on the −Y side at `pitch` above the horizon, 300 units from the origin; the sun straight down at 0.6,
 /// dim ambient, so the lit floor does not clip and its shadow is far darker.
 fn scene(pitch: f32, shadows: bool) -> Scene {
