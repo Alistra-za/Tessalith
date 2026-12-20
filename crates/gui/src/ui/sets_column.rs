@@ -182,6 +182,7 @@ pub struct DropState {
     pub pending: Option<Pending>,
     pub(super) choice_options: Option<ChoiceOptions>,
     pub(super) folded: FoldedCache,
+    pub(super) groups: GroupsCache,
     /// Item 17: a file drop not yet taken by a slot card this frame (`ui::draw_with_scan` opens its folder after).
     pub file: Option<FileDrop>,
     pub slot_note: Option<SlotNote>,
@@ -1858,52 +1859,85 @@ fn rank(s: Status) -> u8 {
     }
 }
 
+/// What `build_rows` reads from the document's groups and the views: each view's group and each group's member count.
+/// Keyed by the document's revision and the views' `Arc`, held weakly so a replaced list is not kept alive; collapse,
+/// the shown counts and the status are read each frame.
+#[derive(Debug, Default)]
+pub(super) struct GroupsCache {
+    key: Option<(u64, std::sync::Weak<Vec<SetView>>)>,
+    stored: Vec<crate::model::set_groups::SetGroup>,
+    totals: Vec<usize>,
+    grouped: Arc<Vec<Option<usize>>>,
+}
+
+impl GroupsCache {
+    fn fill(&mut self, model: &AppModel, views: &Arc<Vec<SetView>>, rev: Option<u64>) {
+        self.stored = model
+            .sets_doc
+            .as_ref()
+            .map(|d| d.groups())
+            .unwrap_or_default();
+        self.totals = vec![0; self.stored.len()];
+        let mut grouped = vec![];
+        if !self.stored.is_empty() {
+            // A set named by two groups belongs to the first, as in the view order.
+            let mut of: HashMap<String, usize> = HashMap::new();
+            for (g, group) in self.stored.iter().enumerate() {
+                for s in &group.sets {
+                    of.entry(fold_id(s)).or_insert(g);
+                }
+            }
+            grouped = views
+                .iter()
+                .map(|v| of.get(&fold_id(&v.id)).copied())
+                .collect();
+            for g in grouped.iter().flatten() {
+                self.totals[*g] += 1;
+            }
+        }
+        self.grouped = Arc::new(grouped);
+        self.key = rev.map(|r| (r, Arc::downgrade(views)));
+    }
+}
+
 /// Note HF6: the rows of the column, the headers they point at, and each view's group (an index into the heads; empty
 /// when there are no groups). A header comes before its first shown member and only when some member passes; a
 /// collapsed group draws no member. The views are already in group order (`pull_groups`).
 fn build_rows(
     model: &AppModel,
-    views: &[SetView],
+    views: &Arc<Vec<SetView>>,
     visible: &[usize],
     status_of: &dyn Fn(&SetView) -> Status,
-) -> (Vec<Row>, Vec<Head>, Vec<Option<usize>>) {
-    let stored = model
-        .sets_doc
-        .as_ref()
-        .map(|d| d.groups())
-        .unwrap_or_default();
-    if stored.is_empty() {
+    cache: &mut GroupsCache,
+) -> (Vec<Row>, Vec<Head>, Arc<Vec<Option<usize>>>) {
+    let rev = model.sets_doc.as_ref().map(|d| d.rev());
+    let hit = cache.key.as_ref().is_some_and(|(r, w)| {
+        Some(*r) == rev && w.upgrade().is_some_and(|a| Arc::ptr_eq(&a, views))
+    });
+    if !hit {
+        cache.fill(model, views, rev);
+    }
+    if cache.stored.is_empty() {
         return (
             visible.iter().map(|&i| Row::Card(i)).collect(),
             vec![],
-            vec![],
+            Arc::default(),
         );
     }
-    // A set named by two groups belongs to the first, as in the view order.
-    let mut of: HashMap<String, usize> = HashMap::new();
-    for (g, group) in stored.iter().enumerate() {
-        for s in &group.sets {
-            of.entry(fold_id(s)).or_insert(g);
-        }
-    }
-    let grouped: Vec<Option<usize>> = views
+    let grouped = cache.grouped.clone();
+    let mut heads: Vec<Head> = cache
+        .stored
         .iter()
-        .map(|v| of.get(&fold_id(&v.id)).copied())
-        .collect();
-    let mut heads: Vec<Head> = stored
-        .into_iter()
-        .map(|g| Head {
+        .zip(&cache.totals)
+        .map(|(g, &total)| Head {
             collapsed: model.group_collapsed(&g.name),
-            name: g.name,
-            total: 0,
+            name: g.name.clone(),
+            total,
             shown: 0,
             status: Status::Ready,
             excluded: g.excluded,
         })
         .collect();
-    for g in grouped.iter().flatten() {
-        heads[*g].total += 1;
-    }
     for &i in visible {
         if let Some(g) = grouped[i] {
             let s = status_of(&views[i]);
@@ -2289,7 +2323,7 @@ pub fn draw(
         &mut st.selection,
         reveal_index.filter(|_| st.quiet_reveal != reveal),
     );
-    let (rows, heads, grouped) = build_rows(model, &views, &visible, &status_of);
+    let (rows, heads, grouped) = build_rows(model, &views, &visible, &status_of, &mut st.groups);
     let head_h = ui
         .text_style_height(&egui::TextStyle::Body)
         .max(ui.spacing().interact_size.y)

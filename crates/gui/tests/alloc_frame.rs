@@ -580,6 +580,55 @@ const LIGHT_CREATE_OPTIONS_FRAME_CALLS: u64 = 800;
 // Measured 2026-12-06, 5 frames: 439 calls in each. 439 * 1.10 = 483, rounded up to two significant figures.
 const ARCHIVES_EMPTY_FRAME_CALLS: u64 = 490;
 
+/// The allocation calls of five settled frames of `h`.
+fn five_frames(h: &mut app_harness::H) -> Vec<u64> {
+    (0..5)
+        .map(|_| {
+            let ((), calls, _) = counted(|| {
+                h.step();
+            });
+            calls
+        })
+        .collect()
+}
+
+/// Sets in the grouped-column test: one group of this many distinct sets (the owner's FL8 load has 2,920 sets).
+const GROUPED_SETS: usize = 1_000;
+
+/// H01 (Note PJ1): a settled Sets frame over one collapsed group of 1,000 sets. The group's membership is read from the
+/// document once per revision, not folded again for every set on every frame.
+#[test]
+fn a_settled_grouped_sets_column_stays_within_its_allocation_budget() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), GROUPED_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .expect("grouped");
+    m.set_group_collapsed("Big", true);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let header = format!("Group Big, {GROUPED_SETS} sets");
+    assert!(
+        h.query_by_label_contains(&header).is_some(),
+        "the group header {header:?} is not on screen, so the frame would not measure the group"
+    );
+    let calls = five_frames(&mut h);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled grouped Sets frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= GROUPED_SETS_FRAME_CALLS,
+        "a settled grouped Sets frame made {largest} allocation calls, budget {GROUPED_SETS_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 1340 calls in each; the same frame made 3,005,372 with the group read from the document
+// and folded for every set on every frame. 1340 * 1.10 = 1474, rounded up to two significant figures.
+const GROUPED_SETS_FRAME_CALLS: u64 = 1_500;
+
 /// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
 /// come from what is there already.
 #[test]
