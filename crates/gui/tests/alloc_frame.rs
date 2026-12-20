@@ -678,8 +678,9 @@ fn the_sets_selection_summary_does_not_copy_every_visible_key() {
         "the summary made {calls} allocation calls, budget {SUMMARY_CALLS}"
     );
 }
-// Measured 2026-12-20: 7 calls, 3 of them the text. Ten is the measured count plus a margin of three.
-const SUMMARY_CALLS: u64 = 10;
+// Measured 2026-12-20, 5 runs: 7 calls in all five, 3 of them the text. 7 * 1.10 = 7.7, rounded up to a whole call
+// (Note PN).
+const SUMMARY_CALLS: u64 = 8;
 
 /// A settled frame with every one of `BULK_SETS` sets selected: the bulk panel over the selection and the Sets column's
 /// summary line. (9719 calls before H09 and H12.)
@@ -1709,7 +1710,7 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
         "No JSON on: the popup made {popup_on_calls} allocation calls (budget {POPUP_ON_CALLS}), the counts {on_calls} (budget {COUNTS_ON_CALLS})"
     );
     eprintln!(
-        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}; shader popup: {popup_calls}",
+        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}; shader popup: {popup_calls}; No JSON on: popup {popup_on_calls}, counts {on_calls}",
         ids.len(),
         list.len()
     );
@@ -1743,10 +1744,14 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
 const POPUP_ON_CALLS: u64 = 5_000;
 const COUNTS_ON_CALLS: u64 = 10_000;
 const SET_COUNTS_CALLS: u64 = 11_600;
-const NO_JSON_LIST_CALLS: u64 = 11_600;
+// Re-measured 2026-12-20, 5 runs: the No JSON list of 1,498 sets makes 4514 calls in all five (the counts, 10515, stay under
+// SET_COUNTS_CALLS: 10515 * 1.10 = 11567 rounds up to 12,000, above its 11,600, so that one is kept). 4514 * 1.10 = 4965,
+// rounded up to two significant figures (Note PN). POPUP_ON_CALLS (4501) and COUNTS_ON_CALLS (9003) re-measure to the same
+// 5,000 and 10,000.
+const NO_JSON_LIST_CALLS: u64 = 5_000;
 // Measured 2026-12-20: 1 call for the popup's count with No JSON off (the counts vector; 2 while the off filter still built an Arc, 6,012 when the export set was built for every count).
-// Ten is the measured count plus a margin of nine.
-const SHADER_POPUP_CALLS: u64 = 10;
+// Re-measured 2026-12-20, 5 runs: 1 call in all five. 1 * 1.10 = 1.1, rounded up to a whole call (Note PN).
+const SHADER_POPUP_CALLS: u64 = 2;
 
 /// No-set keys in the no-set test (the sweep's case: a hundred names).
 const NO_SET_KEYS: usize = 100;
