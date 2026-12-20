@@ -4,7 +4,7 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
-use crate::human::{skip_line, warning_line, TeeSink};
+use crate::human::{skip_line, warning_line};
 use engine::api::{CancelToken, Engine, EngineError};
 use engine::codes::{Code, Warning};
 use engine::config::*;
@@ -355,6 +355,20 @@ impl EventSink for RelativeRoot {
     }
 }
 
+/// What the relative-root adapter of a dry-run `inspect` feeds: in JSON mode the JSON lines alone (nothing reads the
+/// plan's events back, so none are kept), otherwise the collecting sink the text report prints from.
+fn inspect_inner(
+    json: bool,
+    events: &Arc<VecSink>,
+    out: impl std::io::Write + Send + 'static,
+) -> Arc<dyn EventSink> {
+    if json {
+        Arc::new(JsonLinesSink::new(out))
+    } else {
+        events.clone()
+    }
+}
+
 /// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. Exit 0 unless the
 /// command line or a config is invalid (2), or an input could not be read (1, spec §8).
 pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
@@ -420,17 +434,13 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
 
     req.dry_run = true;
     let events = Arc::new(VecSink::default());
-    let mut sinks: Vec<Arc<dyn EventSink>> = vec![events.clone()];
-    if json {
-        sinks.push(Arc::new(JsonLinesSink::new(std::io::stdout())));
-    }
     let sink = RelativeRoot {
         root: root
             .path()
             .to_string_lossy()
             .replace('\\', "/")
             .to_lowercase(),
-        inner: Arc::new(TeeSink(sinks)),
+        inner: inspect_inner(json, &events, std::io::stdout()),
     };
     let rep = Reporter::new(Arc::new(sink), new_batch_id());
     let plan = engine.plan(req, &rep, &CancelToken::default())?;
@@ -1029,6 +1039,55 @@ mod tests {
         );
         assert_eq!(s("in/rock_n.png"), None);
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
+    }
+
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Buf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One fixed event, so two sinks can be fed the same value (a reporter's timestamps differ run to run).
+    fn fixed_event() -> EngineEvent {
+        let rec = Arc::new(VecSink::default());
+        Reporter::new(rec.clone(), "batch").emit(
+            Some("set"),
+            Some(Path::new("C:\\Tmp\\Sdc-Inspect-X\\a\\Rock_N.dds")),
+            EventKind::Warning(Warning::new(Code::ValHeader, "w")),
+        );
+        rec.take().remove(0)
+    }
+
+    /// JSON mode retains no event (10,000 planned jobs were kept until exit) and writes the same lines through the
+    /// relative-root adapter; text mode still collects them for the report.
+    #[test]
+    fn json_inspect_streams_without_keeping_events() {
+        let ev = fixed_event();
+        let run = |json: bool| {
+            let (events, out) = (Arc::new(VecSink::default()), Arc::default());
+            let sink = RelativeRoot {
+                root: "c:/tmp/sdc-inspect-x".into(),
+                inner: inspect_inner(json, &events, Buf(Arc::clone(&out))),
+            };
+            (0..3).for_each(|_| sink.emit(&ev));
+            let written = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+            (events.take().len(), written)
+        };
+        let (kept, lines) = run(true);
+        assert_eq!(kept, 0, "JSON mode kept its events");
+        assert_eq!(lines.lines().count(), 3);
+        let first: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+        assert_eq!(first["path"], "a/Rock_N.dds", "relative rewriting kept");
+        assert!(lines.lines().all(|l| l == lines.lines().next().unwrap()));
+        let (kept, lines) = run(false);
+        assert_eq!(kept, 3, "text mode collects its events");
+        assert!(lines.is_empty(), "text mode writes no JSON");
     }
 
     /// The ASCII fast path gives the general algorithm's answer: a Kelvin sign in the candidate lowers to an ASCII
