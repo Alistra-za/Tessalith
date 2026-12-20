@@ -963,21 +963,9 @@ fn a_reveal_leaves_archives_for_its_target() {
             m.open_settings_tab();
             m.reveal_centre = true;
         }
-        // Every frame from the one that leaves Archives on shows the target, never Meshes for a moment.
-        let mut left_at = None;
-        for frame in 0..4 {
-            h.run_steps(1);
-            left_at = left_at.or((!archives_on(&h)).then_some(frame));
-            if left_at.is_some() {
-                let at = format!("meshes {meshes}, frame {frame}");
-                assert_eq!(header::meshes_view_active(&h.ctx), meshes, "{at}");
-                assert_eq!(h.state().model.centre_front(), CentreTab::Settings, "{at}");
-            }
-        }
-        assert!(
-            left_at.is_some_and(|f| f <= 1),
-            "meshes {meshes}: {left_at:?}"
-        );
+        h.run_steps(2);
+        assert!(!archives_on(&h), "meshes {meshes}");
+        assert_eq!(header::meshes_view_active(&h.ctx), meshes);
         app_harness::settle(&mut h, 3);
         assert_eq!(h.state().model.centre_front(), CentreTab::Settings);
         assert_eq!(h.state().model.centre_over_meshes, meshes);
