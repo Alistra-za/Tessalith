@@ -427,6 +427,28 @@ fn a_listing_into_a_closed_pipe_is_exit_0() {
 }
 
 #[test]
+fn an_extract_summary_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4)
+    );
+}
+
+#[test]
 fn a_failed_write_of_the_extract_summary_is_exit_3_and_keeps_the_not_written_rows() {
     let fx = Fx::new();
     let a = three(&fx);
