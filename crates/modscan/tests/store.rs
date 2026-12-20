@@ -355,6 +355,27 @@ fn mods_count_their_nif_copies() {
     assert_eq!((n(a), n(b)), (2, 0));
 }
 
+/// H19: a write through another connection moves `data_version`; this connection's own writes and reads do not.
+#[test]
+fn data_version_moves_for_another_connections_write_only() {
+    let (d, mut s, o) = store();
+    let before = s.data_version().unwrap();
+    assert_eq!(s.data_version().unwrap(), before, "a read changes nothing");
+    s.enable_origins(&[o]).unwrap();
+    assert_eq!(
+        s.data_version().unwrap(),
+        before,
+        "its own write is not seen"
+    );
+    let mut other = Store::open(&d.path().join("scan.db")).unwrap();
+    other.begin_scan().unwrap();
+    assert_ne!(
+        s.data_version().unwrap(),
+        before,
+        "another connection's write"
+    );
+}
+
 // ---- P1-A Task 11: the set preview's mesh query and the read-only open ----
 
 use modscan::store::{DeriveRow, OriginSpec, TexKey, KIND_MOD};

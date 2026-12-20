@@ -4,7 +4,7 @@
 use super::edit_fields::{self, Act};
 use super::{edit_ctrl, edit_extra, fit_middle, text_width};
 use crate::model::meshes::edit_doc::OpStatus;
-use crate::model::meshes::nif_edit::{NifEdit, Selection, NO_EDITS, NO_EXPORT_FOLDER};
+use crate::model::meshes::nif_edit::{NifEdit, PassMarker, Selection, NO_EDITS, NO_EXPORT_FOLDER};
 use crate::model::meshes::MeshesModel;
 use crate::ui::status::{self, Status, AMBER, GREEN, RED};
 use eframe::egui;
@@ -67,6 +67,20 @@ pub fn layout_rects(ctx: &egui::Context) -> Option<EditPanelRects> {
     })
 }
 
+/// H23 (Note IX): the model publishes a frame's review fact only while a pass of this context runs, and the panel
+/// takes it only from the same pass. Registered once per model; a model drawn in another context never sees an active
+/// marker and observes afresh.
+fn watch_passes(ctx: &egui::Context, m: &mut MeshesModel) {
+    let marker = std::sync::Arc::new(PassMarker::default());
+    let (begin, end) = (marker.clone(), marker.clone());
+    ctx.on_begin_pass(
+        "sdc-review-fact",
+        std::sync::Arc::new(move |_| begin.begin()),
+    );
+    ctx.on_end_pass("sdc-review-fact", std::sync::Arc::new(move |_| end.end()));
+    m.set_review_pass(marker);
+}
+
 pub fn panel(ui: &mut egui::Ui, m: &mut MeshesModel) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     let mut act = Act::default();
@@ -81,12 +95,13 @@ pub fn panel(ui: &mut egui::Ui, m: &mut MeshesModel) {
             }
         });
     }
+    if m.edit.is_some() && !m.has_review_pass() {
+        watch_passes(ui.ctx(), m);
+    }
     if let Some(e) = &m.edit {
         // Note GD18: a foreign file at the export path has a Diff…; the rows read the disk only when its stat changed.
-        let foreign = m
-            .nif_review_rows()
-            .first()
-            .is_some_and(|r| r.foreign.is_some());
+        // H23: this pass's row already said so when the app took it (once a marker of this context is registered).
+        let foreign = m.review_foreign();
         let diff = m
             .nif_diff_view
             .as_ref()

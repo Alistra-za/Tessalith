@@ -717,6 +717,9 @@ pub struct MeshesModel {
     move_asides_frozen: bool,
     /// Note GD2: the export path's state for the Review row (it reads the disk), keyed on `nif_edit::ForeignKey`.
     foreign_cache: std::cell::RefCell<nif_edit::ForeignCache>,
+    /// H23: the edit panel's pass marker, and the review fact the running pass's row published for it (Note IX).
+    review_pass: Option<Arc<nif_edit::PassMarker>>,
+    review_fact: std::cell::RefCell<Option<nif_edit::ReviewFact>>,
     /// Note GD1: a worklist fix's tab and field for the edit panel, taken when it draws.
     pub nif_tab: Option<(NifTab, Option<nif::fields::Field>)>,
     /// `nif_problems` without an edit: one `Arc`, so a cache keyed on it holds.
@@ -741,6 +744,8 @@ pub struct MeshesModel {
     /// Completed scans so far: a rescan reads the JSON again and drops the cached In game rows (fix F5).
     pub(crate) mods_rev: u64,
     scan_rev: u64,
+    /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
+    presence: pg_entries::Presence,
 }
 
 impl MeshesModel {
@@ -841,6 +846,8 @@ impl MeshesModel {
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
             foreign_cache: Default::default(),
+            review_pass: None,
+            review_fact: Default::default(),
             nif_tab: None,
             no_problems: Arc::default(),
             procs: system_procs,
@@ -857,6 +864,7 @@ impl MeshesModel {
             pg_reads: 0,
             mods_rev: 0,
             scan_rev: 0,
+            presence: Default::default(),
         }
     }
 
@@ -893,6 +901,7 @@ impl MeshesModel {
             match Store::open(&p) {
                 Ok(store) => {
                     self.store = Some(store);
+                    self.presence.clear();
                     self.reload();
                 }
                 Err(e) => self.error = Some(db_err(format!("{}: {e}", p.display()))),
@@ -1081,8 +1090,9 @@ impl MeshesModel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         (self.unsettled_before, self.store_unsettled) = (self.store_unsettled, true);
-        // Note GC14: a row read still out may read the origins this scan disables; its answer is dropped, and the
-        // lists on screen stay until the scan ends.
+        self.presence.clear(); // the scan disables every origin
+                               // Note GC14: a row read still out may read the origins this scan disables; its answer is dropped, and the
+                               // lists on screen stay until the scan ends.
         self.rows_rx = None;
         // Note GQ4: so is a pill read still out (its answer would be the disabled store's).
         self.project_read = None;
@@ -1125,6 +1135,7 @@ impl MeshesModel {
                 }
                 WorkerMsg::Scanned(r) => self.finished(r),
                 WorkerMsg::Panicked { message, .. } => {
+                    self.presence.clear();
                     self.store_unsettled = true;
                     self.scan_completed = false;
                     self.store_untouched = false;
@@ -1162,7 +1173,8 @@ impl MeshesModel {
     }
 
     fn finished(&mut self, r: Result<Report, ScanError>) {
-        // PGPatcher running stops the scan before `begin_scan`: the store is as it was (Note CW2).
+        self.presence.clear(); // success, failure, cancel or a pause: the scan may have changed the store
+                               // PGPatcher running stops the scan before `begin_scan`: the store is as it was (Note CW2).
         self.store_unsettled = match &r {
             Ok(_) => false,
             Err(ScanError::PgpRunning) => self.unsettled_before,
@@ -1226,6 +1238,7 @@ impl MeshesModel {
     /// holds NIFs and is not PGPatcher-derived. The selected NIF is selected again when it is still listed.
     pub fn reload(&mut self) {
         self.rows_current = false; // the store changed under the rows on hand
+        self.presence.clear();
         self.drop_foreign_request();
         let Some(store) = &self.store else {
             return;
@@ -2270,6 +2283,9 @@ fn mesh_spec(
 thread_local! {
     static TEXTURE_SOURCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(feature = "test-hooks")]
+pub use pg_entries::presence_queries;
 
 /// How many `texture_sources` store lookups this thread made (Note GP9's test: none for a float edit).
 #[cfg(feature = "test-hooks")]
