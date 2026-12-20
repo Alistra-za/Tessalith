@@ -420,6 +420,20 @@ fn not_an_archive_is_exit_2() {
     assert_eq!(code, 2, "{err}");
 }
 
+/// B14 (Note IY3): a folder is a usage error, not an I/O error.
+#[test]
+fn list_of_a_folder_is_a_usage_error() {
+    let fx = Fx::new();
+    let folder = fx.dir.path().to_path_buf();
+    let (code, _, err) = run(&["list", &s(&folder)]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("is a folder, not an archive"), "{err}");
+    let other = tempfile::tempdir().unwrap();
+    let (code, _, err) = run(&["extract", &s(&folder), "--out", &s(other.path())]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("is a folder, not an archive"), "{err}");
+}
+
 #[test]
 fn a_missing_archive_is_exit_3() {
     let fx = Fx::new();
