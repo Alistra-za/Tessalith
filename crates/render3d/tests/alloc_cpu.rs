@@ -1,5 +1,5 @@
 //! Allocation counts of the per-frame matrix maths (hot-path sweep H02, H03): `inverse4`, `world_rows` and
-//! `ViewValues::new` build no heap vectors for the matrices. The counter is per thread (tests run in parallel), and a
+//! `ViewValues::new` need no heap scratch for the inverses and flattened world rows (the owned `Vec<Vec<f32>>` values remain). The counter is per thread (tests run in parallel), and a
 //! global allocator makes this file a `[[test]]` of its own.
 use render3d::scene::{inverse4, world_rows, Camera, Mat3x4, Mat4, View, ViewValues};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -119,13 +119,14 @@ fn world_rows_is_view_world_in_register_order() {
     let v = view();
     let model: Mat3x4 = [
         [1.0, 0.5, 0.0, 100.0],
-        [0.0, 2.0, 0.25, -50.0],
+        [-0.0, 2.0, 0.25, -50.0],
         [0.125, 0.0, 3.0, 7.0],
     ];
     let w = world_rows(&v, &model);
     for (r, row) in model.iter().enumerate() {
         let want = [row[0], row[1], row[2], row[3] - v.eye[r]];
-        assert_eq!(&w[r * 4..r * 4 + 4], &want, "row {r}");
+        let bits = |x: &[f32]| x.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&w[r * 4..r * 4 + 4]), bits(&want), "row {r}");
     }
     assert!(v.eye.iter().any(|e| *e != 0.0));
 }

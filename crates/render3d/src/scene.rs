@@ -609,7 +609,7 @@ pub const LIGHT_NAMES: [&str; 7] = [
     "Timer",
 ];
 
-/// The values of [`VIEW_NAMES`] for one frame, computed once per frame (the four inverses included) instead of
+/// The values of [`VIEW_NAMES`] for one frame, computed once per frame (the inverses included: three computed, the projection one shared by two fields) instead of
 /// once per cbuffer (03 §7). Same values as [`Scene::write`].
 pub struct ViewValues {
     pub values: Vec<Vec<f32>>,
