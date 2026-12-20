@@ -147,12 +147,7 @@ fn format_choices_show_no_tag() {
 fn mixed_tags() -> (Subtype, Vec<(Format, ColorTag)>) {
     Subtype::ALL
         .into_iter()
-        .map(|st| {
-            (
-                st,
-                engine::policy::allowed_encodings_for(st, Target::Cs, false),
-            )
-        })
+        .map(|st| (st, engine::policy::allowed_encodings(st, Target::Cs)))
         .find(|(_, a)| {
             a.iter().filter(|(_, t)| *t == ColorTag::Srgb).count() >= 2
                 && a.iter().any(|(f, _)| !a.contains(&(*f, ColorTag::Srgb)))
@@ -187,7 +182,7 @@ fn format_choices_keep_a_stray_pair_marked() {
     let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
     // A CS diffuse is linear only, so BC7 _SRGB is a stray pair beside the allowed BC7 UNORM.
     (p.format, p.color.tag) = (Format::Bc7, ColorTag::Srgb);
-    let allowed = engine::policy::allowed_encodings_for(p.subtype, Target::Cs, false);
+    let allowed = engine::policy::allowed_encodings(p.subtype, Target::Cs);
     assert!(
         !allowed.contains(&(Format::Bc7, ColorTag::Srgb)),
         "a stray pair"
@@ -1315,7 +1310,7 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
     let (mut three, mut four) = (0, 0);
     for target in [Target::Cs, Target::Vanilla] {
         for st in Subtype::ALL {
-            let allowed = engine::policy::allowed_encodings_for(st, target, false);
+            let allowed = engine::policy::allowed_encodings(st, target);
             let grey = st.category() == Category::Grayscale;
             let has = |f: Format| !grey && allowed.iter().any(|p| p.0 == f);
             // (policy, analysis, whether the alpha is gone)
@@ -1518,7 +1513,7 @@ fn a_colour_texture_is_not_offered_one_or_two_channels() {
 /// only entry the plain type refuses.
 #[test]
 fn a_pbr_normal_list_adds_only_the_two_channel_formats() {
-    let of = |st| engine::policy::allowed_encodings_for(st, Target::Cs, false);
+    let of = |st| engine::policy::allowed_encodings(st, Target::Cs);
     let plain = of(Subtype::Normal);
     let added: Vec<_> = of(Subtype::PbrNormal)
         .into_iter()

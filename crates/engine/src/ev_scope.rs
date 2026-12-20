@@ -6,21 +6,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-/// Every format, in declared order (the `--property` words). `formats_are_every_format` keeps it complete.
-const FORMATS: [Format; 11] = [
-    Format::Bc1,
-    Format::Bc3,
-    Format::Bc4,
-    Format::Bc5,
-    Format::Bc6hUf16,
-    Format::Bc7,
-    Format::Rgba8,
-    Format::Rgb8,
-    Format::R8,
-    Format::Rg8,
-    Format::Rgba16f,
-];
-
 /// The error of a comma list that can never hold.
 const NEVER_HOLDS: &str = "a comma list must all hold; repeat --property for alternatives";
 
@@ -73,7 +58,7 @@ impl Property {
 
     /// Every property, formats first, then `alpha`, `cutout`, `mips`, `rdo`, then the texture types.
     fn all() -> Vec<Property> {
-        FORMATS
+        Format::ALL
             .into_iter()
             .map(Property::Format)
             .chain([
@@ -301,11 +286,14 @@ mod tests {
         p
     }
 
-    /// `FORMATS` is every `Format`, in schema order (a new format fails here until it is listed).
+    /// `Format::ALL` is every `Format`, in schema order (a new format fails here until it is listed).
     #[test]
     fn formats_are_every_format() {
         let schema = serde_json::to_value(schemars::schema_for!(Format)).unwrap();
-        let ids: Vec<_> = FORMATS.iter().map(|f| serde_json::json!(f.id())).collect();
+        let ids: Vec<_> = Format::ALL
+            .iter()
+            .map(|f| serde_json::json!(f.id()))
+            .collect();
         assert_eq!(schema["enum"], serde_json::Value::Array(ids));
     }
 

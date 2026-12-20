@@ -1232,8 +1232,8 @@ fn subtype_edit_on_the_fast_path_clears_an_invalid_format() {
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
     m.hold_plan_results = false;
-    let normal = engine::policy::allowed_encodings_for(Subtype::Normal, m.target, false);
-    let pair = engine::policy::allowed_encodings_for(Subtype::Diffuse, m.target, false)
+    let normal = engine::policy::allowed_encodings(Subtype::Normal, m.target);
+    let pair = engine::policy::allowed_encodings(Subtype::Diffuse, m.target)
         .into_iter()
         .find(|p| !normal.contains(p))
         .expect("a diffuse encoding a normal map does not allow");

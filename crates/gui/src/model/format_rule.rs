@@ -1,6 +1,6 @@
 //! Note JG (owner, 2026-11-15): the GUI's format rule. A grey map (every sub-type of `Category::Grayscale`) is BC4 or
 //! R8, UNORM: "a grayscale map is always either bc4 or r8, no bulk edit or setting should override that", a hard rule
-//! in the GUI, not in the engine (which still accepts what `policy::allowed_encodings_for` lists). Every format
+//! in the GUI, not in the engine (which still accepts what `policy::allowed_encodings` lists). Every format
 //! picker, the bulk and Copy settings check, the write guards and the settle cleanup (`encoding_follow`) read this
 //! list, so a pair outside it is never offered, written or kept.
 use engine::config::{stores_two_channels, Category, ColorTag, Format, Subtype, Target};
@@ -9,7 +9,7 @@ use engine::config::{stores_two_channels, Category, ColorTag, Format, Subtype, T
 /// R8 UNORM for a grey map. Empty where the sub-type is unavailable (nothing is written).
 pub fn allowed(st: Subtype, target: Target) -> Vec<(Format, ColorTag)> {
     let grey = st.category() == Category::Grayscale;
-    let all = engine::policy::allowed_encodings_for(st, target, grey);
+    let all = engine::policy::allowed_encodings(st, target);
     if !grey {
         return all;
     }

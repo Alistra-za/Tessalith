@@ -335,7 +335,7 @@ fn an_rmaos_can_pick_channel_but_not_perceptual() {
     let fmt = [Format::Bc1, Format::Bc3]
         .into_iter()
         .find(|f| {
-            engine::policy::allowed_encodings_for(Subtype::Rmaos, Target::Cs, false)
+            engine::policy::allowed_encodings(Subtype::Rmaos, Target::Cs)
                 .contains(&(*f, ColorTag::Unorm))
         })
         .expect("an _rmaos may be BC1 or BC3 under cs");

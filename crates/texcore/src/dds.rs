@@ -58,6 +58,21 @@ pub enum HeaderForm {
 }
 
 impl Format {
+    /// Every format, in declared (schema) order.
+    pub const ALL: [Format; 11] = [
+        Format::Bc1,
+        Format::Bc3,
+        Format::Bc4,
+        Format::Bc5,
+        Format::Bc6hUf16,
+        Format::Bc7,
+        Format::Rgba8,
+        Format::Rgb8,
+        Format::R8,
+        Format::Rg8,
+        Format::Rgba16f,
+    ];
+
     /// The name serde writes for this variant (Note LH4).
     pub fn id(self) -> &'static str {
         match self {

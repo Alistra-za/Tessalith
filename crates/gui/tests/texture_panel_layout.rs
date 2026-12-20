@@ -1066,7 +1066,7 @@ fn picking_a_format_keeps_the_tag() {
     let (st, srgb) = Subtype::ALL
         .into_iter()
         .map(|st| {
-            let a = engine::policy::allowed_encodings_for(st, Target::Cs, false);
+            let a = engine::policy::allowed_encodings(st, Target::Cs);
             let srgb: Vec<Format> = a
                 .iter()
                 .filter(|(_, t)| *t == ColorTag::Srgb)

@@ -2431,34 +2431,11 @@ pub fn cs_skin_loader_ok(st: Subtype, f: Format) -> bool {
 /// `check_profile` raises nothing blocking or worse for from the format and tag alone. Empty for a sub-type
 /// unavailable under `target` (CFG-UNAVAILABLE: nothing is written).
 pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)> {
-    allowed_encodings_for(st, target, false)
-}
-
-/// [`allowed_encodings`] for a file whose analysis is or is not greyscale. The flag no longer changes the answer
-/// (a grey `skin_wet` is not written); it stays for the callers that pass it.
-pub fn allowed_encodings_for(
-    st: Subtype,
-    target: Target,
-    _grayscale: bool,
-) -> Vec<(Format, ColorTag)> {
     if availability(target, st) != Availability::Available {
         return vec![];
     }
-    let formats = [
-        Format::Bc1,
-        Format::Bc3,
-        Format::Bc4,
-        Format::Bc5,
-        Format::Bc6hUf16,
-        Format::Bc7,
-        Format::Rgba8,
-        Format::Rgb8,
-        Format::R8,
-        Format::Rg8,
-        Format::Rgba16f,
-    ];
     let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
-    formats
+    Format::ALL
         .into_iter()
         .flat_map(|f| tags.map(|t| (f, t)))
         .filter(|&(f, t)| pair_allowed(st, target, f, t, true))

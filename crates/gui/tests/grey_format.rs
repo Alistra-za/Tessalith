@@ -235,7 +235,7 @@ fn every_grey_picker_lists_bc4_and_r8_only() {
     for t in [Target::Cs, Target::Vanilla] {
         for st in grey_types() {
             let p = reg.base_profile(t, st);
-            let engine = engine::policy::allowed_encodings_for(st, t, true);
+            let engine = engine::policy::allowed_encodings(st, t);
             let gui: Vec<_> = encoding_options(t, &p)
                 .into_iter()
                 .map(|(e, _)| e)
@@ -376,7 +376,7 @@ fn a_disallowed_pair_on_any_type_resolves_on_open() {
     let (st, f, t) = pair(&m, NORMAL);
     assert_eq!(st, Subtype::Normal);
     assert!(
-        engine::policy::allowed_encodings_for(st, m.target, false).contains(&(f, t)),
+        engine::policy::allowed_encodings(st, m.target).contains(&(f, t)),
         "{f:?} {t:?}"
     );
     assert_eq!(own(&m, NORMAL, "format"), None);
