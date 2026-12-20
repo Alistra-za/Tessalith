@@ -1,48 +1,62 @@
 # Changelog
 
-## Unreleased
+## 3.6.0
 
-- The channel names of a packed row (`_rmaos`, `_rfaos`) stand in the Alpha column, and the source dropdowns line up under **Format**. Long file names get the freed width.
-- A closed **Format** dropdown of a set row shows only the format and its space, such as "BC4 · linear"; the full text is in the list and on hover.
-- Every open **Format** list is sorted by bits per pixel, lowest first. RGB8 reads "RGB8 · linear (uncompressed)".
-- A texture's own **Format** list leaves out BC1 while it keeps data alpha, and BC3 where BC1 does the same job. A colour texture's list also leaves out BC4, BC5, R8 and RG8. A format it already has stays listed.
-- The **Size** list of a set row shows the texture's own steps, each size once, and selects the size that is written. A pick also sets **Relative to** to the texture itself, and **↺** clears both. Neither touches a `[files]` table that also matches another texture.
-- Slot names in the set editor, its menus and messages no longer carry the file ending: "Normal", not "Normal _n". Only an empty row shows its slot number, such as "Height (slot 4)", and every empty row that has a game slot does.
-- The Meshes tab names slots 3 and 8 of a True PBR shape as the set editor does: **Emissive** and **Subsurface / Coat diffuse**.
-- Alpha made by a swizzle (`channels.swizzle`) counts in the alpha checks. A format that can't store it, such as RGB8 or BC5, is blocked with `LOSS-ALPHA-DATA` instead of dropping it without a word; the file already exported stays. A swizzle that makes **Data** alpha fully opaque (`rgb1`) no longer blocks those formats.
-- A helper whose fill turns its target into a cubemap (through a preset rule) fails that file with the reason. 3.5.0 wrote a flat texture. Set the target's type, or remove the helper.
-- An Also export keeps a Vanilla file that was encoded on its own and is still up to date, for example one at a higher **Effort**. It used to copy the PBR file over it.
-- An Also export whose Vanilla manifest can't be read stops before it copies anything, and a dry run fails too. The dry run used to succeed.
-- Bulk edits on big projects are much faster. On 10,000 textures a **Format** pick takes about half a second instead of 34 to 50 seconds, and a type change to PBR under a second instead of minutes. The plan that follows takes its usual time.
-- A BC7 or BC1/BC3 weighting you pick is saved as you picked it. It could fall back to the preset's or rule's weighting when you saved, undid another edit or picked again before the plan had finished, after a failed plan, or when two files shared one `[files]` entry. A **Linear** picked over another weighting of the texture's own stays set until you click **↺**.
-- A step you make while Tessalith is still fixing a format, such as **Mark as intended**, keeps its own undo step.
-- A rename that only changes upper or lower case no longer brings back a format fix you undid, nor stops one half-way.
-- Reloading `sdc-project.toml` alone keeps the formats a preset switch still has to set, and still announces a set your last type choice made.
-- **Review** notices a changed alpha helper, cube face or baked normal. It plans again and writes nothing until you press **Export** again.
-- The 3D set preview shows a BC5 or RG8 normal with its blue rebuilt, as Community Shaders' `dev` build does, instead of too dark.
-- Moves, shares, **Replace**, **Fill from names…**, **Delete set** and the other edits that can change a shared slot wait until the plan has finished, so a share can't end up on the wrong file. A project with no shared slots waits only for shares and replacements.
-- A refused drop of a shared chip says why in a dialog, and no refused drop opens on top of an error dialog.
-- Dropping a file on the set it is already in, or one an Undo has taken away, is refused with the reason. **New group…** no longer saves a set that an Undo took away.
-- **Fill from names…** fills only what its dialog shows: when the files changed meanwhile it shows the new list first, and it says so when nothing is left to fill.
-- Every on or off click on a set's settings is an undo step of its own. Off and on again used to be one step.
-- Pinning a set's Normal slot also keeps the alpha setting of a second normal in that set.
-- A Diffuse slot linked to a Complex grass texture is named "Complex grass".
-- Shortcuts work in Meshes and Archives while a question from the Sets column waits in Textures.
-- Clicking another texture in **Files**, on a Problems row, on Review's name link or on a Textures tile now shows that texture. It used to select it behind the large preview of the texture you had open.
-- Review says "will be overwritten, as you chose" for an edited JSON you ticked under **Not written** and chose to overwrite. It said the file would be kept.
-- A weighting you pick on a texture whose alpha is **Data**, such as **Alpha x4**, stays set when you change the alpha later. The preset's **Perceptual** used to come back over it.
-- A failed recipe that shares a file with another set's helper opens its own set from Problems, not the helper's.
-- A landscape diffuse whose **Data** alpha is all white can take **BC1**; it was greyed out. Bulk edits no longer set BC1 where a swizzle makes the alpha vary, since the export refuses that.
-- A `[files]` table named after a packed output's file, such as `rock_rmaos.png`, is no longer reported as matching no file.
-- A project with no `.recovery.index.json` file no longer warns that "crash edits were not restored" when a file or folder next to it can't be read. An index that exists but is empty still warns.
-- `sdc convert` says on stderr why a hand-set helper fill target got no job, as `helper <file>: <target> not filled: <reason>`. A target listed twice is planned once.
+### Main
+
+- Faster and better Max encodes: BC6H at Max takes about 30 % less time with the same files, and BC7 `_rmaos`, `_rfaos`, `_m` and generic data are closer to the source.
+- Bulk edits on big projects are much faster: a **Format** pick on 10,000 textures takes about half a second instead of 34 to 50 seconds.
+- The set editor's **Format** and **Size** lists are tidier, and many fixes to undo, shared slots, weightings, Review and Also export.
+- Only a Max BC7 data map from an older version is written again, and only when you ask for it with `--ev`.
+
+### Engine
+
 - **BC6H at Max encodes faster, with the same files.** The encode step takes about 30 % less time (0.71 of the old time on in-range images, 0.68 on HDR ones; 133 test images, AVX2 only, not timed on SSE2 or AVX-512) and writes the same bytes, so no file is encoded again. [Numbers](docs/research/encoder-benchmark.md#the-polish-pool-and-the-final-sweeps-2026-12-16-note-pc)
 - **BC7 at Max is closer to the source on `_rmaos`, `_rfaos`, `_m` and generic data**, with **Archive size** off. Maps with opaque alpha gain +0.22 dB and +0.17 dB on 13 and 51 test images not used for tuning (`_rmaos` and generic data), at 0.996 of the old time (whole chain, 43 images, AVX2 on the test machine). Opaque means **Remove**, or alpha exactly 255 everywhere with no coverage step. Maps that carry data in alpha (**Data** alpha) gain too: +0.01 to +0.17 dB RGBA on the test sets for `_rmaos`, `_m` and generic data, at 0.997 of the old time (52 images, Linux VM, AVX2). The estimate that ranks BC7 partitions now also signs mode 7, the only mode that blocks with alpha below 255 rank that way. [Numbers](docs/research/bc7e-tuning.md#the-signed-partition-estimate-at-max-2026-12-16-note-pc)
   - New on this route: `_rfaos` and `_m` with opaque alpha. I measured `_rfaos` on 2 images only and `_m` with the alpha removed on the test set; neither is a tested gain.
   - Left out: an `_m` written with alpha 0, and a map whose alpha lane is `0`. They keep the old encode. `normal` maps, Default and lower efforts, **Cutout** and **Blend** alpha that is not opaque for certain, **Perceptual**, a weighted **BC7 weighting** and an **Archive size** level that takes effect stay as they were. A map with **Archive size** set on a type with no such level, such as `_m`, still takes the route.
   - The message "source changed since planning; save it again and re-run" now covers an opaque-for-certain map (not a **Data** one) whose source gained alpha below 255, and a Max `_m` whose source lost its alpha after the plan.
   - An earlier Max file of such a map is kept until you ask for it (the GUI's **Re-encode every output** does it with everything else): `sdc convert <project> --recursive --on-existing if-changed --ev --property rmaos --property skin_rfaos --property complex_material --property generic_data`
-- An Also export copies the PBR file again over a Vanilla copy when the PBR file was encoded again to the same size and date, and it keeps the Vanilla copy of a PBR file that was kept for a lower **Effort**.
+- Alpha made by a swizzle (`channels.swizzle`) counts in the alpha checks. A format that can't store it, such as RGB8 or BC5, is blocked with `LOSS-ALPHA-DATA`; the file already exported stays. A swizzle that makes **Data** alpha opaque (`rgb1`) no longer blocks those formats.
+- A helper whose fill turns its target into a cubemap (through a preset rule) fails that file with the reason. 3.5.0 wrote a flat texture. Set the target's type, or remove the helper.
+- Fixed in Also export:
+  - it keeps a Vanilla file that was encoded on its own and is still up to date, for example one at a higher **Effort**, instead of copying the PBR file over it;
+  - it keeps the Vanilla copy of a PBR file that was kept for a lower **Effort**, and copies the PBR file again when it was encoded again to the same size and date;
+  - a Vanilla manifest that can't be read stops it before anything is copied, and a dry run fails too.
+
+### GUI
+
+- **Bulk edits on big projects are much faster.** On 10,000 textures a **Format** pick takes about half a second instead of 34 to 50 seconds, and a type change to PBR under a second instead of minutes. The plan that follows takes its usual time.
+- Set rows in the set editor:
+  - the channel names of a packed row (`_rmaos`, `_rfaos`) stand in the Alpha column, and the source dropdowns line up under **Format**;
+  - a closed **Format** dropdown shows only the format and its space, such as "BC4 · linear", and every open list is sorted by bits per pixel, lowest first;
+  - a texture's **Format** list leaves out BC1 while it keeps data alpha, and a colour texture's list leaves out BC4, BC5, R8 and RG8; a format it already has stays listed;
+  - the **Size** list shows the texture's own steps, each once, and selects the size that is written; a pick also sets **Relative to** to the texture itself, and **↺** clears both.
+- Slot names in the set editor, its menus and messages drop the file ending: "Normal", not "Normal _n". Only an empty row shows its slot number, such as "Height (slot 4)". The Meshes tab names slots 3 and 8 of a True PBR shape as **Emissive** and **Subsurface / Coat diffuse**.
+- Fixed in weightings and undo:
+  - a BC7 or BC1/BC3 weighting you pick is saved as you picked it; it could fall back to the preset's or rule's weighting after a failed plan, an undo, or when two files shared one `[files]` entry;
+  - a weighting on a texture whose alpha is **Data**, such as **Alpha x4**, stays set when you change the alpha later;
+  - a step you make while Tessalith is still fixing a format, such as **Mark as intended**, keeps its own undo step, and a rename that only changes case no longer brings back a format fix you undid;
+  - reloading `sdc-project.toml` alone keeps the formats a preset switch still has to set, and still announces a set your last type choice made;
+  - every on or off click on a set's settings is an undo step of its own;
+  - pinning a set's Normal slot also keeps the alpha setting of a second normal in that set.
+- Fixed in shared slots and drops:
+  - moves, shares, **Replace**, **Fill from names…**, **Delete set** and the other edits that can change a shared slot wait until the plan has finished; a project with no shared slots waits only for shares and replacements;
+  - a refused drop says why, and dropping a file on the set it is already in, or one an Undo took away, is refused with the reason;
+  - **Fill from names…** fills only what its dialog shows, and **New group…** no longer saves a set that an Undo took away.
+- Fixed in Review and Problems:
+  - **Review** notices a changed alpha helper, cube face or baked normal: it plans again and writes nothing until you press **Export** again;
+  - Review says "will be overwritten, as you chose" for an edited JSON you ticked under **Not written**; it said the file would be kept;
+  - clicking another texture in **Files**, on a Problems row, on Review's name link or on a Textures tile shows that texture, not the one behind the large preview;
+  - a failed recipe that shares a file with another set's helper opens its own set from Problems.
+- The 3D set preview shows a BC5 or RG8 normal with its blue rebuilt, as Community Shaders' `dev` build does, instead of too dark.
+- A landscape diffuse whose **Data** alpha is all white can take **BC1**; it was greyed out. Bulk edits no longer set BC1 where a swizzle makes the alpha vary.
+- Shortcuts work in Meshes and Archives while a question from the Sets column waits in Textures. A Diffuse slot linked to a Complex grass texture is named "Complex grass".
+- A `[files]` table named after a packed output's file, such as `rock_rmaos.png`, is no longer reported as matching no file. A project with no `.recovery.index.json` no longer warns that "crash edits were not restored" when a neighbouring file can't be read.
+
+### CLI
+
+- `sdc convert` says on stderr why a hand-set helper fill target got no job, as `helper <file>: <target> not filled: <reason>`. A target listed twice is planned once.
 
 ## 3.5.0
 
