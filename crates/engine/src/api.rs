@@ -5684,6 +5684,7 @@ struct KeptDds<'a>(HashMap<&'a Path, &'a SkippedFile>);
 
 impl<'a> KeptDds<'a> {
     fn new(skipped: &'a [SkippedFile]) -> Self {
+        visit!(KeptBuilds, 1);
         let mut first = HashMap::new();
         for s in skipped
             .iter()
@@ -6210,6 +6211,12 @@ mod tests {
         let (out, stale) = explicit_shaders(&req, &sets);
         assert_eq!((out.len(), stale.len()), (100, 0));
         let seen = crate::visits::get(crate::visits::Row::ExplicitShaders);
+        assert_eq!(
+            seen,
+            n as u64 + 100,
+            "{seen} visits for {n} sets and 100 choices"
+        );
+        assert_eq!(crate::visits::get(crate::visits::Row::ShaderBuilds), 1);
         assert!(
             seen <= 2 * n as u64,
             "{seen} visits for {n} sets and 100 choices"
@@ -6343,8 +6350,10 @@ mod tests {
         crate::visits::reset();
         let named = kept_dds_maps(&sets, &files, &[], &skipped, |_, maps| maps.len());
         assert!(named.iter().all(|&c| c == 1));
+        // One index of the records, then one lookup per member.
+        assert_eq!(crate::visits::get(crate::visits::Row::KeptBuilds), 1);
         let seen = crate::visits::get(crate::visits::Row::SkippedPaths);
-        assert!(seen <= 4 * n as u64, "{seen} record visits for {n} members");
+        assert_eq!(seen, 2 * n as u64, "{seen} record visits for {n} members");
     }
 
     fn keyed_set(key: &str) -> TextureSet {
@@ -6382,7 +6391,7 @@ mod tests {
         }
         let seen = crate::visits::get(crate::visits::Row::SetLookup);
         assert!(
-            seen <= 20 * n as u64,
+            (n as u64..=20 * n as u64).contains(&seen),
             "{seen} key comparisons for {n} lookups"
         );
     }

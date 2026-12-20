@@ -1427,6 +1427,7 @@ pub fn plan_packing(
                             visit!(PackImages, 1);
                             images
                                 .get_or_init(|| {
+                                    visit!(PackBuilds, 1);
                                     let mut by_path: HashMap<&Path, &InputFile> = HashMap::new();
                                     for f in files.iter().filter(|f| f.kind == InputKind::Image) {
                                         visit!(PackImages, 1);

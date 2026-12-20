@@ -482,6 +482,7 @@ pub fn member_split(
 /// Whether `sets` are sorted by key, as `group_sets_with` and `apply_set_edits` return them; checked once per join,
 /// so a caller that passes them in another order still gets the scan.
 fn keys_sorted(sets: &[TextureSet]) -> bool {
+    visit!(SortChecks, 1);
     sets.windows(2).all(|w| w[0].key <= w[1].key)
 }
 

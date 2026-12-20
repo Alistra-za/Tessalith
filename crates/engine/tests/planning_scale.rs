@@ -169,9 +169,11 @@ fn a_large_batch_finds_sharers_without_visiting_every_set_per_file() {
     visits::reset();
     let rep = with_ctx(|ctx| reports(ctx, &sets, &files, &jobs, &FillPlan::default()));
     assert!(rep.is_empty());
+    // One index over the sets, built once; each set is visited once and no set has a share to list.
+    assert_eq!(visits::get(Row::SharerBuilds), 1);
     let seen = visits::get(Row::ReportShares);
-    assert!(
-        seen <= 4 * N as u64,
+    assert_eq!(
+        seen, N as u64,
         "{seen} set visits for {N} files in {N} sets"
     );
 }
@@ -253,8 +255,9 @@ fn a_large_batch_picks_fill_targets_without_scanning_every_job() {
     visits::reset();
     let plan = with_ctx(|ctx| plan_fills(ctx, &sets, &files, &mut jobs, &f));
     assert_eq!(plan.candidates.len(), N);
+    // Each helper looks at the jobs of its two member files and no others.
     let seen = visits::get(Row::FillTargets);
-    assert!(seen <= 8 * N as u64, "{seen} job visits for {N} helpers");
+    assert_eq!(seen, 2 * N as u64, "{seen} job visits for {N} helpers");
 }
 
 /// Note DY: a recipe's raw sources in `plan_packing`; set `x` has a roughness, a metallic and an AO map.
@@ -380,9 +383,11 @@ fn a_large_batch_reads_recipe_sources_without_scanning_every_file() {
     visits::reset();
     let plan = with_ctx(|ctx| pack(ctx, &sets, &files, &mut jobs));
     assert_eq!(plan.candidates.len(), n);
+    // One index over every file, built once, and one lookup per recipe source.
+    assert_eq!(visits::get(Row::PackBuilds), 1);
     let seen = visits::get(Row::PackImages);
     let files = files.len() as u64;
-    assert!(seen <= 4 * files, "{seen} file visits for {files} files");
+    assert_eq!(seen, 2 * files, "{seen} file visits for {files} files");
 }
 
 /// The key-sorted order the planner's searches rely on (`api::set_by_key`, the joins) survives a set edit: a Rename
@@ -506,9 +511,11 @@ fn a_large_batch_joins_without_scanning_the_sets_per_companion() {
         visits::reset();
         join(&mut sets, &files, &aliases());
         assert_eq!(sets.len(), n, "{tail}: every companion joined its host");
+        // The sortedness check runs once per join, not per lookup; each companion searches at least once.
+        assert_eq!(visits::get(Row::SortChecks), 1, "{tail}");
         let seen = visits::get(Row::JoinKeys);
         assert!(
-            seen <= 40 * n as u64,
+            (n as u64..=40 * n as u64).contains(&seen),
             "{tail}: {seen} key comparisons for {n} companions"
         );
     }
@@ -654,9 +661,11 @@ fn a_large_batch_derives_sets_without_scanning_every_job_per_set() {
     visits::reset();
     let (sets, drop, notes) = derive_sets(&plan, &BTreeSet::new());
     assert_eq!((sets.len(), drop.len(), notes.len()), (n, 0, 0));
+    assert_eq!(visits::get(Row::DerivedBuilds), 1);
+    // Every job and record once to index it, then one lookup per set.
     let seen = visits::get(Row::DerivedKeys);
-    assert!(
-        seen <= 3 * total,
+    assert_eq!(
+        seen, total,
         "{seen} key visits for {total} jobs, records and sets"
     );
 }

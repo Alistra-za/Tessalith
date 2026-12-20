@@ -98,6 +98,7 @@ pub fn reports(
     sets.sort_by(|a, b| a.key.cmp(&b.key));
     // Note HH1: file index → the sets that share it, each once, in key order.
     let mut sharers: HashMap<usize, Vec<&TextureSet>> = HashMap::new();
+    visit!(SharerBuilds, 1);
     for &s in &sets {
         visit!(ReportShares, 1 + s.shares.len());
         for &i in &s.shares {
