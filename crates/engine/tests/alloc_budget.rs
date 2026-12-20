@@ -352,3 +352,18 @@ fn a_plan_checks_duplicate_outputs_once() {
     eprintln!("duplicate-output passes in one plan: {passes}");
     assert_eq!(passes, 1);
 }
+
+/// Both bake passes of a plan read one job-by-set index, built once.
+#[test]
+fn a_plan_builds_the_bake_job_index_once() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let before = engine::bake::plan::job_index_builds();
+    session
+        .engine()
+        .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+        .unwrap();
+    let builds = engine::bake::plan::job_index_builds() - before;
+    eprintln!("bake job indexes built in one plan: {builds}");
+    assert_eq!(builds, 1);
+}
