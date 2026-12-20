@@ -273,25 +273,47 @@ fn print_event(ev: &EngineEvent) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Lower-casings `strip_root`'s general path made on this thread.
+    static LOWERINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// Strips the mapped root off the front of `s`, so a path inside it reads relative to it. `root` is
 /// '/'-separated and lower-case; `set` keys are lower-case already, `output` paths keep their case.
 fn strip_root(s: &str, root: &str) -> Option<String> {
     let norm = s.replace('\\', "/");
-    // `root` is the lower-cased form, which can be longer than the original ('İ' lowers to two chars), so
-    // grow the candidate prefix a char at a time and lower-case it as a whole string (a final 'Σ' lowers
-    // to 'ς', which a per-char lower-casing would miss) until it reaches the root's length.
-    let mut head = String::new();
-    let mut end = 0;
-    for c in norm.chars() {
-        if head.len() >= root.len() {
-            break;
+    // An ASCII root against an ASCII candidate prefix of its length needs no lower-casing of the whole string. A
+    // non-ASCII char in the prefix ('K' Kelvin lowers to 'k') takes the general path below.
+    let n = root.len();
+    let end = match norm.as_bytes().get(..n) {
+        Some(p) if root.is_ascii() && p.is_ascii() => {
+            if !p.eq_ignore_ascii_case(root.as_bytes()) {
+                return None;
+            }
+            n
         }
-        end += c.len_utf8();
-        head = norm[..end].to_lowercase();
-    }
-    if head != root {
-        return None;
-    }
+        _ => {
+            // `root` is the lower-cased form, which can be longer than the original ('İ' lowers to two chars), so
+            // grow the candidate prefix a char at a time and lower-case it as a whole string (a final 'Σ' lowers
+            // to 'ς', which a per-char lower-casing would miss) until it reaches the root's length.
+            let mut head = String::new();
+            let mut end = 0;
+            for c in norm.chars() {
+                if head.len() >= root.len() {
+                    break;
+                }
+                end += c.len_utf8();
+                head = norm[..end].to_lowercase();
+                #[cfg(test)]
+                LOWERINGS.with(|n| n.set(n.get() + 1));
+            }
+            if head != root {
+                return None;
+            }
+            end
+        }
+    };
     let rest = &norm[end..];
     // Only whole components: `sdc-inspect-abc` is not under `sdc-inspect-ab`.
     if !rest.is_empty() && !rest.starts_with('/') {
@@ -1007,5 +1029,40 @@ mod tests {
         );
         assert_eq!(s("in/rock_n.png"), None);
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
+    }
+
+    /// The ASCII fast path gives the general algorithm's answer: a Kelvin sign in the candidate lowers to an ASCII
+    /// 'k', a short or foreign path is no match, and the component boundary holds.
+    #[test]
+    fn strip_root_ascii_fast_path_agrees_with_the_general_path() {
+        let root = "c:/tmp/sdc-k";
+        let s = |v| strip_root(v, root);
+        assert_eq!(s("C:\\tmp\\SDC-K\\a.dds").as_deref(), Some("a.dds"));
+        assert_eq!(s("C:/tmp/sdc-\u{212A}/a.dds").as_deref(), Some("a.dds"));
+        assert_eq!(s("C:/tmp/sdc-k").as_deref(), Some(""));
+        assert_eq!(s("C:/tmp/sdc-kk/a.dds"), None);
+        assert_eq!(s("C:/tmp/sdc-"), None);
+        assert_eq!(s(""), None);
+        assert_eq!(s("D:/tmp/sdc-k/a.dds"), None);
+        assert_eq!(strip_root("any/path", ""), None);
+        assert_eq!(strip_root("/any/path", "").as_deref(), Some("any/path"));
+    }
+
+    /// 10,000 events' worth of one-path strings under a 60-character ASCII root lower-case nothing: the old loop
+    /// lower-cased a growing prefix once per character (60 times for each path).
+    #[test]
+    fn strip_root_lowercases_nothing_for_an_ascii_root() {
+        let root = "c:/users/someone/appdata/local/temp/sdc-inspect-abcdef0123456789";
+        assert!(root.len() > 60);
+        let path =
+            "C:\\Users\\Someone\\AppData\\Local\\Temp\\sdc-inspect-ABCDEF0123456789\\a\\Rock.dds";
+        LOWERINGS.with(|n| n.set(0));
+        for _ in 0..100 {
+            assert_eq!(strip_root(path, root).as_deref(), Some("a/Rock.dds"));
+        }
+        assert_eq!(LOWERINGS.with(std::cell::Cell::get), 0);
+        // A non-ASCII prefix still takes the general path (and is counted).
+        assert!(strip_root("C:/users/\u{130}x/a", "c:/users/i\u{307}x").is_some());
+        assert!(LOWERINGS.with(std::cell::Cell::get) > 0);
     }
 }
