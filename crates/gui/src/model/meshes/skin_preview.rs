@@ -26,7 +26,7 @@ pub enum SkinPick {
 /// The renderer key of a project pick: never a game path, so it cannot take the mod list copy's cache entry.
 pub const PROJECT_KEY: &str = "project:";
 
-/// Project DDS files listed at most; a longer list from `project_textures` means the walk was cut (Note IW6, R2).
+/// Project DDS files listed at most; a longer list from `project_textures` means the walk was cut (Note IW2).
 // shortcut: the walk stops after 20,001 names in directory order, and the list lists the first 20,000 of those sorted,
 // so which files a cut folder shows depends on the walk; upgrade by filtering during the walk if a project outgrows it.
 pub const PROJECT_LIMIT: usize = 20_000;
