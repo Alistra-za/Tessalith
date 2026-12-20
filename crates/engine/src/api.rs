@@ -2285,7 +2285,8 @@ pub(crate) struct Prepared {
     pub(crate) grouped: Arc<Vec<TextureSet>>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
-    /// Final membership, before the predicted packing suffixes.
+    /// Final membership, before the predicted packing suffixes. Sorted by key: `set_by_key` and the joins search it,
+    /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
@@ -6003,8 +6004,8 @@ mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
 
-    /// `explicit_shaders` as it was before the id index (every choice against every set), the reference of the parity
-    /// test.
+    /// The reference for `explicit_shaders`: each choice tested against each set by folded id, then by the
+    /// command line's bare-name tail.
     fn scanning_explicit_shaders(
         req: &BatchRequest,
         sets: &[TextureSet],
@@ -6092,7 +6093,6 @@ mod tests {
                 "{gui:?} {cli:?}"
             );
         }
-        // The cases above reach their answers: the command line's tail match and the later choice both took effect.
         let req = shader_req(&[("rock/a", Shader::Landscape)], &["set:a.shader=eye"]);
         let (out, stale) = explicit_shaders(&req, &sets);
         assert_eq!(out[&key("rock/a")], Shader::Eye);
@@ -6148,7 +6148,6 @@ mod tests {
         }
     }
 
-    /// Runs `check` on the maps of each of `sets`, a kept DDS member each, with `jobs` planned.
     fn kept_dds_maps<R>(
         sets: &[TextureSet],
         files: &[InputFile],

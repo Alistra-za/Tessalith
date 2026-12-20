@@ -15,13 +15,13 @@ pub enum Row {
     FillTargets,
     /// `pack::plan::plan_packing`: files examined while reading a recipe source's explicit read.
     PackImages,
-    /// `api::set_of`: set keys compared while finding a candidate's set.
+    /// `api::set_by_key`: set keys compared while finding a candidate's set.
     SetLookup,
     /// `api::join_members`: set keys compared while finding a join's host.
     JoinKeys,
     /// `api::map_members`: skipped-file records examined for a kept DDS.
     SkippedPaths,
-    /// `also::derive_sets`: job keys examined while grouping a PBR set's jobs.
+    /// `also::derive_sets`: jobs and skipped records indexed by set, and sets looked up.
     DerivedKeys,
 }
 
