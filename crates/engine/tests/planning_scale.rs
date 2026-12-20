@@ -3,7 +3,7 @@
 //! pins the answer the lookup gives (Notes HH1, DY).
 use engine::config::*;
 use engine::discover::{InputFile, InputKind};
-use engine::group::TextureSet;
+use engine::group::{join_detail_n, join_helpers, join_skin_wet, TextureSet};
 use engine::helper::plan::{plan_fills, AlphaFacts, FillPlan};
 use engine::helper::report::reports;
 use engine::helper::{FillJob, HelperRead, HelperRole};
@@ -384,4 +384,113 @@ fn edited_sets_come_back_sorted_by_key() {
     assert!(stale.is_empty(), "{stale:?}");
     let keys: Vec<&str> = sets.iter().map(|s| s.key.as_str()).collect();
     assert_eq!(keys, ["out/a/a", "out/a/b"]);
+}
+
+fn aliases() -> BTreeMap<String, String> {
+    BTreeMap::new()
+}
+
+/// Sets and files of `n` hosts `tNNNN`, each with a companion set `tNNNN_<tail>` holding one file `tNNNN<ext>.png`,
+/// in key order.
+fn host_pairs(n: usize, tail: &str, ext: &str) -> (Vec<TextureSet>, Vec<InputFile>) {
+    let mut files = vec![];
+    let mut sets = vec![];
+    for i in 0..n {
+        let host = format!("t{i:04}");
+        files.push(file("a", &format!("{host}.png")));
+        files.push(file("a", &format!("{host}{ext}.png")));
+        sets.push(set(&format!("a/{host}"), vec![2 * i], vec![]));
+        sets.push(set(&format!("a/{host}_{tail}"), vec![2 * i + 1], vec![]));
+    }
+    (sets, files)
+}
+
+/// What a join leaves: each set's key, members and suffixes, by key.
+fn shape(sets: &[TextureSet]) -> Vec<(String, Vec<usize>, Vec<String>)> {
+    let mut v: Vec<_> = sets
+        .iter()
+        .map(|s| {
+            (
+                s.key.clone(),
+                s.members.clone(),
+                s.suffixes.iter().cloned().collect(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+type Join = fn(&mut Vec<TextureSet>, &[InputFile], &BTreeMap<String, String>);
+
+/// The odd files (`tNNNN_mask.png`) are the hand-set helpers.
+fn helpers(sets: &mut Vec<TextureSet>, files: &[InputFile], a: &BTreeMap<String, String>) {
+    join_helpers(sets, files, a, |i| i % 2 == 1);
+}
+
+fn wet(sets: &mut Vec<TextureSet>, files: &[InputFile], a: &BTreeMap<String, String>) {
+    join_skin_wet(sets, files, a, |_| true);
+}
+
+fn detail_n(sets: &mut Vec<TextureSet>, files: &[InputFile], a: &BTreeMap<String, String>) {
+    join_detail_n(sets, files, a, |_| true);
+}
+
+/// Notes DY, R, GW1: each join moves the companion's file into its host, whatever order the sets come in; a
+/// companion with no host stays alone.
+#[test]
+fn joins_find_hosts_the_same_in_sorted_and_unsorted_sets() {
+    let cases: [(&str, &str, Join); 3] = [
+        ("mask", "_mask", helpers),
+        ("wet", "_wet", wet),
+        ("detail", "_detail_n", detail_n),
+    ];
+    for (tail, ext, join) in cases {
+        let (mut sets, mut files) = host_pairs(4, tail, ext);
+        // An orphan companion: no host `t9999` exists. Its index is even, so the helper join leaves it too.
+        files.push(file("a", &format!("t9999{ext}.png")));
+        sets.push(set(
+            &format!("a/t9999_{tail}"),
+            vec![files.len() - 1],
+            vec![],
+        ));
+        let mut sorted = sets.clone();
+        join(&mut sorted, &files, &aliases());
+        let mut reversed: Vec<TextureSet> = sets.into_iter().rev().collect();
+        join(&mut reversed, &files, &aliases());
+        assert_eq!(shape(&sorted), shape(&reversed), "{tail}");
+        let shaped = shape(&sorted);
+        let host = shaped.iter().find(|(k, ..)| k == "textures/a/t0002");
+        assert_eq!(host.map(|h| &h.1[..]), Some(&[4, 5][..]), "{tail}: joined");
+        let keys: Vec<&String> = shaped.iter().map(|(k, ..)| k).collect();
+        assert!(
+            keys.contains(&&format!("textures/a/t9999_{tail}")),
+            "{tail}: orphan stays"
+        );
+        assert!(
+            !keys.contains(&&format!("textures/a/t0002_{tail}")),
+            "{tail}: emptied set dropped"
+        );
+    }
+}
+
+#[test]
+fn a_large_batch_joins_without_scanning_the_sets_per_companion() {
+    let n = N - N / 6;
+    let cases: [(&str, &str, Join); 3] = [
+        ("mask", "_mask", helpers),
+        ("wet", "_wet", wet),
+        ("detail", "_detail_n", detail_n),
+    ];
+    for (tail, ext, join) in cases {
+        let (mut sets, files) = host_pairs(n, tail, ext);
+        visits::reset();
+        join(&mut sets, &files, &aliases());
+        assert_eq!(sets.len(), n, "{tail}: every companion joined its host");
+        let seen = visits::get(Row::JoinKeys);
+        assert!(
+            seen <= 40 * n as u64,
+            "{tail}: {seen} key comparisons for {n} companions"
+        );
+    }
 }
