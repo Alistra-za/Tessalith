@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 983" width="780" height="983" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 984" width="780" height="984" role="img" aria-labelledby="t d">
 <title id="t">Other formats: speed and PSNR against Tessalith's default</title>
-<desc id="d">Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Against the other encoders, Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, and its max setting gains 0.03 to 0.30 dB on BC3, BC4 and BC5 in 2.8 to 5.7 times the time (on BC1 max writes the default's bytes; BC6H max, added after these measurements, is not charted). texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's BC6H the fastest timed.</desc>
+<desc id="d">Back-to-back bar charts for BC1, BC3, BC4, BC5 and BC6H. Left bars show encode speed in seconds per megapixel on a log scale, shorter is faster. Right bars show each encoder's PSNR difference from Tessalith's default on that format's own images. Against the other encoders, Tessalith's default scores highest or level on every format; its BC1 fast setting scores 0.1 dB lower in about 55% of the time, and its max setting gains 0.03 to 0.44 dB on BC3, BC4, BC5 and BC6H in 2.8 to 19.8 times the time (on BC1 max writes the default's bytes). texconv is the fastest on BC3, BC4 and BC5, NVTT the slowest on BC4 and BC5, texconv's CPU path the slowest on BC6H, and Tessalith's default BC6H the fastest timed.</desc>
 <style>
 svg{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;
 --ink:#1f2328;--mute:#59636e;--grid:#d1d9e0;--bg:#ffffff;--c0:#2a78d6;--c1:#eb6834;--c2:#1baf7a;--c3:#6250d6;--c4:#e87ba4;}
@@ -17,7 +17,7 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 .mu{fill:var(--mute)}
 .df{fill:none;stroke:var(--ink);stroke-width:2}
 .f0{fill:var(--c0)}.f1{fill:var(--c1)}.f2{fill:var(--c2)}.f3{fill:var(--c3)}.f4{fill:var(--c4)}</style>
-<rect class="bg" width="780" height="983"/>
+<rect class="bg" width="780" height="984"/>
 <text x="10.0" y="20.0" class="t" text-anchor="start">Other formats: speed and PSNR against Tessalith's default</text>
 <text x="10.0" y="38.0" class="s" text-anchor="start">Left: s per megapixel, log scale (shorter = faster). Right: Δ dB against Tessalith's default (higher = better). Bold = default.</text>
 <rect x="10" y="48" width="14" height="10" class="f0"/>
@@ -33,28 +33,28 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="10.0" y="74.0" class="s" text-anchor="start">Each format is scored on its own images: compare bars within a format only.</text>
 <text x="290.0" y="94.0" class="b" text-anchor="end">Speed (s/Mpix, log scale)</text>
 <text x="510.0" y="94.0" class="b" text-anchor="start">Δ dB against Tessalith default</text>
-<path class="g" d="M290.0 100V917"/>
-<text x="290.0" y="932.0" class="m" text-anchor="middle">0.001</text>
-<path class="g" d="M234.2 100V917"/>
-<text x="234.2" y="932.0" class="m" text-anchor="middle">0.01</text>
-<path class="g" d="M178.3 100V917"/>
-<text x="178.3" y="932.0" class="m" text-anchor="middle">0.1</text>
-<path class="g" d="M122.5 100V917"/>
-<text x="122.5" y="932.0" class="m" text-anchor="middle">1</text>
-<path class="g" d="M66.6 100V917"/>
-<text x="66.6" y="932.0" class="m" text-anchor="middle">10</text>
-<path class="g" d="M543.5 100V917"/>
-<text x="543.5" y="932.0" class="m" text-anchor="middle">−5</text>
-<path class="g" d="M585.5 100V917"/>
-<text x="585.5" y="932.0" class="m" text-anchor="middle">−4</text>
-<path class="g" d="M627.4 100V917"/>
-<text x="627.4" y="932.0" class="m" text-anchor="middle">−3</text>
-<path class="g" d="M669.4 100V917"/>
-<text x="669.4" y="932.0" class="m" text-anchor="middle">−2</text>
-<path class="g" d="M711.3 100V917"/>
-<text x="711.3" y="932.0" class="m" text-anchor="middle">−1</text>
-<path class="z" d="M753.2 100V917"/>
-<text x="753.2" y="932.0" class="m" text-anchor="middle">0</text>
+<path class="g" d="M290.0 100V918"/>
+<text x="290.0" y="933.0" class="m" text-anchor="middle">0.001</text>
+<path class="g" d="M234.2 100V918"/>
+<text x="234.2" y="933.0" class="m" text-anchor="middle">0.01</text>
+<path class="g" d="M178.3 100V918"/>
+<text x="178.3" y="933.0" class="m" text-anchor="middle">0.1</text>
+<path class="g" d="M122.5 100V918"/>
+<text x="122.5" y="933.0" class="m" text-anchor="middle">1</text>
+<path class="g" d="M66.6 100V918"/>
+<text x="66.6" y="933.0" class="m" text-anchor="middle">10</text>
+<path class="g" d="M543.5 100V918"/>
+<text x="543.5" y="933.0" class="m" text-anchor="middle">−5</text>
+<path class="g" d="M585.5 100V918"/>
+<text x="585.5" y="933.0" class="m" text-anchor="middle">−4</text>
+<path class="g" d="M627.4 100V918"/>
+<text x="627.4" y="933.0" class="m" text-anchor="middle">−3</text>
+<path class="g" d="M669.4 100V918"/>
+<text x="669.4" y="933.0" class="m" text-anchor="middle">−2</text>
+<path class="g" d="M711.3 100V918"/>
+<text x="711.3" y="933.0" class="m" text-anchor="middle">−1</text>
+<path class="z" d="M753.2 100V918"/>
+<text x="753.2" y="933.0" class="m" text-anchor="middle">0</text>
 <text x="10.0" y="117.0" class="b" text-anchor="start">BC1 colour</text>
 <text x="88.0" y="117.0" class="s" text-anchor="start">RGB PSNR, 93 colour maps. Solid: NVIDIA decode; pale: AMD decode. max = default</text>
 <text x="302.0" y="145.0" class="b" text-anchor="start">Tessalith default</text>
@@ -141,89 +141,94 @@ text{fill:var(--ink);font-size:12px;paint-order:stroke;stroke:var(--bg);stroke-w
 <text x="627.9" y="507.0" class="s" text-anchor="end">−2.87</text>
 <text x="10.0" y="529.0" class="b" text-anchor="start">BC4 masks</text>
 <text x="81.0" y="529.0" class="s" text-anchor="start">PSNR, 93 single-channel masks</text>
-<text x="302.0" y="551.5" class="b" text-anchor="start">Tessalith default</text>
-<rect x="214.6" y="541.5" width="75.4" height="12" class="f0"/>
-<text x="209.6" y="551.5" class="s" text-anchor="end">0.022</text>
-<text x="758.2" y="553.5" class="s" text-anchor="start">0</text>
-<text x="302.0" y="570.5" class="" text-anchor="start">Tessalith max</text>
-<rect x="181.6" y="560.5" width="108.4" height="12" class="f0"/>
-<text x="176.6" y="570.5" class="s" text-anchor="end">0.087</text>
-<rect x="753.2" y="559.5" width="3.2" height="14" class="f0"/>
-<text x="748.2" y="572.5" class="s" text-anchor="end">+0.08</text>
-<text x="302.0" y="589.5" class="" text-anchor="start">Intel ISPC</text>
-<rect x="222.0" y="579.5" width="68.0" height="12" class="f1"/>
-<text x="217.0" y="589.5" class="s" text-anchor="end">0.017</text>
-<rect x="670.6" y="578.5" width="82.6" height="14" class="f1"/>
-<text x="665.6" y="591.5" class="s" text-anchor="end">−1.97</text>
-<text x="302.0" y="608.5" class="" text-anchor="start">NVTT 3 -highest</text>
-<rect x="149.9" y="598.5" width="140.1" height="12" class="f2"/>
-<text x="144.9" y="608.5" class="s" text-anchor="end">0.32</text>
-<rect x="749.9" y="597.5" width="3.4" height="14" class="f2"/>
-<text x="744.9" y="610.5" class="s" text-anchor="end">−0.08</text>
-<text x="302.0" y="627.5" class="" text-anchor="start">Compressonator</text>
-<rect x="206.3" y="617.5" width="83.7" height="12" class="f3"/>
-<text x="201.3" y="627.5" class="s" text-anchor="end">0.032</text>
-<rect x="734.4" y="616.5" width="18.9" height="14" class="f3"/>
-<text x="729.4" y="629.5" class="s" text-anchor="end">−0.45</text>
-<text x="302.0" y="646.5" class="" text-anchor="start">texconv (CPU)</text>
-<rect x="241.5" y="636.5" width="48.5" height="12" class="f4"/>
-<text x="236.5" y="646.5" class="s" text-anchor="end">0.0074</text>
-<rect x="658.0" y="635.5" width="95.2" height="14" class="f4"/>
-<text x="653.0" y="648.5" class="s" text-anchor="end">−2.27</text>
-<text x="10.0" y="669.0" class="b" text-anchor="start">BC5 normals</text>
-<text x="95.0" y="669.0" class="s" text-anchor="start">RG PSNR, 93 normal maps</text>
-<text x="302.0" y="691.5" class="b" text-anchor="start">Tessalith default</text>
-<rect x="202.7" y="681.5" width="87.3" height="12" class="f0"/>
-<text x="197.7" y="691.5" class="s" text-anchor="end">0.037</text>
-<text x="758.2" y="693.5" class="s" text-anchor="start">0</text>
-<text x="302.0" y="710.5" class="" text-anchor="start">Tessalith max</text>
-<rect x="159.7" y="700.5" width="130.3" height="12" class="f0"/>
-<text x="154.7" y="710.5" class="s" text-anchor="end">0.22</text>
-<rect x="753.2" y="699.5" width="3.1" height="14" class="f0"/>
-<text x="748.2" y="712.5" class="s" text-anchor="end">+0.07</text>
-<text x="302.0" y="729.5" class="" text-anchor="start">Intel ISPC</text>
-<rect x="197.7" y="719.5" width="92.3" height="12" class="f1"/>
-<text x="192.7" y="729.5" class="s" text-anchor="end">0.045</text>
-<rect x="676.1" y="718.5" width="77.2" height="14" class="f1"/>
-<text x="671.1" y="731.5" class="s" text-anchor="end">−1.84</text>
-<text x="302.0" y="748.5" class="" text-anchor="start">NVTT 3 -highest</text>
-<rect x="121.0" y="738.5" width="169.0" height="12" class="f2"/>
-<text x="116.0" y="748.5" class="s" text-anchor="end">1.1</text>
-<text x="748.2" y="750.5" class="s" text-anchor="end">0.00 (tie)</text>
-<text x="302.0" y="767.5" class="" text-anchor="start">Compressonator</text>
-<rect x="181.0" y="757.5" width="109.0" height="12" class="f3"/>
-<text x="176.0" y="767.5" class="s" text-anchor="end">0.089</text>
-<rect x="741.1" y="756.5" width="12.2" height="14" class="f3"/>
-<text x="736.1" y="769.5" class="s" text-anchor="end">−0.29</text>
-<text x="302.0" y="786.5" class="" text-anchor="start">texconv (CPU)</text>
-<rect x="222.3" y="776.5" width="67.7" height="12" class="f4"/>
-<text x="217.3" y="786.5" class="s" text-anchor="end">0.016</text>
-<rect x="684.0" y="775.5" width="69.2" height="14" class="f4"/>
-<text x="679.0" y="788.5" class="s" text-anchor="end">−1.65</text>
-<text x="10.0" y="809.0" class="b" text-anchor="start">BC6H HDR</text>
-<text x="74.0" y="809.0" class="s" text-anchor="start">multi-exposure PSNR, 18 HDR images. 3.2 build, no max row</text>
-<text x="302.0" y="831.5" class="b" text-anchor="start">Tessalith default</text>
-<rect x="193.0" y="821.5" width="97.0" height="12" class="f0"/>
-<text x="188.0" y="831.5" class="s" text-anchor="end">0.055</text>
-<text x="758.2" y="833.5" class="s" text-anchor="start">0</text>
-<text x="302.0" y="850.5" class="" text-anchor="start">Intel ISPC veryslow</text>
-<rect x="162.8" y="840.5" width="127.2" height="12" class="f1"/>
-<text x="157.8" y="850.5" class="s" text-anchor="end">0.19</text>
-<rect x="751.5" y="839.5" width="1.7" height="14" class="f1"/>
-<text x="746.5" y="852.5" class="s" text-anchor="end">−0.04</text>
-<text x="302.0" y="869.5" class="" text-anchor="start">NVTT 3 -production</text>
-<rect x="98.2" y="859.5" width="191.8" height="12" class="f2"/>
-<text x="93.2" y="869.5" class="s" text-anchor="end">2.7</text>
-<rect x="651.7" y="858.5" width="101.5" height="14" class="f2"/>
-<text x="646.7" y="871.5" class="s" text-anchor="end">−2.42</text>
-<text x="302.0" y="888.5" class="" text-anchor="start">Compressonator</text>
-<text x="285.0" y="888.5" class="s" text-anchor="end">not timed</text>
-<text x="748.2" y="890.5" class="s" text-anchor="end">not measured†</text>
-<text x="302.0" y="907.5" class="" text-anchor="start">texconv (CPU)</text>
-<rect x="65.0" y="897.5" width="225.0" height="12" class="f4"/>
-<text x="60.0" y="907.5" class="s" text-anchor="end">11</text>
-<rect x="719.7" y="896.5" width="33.5" height="14" class="f4"/>
-<text x="714.7" y="909.5" class="s" text-anchor="end">−0.80</text>
-<text x="10.0" y="957.0" class="s" text-anchor="start">Speed: one process per image, start-up subtracted. Method and tables: docs/research/encoder-benchmark.md.</text>
-<text x="10.0" y="973.0" class="s" text-anchor="start">† Compressonator's BC6H was scored on the original 4 HDR images only, 1.2 dB below ISPC there.</text>
+<text x="302.0" y="551.0" class="b" text-anchor="start">Tessalith default</text>
+<rect x="214.6" y="541.0" width="75.4" height="12" class="f0"/>
+<text x="209.6" y="551.0" class="s" text-anchor="end">0.022</text>
+<text x="758.2" y="553.0" class="s" text-anchor="start">0</text>
+<text x="302.0" y="569.0" class="" text-anchor="start">Tessalith max</text>
+<rect x="181.6" y="559.0" width="108.4" height="12" class="f0"/>
+<text x="176.6" y="569.0" class="s" text-anchor="end">0.087</text>
+<rect x="753.2" y="558.0" width="3.2" height="14" class="f0"/>
+<text x="748.2" y="571.0" class="s" text-anchor="end">+0.08</text>
+<text x="302.0" y="587.0" class="" text-anchor="start">Intel ISPC</text>
+<rect x="222.0" y="577.0" width="68.0" height="12" class="f1"/>
+<text x="217.0" y="587.0" class="s" text-anchor="end">0.017</text>
+<rect x="670.6" y="576.0" width="82.6" height="14" class="f1"/>
+<text x="665.6" y="589.0" class="s" text-anchor="end">−1.97</text>
+<text x="302.0" y="605.0" class="" text-anchor="start">NVTT 3 -highest</text>
+<rect x="149.9" y="595.0" width="140.1" height="12" class="f2"/>
+<text x="144.9" y="605.0" class="s" text-anchor="end">0.32</text>
+<rect x="749.9" y="594.0" width="3.4" height="14" class="f2"/>
+<text x="744.9" y="607.0" class="s" text-anchor="end">−0.08</text>
+<text x="302.0" y="623.0" class="" text-anchor="start">Compressonator</text>
+<rect x="206.3" y="613.0" width="83.7" height="12" class="f3"/>
+<text x="201.3" y="623.0" class="s" text-anchor="end">0.032</text>
+<rect x="734.4" y="612.0" width="18.9" height="14" class="f3"/>
+<text x="729.4" y="625.0" class="s" text-anchor="end">−0.45</text>
+<text x="302.0" y="641.0" class="" text-anchor="start">texconv (CPU)</text>
+<rect x="241.5" y="631.0" width="48.5" height="12" class="f4"/>
+<text x="236.5" y="641.0" class="s" text-anchor="end">0.0074</text>
+<rect x="658.0" y="630.0" width="95.2" height="14" class="f4"/>
+<text x="653.0" y="643.0" class="s" text-anchor="end">−2.27</text>
+<text x="10.0" y="663.0" class="b" text-anchor="start">BC5 normals</text>
+<text x="95.0" y="663.0" class="s" text-anchor="start">RG PSNR, 93 normal maps</text>
+<text x="302.0" y="685.0" class="b" text-anchor="start">Tessalith default</text>
+<rect x="202.7" y="675.0" width="87.3" height="12" class="f0"/>
+<text x="197.7" y="685.0" class="s" text-anchor="end">0.037</text>
+<text x="758.2" y="687.0" class="s" text-anchor="start">0</text>
+<text x="302.0" y="703.0" class="" text-anchor="start">Tessalith max</text>
+<rect x="159.7" y="693.0" width="130.3" height="12" class="f0"/>
+<text x="154.7" y="703.0" class="s" text-anchor="end">0.22</text>
+<rect x="753.2" y="692.0" width="3.1" height="14" class="f0"/>
+<text x="748.2" y="705.0" class="s" text-anchor="end">+0.07</text>
+<text x="302.0" y="721.0" class="" text-anchor="start">Intel ISPC</text>
+<rect x="197.7" y="711.0" width="92.3" height="12" class="f1"/>
+<text x="192.7" y="721.0" class="s" text-anchor="end">0.045</text>
+<rect x="676.1" y="710.0" width="77.2" height="14" class="f1"/>
+<text x="671.1" y="723.0" class="s" text-anchor="end">−1.84</text>
+<text x="302.0" y="739.0" class="" text-anchor="start">NVTT 3 -highest</text>
+<rect x="121.0" y="729.0" width="169.0" height="12" class="f2"/>
+<text x="116.0" y="739.0" class="s" text-anchor="end">1.1</text>
+<text x="748.2" y="741.0" class="s" text-anchor="end">0.00 (tie)</text>
+<text x="302.0" y="757.0" class="" text-anchor="start">Compressonator</text>
+<rect x="181.0" y="747.0" width="109.0" height="12" class="f3"/>
+<text x="176.0" y="757.0" class="s" text-anchor="end">0.089</text>
+<rect x="741.1" y="746.0" width="12.2" height="14" class="f3"/>
+<text x="736.1" y="759.0" class="s" text-anchor="end">−0.29</text>
+<text x="302.0" y="775.0" class="" text-anchor="start">texconv (CPU)</text>
+<rect x="222.3" y="765.0" width="67.7" height="12" class="f4"/>
+<text x="217.3" y="775.0" class="s" text-anchor="end">0.016</text>
+<rect x="684.0" y="764.0" width="69.2" height="14" class="f4"/>
+<text x="679.0" y="777.0" class="s" text-anchor="end">−1.65</text>
+<text x="10.0" y="797.0" class="b" text-anchor="start">BC6H HDR</text>
+<text x="74.0" y="797.0" class="s" text-anchor="start">multi-exposure PSNR, 18 HDR images</text>
+<text x="302.0" y="819.0" class="b" text-anchor="start">Tessalith default</text>
+<rect x="193.0" y="809.0" width="97.0" height="12" class="f0"/>
+<text x="188.0" y="819.0" class="s" text-anchor="end">0.055</text>
+<text x="758.2" y="821.0" class="s" text-anchor="start">0</text>
+<text x="302.0" y="837.0" class="" text-anchor="start">Tessalith max</text>
+<rect x="120.6" y="827.0" width="169.4" height="12" class="f0"/>
+<text x="115.6" y="837.0" class="s" text-anchor="end">1.1</text>
+<rect x="753.2" y="826.0" width="18.5" height="14" class="f0"/>
+<text x="748.2" y="839.0" class="s" text-anchor="end">+0.44</text>
+<text x="302.0" y="855.0" class="" text-anchor="start">Intel ISPC veryslow</text>
+<rect x="162.8" y="845.0" width="127.2" height="12" class="f1"/>
+<text x="157.8" y="855.0" class="s" text-anchor="end">0.19</text>
+<rect x="751.5" y="844.0" width="1.7" height="14" class="f1"/>
+<text x="746.5" y="857.0" class="s" text-anchor="end">−0.04</text>
+<text x="302.0" y="873.0" class="" text-anchor="start">NVTT 3 -production</text>
+<rect x="98.2" y="863.0" width="191.8" height="12" class="f2"/>
+<text x="93.2" y="873.0" class="s" text-anchor="end">2.7</text>
+<rect x="651.7" y="862.0" width="101.5" height="14" class="f2"/>
+<text x="646.7" y="875.0" class="s" text-anchor="end">−2.42</text>
+<text x="302.0" y="891.0" class="" text-anchor="start">Compressonator</text>
+<text x="285.0" y="891.0" class="s" text-anchor="end">not timed</text>
+<text x="748.2" y="893.0" class="s" text-anchor="end">not measured†</text>
+<text x="302.0" y="909.0" class="" text-anchor="start">texconv (CPU)</text>
+<rect x="65.0" y="899.0" width="225.0" height="12" class="f4"/>
+<text x="60.0" y="909.0" class="s" text-anchor="end">11</text>
+<rect x="719.7" y="898.0" width="33.5" height="14" class="f4"/>
+<text x="714.7" y="911.0" class="s" text-anchor="end">−0.80</text>
+<text x="10.0" y="958.0" class="s" text-anchor="start">Speed: one process per image, start-up subtracted. Method and tables: docs/research/encoder-benchmark.md.</text>
+<text x="10.0" y="974.0" class="s" text-anchor="start">† Compressonator's BC6H was scored on the original 4 HDR images only, 1.2 dB below ISPC there.</text>
 </svg>

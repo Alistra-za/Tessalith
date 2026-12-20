@@ -77,8 +77,8 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# No LTO here, so local release builds stay quick. The GitHub release workflow turns on fat LTO and one codegen unit
+# through CARGO_PROFILE_RELEASE_* (.github/workflows/release.yml).
 
 # Engine profiling with samply (spec 7.1): release code plus line tables, symbols kept.
 [profile.profiling]

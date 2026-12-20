@@ -2739,8 +2739,8 @@ fn small_and_sparse_bands_match_rust() {
     }
 }
 
-/// Every item mask the probe hook can send, the four of production among them, on both routes, with every block
-/// re-picking and with none.
+/// All meaningful item combinations (the four of production among them) plus selected ignored-bit combinations (0x04,
+/// 0x20 on top of them), on both routes, with every block re-picking and with none.
 #[test]
 fn every_mask_matches_rust() {
     let blocks: Vec<_> = (0..4)
@@ -2751,8 +2751,15 @@ fn every_mask_matches_rust() {
     for b in &blocks[..4] {
         assert_ne!(expected_block(b, Route::Value, 0.0, 0x10, false).0, b.base);
     }
+    // A joint search alone moves a mover, so an ignored bit that reads as 0x08 shows under 0x14 with the re-pick skipped.
+    assert!(blocks[..4]
+        .iter()
+        .any(|b| expected_block(b, Route::Value, 0.0, 0x08, true).0 != b.base));
     for route in [Route::Value, Route::Peak] {
-        for items in [0x00, 0x02, 0x08, 0x0a, 0x10, 0x12, 0x18, 0x1a, 0xff] {
+        for items in [
+            0x00, 0x02, 0x08, 0x0a, 0x10, 0x12, 0x18, 0x1a, 0xff, 0x04, 0x06, 0x0c, 0x14, 0x1c,
+            0x1e, 0x20, 0x34,
+        ] {
             for skip in [false, true] {
                 let no_repick = vec![skip; blocks.len()];
                 check_one_band("mask", &blocks, &no_repick, route, items);
@@ -3338,7 +3345,7 @@ fn a_short_tone_table_is_refused() {
     refuse_peak(&rgba, &tone_table()[..BC6H_TONE_ROWS - 1], &[0], &[true]);
 }
 
-/// The 624 squared tone differences of one texel, exposures outer and channels inner (`Hdr::texel`'s order).
+/// The 39 squared tone differences of one texel (624 per block), exposures outer and channels inner (`Hdr::texel`'s order).
 fn texel_terms(s: &Rgb, d: &Rgb) -> [f64; 39] {
     let tones = tone_table();
     let mut terms = [0.0; 39];
@@ -3466,7 +3473,7 @@ fn order_sensitive_blocks(count: usize, salt: u64) -> Vec<Block> {
                 *half = h as u16;
             }
         }
-        // A bright texel puts texels into the guard mask, so the floors are sums of two luminances.
+        // A bright texel puts texels into the guard mask, so the floors are the lesser of two luminances.
         if i % 2 == 0 {
             src[(i / 2 + 5) % 16] = [0x5a00 + (next() % 0x100) as u16, 0x5900, 0x5b00];
         }
@@ -3570,15 +3577,14 @@ fn the_base_error_is_summed_in_rusts_order() {
                     );
                     let mut now = [0; 16];
                     now.copy_from_slice(&out[16 * k..16 * k + 16]);
-                    if now != chunk[k].base {
-                        written += 1;
-                        let dec = decode_block(&now).unwrap();
-                        assert_eq!(
-                            e.state,
-                            hdr_error(&chunk[k].src, &dec).to_bits(),
-                            "{target:?} items {items:#x} block {at}: the state's error"
-                        );
-                    }
+                    written += usize::from(now != chunk[k].base);
+                    // An unchanged block keeps its base, and its state still holds that base's error.
+                    let dec = decode_block(&now).unwrap();
+                    assert_eq!(
+                        e.state,
+                        hdr_error(&chunk[k].src, &dec).to_bits(),
+                        "{target:?} items {items:#x} block {at}: the state's error"
+                    );
                 }
             }
             println!(
