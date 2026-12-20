@@ -328,6 +328,39 @@ fn reencode_into_its_own_folder_is_a_failed_row() {
     );
 }
 
+/// The enabled button's accessible description carries the quality warning, and the same-file warning when the output
+/// would land on the source: a screen reader gets what the hover shows (rule 3.3).
+#[test]
+fn the_reencode_button_describes_both_warnings_to_a_screen_reader() {
+    let quality = "Block-compressed files lose some quality.";
+    let same = "It cannot be written into the folder it comes from.";
+    let description = |h: &mut Harness<'static, AppModel>| {
+        h.run();
+        h.get_by_label(REENCODE)
+            .accesskit_node()
+            .description()
+            .unwrap_or_default()
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let apart = description(&mut h);
+    assert!(apart.contains(quality), "{apart}");
+    assert!(!apart.contains(same), "{apart}");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    let root = m.root.clone().unwrap();
+    choose_export(&mut m, root);
+    m.select_item("a.dds");
+    let mut h = harness(m);
+    let together = description(&mut h);
+    assert!(
+        together.contains(quality) && together.contains(same),
+        "{together}"
+    );
+}
 /// Note HQ6 (fix round 1): with the export folder above the opened `textures` folder, the output root is the opened
 /// folder (HQ5), so the panel's "into the folder it comes from" check joins the job key there, not to the export
 /// folder.

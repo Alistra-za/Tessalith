@@ -977,7 +977,7 @@ fn a_settled_textures_frame_makes_no_pass_over_the_items() {
 }
 
 /// H15 (Note PJ3): the panel of a skipped DDS reads the re-encode blocker for the items revision and checks whether the
-/// output would be the source (three canonicalizations) only while the button is hovered, not on every frame.
+/// output would be the source (three canonicalizations) at most once a second, not on every frame.
 #[test]
 fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1004,7 +1004,9 @@ fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
     let same_file = sdc_gui::ui::settings_panel::same_file_calls() - same_file;
     eprintln!("5 settled frames of a skipped DDS panel: {visits} items visited, {same_file} same-file checks");
     assert_eq!(visits, 0, "the blocker was searched for again");
-    assert_eq!(same_file, 0, "the same-file check ran without a hover");
+    // The button's accessible description needs the answer, so it is kept for a second: 2 checks in these 5 frames, 5 with
+    // no cache.
+    assert!(same_file <= 2, "{same_file} same-file checks in 5 frames");
 }
 
 /// H20 (Note PJ3): Review draws the JSON files it lists from the cached lines themselves, on every frame, not from a

@@ -2766,17 +2766,13 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     "Already a DDS file: it is left as it is and not written to the export.",
                 );
                 // Note FI3: the S6 `reencode` selector from a button, not a hand edit.
-                // The same-file check reads the file system, so only a hover makes it.
+                let mut hover = String::from("Decode it and encode it again with this project's settings. Block-compressed files lose some quality.");
+                if writes_into_source(ui.ctx(), model, key, &job_key) {
+                    hover.push_str(" It cannot be written into the folder it comes from.");
+                }
                 let r = ui
                     .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
-                    .on_hover_ui(|ui| {
-                        let mut hover = String::from("Decode it and encode it again with this project's settings. Block-compressed files lose some quality.");
-                        if writes_into_source(model, key, &job_key) {
-                            hover.push_str(" It cannot be written into the folder it comes from.");
-                        }
-                        ui.label(hover);
-                    });
-                let r = match &reencode_off {
+                    .on_hover_text(hover);                let r = match &reencode_off {
                     Some(why) => super::disabled_reason(r, why),
                     None => r,
                 };
@@ -3082,16 +3078,29 @@ pub fn same_file_calls() -> u64 {
     SAME_FILE_CALLS.get()
 }
 
-/// Whether re-encoding DDS `key` would write over its own source (Note FI3): the output path is the input's file.
-fn writes_into_source(model: &AppModel, key: &str, job_key: &str) -> bool {
+/// How long a same-file answer is reused: the hover text is presentation only, the re-encode checks the paths itself.
+const SAME_FILE_TTL: f64 = 1.0;
+
+/// Whether re-encoding DDS `key` would write over its own source (Note FI3): the output path is the input's file. The
+/// check reads the file system, and the button's accessible description needs it on every frame, so it is kept for
+/// `SAME_FILE_TTL` per (key, job key).
+fn writes_into_source(ctx: &egui::Context, model: &AppModel, key: &str, job_key: &str) -> bool {
+    let id = egui::Id::unique(("reencode-same-file", key, job_key));
+    let now = ctx.input(|i| i.time);
+    if let Some((at, same)) = ctx.data(|d| d.get_temp::<(f64, bool)>(id)) {
+        if now - at < SAME_FILE_TTL {
+            return same;
+        }
+    }
     #[cfg(feature = "test-hooks")]
     SAME_FILE_CALLS.set(SAME_FILE_CALLS.get() + 1);
-    engine::dds::same_file(
+    let same = engine::dds::same_file(
         &model.item(key).map(|i| i.input.clone()).unwrap_or_default(),
         &model.sets_root().join(job_key),
-    )
+    );
+    ctx.data_mut(|d| d.insert_temp(id, (now, same)));
+    same
 }
-
 /// `AppModel::reencode_blocker`, kept for the items revision: it scans every item and the panel asks each frame.
 fn cached_blocker(ctx: &egui::Context, model: &AppModel, key: &str) -> Option<String> {
     let id = egui::Id::unique(("reencode-blocker", key));
