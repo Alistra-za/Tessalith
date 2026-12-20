@@ -733,6 +733,46 @@ fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::
     support::textures_fixture(dir, &refs, &toml)
 }
 
+/// H08 (Note PJ3): the Slot commands dialog describes the eight slots of the set it has found, not of the set it looks
+/// up again by name eight times, each lookup folding ids across the list.
+#[test]
+fn slot_commands_describe_the_slots_of_the_view_they_found() {
+    use sdc_gui::model::sets::{slot_gives, slot_gives_of, views};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = support::many_sets(tmp.path(), BULK_SETS);
+    let all = views(&m);
+    let last = all.last().expect("the last set");
+    let (by_name, before, _) = counted(|| {
+        (1..=8u8)
+            .map(|n| slot_gives(&m, &last.id, n))
+            .collect::<Vec<_>>()
+    });
+    let (by_view, calls, _) = counted(|| {
+        (1..=8u8)
+            .map(|n| slot_gives_of(&m, last, n))
+            .collect::<Vec<_>>()
+    });
+    eprintln!(
+        "eight slots of the last of {BULK_SETS} sets: by name {before} calls, by view {calls}"
+    );
+    assert_eq!(by_name, by_view);
+    assert!(
+        by_view.iter().any(|g| g != "nothing"),
+        "every slot is empty, so the text would not show a file name"
+    );
+    assert!(
+        before > 10_000,
+        "the lookup no longer costs, so this measures nothing"
+    );
+    assert!(
+        calls <= SLOT_GIVES_CALLS,
+        "{calls} calls, budget {SLOT_GIVES_CALLS}"
+    );
+}
+// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), 48011 by name. One more for margin.
+const SLOT_GIVES_CALLS: u64 = 12;
+
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 

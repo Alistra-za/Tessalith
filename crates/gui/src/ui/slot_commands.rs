@@ -3,7 +3,7 @@
 use super::dialogs::{dialog, Role};
 use crate::look::Combo036 as _;
 use crate::model::bulk::MenuAction;
-use crate::model::sets::{slot_gives, slot_name, views, SlotCommand, SLOT_LOCKED};
+use crate::model::sets::{slot_gives_of, slot_name, views, SlotCommand, SLOT_LOCKED};
 use crate::model::AppModel;
 use eframe::egui;
 use engine::sets::same_id;
@@ -38,7 +38,9 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
     let off = model.sets_read_only_reason();
     let editable = off.is_none();
     let why = off.unwrap_or_default();
-    let given: Vec<String> = (1..=8u8).map(|n| slot_gives(model, &set, n)).collect();
+    let given: Vec<String> = (1..=8u8)
+        .map(|n| view.map_or_else(String::new, |v| slot_gives_of(model, v, n)))
+        .collect();
     let mut apply: Vec<(u8, SlotCommand)> = vec![];
     let mut lock: Vec<(u8, bool)> = vec![];
     let title = format!("Slot commands: {set}");

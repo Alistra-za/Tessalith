@@ -3188,6 +3188,11 @@ pub fn slot_gives(m: &AppModel, set: &str, n: u8) -> String {
     let Some(v) = views.iter().find(|v| same_id(&v.id, set)) else {
         return String::new();
     };
+    slot_gives_of(m, v, n)
+}
+
+/// `slot_gives` for the set's view `v`, for a caller that has found it already.
+pub fn slot_gives_of(m: &AppModel, v: &SetView, n: u8) -> String {
     let names: Vec<String> = SlotKind::ALL
         .iter()
         .filter(|s| s.slot_number() == Some(n))
