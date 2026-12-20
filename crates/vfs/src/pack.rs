@@ -705,7 +705,6 @@ pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
         _ => (n, if bare == SizeUnit::GiB { 30 } else { 0 }, false),
     };
     // `end` follows an ASCII suffix or is `n`, so it is a char boundary; Unicode spaces (NBSP) before the suffix pass.
-    // `end` follows an ASCII suffix or is `n`, so it is a char boundary; Unicode spaces (NBSP) before the suffix pass.
     let num = s.trim()[..end].trim_end().as_bytes();
     let (negative, num) = match num {
         [b'-', rest @ ..] => (true, rest),
