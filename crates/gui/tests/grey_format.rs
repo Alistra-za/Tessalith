@@ -134,6 +134,20 @@ fn the_bulk_format_row_names_a_current_format_it_does_not_offer() {
         .map(|n| n.accesskit_node().value().unwrap_or_default().to_string())
         .collect();
     assert_eq!(shown, ["BC7"]);
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    let list: Vec<String> = h
+        .query_all_by_label_contains(" bpp")
+        .map(|n| n.accesskit_node().label().unwrap().to_string())
+        .collect();
+    assert!(
+        list.iter().any(|l| l.starts_with("BC4")) && list.iter().any(|l| l.starts_with("R8")),
+        "the open list offers the grey formats: {list:?}"
+    );
+    assert!(
+        !list.iter().any(|l| l.starts_with("BC7")),
+        "the open list leaves the current BC7 out: {list:?}"
+    );
 }
 
 /// Both `[files]` and the type's layer give `body_sk.png` BC7, so its cleanup takes two rounds: clear, then pin.
