@@ -1718,3 +1718,35 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
 // ids folded across the entries for every set. Each is the measured count times 1.10, rounded up to three figures.
 const SET_COUNTS_CALLS: u64 = 11_600;
 const NO_JSON_LIST_CALLS: u64 = 11_600;
+
+/// No-set keys in the no-set test (the sweep's case: a hundred names).
+const NO_SET_KEYS: usize = 100;
+
+/// H06 (Note PM1): `is_no_set`, asked for every item a frame draws, folds the item's path once and looks it up among the
+/// folded no-set keys, instead of folding every key for every item. Twenty items that match no key.
+#[test]
+fn is_no_set_folds_the_item_once_not_every_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::opened(tmp.path());
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for i in 0..NO_SET_KEYS {
+        doc.set_no_set(&format!("Elsewhere/Skip{i:03}.png"), true);
+    }
+    assert!(
+        m.is_no_set("elsewhere/skip007.png"),
+        "a listed key is in no set"
+    );
+    let items: Vec<String> = (0..20).map(|i| format!("folder/x{i}.png")).collect();
+    let (hits, calls, _) = counted(|| items.iter().filter(|k| m.is_no_set(k)).count());
+    eprintln!(
+        "is_no_set over {} items and {NO_SET_KEYS} keys: {calls} allocation calls",
+        items.len()
+    );
+    assert_eq!(hits, 0);
+    assert!(
+        calls <= 4 * items.len() as u64,
+        "{calls} allocation calls for {} items: a key is folded for each item",
+        items.len()
+    );
+}

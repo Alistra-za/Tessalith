@@ -3374,15 +3374,36 @@ fn hand_over(s: &mut SetsDoc, h: &Handoff) {
     s.retarget_slot_borrows(&h.lender, h.slot, &h.heir);
 }
 
+/// The two forms a `[files]`-style key is compared with (Note N2): `rel` lower-cased, and that without the last
+/// extension of its file name when a stem is left. `engine::overrides::KeyForms` keeps its fields private, so this
+/// repeats it; `is_no_set_agrees_with_the_engine_rule` holds the two together.
+fn key_forms(rel: &str) -> (String, Option<String>) {
+    let full = rel.to_lowercase();
+    let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => Some(if dir.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{dir}/{stem}")
+        }),
+        _ => None,
+    };
+    (full, stem)
+}
+
 impl AppModel {
     /// Note HF1: the texture `item_key` is in no set (`[project] no_set`): not on a card, written nowhere, its
     /// warnings and questions counted by nothing.
     pub fn is_no_set(&self, item_key: &str) -> bool {
-        self.sets_doc.as_ref().is_some_and(|d| {
-            d.no_set_keys()
-                .iter()
-                .any(|k| engine::sets::no_set_names(k, item_key))
-        })
+        let Some(d) = &self.sets_doc else {
+            return false;
+        };
+        let keys = d.no_set_lowered();
+        if keys.is_empty() {
+            return false;
+        }
+        let (full, stem) = key_forms(item_key);
+        keys.contains(&full) || stem.is_some_and(|s| keys.contains(&s))
     }
 
     /// The plan's set keys whose files are all in no set, per view key.
