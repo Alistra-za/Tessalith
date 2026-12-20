@@ -760,7 +760,12 @@ fn two_interleaved_files_keep_their_glob_folds() {
             assert!(subtype_override(&ctx, &a).is_none() && subtype_override(&ctx, &b).is_none());
         };
         pair();
-        counted_here(|| (0..100).for_each(|_| pair())).1 / 100
+        let probes = engine::visits::get(engine::visits::Row::GlobProbes);
+        let calls = counted_here(|| (0..100).for_each(|_| pair())).1 / 100;
+        // Warm, each of the two inputs' match attempts probes the compiled-glob cache once per glob.
+        let probes = engine::visits::get(engine::visits::Row::GlobProbes) - probes;
+        assert_eq!(probes, 100 * 2 * n as u64, "glob cache probes");
+        calls
     };
     let (one, twenty) = (per_pair(1), per_pair(20));
     eprintln!(

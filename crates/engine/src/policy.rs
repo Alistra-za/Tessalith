@@ -199,9 +199,11 @@ fn glob_match_input(glob: &str, input: &InputFile) -> bool {
             })
         };
         GLOBS.with_borrow_mut(|c| {
+            visit!(GlobProbes, 1);
             if let Some(m) = c.get(glob) {
                 return test(m);
             }
+            visit!(GlobProbes, 1);
             test(
                 c.entry(glob.to_owned())
                     .or_insert_with(|| compile_glob(glob).ok()),
