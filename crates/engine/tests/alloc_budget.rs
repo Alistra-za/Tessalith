@@ -101,8 +101,11 @@ const PATCH_CALLS: u64 = 20_000;
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
 // Measured 2026-12-20 on the helper selector test (8 overrides), with E-H21: 4 calls a file; 13 before E-H18 (7 with E-H18, before the glob fold of E-H21). 4 * 1.10 = 5.
 const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 5;
-// Measured 2026-12-20 on the config-tables test, with E-H21: 206 calls a file (212 with E-H19 alone); 286 before E-H19. 206 * 1.10 = 227.
-const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 227;
+// Measured 2026-12-20 on the config-tables test: 245 calls a file with its large project config (191 without one). 245 * 1.10 = 270.
+const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 270;
+// Measured 2026-12-20 on the same test: the config's two tables add 54 calls to a layering; cloning them adds 86.
+// 54 * 1.10 = 59.
+const CONFIG_LAYER_CALLS: (u64, u64) = (45, 59);
 // Measured 2026-12-20 on the glob-rules test: 0 extra calls a file for 20 rules (194 a file with or without them; the
 // preset's own glob rules fold the file); 60 extra before E-H21 (3 a rule). The ceiling is left loose enough for noise.
 const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
@@ -619,20 +622,19 @@ fn a_profile_layering_ranks_the_overrides_once() {
     assert_eq!(lists, 1);
 }
 
-/// A profile layering reads the preset chain's and the configs' tables by reference: the clones of their JSON values
-/// are the bulk of its allocations (hot-path sweep E-H19). The project config has a defaults table and a sub-type table.
+/// A profile layering reads the preset chain's tables and the config's tables by reference: cloning them was the bulk
+/// of its allocations (hot-path sweep E-H19). The project config is large enough that cloning its two tables alone
+/// shows: its layering costs a bounded number of calls more than the same file without a config.
 #[test]
 fn a_profile_layering_does_not_clone_the_config_tables() {
     use engine::policy::{layered_profile, FileFacts};
     let _x = exclusive();
-    let (reg, overrides, input) = policy_ctx_fixture("format", "bc1", 1);
+    let (reg, _, input) = policy_ctx_fixture("format", "bc1", 1);
     let project: engine::presets::ConfigFile = toml::from_str(
-        "[defaults]\nformat = \"bc1\"\n[defaults.mips]\nlevels = 3\nfilter = \"tent\"\n[subtypes.diffuse.mips]\nlevels = 2\n[subtypes.diffuse.alpha]\npolicy = \"remove\"\n",
+        "[defaults]\nformat = \"bc1\"\nresize_floor = 256\n[defaults.mips]\nlevels = 3\nfilter = \"tent\"\nanti_ringing = true\nkaiser_width = 3\nbake_clamp = 0.25\n[defaults.alpha]\nthreshold = 100\nexact_opaque = true\n[defaults.encoder]\neffort = \"default\"\n[subtypes.diffuse]\nresize_floor = 128\n[subtypes.diffuse.mips]\nlevels = 2\nanti_ringing = false\nkaiser_width = 4\n[subtypes.diffuse.alpha]\npolicy = \"remove\"\nthreshold = 90\n",
     )
     .unwrap();
     let allow = std::collections::BTreeSet::new();
-    let ctx = policy_ctx(&reg, &[], Some(&project), &allow);
-    drop(overrides);
     let (info, analysis, set) = facts_parts();
     let facts = FileFacts {
         input: &input,
@@ -643,23 +645,33 @@ fn a_profile_layering_does_not_clone_the_config_tables() {
         info: &info,
     };
     const FILES: u64 = 100;
-    let (mut levels, calls, _) = counted_here(|| {
-        let mut levels = None;
-        for _ in 0..FILES {
-            let (p, _) = layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
-            levels = Some(p.mips.levels);
-        }
-        levels
-    });
-    assert_eq!(levels.take(), Some(engine::config::MipLevels::Count(2)));
-    let per = calls / FILES;
-    eprintln!("layered_profile of one diffuse file: {per} allocation calls");
+    let per_file = |config: Option<&engine::presets::ConfigFile>| {
+        let ctx = policy_ctx(&reg, &[], config, &allow);
+        let (levels, calls, _) = counted_here(|| {
+            let mut levels = None;
+            for _ in 0..FILES {
+                let (p, _) =
+                    layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+                levels = Some(p.mips.levels);
+            }
+            levels
+        });
+        (levels, calls / FILES)
+    };
+    let (_, bare) = per_file(None);
+    let (levels, with) = per_file(Some(&project));
+    assert_eq!(levels, Some(engine::config::MipLevels::Count(2)));
+    eprintln!("layered_profile of one diffuse file: {bare} allocation calls without a config, {with} with");
     assert!(
-        (190..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&per),
-        "{per} allocation calls a file"
+        (230..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&with),
+        "{with} allocation calls a file"
+    );
+    assert!(
+        (CONFIG_LAYER_CALLS.0..=CONFIG_LAYER_CALLS.1).contains(&(with - bare)),
+        "{} allocation calls for the config's layers",
+        with - bare
     );
 }
-
 /// A file's glob rules share one fold of its paths, not one each (hot-path sweep E-H21). Over 100 distinct files, twenty
 /// rules whose globs miss cost each file the fold (a few calls), not three calls a rule; the same file again costs
 /// nothing.
