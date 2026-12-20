@@ -4,8 +4,9 @@
     reason = "not every test binary that includes this file uses every helper"
 )]
 use render3d::device::Gpu;
-use render3d::Renderer;
+use render3d::{ParsedNif, ParsedShape, Renderer};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// The stand-in hooks of Task 8b: opaque permutations compile, pixels = 0.25·diffuse + EmitColor (+ green when
 /// PBRFlags ≠ 0), no lighting.
@@ -16,6 +17,46 @@ pub fn standin_root() -> PathBuf {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/standin"
     ))
+}
+
+/// One shader cache for the tests that only draw, so the bundled CS compiles once per machine rather than once
+/// per test: a folder under the target's test scratch, one per test binary, kept between runs (the cache writes
+/// atomically and keys its entries). A test that needs a cold cache (a `Pending` compile, a cache count) makes its
+/// own tempdir.
+pub fn shared_cache() -> &'static Path {
+    static CACHE: OnceLock<PathBuf> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap();
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("shader-cache")
+            .join(exe.file_stem().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+}
+
+/// The bundled CS on WARP with `shapes` loaded, forward or deferred, maps at 512 / 256.
+pub fn bundled(cache: &Path, deferred: bool, shapes: Vec<ParsedShape>) -> Renderer {
+    let mut r = Renderer::with_gpu_source(
+        Gpu::new_warp().unwrap(),
+        render3d::ShaderSource::Bundled,
+        cache.to_path_buf(),
+    )
+    .unwrap();
+    r.set_deferred(deferred).unwrap();
+    r.set_shadow_sizes(512, 256);
+    let rep = r.load_parsed(
+        &ParsedNif {
+            shapes,
+            ..Default::default()
+        },
+        &|_| None,
+    );
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
+    );
+    r
 }
 
 pub fn fixture(name: &str) -> Vec<u8> {

@@ -8,8 +8,8 @@ use render3d::compile::{CbLayout, CbVar, VarKind};
 use render3d::cs_settings::{feature_data, CsSettings};
 use render3d::material::{write_material, Bound};
 use render3d::scene::{
-    rows, write_static, Camera, LightValues, Scene, SceneFields, View, ViewValues, FEATURE_FLOATS,
-    FEATURE_UINTS, LIGHT_NAMES, VIEW_NAMES,
+    rows, write_static, Camera, LightValues, PointLight, PointValues, Scene, SceneFields, View,
+    ViewValues, FEATURE_FLOATS, FEATURE_UINTS, LIGHT_NAMES, POINT_NAMES, VIEW_NAMES,
 };
 use render3d::{Renderer, ShapeId};
 
@@ -54,6 +54,7 @@ fn all_names() -> Vec<String> {
         VIEW_NAMES
             .iter()
             .chain(LIGHT_NAMES.iter())
+            .chain(POINT_NAMES.iter())
             .chain(STATIC_NAMES)
             .chain(MATERIAL_NAMES)
             .map(|s| s.to_string()),
@@ -106,6 +107,8 @@ fn resolved_fields_write_same_bytes_as_by_name() {
     let mut scene = Scene::neutral();
     scene.dir_light.direction = [0.3, -0.2, 0.93];
     scene.time = 2.5;
+    scene.point_light = PointLight::around(([1.0, 2.0, 3.0], 20.0), 1.5, 2.0);
+    scene.shadows = true;
     let view = View::new(
         &Camera::Orbit {
             target: [1.0, 2.0, 3.0],
@@ -131,12 +134,13 @@ fn resolved_fields_write_same_bytes_as_by_name() {
     for l in [layout(&names, 400), layout(&ns, 32)] {
         let mut by_name = CbWriter::new(&l);
         write_material(&mut by_name, &m, &bound, true, None, false);
-        scene.write(&mut by_name, &view, &model, &fv);
+        let accepted = scene.write(&mut by_name, &view, &model, &fv);
         let mut resolved = CbWriter::new(&l);
         write_material(&mut resolved, &m, &bound, true, None, false);
         write_static(&mut resolved, &fv);
         let f = SceneFields::resolve(&resolved);
         assert!(f.write_lights(&mut resolved, &LightValues::new(&scene)));
+        assert!(f.write_point(&mut resolved, &PointValues::new(&scene, &view)));
         assert!(f.write_view(
             &mut resolved,
             &ViewValues::new(&view),
@@ -148,6 +152,19 @@ fn resolved_fields_write_same_bytes_as_by_name() {
             "layout {:?}…",
             &l.vars[..2]
         );
+        // The names `write` reports: the camera, light and static fields this layout has (no point or material
+        // field), in no fixed order.
+        let mut want: Vec<&str> = ["World", "PreviousWorld"]
+            .into_iter()
+            .chain(VIEW_NAMES)
+            .chain(LIGHT_NAMES)
+            .chain(STATIC_NAMES.iter().copied())
+            .filter(|n| by_name.has(n))
+            .collect();
+        want.sort_unstable();
+        let mut got = accepted;
+        got.sort_unstable();
+        assert_eq!(got, want, "accepted names, layout {:?}…", &l.vars[..2]);
     }
 }
 
