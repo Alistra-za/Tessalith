@@ -2870,7 +2870,7 @@ impl NifEdit {
             && !matches!(ops.first(), Some(Op::SplitAlpha { .. }));
         self.drag = merge.clone().map(|k| (k, n + usize::from(lead)));
         let label = ops.first().map(op_name).unwrap_or_default();
-        self.history.record(self.doc.to_text(), &label, merge);
+        self.history.record(|| self.doc.to_text(), &label, merge);
         let mut old: Vec<DocOp> = match same_drag {
             true => self.doc.ops.split_off(self.doc.ops.len() - tail),
             false => vec![],
@@ -2966,7 +2966,7 @@ impl NifEdit {
         }
         self.drag = None;
         let label = format!("Revert: {}", op_name(&self.doc.ops[i].op));
-        self.history.record(self.doc.to_text(), &label, None);
+        self.history.record(|| self.doc.to_text(), &label, None);
         self.doc.ops.remove(i);
         self.reapply();
         self.ops_changed(true);
@@ -2982,7 +2982,8 @@ impl NifEdit {
             }
         };
         self.drag = None;
-        self.history.record(self.doc.to_text(), "Keep mine", None);
+        self.history
+            .record(|| self.doc.to_text(), "Keep mine", None);
         for (d, op) in self.doc.ops.iter_mut().zip(ops) {
             d.op = op;
         }
@@ -3000,8 +3001,8 @@ impl NifEdit {
     fn preview_nif(&self) -> ParsedNif {
         let mut p = (*self.parsed).clone();
         if let Some(rows) = &self.in_game {
-            for s in &mut p.shapes {
-                if let Some((_, m, _)) = rows.iter().find(|(id, _, _)| *id == s.id) {
+            for (i, s) in p.shapes.iter_mut().enumerate() {
+                if let Some((_, m, _)) = row_of(rows, i, s.id, |r| r.0) {
                     s.material = m.clone();
                 }
             }
@@ -3111,8 +3112,8 @@ impl NifEdit {
         rows: &[(ShapeId, MaterialState, Vec<String>)],
     ) -> Vec<String> {
         let (mut replaced, mut kept) = (BTreeSet::new(), BTreeSet::new());
-        for s in &self.parsed.shapes {
-            let sim = rows.iter().find(|(id, ..)| *id == s.id).map(|(_, m, _)| m);
+        for (i, s) in self.parsed.shapes.iter().enumerate() {
+            let sim = row_of(rows, i, s.id, |r| r.0).map(|(_, m, _)| m);
             for (i, t) in s.material.slots.iter().enumerate() {
                 if t.norm.is_empty() {
                     continue;
@@ -3192,26 +3193,27 @@ impl NifEdit {
                 span / freq.abs()
             }
         };
-        let ends: Vec<f32> = match self.playing {
+        // f32::max would drop a NaN: keep it, so the range is rejected.
+        let mut end = 0.0_f32;
+        let mut fold = |e: f32| {
+            end = if end.is_nan() || e.is_nan() {
+                f32::NAN
+            } else {
+                end.max(e)
+            };
+        };
+        match self.playing {
             Playing::Clip(seq) => {
                 let s = self.model.sequences.iter().find(|s| s.block == seq)?;
-                vec![cycle(s.start, s.stop, s.frequency, s.cycle == 1)]
+                fold(cycle(s.start, s.stop, s.frequency, s.cycle == 1));
             }
             Playing::Free => self
                 .anim
                 .iter()
                 .flat_map(|(_, _, t)| t)
-                .map(|t| cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1))
-                .collect(),
-        };
-        // f32::max would drop a NaN: keep it, so the range is rejected.
-        Some(ends.into_iter().fold(0.0, |a: f32, e| {
-            if a.is_nan() || e.is_nan() {
-                f32::NAN
-            } else {
-                a.max(e)
-            }
-        }))
+                .for_each(|t| fold(cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1))),
+        }
+        Some(end)
     }
 
     /// Each animated shape's material at clock time `t`: `apply_anim` over the cached tracks, nothing parsed.
@@ -3226,6 +3228,15 @@ impl NifEdit {
             })
             .collect()
     }
+}
+
+/// The row of shape `id` among rows kept in the shapes' order: the one at the shape's own index `i` when it is that
+/// shape's, else the first with its id (as before, so a reordered or short list gives the same row). Ids are block
+/// numbers, so they are unique.
+fn row_of<T>(rows: &[T], i: usize, id: ShapeId, id_of: impl Fn(&T) -> ShapeId) -> Option<&T> {
+    rows.get(i)
+        .filter(|r| id_of(r) == id)
+        .or_else(|| rows.iter().find(|r| id_of(r) == id))
 }
 
 /// The tracks of every shape in `p` (its shader's and its alpha property's), for `playing`; shapes with none are
@@ -3371,22 +3382,8 @@ pub(crate) fn card_ctrls(m: &NifModel) -> HashMap<u32, String> {
 /// Meshes UI T2: where Edit opens. The card picked outside edit mode (same block and name, else the only shape with
 /// that name, since the shown copy may be PGPatcher's and numbered differently), else the only shape, else Root.
 pub fn first_selection(m: &NifModel, picked: Option<&(u32, Option<String>)>) -> Selection {
-    if let Some((block, name)) = picked {
-        let same = m
-            .shapes
-            .iter()
-            .find(|s| s.block == *block && s.name.as_deref() == name.as_deref());
-        let mut named = m
-            .shapes
-            .iter()
-            .filter(|s| name.is_some() && s.name.as_deref() == name.as_deref());
-        let by_name = match (named.next(), named.next()) {
-            (Some(s), None) => Some(s),
-            _ => None,
-        };
-        if let Some(s) = same.or(by_name) {
-            return Selection::Shape(s.block);
-        }
+    if let Some(block) = picked.and_then(|(b, n)| super::edit_counterpart(m, *b, n.as_deref())) {
+        return Selection::Shape(block);
     }
     match m.shapes.as_slice() {
         [only] => Selection::Shape(only.block),
@@ -3506,6 +3503,7 @@ fn next_key() -> u64 {
 thread_local! {
     static INSTALLED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ANIM_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BACKUP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AFTER_RESERVE: std::cell::RefCell<Option<ReserveHook>> = const { std::cell::RefCell::new(None) };
 }
@@ -3548,7 +3546,41 @@ pub fn block_check_count() -> usize {
     CHECKS.with(std::cell::Cell::get)
 }
 
+/// How many times `tick_anim` ran its departure and restoration pass on this thread (H14's test: a settled
+/// animation runs none).
+#[cfg(feature = "test-hooks")]
+pub fn anim_scans() -> usize {
+    ANIM_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+impl NifEdit {
+    /// The animated shapes' materials are on screen for the clock's time (`anim_shown` is set).
+    pub fn anim_settled(&self) -> bool {
+        self.anim_shown.is_some()
+    }
+
+    /// The state after a failed texture lookup: the next `edit_changed` asks the store for every shape (a retry).
+    pub fn fail_lookup_for_test(&mut self) {
+        self.lookup_failed = true;
+    }
+
+    /// `supplied_by` over injected simulation rows.
+    pub fn supplied_by_for_test(
+        &self,
+        rows: &[(ShapeId, MaterialState, Vec<String>)],
+    ) -> Vec<String> {
+        self.supplied_by(rows)
+    }
+}
+
 impl MeshesModel {
+    /// `edit_changed` with `before` as the materials from before the change.
+    #[cfg(feature = "test-hooks")]
+    pub fn edit_changed_for_test(&mut self, before: Vec<(ShapeId, MaterialState)>) {
+        self.edit_changed(before);
+    }
+
     /// Attempts of the project switch's two saves so far, by the open session and the ones before it (ruling r4-2).
     #[cfg(feature = "test-hooks")]
     pub fn switch_save_attempts_for_test(&self) -> u32 {
@@ -3911,7 +3943,16 @@ impl MeshesModel {
     pub fn tick_anim(&mut self, dt: f32) {
         // A shape animated last frame that no longer is (a removed controller, B7's clip switch) shows its file
         // material again: nothing else resends it, its static material did not change.
-        if let Some(e) = self.edit.as_mut() {
+        // The pass runs only when the animated set changed since last frame (the ordered ids are compared first).
+        let changed = |e: &NifEdit| {
+            !e.anim
+                .iter()
+                .map(|(id, _, _)| *id)
+                .eq(e.anim_last.iter().copied())
+        };
+        if let Some(e) = self.edit.as_mut().filter(|e| changed(e)) {
+            #[cfg(feature = "test-hooks")]
+            ANIM_SCANS.with(|n| n.set(n.get() + 1));
             let now: Vec<ShapeId> = e.anim.iter().map(|(id, _, _)| *id).collect();
             if e.anim_last.iter().any(|id| !now.contains(id)) {
                 let gone: Vec<_> = e
@@ -4743,7 +4784,8 @@ impl MeshesModel {
         let pairs: Vec<(&ParsedShape, Option<&MaterialState>)> = next
             .shapes
             .iter()
-            .map(|s| (s, before.iter().find(|(id, _)| *id == s.id).map(|(_, m)| m)))
+            .enumerate()
+            .map(|(i, s)| (s, row_of(&before, i, s.id, |r| r.0).map(|(_, m)| m)))
             .collect();
         // The store is asked only for shapes whose shader type or slot paths changed (the only inputs of
         // `texture_sources`): a drag tick on a float field changes a material but names no new texture.

@@ -86,6 +86,8 @@ impl EditDoc {
     }
 
     pub fn to_text(&self) -> String {
+        #[cfg(feature = "test-hooks")]
+        SNAPSHOTS.with(|n| n.set(n.get() + 1));
         toml::to_string_pretty(self).expect("edit doc serialises")
     }
 
@@ -382,6 +384,7 @@ thread_local! {
     static KEPT_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SNAPSHOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WRITE_HOOK: std::cell::RefCell<Option<WriteHook>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -413,6 +416,13 @@ pub(crate) fn write_hook(stage: &'static str) {
 #[cfg(feature = "test-hooks")]
 pub fn ops_hash_count() -> usize {
     HASHES.with(std::cell::Cell::get)
+}
+
+/// How many document serialisations (`EditDoc::to_text`, the history's snapshots) this thread made (a merged drag
+/// tick builds none).
+#[cfg(feature = "test-hooks")]
+pub fn snapshot_builds() -> usize {
+    SNAPSHOTS.with(std::cell::Cell::get)
 }
 
 /// How many `load` calls this thread made (Note GD20's test: a failed folder change is not read each frame).
@@ -480,14 +490,15 @@ pub struct NifHistory {
 impl NifHistory {
     pub const LIMIT: usize = 200;
 
-    /// `before` is the document before the step named `label` ("Set shader type").
-    pub fn record(&mut self, before: String, label: &str, merge: Option<String>) {
+    /// `before` makes the document text from before the step named `label` ("Set shader type"); it runs only when
+    /// the step is a new undo entry, so a merged drag tick serialises nothing.
+    pub fn record(&mut self, before: impl FnOnce() -> String, label: &str, merge: Option<String>) {
         self.redo.clear();
         if merge.is_some() && merge == self.merge {
             return;
         }
         self.merge = merge;
-        self.undo.push((before, label.to_string()));
+        self.undo.push((before(), label.to_string()));
         if self.undo.len() > Self::LIMIT {
             self.undo.remove(0);
         }

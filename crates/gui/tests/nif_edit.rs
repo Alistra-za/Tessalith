@@ -204,8 +204,8 @@ fn save_and_load_use_a_temp_dir() {
 fn history_merges_drags_caps_at_200_and_redoes() {
     let mut h = NifHistory::default();
     assert!(!h.can_undo() && !h.can_redo());
-    h.record("a".into(), "Drag", Some("drag".into()));
-    h.record("b".into(), "Drag", Some("drag".into()));
+    h.record(|| "a".into(), "Drag", Some("drag".into()));
+    h.record(|| "b".into(), "Drag", Some("drag".into()));
     assert_eq!(
         h.undo_label(),
         Some("Drag"),
@@ -217,19 +217,19 @@ fn history_merges_drags_caps_at_200_and_redoes() {
     assert_eq!(h.redo("a".into()), Some("now".into()));
 
     let mut h = NifHistory::default();
-    h.record("a".into(), "Drag", Some("drag".into()));
+    h.record(|| "a".into(), "Drag", Some("drag".into()));
     h.break_merge();
-    h.record("b".into(), "Drag", Some("drag".into()));
+    h.record(|| "b".into(), "Drag", Some("drag".into()));
     assert_eq!(h.undo("c".into()), Some("b".into()));
     assert_eq!(h.undo("b".into()), Some("a".into()));
     assert_eq!(h.undo("a".into()), None);
 
-    h.record("x".into(), "X", None);
+    h.record(|| "x".into(), "X", None);
     assert!(!h.can_redo());
 
     let mut h = NifHistory::default();
     for i in 0..NifHistory::LIMIT + 5 {
-        h.record(i.to_string(), "Step", None);
+        h.record(|| i.to_string(), "Step", None);
     }
     let mut n = 0;
     let mut last = String::new();
@@ -1556,6 +1556,32 @@ fn a_slider_drag_is_one_op_with_the_original_base() {
     assert_eq!(
         e.patched, e.source,
         "reverting the drag restores the source bytes"
+    );
+}
+
+/// H01: a merged drag tick keeps only the first snapshot, so it serialises nothing (Note GD4).
+#[test]
+fn a_merged_drag_serialises_the_document_once() {
+    let (_d, mut m) = session(false);
+    m.open_edit();
+    let e = m.edit.as_ref().unwrap();
+    let orig = e.model.lighting[&lit_shape(e).1].lighting.params.glossiness;
+    tick(&mut m, orig + 1.0);
+    m.edit.as_mut().unwrap().flush();
+    let n = snapshot_builds();
+    for i in 0..60 {
+        tick(&mut m, orig + 2.0 + i as f32);
+    }
+    assert_eq!(snapshot_builds() - n, 1, "one snapshot for the whole drag");
+    assert_eq!(
+        op_values(&m),
+        [(orig, orig + 1.0), (orig + 1.0, orig + 61.0)]
+    );
+    assert!(m.undo_edit());
+    assert_eq!(
+        op_values(&m),
+        [(orig, orig + 1.0)],
+        "undo is the pre-drag value"
     );
 }
 
@@ -10995,6 +11021,35 @@ fn playback_is_cbuffer_only() {
     // The 30th tick is t = 0.5 (dt 1/60 < MAX_DT): U offset follows the LINEAR curve.
     assert!((sets[29 * animated.len()].1.params.uv_offset[0] - renders[29]).abs() < 1e-5);
     assert!((renders[29] - 0.5).abs() < 1e-4);
+}
+
+/// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
+/// still restores the shapes that left it.
+#[test]
+fn a_settled_animation_runs_no_departure_pass_per_tick() {
+    let (_d, mut m, cmds) = playing_session();
+    m.tick_anim(0.0); // the helper's tick came before the load acknowledgement
+    let e = m.edit.as_ref().unwrap();
+    assert!(!e.frame_materials(0.0).is_empty(), "an animated set");
+    let c = m.v3.clock.expect("a clock");
+    assert!(c.t.is_finite() && !c.playing && c.range.1 > 0.0, "{c:?}");
+    assert!(e.anim_settled());
+    let n = anim_scans();
+    for _ in 0..10 {
+        m.tick_anim(0.0);
+    }
+    assert_eq!(anim_scans() - n, 0, "ten settled ticks scan nothing");
+    // The set changes (a clip with no tracks): the departed shape shows its file material again.
+    cmds.try_iter().for_each(drop);
+    m.edit_with(|e| e.set_playing(Playing::Clip(9999)));
+    m.tick_anim(0.0);
+    assert_eq!(anim_scans() - n, 1, "the change is scanned once");
+    m.v3.request_frame(64, 64);
+    assert!(
+        cmds.try_iter()
+            .any(|c| matches!(c, V3Cmd::SetMaterial { .. })),
+        "the shape that left the set is sent its file material"
+    );
 }
 
 #[test]
@@ -20601,4 +20656,208 @@ fn with_no_project_a_nif_changed_since_listing_is_listed_with_its_new_hash() {
     h.run_steps(6);
     assert!(holds(&out_path, b"B"), "the changed file is kept");
     assert_eq!(nif_rows_listed(&h), [(out_path, Some(sha256_hex(b"B")))]);
+}
+
+// ---- Hot-path parity (H13, C01): shape rows are found by id, shape links by block and name ----
+
+/// `base` with its glossiness set to `g`, as a simulation row.
+fn gloss_row(
+    base: &[(ShapeId, nif::material::MaterialState)],
+    id: ShapeId,
+    g: f32,
+) -> (ShapeId, nif::material::MaterialState, Vec<String>) {
+    let mut m = base.iter().find(|(i, _)| *i == id).unwrap().1.clone();
+    m.params.glossiness = g;
+    (id, m, vec![])
+}
+
+/// H13 (preview_nif): In game rows reordered, or missing one shape, land on their own shapes; Solo hides the rest.
+#[test]
+fn the_preview_takes_each_in_game_row_by_shape_id() {
+    let (_d, mut m, _cmds) = session_on(&supplied_and_missing());
+    let e = m.edit.as_mut().unwrap();
+    let base = e.materials();
+    let (s0, s1) = (base[0].0, base[1].0);
+    assert_ne!(s0, s1);
+    let variants = [
+        vec![gloss_row(&base, s1, 11.0), gloss_row(&base, s0, 22.0)],
+        vec![gloss_row(&base, s1, 11.0)],
+        vec![gloss_row(&base, s0, 22.0)],
+    ];
+    for rows in variants {
+        for solo in [false, true] {
+            e.solo = solo;
+            e.selection = Selection::Shape(s0.0);
+            e.in_game = Some(rows.clone());
+            let want: Vec<_> = base
+                .iter()
+                .map(|(id, m)| {
+                    let mut m = rows
+                        .iter()
+                        .find(|r| r.0 == *id)
+                        .map_or(m.clone(), |r| r.1.clone());
+                    m.hidden |= solo && *id != s0;
+                    (*id, m)
+                })
+                .collect();
+            assert_eq!(
+                e.materials(),
+                want,
+                "solo {solo}, rows {:?}",
+                rows.iter().map(|r| r.0).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// H13 (supplied_by): the same rows, by shape id; a replaced path is listed unless another shape keeps it.
+#[test]
+fn supplied_paths_come_from_each_shapes_own_row() {
+    let (_d, mut m, _cmds) = session_on(&supplied_and_missing());
+    let e = m.edit.as_mut().unwrap();
+    let base = e.materials();
+    let (s0, s1) = (base[0].0, base[1].0);
+    let own = |id| gloss_row(&base, id, 1.0);
+    let mut replaced = own(s0);
+    replaced.1.slots[0].norm = "textures/pbr/white.dds".into();
+    assert_eq!(base[0].1.slots[0].norm, "textures/white.dds", "premise");
+    let cases: [(Vec<_>, &[&str]); 5] = [
+        (vec![replaced.clone(), own(s1)], &["textures/white.dds"]),
+        (vec![own(s1), replaced.clone()], &["textures/white.dds"]),
+        (vec![own(s1)], &[]),
+        (vec![replaced.clone()], &["textures/white.dds"]),
+        (vec![], &[]),
+    ];
+    for (rows, want) in cases {
+        assert_eq!(
+            e.supplied_by_for_test(&rows),
+            want,
+            "{:?}",
+            rows.iter().map(|r| r.0).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// H13 (edit_changed): the old material of each shape is found by id; only a shape whose material differs is sent,
+/// and no reload follows, with Solo on and off and after a failed lookup.
+#[test]
+fn an_edit_sends_only_the_shapes_whose_material_differs_from_their_own_old_one() {
+    let (_d, mut m, cmds) = session_on(&supplied_and_missing());
+    let sent = |m: &mut MeshesModel, before: Vec<(ShapeId, nif::material::MaterialState)>| {
+        cmds.try_iter().for_each(drop);
+        m.edit_changed_for_test(before);
+        m.v3.request_frame(64, 64);
+        let mut ids = vec![];
+        for c in cmds.try_iter() {
+            match c {
+                V3Cmd::SetMaterial { id, .. } => ids.push(id),
+                V3Cmd::LoadParsed { .. } => panic!("no reload"),
+                _ => {}
+            }
+        }
+        ids
+    };
+    for solo in [false, true] {
+        for retry in [false, true] {
+            let e = m.edit.as_mut().unwrap();
+            e.solo = solo;
+            e.selection = Selection::Shape(e.materials()[0].0 .0);
+            if retry {
+                e.fail_lookup_for_test();
+            }
+            let now = e.materials();
+            let (s0, s1) = (now[0].0, now[1].0);
+            let mut old1 = now[1].clone();
+            old1.1.params.glossiness += 5.0;
+            let case = format!("solo {solo}, retry {retry}");
+            assert_eq!(
+                sent(&mut m, now.clone()),
+                [] as [ShapeId; 0],
+                "{case}: same"
+            );
+            assert_eq!(
+                sent(&mut m, vec![old1.clone(), now[0].clone()]),
+                [s1],
+                "{case}: reordered"
+            );
+            assert_eq!(
+                sent(&mut m, vec![old1.clone()]),
+                [s0, s1],
+                "{case}: one missing"
+            );
+        }
+    }
+}
+
+/// `names.len()` BSTriShapes named `names` (blocks 0..), each with its own BSLSP.
+fn named_shapes(names: &[&str]) -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let ids: Vec<_> = names.iter().map(|s| n.string(s)).collect();
+    for (i, id) in ids.iter().enumerate() {
+        n.block("BSTriShape", one_tri(*id, (ids.len() + i) as i32));
+    }
+    for _ in &ids {
+        n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    }
+    n.bytes()
+}
+
+/// C01: a shape link (`show_shape`) and the Edit opening (`first_selection`) match a scan shape to the edit's the
+/// same way: the same block and name, else the only shape of that name; two of that name match neither. Only
+/// `first_selection` then falls back to the only shape or Root.
+#[test]
+fn shape_links_and_the_first_selection_match_shapes_alike() {
+    // The edit: A, A, B (blocks 0, 1, 2). PGPatcher's copy numbers them B, A, A.
+    let d = files_pair(
+        &named_shapes(&["A", "A", "B"]),
+        &named_shapes(&["B", "A", "A"]),
+    );
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    let pair = m.pair.expect("x.nif has a PGPatcher copy");
+    wait_shape_rows(&mut m, &[pair.source, pair.game]);
+    m.set_project_root(Some(d.path()));
+    let selected = |m: &MeshesModel| m.edit.as_ref().map(|e| e.selection);
+    let reopen = |m: &mut MeshesModel| {
+        m.select_nif(pair.source);
+        m.open_edit();
+        m.set_view_source(false);
+        gloss_drag(m, 30.5);
+    };
+    let f = |block, name: &str| (block, Some(name.to_string()));
+    let model = {
+        reopen(&mut m);
+        m.edit.as_ref().unwrap().model.clone()
+    };
+    // (the scan's block, name, the edit's block the link keeps, `first_selection`'s answer)
+    let cases = [
+        (1, "A", Some(1), Selection::Shape(1)), // same block and name, though two shapes are named A
+        (0, "B", Some(2), Selection::Shape(2)), // the only B
+        (2, "A", None, Selection::Root), // block 2 is B in the edit, and two shapes are named A
+    ];
+    for (block, name, kept, first) in cases {
+        if m.edit.is_none() {
+            reopen(&mut m);
+        }
+        m.show_shape(pair.game, block, Some(name.into()));
+        match kept {
+            Some(b) => assert_eq!(selected(&m), Some(Selection::Shape(b)), "{block} {name}"),
+            None => assert!(
+                m.edit.is_none(),
+                "{block} {name}: no counterpart leaves the edit"
+            ),
+        }
+        assert_eq!(
+            sdc_gui::model::meshes::nif_edit::first_selection(&model, Some(&f(block, name))),
+            first,
+            "{block} {name}"
+        );
+    }
+    // the only shape is the fallback when nothing matches, and unnamed shapes never match by name
+    let one = nif::model::read_model(&named_shapes(&["A"])).unwrap();
+    let first = sdc_gui::model::meshes::nif_edit::first_selection;
+    assert_eq!(first(&one, Some(&f(7, "Z"))), Selection::Shape(0));
+    assert_eq!(first(&one, None), Selection::Shape(0));
+    assert_eq!(first(&model, Some(&(9, None))), Selection::Root);
 }

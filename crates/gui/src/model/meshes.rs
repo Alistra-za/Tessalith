@@ -2220,8 +2220,8 @@ fn read_shapes(store: &Store, copy: i64) -> Result<ShapesRead, ScanError> {
 }
 
 /// The edit's shape for the scan's shape at `block` named `name`: the same block and name, else the only shape with
-/// that name (the shown copy may be PGPatcher's, numbered differently; `nif_edit::first_selection`'s match). None
-/// when neither holds: unlike `first_selection` there is no fallback to the only shape or Root.
+/// that name (the shown copy may be PGPatcher's, numbered differently). None when neither holds: unlike
+/// `nif_edit::first_selection`, which calls this and then falls back to the only shape or Root, there is no fallback.
 fn edit_counterpart(m: &nif::model::NifModel, block: u32, name: Option<&str>) -> Option<u32> {
     let same = m
         .shapes
