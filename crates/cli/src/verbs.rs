@@ -1111,41 +1111,87 @@ mod tests {
         }
     }
 
-    /// One fixed event, so two sinks can be fed the same value (a reporter's timestamps differ run to run).
-    fn fixed_event() -> EngineEvent {
+    /// A dry-run plan of one image, with every timestamp fixed: a batch start, a planned job and more, in order.
+    fn fixed_events(root: &Path) -> Vec<EngineEvent> {
+        let (inp, out) = (root.join("in"), root.join("out"));
+        std::fs::create_dir_all(&inp).unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 255]))
+            .save(inp.join("rock_n.png"))
+            .unwrap();
+        let mut req = engine::api::BatchRequest::new(vec![inp], out, Target::Cs);
+        req.dry_run = true;
         let rec = Arc::new(VecSink::default());
-        Reporter::new(rec.clone(), "batch").emit(
-            Some("set"),
-            Some(Path::new("C:\\Tmp\\Sdc-Inspect-X\\a\\Rock_N.dds")),
-            EventKind::Warning(Warning::new(Code::ValHeader, "w")),
+        let rep = Reporter::new(rec.clone(), "batch");
+        Engine::new()
+            .unwrap()
+            .plan(req, &rep, &CancelToken::default())
+            .unwrap();
+        let mut events = rec.take();
+        events
+            .iter_mut()
+            .for_each(|e| e.ts = "2026-01-01T00:00:00.000Z".into());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::FilePlanned { .. })),
+            "the plan must hold a planned job"
         );
-        rec.take().remove(0)
+        assert!(events.len() > 2);
+        events
     }
 
-    /// JSON mode retains no event (10,000 planned jobs were kept until exit) and writes the same lines through the
-    /// relative-root adapter; text mode still collects them for the report.
+    /// JSON mode retains no event and writes exactly the bytes the former tee (collector plus JSON lines) wrote;
+    /// text mode collects the events in emission order for the report.
     #[test]
     fn json_inspect_streams_without_keeping_events() {
-        let ev = fixed_event();
-        let run = |json: bool| {
-            let (events, out) = (Arc::new(VecSink::default()), Arc::default());
+        let dir = tempfile::tempdir().unwrap();
+        let events = fixed_events(dir.path());
+        let root = dir
+            .path()
+            .join("out")
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        let feed = |inner: Arc<dyn EventSink>| {
             let sink = RelativeRoot {
-                root: "c:/tmp/sdc-inspect-x".into(),
-                inner: inspect_inner(json, &events, Buf(Arc::clone(&out))),
+                root: root.clone(),
+                inner,
             };
-            (0..3).for_each(|_| sink.emit(&ev));
-            let written = String::from_utf8(out.lock().unwrap().clone()).unwrap();
-            (events.take().len(), written)
+            events.iter().for_each(|e| sink.emit(e));
         };
-        let (kept, lines) = run(true);
-        assert_eq!(kept, 0, "JSON mode kept its events");
-        assert_eq!(lines.lines().count(), 3);
-        let first: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
-        assert_eq!(first["path"], "a/Rock_N.dds", "relative rewriting kept");
-        assert!(lines.lines().all(|l| l == lines.lines().next().unwrap()));
-        let (kept, lines) = run(false);
-        assert_eq!(kept, 3, "text mode collects its events");
-        assert!(lines.is_empty(), "text mode writes no JSON");
+        let old = {
+            let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+            let json: Arc<dyn EventSink> = Arc::new(JsonLinesSink::new(Buf(Arc::clone(&out))));
+            feed(Arc::new(crate::human::TeeSink(vec![kept.clone(), json])));
+            let bytes = out.lock().unwrap().clone();
+            (bytes, kept.take())
+        };
+        let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+        feed(inspect_inner(true, &kept, Buf(Arc::clone(&out))));
+        assert_eq!(kept.take().len(), 0, "JSON mode kept its events");
+        let new_bytes = out.lock().unwrap().clone();
+        assert_eq!(new_bytes, old.0, "JSON bytes differ from the former tee");
+        let text = String::from_utf8(new_bytes).unwrap();
+        assert_eq!(text.lines().count(), events.len());
+        assert!(text.ends_with('\n') && !text.contains('\r'));
+        assert!(text.contains("rock_n"), "the planned job is in the output");
+        assert!(!text.to_lowercase().contains(&root), "paths are relative");
+
+        let (kept, out) = (Arc::new(VecSink::default()), Arc::default());
+        feed(inspect_inner(false, &kept, Buf(Arc::clone(&out))));
+        let collected = kept.take();
+        assert!(out.lock().unwrap().is_empty(), "text mode writes no JSON");
+        let ser = |v: &[EngineEvent]| {
+            v.iter()
+                .map(|e| serde_json::to_string(e).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ser(&collected), ser(&old.1), "text mode order and content");
+        let seqs: Vec<u64> = collected.iter().map(|e| e.seq).collect();
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "emission order {seqs:?}"
+        );
     }
 
     /// The ASCII fast path gives the general algorithm's answer: a Kelvin sign in the candidate lowers to an ASCII
