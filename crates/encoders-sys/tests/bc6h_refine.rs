@@ -2739,8 +2739,8 @@ fn small_and_sparse_bands_match_rust() {
     }
 }
 
-/// Every item mask the probe hook can send, the four of production among them, on both routes, with every block
-/// re-picking and with none.
+/// Every item mask the probe hook can send, the four of production among them, and the ignored bits (0x04, 0x20) on top
+/// of them, on both routes, with every block re-picking and with none.
 #[test]
 fn every_mask_matches_rust() {
     let blocks: Vec<_> = (0..4)
@@ -2751,8 +2751,15 @@ fn every_mask_matches_rust() {
     for b in &blocks[..4] {
         assert_ne!(expected_block(b, Route::Value, 0.0, 0x10, false).0, b.base);
     }
+    // A joint search alone moves a mover, so an ignored bit that reads as 0x08 shows under 0x14 with the re-pick skipped.
+    assert!(blocks[..4]
+        .iter()
+        .any(|b| expected_block(b, Route::Value, 0.0, 0x08, true).0 != b.base));
     for route in [Route::Value, Route::Peak] {
-        for items in [0x00, 0x02, 0x08, 0x0a, 0x10, 0x12, 0x18, 0x1a, 0xff] {
+        for items in [
+            0x00, 0x02, 0x08, 0x0a, 0x10, 0x12, 0x18, 0x1a, 0xff, 0x04, 0x06, 0x0c, 0x14, 0x1c,
+            0x1e, 0x20, 0x34,
+        ] {
             for skip in [false, true] {
                 let no_repick = vec![skip; blocks.len()];
                 check_one_band("mask", &blocks, &no_repick, route, items);
