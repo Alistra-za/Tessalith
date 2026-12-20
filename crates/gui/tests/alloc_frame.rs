@@ -870,7 +870,8 @@ fn the_files_drawer_chooses_its_reveal_target_without_owning_a_path() {
             .outputs
             .insert(r.job_key.clone(), format!("export/{}", r.job_key));
     }
-    // The resolver as it was: an owned path for the recorded output, then another for the source.
+    // The baseline owns both candidates (the recorded output before testing it, then the source), which is the cost
+    // the borrowed path avoids, so the owning wrapper alone would understate it.
     let original = |r: &Row, is_file: &mut dyn FnMut(&std::path::Path) -> bool| {
         let output = m
             .export
@@ -1087,7 +1088,6 @@ fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
 /// SKIPPED_PBR_SETS sets with a complex-material _m and its export on, so Review lists one JSON file for each, opened
 /// the way tests/cm_json.rs opens it.
 fn cm_json_sets(tmp: &std::path::Path) -> sdc_gui::model::AppModel {
-    // The way tests/cm_json.rs opens it: sets with a complex-material `_m` and its export on write one JSON each.
     let src = tmp.join("src/m");
     std::fs::create_dir_all(&src).unwrap();
     for n in 0..SKIPPED_PBR_SETS {

@@ -253,8 +253,9 @@ fn join_and(names: &[String]) -> String {
 }
 
 /// What a bulk edit or a change does to a packed output or to a source packed into one; empty for other files.
-/// It scans the outputs, so only a hover builds it, and a helper row's AccessKit description (ruling 3d-T19-1);
-/// a tile's AccessKit node never does (`tile_access_text`, ruling 3d-F-9b).
+/// The source side reads the packed-into index (one build per items revision), but the lines are strings built per
+/// ask, so only a hover builds them, and a helper row's AccessKit description (ruling 3d-T19-1); a tile's AccessKit
+/// node never does (`tile_access_text`, ruling 3d-F-9b).
 fn pack_lines(model: &AppModel, item: &TextureItem) -> Vec<String> {
     if item.kind == ItemKind::Packed {
         let names = pack_source_names(model, item);
