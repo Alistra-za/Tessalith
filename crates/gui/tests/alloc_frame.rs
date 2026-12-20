@@ -1671,3 +1671,50 @@ fn a_bulk_type_apply_tests_each_key_once() {
         keys.len()
     );
 }
+
+/// H05 (Note PM1): the Sets pill counts and a No JSON list look each set up among the document's complex-material
+/// exports through one folded set of ids, not by folding ids across the entries for every set.
+#[test]
+fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), PLAN_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for id in &ids {
+        doc.create_set(id);
+    }
+    // Two sets export a complex-material JSON; the others write none.
+    doc.set_cm_export(&ids[0], true);
+    doc.set_cm_export(&ids[1], true);
+    m.invalidate_views();
+    let _ = m.visible_sets();
+    let (counts, count_calls, _) = counted(|| m.set_counts());
+    m.sets_filter.no_json = true;
+    let (list, list_calls, _) = counted(|| m.visible_sets());
+    eprintln!(
+        "counts {counts:?} over {} sets: {count_calls} allocation calls; No JSON list of {}: {list_calls}",
+        ids.len(),
+        list.len()
+    );
+    assert_eq!(
+        list.len(),
+        counts.no_json,
+        "a count is what its click shows"
+    );
+    assert!(
+        count_calls <= SET_COUNTS_CALLS,
+        "the pill counts made {count_calls} allocation calls, budget {SET_COUNTS_CALLS}"
+    );
+    assert!(
+        list_calls <= NO_JSON_LIST_CALLS,
+        "the No JSON list made {list_calls} allocation calls, budget {NO_JSON_LIST_CALLS}"
+    );
+}
+// Measured 2026-12-20 over 1,500 sets: 10,514 calls for the counts and 10,525 for the list; 6,754,503 and 6,754,514 with the
+// ids folded across the entries for every set. Each is the measured count times 1.10, rounded up to three figures.
+const SET_COUNTS_CALLS: u64 = 11_600;
+const NO_JSON_LIST_CALLS: u64 = 11_600;

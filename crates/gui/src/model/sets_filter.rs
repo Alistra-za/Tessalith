@@ -70,7 +70,7 @@ impl PartialEq for CountsKey {
 struct CountBase {
     views: Arc<Vec<SetView>>,
     flagged: Arc<bottom::Flagged>,
-    entries: Arc<Vec<crate::sets_doc::SetEntry>>,
+    exporting: std::collections::HashSet<String>,
 }
 
 #[derive(PartialEq)]
@@ -84,11 +84,15 @@ struct ListKey {
 /// entry, or a PGPatcher JSON set; never an Advanced skin set.
 pub fn writes_json(m: &AppModel, v: &SetView) -> bool {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    writes_json_in(m, &entries, v)
+    writes_json_in(m, &cm_json::exporting_ids(&entries), v)
 }
 
-fn writes_json_in(m: &AppModel, entries: &[crate::sets_doc::SetEntry], v: &SetView) -> bool {
-    cm_json::exports(entries, &v.id)
+fn writes_json_in(
+    m: &AppModel,
+    exporting: &std::collections::HashSet<String>,
+    v: &SetView,
+) -> bool {
+    exporting.contains(&engine::sets::fold_id(&v.id))
         || if sets::is_pbr_landscape(v) {
             m.cs_records_written(v) || m.pgp_written(v)
         } else if v.skin {
@@ -124,11 +128,7 @@ impl AppModel {
         let flagged = bottom::flagged(self);
         let f = &self.sets_filter;
         let q = engine::sets::fold_id(f.search.trim());
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
+        let exporting = f.no_json.then(|| self.cm_exporting()).unwrap_or_default();
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
         } else {
@@ -138,7 +138,7 @@ impl AppModel {
                 .filter(|(_, v)| {
                     // A created set with no key passes only an empty filter, and a set created under this filter
                     // stays shown until the filter changes (Note FC13, CD16).
-                    key.new_sets.contains(&v.id) || self.passes(f, v, &flagged, &entries, &q)
+                    key.new_sets.contains(&v.id) || self.passes(f, v, &flagged, &exporting, &q)
                 })
                 .map(|(n, _)| n)
                 .collect()
@@ -154,16 +154,26 @@ impl AppModel {
         f: &SetsFilter,
         v: &SetView,
         flagged: &bottom::Flagged,
-        entries: &[crate::sets_doc::SetEntry],
+        exporting: &std::collections::HashSet<String>,
         q: &str,
     ) -> bool {
         !v.key.is_empty()
             && (q.is_empty() || engine::sets::fold_id(&v.id).contains(q))
             && (!f.attention || !bottom::set_ready_in(flagged, v))
             && (!f.ready || bottom::set_ready_in(flagged, v))
-            && (!f.no_json || !writes_json_in(self, entries, v))
+            && (!f.no_json || !writes_json_in(self, exporting, v))
             && f.shader
                 .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
+    }
+
+    /// The folded ids of the sets whose first [sets.cm] entry exports, read once per list or count.
+    fn cm_exporting(&self) -> std::collections::HashSet<String> {
+        let entries = self
+            .sets_doc
+            .as_ref()
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        cm_json::exporting_ids(&entries)
     }
 
     /// What every count reads, built once per call that makes several (Note HP).
@@ -171,11 +181,7 @@ impl AppModel {
         CountBase {
             views: sets::views(self),
             flagged: bottom::flagged(self),
-            entries: self
-                .sets_doc
-                .as_ref()
-                .map(|d| d.entries())
-                .unwrap_or_default(),
+            exporting: self.cm_exporting(),
         }
     }
 
@@ -185,7 +191,7 @@ impl AppModel {
         let q = engine::sets::fold_id(f.search.trim());
         base.views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.entries, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, &base.exporting, &q))
             .count()
     }
 
@@ -225,7 +231,7 @@ impl AppModel {
         for v in base
             .views
             .iter()
-            .filter(|v| self.passes(&f, v, &base.flagged, &base.entries, &q))
+            .filter(|v| self.passes(&f, v, &base.flagged, &base.exporting, &q))
         {
             let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
                 continue;
