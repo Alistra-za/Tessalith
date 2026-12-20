@@ -567,6 +567,13 @@ impl PlanView {
                     .push(i.key.clone());
                 m
             });
+        // Keyed by set key; each bucket holds that set's packed items in item order.
+        let mut packed_of: std::collections::HashMap<&str, Vec<&String>> = Default::default();
+        for i in items.iter().filter(|i| i.kind == ItemKind::Packed) {
+            if let Some(set) = i.set_key.as_deref() {
+                packed_of.entry(set).or_default().push(&i.key);
+            }
+        }
         let mut sets = vec![];
         let mut unmatched = vec![];
         let mut ignored_keys = vec![];
@@ -587,14 +594,11 @@ impl PlanView {
                         .iter()
                         .flat_map(|m| by_input.get(m).cloned().unwrap_or_default())
                         .collect();
-                    keys.extend(
-                        items
-                            .iter()
-                            .filter(|i| {
-                                i.kind == ItemKind::Packed && i.set_key.as_deref() == Some(&key)
-                            })
-                            .map(|i| i.key.clone()),
-                    );
+                    if let Some(packed) = packed_of.get(key.as_str()) {
+                        #[cfg(feature = "test-hooks")]
+                        (0..packed.len()).for_each(|_| super::hot(super::Hot::PackedJoinVisits));
+                        keys.extend(packed.iter().map(|k| (*k).clone()));
+                    }
                     keys.sort();
                     keys.dedup();
                     sets.push(SetItem {

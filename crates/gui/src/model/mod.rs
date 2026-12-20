@@ -348,11 +348,13 @@ pub enum Hot {
     RevealCopies,
     /// `PlanView::build`'s sort key, one lowercased key per call.
     SortKeys,
+    /// The items `PlanView::build` visits to find a resolved set's packed outputs.
+    PackedJoinVisits,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 6] = const { [const { std::cell::Cell::new(0) }; 6] };
+    static HOT: [std::cell::Cell<u64>; 7] = const { [const { std::cell::Cell::new(0) }; 7] };
 }
 
 #[cfg(feature = "test-hooks")]

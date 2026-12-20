@@ -1446,23 +1446,32 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
 /// Sets in the plan-view tests: one texture each (the owner's FL8 load has 2,920 sets).
 const PLAN_SETS: usize = 1_500;
 
-/// A plan over `n` one-file sets (`s0000.png`, ...), its events and the session that planned it, as the worker builds a
-/// `PlanView` from them.
-fn planned(
-    dir: &std::path::Path,
-    n: usize,
-) -> (
+/// What `planned` returns: the plan, its events, the session that planned it and the texture root.
+type Planned = (
     engine::api::Plan,
     Vec<engine::events::EngineEvent>,
     engine::session::Session,
     std::path::PathBuf,
-) {
+);
+
+/// A plan over `n` one-file sets (`s0000.png`, ...), as the worker builds a `PlanView` from it.
+fn planned(dir: &std::path::Path, n: usize) -> Planned {
+    let files: Vec<String> = (0..n).map(|i| format!("s{i:04}.png")).collect();
+    planned_files(dir, &files, "")
+}
+
+/// A plan over `files` (each a small image) under the `sdc.toml` text `toml`.
+fn planned_files(dir: &std::path::Path, files: &[String], toml: &str) -> Planned {
     let root = dir.join("textures");
     std::fs::create_dir_all(&root).unwrap();
-    for i in 0..n {
+    for f in files {
+        std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
         image::ImageBuffer::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 9, y as u8 * 9, 90u8]))
-            .save(root.join(format!("s{i:04}.png")))
+            .save(root.join(f))
             .unwrap();
+    }
+    if !toml.is_empty() {
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
     }
     let mut req = engine::api::BatchRequest::new(
         vec![root.clone()],
@@ -1498,3 +1507,80 @@ fn a_plan_view_lowercases_each_sort_key_once() {
     assert_eq!(view.sets.len(), PLAN_SETS, "one resolved set each");
     assert_eq!(keys, view.items.len() as u64, "a sort key per item");
 }
+
+/// `PBR_SETS` landscape sets (a diffuse, a normal and a roughness map, decided in `sdc.toml`), planned, so each set has a
+/// packed output.
+const PBR_SETS: usize = 500;
+
+fn pbr_plan(dir: &std::path::Path, n: usize) -> Planned {
+    let names: Vec<String> = (0..n).map(|i| format!("landscape/p{i:04}")).collect();
+    let files: Vec<String> = names
+        .iter()
+        .flat_map(|s| {
+            [
+                format!("{s}.png"),
+                format!("{s}_normal.png"),
+                format!("{s}_roughness.png"),
+            ]
+        })
+        .collect();
+    let toml: String = names
+        .iter()
+        .map(|s| {
+            format!(
+                "[files.\"{s}.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"{s}_normal.png\"]\nsubtype = \"pbr_normal\"\n"
+            )
+        })
+        .collect();
+    planned_files(dir, &files, &toml)
+}
+
+/// H03 (Note PM1): a set's packed outputs are read from a bucket per set key, not by testing every item for each
+/// resolved set. (1,008,000 kind tests over 500 sets before.)
+#[test]
+fn a_plan_view_finds_a_sets_packed_outputs_without_visiting_every_item() {
+    use sdc_gui::model::items::{ItemKind, PlanView};
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let (plan, events, session, root) = pbr_plan(tmp.path(), PBR_SETS);
+    let before = hot_calls(Hot::PackedJoinVisits);
+    let (view, calls, _) = counted(|| PlanView::build(&plan, &events, &session, &root));
+    let visits = hot_calls(Hot::PackedJoinVisits) - before;
+    let packed = view
+        .items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Packed)
+        .count();
+    eprintln!(
+        "PlanView::build over {} items ({packed} packed) in {} sets: {visits} visits, {calls} allocation calls",
+        view.items.len(),
+        view.sets.len()
+    );
+    assert!(packed >= PBR_SETS, "{packed} packed items: a set has none");
+    assert_eq!(view.sets.len(), PBR_SETS);
+    // Note HS2: each set's members are its raw maps and its own packed output, sorted.
+    for s in &view.sets {
+        let id = s.key.rsplit('/').next().unwrap();
+        let want: Vec<String> = ["", "_normal", "_rmaos", "_roughness"]
+            .iter()
+            .map(|x| {
+                format!(
+                    "landscape/{id}{x}{}",
+                    if *x == "_rmaos" { "" } else { ".png" }
+                )
+            })
+            .collect();
+        assert_eq!(s.members, want, "{}", s.key);
+    }
+    assert!(
+        calls <= PLAN_VIEW_CALLS,
+        "PlanView::build made {calls} allocation calls, budget {PLAN_VIEW_CALLS}"
+    );
+    assert!(
+        visits <= packed as u64,
+        "{visits} item visits for {packed} packed items"
+    );
+}
+// Measured 2026-12-20: 211,127 calls over 500 PBR sets (2,000 items). 211127 * 1.10 = 232240, rounded up to three figures.
+const PLAN_VIEW_CALLS: u64 = 233_000;
