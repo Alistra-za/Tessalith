@@ -1053,6 +1053,17 @@ impl PresetRegistry {
 
     /// `layers` over an explicit chain (root base first), e.g. one from `alias_chain`.
     pub fn layers_of(chain: &[&PresetFile], subtype: Subtype) -> Vec<(Provenance, Value)> {
+        Self::layer_refs(chain, subtype)
+            .into_iter()
+            .map(|(label, patch)| (label, patch.clone()))
+            .collect()
+    }
+
+    /// [`PresetRegistry::layers_of`] with each table borrowed from the chain.
+    pub(crate) fn layer_refs<'a>(
+        chain: &[&'a PresetFile],
+        subtype: Subtype,
+    ) -> Vec<(Provenance, &'a Value)> {
         let label = |p: &PresetFile| {
             if p.id == BASE_ID {
                 Provenance::Builtin
@@ -1063,10 +1074,10 @@ impl PresetRegistry {
         let defaults = chain
             .iter()
             .filter(|p| !p.defaults.is_null())
-            .map(|p| (label(p), p.defaults.clone()));
+            .map(|p| (label(p), &p.defaults));
         let specific = chain
             .iter()
-            .filter_map(|p| p.subtypes.get(&subtype).map(|s| (label(p), s.clone())));
+            .filter_map(|p| p.subtypes.get(&subtype).map(|s| (label(p), s)));
         defaults.chain(specific).collect()
     }
 

@@ -178,6 +178,19 @@ impl AnalysisCache {
             .filter(|e| e.stamp == stamp)
             .map(|e| (e.analysis.width, e.analysis.height))
     }
+    /// The memory map's entry for `path` while its stamp and hints match.
+    pub(crate) fn file_in_memory(
+        &self,
+        path: &Path,
+        stamp: SourceStamp,
+        hints: AnalyseHints,
+    ) -> Option<(Analysis, SourceInfo)> {
+        visit!(CacheProbes, 1);
+        lock(&self.files)
+            .get(path)
+            .filter(|e| e.stamp == stamp && e.hints == hints)
+            .map(|e| (e.analysis.clone(), e.info))
+    }
     /// Memory first; on a miss the disk, whose hit fills memory. A disk entry without the thumbnail this cache
     /// wants is a miss.
     pub(crate) fn file(
@@ -186,14 +199,13 @@ impl AnalysisCache {
         stamp: SourceStamp,
         hints: AnalyseHints,
     ) -> Option<(Analysis, SourceInfo)> {
-        let hit = lock(&self.files)
-            .get(path)
-            .filter(|e| e.stamp == stamp && e.hints == hints)
-            .map(|e| (e.analysis.clone(), e.info));
+        let hit = self.file_in_memory(path, stamp, hints);
         if hit.is_some() {
             return hit;
         }
-        let (analysis, info, thumb) = self.disk.as_ref()?.get_file(path, stamp, hints)?;
+        let disk = self.disk.as_ref()?;
+        visit!(CacheDiskGets, 1);
+        let (analysis, info, thumb) = disk.get_file(path, stamp, hints)?;
         if self.thumbnails && thumb.is_none() {
             return None;
         }

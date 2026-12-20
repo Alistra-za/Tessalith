@@ -150,25 +150,68 @@ pub fn takes_green(st: Subtype) -> bool {
 /// input-relative path. A glob without '/' also matches the file name alone, so `file:*.png` and
 /// `file:wood01.png` work in any folder.
 fn glob_match_input(glob: &str, input: &InputFile) -> bool {
+    // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
+    #[cfg(feature = "test-hooks")]
+    type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
+    #[cfg(not(feature = "test-hooks"))]
+    type GlobHasher = std::collections::hash_map::RandomState;
     thread_local! {
         // shortcut: never evicted; globs come from presets, configs and --set (dozens), so bound it if they ever come
         // from data.
-        static GLOBS: std::cell::RefCell<std::collections::HashMap<String, Option<globset::GlobMatcher>>> =
+        static GLOBS: std::cell::RefCell<std::collections::HashMap<String, Option<globset::GlobMatcher>, GlobHasher>> =
             Default::default();
     }
-    let rel = input
-        .rel
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase();
-    let name = rel.rsplit('/').next().unwrap_or_default();
-    let game = input.game_path.to_lowercase();
-    GLOBS.with_borrow_mut(|c| {
-        if !c.contains_key(glob) {
-            c.insert(glob.to_owned(), compile_glob(glob).ok());
-        }
-        let Some(m) = &c[glob] else { return false };
-        m.is_match(&game) || m.is_match(&rel) || (!glob.contains('/') && m.is_match(name))
+    /// An input's folded paths, keyed by the `rel` and `game_path` they were folded from.
+    struct Folded {
+        rel_from: std::ffi::OsString,
+        game_from: String,
+        rel: String,
+        game: String,
+    }
+    thread_local! {
+        // shortcut: two inputs per thread (a derived job's source and the job are matched against one override in
+        // turn); a third interleaved input folds again on every call. Widen if a caller ever interleaves more files.
+        static FOLDED: std::cell::RefCell<([Option<Folded>; 2], usize)> = const { std::cell::RefCell::new(([None, None], 0)) };
+    }
+    FOLDED.with_borrow_mut(|(slots, next)| {
+        let at = slots.iter().position(|s| {
+            s.as_ref().is_some_and(|l| {
+                l.rel_from == input.rel.as_os_str() && l.game_from == input.game_path
+            })
+        });
+        let at = at.unwrap_or_else(|| {
+            let i = *next;
+            *next = (i + 1) % slots.len();
+            slots[i] = Some(Folded {
+                rel_from: input.rel.as_os_str().to_owned(),
+                game_from: input.game_path.clone(),
+                rel: input
+                    .rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_lowercase(),
+                game: input.game_path.to_lowercase(),
+            });
+            i
+        });
+        let Some(Folded { rel, game, .. }) = &slots[at] else {
+            return false;
+        };
+        let name = rel.rsplit('/').next().unwrap_or_default();
+        let test = |m: &Option<globset::GlobMatcher>| {
+            m.as_ref().is_some_and(|m| {
+                m.is_match(game) || m.is_match(rel) || (!glob.contains('/') && m.is_match(name))
+            })
+        };
+        GLOBS.with_borrow_mut(|c| {
+            if let Some(m) = c.get(glob) {
+                return test(m);
+            }
+            test(
+                c.entry(glob.to_owned())
+                    .or_insert_with(|| compile_glob(glob).ok()),
+            )
+        })
     })
 }
 
@@ -305,6 +348,7 @@ fn ranked_overrides<'a>(
     input: &InputFile,
     forms: &LazyForms<'a>,
 ) -> Vec<&'a SetOverride> {
+    visit!(RankedLists, 1);
     let rank = |o: &SetOverride| match o.scope {
         Scope::All => 0,
         Scope::Subtype(_) => 1,
@@ -362,14 +406,27 @@ pub fn subtype_requested(ctx: &ResolveCtx, input: &InputFile) -> bool {
 /// (`[files]`, then unscoped, file-glob and path `--set`; a sub-type scope is refused at parse time).
 fn selector_value<'a>(ctx: &ResolveCtx<'a>, input: &InputFile, field: &str) -> Option<&'a Value> {
     let forms = LazyForms::new();
-    ranked_overrides(ctx, input, &forms)
-        .into_iter()
+    let ranked = ranked_overrides(ctx, input, &forms);
+    selector_in(ctx, input, &forms, &ranked, field)
+}
+
+/// [`selector_value`] over the already ranked overrides of `input`.
+fn selector_in<'a>(
+    ctx: &ResolveCtx<'a>,
+    input: &InputFile,
+    forms: &LazyForms<'a>,
+    ranked: &[&'a SetOverride],
+    field: &str,
+) -> Option<&'a Value> {
+    ranked
+        .iter()
         .rev()
+        .copied()
         .filter(|o| o.field == field)
         .find(|o| match &o.scope {
             Scope::All => true,
             Scope::File(g) => glob_match_input(g, input),
-            Scope::Path(k) => path_matches(ctx, &forms, input, k),
+            Scope::Path(k) => path_matches(ctx, forms, input, k),
             Scope::Subtype(_) | Scope::Set(_) => false,
         })
         .map(|o| &o.value)
@@ -378,7 +435,9 @@ fn selector_value<'a>(ctx: &ResolveCtx<'a>, input: &InputFile, field: &str) -> O
 /// Note DY: what the `helper.*` selectors hand-set for `input`, each field as [`selector_value`] reads its key.
 pub fn helper_requested(ctx: &ResolveCtx, input: &InputFile) -> crate::helper::HelperSel {
     use crate::helper::*;
-    let v = |field| selector_value(ctx, input, field);
+    let forms = LazyForms::new();
+    let ranked = ranked_overrides(ctx, input, &forms);
+    let v = |field| selector_in(ctx, input, &forms, &ranked, field);
     HelperSel {
         role: v(ROLE_FIELD)
             .and_then(Value::as_str)
@@ -667,10 +726,10 @@ fn alpha_filter_applies(
     }
 }
 
-fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, Value)> {
-    let mut v = vec![(GENERIC, c.defaults.clone())];
+fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, &Value)> {
+    let mut v = vec![(GENERIC, &c.defaults)];
     if let Some(s) = c.subtypes.get(&st) {
-        v.push((SUBTYPE_TABLE, s.clone()));
+        v.push((SUBTYPE_TABLE, s));
     }
     v
 }
@@ -771,16 +830,16 @@ fn layered_profile_with(
     let mut doc = Value::Object(Map::new());
     let mut prov = BTreeMap::new();
     let mut sources = FormatSources::default();
-    // `layers_of` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
+    // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
-    for (i, (source, patch)) in PresetRegistry::layers_of(&chain, st)
+    for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
         .into_iter()
         .enumerate()
     {
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
         // Note NC5: a preset's own table, not the hidden base (`Builtin`).
         sources.preset_layer = matches!(source, Provenance::Preset(_));
-        apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
+        apply(&mut doc, &mut prov, &mut sources, patch, source, reach);
     }
     sources.preset_layer = false;
     for (cfg, source) in [
@@ -793,7 +852,7 @@ fn layered_profile_with(
                     &mut doc,
                     &mut prov,
                     &mut sources,
-                    &patch,
+                    patch,
                     source.clone(),
                     reach,
                 );
@@ -952,7 +1011,7 @@ fn layered_profile_with(
         }
     }
     let own_scope = |o: &SetOverride| matches!(o.scope, Scope::File(_) | Scope::Path(_));
-    let overrides: Vec<&SetOverride> = ranked_overrides(ctx, f.input, &forms)
+    let overrides: Vec<&SetOverride> = ranked
         .into_iter()
         .filter(|o| o.field != "subtype" && !crate::overrides::is_selector(&o.field))
         .collect();

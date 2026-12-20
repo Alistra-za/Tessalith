@@ -96,6 +96,22 @@ const REPLAN_CALLS: u64 = 26_000;
 // write (Note LH5): 17888 calls in all five (1550583 bytes); 20446 calls in all five before (1859388 bytes).
 // 17888 * 1.10 = 19677, rounded up to two significant figures.
 const PATCH_CALLS: u64 = 20_000;
+// Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 89 * 1.10 = 98. Cloning
+// each field's value before reading it reads 113.
+const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
+// Measured 2026-12-20 on the helper selector test (8 overrides): 4 calls a file;
+// 4 * 1.10 = 5. Ranking the overrides once for each of the four fields reads about 10.
+const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 5;
+// Measured 2026-12-20 on the config-tables test: 245 calls a file with its large project config (191 without one).
+// 245 * 1.10 = 270.
+const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 270;
+// Measured 2026-12-20 on the same test: the config's two tables add 54 calls to a layering (54 * 1.10 = 59); cloning them
+// adds 86.
+const CONFIG_LAYER_CALLS: (u64, u64) = (45, 59);
+// Measured 2026-12-20 on the glob-rules test: 0 extra calls a file for 20 rules (194 a file with or without them; the
+// preset's own glob rules fold the file). Folding the paths once for each rule adds 60 (3 a rule). The ceiling is left
+// loose enough for noise.
+const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -433,5 +449,335 @@ fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
     assert_eq!(
         some, 8,
         "an explicit path must bring the whole prepass back"
+    );
+}
+
+/// Reading a manifest takes each optional field of a record from the parsed line without cloning it first (hot-path
+/// sweep E-H20). The fixture's records carry every optional field, so a clone of each one shows in the count.
+#[test]
+fn the_manifest_reader_does_not_clone_fields_it_deserializes() {
+    let _x = exclusive();
+    const N: usize = 1000;
+    let dir = tempfile::tempdir().unwrap();
+    let m = engine::manifest::Manifest::at(dir.path());
+    let enc = serde_json::to_value(engine::manifest::EncoderVersions::current(
+        engine::encode::Bc7Route::Std,
+    ))
+    .unwrap();
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for i in 0..N {
+        let line = serde_json::json!({
+            "schema": 2, "output": format!("tex/{i}.dds"), "spelling": "exact",
+            "source_sha256": "s", "profile_sha256": "p", "engine_version": "3.6.0",
+            "encode_version": "3.5.0",
+            "sources": [{"path": "a.png", "sha256": "x"}, {"path": "b.png", "sha256": "y"}],
+            "encoders": enc, "preset": {"id": "p", "version": "1", "sha256": "h"},
+            "bc1_model": "dual", "rdo": "r1",
+            "output_stamp": {"size": i, "mtime_ns": 5}, "output_sha256": "abc",
+            "copied_from": {"size": 1, "mtime_ns": 2},
+        });
+        writeln!(text, "{line}").unwrap();
+    }
+    std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
+    std::fs::write(m.path(), text).unwrap();
+    let (entries, calls, _) = counted_here(|| m.read().unwrap());
+    assert_eq!(entries.len(), N);
+    let per = calls / N as u64;
+    eprintln!("reading {N} full records: {calls} allocation calls, {per} a record");
+    assert!(
+        (60..=MANIFEST_READ_CALLS_PER_RECORD).contains(&per),
+        "{per} allocation calls a record"
+    );
+}
+
+/// A fixture of the per-file policy calls: a context with `n` `--set file:` overrides of `field`, the last of which
+/// reaches the file `textures/a/x.png`.
+fn policy_ctx_fixture(
+    field: &str,
+    value: &str,
+    n: usize,
+) -> (
+    engine::presets::PresetRegistry,
+    Vec<engine::overrides::SetOverride>,
+    engine::discover::InputFile,
+) {
+    use engine::overrides::parse_set;
+    let mut overrides: Vec<_> = (0..n - 1)
+        .map(|i| parse_set(&format!("file:**/other{i}.png.{field}={value}")).unwrap())
+        .collect();
+    overrides.push(parse_set(&format!("file:**/x.png.{field}={value}")).unwrap());
+    let input = engine::discover::InputFile {
+        path: "x.png".into(),
+        rel: "x.png".into(),
+        game_path: "textures/a/x.png".into(),
+        output: "x.dds".into(),
+        kind: engine::discover::InputKind::Image,
+        real_rel: None,
+    };
+    (
+        engine::presets::PresetRegistry::builtin().unwrap(),
+        overrides,
+        input,
+    )
+}
+
+fn policy_ctx<'a>(
+    registry: &'a engine::presets::PresetRegistry,
+    overrides: &'a [engine::overrides::SetOverride],
+    project_config: Option<&'a engine::presets::ConfigFile>,
+    allow: &'a std::collections::BTreeSet<engine::codes::Code>,
+) -> engine::policy::ResolveCtx<'a> {
+    engine::policy::ResolveCtx {
+        target: engine::config::Target::Cs,
+        registry,
+        preset: "cs-quality",
+        user_config: None,
+        project_config,
+        overrides,
+        accept: engine::policy::AcceptSuggestions::None,
+        allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &engine::policy::NO_SHADERS,
+        mesh_alpha: &engine::policy::NO_MESH_ALPHA,
+        edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+    }
+}
+
+/// The source info, analysis and set of an opaque 8-bit RGB file, for a `FileFacts`.
+fn facts_parts() -> (
+    engine::image::SourceInfo,
+    engine::analyse::Analysis,
+    engine::group::TextureSet,
+) {
+    let img = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let info = engine::image::SourceInfo {
+        bit_depth: 8,
+        channels: 3,
+        has_alpha: false,
+        is_float: false,
+        stored_half: false,
+    };
+    let set = engine::group::TextureSet {
+        key: "x".into(),
+        members: vec![0],
+        suffixes: Default::default(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    (info, engine::analyse::analyse(&img, &info), set)
+}
+
+/// The four `helper.*` selectors of a file are read from one ranked list of the overrides, not one list each (hot-path
+/// sweep E-H18). Eight overrides of one field, so the other three fields' reads cost only the ranking.
+#[test]
+fn the_helper_selectors_rank_the_overrides_once() {
+    use engine::policy::helper_requested;
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("helper.invert", "true", 8);
+    let allow = std::collections::BTreeSet::new();
+    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    const FILES: u64 = 100;
+    let lists = engine::visits::get(engine::visits::Row::RankedLists);
+    let (invert, calls, _) = counted_here(|| {
+        let mut invert = 0;
+        for _ in 0..FILES {
+            invert += u64::from(helper_requested(&ctx, &input).invert);
+        }
+        invert
+    });
+    assert_eq!(invert, FILES);
+    let lists = engine::visits::get(engine::visits::Row::RankedLists) - lists;
+    assert_eq!(
+        lists, FILES,
+        "one ranked list for the four selectors of a file"
+    );
+    let per = calls / FILES;
+    eprintln!("helper_requested with 8 overrides: {per} allocation calls a file");
+    assert!(
+        (3..=HELPER_REQUESTED_CALLS_PER_FILE).contains(&per),
+        "{per} allocation calls a file"
+    );
+}
+
+/// A profile layering of one file ranks the `--set` overrides once, not once for the alpha rules and again for the
+/// per-file entries (hot-path sweep E-H18).
+#[test]
+fn a_profile_layering_ranks_the_overrides_once() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("format", "bc7", 8);
+    let allow = std::collections::BTreeSet::new();
+    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    let (info, analysis, set) = facts_parts();
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    let lists = engine::visits::get(engine::visits::Row::RankedLists);
+    let (p, _) = layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+    assert_eq!(p.format, engine::config::Format::Bc7);
+    let lists = engine::visits::get(engine::visits::Row::RankedLists) - lists;
+    assert_eq!(lists, 1);
+}
+
+/// A profile layering reads the preset chain's tables and the config's tables by reference (hot-path sweep E-H19). The
+/// project config is large enough that cloning its two tables alone shows: its layering costs a bounded number of calls
+/// more than the same file without a config.
+#[test]
+fn a_profile_layering_does_not_clone_the_config_tables() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, _, input) = policy_ctx_fixture("format", "bc1", 1);
+    let project: engine::presets::ConfigFile = toml::from_str(
+        "[defaults]\nformat = \"bc1\"\nresize_floor = 256\n[defaults.mips]\nlevels = 3\nfilter = \"tent\"\nanti_ringing = true\nkaiser_width = 3\nbake_clamp = 0.25\n[defaults.alpha]\nthreshold = 100\nexact_opaque = true\n[defaults.encoder]\neffort = \"default\"\n[subtypes.diffuse]\nresize_floor = 128\n[subtypes.diffuse.mips]\nlevels = 2\nanti_ringing = false\nkaiser_width = 4\n[subtypes.diffuse.alpha]\npolicy = \"remove\"\nthreshold = 90\n",
+    )
+    .unwrap();
+    let allow = std::collections::BTreeSet::new();
+    let (info, analysis, set) = facts_parts();
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    const FILES: u64 = 100;
+    let per_file = |config: Option<&engine::presets::ConfigFile>| {
+        let ctx = policy_ctx(&reg, &[], config, &allow);
+        let (levels, calls, _) = counted_here(|| {
+            let mut levels = None;
+            for _ in 0..FILES {
+                let (p, _) =
+                    layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+                levels = Some(p.mips.levels);
+            }
+            levels
+        });
+        (levels, calls / FILES)
+    };
+    let (_, bare) = per_file(None);
+    let (levels, with) = per_file(Some(&project));
+    assert_eq!(levels, Some(engine::config::MipLevels::Count(2)));
+    eprintln!("layered_profile of one diffuse file: {bare} allocation calls without a config, {with} with");
+    assert!(
+        (230..=LAYERED_PROFILE_CALLS_PER_FILE).contains(&with),
+        "{with} allocation calls a file"
+    );
+    assert!(
+        (CONFIG_LAYER_CALLS.0..=CONFIG_LAYER_CALLS.1).contains(&(with - bare)),
+        "{} allocation calls for the config's layers",
+        with - bare
+    );
+}
+/// A file's glob rules share one fold of its paths, not one each (hot-path sweep E-H21). Over 100 distinct files, twenty
+/// rules whose globs miss cost each file the fold (a few calls), not three calls a rule; the same file again costs
+/// nothing.
+#[test]
+fn glob_rules_fold_a_files_paths_once() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, _, _) = policy_ctx_fixture("format", "bc1", 1);
+    let allow = std::collections::BTreeSet::new();
+    let (info, analysis, set) = facts_parts();
+    let inputs: Vec<InputFile> = (0..100)
+        .map(|i| InputFile {
+            path: format!("f{i}.png").into(),
+            rel: format!("dir\\f{i}.png").into(),
+            game_path: format!("textures/dir/f{i}.png"),
+            output: format!("f{i}.dds").into(),
+            kind: InputKind::Image,
+            real_rel: None,
+        })
+        .collect();
+    let per_file = |rules: usize| {
+        let toml: String = (0..rules)
+            .map(|i| format!("[[rules]]\nmatch = {{ glob = \"**/miss{i}.png\" }}\noverrides = {{ mips = {{ levels = 1 }} }}\n"))
+            .collect();
+        let project: engine::presets::ConfigFile = toml::from_str(&toml).unwrap();
+        let ctx = policy_ctx(&reg, &[], Some(&project), &allow);
+        let layer_all = || {
+            for input in &inputs {
+                let facts = FileFacts {
+                    input,
+                    suffix: None,
+                    alias: None,
+                    set: &set,
+                    analysis: &analysis,
+                    info: &info,
+                };
+                layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+            }
+        };
+        layer_all(); // compiles the globs
+        counted_here(layer_all).1 / 100
+    };
+    let (none, twenty) = (per_file(0), per_file(20));
+    eprintln!(
+        "layered_profile: {none} allocation calls a file with no rule, {twenty} with 20 glob rules"
+    );
+    assert!(none > 100, "the counter must see the layering: {none}");
+    assert!(
+        (175..=215).contains(&twenty),
+        "{twenty} allocation calls a file"
+    );
+    let extra = twenty - none;
+    assert!(
+        extra <= GLOB_RULES_EXTRA_CALLS_PER_FILE,
+        "{extra} extra allocation calls a file for 20 glob rules"
+    );
+}
+
+/// Two inputs matched against one override in turn (a derived job and its source) each keep their fold.
+#[test]
+fn two_interleaved_files_keep_their_glob_folds() {
+    use engine::discover::{InputFile, InputKind};
+    use engine::policy::subtype_override;
+    let _x = exclusive();
+    let (reg, _, _) = policy_ctx_fixture("format", "bc1", 1);
+    let allow = std::collections::BTreeSet::new();
+    let file = |name: &str| InputFile {
+        path: name.into(),
+        rel: format!("dir\\{name}").into(),
+        game_path: format!("textures/dir/{name}"),
+        output: "o.dds".into(),
+        kind: InputKind::Image,
+        real_rel: None,
+    };
+    let (a, b) = (file("a.png"), file("b.png"));
+    let per_pair = |n: usize| {
+        let overrides: Vec<_> = (0..n)
+            .map(|i| {
+                engine::overrides::parse_set(&format!("file:**/miss{i}.png.subtype=diffuse"))
+                    .unwrap()
+            })
+            .collect();
+        let ctx = policy_ctx(&reg, &overrides, None, &allow);
+        let pair = || {
+            assert!(subtype_override(&ctx, &a).is_none() && subtype_override(&ctx, &b).is_none());
+        };
+        pair();
+        let probes = engine::visits::get(engine::visits::Row::GlobProbes);
+        let calls = counted_here(|| (0..100).for_each(|_| pair())).1 / 100;
+        // Warm, each of the two inputs' match attempts probes the compiled-glob cache once per glob.
+        let probes = engine::visits::get(engine::visits::Row::GlobProbes) - probes;
+        assert_eq!(probes, 100 * 2 * n as u64, "glob cache probes");
+        calls
+    };
+    let (one, twenty) = (per_pair(1), per_pair(20));
+    eprintln!(
+        "a pair of subtype_override calls: {one} allocation calls with 1 glob, {twenty} with 20"
+    );
+    assert!((2..=8).contains(&one), "{one} allocation calls for a pair");
+    let extra = twenty - one;
+    assert!(
+        extra <= 6,
+        "{extra} extra allocation calls for 19 more globs"
     );
 }

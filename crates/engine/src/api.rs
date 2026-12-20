@@ -3165,6 +3165,7 @@ impl Engine {
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
         // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
         let split_for = |(set, f): (&TextureSet, &InputFile)| -> SuffixSplit {
+            visit!(MemberSplits, 1);
             let stem = f
                 .rel
                 .file_stem()
@@ -3243,7 +3244,9 @@ impl Engine {
              admitted: Admitted<'_>,
              stage: &Cell<Stage>,
              source: Option<SourceStamp>,
-             hints: crate::analyse::AnalyseHints|
+             hints: crate::analyse::AnalyseHints,
+             hit: Option<(crate::analyse::Analysis, SourceInfo)>,
+             split: SuffixSplit|
              -> Result<(ResolvedJob, crate::analyse::Analysis, SourceInfo), LoadError> {
                 let _input = req.profile.as_ref().map(|r| r.enter_input(&f.path));
                 let _span = profile::span(Timing::PlanFile);
@@ -3253,41 +3256,44 @@ impl Engine {
                     panic_while_planning_for_test(&f.path, st);
                 };
                 enter(Stage::Load);
-                let split = split_for((set, f));
-                // `source` and `hints` come from the spawner: one stat and one hint lookup per file.
-                let (a, info) = match source.and_then(|s| cache.file(&f.path, s, hints)) {
-                    Some(hit) => {
-                        drop(admitted);
-                        hit
-                    }
-                    None => {
-                        let (img, info, meta) = {
-                            let _span = profile::span(Timing::PlanLoad);
-                            load_image_meta(&f.path)?
-                        };
-                        cache.count_loads(1);
-                        enter(Stage::Analyse);
-                        let _span = profile::span(Timing::PlanAnalyse);
-                        let mut a = analyse_with(&img, &info, hints);
-                        a.dds_dxgi = meta.dds_dxgi;
-                        a.dds_cube = meta.dds_cube;
-                        a.exr_stored = meta.exr_stored.map(Into::into);
-                        if let Some(s) = source {
-                            cache.put_file(
-                                &f.path,
-                                s,
-                                hints,
-                                a.clone(),
-                                info,
-                                cache.make_thumb(&img, &info),
-                            );
+                // `source`, `hints`, `hit` and `split` come from the spawner: one stat, one hint lookup, one cache read
+                // and one name split per file. A spawner miss reads the cache again (memory, then disk): another worker
+                // or session may have stored this file while it waited for admission, and the bytes admitted for it are
+                // then released without a load.
+                let (a, info) =
+                    match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
+                        Some(hit) => {
+                            drop(admitted);
+                            hit
                         }
-                        drop(_span);
-                        drop(img);
-                        drop(admitted);
-                        (a, info)
-                    }
-                };
+                        None => {
+                            let (img, info, meta) = {
+                                let _span = profile::span(Timing::PlanLoad);
+                                load_image_meta(&f.path)?
+                            };
+                            cache.count_loads(1);
+                            enter(Stage::Analyse);
+                            let _span = profile::span(Timing::PlanAnalyse);
+                            let mut a = analyse_with(&img, &info, hints);
+                            a.dds_dxgi = meta.dds_dxgi;
+                            a.dds_cube = meta.dds_cube;
+                            a.exr_stored = meta.exr_stored.map(Into::into);
+                            if let Some(s) = source {
+                                cache.put_file(
+                                    &f.path,
+                                    s,
+                                    hints,
+                                    a.clone(),
+                                    info,
+                                    cache.make_thumb(&img, &info),
+                                );
+                            }
+                            drop(_span);
+                            drop(img);
+                            drop(admitted);
+                            (a, info)
+                        }
+                    };
                 enter(Stage::Resolve);
                 let facts = FileFacts {
                     input: f,
@@ -3326,16 +3332,19 @@ impl Engine {
                     continue;
                 }
                 // DECISIONS AV4: a cache hit loads nothing, so it is admitted at 0 without reading its header.
-                // shortcut: a file changed between this check and its Load loads unadmitted; the next plan admits it.
                 let path = &item.1.path;
-                let hints = hints_of(&ctx, item.1, &split_for(*item));
+                let split = split_for(*item);
+                let hints = hints_of(&ctx, item.1, &split);
                 // Taken before the read, so a change made while it is loaded is seen as a change too.
                 let source = SourceStamp::of(path);
-                let cached = source.is_some_and(|s| cache.file(path, s, hints).is_some());
-                let est = if cached {
+                let hit = source.and_then(|s| cache.file(path, s, hints));
+                let est = if hit.is_some() {
                     0
                 } else {
                     let _span = profile::span(Timing::PlanAdmitEstimate);
+                    // shortcut: a header that cannot be read yet (a file still being written) reserves 0 bytes, and the
+                    // worker then decodes the finished file under that reservation. Upgrade if a plan is run over
+                    // folders another program is writing into.
                     estimated_bytes(path)
                 };
                 {
@@ -3343,6 +3352,8 @@ impl Engine {
                     budget.acquire(est);
                 }
                 let admitted = Admitted(&budget, est);
+                #[cfg(feature = "test-hooks")]
+                crate::worker_boundary::run(cache, path, source, hints, cancel);
                 let resolve_one = &resolve_one;
                 let progress = &progress;
                 scope.spawn(move |_| {
@@ -3351,7 +3362,7 @@ impl Engine {
                         // entered, as in `run_one`. The admitted bytes are released while it unwinds.
                         let stage = Cell::new(Stage::Load);
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            resolve_one(item, admitted, &stage, source, hints)
+                            resolve_one(item, admitted, &stage, source, hints, hit, split)
                         }));
                         *lock(slot) = Some(match r {
                             Ok(r) => r.map_err(PlanFailure::Load),
@@ -3368,6 +3379,8 @@ impl Engine {
             }
         });
         drop(join);
+        #[cfg(feature = "test-hooks")]
+        crate::worker_boundary::record_budget(*lock(&budget.used));
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];

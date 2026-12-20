@@ -38,9 +38,19 @@ pub enum Row {
     DerivedKeys,
     /// `also::derive_sets`: per-set indexes built.
     DerivedBuilds,
+    /// `api::plan_sets`: member-name splits of the planner's `split_for`.
+    MemberSplits,
+    /// `AnalysisCache::file` and `file_in_memory`: probes of the in-memory file map.
+    CacheProbes,
+    /// `AnalysisCache::file`: lookups that went on to the disk store.
+    CacheDiskGets,
+    /// `policy::ranked_overrides`: ranked override lists built.
+    RankedLists,
+    /// `policy::glob_match_input`: hashes of the compiled-glob cache's map, one per operation (`CountingHasher`).
+    GlobProbes,
 }
 
-const ROWS: usize = Row::DerivedBuilds as usize + 1;
+const ROWS: usize = Row::GlobProbes as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };
@@ -71,4 +81,18 @@ pub fn total(row: Row) -> u64 {
 pub fn reset() {
     HERE.with(|c| c.iter().for_each(|x| x.set(0)));
     ALL.iter().for_each(|x| x.store(0, Ordering::Relaxed));
+}
+
+/// A hasher that counts each finished hash as a [`Row::GlobProbes`] visit: a hash map hashes its key once per operation.
+#[derive(Default)]
+pub struct CountingHasher(std::collections::hash_map::DefaultHasher);
+
+impl std::hash::Hasher for CountingHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+    fn finish(&self) -> u64 {
+        add(Row::GlobProbes, 1);
+        self.0.finish()
+    }
 }
