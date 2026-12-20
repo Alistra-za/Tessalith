@@ -1442,3 +1442,59 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
         "the About dialog added {extra} allocation calls to a settled frame, budget {ABOUT_EXTRA_CALLS}"
     );
 }
+
+/// Sets in the plan-view tests: one texture each (the owner's FL8 load has 2,920 sets).
+const PLAN_SETS: usize = 1_500;
+
+/// A plan over `n` one-file sets (`s0000.png`, ...), its events and the session that planned it, as the worker builds a
+/// `PlanView` from them.
+fn planned(
+    dir: &std::path::Path,
+    n: usize,
+) -> (
+    engine::api::Plan,
+    Vec<engine::events::EngineEvent>,
+    engine::session::Session,
+    std::path::PathBuf,
+) {
+    let root = dir.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    for i in 0..n {
+        image::ImageBuffer::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 9, y as u8 * 9, 90u8]))
+            .save(root.join(format!("s{i:04}.png")))
+            .unwrap();
+    }
+    let mut req = engine::api::BatchRequest::new(
+        vec![root.clone()],
+        dir.join("export"),
+        engine::config::Target::Cs,
+    );
+    req.recursive = true;
+    let session = engine::session::Session::new().unwrap();
+    let events = std::sync::Arc::new(engine::events::VecSink::default());
+    let rep = engine::events::Reporter::new(events.clone(), "t");
+    let plan = session
+        .plan_and_keep(req, &rep, &engine::api::CancelToken::default())
+        .unwrap();
+    (plan, events.take(), session, root)
+}
+
+/// H13 (Note PM1): `PlanView::build` lowercases each item key once to sort, not once per comparison. (Two keys for
+/// every comparison before: 2,998 calls over 1,500 items already in order.)
+#[test]
+fn a_plan_view_lowercases_each_sort_key_once() {
+    use sdc_gui::model::{hot_calls, items::PlanView, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let (plan, events, session, root) = planned(tmp.path(), PLAN_SETS);
+    let before = hot_calls(Hot::SortKeys);
+    let (view, calls, _) = counted(|| PlanView::build(&plan, &events, &session, &root));
+    let keys = hot_calls(Hot::SortKeys) - before;
+    eprintln!(
+        "PlanView::build over {} items: {keys} sort keys, {calls} allocation calls",
+        view.items.len()
+    );
+    assert_eq!(view.items.len(), PLAN_SETS);
+    assert_eq!(view.sets.len(), PLAN_SETS, "one resolved set each");
+    assert_eq!(keys, view.items.len() as u64, "a sort key per item");
+}

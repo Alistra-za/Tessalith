@@ -346,11 +346,13 @@ pub enum Hot {
     SlotNameLookups,
     /// `AppModel::row_reveal_with`, which owns the path it chooses.
     RevealCopies,
+    /// `PlanView::build`'s sort key, one lowercased key per call.
+    SortKeys,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 5] = const { [const { std::cell::Cell::new(0) }; 5] };
+    static HOT: [std::cell::Cell<u64>; 6] = const { [const { std::cell::Cell::new(0) }; 6] };
 }
 
 #[cfg(feature = "test-hooks")]

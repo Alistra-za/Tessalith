@@ -551,7 +551,11 @@ impl PlanView {
             let set = matches!(i.status, ItemStatus::Failed(_)).then(|| i.set_key.clone());
             seen.insert((i.key.clone(), set))
         });
-        items.sort_by_key(|i| i.key.to_lowercase());
+        items.sort_by_cached_key(|i| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::SortKeys);
+            i.key.to_lowercase()
+        });
 
         // Note HS2: not packed items: two sets' packed outputs can share a first source; each joins by `set_key` below.
         let by_input: BTreeMap<String, Vec<String>> = items
