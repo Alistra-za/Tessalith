@@ -5583,15 +5583,30 @@ pub(crate) fn explicit_shaders(
         )),
         _ => None,
     });
+    let choices: Vec<_> = gui.chain(cli).collect();
     let mut out = BTreeMap::new();
     let mut stale = vec![];
-    for (id, shader, tail_match) in gui.chain(cli) {
-        let tail = format!("/{}", crate::sets::fold_id(id));
+    if choices.is_empty() {
+        return (out, stale);
+    }
+    // Folded set id → its sets, so a choice finds its sets without testing every set.
+    let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
+    for s in sets {
+        visit!(ExplicitShaders, 1);
+        let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+        by_id.entry(id).or_default().push(s);
+    }
+    for (id, shader, tail_match) in choices {
+        visit!(ExplicitShaders, 1);
         let mut hit = false;
-        for s in sets {
-            if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
-                || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
-            {
+        for s in by_id.get(&crate::sets::fold_id(id)).into_iter().flatten() {
+            out.insert(s.key.clone(), shader);
+            hit = true;
+        }
+        if tail_match && !id.contains('/') {
+            let tail = format!("/{}", crate::sets::fold_id(id));
+            visit!(ExplicitShaders, sets.len());
+            for s in sets.iter().filter(|s| s.key.ends_with(&tail)) {
                 out.insert(s.key.clone(), shader);
                 hit = true;
             }
@@ -5987,6 +6002,130 @@ pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotW
 mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
+
+    /// `explicit_shaders` as it was before the id index (every choice against every set), the reference of the parity
+    /// test.
+    fn scanning_explicit_shaders(
+        req: &BatchRequest,
+        sets: &[TextureSet],
+    ) -> (BTreeMap<String, Shader>, Vec<String>) {
+        let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
+        let cli = req.overrides.iter().filter_map(|o| match &o.scope {
+            Scope::Set(id) => Some((
+                id,
+                serde_json::from_value::<Shader>(o.value.clone()).ok()?,
+                true,
+            )),
+            _ => None,
+        });
+        let mut out = BTreeMap::new();
+        let mut stale = vec![];
+        for (id, shader, tail_match) in gui.chain(cli) {
+            let tail = format!("/{}", crate::sets::fold_id(id));
+            let mut hit = false;
+            for s in sets {
+                if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
+                    || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
+                {
+                    out.insert(s.key.clone(), shader);
+                    hit = true;
+                }
+            }
+            if !hit && !stale.contains(id) {
+                stale.push(id.clone());
+            }
+        }
+        (out, stale)
+    }
+
+    fn shader_req(gui: &[(&str, Shader)], cli: &[&str]) -> BatchRequest {
+        let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs);
+        req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+        req.overrides = cli
+            .iter()
+            .map(|s| crate::overrides::parse_set(s).unwrap())
+            .collect();
+        req
+    }
+
+    /// E-H03 (Notes BF, S-shader-1/-2): GUI ids match a set's id exactly after the Unicode fold (and `\` for `/`); a
+    /// command-line id without `/` also names every set whose key ends in `/<id>`; later choices win; an id naming no
+    /// set is reported once.
+    #[test]
+    fn explicit_shaders_match_the_scan_for_gui_and_command_line_ids() {
+        let probe = shader_req(&[], &[]);
+        let key = |id: &str| crate::sets::set_key(&probe.output_root, id);
+        let sets: Vec<TextureSet> = ["moss/a", "rock/a", "rock/b", "ÄRMEL/x", "weird/ς"]
+            .iter()
+            .map(|id| keyed_set(&key(id)))
+            .collect();
+        type Case<'a> = (&'a [(&'a str, Shader)], &'a [&'a str]);
+        let cases: [Case; 5] = [
+            (&[], &[]),
+            (
+                &[("rock/a", Shader::Landscape), ("rock/zz", Shader::Glow)],
+                &[],
+            ),
+            (
+                &[("ROCK\\B", Shader::Parallax), ("ärmel/X", Shader::Hair)],
+                &[],
+            ),
+            (
+                &[("rock/a", Shader::Landscape)],
+                &[
+                    "set:a.shader=eye",
+                    "set:rock/b.shader=skin",
+                    "set:nothere.shader=glow",
+                    "set:nothere.shader=glow",
+                ],
+            ),
+            (
+                &[("Weird/Σ", Shader::Envmap), ("weird/ς", Shader::Skin)],
+                &["set:b.shader=glow"],
+            ),
+        ];
+        for (gui, cli) in cases {
+            let req = shader_req(gui, cli);
+            assert_eq!(
+                explicit_shaders(&req, &sets),
+                scanning_explicit_shaders(&req, &sets),
+                "{gui:?} {cli:?}"
+            );
+        }
+        // The cases above reach their answers: the command line's tail match and the later choice both took effect.
+        let req = shader_req(&[("rock/a", Shader::Landscape)], &["set:a.shader=eye"]);
+        let (out, stale) = explicit_shaders(&req, &sets);
+        assert_eq!(out[&key("rock/a")], Shader::Eye);
+        assert_eq!(out[&key("moss/a")], Shader::Eye);
+        assert!(stale.is_empty());
+    }
+
+    #[test]
+    fn a_large_batch_resolves_gui_shader_choices_without_visiting_every_pair() {
+        let n = 10_000;
+        let probe = shader_req(&[], &[]);
+        let sets: Vec<TextureSet> = (0..n)
+            .map(|i| {
+                keyed_set(&crate::sets::set_key(
+                    &probe.output_root,
+                    &format!("g/s{i:05}"),
+                ))
+            })
+            .collect();
+        let choices: Vec<(String, Shader)> = (0..100)
+            .map(|i| (format!("g/s{:05}", i * 90), Shader::Landscape))
+            .collect();
+        let gui: Vec<(&str, Shader)> = choices.iter().map(|(k, s)| (k.as_str(), *s)).collect();
+        let req = shader_req(&gui, &[]);
+        crate::visits::reset();
+        let (out, stale) = explicit_shaders(&req, &sets);
+        assert_eq!((out.len(), stale.len()), (100, 0));
+        let seen = crate::visits::get(crate::visits::Row::ExplicitShaders);
+        assert!(
+            seen <= 2 * n as u64,
+            "{seen} visits for {n} sets and 100 choices"
+        );
+    }
 
     fn kept_dds_file(set: &str) -> InputFile {
         InputFile {
