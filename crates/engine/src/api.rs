@@ -5888,7 +5888,10 @@ fn check_up_front(
     // Spec §8: an unsupported setting for the whole batch exits 2 before work starts.
     for o in req.overrides.iter().filter(|o| o.scope == Scope::All) {
         let bad = match o.field.as_str() {
-            "format" => o.value == "bc6h_uf16" && target != Target::Cs,
+            "format" => {
+                target != Target::Cs
+                    && serde_json::from_value::<Format>(o.value.clone()).is_ok_and(Format::is_hdr)
+            }
             "color.tag" => o.value == "srgb" && target != Target::Cs,
             "subtype" => serde_json::from_value::<Subtype>(o.value.clone())
                 .is_ok_and(|st| !matches!(availability(target, st), Availability::Available)),

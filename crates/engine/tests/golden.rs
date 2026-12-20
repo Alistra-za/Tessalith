@@ -2482,7 +2482,11 @@ fn rgba16f_output_keeps_float_values_and_is_cs_only() {
     let o = convert(
         d.path(),
         Target::Vanilla,
-        &["subtype=glow", "format=rgba16f", "color.tag=n/a"],
+        &[
+            "subtype=glow",
+            "file:**/lamp.tif.format=rgba16f",
+            "color.tag=n/a",
+        ],
         &[],
     );
     assert_eq!(o.summary.converted, 0);

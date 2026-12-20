@@ -886,6 +886,26 @@ fn an_8_bit_bc6h_colour_prints_the_reason() {
     assert!(!fx.dds("textures/a/wall.dds").exists());
 }
 
+/// Spec §8: a cs-only float format set for the whole batch under vanilla exits 2 before any work, for BC6H and for
+/// RGBA16F alike (`Format::is_hdr`); nothing is written.
+#[test]
+fn a_float_format_for_the_whole_batch_under_vanilla_exits_2_before_work() {
+    let fx = Fx::new();
+    fx.rgb("wall.png");
+    for format in ["bc6h_uf16", "rgba16f"] {
+        let o = fx.convert(&["--target", "vanilla", "--set", &format!("format={format}")]);
+        assert_eq!(code(&o), 2, "{format}: {}", text(&o.stderr));
+        assert!(
+            text(&o.stderr).contains(&format!(
+                "--set format=\"{format}\" is unavailable for the whole batch under Vanilla"
+            )),
+            "{format}: {}",
+            text(&o.stderr)
+        );
+        assert!(!fx.dds("textures/a/wall.dds").exists(), "{format}");
+    }
+}
+
 /// Note PB1: an alpha that a swizzle takes from red is refused in RGB8, which cannot store it, and nothing is written.
 #[test]
 fn a_swizzled_alpha_in_rgb8_is_refused() {
