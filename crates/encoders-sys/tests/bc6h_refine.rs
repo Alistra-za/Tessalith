@@ -2739,8 +2739,8 @@ fn small_and_sparse_bands_match_rust() {
     }
 }
 
-/// Every item mask the probe hook can send, the four of production among them, and the ignored bits (0x04, 0x20) on top
-/// of them, on both routes, with every block re-picking and with none.
+/// All meaningful item combinations (the four of production among them) plus selected ignored-bit combinations (0x04,
+/// 0x20 on top of them), on both routes, with every block re-picking and with none.
 #[test]
 fn every_mask_matches_rust() {
     let blocks: Vec<_> = (0..4)
