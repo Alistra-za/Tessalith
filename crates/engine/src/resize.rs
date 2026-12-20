@@ -202,8 +202,13 @@ pub(crate) fn enlarge(
     weighted: bool,
     edges: (AxisEdge, AxisEdge),
 ) -> Rgba32F {
-    let lerp =
-        |src: &Rgba32F| lerp_axis(&lerp_axis(src, to.0, true, edges.0), to.1, false, edges.1);
+    // An axis that keeps its size is skipped: `lerp_axis` would clone the whole image for it.
+    let lerp = |src: &Rgba32F| match (to.0 != src.width, to.1 != src.height) {
+        (true, true) => lerp_axis(&lerp_axis(src, to.0, true, edges.0), to.1, false, edges.1),
+        (true, false) => lerp_axis(src, to.0, true, edges.0),
+        (false, true) => lerp_axis(src, to.1, false, edges.1),
+        (false, false) => src.clone(),
+    };
     if !weighted {
         return lerp(img);
     }
@@ -446,6 +451,46 @@ mod tests {
                 px.iter().zip(c).all(|(a, b)| (a - b).abs() < 1e-5),
                 "{px:?}"
             );
+        }
+    }
+
+    /// Enlarging one axis only gives the same texels as running both axes (the unchanged one is the identity), for
+    /// plain and weighted, with zero-alpha texels and both edge treatments.
+    #[test]
+    fn enlarging_one_axis_matches_the_two_axis_pass() {
+        let mut img = rnd_image(5, 3, 11);
+        img.px[2][3] = 0.0;
+        img.px[7][3] = 0.0;
+        for edges in [CLAMP, WRAP] {
+            for weighted in [false, true] {
+                for to in [(8, 3), (5, 6), (8, 6)] {
+                    let both = |src: &Rgba32F| {
+                        lerp_axis(&lerp_axis(src, to.0, true, edges.0), to.1, false, edges.1)
+                    };
+                    let mut want = both(&img);
+                    if weighted {
+                        let mut pm = img.clone();
+                        for px in &mut pm.px {
+                            for c in 0..3 {
+                                px[c] *= px[3];
+                            }
+                        }
+                        want = both(&pm);
+                        for (o, q) in want.px.iter_mut().zip(&both(&img).px) {
+                            if o[3] > 0.0 {
+                                for c in 0..3 {
+                                    o[c] /= o[3];
+                                }
+                            } else {
+                                o[..3].copy_from_slice(&q[..3]);
+                            }
+                        }
+                    }
+                    let got = enlarge(&img, to, weighted, edges);
+                    assert_eq!((got.width, got.height), (to.0, to.1));
+                    assert_eq!(got.px, want.px, "{to:?} weighted {weighted}");
+                }
+            }
         }
     }
 

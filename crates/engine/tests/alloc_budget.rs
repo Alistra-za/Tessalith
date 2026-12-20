@@ -287,3 +287,37 @@ fn a_kept_dds_reference_is_read_by_its_header() {
         "a 4096 px reference made {big} bytes against {small} for 2048 px"
     );
 }
+
+/// A texture that grows on one axis only is not copied for the axis that keeps its size: 255 x 512 becomes 256 x 512
+/// (diffuse, alpha-weighted), so the vertical pass had cloned the image twice, once per colour variant.
+#[test]
+fn growing_one_axis_does_not_copy_the_other() {
+    use engine::config::{AlphaPolicy, Subtype, Target};
+    use engine::image::Rgba32F;
+    use engine::ops::{Domain, Work};
+    use engine::presets::PresetRegistry;
+    let _x = exclusive();
+    let mut p = PresetRegistry::builtin()
+        .unwrap()
+        .profile("cs-quality", Target::Cs, Subtype::Diffuse)
+        .unwrap();
+    p.alpha.policy = AlphaPolicy::Blend;
+    let img = Rgba32F::new(255, 512, [0.25, 0.5, 0.75, 0.5]);
+    let image_bytes = u64::from(img.width) * u64::from(img.height) * 16;
+    let mut work = Work {
+        img,
+        alpha_present: true,
+        domain: Domain::LinearLight,
+        roughness_r_squared: false,
+        nonfinite_samples: 0,
+        source_coverage: None,
+    };
+    let ((), _, bytes) = counted_here(|| engine::resize::resize_work(&mut work, &p));
+    assert_eq!((work.img.width, work.img.height), (256, 512));
+    eprintln!("resize 255x512 to 256x512: {bytes} bytes, image {image_bytes}");
+    // premultiplied copy, its horizontal pass, the plain horizontal pass: 3 images; the old vertical clones were 2 more
+    assert!(
+        bytes <= image_bytes * 7 / 2,
+        "resize made {bytes} bytes for a {image_bytes}-byte image"
+    );
+}
