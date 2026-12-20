@@ -1372,15 +1372,23 @@ pub(super) fn report_with(label: &str, plan: &[(String, Change)], skip_word: &st
 
 /// The keys of `keys` that `keep` accepts and that `current` holds, each once, in the order of `keys`.
 fn in_order_once(keys: &[String], current: &[String], keep: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut left: std::collections::HashSet<&str> = current.iter().map(String::as_str).collect();
+    let mut left = Remaining(current.iter().map(String::as_str).collect());
     keys.iter()
-        .filter(|k| {
-            #[cfg(feature = "test-hooks")]
-            super::hot(super::Hot::KeyTests);
-            keep(k) && left.remove(k.as_str())
-        })
+        .filter(|k| keep(k) && left.take(k))
         .cloned()
         .collect()
+}
+
+/// The keys not yet taken: a key is in the answer once, and only if the selection holds it.
+struct Remaining<'a>(std::collections::HashSet<&'a str>);
+
+impl Remaining<'_> {
+    /// Takes `key` if it is left. Each call counts as one membership probe for the tests.
+    fn take(&mut self, key: &str) -> bool {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::KeyTests);
+        self.0.remove(key)
+    }
 }
 impl AppModel {
     pub(super) fn toml_writable(&self) -> bool {

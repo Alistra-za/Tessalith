@@ -1835,6 +1835,18 @@ fn apply_to_undecided_takes_each_selected_key_once_in_the_order_given() {
         ]
     });
     assert_eq!(clean.1, 6, "three of nine were decided");
+    // The writes follow the order the card sent (x9, x3, x1), not the alphabet or the selection's order.
+    let at = |name: &str| {
+        clean
+            .0
+            .find(name)
+            .unwrap_or_else(|| panic!("{name} not written: {}", clean.0))
+    };
+    assert!(
+        at("x9_bump") < at("x3_bump") && at("x3_bump") < at("x1_bump"),
+        "{}",
+        clean.0
+    );
     assert_eq!(messy, clean);
 }
 

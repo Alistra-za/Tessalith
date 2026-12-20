@@ -1645,7 +1645,7 @@ fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
 /// Undecided textures in the bulk Apply test.
 const APPLY_KEYS: usize = 2_000;
 
-/// H07 (Note PM1): a bulk type Apply over 2,000 selected textures tests each supplied key against the selection once,
+/// H07 (Note PM2): a bulk type Apply over 2,000 selected textures tests each supplied key against the selection once,
 /// not against every key of it and of the answer so far.
 #[test]
 fn a_bulk_type_apply_tests_each_key_once() {
@@ -1666,10 +1666,10 @@ fn a_bulk_type_apply_tests_each_key_once() {
     m.decide_many(&keys, engine::config::Subtype::Diffuse);
     let tests = hot_calls(Hot::KeyTests) - before;
     eprintln!("Apply to {} keys: {tests} key tests", keys.len());
-    assert!(
-        (keys.len() as u64..=2 * keys.len() as u64).contains(&tests),
-        "{tests} key tests for {} keys",
-        keys.len()
+    assert_eq!(
+        tests,
+        keys.len() as u64,
+        "one membership probe per key, each type check passing"
     );
 }
 
@@ -1826,7 +1826,7 @@ const SET_LINES_CALLS: u64 = 70_300;
 /// Undecided textures selected in the bulk type card test.
 const CARD_KEYS: usize = 600;
 
-/// H11 (Note PM1): a settled bulk frame with the type picker closed asks which types every selected texture is offered
+/// H11 (Note PM2): a settled bulk frame with the type picker closed asks which types every selected texture is offered
 /// only when the picker opens, so it looks no texture up. (Ten types over 600 textures, 6,000 lookups a frame before.)
 #[test]
 fn a_closed_bulk_type_picker_looks_no_texture_up() {

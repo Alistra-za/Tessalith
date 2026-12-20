@@ -352,7 +352,7 @@ pub enum Hot {
     PackedJoinVisits,
     /// The sets has_card visits while it looks for a set by key.
     SetKeyScans,
-    /// The keys a bulk Apply tests against the selection: one per supplied key, or one per key pair compared.
+    /// The membership probes a bulk Apply makes against the selection: one per supplied key it asks about.
     KeyTests,
 }
 
