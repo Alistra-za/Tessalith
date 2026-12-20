@@ -531,6 +531,40 @@ fn a_panicked_job_is_not_memoised() {
     assert_eq!(r.take_jobs().len(), 1, "retried, not served from the memo");
 }
 
+/// A compile that failed with no compiler message (out of memory) is retried; a real HLSL error stays memoised
+/// (Note IW).
+#[test]
+fn a_compile_with_no_compiler_message_is_not_memoised() {
+    for (text, retried) in [
+        (
+            format!(
+                "vs: D3DCompile failed {}: out of memory",
+                render3d::compile::TRANSIENT
+            ),
+            true,
+        ),
+        (
+            "ps: shader.hlsl(3,1): error X3000: syntax error".to_string(),
+            false,
+        ),
+    ] {
+        let cache = tempfile::tempdir().unwrap();
+        let mut r = renderer(cache.path(), FLAT);
+        r.set_async_compile(true);
+        r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
+        let job = r.take_jobs().into_iter().next().unwrap();
+        let done = render3d::CompileDone {
+            key: job.key,
+            result: Err(text),
+        };
+        assert!(r.apply_compiled(done));
+        assert!(matches!(status(&r, CYL1), ShapeStatus::Failed { .. }));
+        let m = material(&r, CYL1);
+        r.set_material(CYL1, m, &none).unwrap();
+        assert_eq!(r.take_jobs().len(), usize::from(retried));
+    }
+}
+
 /// Sync mode compiles inline: a `Textures` edit on a loaded model still works.
 #[test]
 fn a_sync_texture_edit_compiles_inline() {
