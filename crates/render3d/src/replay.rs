@@ -7,6 +7,7 @@ use crate::composite::{Composite, EnvMaps, Inputs};
 use crate::device::{Gpu, Target, MRT_FORMATS};
 use crate::draw::create_program;
 use crate::golden;
+use crate::mesh::buffer;
 use crate::textures::{cube_bpp, cube_srv, load_dds, read_cube_dds};
 use crate::Renderer;
 use serde_json::Value;
@@ -18,18 +19,17 @@ use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_CONSTANT_BUFFER,
-    D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_FLAG, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_BUFFER_DESC, D3D11_COMPARISON_FUNC,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_INDEX_BUFFER,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_COMPARISON_FUNC,
     D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_DEPTH_STENCIL_DESC,
     D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
     D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILTER, D3D11_FILTER_ANISOTROPIC,
     D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
     D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV,
-    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_MODE, D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE,
-    D3D11_USAGE_STAGING, D3D11_VIEWPORT,
+    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_MODE, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT,
@@ -885,27 +885,6 @@ pub fn vs_defines(ps: &[String], mesh: &ReplayMesh) -> Vec<String> {
         out.push("SKINNED".into());
     }
     out
-}
-
-fn buffer(gpu: &Gpu, bytes: &[u8], bind: D3D11_BIND_FLAG) -> Result<ID3D11Buffer, String> {
-    let d = D3D11_BUFFER_DESC {
-        ByteWidth: u32::try_from(bytes.len()).map_err(|_| "buffer over 4 GiB")?,
-        Usage: D3D11_USAGE_IMMUTABLE,
-        BindFlags: bind.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: bytes.as_ptr() as _,
-        SysMemPitch: 0,
-        SysMemSlicePitch: 0,
-    };
-    let mut b = None;
-    // SAFETY: `bytes` outlives the call; descriptors are locals.
-    unsafe { gpu.device.CreateBuffer(&d, Some(&init), Some(&mut b)) }
-        .map_err(|e| gpu.fail("CreateBuffer", e))?;
-    b.ok_or_else(|| "CreateBuffer returned no buffer".into())
 }
 
 fn sampler_state(gpu: &Gpu, s: &Sampler) -> Result<ID3D11SamplerState, String> {
