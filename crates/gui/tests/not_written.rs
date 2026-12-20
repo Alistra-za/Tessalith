@@ -1400,6 +1400,52 @@ fn a_second_review_press_drops_the_first_presss_preview() {
     );
 }
 
+/// Note LY, FS-C30: a plan that fails while Review's approved Export waits for it drops the approval, and the preview
+/// Review draws (the output list and the JSON line) follows at once, not when their caches run out.
+#[test]
+fn a_failed_replan_drops_the_approval_from_both_previews() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, f) = cs_pbr_json_changed_after_export(d.path());
+    m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(previewed_written(&mut m, &f), "guard: Review previews it");
+    let shown: PathBuf = f.components().collect();
+    let listed_now = |m: &AppModel| m.review_writes().outputs.iter().any(|o| o.path == shown);
+    let json_approved = |m: &AppModel| {
+        m.review_json_shared()
+            .iter()
+            .any(|l| l.path.components().collect::<PathBuf>() == shown && l.approved)
+    };
+    let _read = scan_read_pending(&mut m);
+    m.export_from_review();
+    assert!(m.export_queued(), "guard: the press waits");
+    m.hold_plan_results = true;
+    m.replan();
+    let generation = m.generation();
+    assert!(
+        listed_now(&m) && json_approved(&m),
+        "guard: both previews carry the queued approval while the plan runs"
+    );
+    m.hold_plan_results = false;
+    m.sender()
+        .send(WorkerMsg::Planned {
+            generation,
+            result: Err(PlanFailure {
+                message: "boom".into(),
+                config: false,
+            }),
+        })
+        .unwrap();
+    m.poll();
+    assert!(
+        !m.export_queued(),
+        "guard: the failed plan dropped the press"
+    );
+    assert!(!listed_now(&m), "the output list still shows the approval");
+    assert!(!json_approved(&m), "the JSON line still shows the approval");
+}
 /// Note LY: a project edit voids the overwrite Review held, and the JSON line Review draws follows at once, before any
 /// replan lands (the line cache is not kept past the project revision its approvals were made for).
 #[test]

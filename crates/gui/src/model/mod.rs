@@ -2916,9 +2916,14 @@ impl AppModel {
     fn plan_failed(&mut self, f: PlanFailure) {
         self.next_step_pending = false;
         self.export_after_plan = false;
-        self.queued_intent = None;
+        let approval = self.queued_intent.take().is_some();
         self.disarm_write();
-        self.continue_after_plan = None;
+        let carried = self
+            .continue_after_plan
+            .take()
+            .is_some_and(|c| c.carries_intent());
+        // Review's preview shows the approval a waiting press carries; it is gone with the press.
+        self.intent_dropped(carried || approval);
         // An error naming the user config is not the project's fault; ignoring `sdc.toml` would not help.
         let from_user_config = self
             .user_config
