@@ -33,6 +33,54 @@ pub fn idle_long(m: &mut AppModel) {
     );
 }
 
+/// A BSTriShape `name` at block `block` with a lighting shader whose texture set holds `slots`.
+pub fn lighting_shape(block: u32, name: &str, slots: &[&str]) -> nif::scan::ShapeRow {
+    use nif::props::{Lighting, LightingParams, LightingTrailer};
+    use nif::shape_head::{ShapeHead, ShapeKind};
+    nif::scan::ShapeRow {
+        block,
+        head: ShapeHead {
+            kind: ShapeKind::BSTriShape,
+            name: Some(name.into()),
+            skinned: false,
+            shader: 1,
+            alpha: -1,
+            vertex_desc: None,
+            num_triangles: Some(1),
+            num_vertices: Some(3),
+        },
+        shader: nif::scan::Shader::Lighting(
+            Lighting {
+                name: None,
+                shader_type: 0,
+                slsf1: 0,
+                slsf2: 0,
+                texture_set: 2,
+                params: LightingParams {
+                    uv_offset: [0.0; 2],
+                    uv_scale: [1.0; 2],
+                    emissive_color: [0.0; 3],
+                    emissive_multiple: 1.0,
+                    texture_clamp_mode: 3,
+                    alpha: 1.0,
+                    refraction_strength: 0.0,
+                    glossiness: 80.0,
+                    specular_color: [1.0; 3],
+                    specular_strength: 1.0,
+                    lighting_effect_1: 0.3,
+                    lighting_effect_2: 2.0,
+                    trailer: LightingTrailer::None,
+                },
+            },
+            slots
+                .iter()
+                .map(|p| nif::path::canon_texture(p.as_bytes()))
+                .collect(),
+        ),
+        alpha: None,
+    }
+}
+
 pub fn instant_tips(ctx: &eframe::egui::Context) {
     ctx.global_style_mut(|s| {
         s.interaction.tooltip_delay = 0.0;

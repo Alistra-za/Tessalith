@@ -1,4 +1,5 @@
 //! Note HG: the scan's `txst_slot.slot` is the raw TXST `TX0n` index; `known_paths::read` returns lighting slots.
+mod support;
 use modscan::store::{CopyResult, OriginSpec, Store, KIND_MOD};
 use sdc_gui::model::known_paths::{self, KnownPaths};
 
@@ -61,14 +62,11 @@ fn db(dir: &std::path::Path) -> std::path::PathBuf {
     let scan = nif::scan::NifScan {
         bsver: 100,
         le_mesh: false,
-        shapes: vec![shape(&[
-            "textures/m/d.dds",
-            "",
-            "",
-            "",
-            "",
-            "textures/m/five.dds",
-        ])],
+        shapes: vec![support::lighting_shape(
+            3,
+            "S",
+            &["textures/m/d.dds", "", "", "", "", "textures/m/five.dds"],
+        )],
         problems: vec![],
         index3d: Default::default(),
     };
@@ -93,54 +91,6 @@ fn db(dir: &std::path::Path) -> std::path::PathBuf {
         &[(0, "textures/a/y.dds"), (3, "textures/a/y_sk.dds")],
     );
     p
-}
-
-/// `complex_grass.rs`'s `lighting_shape`, trimmed: test binaries cannot share it.
-fn shape(slots: &[&str]) -> nif::scan::ShapeRow {
-    use nif::props::{Lighting, LightingParams, LightingTrailer};
-    use nif::shape_head::{ShapeHead, ShapeKind};
-    nif::scan::ShapeRow {
-        block: 3,
-        head: ShapeHead {
-            kind: ShapeKind::BSTriShape,
-            name: Some("S".into()),
-            skinned: false,
-            shader: 1,
-            alpha: -1,
-            vertex_desc: None,
-            num_triangles: Some(1),
-            num_vertices: Some(3),
-        },
-        shader: nif::scan::Shader::Lighting(
-            Lighting {
-                name: None,
-                shader_type: 0,
-                slsf1: 0,
-                slsf2: 0,
-                texture_set: 2,
-                params: LightingParams {
-                    uv_offset: [0.0; 2],
-                    uv_scale: [1.0; 2],
-                    emissive_color: [0.0; 3],
-                    emissive_multiple: 1.0,
-                    texture_clamp_mode: 3,
-                    alpha: 1.0,
-                    refraction_strength: 0.0,
-                    glossiness: 80.0,
-                    specular_color: [1.0; 3],
-                    specular_strength: 1.0,
-                    lighting_effect_1: 0.3,
-                    lighting_effect_2: 2.0,
-                    trailer: LightingTrailer::None,
-                },
-            },
-            slots
-                .iter()
-                .map(|p| nif::path::canon_texture(p.as_bytes()))
-                .collect(),
-        ),
-        alpha: None,
-    }
 }
 
 fn read() -> (tempfile::TempDir, std::path::PathBuf, KnownPaths) {
