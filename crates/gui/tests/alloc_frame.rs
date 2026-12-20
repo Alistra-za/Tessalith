@@ -1577,8 +1577,9 @@ fn a_plan_view_finds_a_sets_packed_outputs_without_visiting_every_item() {
         calls <= PLAN_VIEW_CALLS,
         "PlanView::build made {calls} allocation calls, budget {PLAN_VIEW_CALLS}"
     );
+    // At least one visit per packed item: the counter must see the join, so a build that never counts it fails too.
     assert!(
-        visits <= packed as u64,
+        (packed as u64..=2 * packed as u64).contains(&visits),
         "{visits} item visits for {packed} packed items"
     );
 }
