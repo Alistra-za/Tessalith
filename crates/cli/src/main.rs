@@ -10,7 +10,7 @@ macro_rules! err {
 }
 
 /// `println!` to stdout that ignores write errors: a reader that closes the pipe early (`| head -n1`) is not a
-/// crash (audit REPORT #1, Note BC). The engine's JSON sink ignores them the same way.
+/// crash (audit REPORT #1, Note BC).
 macro_rules! out {
     ($($t:tt)*) => {{
         use std::io::Write as _;
