@@ -2513,6 +2513,100 @@ fn a_survey_counts_like_the_run() {
     );
 }
 
+/// H05 parity pin: 10,000 entries, 1,001 picks, one Exclude rule and one Except rule. A picked file an Exclude rule
+/// also matches counts for that rule; a picked file an Except rule matches stays out and saves nothing (IL6, IM4);
+/// an unpicked excluded file an Except rule matches is restored. Survey and Create agree, and the members and the
+/// record order are the ones the one-comparison-per-pick code gave.
+#[test]
+fn many_picks_over_many_entries_keep_membership_counts_and_record_order() {
+    const N: usize = 9999;
+    let fx = Fx::new();
+    // i%7: `.psd` (Exclude); i%21: `.keep.psd` (also Except); i%10 == 3: picked.
+    let name = |i: usize| match (i.is_multiple_of(21), i.is_multiple_of(7)) {
+        (true, _) => format!(r"meshes\g{}\f{i}.keep.psd", i % 50),
+        (_, true) => format!(r"meshes\g{}\f{i}.psd", i % 50),
+        _ => format!(r"meshes\g{}\f{i}.txt", i % 50),
+    };
+    for i in 0..N {
+        fx.add(&name(i), format!("{i}").as_bytes());
+    }
+    // A picked file the Except rule `hold` (a folder name) matches.
+    fx.add(r"hold\p.psd", b"p");
+    let mut o = fx.opts();
+    o.exclude = strs(&["*.psd"]);
+    o.exclude_except = strs(&["*.keep.psd", "hold"]);
+    o.exclude_files = (0..N)
+        .filter(|i| i % 10 == 3)
+        .map(name)
+        .chain([r"hold\p.psd".to_string()])
+        .collect();
+
+    let (mut pattern, mut picked, mut restored, mut stored) = (0, 0, 0, Vec::new());
+    let (mut psd, mut saved) = (0, 0);
+    for i in 0..N {
+        let (is_psd, keep, pick) = (i.is_multiple_of(7), i.is_multiple_of(21), i % 10 == 3);
+        psd += usize::from(is_psd);
+        match (pick, is_psd, keep) {
+            (true, ..) => picked += 1,
+            (_, true, true) => {
+                restored += 1;
+                saved += 1;
+                stored.push(name(i));
+            }
+            (_, true, false) => pattern += 1,
+            _ => stored.push(name(i)),
+        }
+    }
+    picked += 1; // hold\p.psd
+    psd += 1;
+    stored.sort();
+
+    let s = survey_of(&o);
+    assert_eq!(
+        (s.eligible, s.by_pattern, s.picked, s.at_root, s.refused),
+        (N + 1 - pattern - picked, pattern, picked, 0, 0),
+        "{s:?}"
+    );
+    assert_eq!(hit_counts(&s.hits.exclude), [("*.psd", psd)]);
+    assert_eq!(
+        hit_counts(&s.hits.except),
+        [("*.keep.psd", saved), ("hold", 0)]
+    );
+    assert!(
+        restored > 0 && pattern > 0 && picked > N / 10,
+        "fixture is thin"
+    );
+    // The picked `hold` file saved nothing and gave no folder hint.
+    assert_eq!(
+        s.hits.unmatched(),
+        [r#"Except rule "hold" matched no excluded file"#]
+    );
+
+    let r = run(&o).unwrap();
+    assert_eq!(
+        r.left_out,
+        LeftOut {
+            by_pattern: pattern,
+            picked
+        }
+    );
+    let mut packed: Vec<String> = r
+        .pack
+        .archives
+        .iter()
+        .flat_map(|a| members(&fx.dest.join(&a.file_name)))
+        .collect();
+    let in_archive_order = sha(packed.join("\n").as_bytes());
+    packed.sort();
+    assert_eq!(packed.len(), stored.len());
+    assert_eq!(packed, stored);
+    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_eq!(
+        in_archive_order,
+        "acf7196ed2908e0fed64a3bb152d93f517efd9905461109e603cb3a6604af9d4"
+    );
+}
+
 /// The mixed folder's eligible files by top folder: textures 3, source 2, and meshes, sound, scripts and interface 1
 /// each; only the first three by rank are kept, and a cancelled survey has none to keep.
 #[test]

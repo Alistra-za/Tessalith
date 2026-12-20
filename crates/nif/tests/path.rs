@@ -99,6 +99,37 @@ fn mesh_paths_and_facegen() {
     ));
 }
 
+/// H10 parity pin: the forms the one-buffer `canon_mesh` must keep: trim, then strip leading separators, then `\` to
+/// `/` and ASCII lower case. Whitespace right after a stripped separator stays; non-ASCII capitals stay.
+#[test]
+fn canon_mesh_forms_table() {
+    let cases = [
+        ("Meshes\\Armor\\X.NIF", "meshes/armor/x.nif"),
+        ("\\Meshes\\A.nif", "meshes/a.nif"),
+        ("/Meshes/A.nif", "meshes/a.nif"),
+        ("\\\\meshes\\a", "meshes/a"),
+        ("/\\/x", "x"),
+        ("  \\meshes\\a  ", "meshes/a"),
+        ("\u{a0}\u{2003}/meshes/a\t\n", "meshes/a"),
+        ("\\ meshes\\a", " meshes/a"),
+        ("/  \\ x", "  / x"),
+        ("Meshes\\a/B\\c", "meshes/a/b/c"),
+        ("my dir\\My File.NIF", "my dir/my file.nif"),
+        (
+            "\\\u{c9}t\u{e9}\\\u{dc}ber.NIF",
+            "\u{c9}t\u{e9}/\u{dc}ber.nif",
+        ),
+        ("a\\", "a/"),
+        ("", ""),
+        ("   ", ""),
+        ("\\", ""),
+        ("\\ ", ""),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(canon_mesh(raw), want, "{raw:?}");
+    }
+}
+
 #[test]
 fn path_flags_bits_round_trip() {
     use nif::path::PathFlags;

@@ -527,11 +527,13 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
                 None,
             );
         }
-        let shape = s
-            .users
-            .iter()
-            .find_map(|u| m.shapes.iter().find(|sh| sh.shader == Some(*u)))
-            .map(|sh| sh.block);
+        // The owner is the first shape of the first lighting property that has one (their `users` follow shape order);
+        // only a fix needs it, so it is looked up there.
+        let owner = || {
+            s.users
+                .iter()
+                .find_map(|u| m.lighting.get(u)?.prop.users.first().copied())
+        };
         for (i, raw) in s
             .raw
             .slots
@@ -555,9 +557,9 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
             }
             let norm = text.replace('/', "\\").to_ascii_lowercase();
             if !norm.starts_with("textures\\") {
-                let fix = fixed_path(&text, &norm).zip(shape).and_then(|(path, sh)| {
+                let fix = fixed_path(&text, &norm).and_then(|path| {
                     Some(Op::SetTexturePath {
-                        at: anchor_role(m, Some(sh), Role::Shape)?,
+                        at: anchor_role(m, Some(owner()?), Role::Shape)?,
                         slot,
                         path,
                         base: text.clone(),

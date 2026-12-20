@@ -719,6 +719,20 @@ pub fn shared_alpha_and_set() -> Vec<u8> {
     n.bytes()
 }
 
+/// Shapes "A" (0) and "B" (1) whose shaders are reversed against shape order (A -> 5, B -> 4), one texture set (2) with
+/// slot 0 `path`, and an orphan BSLSP (3) on the set ahead of both shaders (4, 5).
+pub fn reversed_owners(path: &str) -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let (a, b) = (n.string("A"), n.string("B"));
+    n.block("BSTriShape", bstri_named(a, 5, -1));
+    n.block("BSTriShape", bstri_named(b, 4, -1));
+    n.block("BSShaderTextureSet", texset(&[path]));
+    for _ in 0..3 {
+        n.block("BSLightingShaderProperty", lsp(0, 2));
+    }
+    n.bytes()
+}
+
 /// Real-file quirks in one scene: footer roots [2, 0]; an unused type entry; strings "Shape" x2 and ""; a null extra
 /// entry on the root; the BSLSP (3) above its shape (1) and the alpha (0) below it; emissive multiple -0.0 and
 /// glossiness 1e38; a controller (5) with interpolator -1; flags 0x20 with no manager; type-index top bit on block 4.
