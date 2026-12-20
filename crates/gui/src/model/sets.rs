@@ -6116,3 +6116,85 @@ mod lost_share_tests {
         assert_eq!(lost_share_text(&lost(&[], &[], 0), "it"), None);
     }
 }
+
+#[cfg(test)]
+mod items_by_key_tests {
+    use super::*;
+
+    fn items(keys: &[&str]) -> Vec<TextureItem> {
+        keys.iter()
+            .map(|k| {
+                TextureItem::inert(
+                    (*k).to_string(),
+                    PathBuf::from(k),
+                    (*k).to_string(),
+                    ItemKind::Image,
+                    ItemStatus::Ready,
+                )
+            })
+            .collect()
+    }
+
+    /// Note N2 (G-H17): the first item in plan order that a key matches, by its full form or its stem form, is the one
+    /// the old ordered `path_key_matches` scan found: an earlier stem match beats a later exact name, and the later of
+    /// two equal matches never wins.
+    #[test]
+    fn the_index_picks_the_item_the_ordered_scan_picks() {
+        let orders: [&[&str]; 3] = [
+            &[
+                "a/Foo.png",
+                "a/foo",
+                "a/FOO.dds",
+                "b/x.tar.gz",
+                "b/x.tar",
+                ".hid",
+                "é/Ä.png",
+            ],
+            &[
+                "a/foo",
+                "a/Foo.png",
+                "a/FOO.dds",
+                "b/x.tar",
+                "b/x.tar.gz",
+                "é/ä.PNG",
+                ".hid",
+            ],
+            &["a/foo.dds", "a/foo.png", "a/foo", "b/x"],
+        ];
+        let keys = [
+            "a/foo",
+            "A/FOO",
+            "a/foo.png",
+            "a/foo.dds",
+            "a/FOO.PNG",
+            "b/x.tar",
+            "b/x",
+            "b/x.tar.gz",
+            ".hid",
+            "é/ä",
+            "É/Ä.png",
+            "nothing",
+            "",
+            "a/foo.",
+        ];
+        let mut found = 0;
+        for order in orders {
+            let items = items(order);
+            let by_key = ItemsByKey::new(&items);
+            for k in keys {
+                let scan = items.iter().find(|i| path_key_matches(k, &i.key));
+                let index = by_key.find(k);
+                assert_eq!(
+                    index.map(|i| &i.key),
+                    scan.map(|i| &i.key),
+                    "key {k:?} over {order:?}"
+                );
+                found += usize::from(scan.is_some());
+            }
+        }
+        assert!(
+            found >= 20,
+            "{found} keys matched: the fixture overlaps too little"
+        );
+    }
+}

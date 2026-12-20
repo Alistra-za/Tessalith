@@ -102,7 +102,7 @@ pub struct TextureItem {
 
 impl TextureItem {
     /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned.
-    fn inert(
+    pub(super) fn inert(
         key: String,
         input: PathBuf,
         name: String,
