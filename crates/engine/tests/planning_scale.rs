@@ -645,3 +645,56 @@ fn a_large_batch_derives_sets_without_scanning_every_job_per_set() {
         "{seen} key visits for {total} jobs, records and sets"
     );
 }
+
+/// A PBR export of ordinary sets derives nothing, so it indexes none of their jobs; in a mixed plan only the PBR-family
+/// sets' jobs and skipped files are indexed.
+#[test]
+fn derive_sets_indexes_only_the_pbr_family_sets() {
+    let n = N / 2;
+    let build = |pbr_sets: usize| {
+        let mut keys = vec![];
+        let mut jobs = vec![];
+        let mut skipped = vec![];
+        for i in 0..n {
+            let s = format!("pbr/s{i:05}");
+            keys.push(pbr_key(&s));
+            jobs.push(pbr_job(
+                &s,
+                &format!("s{i:05}"),
+                Subtype::PbrAlbedo,
+                JobStatus::Ready,
+            ));
+            jobs.push(pbr_job(
+                &s,
+                &format!("s{i:05}_n"),
+                Subtype::PbrNormal,
+                JobStatus::Ready,
+            ));
+            skipped.push(kept_record(&s, &format!("s{i:05}_old")));
+        }
+        let mut plan = pbr_plan(&keys, jobs, skipped);
+        for k in &keys[pbr_sets..] {
+            plan.shaders.get_mut(k).unwrap().shader = Shader::Default;
+        }
+        plan
+    };
+    visits::reset();
+    let (sets, ..) = derive_sets(&build(0), &BTreeSet::new());
+    assert!(sets.is_empty());
+    assert_eq!(
+        visits::get(Row::DerivedBuilds),
+        0,
+        "no PBR-family pick, no index"
+    );
+    assert_eq!(visits::get(Row::DerivedKeys), 0);
+
+    let mixed = build(n / 10);
+    visits::reset();
+    let (sets, ..) = derive_sets(&mixed, &BTreeSet::new());
+    assert_eq!(sets.len(), n / 10);
+    assert_eq!(visits::get(Row::DerivedBuilds), 1);
+    let eligible = (n / 10) as u64;
+    let seen = visits::get(Row::DerivedKeys);
+    // Two jobs per eligible set, every skipped record (filtered as it is read), one lookup per eligible set.
+    assert_eq!(seen, 3 * eligible + n as u64);
+}
