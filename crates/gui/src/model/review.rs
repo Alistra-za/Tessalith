@@ -1229,6 +1229,8 @@ impl AppModel {
     /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for
     /// `REVIEW_JSON_TTL`, since Review draws it every frame and it reads the files (AG128).
     pub fn review_json(&self) -> Vec<JsonLine> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::JsonCopies);
         self.review_json_parts().0.to_vec()
     }
 

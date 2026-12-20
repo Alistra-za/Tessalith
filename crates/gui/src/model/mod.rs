@@ -338,11 +338,19 @@ pub fn item_scans() -> u64 {
 pub enum Hot {
     /// `AppModel::item`.
     ItemLookups,
+    /// `AppModel::recipe_set`, which searches the skip list.
+    RecipeSearches,
+    /// `AppModel::review_json`, which copies every line.
+    JsonCopies,
+    /// `slot_gives`, which finds its set by name.
+    SlotNameLookups,
+    /// `AppModel::row_reveal_with`, which owns the path it chooses.
+    RevealCopies,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 1] = const { [std::cell::Cell::new(0)] };
+    static HOT: [std::cell::Cell<u64>; 5] = const { [const { std::cell::Cell::new(0) }; 5] };
 }
 
 #[cfg(feature = "test-hooks")]

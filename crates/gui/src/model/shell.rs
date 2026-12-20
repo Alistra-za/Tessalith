@@ -165,6 +165,8 @@ impl AppModel {
         r: &Row,
         is_file: &mut dyn FnMut(&Path) -> bool,
     ) -> Option<PathBuf> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::RevealCopies);
         self.row_reveal_path(r, is_file).map(Path::to_path_buf)
     }
 

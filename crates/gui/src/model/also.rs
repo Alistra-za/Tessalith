@@ -150,6 +150,8 @@ impl AppModel {
     /// Note JI2 (correction 6): the set Review's "Recipe settings…" opens: the selected set when it is PBR, else
     /// the first PBR set in list order that is not skipped, else the first PBR set; `None` without a PBR set.
     pub fn recipe_set(&self) -> Option<SetTarget> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::RecipeSearches);
         let all = sets::views(self);
         let pbr = || all.iter().filter(|v| is_pbr_set(v) || document_pbr_set(v));
         if let Some(target) = self.selection.set_target() {
