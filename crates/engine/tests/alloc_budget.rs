@@ -96,6 +96,9 @@ const REPLAN_CALLS: u64 = 26_000;
 // write (Note LH5): 17888 calls in all five (1550583 bytes); 20446 calls in all five before (1859388 bytes).
 // 17888 * 1.10 = 19677, rounded up to two significant figures.
 const PATCH_CALLS: u64 = 20_000;
+// Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 113 before E-H20.
+// 89 * 1.10 = 98.
+const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -433,5 +436,44 @@ fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
     assert_eq!(
         some, 8,
         "an explicit path must bring the whole prepass back"
+    );
+}
+
+/// Reading a manifest takes each optional field of a record from the parsed line without cloning it first (hot-path
+/// sweep E-H20). The fixture's records carry every optional field, so a clone of each one shows in the count.
+#[test]
+fn the_manifest_reader_does_not_clone_fields_it_deserializes() {
+    let _x = exclusive();
+    const N: usize = 1000;
+    let dir = tempfile::tempdir().unwrap();
+    let m = engine::manifest::Manifest::at(dir.path());
+    let enc = serde_json::to_value(engine::manifest::EncoderVersions::current(
+        engine::encode::Bc7Route::Std,
+    ))
+    .unwrap();
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for i in 0..N {
+        let line = serde_json::json!({
+            "schema": 2, "output": format!("tex/{i}.dds"), "spelling": "exact",
+            "source_sha256": "s", "profile_sha256": "p", "engine_version": "3.6.0",
+            "encode_version": "3.5.0",
+            "sources": [{"path": "a.png", "sha256": "x"}, {"path": "b.png", "sha256": "y"}],
+            "encoders": enc, "preset": {"id": "p", "version": "1", "sha256": "h"},
+            "bc1_model": "dual", "rdo": "r1",
+            "output_stamp": {"size": i, "mtime_ns": 5}, "output_sha256": "abc",
+            "copied_from": {"size": 1, "mtime_ns": 2},
+        });
+        writeln!(text, "{line}").unwrap();
+    }
+    std::fs::create_dir_all(m.path().parent().unwrap()).unwrap();
+    std::fs::write(m.path(), text).unwrap();
+    let (entries, calls, _) = counted_here(|| m.read().unwrap());
+    assert_eq!(entries.len(), N);
+    let per = calls / N as u64;
+    eprintln!("reading {N} full records: {calls} allocation calls, {per} a record");
+    assert!(
+        (60..=MANIFEST_READ_CALLS_PER_RECORD).contains(&per),
+        "{per} allocation calls a record"
     );
 }
