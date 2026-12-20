@@ -86,6 +86,29 @@ fn unstage(dst: &[u64], out: &mut [u8]) {
     }
 }
 
+/// Blocks a call stages on the stack; the engine calls with 64 (`BC7_BLOCKS_PER_CALL`), so a band allocates nothing per call.
+const STACK_BLOCKS: usize = 64;
+
+/// Stages `pixels` (whole blocks), runs `kernel(src, dst)` on them with a zeroed destination of 2 u64 per block, and
+/// writes the blocks to `out`. Up to `STACK_BLOCKS` blocks use stack scratch, larger chunks the heap.
+fn run_chunk(pixels: &[[u8; 4]], out: &mut [u8], kernel: impl FnOnce(*const u32, *mut u64)) {
+    let len = pixels.len() / 16;
+    if len <= STACK_BLOCKS {
+        let mut src = [0u32; STACK_BLOCKS * 16];
+        let mut dst = [0u64; STACK_BLOCKS * 2];
+        for (s, c) in src.iter_mut().zip(pixels) {
+            *s = u32::from_le_bytes(*c);
+        }
+        kernel(src.as_ptr(), dst.as_mut_ptr());
+        unstage(&dst[..len * 2], out);
+    } else {
+        let src = stage(pixels);
+        let mut dst = vec![0u64; len * 2];
+        kernel(src.as_ptr(), dst.as_mut_ptr());
+        unstage(&dst, out);
+    }
+}
+
 fn compress(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i32) {
     compress_chunked(pixels, out, p, target, CHUNK_BLOCKS);
 }
@@ -99,23 +122,27 @@ fn compress_chunked(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i3
     }
     init();
     for (start, len) in chunk_ranges(n, chunk) {
-        let src = stage(&pixels[start * 16..(start + len) * 16]);
-        let mut dst = vec![0u64; len * 2];
-        // SAFETY: `src` holds 16 * len texels and `dst` 2 * len u64 (16 bytes per block); `level` comes
-        // from the closed `Bc7Level` enum (0..=7), which the shim indexes without a range check; a forced
-        // `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
-        unsafe {
-            ffi::sdc_bc7e_compress(
-                len as u32,
-                dst.as_mut_ptr(),
-                src.as_ptr(),
-                p.level as i32,
-                p.perceptual as i32,
-                p.exact_opaque as i32,
-                target,
-            )
-        };
-        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
+        let blocks = &pixels[start * 16..(start + len) * 16];
+        run_chunk(
+            blocks,
+            &mut out[start * 16..(start + len) * 16],
+            |src, dst| {
+                // SAFETY: `src` holds 16 * len texels and `dst` 2 * len u64 (16 bytes per block), as `run_chunk` sizes
+                // them; `level` comes from the closed `Bc7Level` enum (0..=7), which the shim indexes without a range
+                // check; a forced `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
+                unsafe {
+                    ffi::sdc_bc7e_compress(
+                        len as u32,
+                        dst,
+                        src,
+                        p.level as i32,
+                        p.perceptual as i32,
+                        p.exact_opaque as i32,
+                        target,
+                    )
+                };
+            },
+        );
     }
 }
 
@@ -282,22 +309,26 @@ fn compress_tuned_chunked(
     }
     init();
     for (start, len) in chunk_ranges(n, chunk) {
-        let src = stage(&pixels[start * 16..(start + len) * 16]);
-        let mut dst = vec![0u64; len * 2];
-        // SAFETY: as in `compress_chunked`; `t` is 16 ints, which is what the shim reads; `target` was checked above.
-        unsafe {
-            ffi::sdc_bc7e_compress_tuned(
-                len as u32,
-                dst.as_mut_ptr(),
-                src.as_ptr(),
-                p.level as i32,
-                p.perceptual as i32,
-                p.exact_opaque as i32,
-                t.as_ptr(),
-                forced(target),
-            )
-        };
-        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
+        let blocks = &pixels[start * 16..(start + len) * 16];
+        run_chunk(
+            blocks,
+            &mut out[start * 16..(start + len) * 16],
+            |src, dst| {
+                // SAFETY: as in `compress_chunked`; `t` is 16 ints, which is what the shim reads; `target` was checked above.
+                unsafe {
+                    ffi::sdc_bc7e_compress_tuned(
+                        len as u32,
+                        dst,
+                        src,
+                        p.level as i32,
+                        p.perceptual as i32,
+                        p.exact_opaque as i32,
+                        t.as_ptr(),
+                        forced(target),
+                    )
+                };
+            },
+        );
     }
 }
 
@@ -409,23 +440,27 @@ fn compress_weighted_chunked(
     }
     init();
     for (start, len) in chunk_ranges(n, chunk) {
-        let src = stage(&pixels[start * 16..(start + len) * 16]);
-        let mut dst = vec![0u64; len * 2];
-        // SAFETY: as in `compress_tuned_chunked`; `weights` was checked to hold n tuples, so this chunk's slice is the
-        // 4 * len contiguous u32 the shim reads.
-        unsafe {
-            ffi::sdc_bc7e_compress_weighted(
-                len as u32,
-                dst.as_mut_ptr(),
-                src.as_ptr(),
-                p.level as i32,
-                p.exact_opaque as i32,
-                t.as_ptr(),
-                weights[start..start + len].as_flattened().as_ptr(),
-                forced(target),
-            )
-        };
-        unstage(&dst, &mut out[start * 16..(start + len) * 16]);
+        let blocks = &pixels[start * 16..(start + len) * 16];
+        run_chunk(
+            blocks,
+            &mut out[start * 16..(start + len) * 16],
+            |src, dst| {
+                // SAFETY: as in `compress_tuned_chunked`; `weights` was checked to hold n tuples, so this chunk's slice is
+                // the 4 * len contiguous u32 the shim reads.
+                unsafe {
+                    ffi::sdc_bc7e_compress_weighted(
+                        len as u32,
+                        dst,
+                        src,
+                        p.level as i32,
+                        p.exact_opaque as i32,
+                        t.as_ptr(),
+                        weights[start..start + len].as_flattened().as_ptr(),
+                        forced(target),
+                    )
+                };
+            },
+        );
     }
 }
 
