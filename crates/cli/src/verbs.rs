@@ -1077,20 +1077,26 @@ mod tests {
             srgb: false,
             header: ResolvedHeader::Legacy,
         };
-        let bytes = dds_bytes(&desc, &[vec![0x40; 64]]).unwrap();
-        let file = read_dds(&bytes).unwrap();
-        let (st, pol) = (Some(Subtype::Diffuse), Some(AlphaPolicy::Remove));
-        let decodes = |st, pol| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rock_d.dds");
+        std::fs::write(&path, dds_bytes(&desc, &[vec![0x40; 64]]).unwrap()).unwrap();
+        let decodes = |subtype: Option<&str>, policy: Option<&str>| {
             MIP0_DECODES.with(|n| n.set(0));
-            let a = inferred_alpha(&file, st, pol).map(|a| a.min);
-            (a, MIP0_DECODES.with(std::cell::Cell::get))
+            let a = ValidateArgs {
+                dds: vec![path.clone()],
+                target: None,
+                subtype: subtype.map(str::to_string),
+                alpha_policy: policy.map(str::to_string),
+                exact_opaque: false,
+                json: true,
+            };
+            validate_files(a).unwrap();
+            MIP0_DECODES.with(std::cell::Cell::get)
         };
-        assert_eq!(decodes(st, pol), (None, 0));
-        let want = mip0_alpha(&file).map(|a| a.min);
-        assert!(want.is_some(), "the fixture must decode");
-        assert_eq!(decodes(st, None), (want, 1));
-        assert_eq!(decodes(None, pol), (want, 1));
-        assert_eq!(decodes(None, None), (want, 1));
+        assert_eq!(decodes(Some("diffuse"), Some("remove")), 0);
+        assert_eq!(decodes(Some("diffuse"), None), 1);
+        assert_eq!(decodes(None, Some("remove")), 1);
+        assert_eq!(decodes(None, None), 1);
     }
 
     struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
