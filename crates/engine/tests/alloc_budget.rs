@@ -367,3 +367,26 @@ fn a_plan_builds_the_bake_job_index_once() {
     eprintln!("bake job indexes built in one plan: {builds}");
     assert_eq!(builds, 1);
 }
+
+/// The unmatched `[files]` key check turns no path into match forms when the project has no key to check, and still
+/// does when it has (the fast fixture's keys).
+#[test]
+fn the_unmatched_key_check_builds_nothing_without_keys() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let plan = |req: BatchRequest| {
+        let before = engine::api::key_path_forms();
+        session
+            .engine()
+            .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+            .unwrap();
+        engine::api::key_path_forms() - before
+    };
+    let with_keys = plan(req.clone());
+    let mut bare = req;
+    bare.project_config_inline = Some(engine::presets::ConfigFile::parse("", "no keys").unwrap());
+    let without = plan(bare);
+    eprintln!("match forms built: {with_keys} with keys, {without} without");
+    assert!(with_keys > 0, "the fixture's keys must reach the check");
+    assert_eq!(without, 0);
+}

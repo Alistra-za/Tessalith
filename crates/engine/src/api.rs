@@ -4353,9 +4353,20 @@ impl Engine {
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
+        let mut keys: BTreeSet<&String> = BTreeSet::new();
+        if scope.is_none() {
+            keys.extend(file_scopes.allow.keys());
+            keys.extend(file_scopes.overrides.iter().filter_map(|o| match &o.scope {
+                Scope::Path(k) => Some(k),
+                _ => None,
+            }));
+        }
         let mut rels: Vec<String> = vec![];
-        if let (Some(root), None) = (&file_scopes.root, scope) {
+        // No key to check (the usual plan, and every partial one): no match forms are built.
+        if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
             let rel_of_path = |p: &Path| -> Option<String> {
+                #[cfg(feature = "test-hooks")]
+                KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
                 let f = InputFile {
                     path: p.to_path_buf(),
                     rel: PathBuf::from(p.file_name()?),
@@ -4429,12 +4440,7 @@ impl Engine {
                 std::iter::once(full).chain(stem)
             })
             .collect();
-        let mut keys: BTreeSet<&String> = file_scopes.allow.keys().collect();
-        keys.extend(file_scopes.overrides.iter().filter_map(|o| match &o.scope {
-            Scope::Path(k) => Some(k),
-            _ => None,
-        }));
-        for key in keys.into_iter().filter(|_| scope.is_none()) {
+        for key in keys {
             if !matched.contains(&key.to_lowercase()) {
                 rep.emit(
                     None,
@@ -5724,6 +5730,17 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "panic".into())
+}
+
+#[cfg(feature = "test-hooks")]
+static KEY_PATH_FORMS: AtomicU64 = AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many paths the unmatched `[files]` key check has turned into match
+/// forms in this process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn key_path_forms() -> u64 {
+    KEY_PATH_FORMS.load(Ordering::Relaxed)
 }
 
 /// Test hook (`test-hooks` feature only): when `SDC_TEST_CANCEL_ON` names an input's file name, planning cancels
