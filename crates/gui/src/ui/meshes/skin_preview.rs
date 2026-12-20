@@ -1,6 +1,6 @@
 //! The Advanced Skin card (Note GN) under a FaceGen (4) or FaceGen RGB tint (5) shape's card: RFAOS and wetness map
 //! picks (Auto / a mod list or project texture) and a wet amount slider, for the 3D preview only.
-use crate::model::known_paths::filter;
+use crate::model::known_paths::filter_indices;
 use crate::model::meshes::skin_preview::{
     project_cut_hint, SkinMap, SkinPick, PROJECT_KEY, PROJECT_LIMIT,
 };
@@ -8,6 +8,7 @@ use crate::model::meshes::MeshesModel;
 use crate::ui::path_picker;
 use eframe::egui;
 use modscan::store::ShapeView;
+use std::sync::Arc;
 
 /// What the card asks for this frame.
 pub enum SkinAct {
@@ -158,9 +159,6 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
     );
     let bucket = (ui.input(|i| i.time) / PROJECT_TTL_SECS) as usize;
     let root = m.nif_export_root.as_deref().map(|p| p.to_string_lossy());
-    let project = path_picker::cached(ui, "skin-card-project", (bucket, hash(&root)), || {
-        m.project_textures()
-    });
     let mut picked = None;
     egui::ScrollArea::vertical()
         .id_salt(("skin-card-browse-scroll", salt))
@@ -176,7 +174,8 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
                 }
             }
             ui.separator();
-            if let Some(p) = project_section(ui, root.is_some(), &project, &q) {
+            let make = || m.project_textures();
+            if let Some(p) = project_browse(ui, root.as_deref(), bucket, &q, make) {
                 picked = Some(SkinPick::Project(p));
             }
         });
@@ -187,22 +186,75 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
     picked
 }
 
-/// The Browse popup's project part over `project` (`project_textures`'s list): the hint when the walk was cut, the
-/// rows `q` finds, the pick. Apart from `browse` so a test can feed a list without 20,001 files.
-pub fn project_section(
+/// The retained project list: its key, and a generation that rises whenever the list is replaced.
+#[derive(Clone)]
+struct ProjectList {
+    key: (usize, u64),
+    generation: u64,
+    paths: Arc<Vec<String>>,
+}
+
+/// The Browse popup's project part: `make`'s list (`project_textures`), the hint when the walk was cut, the rows `q`
+/// finds, the pick. Apart from `browse` so a test can feed a list without 20,001 files.
+/// Caches: the list by (`bucket`, `root`), replaced when the 10 s bucket (expiry, Note GN2) or the root changes; the
+/// rows by (list generation, `q`), so a replaced list of any length shows its own rows.
+pub fn project_browse(
+    ui: &mut egui::Ui,
+    root: Option<&str>,
+    bucket: usize,
+    q: &str,
+    make: impl FnOnce() -> Vec<String>,
+) -> Option<String> {
+    let id = egui::Id::unique("skin-card-project");
+    let key = (bucket, hash(&root));
+    let list = match ui.data(|d| d.get_temp::<ProjectList>(id)) {
+        Some(l) if l.key == key => l,
+        old => {
+            let generation = old.map_or(1, |o| o.generation + 1);
+            let l = ProjectList {
+                key,
+                generation,
+                paths: Arc::new(make()),
+            };
+            ui.data_mut(|d| d.insert_temp(id, l.clone()));
+            l
+        }
+    };
+    project_section(ui, root.is_some(), &list.paths, list.generation, q)
+}
+
+/// The rows of `project` that `q` finds, kept per (`generation`, `q`): an unchanged pair is not filtered again.
+fn project_section(
     ui: &mut egui::Ui,
     has_root: bool,
     project: &[String],
+    generation: u64,
     q: &str,
 ) -> Option<String> {
     ui.label(egui::RichText::new("Project (Textures export folder)").strong());
     let cut = project_cut_hint(project.len());
-    // The walk holds one name past the limit to tell it was cut; that one is not listed.
-    let hits = filter(
-        &project[..project.len().min(PROJECT_LIMIT)],
-        q,
-        path_picker::LIMIT,
-    );
+    let hid = egui::Id::unique("skin-card-project-hits");
+    // Behind an `Arc`, so a hit clones a pointer, not the query text.
+    let hits = match ui.data(|d| d.get_temp::<Arc<Hits>>(hid)) {
+        Some(h) if h.generation == generation && h.q == q => h,
+        _ => {
+            #[cfg(feature = "test-hooks")]
+            PROJECT_FILTERS.with(|n| n.set(n.get() + 1));
+            // The walk holds one name past the limit to tell it was cut; that one is not listed.
+            let h = Arc::new(Hits {
+                generation,
+                q: q.to_string(),
+                rows: filter_indices(
+                    &project[..project.len().min(PROJECT_LIMIT)],
+                    q,
+                    path_picker::LIMIT,
+                ),
+            });
+            ui.data_mut(|d| d.insert_temp(hid, h.clone()));
+            h
+        }
+    };
+    let hits = &hits.rows;
     if !has_root {
         ui.weak("No Textures export folder is set.");
     } else if hits.is_empty() {
@@ -211,12 +263,50 @@ pub fn project_section(
         ui.weak(hint);
     }
     let mut picked = None;
-    for p in hits {
-        if ui.selectable_label(false, p).clicked() {
-            picked = Some(p.to_string());
+    for &i in hits {
+        if ui.selectable_label(false, project[i].as_str()).clicked() {
+            picked = Some(project[i].clone());
         }
     }
     picked
+}
+
+/// The rows a query found in one list generation. Its `Clone` copies the query text, so a test build counts it.
+#[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
+struct Hits {
+    generation: u64,
+    q: String,
+    rows: Vec<usize>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Clone for Hits {
+    fn clone(&self) -> Self {
+        HIT_CLONES.with(|n| n.set(n.get() + 1));
+        Hits {
+            generation: self.generation,
+            q: self.q.clone(),
+            rows: self.rows.clone(),
+        }
+    }
+}
+
+/// Deep copies of a kept hit record this thread made (a settled popup makes none).
+#[cfg(feature = "test-hooks")]
+pub fn project_hit_clones() -> usize {
+    HIT_CLONES.with(std::cell::Cell::get)
+}
+
+/// Full filter passes over the project list this thread ran (a settled popup runs none).
+#[cfg(feature = "test-hooks")]
+pub fn project_filters() -> usize {
+    PROJECT_FILTERS.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PROJECT_FILTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn hash(v: &impl std::hash::Hash) -> u64 {

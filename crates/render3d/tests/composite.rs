@@ -892,3 +892,313 @@ fn bundled_prefilter_matches_the_cpu_chain() {
         assert!(diff / sum < 0.005, "level {l}: {}", diff / sum);
     }
 }
+
+// ---- H18: the composite's FeatureData values are kept, not rebuilt every frame ----
+// The stand-in composite reflects no FeatureData field, so these use the bundled CS, whose composite does.
+
+/// Bundled deferred renderer with one opaque plane, `ambientMult` set to `ambient` (a settings change that leaves
+/// the defines alone).
+fn bundled_deferred(ambient: Option<f64>) -> Renderer {
+    let mut r = common::bundled(common::shared_cache(), true, vec![opaque()]);
+    if let Some(a) = ambient {
+        set_ambient(&mut r, a);
+    }
+    r
+}
+
+fn set_ambient(r: &mut Renderer, ambient: f64) {
+    let mut s = r.settings().clone();
+    s.merged
+        .get_mut("Linear Lighting")
+        .and_then(|v| v.as_object_mut())
+        .expect("the bundled defaults have a Linear Lighting section")
+        .insert("ambientMult".into(), ambient.into());
+    r.set_settings(s);
+}
+
+/// What a deferred frame left: RT0 as floats and the composite's cbuffers whole.
+fn composite_frame(r: &mut Renderer) -> (Vec<f32>, Vec<(u32, Vec<u8>)>) {
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    (r.read_mrt(0).unwrap(), r.composite_cb_bytes().unwrap())
+}
+
+/// H18 parity: the composite's constants and pixels over two frames, and after a settings change that leaves the
+/// defines alone, are those of a renderer built straight with those settings.
+#[test]
+fn composite_constants_follow_the_settings_over_frames() {
+    let mut r = bundled_deferred(None);
+    let first = composite_frame(&mut r);
+    assert_eq!(composite_frame(&mut r), first, "a second frame");
+    assert_eq!(first, composite_frame(&mut bundled_deferred(None)));
+    set_ambient(&mut r, 0.5);
+    let changed = composite_frame(&mut r);
+    assert_ne!(
+        changed.1, first.1,
+        "ambientMult reaches the composite's cbuffer"
+    );
+    assert_eq!(changed, composite_frame(&mut bundled_deferred(Some(0.5))));
+}
+
+/// H18: lit deferred frames after the first build neither the composite's values nor its reflected field set.
+#[test]
+fn deferred_frames_rebuild_no_composite_values() {
+    let mut r = bundled_deferred(None);
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    let (values, fields) = (
+        render3d::counters::feature_value_builds(),
+        render3d::counters::reflected_field_builds(),
+    );
+    for _ in 0..2 {
+        r.render(&Scene::neutral(), 64, 64).unwrap();
+    }
+    assert_eq!(render3d::counters::feature_value_builds() - values, 0);
+    assert_eq!(render3d::counters::reflected_field_builds() - fields, 0);
+}
+
+/// D3, composite rebuild: a features change makes the composite stale, so the next frame builds a new one, and the
+/// cached values go with the old one. The constants are those of a renderer whose old composite never held values.
+#[test]
+fn a_composite_rebuild_clears_the_feature_values() {
+    let fewer = |r: &Renderer| {
+        r.features()
+            .iter()
+            .filter(|f| f.as_str() != "VANILLA_FRESNEL")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut r = bundled_deferred(Some(0.5));
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        r.composite_builds(),
+    );
+    let features = fewer(&r);
+    r.set_features(features.clone());
+    let builds_after = render3d::counters::feature_value_builds();
+    let rebuilt = composite_frame(&mut r);
+    assert_eq!(r.composite_builds(), builds + 1);
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    // One build for the new composite's values: the old composite's kept values did not carry over. Measured before
+    // the reference exists, whose own builds would hide a missing drop.
+    assert_eq!(render3d::counters::feature_value_builds(), builds_after + 1);
+    let mut fresh = bundled_deferred(Some(0.5));
+    fresh.set_features(features);
+    assert_eq!(rebuilt, composite_frame(&mut fresh));
+}
+
+// ---- H17: the composite takes the frame's scene values ----
+
+/// A composite that reflects what `Scene::write` fills by name: World and PreviousWorld, the point-light arrays, the
+/// ambient values, camera and light fields, and FeatureData fields of each scalar kind (float, uint, bool). Every
+/// field reaches MainRW (scaled down) so the compiler keeps it.
+const PIN_COMPOSITE: &str = r#"
+#if !defined(CSHADER)
+#	error CSHADER is not defined
+#endif
+struct PinLinear { float ambientMult; float diffuseGamma; float pointLightMult; };
+struct PinFresnel { uint Enable; float MinF0; };
+struct PinHair { bool Enabled; float HairGlossiness; };
+cbuffer SharedData : register(b5)
+{
+	float4 BufferDim;
+	float4 CameraData;
+	row_major float4x4 CameraViewProj;
+	float4 CameraPosAdjust;
+	float4 DirLightDirection;
+	float4 DirLightColor;
+	float Timer;
+	float4 DynamicResolutionParams2;
+	uint InInterior;
+};
+cbuffer PinGeometry : register(b2)
+{
+	row_major float3x4 World;
+	row_major float3x4 PreviousWorld;
+	float4 PointLightPosition[7];
+	float4 PointLightColor[7];
+	float2 NumLightNumShadowLight;
+	float4 ShadowLightMaskSelect;
+	row_major float3x4 DirectionalAmbient;
+	float4 AmbientSHR;
+	float4 AmbientSHG;
+	float4 AmbientSHB;
+};
+cbuffer FeatureData : register(b6)
+{
+	PinLinear linearLightingSettings;
+	PinFresnel vanillaFresnelSettings;
+	PinHair hairSpecularSettings;
+};
+RWTexture2D<float4> MainRW : register(u0);
+
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+	if (any(id.xy >= uint2(BufferDim.xy)))
+		return;
+	float4 a = BufferDim + CameraData + CameraViewProj[1] + CameraPosAdjust + DirLightDirection + DirLightColor + Timer;
+	a += World[0] + World[1] + World[2] + PreviousWorld[0] + PreviousWorld[1] + PreviousWorld[2];
+	for (uint k = 0; k < 7; k++)
+		a += PointLightPosition[k] * (k + 1) + PointLightColor[k] * (k + 2);
+	a.xy += NumLightNumShadowLight;
+	a += ShadowLightMaskSelect;
+	a += DirectionalAmbient[0] + DirectionalAmbient[1] + DirectionalAmbient[2] + AmbientSHR + AmbientSHG + AmbientSHB;
+	a.x += linearLightingSettings.ambientMult + linearLightingSettings.diffuseGamma + linearLightingSettings.pointLightMult;
+	a.y += vanillaFresnelSettings.Enable + vanillaFresnelSettings.MinF0;
+	a.z += hairSpecularSettings.Enabled + hairSpecularSettings.HairGlossiness;
+	// The write_static constants reach only a.w, which the pixel pin does not store.
+	a.w += DynamicResolutionParams2.x + DynamicResolutionParams2.w + InInterior;
+	MainRW[id.xy] = float4(MainRW[id.xy].xyz + a.xyz * 0.01, 1.0);
+}
+"#;
+
+/// A deferred frame on [`PIN_COMPOSITE`]: a lit scene with a nondefault camera (eye off the origin), a sun, a point
+/// light, an HDRI and settings that differ from the defaults.
+fn pin_renderer(cache: &std::path::Path, shaders: &std::path::Path) -> Renderer {
+    let mut r = renderer_at(shaders, cache, FLAT);
+    load(&mut r, vec![opaque()]);
+    r.set_deferred(true).unwrap();
+    set_settings_ambient(&mut r, 0.5);
+    r
+}
+
+fn set_settings_ambient(r: &mut Renderer, ambient: f64) {
+    let mut s = r.settings().clone();
+    let m = s
+        .merged
+        .entry("Linear Lighting")
+        .or_insert_with(|| serde_json::json!({}));
+    m.as_object_mut()
+        .unwrap()
+        .insert("ambientMult".into(), ambient.into());
+    r.set_settings(s);
+}
+
+fn pin_scene(second: bool) -> Scene {
+    let mut s = Scene::neutral();
+    s.camera = render3d::scene::Camera::Orbit {
+        target: [0.25, 0.1, 0.0],
+        yaw: if second { 1.1 } else { 0.4 },
+        pitch: 0.3,
+        distance: 3.0,
+    };
+    s.background = render3d::scene::Background::Hdri(common::test_env());
+    s.env_yaw = if second { 0.9 } else { 0.3 };
+    s.sun_brightness = 1.5;
+    s.point_light = render3d::scene::PointLight {
+        brightness: if second { 3.0 } else { 2.0 },
+        radius: 5.0,
+        position: [1.0, 2.0, 3.0],
+    };
+    s.time = 2.5;
+    s
+}
+
+/// What `Scene::write` gives each cbuffer of the composite by name, with feature values computed here, whole, by slot.
+fn by_name(r: &Renderer, scene: &Scene) -> Vec<(u32, Vec<u8>)> {
+    let c = r.composite().expect("an active composite");
+    let layouts = &c.reflection.cbuffers;
+    let fields = render3d::cs_settings::reflected_fields(layouts);
+    let fv = render3d::cs_settings::feature_data(r.settings(), &fields, true, false);
+    let view = render3d::scene::View::new(&scene.camera, r.bounds(), 64, 64);
+    assert_ne!(view.eye, [0.0; 3], "a camera off the origin");
+    layouts
+        .iter()
+        .map(|l| {
+            let mut w = render3d::cbuffer::CbWriter::new(l);
+            scene.write(&mut w, &view, &IDENT, &fv);
+            (l.slot, w.bytes().to_vec())
+        })
+        .collect()
+}
+
+#[test]
+fn the_composite_writes_what_the_scene_writes_by_name() {
+    let shaders = shaders_with(Some(PIN_COMPOSITE));
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = pin_renderer(cache.path(), shaders.path());
+    let scene = pin_scene(false);
+    r.render(&scene, 64, 64).unwrap();
+    let c = r.composite().expect("an active composite");
+    let vars: Vec<(&str, render3d::compile::VarKind)> = c
+        .reflection
+        .cbuffers
+        .iter()
+        .flat_map(|l| &l.vars)
+        .map(|v| (v.name.as_str(), v.kind))
+        .collect();
+    use render3d::compile::VarKind::{Bool, Float, Uint};
+    for (name, kind) in [
+        ("World", Float),
+        ("PreviousWorld", Float),
+        ("PointLightPosition", Float),
+        ("PointLightColor", Float),
+        ("NumLightNumShadowLight", Float),
+        ("ShadowLightMaskSelect", Float),
+        ("DirectionalAmbient", Float),
+        ("AmbientSHR", Float),
+        ("AmbientSHG", Float),
+        ("AmbientSHB", Float),
+        ("DynamicResolutionParams2", Float),
+        ("InInterior", Uint),
+        ("linearLightingSettings.ambientMult", Float),
+        ("vanillaFresnelSettings.Enable", Uint),
+        ("hairSpecularSettings.Enabled", Bool),
+    ] {
+        assert!(vars.contains(&(name, kind)), "{name} {kind:?} is reflected");
+    }
+    let first = r.composite_cb_bytes().unwrap();
+    // The static constants, read straight from the bytes (not through `Scene::write`).
+    let at = |name: &str| {
+        let (slot, v) = c
+            .reflection
+            .cbuffers
+            .iter()
+            .find_map(|l| l.vars.iter().find(|v| v.name == name).map(|v| (l.slot, v)))
+            .unwrap();
+        let b = &first.iter().find(|(s, _)| *s == slot).unwrap().1;
+        b[v.offset as usize..][..16].to_vec()
+    };
+    assert_eq!(
+        at("DynamicResolutionParams2"),
+        [1.0f32; 4].map(f32::to_le_bytes).concat()
+    );
+    assert_eq!(at("InInterior")[..4], 1u32.to_le_bytes());
+    assert_eq!(first, by_name(&r, &scene), "first frame");
+    let scene2 = pin_scene(true);
+    r.render(&scene2, 64, 64).unwrap();
+    let second = r.composite_cb_bytes().unwrap();
+    assert_ne!(second, first, "the camera and the light moved");
+    assert_eq!(second, by_name(&r, &scene2), "second frame");
+}
+
+/// Pixels of [`PIN_COMPOSITE`]'s frame, recorded before H17 changed where the composite's values come from: the
+/// centre (the plane) and a corner, as RT0's float bits.
+#[test]
+fn the_composite_pixels_do_not_change() {
+    let shaders = shaders_with(Some(PIN_COMPOSITE));
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = pin_renderer(cache.path(), shaders.path());
+    r.render(&pin_scene(false), 64, 64).unwrap();
+    let rt0 = r.read_mrt(0).unwrap();
+    let got = [bits(px(&rt0, 64, 32, 32)), bits(px(&rt0, 64, 0, 0))];
+    assert_eq!(got, [PIN_CENTRE, PIN_CORNER]);
+}
+
+const PIN_CENTRE: [u32; 4] = [1076035584, 1066934272, 1074397184, 1065353216];
+const PIN_CORNER: [u32; 4] = [1075937280, 1066319872, 1074749440, 1065353216];
+
+/// H17: a lit deferred frame with an active composite and an HDRI integrates the ambient once, for the frame's own
+/// light values. Before: once there plus once per cbuffer the composite reflects (the stand-in reflects one, so 2,
+/// measured).
+#[test]
+fn a_lit_deferred_frame_integrates_the_ambient_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = loaded(cache.path(), &feats(&[ADD]), vec![opaque()]);
+    r.set_deferred(true).unwrap();
+    let mut s = Scene::neutral();
+    s.background = render3d::scene::Background::Hdri(common::test_env());
+    r.render(&s, 64, 64).unwrap();
+    assert_eq!(r.composite_builds(), 1, "the composite is active");
+    let before = render3d::counters::ambient_integrations();
+    r.render(&s, 64, 64).unwrap();
+    assert_eq!(render3d::counters::ambient_integrations() - before, 1);
+}

@@ -1864,6 +1864,15 @@ impl Store {
             .optional()?)
     }
 
+    /// SQLite's `PRAGMA data_version` on this connection: it changes when another connection commits a write (a scan,
+    /// an origin disabled elsewhere), never for this connection's own writes. A cache of store answers is valid while
+    /// it holds (Note IX).
+    pub fn data_version(&self) -> Result<i64, ScanError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     /// A NIF copy's (canonical path, origin kind, origin root, LE mesh), for reading its bytes (see
     /// [`Store::texture_location`] for the root).
     pub fn copy_location(

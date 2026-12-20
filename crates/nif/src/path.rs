@@ -39,12 +39,15 @@ pub struct TexPath {
     pub flags: PathFlags,
 }
 
+/// Trimmed, leading separators dropped, `\` as `/`, ASCII lower case: one buffer, one allocation.
 fn slashes_lower(s: &str) -> String {
-    s.trim()
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .trim_start_matches('/')
-        .to_string()
+    let t = s.trim().trim_start_matches(['/', '\\']);
+    let mut out = String::with_capacity(t.len());
+    out.extend(t.chars().map(|c| match c {
+        '\\' => '/',
+        c => c.to_ascii_lowercase(),
+    }));
+    out
 }
 
 /// Cuts `s` back to its last `root` component (true), or prefixes `root/` when there is none (false).

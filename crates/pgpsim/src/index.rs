@@ -1,6 +1,6 @@
 //! A pre-filter over one file's prepared entries (v2 B8 fix 2, B-P38): `shape_matches` on the entries `candidates`
 //! returns gives exactly the matches of a scan over every entry, without the scan. It never decides a match.
-use crate::matching::{pg_slots, str_of};
+use crate::matching::{pg_slots, str_of, MATCH_KEYS};
 use crate::text::{strip_pbr, tex_base, tex_base_slot};
 use nif::path::TexPath;
 use serde_json::Value;
@@ -43,7 +43,7 @@ impl MatchIndex {
         for (i, p) in prepared.iter().enumerate() {
             let Some(e) = p.as_object() else { continue };
             let other = str_of(e, "path_contains").is_some()
-                || (1..=8).any(|n| str_of(e, &format!("match{n}")).is_some());
+                || MATCH_KEYS.iter().any(|k| str_of(e, k).is_some());
             let mut names = vec![];
             let mut always = other;
             for k in ["match_diffuse", "match_normal"] {

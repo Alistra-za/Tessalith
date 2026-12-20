@@ -1965,3 +1965,157 @@ fn a_settled_bulk_frame_with_a_picked_type_looks_no_texture_up_and_copies_no_key
 // Measured 2026-12-20, 5 frames: 2,767 calls in each (3,180 item lookups in all with the answer asked of each texture every
 // frame, 180 now). 2767 * 1.10 = 3044, rounded up to two significant figures.
 const BULK_PICKED_FRAME_CALLS: u64 = 3_100;
+
+/// A Meshes frame's own harness: the view alone, with the system fonts as the app has them.
+fn meshes_harness(
+    m: sdc_gui::model::meshes::MeshesModel,
+) -> egui_kittest::Harness<'static, sdc_gui::model::meshes::MeshesModel> {
+    egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1100.0, 800.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::meshes::MeshesModel| sdc_gui::ui::meshes::show(ui, m),
+            m,
+        )
+}
+
+fn mesh_mod(id: i64, name: &str, kind: i32) -> modscan::store::ModRow {
+    modscan::store::ModRow {
+        id,
+        name: name.into(),
+        kind,
+        priority: 0,
+        derived: false,
+        nifs: 1,
+    }
+}
+
+fn mesh_nif(copy_id: i64, path: &str) -> modscan::store::NifRow {
+    modscan::store::NifRow {
+        copy_id,
+        path: path.into(),
+        wins: true,
+        overridden_by: None,
+        n_copies: 1,
+        derived: false,
+        le_mesh: false,
+        problem: None,
+        patched_in_game: false,
+    }
+}
+
+/// A shape card with four texture slots, `textures/{block}_{slot}.dds`.
+fn mesh_card(block: u32) -> modscan::store::ShapeView {
+    modscan::store::ShapeView {
+        block,
+        name: Some(format!("Shape{block}").into()),
+        kind: "BSTriShape".into(),
+        shader_kind: 1,
+        shader_type: Some(1),
+        slsf1: Some(0x8000_0101),
+        slsf2: Some(0x21),
+        textures: (0..4)
+            .map(|s| Some(format!("textures/{block}_{s}.dds")))
+            .collect(),
+        raw: vec![None; 4],
+        alpha_flags: None,
+        alpha_threshold: None,
+        params: None,
+        skinned: true,
+        vertex_desc: None,
+        num_vertices: Some(120),
+        num_triangles: Some(80),
+        index3d: Some(block),
+    }
+}
+
+// Measured 2026-12-20 (hot-path plan Task 3), 5 frames each, the same count in every frame: 2,482 calls for the list and
+// 3,065 for the cards. On the tree before the change the list frame made 6,145 (33 paths fitted, an origin scan per
+// row) and the cards frame 3,165 (a winner line per resolved slot, 5 calls a card). 2,482 * 1.10 = 2,730 and
+// 3,065 * 1.10 = 3,372, each rounded up to two significant figures.
+const MESHES_LIST_FRAME_CALLS: u64 = 2_800;
+const MESHES_CARDS_FRAME_CALLS: u64 = 3_400;
+
+/// The Meshes list (30-odd long paths over 3,000 origins, the BSAs last) and its shape cards (20 cards, four resolved
+/// slots each, every Details header closed): a settled frame fits no path, scans no origin list and builds no winner
+/// line. The two columns are measured apart: Edit shows only the cards.
+#[test]
+fn a_settled_meshes_frame_with_cards_stays_within_its_allocation_budget() {
+    use modscan::store::{TexResolution, KIND_BSA};
+    use sdc_gui::model::meshes::MeshesModel;
+    let measure = |h: &mut egui_kittest::Harness<'static, MeshesModel>| -> Vec<u64> {
+        (0..5)
+            .map(|_| {
+                let ((), calls, _) = counted(|| {
+                    h.step();
+                });
+                calls
+            })
+            .collect()
+    };
+    let mut m = MeshesModel::empty();
+    let mods: Vec<_> = (0..2_900)
+        .map(|i| mesh_mod(i + 1, &format!("mod{i:04}"), 1))
+        .chain((0..100).map(|i| mesh_mod(2_901 + i, &format!("bsa{i:03}"), KIND_BSA)))
+        .collect();
+    m.set_mods(mods);
+    let long = "a_very_long_folder_name/".repeat(5);
+    m.winners = std::sync::Arc::new(
+        (0..100)
+            .map(|i| {
+                (
+                    mesh_nif(i + 1, &format!("meshes/{long}rock{i:02}.nif")),
+                    format!("bsa{i:03}"),
+                )
+            })
+            .collect(),
+    );
+    let mut h = meshes_harness(m);
+    h.run();
+    let drawn = h.query_all_by_role_and_label(Role::Label, "BSA").count();
+    assert!(drawn >= 20, "only {drawn} rows with a BSA chip are drawn");
+    let list = measure(&mut h);
+    let largest = *list.iter().max().unwrap();
+    eprintln!("settled Meshes list frame ({drawn} rows): calls {list:?}, largest {largest} calls");
+    assert!(
+        largest <= MESHES_LIST_FRAME_CALLS,
+        "a settled Meshes list frame made {largest} allocation calls, budget {MESHES_LIST_FRAME_CALLS}"
+    );
+    // The cards: the selected NIF's shapes in the column.
+    let m = h.state_mut();
+    m.nifs = std::sync::Arc::new(vec![mesh_nif(7, "meshes/x.nif")]);
+    m.selected_mod = Some(1);
+    m.selected_nif = Some(7);
+    m.shapes = (0..20).map(|i| mesh_card(10 + i)).collect();
+    m.shapes_col = true;
+    for b in 10..30 {
+        for s in 0..4 {
+            m.resolved.insert(
+                format!("textures/{b}_{s}.dds"),
+                TexResolution::Found {
+                    origin: "mod0001".into(),
+                    n_copies: 2,
+                },
+            );
+        }
+    }
+    h.run();
+    let cards = h
+        .query_all_by_label_contains("Details of NIF block")
+        .count();
+    assert!(
+        cards >= 3,
+        "only {cards} cards with a Details header are drawn"
+    );
+    let frames = measure(&mut h);
+    let largest = *frames.iter().max().unwrap();
+    eprintln!(
+        "settled Meshes cards frame ({cards} cards): calls {frames:?}, largest {largest} calls"
+    );
+    assert!(
+        largest <= MESHES_CARDS_FRAME_CALLS,
+        "a settled Meshes cards frame made {largest} allocation calls, budget {MESHES_CARDS_FRAME_CALLS}"
+    );
+}

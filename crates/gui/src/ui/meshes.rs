@@ -16,6 +16,8 @@ use eframe::egui;
 use modscan::plugin_store::record_label;
 use modscan::store::{NifRow, ShapeView, TexResolution, KIND_BSA, KIND_DATA};
 use std::collections::HashMap;
+use std::fmt::Debug;
+use std::sync::Arc;
 
 // Meshes UI T7: status colours come from `ui::status` (rule 4.1); blue is the "derived" chip, not a status.
 use super::status::{AMBER, GREEN, RED};
@@ -44,16 +46,63 @@ pub fn pg_supplied_line(n: usize) -> String {
     format!("{n} texture path{s} {verb} replaced by PGPatcher at run time: switch to {IN_GAME} to see them")
 }
 
+// Test-hook counters, one per cost the frame must not pay again (thread-local, like `edit_panel`'s): each is bumped
+// where the cost is, so a change that brings the cost back fails the test that reads it.
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static WINNER_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FALLBACK_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PICKER_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PATH_FITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-hooks")]
+fn bump(c: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
+    c.with(|n| n.set(n.get() + 1));
+}
+
+/// Winning-mod lines this thread formatted (`winning_mods`, one per resolved slot).
+#[cfg(feature = "test-hooks")]
+pub fn winner_texts() -> usize {
+    WINNER_TEXTS.with(std::cell::Cell::get)
+}
+
+/// Fallback kind titles this thread formatted for a shape card (`shapes_column`, one per card without a scanned card).
+#[cfg(feature = "test-hooks")]
+pub fn fallback_texts() -> usize {
+    FALLBACK_TEXTS.with(std::cell::Cell::get)
+}
+
+/// Mod names this thread lower-cased for the picker's filter.
+#[cfg(feature = "test-hooks")]
+pub fn picker_folds() -> usize {
+    PICKER_FOLDS.with(std::cell::Cell::get)
+}
+
+/// Paths this thread fitted to a width with `fit_middle` (a cache miss, once a row's text is cached).
+#[cfg(feature = "test-hooks")]
+pub fn path_fits() -> usize {
+    PATH_FITS.with(std::cell::Cell::get)
+}
+
+/// Origin-name lookups this thread made for the rows' chips: one per row once indexed, one per name compared before.
+#[cfg(feature = "test-hooks")]
+pub fn mod_name_compares() -> usize {
+    crate::model::meshes::mod_kind_probes()
+}
+
 mod curve;
 mod edit_ctrl;
 mod edit_extra;
 mod edit_fields;
+#[cfg(feature = "test-hooks")]
+pub use edit_fields::browse_list_clones;
 mod edit_panel;
 #[cfg(feature = "test-hooks")]
 pub use edit_panel::{draft_text_builds, layout_rects, writes_builds, EditPanelRects};
 mod skin_preview;
 #[cfg(feature = "test-hooks")]
-pub use skin_preview::project_section;
+pub use skin_preview::{project_browse, project_filters, project_hit_clones};
 mod txst_preview;
 use crate::model::meshes::skin_preview::has_skin_card;
 use skin_preview::SkinAct;
@@ -184,7 +233,7 @@ fn draw(ui: &mut egui::Ui, m: &mut MeshesModel) {
         ui.skip_ahead_auto_ids(1);
     }
     egui::CentralPanel::default().show(ui, |ui| detail(ui, m));
-    dialogs(ui.ctx(), m);
+    scan_dialogs(ui.ctx(), m);
 }
 
 fn chip(ui: &mut egui::Ui, color: egui::Color32, text: &str) -> egui::Response {
@@ -317,11 +366,6 @@ pub fn scan_controls(ui: &mut egui::Ui, m: &mut MeshesModel) {
 /// The Textures view draws its scan row only when it has something to show (Note AM: the source moved to MO2…).
 pub fn scan_row_shown(m: &MeshesModel) -> bool {
     m.scanning() || !m.status.is_empty() || m.error.is_some()
-}
-
-/// The Meshes dialogs (the MO2 question can come from the header's MO2… button in either view).
-pub fn scan_dialogs(ctx: &egui::Context, m: &mut MeshesModel) {
-    dialogs(ctx, m);
 }
 
 /// The Textures view's scan row: the progress, the status, and an error. The details, banners and plugin references
@@ -459,6 +503,8 @@ fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
 /// search on the character count, one layout per probe (review E23). The width is not strictly monotonic in the
 /// count at `elide_middle`'s fallback edge, so the best fit probed is kept; `…` when not even one character fits.
 pub(super) fn fit_middle(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> String {
+    #[cfg(feature = "test-hooks")]
+    bump(&PATH_FITS);
     if text_width(ui, text, font) <= width {
         return text.to_string();
     }
@@ -475,6 +521,46 @@ pub(super) fn fit_middle(ui: &egui::Ui, text: &str, font: &egui::FontId, width: 
         }
     }
     best.unwrap_or_else(|| "…".to_string())
+}
+
+/// The fitted paths the list kept, in the context's temp data. Keyed by the path, under a stamp of width, font, display
+/// scale and font-definitions generation: a changed stamp clears every entry, and so does reaching `FIT_CACHE_MAX`
+/// paths, so the cache stays bounded however far the list scrolls (Note IX).
+#[derive(Clone, Default)]
+struct FitCache {
+    stamp: Option<(u32, egui::FontId, u32, u64)>,
+    fits: HashMap<String, Arc<str>>,
+}
+
+/// More than a screenful of rows, far fewer than a scan's.
+const FIT_CACHE_MAX: usize = 1024;
+
+/// `fit_middle` of `text`, kept: a settled frame fits no path, and the shown label is what `fit_middle` returns.
+fn fit_cached(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> Arc<str> {
+    let stamp = (
+        width.to_bits(),
+        font.clone(),
+        ui.pixels_per_point().to_bits(),
+        crate::fonts::generation(ui.ctx()),
+    );
+    let id = egui::Id::unique("meshes-fitted-paths");
+    // The layout runs outside the data lock: it takes the context's own.
+    let kept = ui.data_mut(|d| {
+        let c = d.get_temp_mut_or_insert_with(id, FitCache::default);
+        if c.stamp.as_ref() != Some(&stamp) || c.fits.len() >= FIT_CACHE_MAX {
+            c.fits.clear();
+            c.stamp = Some(stamp);
+        }
+        c.fits.get(text).cloned()
+    });
+    kept.unwrap_or_else(|| {
+        let fit: Arc<str> = fit_middle(ui, text, font, width).into();
+        ui.data_mut(|d| {
+            let c = d.get_temp_mut_or_insert_with(id, FitCache::default);
+            c.fits.insert(text.to_owned(), fit.clone());
+        });
+        fit
+    })
 }
 
 /// The width the Mod column needs for the longest mod name, cached by scan and font size (the names change only with
@@ -671,7 +757,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
                 let (n, origin) = m.nif_at(i);
                 ui.horizontal(|ui| {
                     let r = cell(ui, path_w, |ui| {
-                        let shown = fit_middle(ui, &n.path, &font, text_w);
+                        let shown = fit_cached(ui, &n.path, &font, text_w);
                         let on = m.selected_nif == Some(n.copy_id);
                         let b = egui::Button::selectable(on, nif_label(ui, &shown))
                             .min_size(egui::vec2(path_w, 0.0));
@@ -757,33 +843,38 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
                         r.request_focus();
                     }
                     ui.data_mut(|d| d.insert_temp(query_id, (q.clone(), pass)));
-                    let q = q.to_lowercase();
-                    let words: Vec<&str> = q.split_whitespace().collect();
-                    let hits: Vec<_> = m
-                        .picker_mods()
-                        .filter(|r| {
-                            let n = r.name.to_lowercase();
-                            words.iter().all(|w| n.contains(w))
-                        })
-                        .collect();
+                    let hits = picker_hits(ui, m, &q);
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        pick = hits.first().map(|r| Some(r.id));
+                        pick = hits.first().map(|&i| Some(m.mods[i as usize].id));
                     }
-                    if ui
-                        .selectable_label(m.selected_mod.is_none(), "Any mod")
-                        .clicked()
-                    {
-                        pick = Some(None);
-                    }
-                    for r in &hits {
-                        if ui
-                            .selectable_label(m.selected_mod == Some(r.id), &r.name)
-                            .clicked()
-                        {
-                            pick = Some(Some(r.id));
-                        }
-                    }
-                    if hits.is_empty() && !words.is_empty() {
+                    // Only the rows in view are drawn; row 0 is "Any mod", row n the (n-1)th hit. The box above stays
+                    // put, so the list takes what the popup's height leaves (the popup's own scroll never engages).
+                    let row_h = ui.spacing().interact_size.y;
+                    let room =
+                        ui.spacing().combo_height - r.rect.height() - ui.spacing().item_spacing.y;
+                    egui::ScrollArea::vertical()
+                        .id_salt("meshes-mod-picker-list")
+                        .max_height((room - 4.0).max(row_h))
+                        .auto_shrink([false, true])
+                        .show_rows(ui, row_h, hits.len() + 1, |ui, range| {
+                            for row in range {
+                                let (on, name, id) = match row.checked_sub(1) {
+                                    None => (m.selected_mod.is_none(), "Any mod", None),
+                                    Some(h) => {
+                                        let hit = &m.mods[hits[h] as usize];
+                                        (
+                                            m.selected_mod == Some(hit.id),
+                                            hit.name.as_str(),
+                                            Some(hit.id),
+                                        )
+                                    }
+                                };
+                                if ui.selectable_label(on, name).clicked() {
+                                    pick = Some(id);
+                                }
+                            }
+                        });
+                    if hits.is_empty() && !q.trim().is_empty() {
                         ui.weak("No mod name has every word");
                     }
                     if pick.is_some() {
@@ -800,6 +891,47 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
         Some(None) if m.selected_mod.is_some() => m.any_mod(),
         _ => {}
     }
+}
+
+/// The picker's matches: indices into `mods` of the mods holding every typed word (any case), in list order.
+struct PickerHits {
+    /// `mods_rev` and the list's length when built (a reload advances the first).
+    rev: (u64, usize),
+    query: String,
+    idx: Arc<Vec<u32>>,
+}
+
+/// The picker's matches for `query`, kept in the context's temp data under the list's revision and the query text: a
+/// reload or an edited query builds them again, nothing else does (Note IX). An empty query folds no name.
+fn picker_hits(ui: &egui::Ui, m: &MeshesModel, query: &str) -> Arc<Vec<u32>> {
+    let id = egui::Id::unique("meshes-mod-picker-hits");
+    let rev = (m.mods_rev, m.mods.len());
+    let kept = ui.data(|d| d.get_temp::<Arc<PickerHits>>(id));
+    if let Some(k) = kept.filter(|k| k.rev == rev && k.query == query) {
+        return k.idx.clone();
+    }
+    let lower = query.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let idx: Arc<Vec<u32>> = Arc::new(
+        m.picker_indices()
+            .filter(|&i| {
+                words.is_empty() || {
+                    #[cfg(feature = "test-hooks")]
+                    bump(&PICKER_FOLDS);
+                    let n = m.mods[i].name.to_lowercase();
+                    words.iter().all(|w| n.contains(w))
+                }
+            })
+            .map(|i| i as u32)
+            .collect(),
+    );
+    let built = Arc::new(PickerHits {
+        rev,
+        query: query.to_owned(),
+        idx: idx.clone(),
+    });
+    ui.data_mut(|d| d.insert_temp(id, built));
+    idx
 }
 
 /// A row's chips, warnings first (Note GC16): the problem, LE, the edit badge, the status, a
@@ -840,14 +972,11 @@ fn row_chips(
     if n.derived {
         v.push((BLUE, "PGPatcher", "PGPatcher"));
     }
-    // shortcut: a scan of `mods` per drawn row (only the rows on screen); index it by name if mod lists grow past
-    // a few thousand.
-    if let Some(r) = m.mods.iter().find(|r| r.name == origin) {
-        match r.kind {
-            KIND_BSA => v.push((egui::Color32::GRAY, "BSA", "BSA")),
-            KIND_DATA => v.push((egui::Color32::GRAY, "game Data", "game Data")),
-            _ => {}
-        }
+    // The origin's kind from the model's index (first exact name, every origin `Store::mods` lists; Note IX).
+    match m.mod_kind(origin) {
+        Some(KIND_BSA) => v.push((egui::Color32::GRAY, "BSA", "BSA")),
+        Some(KIND_DATA) => v.push((egui::Color32::GRAY, "game Data", "game Data")),
+        _ => {}
     }
     v
 }
@@ -1170,33 +1299,35 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
                 ui.add_space(CARD_GAP);
             }
             // While editing, the edited copy's shapes (the shown copy may be PGPatcher's, numbered differently); each
-            // with its card from the edited bytes (Note CZ1), else a title only. The lookup is built once a frame.
-            let cards: Vec<(u32, Option<&ShapeView>, Option<&str>, String)> = match &m.edit {
+            // with its card from the edited bytes (Note CZ1), else a title only. The model's shapes and the cards both
+            // run in block order (`read_model` and the scan push in block order), so one walk matches them: a card
+            // belongs to the shape of its block and name (Note CZ13).
+            let cards: Vec<CardRow> = match &m.edit {
                 Some(e) => {
-                    let by: HashMap<(u32, Option<&str>), &ShapeView> = e
-                        .cards
-                        .iter()
-                        .map(|c| ((c.block, c.name.as_deref()), c))
-                        .collect();
+                    let mut have = e.cards.iter().peekable();
                     e.model
                         .shapes
                         .iter()
                         .map(|s| {
-                            let card = by.get(&(s.block, s.name.as_deref())).copied();
-                            (s.block, card, s.name.as_deref(), format!("{:?}", s.kind))
+                            while have.next_if(|c| c.block < s.block).is_some() {}
+                            let card = have.next_if(|c| {
+                                c.block == s.block && c.name.as_deref() == s.name.as_deref()
+                            });
+                            let kind = card.is_none().then_some(&s.kind as &dyn Debug);
+                            (s.block, card, s.name.as_deref(), kind)
                         })
                         .collect()
                 }
                 None => m
                     .shapes
                     .iter()
-                    .map(|s| (s.block, Some(s), s.name.as_deref(), String::new()))
+                    .map(|s| (s.block, Some(s), s.name.as_deref(), None))
                     .collect(),
             };
             if cards.is_empty() {
                 ui.label("No shapes.");
             }
-            for (block, view, name, fallback) in cards {
+            for (block, view, name, kind) in cards {
                 let on = match (editing, &m.card_sel) {
                     (Some(sel), _) => sel == Selection::Shape(block),
                     (None, Some((b, n))) => *b == block && n.as_deref() == name,
@@ -1225,6 +1356,9 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
                             // Minor 5).
                             let title = format!("#– {}", name.unwrap_or("(unnamed)"));
                             let label = format!("Select shape {title}");
+                            #[cfg(feature = "test-hooks")]
+                            bump(&FALLBACK_TEXTS);
+                            let fallback = kind.map_or_else(String::new, |k| format!("{k:?}"));
                             header(ui, on, &title, &fallback, &label, block)
                         }
                     };
@@ -1292,6 +1426,14 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
         m.open_in_textures = open;
     }
 }
+
+/// One card to draw: (block, its scanned card, name, the block type of a title-only card).
+type CardRow<'a> = (
+    u32,
+    Option<&'a ShapeView>,
+    Option<&'a str>,
+    Option<&'a dyn Debug>,
+);
 
 /// The gap between two shape cards.
 const CARD_GAP: f32 = 8.0;
@@ -1461,6 +1603,8 @@ fn shape(
         });
     }
     let empty = s.textures.iter().filter(|t| t.is_none()).count();
+    // Whether a slot resolved to a mod: the Details header's reason to exist (Note GJ8); its lines are built inside it.
+    let mut resolved = false;
     ui.indent(("slots", s.block), |ui| {
         for (i, t) in s.textures.iter().enumerate() {
             let Some(p) = t else { continue };
@@ -1479,8 +1623,12 @@ fn shape(
                 }
                 open_button(ui, m, p, open);
                 // A missing texture stays in sight; which mod wins is a detail.
-                if let Some(TexResolution::Missing) = m.resolved.get(p) {
-                    ui.colored_label(RED, "→ missing");
+                match m.resolved.get(p) {
+                    Some(TexResolution::Missing) => {
+                        ui.colored_label(RED, "→ missing");
+                    }
+                    Some(TexResolution::Found { .. }) => resolved = true,
+                    _ => {}
                 }
             });
         }
@@ -1512,8 +1660,7 @@ fn shape(
         });
     }
     // No resolved texture, nothing to show: no empty header (Note GJ8).
-    let winners = winning_mods(m, s);
-    if !winners.is_empty() {
+    if resolved {
         let details = egui::CollapsingHeader::new("Details")
             // Final review Minor 1: per edit session (0 outside Edit), so another NIF's card never inherits it.
             .id_salt((
@@ -1521,7 +1668,7 @@ fn shape(
                 m.edit.as_ref().map_or(0, |e| e.session),
                 s.block,
             ))
-            .show(ui, |ui| shape_details(ui, &winners));
+            .show(ui, |ui| shape_details(ui, &winning_mods(m, s)));
         // One "Details" per card: each is named after its shape (rule 8.4).
         let label = format!("Details of NIF block {}", s.block);
         details.header_response.widget_info(|| {
@@ -1540,8 +1687,10 @@ fn winning_mods(m: &MeshesModel, s: &ShapeView) -> Vec<(usize, String)> {
                 out.push((i, format!("→ {origin} ({n_copies} copies)")));
             }
             Some(TexResolution::Found { origin, .. }) => out.push((i, format!("→ {origin}"))),
-            _ => {}
+            _ => continue,
         }
+        #[cfg(feature = "test-hooks")]
+        bump(&WINNER_TEXTS);
     }
     out
 }
@@ -1558,7 +1707,8 @@ fn shape_details(ui: &mut egui::Ui, winners: &[(usize, String)]) {
     }
 }
 
-fn dialogs(ctx: &egui::Context, m: &mut MeshesModel) {
+/// The Meshes dialogs (the MO2 question can come from the header's MO2… button in either view).
+pub fn scan_dialogs(ctx: &egui::Context, m: &mut MeshesModel) {
     if let Some(d) = m.dialog.clone() {
         let (mut use_it, mut choose, mut folder) = (false, false, false);
         egui::Modal::new(egui::Id::unique("meshes-mo2")).show(ctx, |ui| {

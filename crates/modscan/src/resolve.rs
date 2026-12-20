@@ -29,9 +29,23 @@ pub fn winners(
     loose: &[LooseOrigin],
     bsas: &[ActiveBsa],
 ) -> HashMap<String, (usize, u32)> {
-    let mut best: HashMap<String, (usize, u32)> = HashMap::new();
-    for (i, c) in copies.iter().enumerate() {
-        let e = best.entry(c.path.clone()).or_insert((i, 0));
+    winner_indices(copies, |_| true, loose, bsas)
+        .into_iter()
+        .map(|(p, v)| (p.to_owned(), v))
+        .collect()
+}
+
+/// `winners` over the copies `keep` accepts, without cloning them or their paths: path -> (index into `copies` of the
+/// winner, accepted copies of that path). A tie keeps the first copy seen.
+pub(crate) fn winner_indices<'a>(
+    copies: &'a [Copy],
+    keep: impl Fn(usize) -> bool,
+    loose: &[LooseOrigin],
+    bsas: &[ActiveBsa],
+) -> HashMap<&'a str, (usize, u32)> {
+    let mut best: HashMap<&str, (usize, u32)> = HashMap::new();
+    for (i, c) in copies.iter().enumerate().filter(|&(i, _)| keep(i)) {
+        let e = best.entry(c.path.as_str()).or_insert((i, 0));
         e.1 += 1;
         if key(c.origin, loose, bsas) > key(copies[e.0].origin, loose, bsas) {
             e.0 = i;

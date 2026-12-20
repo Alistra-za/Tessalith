@@ -204,8 +204,8 @@ fn save_and_load_use_a_temp_dir() {
 fn history_merges_drags_caps_at_200_and_redoes() {
     let mut h = NifHistory::default();
     assert!(!h.can_undo() && !h.can_redo());
-    h.record("a".into(), "Drag", Some("drag".into()));
-    h.record("b".into(), "Drag", Some("drag".into()));
+    h.record(|| "a".into(), "Drag", Some("drag".into()));
+    h.record(|| "b".into(), "Drag", Some("drag".into()));
     assert_eq!(
         h.undo_label(),
         Some("Drag"),
@@ -217,19 +217,19 @@ fn history_merges_drags_caps_at_200_and_redoes() {
     assert_eq!(h.redo("a".into()), Some("now".into()));
 
     let mut h = NifHistory::default();
-    h.record("a".into(), "Drag", Some("drag".into()));
+    h.record(|| "a".into(), "Drag", Some("drag".into()));
     h.break_merge();
-    h.record("b".into(), "Drag", Some("drag".into()));
+    h.record(|| "b".into(), "Drag", Some("drag".into()));
     assert_eq!(h.undo("c".into()), Some("b".into()));
     assert_eq!(h.undo("b".into()), Some("a".into()));
     assert_eq!(h.undo("a".into()), None);
 
-    h.record("x".into(), "X", None);
+    h.record(|| "x".into(), "X", None);
     assert!(!h.can_redo());
 
     let mut h = NifHistory::default();
     for i in 0..NifHistory::LIMIT + 5 {
-        h.record(i.to_string(), "Step", None);
+        h.record(|| i.to_string(), "Step", None);
     }
     let mut n = 0;
     let mut last = String::new();
@@ -1556,6 +1556,32 @@ fn a_slider_drag_is_one_op_with_the_original_base() {
     assert_eq!(
         e.patched, e.source,
         "reverting the drag restores the source bytes"
+    );
+}
+
+/// H01: a merged drag tick keeps only the first snapshot, so it serialises nothing (Note GD4).
+#[test]
+fn a_merged_drag_serialises_the_document_once() {
+    let (_d, mut m) = session(false);
+    m.open_edit();
+    let e = m.edit.as_ref().unwrap();
+    let orig = e.model.lighting[&lit_shape(e).1].lighting.params.glossiness;
+    tick(&mut m, orig + 1.0);
+    m.edit.as_mut().unwrap().flush();
+    let n = snapshot_builds();
+    for i in 0..60 {
+        tick(&mut m, orig + 2.0 + i as f32);
+    }
+    assert_eq!(snapshot_builds() - n, 1, "one snapshot for the whole drag");
+    assert_eq!(
+        op_values(&m),
+        [(orig, orig + 1.0), (orig + 1.0, orig + 61.0)]
+    );
+    assert!(m.undo_edit());
+    assert_eq!(
+        op_values(&m),
+        [(orig, orig + 1.0)],
+        "undo is the pre-drag value"
     );
 }
 
@@ -10860,6 +10886,11 @@ fn with_uv_ctrl(bytes: &[u8]) -> Vec<u8> {
 
 /// [`with_uv_ctrl`] with the controller's `flags` and (frequency, phase, start, stop).
 fn with_uv_ctrl_timed(bytes: &[u8], flags: u16, timing: [f32; 4]) -> Vec<u8> {
+    with_float_ctrl(bytes, flags, timing, 20)
+}
+
+/// [`with_uv_ctrl_timed`] for the controller variable `var` (20: a UV offset U; 8: the Env map scale).
+fn with_float_ctrl(bytes: &[u8], flags: u16, timing: [f32; 4], var: u32) -> Vec<u8> {
     let m = nif::model::read_model(bytes).unwrap();
     let lsp = m
         .shapes
@@ -10898,7 +10929,7 @@ fn with_uv_ctrl_timed(bytes: &[u8], flags: u16, timing: [f32; 4]) -> Vec<u8> {
                 .fs(&timing)
                 .i32(lsp as i32)
                 .i32(interp as i32)
-                .u32(20)
+                .u32(var)
                 .0,
         )
         .unwrap();
@@ -10995,6 +11026,48 @@ fn playback_is_cbuffer_only() {
     // The 30th tick is t = 0.5 (dt 1/60 < MAX_DT): U offset follows the LINEAR curve.
     assert!((sets[29 * animated.len()].1.params.uv_offset[0] - renders[29]).abs() < 1e-5);
     assert!((renders[29] - 0.5).abs() < 1e-4);
+}
+
+/// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
+/// still restores the shapes that left it.
+#[test]
+fn a_settled_animation_runs_no_departure_pass_per_tick() {
+    let (_d, mut m, cmds) = playing_session();
+    m.tick_anim(0.0); // the helper's tick came before the load acknowledgement
+    let e = m.edit.as_ref().unwrap();
+    let animated: Vec<ShapeId> = e
+        .frame_materials(0.0)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!animated.is_empty(), "an animated set");
+    let file = e.materials();
+    let c = m.v3.clock.expect("a clock");
+    assert!(c.t.is_finite() && !c.playing && c.range.1 > 0.0, "{c:?}");
+    assert!(e.anim_settled());
+    let n = anim_scans();
+    for _ in 0..10 {
+        m.tick_anim(0.0);
+    }
+    assert_eq!(anim_scans() - n, 0, "ten settled ticks scan nothing");
+    // The set changes (a clip with no tracks): the departed shape shows its file material again.
+    cmds.try_iter().for_each(drop);
+    m.edit_with(|e| e.set_playing(Playing::Clip(9999)));
+    m.tick_anim(0.0);
+    assert_eq!(anim_scans() - n, 1, "the change is scanned once");
+    m.v3.request_frame(64, 64);
+    let sent: Vec<_> = cmds.try_iter().collect();
+    for (id, file_material) in &file {
+        if animated.contains(id) {
+            assert!(
+                sent.iter().any(|c| matches!(
+                    c,
+                    V3Cmd::SetMaterial { id: to, material, .. } if to == id && material == file_material
+                )),
+                "{id:?} left the set and is sent its own file material"
+            );
+        }
+    }
 }
 
 #[test]
@@ -18081,6 +18154,62 @@ fn the_edit_browse_shows_a_texture_a_rescan_added() {
     h.get_by_label_contains("added.dds");
 }
 
+/// H08: an open texture Browse over 200 scanned results copies the list no frame, and a click still picks the path.
+#[test]
+fn the_edit_browse_copies_its_list_no_frame() {
+    let d = files(false);
+    for i in 0..200 {
+        put(
+            d.path(),
+            &format!("mods/A/textures/t/{i:03}.dds"),
+            Some(b"dds"),
+        );
+    }
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    assert_eq!(m.texture_paths("", 1000).len(), 201);
+    m.open_edit();
+    let shape = lit_shape(m.edit.as_ref().unwrap()).0;
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(2);
+    let browse = "Browse for Diffuse (slot 1)";
+    h.get_by_role_and_label(AkRole::Button, browse).click();
+    h.run_steps(4);
+    h.get_by_label_contains("t/000.dds");
+    // The popup holds the 200-name limit: new.dds and t/000..t/198, not t/199.
+    h.get_by_label_contains("t/198.dds");
+    assert!(h.query_by_label_contains("t/199.dds").is_none());
+    let before = sdc_gui::ui::meshes::browse_list_clones();
+    h.run_steps(10);
+    assert_eq!(
+        sdc_gui::ui::meshes::browse_list_clones() - before,
+        0,
+        "settled frames copied the list"
+    );
+    // A nonempty filter too: the kept record holds its text, and a frame must not copy that either.
+    h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
+        .focus();
+    h.run_steps(1);
+    h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
+        .type_text("t/19");
+    h.run_steps(4);
+    h.get_by_label_contains("t/199.dds");
+    assert!(h.query_by_label_contains("t/000.dds").is_none(), "filtered");
+    let before = sdc_gui::ui::meshes::browse_list_clones();
+    h.run_steps(10);
+    assert_eq!(
+        sdc_gui::ui::meshes::browse_list_clones() - before,
+        0,
+        "settled frames copied the list or its filter text"
+    );
+    h.get_by_label_contains("t/190.dds").click();
+    h.run_steps(4);
+    let field = h.get_by_role_and_label(AkRole::TextInput, "Diffuse path (slot 1)");
+    assert_eq!(field.value().as_deref(), Some("textures\\t\\190.dds"));
+}
+
 /// GH7: the form shows the set editor's name for a True PBR slot, and keeps its own where the set editor has none.
 #[test]
 fn true_pbr_slots_use_the_set_editors_names() {
@@ -20601,4 +20730,836 @@ fn with_no_project_a_nif_changed_since_listing_is_listed_with_its_new_hash() {
     h.run_steps(6);
     assert!(holds(&out_path, b"B"), "the changed file is kept");
     assert_eq!(nif_rows_listed(&h), [(out_path, Some(sha256_hex(b"B")))]);
+}
+
+// ---- Hot-path parity (H13, C01): shape rows are found by id, shape links by block and name ----
+
+/// `base` with its glossiness set to `g`, as a simulation row.
+fn gloss_row(
+    base: &[(ShapeId, nif::material::MaterialState)],
+    id: ShapeId,
+    g: f32,
+) -> (ShapeId, nif::material::MaterialState, Vec<String>) {
+    let mut m = base.iter().find(|(i, _)| *i == id).unwrap().1.clone();
+    m.params.glossiness = g;
+    (id, m, vec![])
+}
+
+/// H13 (preview_nif): In game rows reordered, or missing one shape, land on their own shapes; Solo hides the rest.
+#[test]
+fn the_preview_takes_each_in_game_row_by_shape_id() {
+    let (_d, mut m, _cmds) = session_on(&supplied_and_missing());
+    let e = m.edit.as_mut().unwrap();
+    let base = e.materials();
+    let (s0, s1) = (base[0].0, base[1].0);
+    assert_ne!(s0, s1);
+    let variants = [
+        vec![gloss_row(&base, s1, 11.0), gloss_row(&base, s0, 22.0)],
+        vec![gloss_row(&base, s1, 11.0)],
+        vec![gloss_row(&base, s0, 22.0)],
+    ];
+    for rows in variants {
+        for solo in [false, true] {
+            e.solo = solo;
+            e.selection = Selection::Shape(s0.0);
+            e.in_game = Some(rows.clone());
+            let want: Vec<_> = base
+                .iter()
+                .map(|(id, m)| {
+                    let mut m = rows
+                        .iter()
+                        .find(|r| r.0 == *id)
+                        .map_or(m.clone(), |r| r.1.clone());
+                    m.hidden |= solo && *id != s0;
+                    (*id, m)
+                })
+                .collect();
+            assert_eq!(
+                e.materials(),
+                want,
+                "solo {solo}, rows {:?}",
+                rows.iter().map(|r| r.0).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+/// H13 (supplied_by): the same rows, by shape id; a replaced path is listed unless another shape keeps it.
+#[test]
+fn supplied_paths_come_from_each_shapes_own_row() {
+    let (_d, mut m, _cmds) = session_on(&supplied_and_missing());
+    let e = m.edit.as_mut().unwrap();
+    let base = e.materials();
+    let (s0, s1) = (base[0].0, base[1].0);
+    let own = |id| gloss_row(&base, id, 1.0);
+    let mut replaced = own(s0);
+    replaced.1.slots[0].norm = "textures/pbr/white.dds".into();
+    assert_eq!(base[0].1.slots[0].norm, "textures/white.dds", "premise");
+    let cases: [(Vec<_>, &[&str]); 5] = [
+        (vec![replaced.clone(), own(s1)], &["textures/white.dds"]),
+        (vec![own(s1), replaced.clone()], &["textures/white.dds"]),
+        (vec![own(s1)], &[]),
+        (vec![replaced.clone()], &["textures/white.dds"]),
+        (vec![], &[]),
+    ];
+    for (rows, want) in cases {
+        assert_eq!(
+            e.supplied_by_for_test(&rows),
+            want,
+            "{:?}",
+            rows.iter().map(|r| r.0).collect::<Vec<_>>()
+        );
+    }
+}
+
+/// H13 (edit_changed): the old material of each shape is found by id; only a shape whose material differs is sent,
+/// and no reload follows, with Solo on and off and after a failed lookup.
+#[test]
+fn an_edit_sends_only_the_shapes_whose_material_differs_from_their_own_old_one() {
+    let (_d, mut m, cmds) = session_on(&supplied_and_missing());
+    // The failed lookup is armed again before each call (the first one consumes it), and the call's store lookups
+    // are counted: the retry is one, no retry none.
+    let sent =
+        |m: &mut MeshesModel, before: Vec<(ShapeId, nif::material::MaterialState)>, retry: bool| {
+            cmds.try_iter().for_each(drop);
+            if retry {
+                m.edit.as_mut().unwrap().fail_lookup_for_test();
+            }
+            let calls = sdc_gui::model::meshes::texture_source_calls();
+            m.edit_changed_for_test(before);
+            let lookups = sdc_gui::model::meshes::texture_source_calls() - calls;
+            m.v3.request_frame(64, 64);
+            let mut ids = vec![];
+            for c in cmds.try_iter() {
+                match c {
+                    V3Cmd::SetMaterial { id, .. } => ids.push(id),
+                    V3Cmd::LoadParsed { .. } => panic!("no reload"),
+                    _ => {}
+                }
+            }
+            (ids, lookups)
+        };
+    for solo in [false, true] {
+        for retry in [false, true] {
+            let e = m.edit.as_mut().unwrap();
+            e.solo = solo;
+            e.selection = Selection::Shape(e.materials()[0].0 .0);
+            let now = e.materials();
+            let (s0, s1) = (now[0].0, now[1].0);
+            let mut old1 = now[1].clone();
+            old1.1.params.glossiness += 5.0;
+            let case = format!("solo {solo}, retry {retry}");
+            let lookups = usize::from(retry);
+            assert_eq!(
+                sent(&mut m, now.clone(), retry),
+                (vec![], lookups),
+                "{case}: same"
+            );
+            assert_eq!(
+                sent(&mut m, vec![old1.clone(), now[0].clone()], retry),
+                (vec![s1], lookups),
+                "{case}: reordered"
+            );
+            // a shape with no old row is looked up whether or not a retry is armed
+            assert_eq!(
+                sent(&mut m, vec![old1.clone()], retry),
+                (vec![s0, s1], 1),
+                "{case}: one missing"
+            );
+        }
+    }
+}
+
+/// `names.len()` BSTriShapes named `names` (blocks 0..), each with its own BSLSP.
+fn named_shapes(names: &[&str]) -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let ids: Vec<_> = names.iter().map(|s| n.string(s)).collect();
+    for (i, id) in ids.iter().enumerate() {
+        n.block("BSTriShape", one_tri(*id, (ids.len() + i) as i32));
+    }
+    for _ in &ids {
+        n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    }
+    n.bytes()
+}
+
+/// C01: a shape link (`show_shape`) and the Edit opening (`first_selection`) match a scan shape to the edit's the
+/// same way: the same block and name, else the only shape of that name; two of that name match neither. Only
+/// `first_selection` then falls back to the only shape or Root.
+#[test]
+fn shape_links_and_the_first_selection_match_shapes_alike() {
+    // The edit: A, A, B (blocks 0, 1, 2). PGPatcher's copy numbers them B, A, A.
+    let d = files_pair(
+        &named_shapes(&["A", "A", "B"]),
+        &named_shapes(&["B", "A", "A"]),
+    );
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    let pair = m.pair.expect("x.nif has a PGPatcher copy");
+    wait_shape_rows(&mut m, &[pair.source, pair.game]);
+    m.set_project_root(Some(d.path()));
+    let selected = |m: &MeshesModel| m.edit.as_ref().map(|e| e.selection);
+    let reopen = |m: &mut MeshesModel| {
+        m.select_nif(pair.source);
+        m.open_edit();
+        m.set_view_source(false);
+        gloss_drag(m, 30.5);
+    };
+    let f = |block, name: &str| (block, Some(name.to_string()));
+    let model = {
+        reopen(&mut m);
+        m.edit.as_ref().unwrap().model.clone()
+    };
+    // (the scan's block, name, the edit's block the link keeps, `first_selection`'s answer)
+    let cases = [
+        (1, "A", Some(1), Selection::Shape(1)), // same block and name, though two shapes are named A
+        (0, "B", Some(2), Selection::Shape(2)), // the only B
+        (2, "A", None, Selection::Root), // block 2 is B in the edit, and two shapes are named A
+    ];
+    for (block, name, kept, first) in cases {
+        if m.edit.is_none() {
+            reopen(&mut m);
+        }
+        m.show_shape(pair.game, block, Some(name.into()));
+        match kept {
+            Some(b) => assert_eq!(selected(&m), Some(Selection::Shape(b)), "{block} {name}"),
+            None => assert!(
+                m.edit.is_none(),
+                "{block} {name}: no counterpart leaves the edit"
+            ),
+        }
+        assert_eq!(
+            sdc_gui::model::meshes::nif_edit::first_selection(&model, Some(&f(block, name))),
+            first,
+            "{block} {name}"
+        );
+    }
+    // the only shape is the fallback when nothing matches, and unnamed shapes never match by name
+    let one = nif::model::read_model(&named_shapes(&["A"])).unwrap();
+    let first = sdc_gui::model::meshes::nif_edit::first_selection;
+    assert_eq!(first(&one, Some(&f(7, "Z"))), Selection::Shape(0));
+    assert_eq!(first(&one, None), Selection::Shape(0));
+    assert_eq!(first(&model, Some(&(9, None))), Selection::Root);
+}
+
+/// C01 (T1 review, minor 2): a single-shape edit whose only shape matches no scan shape keeps no link: `show_shape`
+/// ends the edit, and the single-shape fallback stays in `first_selection` alone.
+#[test]
+fn a_shape_link_with_no_counterpart_ends_a_single_shape_edit() {
+    let d = files_pair(&named_shapes(&["A"]), &named_shapes(&["Z"]));
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    let pair = m.pair.expect("x.nif has a PGPatcher copy");
+    wait_shape_rows(&mut m, &[pair.source, pair.game]);
+    m.set_project_root(Some(d.path()));
+    m.select_nif(pair.source);
+    m.open_edit();
+    let model = m.edit.as_ref().unwrap().model.clone();
+    let z = (0, Some("Z".to_string()));
+    m.show_shape(pair.game, 0, Some("Z".into()));
+    assert!(m.edit.is_none(), "no shape of the edit is named Z");
+    assert_eq!(
+        sdc_gui::model::meshes::nif_edit::first_selection(&model, Some(&z)),
+        Selection::Shape(0),
+        "the opening still falls back to the only shape"
+    );
+}
+
+// ---- H19, H23 (Note IX): the store's presence answers and the frame's review fact ----
+
+use sdc_gui::model::meshes::presence_queries;
+
+/// One merged UV-offset tick on `shape`'s shader, as a slider drag sends it.
+fn uv_tick(m: &mut MeshesModel, shape: u32, shader: u32, v: f32) {
+    let at =
+        nif::edit::anchor_role(&m.edit.as_ref().unwrap().model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetField {
+            at,
+            field: Field::UvOffset(0),
+            value: Value::F32(v.to_bits()),
+            base: Value::F32(0f32.to_bits()),
+        }],
+        Some(format!("uv-{shader}")),
+    );
+}
+
+/// The store's texture table out of reach (every presence lookup errs) and back, through a second connection.
+fn store_errors(d: &tempfile::TempDir, on: bool) {
+    let db = rusqlite::Connection::open(d.path().join("scan.db")).unwrap();
+    let sql = match on {
+        true => "ALTER TABLE tex_winner RENAME TO tex_winner_off",
+        false => "ALTER TABLE tex_winner_off RENAME TO tex_winner",
+    };
+    db.execute_batch(sql).unwrap();
+}
+
+const NOT_FOUND: &str = "Not found in the scanned mods or BSAs";
+
+/// How many slot warnings say a file is missing.
+fn not_found(m: &MeshesModel) -> usize {
+    let e = m.edit.as_ref().unwrap();
+    e.warnings.iter().filter(|w| w.text == NOT_FOUND).count()
+}
+
+/// A session on `bytes` as x.nif (the PGPatcher fixture), scanned, the edit open.
+fn pg_session_on(d: &tempfile::TempDir, bytes: &[u8]) -> MeshesModel {
+    put(d.path(), "mods/A/meshes/x.nif", Some(bytes));
+    pg_session_in(d.path())
+}
+
+/// H19 parity pin (green before the cache): a present path patches the shape, an absent one skips the file, and an
+/// errored lookup counts as present in the simulation (never a false skip) but as missing in the missing-file check.
+/// Each state has its own session, so an absent path cannot end the check before an unknown one is asked
+/// (`pgpsim::slots::first_missing` stops at the first missing path).
+#[test]
+fn in_game_skip_decisions_are_unchanged() {
+    let patched = r"textures\pbr\white.dds";
+    // present
+    let d = pg_files();
+    let mut m = pg_session_in(d.path());
+    let (shape, _) = lit_shape(m.edit.as_ref().unwrap());
+    in_game(&mut m);
+    assert_eq!(shown(&m, shape).slots[0].raw, patched, "present");
+    // absent
+    let d = pg_files();
+    std::fs::remove_file(d.path().join("mods/A/textures/pbr/white_rmaos.dds")).unwrap();
+    let mut m = pg_session_in(d.path());
+    in_game(&mut m);
+    assert_eq!(
+        shown(&m, shape).slots[0].raw,
+        r"textures\white.dds",
+        "absent"
+    );
+    assert!(notes(&m, shape)[0].contains(" is not applied ("), "absent");
+    // errored: the simulation patches (unknown is present) ...
+    let d = pg_files();
+    let mut m = pg_session_in(d.path());
+    store_errors(&d, true);
+    in_game(&mut m);
+    // the preview waits for the store (its own lookup failed); the simulation's rows are the answer
+    let rows = m.edit.as_ref().unwrap().in_game.clone().expect("In game");
+    let row = rows.iter().find(|r| r.0 .0 == shape).unwrap();
+    assert_eq!(row.1.slots[0].raw, patched, "errored");
+    // ... and the missing-file check counts a path it could not ask about as missing
+    let new = r"textures\new.dds"; // in A's scan
+    let e = m.edit.as_ref().unwrap();
+    let (_, shader) = lit_shape(e);
+    let set = e.model.lighting[&shader].texture_set.unwrap();
+    let base = e.model.texsets[&set]
+        .raw
+        .slots
+        .get(1)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .unwrap_or_default();
+    let op = Op::SetTexturePath {
+        at: nif::edit::anchor_shape(&e.model, shape),
+        slot: 1,
+        path: new.into(),
+        base,
+    };
+    store_errors(&d, false);
+    m.edit_push(vec![op], None);
+    m.set_edit_check_exists(true);
+    let found = not_found(&m);
+    store_errors(&d, true);
+    m.set_edit_check_exists(true);
+    assert_eq!(not_found(&m), found + 1, "errored is missing: {new}");
+    store_errors(&d, false);
+    m.set_edit_check_exists(true);
+    assert_eq!(not_found(&m), found, "and present again");
+}
+
+/// H19: after the setup's first simulation, 60 UV drag ticks that each simulate the edited shape again ask the store
+/// nothing (the simulation's and the missing-file check's paths are answered already).
+#[test]
+fn a_uv_drag_in_game_asks_the_store_nothing_more() {
+    let d = pg_files();
+    let mut m = pg_session_on(&d, &lit_shapes(20));
+    m.set_edit_check_exists(true);
+    in_game(&mut m);
+    let e = m.edit.as_ref().unwrap();
+    let (shape, shader) = (e.model.shapes[3].block, e.model.shapes[3].shader.unwrap());
+    let (runs, found) = (e.sim_runs, not_found(&m));
+    assert!(found > 0, "the check lists white.dds, which no origin has");
+    let asked = presence_queries();
+    for i in 1..=60 {
+        uv_tick(&mut m, shape, shader, i as f32 * 0.01);
+        assert_eq!(m.edit.as_ref().unwrap().sim_runs, runs + i, "tick {i}");
+    }
+    assert_eq!(presence_queries() - asked, 0, "60 ticks, no store lookup");
+    assert_eq!(not_found(&m), found, "the check still lists them");
+    assert!((shown(&m, shape).params.uv_offset[0] - 0.6).abs() < 1e-6);
+}
+
+/// The Env map scale controller (variable 8) on the one lit shape: PGPatcher makes it PBR, which the warning names.
+fn env_scale_nif() -> Vec<u8> {
+    with_float_ctrl(&lit_shapes(1), 0x48, [1.0, 0.0, 0.0, 1.0], 8)
+}
+
+fn env_warning(m: &MeshesModel) -> bool {
+    let e = m.edit.as_ref().unwrap();
+    e.pg_warnings.iter().any(|w| w.text == PGP_ENV_SCALE)
+}
+
+/// H19: an errored lookup is never kept. The simulation that used it still shows (the var-8 warning reads it), but
+/// the next request, though its material is unchanged, asks the store again; once the store answers, so does the cache.
+#[test]
+fn an_errored_presence_lookup_is_retried_and_keeps_the_warning() {
+    let d = pg_files();
+    let mut m = pg_session_on(&d, &env_scale_nif());
+    store_errors(&d, true);
+    in_game(&mut m);
+    assert!(env_warning(&m), "the simulation that met the error shows");
+    let runs = m.edit.as_ref().unwrap().sim_runs;
+    let asked = presence_queries();
+    for flip in 1..=2 {
+        m.set_view_source(true);
+        m.set_view_source(false);
+        // each side of the toggle simulates (Edited source for the supplied paths)
+        assert_eq!(
+            m.edit.as_ref().unwrap().sim_runs,
+            runs + 2 * flip,
+            "retried"
+        );
+        assert!(env_warning(&m), "still shown while errored");
+    }
+    assert!(presence_queries() > asked, "the store is asked again");
+    store_errors(&d, false);
+    m.set_view_source(true);
+    m.set_view_source(false);
+    assert!(env_warning(&m));
+    let (runs, asked) = (m.edit.as_ref().unwrap().sim_runs, presence_queries());
+    m.set_view_source(true);
+    m.set_view_source(false);
+    assert_eq!(
+        m.edit.as_ref().unwrap().sim_runs,
+        runs,
+        "answered now: reused"
+    );
+    assert_eq!(presence_queries(), asked);
+    assert!(env_warning(&m));
+}
+
+/// H19: a path that becomes present, and one that becomes absent, across a rescan (the model's answers outlive a
+/// session, so a stale one would show in the next).
+#[test]
+fn presence_follows_a_rescan() {
+    let rmaos = "mods/A/textures/pbr/white_rmaos.dds";
+    let d = pg_files();
+    std::fs::remove_file(d.path().join(rmaos)).unwrap();
+    let mut m = pg_session_in(d.path());
+    let (shape, _) = lit_shape(m.edit.as_ref().unwrap());
+    in_game(&mut m);
+    assert_eq!(
+        shown(&m, shape).slots[0].raw,
+        r"textures\white.dds",
+        "absent"
+    );
+    put(d.path(), rmaos, Some(b"dds"));
+    scan_and_select(&mut m, d.path());
+    m.open_edit();
+    in_game(&mut m);
+    assert_eq!(
+        shown(&m, shape).slots[0].raw,
+        r"textures\pbr\white.dds",
+        "now present"
+    );
+    std::fs::remove_file(d.path().join(rmaos)).unwrap();
+    scan_and_select(&mut m, d.path());
+    m.open_edit();
+    in_game(&mut m);
+    assert_eq!(
+        shown(&m, shape).slots[0].raw,
+        r"textures\white.dds",
+        "absent again"
+    );
+}
+
+/// H19: an origin disabled through another connection with no `reload` (what a scan's start does to the store) is
+/// seen by the next simulation: `data_version` moved.
+#[test]
+fn an_origin_disabled_behind_the_model_is_seen_by_the_next_simulation() {
+    let d = pg_files();
+    let mut m = pg_session_on(&d, &lit_shapes(2));
+    in_game(&mut m);
+    let e = m.edit.as_ref().unwrap();
+    let (shape, shader) = (e.model.shapes[0].block, e.model.shapes[0].shader.unwrap());
+    assert_eq!(shown(&m, shape).slots[0].raw, r"textures\pbr\white.dds");
+    let db = rusqlite::Connection::open(d.path().join("scan.db")).unwrap();
+    db.execute("UPDATE origin SET enabled = 0", []).unwrap();
+    uv_tick(&mut m, shape, shader, 0.5);
+    assert_eq!(
+        shown(&m, shape).slots[0].raw,
+        r"textures\white.dds",
+        "no origin has the PBR set"
+    );
+    assert!(notes(&m, shape)[0].contains(" is not applied ("));
+    // the shape that was not touched is simulated again too: its cached PBR patch is not served
+    let other = m.edit.as_ref().unwrap().model.shapes[1].block;
+    let rows = m.edit.as_ref().unwrap().in_game.clone().expect("In game");
+    let row = rows.iter().find(|r| r.0 .0 == other).unwrap();
+    assert_eq!(
+        row.1.slots[0].raw, r"textures\white.dds",
+        "the untouched shape"
+    );
+}
+
+/// H19: while a scan runs (or left the store unsettled) nothing is reused; a settled store answers from the cache again.
+#[test]
+fn presence_is_not_reused_while_the_store_is_unsettled() {
+    let d = pg_files();
+    let mut m = pg_session_on(&d, &lit_shapes(2));
+    in_game(&mut m);
+    let e = m.edit.as_ref().unwrap();
+    let (shape, shader) = (e.model.shapes[0].block, e.model.shapes[0].shader.unwrap());
+    uv_tick(&mut m, shape, shader, 0.1);
+    let asked = presence_queries();
+    uv_tick(&mut m, shape, shader, 0.2);
+    assert_eq!(presence_queries(), asked, "settled: from the cache");
+    m.set_scanning_for_test(true);
+    uv_tick(&mut m, shape, shader, 0.3);
+    let unsettled = presence_queries();
+    assert!(unsettled > asked, "a running scan: asked again");
+    uv_tick(&mut m, shape, shader, 0.4);
+    assert!(presence_queries() > unsettled, "and again");
+    m.set_scanning_for_test(false);
+    uv_tick(&mut m, shape, shader, 0.5);
+    let settled = presence_queries();
+    uv_tick(&mut m, shape, shader, 0.6);
+    assert_eq!(presence_queries(), settled, "settled again: from the cache");
+}
+
+static SCAN_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A process lister that waits for the test, so a scan can be cancelled before it gets anywhere.
+fn gated_procs() -> Vec<String> {
+    while !SCAN_GATE.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    vec![]
+}
+
+fn pgpatcher_runs() -> Vec<String> {
+    vec!["pgpatcher.exe".to_string()]
+}
+
+fn lister_panics() -> Vec<String> {
+    panic!("the process lister fails")
+}
+
+/// A session in game whose presence answers and unchanged-material simulations are warm.
+fn warmed_session() -> (tempfile::TempDir, MeshesModel) {
+    let d = pg_files();
+    let mut m = pg_session_on(&d, &lit_shapes(2));
+    in_game(&mut m);
+    assert_eq!(flip_cost(&mut m), (0, 0), "premise: a warm flip is free");
+    (d, m)
+}
+
+/// What a request with no change to the material (both sides of the toggle) costs: (simulations, store lookups).
+fn flip_cost(m: &mut MeshesModel) -> (usize, usize) {
+    let (runs, asked) = (m.edit.as_ref().unwrap().sim_runs, presence_queries());
+    m.set_view_source(true);
+    m.set_view_source(false);
+    (
+        m.edit.as_ref().unwrap().sim_runs - runs,
+        presence_queries() - asked,
+    )
+}
+
+/// Starts a scan with the lister `procs` and polls until it ends.
+fn run_scan_with(m: &mut MeshesModel, procs: fn() -> Vec<String>, cancel: bool) {
+    m.procs = procs;
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    if cancel {
+        m.cancel_scan();
+        SCAN_GATE.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    let t = Instant::now();
+    while m.scanning() {
+        assert!(
+            t.elapsed() < Duration::from_secs(60),
+            "the scan did not end"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
+    m.procs = sdc_gui::model::meshes::no_procs;
+}
+
+/// After the event the warm answers and simulations are gone: the same request asks the store and simulates again.
+fn assert_expired(m: &mut MeshesModel, what: &str) {
+    let (sims, asked) = flip_cost(m);
+    assert!(sims > 0 && asked > 0, "{what}: ({sims}, {asked})");
+    if m.store_settled() {
+        assert_eq!(flip_cost(m), (0, 0), "{what}: and warm again");
+    }
+}
+
+/// H19 (D3): a settled reload drops the answers. It also ends the session, so the next one is the witness: with the
+/// answers kept it would simulate without asking the store (the store did not change).
+#[test]
+fn a_reload_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    let asked = presence_queries();
+    m.close_edit();
+    m.reload();
+    let t = Instant::now();
+    while m.rows_loading() {
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "the rows did not load"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        m.poll();
+    }
+    let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a);
+    let c = m.nifs[0].copy_id;
+    m.select_nif(c);
+    m.open_edit();
+    in_game(&mut m);
+    assert!(
+        presence_queries() > asked,
+        "the new session asked the store"
+    );
+}
+
+/// H19 (D3): a scan cancelled before it parses anything (the lister waits for the cancel, and a new NIF gives the
+/// parse loop its first chunk to refuse): the answers expire.
+#[test]
+fn a_cancelled_scan_drops_the_presence_answers() {
+    let (d, mut m) = warmed_session();
+    put(d.path(), "mods/A/meshes/z.nif", None);
+    SCAN_GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    run_scan_with(&mut m, gated_procs, true);
+    assert!(m.status.contains("cancelled"), "{}", m.status);
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "cancelled scan");
+}
+/// H19 (D3): a scan that panics.
+#[test]
+fn a_panicked_scan_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    run_scan_with(&mut m, lister_panics, false);
+    assert!(
+        m.error
+            .as_deref()
+            .is_some_and(|e| e.contains("internal error in the scan")),
+        "{:?}",
+        m.error
+    );
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "panicked scan");
+}
+
+/// H19 (D3): a PGPatcher pause stops the scan before it touches the store (Note CW2): the store is settled again
+/// with the same `data_version`, so only the scan's own clearing (not the unsettled-store guard, not a moved
+/// `data_version`) expires the answers. No simulation runs while the scan does, so none re-warms them.
+#[test]
+fn a_pgpatcher_pause_drops_the_presence_answers() {
+    let (_d, mut m) = warmed_session();
+    run_scan_with(&mut m, pgpatcher_runs, false);
+    assert_eq!(m.banner, Some(sdc_gui::model::meshes::Banner::PgpRunning));
+    assert!(m.store_settled(), "premise: the store is as it was");
+    assert!(m.edit.is_some(), "the session stays");
+    assert_expired(&mut m, "pgpatcher pause");
+}
+// ---- H23 ----
+
+/// A pending edit whose export path holds a NIF Tessalith did not write (foreign).
+fn foreign_session() -> (tempfile::TempDir, MeshesModel) {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    let p = exported(&d);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, m.edit.as_ref().unwrap().source.to_vec()).unwrap();
+    (d, m)
+}
+
+/// [`foreign_session`] with a pass marker the model publishes its row fact under.
+fn pass_session() -> (tempfile::TempDir, MeshesModel, std::sync::Arc<PassMarker>) {
+    let (d, mut m) = foreign_session();
+    let marker = std::sync::Arc::new(PassMarker::default());
+    m.set_review_pass(marker.clone());
+    (d, m, marker)
+}
+
+/// The hex SHA-256 of the file at the edit's export path: what an expected hash names when the file is Tessalith's.
+fn installed_hex(m: &MeshesModel) -> String {
+    let bytes = std::fs::read(&m.edit.as_ref().unwrap().export_path).unwrap();
+    sha(&bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What `review_foreign` answers and how many times it read the export path's metadata to say so.
+fn foreign_and_reads(m: &MeshesModel) -> (bool, usize) {
+    let before = review_observations();
+    let foreign = m.review_foreign();
+    (foreign, review_observations() - before)
+}
+
+/// The pass `marker` begins and the app's `take_nif_review` builds the row, publishing the pass's fact.
+fn publish(m: &MeshesModel, marker: &PassMarker) {
+    marker.begin();
+    assert_eq!(m.nif_review_rows().len(), 1);
+}
+
+/// The record's expected hash now names the installed file: it is Tessalith's, not foreign.
+fn own_the_file(m: &mut MeshesModel) {
+    let hex = installed_hex(m);
+    m.edit_with(|e| e.set_expectation_for_test(Some(hex), None));
+}
+
+type Setup = fn(&mut MeshesModel);
+type Event = fn(&mut MeshesModel, &PassMarker);
+
+/// H23 (Note IX): the panel takes the fact its own pass published, with no second read; each event between the two
+/// uses makes it read the row again (or, for a row that is gone, say so).
+#[test]
+fn the_panel_takes_the_passs_review_fact_and_drops_it_on_every_event() {
+    // (name, before the pass, what the pass's fact says, the event, what the panel finds, metadata reads)
+    let cases: [(&str, Setup, bool, Event, bool, usize); 8] = [
+        ("no event", |_| {}, true, |_, _| {}, true, 0),
+        (
+            "drag released",
+            |m| tick(m, 30.5),
+            true,
+            |m, _| m.edit_with(|e| e.flush()),
+            true,
+            1,
+        ),
+        (
+            "a change between the uses",
+            |_| {},
+            true,
+            |m, _| gloss(m, 13.5),
+            true,
+            1,
+        ),
+        (
+            "the expected hash now names the file",
+            |_| {},
+            true,
+            |m, _| own_the_file(m),
+            false,
+            1,
+        ),
+        (
+            "another draft owns the record",
+            own_the_file,
+            false,
+            |m, _| {
+                let hex = installed_hex(m);
+                m.edit_with(|e| e.set_expectation_for_test(Some(hex), Some("someone else".into())));
+            },
+            true,
+            1,
+        ),
+        (
+            "the pending row disappears",
+            |_| {},
+            true,
+            |m, _| m.close_edit(),
+            false,
+            0,
+        ),
+        (
+            "the pass's panel draw was skipped",
+            |_| {},
+            true,
+            |_, k| {
+                k.end();
+                k.begin()
+            },
+            true,
+            1,
+        ),
+        ("between passes", |_| {}, true, |_, k| k.end(), true, 1),
+    ];
+    for (name, setup, said, event, finds, reads) in cases {
+        let (_d, mut m, marker) = pass_session();
+        setup(&mut m);
+        publish(&m, &marker);
+        assert_eq!(foreign_and_reads(&m), (said, 0), "{name}: the fact stands");
+        assert_eq!(
+            foreign_and_reads(&m),
+            (said, 0),
+            "{name}: and is not used up"
+        );
+        event(&mut m, &marker);
+        assert_eq!(foreign_and_reads(&m), (finds, reads), "{name}");
+    }
+    // no marker (a first or standalone draw): every call observes
+    let (_d, m) = foreign_session();
+    assert_eq!(foreign_and_reads(&m), (true, 1), "no marker");
+    assert_eq!(foreign_and_reads(&m), (true, 1), "no marker, again");
+}
+
+/// H23 parity pin (green before the change, GD18, GD23, LY): a file that appears at the export path, or goes, is seen
+/// by the footer's Diff… in the next frame.
+#[test]
+fn a_foreign_export_is_seen_at_the_next_frame() {
+    let (_t, _d, mut h) = review_app();
+    h.run_steps(4);
+    let (_, out_path, _) = nif_out(&h);
+    assert!(h.query_by_label("Diff…").is_none(), "no file there");
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.step();
+    h.get_by_role_and_label(AkRole::Button, "Diff…");
+    std::fs::remove_file(&out_path).unwrap();
+    h.step();
+    assert!(h.query_by_label("Diff…").is_none(), "gone again");
+}
+
+/// H23: one frame with one pending NIF that has an export path reads its row once: the app's `take_nif_review`
+/// builds it and observes the file, and the edit panel uses that pass's fact (before: it built and observed again).
+#[test]
+fn a_frame_reads_the_review_row_once() {
+    let (_t, _d, mut h) = review_app();
+    h.run_steps(4); // the panel registers its pass marker on its first draw
+    let (reads, rows) = (review_observations(), review_row_builds());
+    h.step();
+    assert_eq!(
+        review_observations() - reads,
+        1,
+        "export-path metadata reads"
+    );
+    assert_eq!(review_row_builds() - rows, 1, "review rows built");
+}
+
+/// H23 (Note IX): a real pass of the panel's context publishes the row's fact without the panel being drawn in it;
+/// the pass ends (`on_end_pass`), the export file changes, and the panel's next observation, outside any pass, reads
+/// the file again: the new state and exactly one read. With the end-of-pass registration gone the stale fact stands.
+#[test]
+fn a_fact_from_a_pass_that_skipped_the_panel_is_not_used_later() {
+    let (_t, _d, mut h) = review_app();
+    h.run_steps(4); // the panel registers its pass marker on its first draw
+    let (_, out_path, _) = nif_out(&h);
+    assert!(
+        !h.state().meshes.review_foreign(),
+        "no file at the export path"
+    );
+    let ctx = h.ctx.clone();
+    let rows = review_row_builds();
+    // a pass that builds the row (the app's `take_nif_review`) and draws nothing
+    let _ = ctx.run_logic(&egui::RawInput::default(), |_| {
+        h.state().meshes.nif_review_rows();
+    });
+    assert_eq!(
+        review_row_builds() - rows,
+        1,
+        "premise: the pass built the row"
+    );
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    let reads = review_observations();
+    assert!(h.state().meshes.review_foreign(), "the file is foreign now");
+    assert_eq!(review_observations() - reads, 1, "one fresh observation");
 }

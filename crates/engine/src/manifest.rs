@@ -561,7 +561,7 @@ impl ManifestEntry {
                 .to_string()
         };
         fn lenient<T: serde::de::DeserializeOwned>(raw: &serde_json::Value, k: &str) -> Option<T> {
-            serde_json::from_value(raw.get(k)?.clone()).ok()
+            T::deserialize(raw.get(k)?).ok()
         }
         let schema = get("schema")?.as_u64()?.try_into().unwrap_or(u32::MAX);
         let output = normalize_spelling(get("output")?.as_str()?);
@@ -1633,5 +1633,82 @@ mod tests {
         child.release();
         m.append(&record("b.dds")).unwrap();
         assert!(m.load().unwrap().contains_key("b.dds"));
+    }
+
+    /// Each optional field is read on its own: a field of the wrong shape is `None` (or empty `sources`) and costs
+    /// the others nothing, a line without `spelling` is legacy (keyed lowercase) and keeps its other fields, and `raw`
+    /// is the line's value untouched.
+    #[test]
+    fn a_record_reads_each_field_on_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let enc =
+            serde_json::to_value(EncoderVersions::current(crate::encode::Bc7Route::Std)).unwrap();
+        let stamp = serde_json::json!({"size": 7, "mtime_ns": 99, "extra": true});
+        let preset = serde_json::json!({"id": "p", "version": "1", "sha256": "h"});
+        let src = serde_json::json!({"path": "in/a.png", "sha256": "s1", "invert": true});
+        let lines = [
+            serde_json::json!({"schema": 2, "output": "good\\.\\A.dds", "spelling": "exact",
+                "source_sha256": "ss", "profile_sha256": "pp", "engine_version": "3.5.0",
+                "encode_version": "3.5.0", "sources": [src], "encoders": enc, "preset": preset,
+                "bc1_model": "dual", "rdo": "r1", "output_stamp": stamp,
+                "output_sha256": "abc", "copied_from": {"size": 1, "mtime_ns": 2}}),
+            serde_json::json!({"schema": 2, "output": "bad.dds", "spelling": "exact",
+                "encode_version": 3, "sources": [src, 5], "encoders": {"ispc": "x"},
+                "preset": "p", "bc1_model": 4, "rdo": null, "output_stamp": "now",
+                "output_sha256": 12, "copied_from": {"size": 1}}),
+            serde_json::json!({"schema": 2, "output": "half.dds", "spelling": "exact",
+                "sources": "in/a.png", "output_stamp": {"size": -1, "mtime_ns": 2},
+                "copied_from": {"size": 1.5, "mtime_ns": 2}, "output_sha256": "ok"}),
+            serde_json::json!({"schema": 99999999999u64, "output": "./Legacy\\Old.DDS",
+                "source_sha256": "z", "output_stamp": {"size": 3, "mtime_ns": 4}}),
+            serde_json::json!({"schema": "2", "output": "notarecord.dds"}),
+            serde_json::json!({"schema": 2, "output": 5}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        write_manifest(&m, text.as_bytes());
+        let e = m.read().unwrap();
+        assert_eq!(
+            e.keys().collect::<Vec<_>>(),
+            ["bad.dds", "good/A.dds", "half.dds", "legacy/old.dds"]
+        );
+        let good = &e["good/A.dds"];
+        assert_eq!(good.raw, lines[0]);
+        assert_eq!(good.encode_version.as_deref(), Some("3.5.0"));
+        assert_eq!(good.sources.len(), 1);
+        assert!(good.sources[0].invert);
+        assert_eq!(good.encoders.as_ref().unwrap().ispc, enc["ispc"]);
+        assert_eq!(good.preset.as_ref().unwrap().id, "p");
+        assert_eq!(good.bc1_model.as_deref(), Some("dual"));
+        assert_eq!(good.rdo.as_deref(), Some("r1"));
+        let st = |size, mtime_ns| Some(crate::policy::SourceStamp { size, mtime_ns });
+        assert_eq!(good.output_stamp, st(7, 99));
+        assert_eq!(good.output_sha256.as_deref(), Some("abc"));
+        assert_eq!(good.copied_from, st(1, 2));
+        assert_eq!(
+            (good.source_sha256.as_str(), good.profile_sha256.as_str()),
+            ("ss", "pp")
+        );
+
+        let bad = &e["bad.dds"];
+        assert!(bad.sources.is_empty(), "one bad source drops the list");
+        assert_eq!(bad.encode_version, None);
+        assert!(bad.encoders.is_none() && bad.preset.is_none());
+        assert!(bad.bc1_model.is_none() && bad.rdo.is_none());
+        assert!(bad.output_stamp.is_none() && bad.output_sha256.is_none());
+        assert!(bad.copied_from.is_none());
+        assert_eq!(bad.raw, lines[1]);
+
+        let half = &e["half.dds"];
+        assert!(half.sources.is_empty());
+        assert!(half.output_stamp.is_none() && half.copied_from.is_none());
+        assert_eq!(half.output_sha256.as_deref(), Some("ok"));
+
+        let old = &e["legacy/old.dds"];
+        assert_eq!(old.schema, u32::MAX);
+        assert!(old.is_newer_schema() && old.uses_legacy_spelling());
+        assert_eq!(old.output, "Legacy/Old.DDS");
+        assert_eq!(old.output_stamp, st(3, 4));
+        assert!(old.output_sha256.is_none() && old.sources.is_empty());
     }
 }

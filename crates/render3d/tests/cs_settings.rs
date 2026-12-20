@@ -329,3 +329,41 @@ fn owner_section_keys_map_to_struct_fields() {
     let d = feature_data(&owner_shaped(false), &aio190(), true, false);
     assert_eq!(value(&d, "skinData.skinDetailParams")[3], 1.0);
 }
+
+/// H18: kept values answer only the key they were built for: the same key builds nothing, a head, a settings
+/// revision or the toggle builds again. A key that ignored the head flag would hand a head draw the body's tiling.
+#[test]
+fn kept_feature_values_follow_their_key() {
+    use render3d::counters::feature_value_builds as builds;
+    use render3d::cs_settings::FeatureCache;
+    let fields = aio190();
+    let s = CsSettings::default();
+    let mut slot = None;
+    let body = FeatureCache::get(&mut slot, &s, 1, &fields, true, false);
+    let n = builds();
+    let again = FeatureCache::get(&mut slot, &s, 1, &fields, true, false);
+    assert_eq!(builds(), n, "the same key builds nothing");
+    assert!(std::sync::Arc::ptr_eq(&body, &again));
+    // The counts below include the oracle's own `feature_data` calls (one each).
+    let head = FeatureCache::get(&mut slot, &s, 1, &fields, true, true);
+    assert_eq!(builds(), n + 1);
+    assert_eq!(&*head, &feature_data(&s, &fields, true, true)[..]);
+    let tiling = "skinPerGeometryProfile.skinDetailParams";
+    assert_ne!(
+        value(&head, tiling),
+        value(&body, tiling),
+        "a head tiles as 1"
+    );
+    let mut louder = s.clone();
+    louder.merged.insert(
+        "Linear Lighting".into(),
+        serde_json::json!({"ambientMult": 0.5}),
+    );
+    let moved = FeatureCache::get(&mut slot, &louder, 2, &fields, true, true);
+    assert_eq!(builds(), n + 3);
+    assert_eq!(&*moved, &feature_data(&louder, &fields, true, true)[..]);
+    let ambient = "linearLightingSettings.ambientMult";
+    assert_ne!(value(&moved, ambient), value(&head, ambient));
+    FeatureCache::get(&mut slot, &louder, 2, &fields, false, true);
+    assert_eq!(builds(), n + 5, "the toggle is part of the key");
+}

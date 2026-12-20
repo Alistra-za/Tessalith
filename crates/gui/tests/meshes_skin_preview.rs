@@ -247,19 +247,119 @@ fn the_project_walk_holds_one_past_the_limit_sorted() {
     assert_eq!(got, ["a/first.dds", "z.dds"]);
 }
 
-/// The Browse popup's project part over a list of `n` names `t/00000.dds`, filtered by `q`; the labels it draws.
-fn project_part(n: usize, q: &str) -> Harness<'static, ()> {
-    let list: Vec<String> = (0..n).map(|i| format!("t/{i:05}.dds")).collect();
-    let q = q.to_string();
-    let mut h = Harness::builder()
+/// What the Browse popup's project part is fed: the export root, the 10 s bucket, the list `make` returns, the query.
+struct Probe {
+    root: Option<String>,
+    bucket: usize,
+    list: Vec<String>,
+    q: String,
+}
+
+fn probe(list: Vec<String>, q: &str) -> Harness<'static, Probe> {
+    let p = Probe {
+        root: Some("R".into()),
+        bucket: 0,
+        list,
+        q: q.to_string(),
+    };
+    Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
         })
-        .build_ui(move |ui| {
-            sdc_gui::ui::meshes::project_section(ui, true, &list, &q);
-        });
+        .build_ui_state(
+            |ui, p: &mut Probe| {
+                let list = &p.list;
+                sdc_gui::ui::meshes::project_browse(ui, p.root.as_deref(), p.bucket, &p.q, || {
+                    list.clone()
+                });
+            },
+            p,
+        )
+}
+
+/// The Browse popup's project part over a list of `n` names `t/00000.dds`, filtered by `q`; the labels it draws.
+fn project_part(n: usize, q: &str) -> Harness<'static, Probe> {
+    let list: Vec<String> = (0..n).map(|i| format!("t/{i:05}.dds")).collect();
+    let mut h = probe(list, q);
     h.run();
     h
+}
+
+fn names(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// H04: an open skin Browse over the 20,000-path list with a query that matches nothing filters once, not per frame.
+#[test]
+fn a_settled_project_browse_makes_no_filter_pass() {
+    let before = sdc_gui::ui::meshes::project_filters();
+    let mut h = project_part(20_000, "nomatch");
+    h.get_by_label("No exported DDS matches.");
+    assert_eq!(
+        sdc_gui::ui::meshes::project_filters() - before,
+        1,
+        "one pass"
+    );
+    let clones = sdc_gui::ui::meshes::project_hit_clones();
+    h.run_steps(5);
+    assert_eq!(
+        sdc_gui::ui::meshes::project_filters() - before,
+        1,
+        "settled frames filter again"
+    );
+    assert_eq!(
+        sdc_gui::ui::meshes::project_hit_clones(),
+        clones,
+        "a settled frame copied the kept hits and their query text"
+    );
+}
+
+/// D3, expiry (Note GN2): the next 10 s bucket reads the list again; a same-length list at the unchanged query shows
+/// its own rows (the key is the list's generation, not its length).
+#[test]
+fn an_expired_project_list_is_filtered_again_even_at_the_same_length() {
+    let mut h = probe(names(&["t/red1.dds", "t/blue.dds", "t/red2.dds"]), "red");
+    h.run();
+    h.get_by_label("t/red1.dds");
+    h.get_by_label("t/red2.dds");
+    let before = sdc_gui::ui::meshes::project_filters();
+    let s = h.state_mut();
+    s.list = names(&["t/blue.dds", "t/red3.dds", "t/blue2.dds"]);
+    s.bucket = 1;
+    h.run();
+    h.get_by_label("t/red3.dds");
+    assert!(h.query_by_label("t/red1.dds").is_none(), "the old list");
+    assert!(h.query_by_label("t/blue.dds").is_none(), "an old index");
+    assert_eq!(sdc_gui::ui::meshes::project_filters() - before, 1);
+}
+
+/// D3, root switch: another export root at the same bucket and query lists the new root's files.
+#[test]
+fn a_project_root_switch_replaces_the_list() {
+    let mut h = probe(names(&["t/red1.dds", "t/blue.dds", "t/red2.dds"]), "red");
+    h.run();
+    h.get_by_label("t/red1.dds");
+    let s = h.state_mut();
+    s.list = names(&["t/blue.dds", "t/red3.dds", "t/blue2.dds"]);
+    s.root = Some("Other".into());
+    h.run();
+    h.get_by_label("t/red3.dds");
+    assert!(
+        h.query_by_label("t/red1.dds").is_none(),
+        "the old root's list"
+    );
+}
+
+/// D3, the query: a new query at the same list filters again.
+#[test]
+fn a_new_project_query_filters_again() {
+    let mut h = probe(names(&["t/red1.dds", "t/blue.dds"]), "red");
+    h.run();
+    h.get_by_label("t/red1.dds");
+    h.state_mut().q = "blue".into();
+    h.run();
+    h.get_by_label("t/blue.dds");
+    assert!(h.query_by_label("t/red1.dds").is_none());
 }
 
 /// Note IW6: a cut list says so above its rows, and an empty result of a cut list says so too, even for a query that
