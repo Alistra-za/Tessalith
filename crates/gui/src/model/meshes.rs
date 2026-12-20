@@ -1253,6 +1253,8 @@ impl MeshesModel {
 
     /// The kind of the first origin named exactly `name` (any origin, as `Store::mods` lists them), for a row's chip.
     pub fn mod_kind(&self, name: &str) -> Option<i32> {
+        #[cfg(feature = "test-hooks")]
+        MOD_KIND_PROBES.with(|n| n.set(n.get() + 1));
         self.mod_kinds.get(name).copied()
     }
 
@@ -2309,6 +2311,13 @@ fn mesh_spec(
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static TEXTURE_SOURCE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOD_KIND_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Entries `mod_kind` looked at on this thread: one per call (a hash probe); a scan would add one per name compared.
+#[cfg(feature = "test-hooks")]
+pub fn mod_kind_probes() -> usize {
+    MOD_KIND_PROBES.with(std::cell::Cell::get)
 }
 
 #[cfg(feature = "test-hooks")]

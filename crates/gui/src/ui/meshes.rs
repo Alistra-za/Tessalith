@@ -54,7 +54,6 @@ thread_local! {
     static FALLBACK_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PICKER_FOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PATH_FITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static MOD_NAME_COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -89,7 +88,7 @@ pub fn path_fits() -> usize {
 /// Origin-name lookups this thread made for the rows' chips: one per row once indexed, one per name compared before.
 #[cfg(feature = "test-hooks")]
 pub fn mod_name_compares() -> usize {
-    MOD_NAME_COMPARES.with(std::cell::Cell::get)
+    crate::model::meshes::mod_kind_probes()
 }
 
 mod curve;
@@ -972,8 +971,6 @@ fn row_chips(
         v.push((BLUE, "PGPatcher", "PGPatcher"));
     }
     // The origin's kind from the model's index (first exact name, every origin `Store::mods` lists; Note IX).
-    #[cfg(feature = "test-hooks")]
-    bump(&MOD_NAME_COMPARES);
     match m.mod_kind(origin) {
         Some(KIND_BSA) => v.push((egui::Color32::GRAY, "BSA", "BSA")),
         Some(KIND_DATA) => v.push((egui::Color32::GRAY, "game Data", "game Data")),

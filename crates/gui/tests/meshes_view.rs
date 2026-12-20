@@ -1151,7 +1151,7 @@ fn at_1100_px_a_long_row_truncates_and_stays_in_its_columns() {
     let long = format!("meshes/{}rock.nif", "a_very_long_folder_name/".repeat(12));
     let name = "A mod with a long name that keeps going past its column";
     let mut m = MeshesModel::empty();
-    m.mods = vec![mod_row(1, name, modscan::store::KIND_BSA, false)];
+    m.set_mods(vec![mod_row(1, name, modscan::store::KIND_BSA, false)]);
     let row = NifRow {
         le_mesh: true,
         n_copies: 3,
@@ -1229,11 +1229,12 @@ fn painted_text_in(h: &Harness<'static, MeshesModel>, cell: eframe::egui::Rect) 
 fn one_row_at_1100(mods: &[&str], path: &str) -> Harness<'static, MeshesModel> {
     use eframe::egui;
     let mut m = MeshesModel::empty();
-    m.mods = mods
-        .iter()
-        .enumerate()
-        .map(|(i, n)| mod_row(i as i64 + 1, n, modscan::store::KIND_BSA, false))
-        .collect();
+    m.set_mods(
+        mods.iter()
+            .enumerate()
+            .map(|(i, n)| mod_row(i as i64 + 1, n, modscan::store::KIND_BSA, false))
+            .collect(),
+    );
     m.winners = Arc::new(vec![(nif(1, path), mods[0].to_string())]);
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
@@ -3062,21 +3063,45 @@ fn a_virtual_picker_picks_the_first_match_on_enter_and_the_row_clicked_after_a_s
     h.get_by_role_and_label(Role::Button, &name).click();
     h.run();
     assert_eq!(h.state().selected_mod, Some(want), "{name}");
-    // Enter: reopened, a fresh box, a typed query.
+    // Reopened: a fresh, focused box. Query, scroll, then refine the query in the same opening: Enter takes the first
+    // match of the refined query, which is far from the first viewport of the old one.
     picker(&h, &name).click();
     h.run();
-    h.query_all_by_role(Role::TextInput)
-        .find(|n| n.is_focused())
-        .unwrap()
-        .type_text("mod 19");
+    let focused = |h: &Harness<'static, MeshesModel>| {
+        h.query_all_by_role(Role::TextInput)
+            .find(|n| n.is_focused())
+            .map(|n| n.value().unwrap_or_default())
+    };
+    assert_eq!(focused(&h).as_deref(), Some(""), "a fresh filter at reopen");
+    let type_in = |h: &mut Harness<'static, MeshesModel>, text: &str| {
+        h.query_all_by_role(Role::TextInput)
+            .find(|n| n.is_focused())
+            .unwrap()
+            .type_text(text);
+        h.run();
+    };
+    type_in(&mut h, "MOD 19");
+    let before = picker_rows(&h);
+    h.get_by_role_and_label(Role::Button, &before[0]).hover();
+    h.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -150.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: eframe::egui::Modifiers::NONE,
+    });
     h.run();
+    assert_ne!(picker_rows(&h), before, "scrolled");
+    type_in(&mut h, " 1019");
+    assert_eq!(picker_rows(&h), ["Mod 1019"], "the refined query's hits");
     h.key_press(eframe::egui::Key::Enter);
     h.run();
-    assert_eq!(h.state().selected_mod, Some(1019));
+    assert_eq!(h.state().selected_mod, Some(2019));
 }
 
 /// H21 / D3: a reload advances `mods_rev`, so the picker built before it lists the mods after it: one renamed and one
-/// gone (a list of indices kept across the reload would name the wrong mods).
+/// no longer offered (it turned PGPatcher-derived; the count of origins is the same, so only `mods_rev` tells the lists
+/// apart).
 #[test]
 fn a_reload_refreshes_the_open_pickers_list() {
     let (d, m) = scanned();
@@ -3090,7 +3115,7 @@ fn a_reload_refreshes_the_open_pickers_list() {
     rusqlite::Connection::open(d.path().join("scan.db"))
         .unwrap()
         .execute_batch(
-            "UPDATE origin SET name = 'Zed' WHERE name = 'A'; UPDATE origin SET enabled = 0 WHERE name = 'B'",
+            "UPDATE origin SET name = 'Zed' WHERE name = 'A'; UPDATE origin SET derived_by = 1 WHERE name = 'B'",
         )
         .unwrap();
     h.state_mut().reload();
@@ -3139,11 +3164,9 @@ fn the_rows_chips_look_each_origin_up_once_over_3000_origins() {
     h.run();
     let drawn = h.query_all_by_role_and_label(Role::Label, "BSA").count();
     assert!(drawn >= 20, "only {drawn} rows with a BSA chip are drawn");
+    // Counted inside `mod_kind` itself: a scan there would add one per name it passes.
     let looked = grown_in_a_frame(&mut h, meshes_ui::mod_name_compares);
-    assert!(
-        (1..=drawn.max(30)).contains(&looked),
-        "{looked} name compares for {drawn} drawn rows"
-    );
+    assert_eq!(looked, drawn, "one lookup for each drawn row");
 }
 
 /// D6: the first exact name wins (even a derived or zero-NIF origin), a name that differs only by case is another
