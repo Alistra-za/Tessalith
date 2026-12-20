@@ -3133,6 +3133,10 @@ impl Engine {
             let skin_fuzz = skin_fuzz(&ctx, set, files);
             predict_suffixes(set, skin_fuzz, target, complex, files, typed, hand);
         }
+        debug_assert!(
+            sets.windows(2).all(|w| w[0].key <= w[1].key),
+            "the planned sets are sorted by key (`set_by_key` searches them)"
+        );
         let set_of: BTreeMap<usize, &str> = sets
             .iter()
             .flat_map(|s| s.members.iter().map(|&i| (i, s.key.as_str())))
@@ -3784,10 +3788,7 @@ impl Engine {
                     }
                 };
                 stage.set(Stage::Resolve);
-                let set = sets
-                    .iter()
-                    .find(|s| s.key == c.set_key)
-                    .expect("a candidate's set is planned");
+                let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
                 Ok(pack::plan::finish_recipe(
                     &ctx,
                     c,
@@ -3880,7 +3881,7 @@ impl Engine {
                         && j.derive.is_none()
                         && j.cube.is_none()
                 })?;
-                let set = sets.iter().find(|s| s.key == c.set_key)?;
+                let set = set_by_key(&sets, &c.set_key)?;
                 let f = files.iter().find(|f| f.path == c.target)?;
                 Some((c, ji, set, f))
             })
@@ -4104,10 +4105,7 @@ impl Engine {
                     stage.set(Stage::Resolve);
                     #[cfg(feature = "test-hooks")]
                     panic_while_planning_for_test(&c.input.output, Stage::Resolve);
-                    let set = sets
-                        .iter()
-                        .find(|s| s.key == c.set_key)
-                        .expect("a candidate's set is planned");
+                    let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
                     Ok(crate::derive::plan::finish_derived(
                         &ctx, c, set, &analysis, &asm.info, mean_rough,
                     ))
@@ -5556,6 +5554,16 @@ pub(crate) fn cleanup_after_failure(
     }
 }
 
+/// The set keyed `key` in `sets`, which are sorted by key (`group_sets_with`, `apply_set_edits` and the scope filter
+/// keep that order): the first of equal keys, as a scan finds it.
+fn set_by_key<'a>(sets: &'a [TextureSet], key: &str) -> Option<&'a TextureSet> {
+    let at = sets.partition_point(|s| {
+        visit!(SetLookup, 1);
+        s.key.as_str() < key
+    });
+    sets.get(at).filter(|s| s.key == key)
+}
+
 /// Planning step 6a (DECISIONS Note S-shader-1/-2): set key → explicit shader, from `req.set_shaders` then the
 /// `set:` overrides in command-line order (later wins). An id names a set by `sets::set_id`; a command-line id
 /// without `/` also names every set whose key ends in `/<id>`. GUI ids are canonical and match exactly (final
@@ -5959,6 +5967,46 @@ pub(crate) fn not_written_events(list: &[NotWritten]) -> Vec<crate::events::NotW
 mod tests {
     use super::*;
     use crate::manifest::ENGINE_VERSION;
+
+    fn keyed_set(key: &str) -> TextureSet {
+        TextureSet {
+            key: key.into(),
+            members: vec![],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        }
+    }
+
+    /// E-H10: a candidate's set is found by key in the key-sorted planned sets, the first of equal keys, and a missing
+    /// key finds none.
+    #[test]
+    fn a_set_is_found_by_key_in_the_sorted_sets() {
+        let sets: Vec<TextureSet> = ["a", "b", "b", "d"].map(keyed_set).into();
+        let at = |key: &str| set_by_key(&sets, key).map(|s| std::ptr::from_ref(s) as usize);
+        let base = sets.as_ptr() as usize;
+        let size = std::mem::size_of::<TextureSet>();
+        assert_eq!(at("a"), Some(base));
+        assert_eq!(at("b"), Some(base + size));
+        assert_eq!(at("d"), Some(base + 3 * size));
+        assert_eq!([at("0"), at("c"), at("e"), at("")], [None; 4]);
+        assert!(set_by_key(&[], "a").is_none());
+    }
+
+    #[test]
+    fn a_large_batch_finds_each_candidates_set_without_scanning_the_sets() {
+        let n = 8000;
+        let sets: Vec<TextureSet> = (0..n).map(|i| keyed_set(&format!("s{i:05}"))).collect();
+        crate::visits::reset();
+        for i in 0..n {
+            assert!(set_by_key(&sets, &format!("s{i:05}")).is_some());
+        }
+        let seen = crate::visits::get(crate::visits::Row::SetLookup);
+        assert!(
+            seen <= 20 * n as u64,
+            "{seen} key comparisons for {n} lookups"
+        );
+    }
 
     #[test]
     fn empty_candidate_has_no_profile_input() {

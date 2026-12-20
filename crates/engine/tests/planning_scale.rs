@@ -365,3 +365,23 @@ fn a_large_batch_reads_recipe_sources_without_scanning_every_file() {
     let files = files.len() as u64;
     assert!(seen <= 4 * files, "{seen} file visits for {files} files");
 }
+
+/// The key-sorted order the planner's searches rely on (`api::set_by_key`, the joins) survives a set edit: a Rename
+/// that moves a key past its neighbour is sorted again, so the first set of a key is still the one a scan finds.
+#[test]
+fn edited_sets_come_back_sorted_by_key() {
+    let root = Path::new("out");
+    let files = vec![file("a", "b.png"), file("a", "d.png")];
+    let mut sets = vec![set("x", vec![0], vec![]), set("y", vec![1], vec![])];
+    sets[0].key = engine::sets::set_key(root, "a/b");
+    sets[1].key = engine::sets::set_key(root, "a/d");
+    let edits = [engine::sets::SetEdit::Rename {
+        from: "a/d".into(),
+        to: "a/a".into(),
+    }];
+    let stale =
+        engine::sets::apply_set_edits(&mut sets, &files, None, root, &BTreeMap::new(), &edits);
+    assert!(stale.is_empty(), "{stale:?}");
+    let keys: Vec<&str> = sets.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, ["out/a/a", "out/a/b"]);
+}
