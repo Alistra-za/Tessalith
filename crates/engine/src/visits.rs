@@ -38,9 +38,15 @@ pub enum Row {
     DerivedKeys,
     /// `also::derive_sets`: per-set indexes built.
     DerivedBuilds,
+    /// `api::plan_sets`: member-name splits of the planner's `split_for`.
+    MemberSplits,
+    /// `AnalysisCache::file` and `file_in_memory`: probes of the in-memory file map.
+    CacheProbes,
+    /// `AnalysisCache::file`: lookups that went on to the disk store.
+    CacheDiskGets,
 }
 
-const ROWS: usize = Row::DerivedBuilds as usize + 1;
+const ROWS: usize = Row::CacheDiskGets as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };
