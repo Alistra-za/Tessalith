@@ -343,7 +343,13 @@ pub(super) struct Prepared {
 
 /// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
 /// key), when it was read, its lines and what it prepared.
-pub(super) type JsonCache = (super::ViewKey, u64, Instant, Vec<JsonLine>, Arc<Prepared>);
+pub(super) type JsonCache = (
+    super::ViewKey,
+    u64,
+    Instant,
+    Arc<Vec<JsonLine>>,
+    Arc<Prepared>,
+);
 
 /// Ruling 3c-46: the NIF export writes this row (and saves its record): not blocked, and, when the file at its export
 /// path is not Tessalith's, answered Overwrite.
@@ -1216,11 +1222,16 @@ impl AppModel {
     /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for
     /// `REVIEW_JSON_TTL`, since Review draws it every frame and it reads the files (AG128).
     pub fn review_json(&self) -> Vec<JsonLine> {
+        self.review_json_parts().0.to_vec()
+    }
+
+    /// [Self::review_json] shared: Review draws it every frame, so a cache hit copies none of the lines.
+    pub fn review_json_shared(&self) -> Arc<Vec<JsonLine>> {
         self.review_json_parts().0
     }
 
     /// `review_json`'s lines and the exports it prepared for them (`review_writes` reads their texts, ruling 3c-46).
-    fn review_json_parts(&self) -> (Vec<JsonLine>, Arc<Prepared>) {
+    fn review_json_parts(&self) -> (Arc<Vec<JsonLine>>, Arc<Prepared>) {
         let key = self.view_key();
         if let Some((k, ev, at, lines, prep)) = &*self.review_json_cache.borrow() {
             if *k == key && *ev == self.evidence_rev && at.elapsed() < REVIEW_JSON_TTL {
@@ -1277,6 +1288,7 @@ impl AppModel {
             let rels = p.files.iter().map(|f| &f.rel).collect();
             files(JsonKind::CsSkin, &p.root, rels, d.cs_skin_shas());
         }
+        let lines = Arc::new(lines);
         *self.review_json_cache.borrow_mut() = Some((
             key,
             self.evidence_rev,

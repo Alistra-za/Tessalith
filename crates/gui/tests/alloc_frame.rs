@@ -1007,6 +1007,67 @@ fn a_settled_skipped_dds_panel_scans_and_checks_no_file() {
     assert_eq!(same_file, 0, "the same-file check ran without a hover");
 }
 
+/// H20 (Note PJ3): Review draws the JSON files it lists from the cached lines themselves, on every frame, not from a
+/// copy of each line and its path.
+#[test]
+fn a_warm_review_json_read_copies_no_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    // The way tests/cm_json.rs opens it: sets with a complex-material `_m` and its export on write one JSON each.
+    let src = tmp.path().join("src/m");
+    std::fs::create_dir_all(&src).unwrap();
+    for n in 0..SKIPPED_PBR_SETS {
+        image::ImageBuffer::from_fn(16, 16, |x, y| {
+            image::Rgb([(x * 8) as u8, (y * 8) as u8, 90u8])
+        })
+        .save(src.join(format!("s{n:04}.png")))
+        .unwrap();
+        image::ImageBuffer::from_fn(16, 16, |x, y| {
+            image::Rgba([(x * 8) as u8, (y * 8) as u8, 90u8, (40 + x) as u8])
+        })
+        .save(src.join(format!("s{n:04}_m.png")))
+        .unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(tmp.path().join("export")),
+        ..Default::default()
+    };
+    let mut m = sdc_gui::model::AppModel::new(settings, None, support::session());
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.open_folder(tmp.path().join("src"));
+    support::idle(&mut m);
+    support::choose_export(&mut m, tmp.path().join("export"));
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    for id in &ids {
+        m.set_cm_export(id, true);
+    }
+    support::idle(&mut m);
+    m.expire_review_json();
+    let first = m.review_json();
+    eprintln!("{} JSON lines", first.len());
+    assert!(
+        first.len() >= 100,
+        "{} lines: too few for the copy to show",
+        first.len()
+    );
+    let (copied, before, _) = counted(|| m.review_json());
+    let (shared, after, _) = counted(|| m.review_json_shared());
+    eprintln!(
+        "warm read of {} lines: copied {before} calls, shared {after}",
+        copied.len()
+    );
+    assert_eq!(*shared, copied);
+    assert!(
+        before as usize >= copied.len(),
+        "the copy no longer allocates"
+    );
+    // Measured 2026-12-20: 304 calls copying 300 lines, 3 sharing them (the cache key).
+    assert!(after <= 10, "the shared read made {after} allocation calls");
+}
+
 /// Packed outputs the helper rows' pack lines are searched among.
 const PACKED_JOBS: usize = 1_000;
 

@@ -789,7 +789,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let toml_row = m.toml_read_only_reason();
     let nif_folder = m.export_folder_chosen();
     let folder_chosen = nif_folder.is_some();
-    let json = m.review_json();
+    let json = m.review_json_shared();
     let writes = m.review_writes();
     let nif_rows = m.nif_review_rows();
     // Note CN85: Also settings are available in the cs mode or while a tick is on.
@@ -848,17 +848,15 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
             }
             list.push(Footer::Written(m.written_text()));
-            // Note FC5: the Keep/Overwrite question moved to Blockers.
-            list.extend(json.iter().map(Footer::Json));
-            // E7: after the files of What will be written, the ones it saves and records besides.
-            if !writes.also_updated.is_empty() {
-                list.push(Footer::Also(&writes));
-            }
+            // Note FC5: the Keep/Overwrite question moved to Blockers. The JSON rows follow list, indexed in place
+            // (a project can write hundreds), then E7's line of the files besides the outputs the export saves or records.
+            let also = !writes.also_updated.is_empty();
+            let lead = list.len() + json.len() + usize::from(also);
             let paths = [writes.outputs.len(), writes.current.len(), writes.kept.len(), writes.protected.len() + writes.links.len()]
                 .into_iter().filter(|&n| n > 0).map(|n| n + 1).sum::<usize>();
             let row_h = ui.spacing().interact_size.y;
             let stride = row_h + ui.spacing().item_spacing.y;
-            let rows = list.len() + paths;
+            let rows = lead + paths;
             let height = footer_cap.max(3.0 * stride).min(rows as f32 * stride);
             ui.scope(|ui| {
                 ui.spacing_mut().scroll = crate::look::thin_scroll();
@@ -873,12 +871,17 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             let size = egui::vec2(ui.available_width(), row_h);
                             let layout = egui::Layout::left_to_right(egui::Align::Center);
                             let extra;
-                            let row = match list.get(index) {
-                                Some(row) => row,
-                                None => {
-                                    extra = output_row(&writes, index - list.len());
-                                    &extra
-                                }
+                            let row = if let Some(row) = list.get(index) {
+                                row
+                            } else if let Some(line) = json.get(index - list.len()) {
+                                extra = Footer::Json(line);
+                                &extra
+                            } else if also && index == list.len() + json.len() {
+                                extra = Footer::Also(&writes);
+                                &extra
+                            } else {
+                                extra = output_row(&writes, index - lead);
+                                &extra
                             };
                             ui.allocate_ui_with_layout(size, layout, |ui| match row {
                                 Footer::Heading(t) => {
