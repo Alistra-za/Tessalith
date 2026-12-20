@@ -71,6 +71,41 @@ fn non_derived_copies_give_source_view() {
     assert_eq!(source["meshes/x.nif"].0, 0);
 }
 
+/// Equal keys keep the first copy seen (strict `>`), wherever the tie sits in the list: a `>=` takes the last one.
+#[test]
+fn equal_priority_ties_keep_the_first_winner() {
+    let loose = vec![lo("A", 4), lo("B", 4), lo("C", 1)];
+    let bsas = vec![
+        ActiveBsa {
+            path: "1.bsa".into(),
+            providing_mod: None,
+            rank: 3,
+        },
+        ActiveBsa {
+            path: "2.bsa".into(),
+            providing_mod: None,
+            rank: 3,
+        },
+    ];
+    let copies = vec![
+        c("a", OriginRef::Loose(1)),
+        c("a", OriginRef::Loose(0)),
+        c("a", OriginRef::Loose(2)),
+        c("b", OriginRef::Loose(2)),
+        c("b", OriginRef::Loose(0)),
+        c("b", OriginRef::Loose(1)),
+        c("c", OriginRef::Bsa(1)),
+        c("c", OriginRef::Bsa(0)),
+        c("d", OriginRef::Loose(0)),
+        c("d", OriginRef::Loose(0)),
+    ];
+    let w = winners(&copies, &loose, &bsas);
+    assert_eq!(w["a"], (0, 3));
+    assert_eq!(w["b"], (4, 3));
+    assert_eq!(w["c"], (6, 2));
+    assert_eq!(w["d"], (8, 2));
+}
+
 // ---- active BSAs (hermetic: the INI folder is a fixture dir, never the real Documents) ----
 
 fn names(b: &[ActiveBsa]) -> Vec<String> {

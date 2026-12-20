@@ -3,7 +3,7 @@
 use crate::archives::{active_bsas, ActiveBsa};
 use crate::mo2::{loose_origins, Instance, LooseOrigin, OriginKind};
 use crate::pgp::{self, Diff, Signature};
-use crate::resolve::{winners, Copy, OriginRef};
+use crate::resolve::{winner_indices, Copy, OriginRef};
 use crate::store::{
     ChunkItem, CopyResult, DeriveRow, DerivedState, OriginSpec, ScanLock, Store, KIND_BSA,
     KIND_DATA, KIND_MOD, KIND_OVERWRITE, PARSE_FAILED, PARSE_NOT_SKYRIM,
@@ -97,12 +97,24 @@ enum Loc {
     Bsa(usize, usize),
 }
 
-pub(crate) fn file_mtime(p: &std::path::Path) -> i64 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
+/// Whole seconds since 1970 of an already-read metadata; 0 when the platform gives none.
+pub(crate) fn md_mtime(m: &std::fs::Metadata) -> i64 {
+    m.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+pub(crate) fn file_mtime(p: &std::path::Path) -> i64 {
+    file_mtime_with(p, |p| std::fs::metadata(p))
+}
+
+/// `file_mtime` through the caller's metadata read (the plugin step passes its counted one).
+pub(crate) fn file_mtime_with(
+    p: &std::path::Path,
+    stat: impl Fn(&std::path::Path) -> std::io::Result<std::fs::Metadata>,
+) -> i64 {
+    stat(p).map_or(0, |m| md_mtime(&m))
 }
 
 fn kind_code(k: OriginKind) -> i32 {
@@ -451,40 +463,25 @@ fn scan_body(
                 .ok_or_else(|| ScanError::Io(std::io::Error::other("copy row missing after scan")))
         })
         .collect::<Result<_, _>>()?;
-    let game = winners(&copies, &loose, &bsas);
-    let nd: Vec<usize> = (0..copies.len()).filter(|&i| !derived[i]).collect();
-    let nd_copies: Vec<Copy> = nd.iter().map(|&i| copies[i].clone()).collect();
-    let source: HashMap<String, usize> = winners(&nd_copies, &loose, &bsas)
+    // A winner's own index reads its path id: every copy of a path shares one.
+    let game = winner_indices(&copies, |_| true, &loose, &bsas);
+    let source: HashMap<&str, usize> = winner_indices(&copies, |i| !derived[i], &loose, &bsas)
         .into_iter()
-        .map(|(p, (j, _))| (p, nd[j]))
-        .collect();
-    let pid_of: HashMap<&str, i64> = copies
-        .iter()
-        .zip(&path_ids)
-        .map(|(c, &p)| (c.path.as_str(), p))
+        .map(|(p, (i, _))| (p, i))
         .collect();
     let game_rows: HashMap<i64, (i64, u32)> = game
-        .iter()
-        .map(|(p, &(i, n))| (pid_of[p.as_str()], (ids[i], n)))
+        .values()
+        .map(|&(i, n)| (path_ids[i], (ids[i], n)))
         .collect();
-    let src_rows: HashMap<i64, i64> = source
-        .iter()
-        .map(|(p, &i)| (pid_of[p.as_str()], ids[i]))
-        .collect();
+    let src_rows: HashMap<i64, i64> = source.values().map(|&i| (path_ids[i], ids[i])).collect();
     store.set_winners(&game_rows, &src_rows)?;
     let mut resolve_ms = lap(&mut t);
 
     // Texture winners (game view only; stat-only data from the walk).
     let tex_pids = store.path_ids(&tex.iter().map(|c| c.path.as_str()).collect::<Vec<_>>())?;
-    let tex_win = winners(&tex, &loose, &bsas);
-    let tex_pid_of: HashMap<&str, i64> = tex
-        .iter()
-        .zip(&tex_pids)
-        .map(|(c, &p)| (c.path.as_str(), p))
-        .collect();
-    let tex_win_rows: HashMap<i64, (i64, u32)> = tex_win
-        .iter()
-        .map(|(p, &(i, n))| (tex_pid_of[p.as_str()], (origin_id(tex[i].origin), n)))
+    let tex_win_rows: HashMap<i64, (i64, u32)> = winner_indices(&tex, |_| true, &loose, &bsas)
+        .values()
+        .map(|&(i, n)| (tex_pids[i], (origin_id(tex[i].origin), n)))
         .collect();
     store.set_textures(&tex_win_rows)?;
     let textures_ms = lap(&mut t);
@@ -494,7 +491,7 @@ fn scan_body(
         let source_copy_id = derived[i]
             .then(|| {
                 let sp = pgp::dup_source(&c.path).unwrap_or_else(|| c.path.clone());
-                source.get(&sp).map(|&s| ids[s])
+                source.get(sp.as_str()).map(|&s| ids[s])
             })
             .flatten();
         rows.push(DeriveRow {

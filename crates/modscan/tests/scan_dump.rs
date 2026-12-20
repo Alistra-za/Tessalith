@@ -325,6 +325,98 @@ fn cold_and_warm_scans_match_the_baseline_dump() {
     assert_eq!(got, golden(), "dumps differ from the baseline");
 }
 
+/// The stored winners and copy counts when a derived copy sits between nonderived ones in the copy list (the source view
+/// skips it) and several texture copies of one path compete: the game winner is the highest origin, the source winner the
+/// highest nonderived one, loose beats a BSA, and `n_copies` counts every copy, derived or not.
+#[test]
+fn winners_and_counts_with_interleaved_derived_and_texture_copies() {
+    let d = instance_fixture("+B\n+PGP\n+A\n");
+    let r = d.path();
+    let n = nif();
+    for m in ["A", "PGP", "B"] {
+        put(r, &format!("mods/{m}/meshes/x.nif"), &n);
+    }
+    put(r, "mods/A/meshes/y.nif", &n);
+    put(r, "mods/PGP/meshes/y.nif", &n);
+    put(r, "mods/PGP/meshes/z.nif", &n);
+    put(r, "mods/B/meshes/z.nif", &n);
+    put(r, "mods/PGP/PGPatcher.esp", b"e");
+    put(
+        r,
+        "mods/PGP/ParallaxGen_Diff.json",
+        br#"{"meshes\\x.nif":{"crc32original":1,"crc32patched":1},"meshes\\y.nif":{"crc32original":1,"crc32patched":1}}"#,
+    );
+    for m in ["A", "PGP", "B"] {
+        put(r, &format!("mods/{m}/textures/t/a_d.dds"), b"DDS ");
+    }
+    put(r, "mods/A/textures/t/b_d.dds", b"DDS ");
+    put(r, "mods/PGP/textures/t/d_d.dds", b"DDS ");
+    put(r, "mods/A/textures/t/d_d.dds", b"DDS ");
+    put(
+        r,
+        "mods/A/Foo.bsa",
+        &bsa(&[
+            ("textures\\t", "a_d.dds", b"DDS "),
+            ("textures\\t", "b_d.dds", b"DDS "),
+            ("textures\\t", "c_d.dds", b"DDS "),
+        ]),
+    );
+    put(r, "profiles/Default/plugins.txt", b"*Foo.esp\n");
+    let mut store = Store::open(&r.join("scan.db")).unwrap();
+    let inst = Instance::load(r, None).unwrap();
+    let rows = |store: &Store, sql: &str| -> Vec<String> {
+        let mut st = store.conn().prepare(sql).unwrap();
+        let mut v: Vec<String> = st
+            .query_map([], |row| {
+                Ok(format!(
+                    "{}|{}|{}",
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?.unwrap_or(-1)
+                ))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        v.sort();
+        v
+    };
+    for _ in 0..2 {
+        run(
+            &Source::Mo2(inst.clone()),
+            &mut store,
+            &AtomicBool::new(false),
+            &|_| {},
+            &|| vec![],
+        )
+        .unwrap();
+        let game = rows(&store, "SELECT p.p, o.name, w.n_copies FROM nif_winner w JOIN path p ON p.id = w.path_id JOIN nif_copy c ON c.id = w.copy_id JOIN origin o ON o.id = c.origin_id");
+        assert_eq!(
+            game,
+            ["meshes/x.nif|B|3", "meshes/y.nif|PGP|2", "meshes/z.nif|B|2"]
+        );
+        let src = rows(&store, "SELECT p.p, o.name, NULL FROM nif_winner_src w JOIN path p ON p.id = w.path_id JOIN nif_copy c ON c.id = w.copy_id JOIN origin o ON o.id = c.origin_id");
+        assert_eq!(
+            src,
+            [
+                "meshes/x.nif|B|-1",
+                "meshes/y.nif|A|-1",
+                "meshes/z.nif|B|-1"
+            ]
+        );
+        let tex = rows(&store, "SELECT p.p, o.name, w.n_copies FROM tex_winner w JOIN path p ON p.id = w.path_id JOIN origin o ON o.id = w.origin_id");
+        assert_eq!(
+            tex,
+            [
+                "textures/t/a_d.dds|B|4",
+                "textures/t/b_d.dds|A|2",
+                "textures/t/c_d.dds|Foo.bsa|1",
+                "textures/t/d_d.dds|PGP|2"
+            ]
+        );
+    }
+}
+
 /// Ruling R4: a cold scan that dies part-way (here after its NIF writes; no `end_scan`, connection never closed, as
 /// in a killed process) is finished by the next scan with the same tables as a clean one.
 #[test]
