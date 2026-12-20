@@ -513,19 +513,18 @@ impl AppModel {
             return;
         }
         let sets = self.multi.sets;
-        let live: Vec<String> = self
-            .multi
-            .keys
-            .iter()
-            .filter(|k| {
-                if sets {
-                    super::sets::has_card(self, k)
-                } else {
-                    self.item(k).is_some()
-                }
-            })
-            .cloned()
-            .collect();
+        let live: Vec<String> = {
+            let has_card = sets.then(|| super::sets::has_card_fn(self));
+            self.multi
+                .keys
+                .iter()
+                .filter(|k| match &has_card {
+                    Some(has_card) => has_card(k),
+                    None => self.item(k).is_some(),
+                })
+                .cloned()
+                .collect()
+        };
         let active = self
             .active_of(sets)
             .filter(|a| live.iter().any(|k| k == a))

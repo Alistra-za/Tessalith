@@ -1615,3 +1615,28 @@ fn a_cold_set_view_rebuild_joins_entries_through_an_index() {
 // Measured 2026-12-20: 136,563 calls over 1,500 sets (13,629,062 with the ids folded across the entries and views for each
 // set). 136563 * 1.10 = 150219, rounded up to three figures.
 const COLD_VIEWS_CALLS: u64 = 151_000;
+
+/// H18 (Note PM1): a plan that lands over a selection of 500 sets keeps or drops each selected set without searching the
+/// plan's sets for it. (125,250 sets visited by `has_card` before.)
+#[test]
+fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    let first = m.sets[0].key.clone();
+    m.select_set(&first);
+    m.select_all_visible();
+    assert_eq!(m.selected_sets().len(), PBR_SETS, "every set is selected");
+    let before = hot_calls(Hot::SetKeyScans);
+    m.replan();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let visited = hot_calls(Hot::SetKeyScans) - before;
+    eprintln!("prune over {PBR_SETS} selected sets: {visited} sets visited");
+    assert_eq!(m.selected_sets().len(), PBR_SETS, "the selection survives");
+    // The one visit is the landing's own has_card for the active set, which stays.
+    assert!(
+        visited <= 1,
+        "{visited} sets visited: a selected set was looked up by key"
+    );
+}

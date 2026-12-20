@@ -1777,10 +1777,28 @@ pub(crate) fn has_card(m: &AppModel, key: &str) -> bool {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     m.sets
         .iter()
-        .find(|s| s.key == key)
+        .find(|s| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::SetKeyScans);
+            s.key == key
+        })
         .is_some_and(|s| !card_hidden(m, &entries, &m.sets_root(), s))
 }
 
+/// `has_card` for many keys: the plan's sets, the document entries and the root are read once, not once per key.
+pub(crate) fn has_card_fn(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
+    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let root = m.sets_root();
+    let mut by_key: HashMap<&str, &SetItem> = HashMap::with_capacity(m.sets.len());
+    for s in &m.sets {
+        by_key.entry(s.key.as_str()).or_insert(s);
+    }
+    move |key| {
+        by_key
+            .get(key)
+            .is_some_and(|s| !card_hidden(m, &entries, &root, s))
+    }
+}
 /// Note GY5: how many of the plan's sets have a card (the status line's count; run per plan and per undo, not per
 /// frame).
 pub(crate) fn carded_sets(m: &AppModel) -> usize {

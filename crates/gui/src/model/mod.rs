@@ -350,11 +350,13 @@ pub enum Hot {
     SortKeys,
     /// The items `PlanView::build` visits to find a resolved set's packed outputs.
     PackedJoinVisits,
+    /// The sets has_card visits while it looks for a set by key.
+    SetKeyScans,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 7] = const { [const { std::cell::Cell::new(0) }; 7] };
+    static HOT: [std::cell::Cell<u64>; 8] = const { [const { std::cell::Cell::new(0) }; 8] };
 }
 
 #[cfg(feature = "test-hooks")]
