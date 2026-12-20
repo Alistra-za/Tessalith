@@ -79,7 +79,8 @@ pub fn exclude_key(name: &str) -> Result<String, String> {
 }
 
 /// The key of a rule: `exclude_key`, except that one trailing separator names the folder and all below it, so
-/// `textures\` keys as `textures\**` (Note IW1). Errors quote the rule less that separator.
+/// `textures\` keys as `textures\**` (Note IW1). Errors quote the rule less that separator, except for a rule that
+/// is only one separator, which is quoted as typed.
 pub fn rule_key(rule: &str) -> Result<String, String> {
     match rule.strip_suffix(['\\', '/']) {
         // A lone separator keeps its own error, which quotes it as typed.

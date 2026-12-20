@@ -1554,6 +1554,59 @@ fn the_folder_column_keeps_what_is_stored() {
     assert_eq!(cell(&h, "meshes\\\\deep\\d.nif").as_deref(), Some("\\deep"));
 }
 
+/// The `meshes\` tree row (the one slash after `meshes` is the row's path) extracts only what it shows: the file
+/// stored under `meshes\\deep`, never `meshes\b.nif` or `meshes\sub\c.nif` (Note IW1: the library matches exactly).
+#[test]
+fn a_folder_row_with_a_trailing_separator_extracts_only_its_subtree() {
+    let fx = Fx::new();
+    let p = fx.put(
+        "s.bsa",
+        &build(
+            &[
+                rec(b"meshes", b"b.nif", b"b", false),
+                rec(b"meshes\\sub", b"c.nif", b"c", false),
+                rec(b"meshes\\\\deep", b"d.nif", b"d", false),
+            ],
+            false,
+            false,
+            0x1,
+        ),
+    );
+    let dest = fx.dir.path().join("out");
+    let mut h = open_done(p);
+    let row = open_of(&h)
+        .tree
+        .iter()
+        .position(|r| r.path == "meshes\\")
+        .expect("the meshes\\ row");
+    h.state_mut().select_folder(Some(row));
+    h.state_mut().extract_dest = Some(dest.clone());
+    h.run();
+    assert_eq!(
+        h.state().extract_scope(),
+        Some(Scope::Folder("meshes\\".into()))
+    );
+    let label = extract_text(&h);
+    h.get_by_role_and_label(Role::Button, &label).click();
+    wait(&mut h, "the extract", extracted);
+    let mut written = vec![];
+    let mut stack = vec![dest];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                written.push(p.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(
+        !written.iter().any(|n| n == "b.nif" || n == "c.nif"),
+        "{written:?}"
+    );
+}
+
 /// 5,000 files in one folder: two blocks of sizes. Decoded sizes vary, and every file is LZ4 so Packed differs
 /// from Size.
 fn many(fx: &Fx) -> PathBuf {

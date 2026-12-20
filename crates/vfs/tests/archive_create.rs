@@ -2069,7 +2069,6 @@ fn bad_rules_are_usage_errors() {
         "",
         r"\",
         r"\a",
-        // `a\` is now the folder rule `a\**` (Note IW1); a_rule_with_a_trailing_separator_names_the_folder covers `a\\`.
         r"a\\b",
         r".\a",
         r"a\..\b",

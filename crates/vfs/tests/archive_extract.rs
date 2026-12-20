@@ -896,13 +896,6 @@ fn scope_folder_and_items_extract_only_their_files() {
     assert_eq!(r.written, 2);
     assert_eq!(files(&f.dest), BTreeSet::from([f.rel(0), f.rel(1)]));
     std::fs::remove_dir_all(&f.dest).unwrap();
-    // Note IW1: a trailing separator names the same folder.
-    let r = f
-        .run(Scope::Folder("meshes\\armor\\".into()), Overwrite::No)
-        .unwrap();
-    assert_eq!(r.written, 2);
-    assert_eq!(files(&f.dest), BTreeSet::from([f.rel(0), f.rel(1)]));
-    std::fs::remove_dir_all(&f.dest).unwrap();
     let r = f.run(Scope::Items(vec![4, 2]), Overwrite::No).unwrap();
     assert_eq!(r.written, 2);
     assert_eq!(files(&f.dest), BTreeSet::from([f.rel(2), f.rel(4)]));

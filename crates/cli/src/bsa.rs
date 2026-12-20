@@ -237,7 +237,13 @@ fn extract_cmd(
         .map_err(|e| EngineError::Fatal(format!("{}: {e}", dest.display())))?;
     let dest = dest.as_path();
     let scope = match folder {
-        Some(f) => Scope::Folder(f),
+        // Note IW1: a trailing separator names the folder; the library matches the text exactly.
+        Some(f) => match f.trim_end_matches(['\\', '/']) {
+            "" if !f.is_empty() => {
+                return Err(EngineError::Usage(format!("no files under {f}")));
+            }
+            t => Scope::Folder(t.to_string()),
+        },
         None if files.is_empty() => Scope::All,
         None => Scope::Items(items_named(&ar, files)?),
     };
