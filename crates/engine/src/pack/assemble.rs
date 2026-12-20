@@ -42,10 +42,23 @@ pub struct Assembled {
     pub non_gray: Vec<PathBuf>,
 }
 
+#[cfg(feature = "test-hooks")]
+static SIZE_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Test hook (`test-hooks` feature only): how many times [`check_sizes`] has read a recipe's file headers in this
+/// process.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn size_checks() -> u64 {
+    SIZE_CHECKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The size the packed canvas has, from the file headers alone (read by content, MAX_DIM-checked, so the canvas is
 /// never sized by a file `load_image` would refuse): the largest source, when every source has one aspect ratio
 /// (Note FM30; the smaller ones are enlarged to it), else `SizeMismatch`.
 pub fn check_sizes(sources: &[PathBuf]) -> Result<(u32, u32), PackError> {
+    #[cfg(feature = "test-hooks")]
+    SIZE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     check_sizes_with(sources, |p| Ok(image_size(p)?))
 }
 

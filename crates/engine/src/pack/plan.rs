@@ -1187,8 +1187,9 @@ pub fn plan_packing(
     // recipes planned after it too (DECISIONS AF7). A recipe that writes nothing (a failed or cancelled source,
     // packing off, sources of different aspect ratios) holds no path. The planning loop below walks `heads` in this same
     // order, so a recipe's index here is its `me` there.
+    // Only an explicit packed path reads this list, so a plan with none skips the prepass.
     let mut outputs: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for (set, members, _, recipes, _) in &heads {
+    for (set, members, _, recipes, _) in heads.iter().filter(|_| !packed_outputs.is_empty()) {
         for recipe in recipes {
             let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
             let mut vin = virtual_input(members[&sources[0]], recipe.kind);

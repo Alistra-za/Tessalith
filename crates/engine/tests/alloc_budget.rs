@@ -390,3 +390,41 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert!(with_keys > 0, "the fixture's keys must reach the check");
     assert_eq!(without, 0);
 }
+
+/// A plan with no explicit packed output path reads no recipe's file headers in the output prepass; one explicit
+/// path still brings the full prepass back (every recipe is compared against it, DECISIONS AF7).
+#[test]
+fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
+    use engine::sets::OutputKey;
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let plan = |req: BatchRequest| {
+        let before = engine::pack::assemble::size_checks();
+        let plan = session
+            .engine()
+            .plan_cached(req, &reporter(), &CancelToken::default(), session.cache())
+            .unwrap();
+        (plan, engine::pack::assemble::size_checks() - before)
+    };
+    let (base, none) = plan(req.clone());
+    let packed = base
+        .jobs
+        .iter()
+        .find(|j| j.pack.is_some())
+        .expect("a packed job");
+    let key = OutputKey::Packed {
+        set: packed.set_key.clone(),
+        suffix: packed.pack.as_ref().unwrap().kind.suffix().to_string(),
+    };
+    let rel = packed
+        .output
+        .strip_prefix(&req.output_root)
+        .unwrap()
+        .to_path_buf();
+    let mut explicit = req;
+    explicit.output_paths.insert(key, rel);
+    let (_, some) = plan(explicit);
+    eprintln!("recipe header probes: {none} with no explicit path, {some} with one");
+    assert_eq!(none, 0);
+    assert!(some > 0, "an explicit path must bring the prepass back");
+}
