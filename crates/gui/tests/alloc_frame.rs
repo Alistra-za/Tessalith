@@ -920,7 +920,7 @@ const JSON_SEARCH_FRAME_CALLS: u64 = 3_700;
 /// Undecided textures in the Review test, each a colour map that only asks for its type.
 const REVIEW_ROWS: usize = 1_000;
 
-/// H19 (Note PJ4): a settled Review frame over 1,000 undecided rows. A row builds no list of its decisions and looks
+/// H19 (Note PJ3): a settled Review frame over 1,000 undecided rows. A row builds no list of its decisions and looks
 /// its texture up once, whichever layout draws it.
 #[test]
 fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget() {
@@ -936,17 +936,25 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         h.query_all_by_label_contains("mystery_999.png").count() > 0,
         "the last undecided row is not on screen, so the frame would not measure the rows"
     );
+    let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups);
     let calls = five_frames(&mut h);
+    let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups) - lookups;
     let largest = *calls.iter().max().unwrap();
-    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls");
+    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls, {lookups} item lookups in 5 frames");
     assert!(
         largest <= REVIEW_FRAME_CALLS,
         "a settled Review frame made {largest} allocation calls, budget {REVIEW_FRAME_CALLS}"
     );
+    assert!(
+        lookups <= REVIEW_LOOKUPS,
+        "5 settled Review frames made {lookups} item lookups, budget {REVIEW_LOOKUPS}"
+    );
 }
-// Measured 2026-12-20, 5 frames: 24389 calls in each; 25390 before the rows stopped collecting their decisions.
-// 24389 * 1.10 = 26828, rounded up to two significant figures.
-const REVIEW_FRAME_CALLS: u64 = 27_000;
+// Measured 2026-12-20, 5 frames: 24389 calls in each; 25390 before the rows stopped collecting their decisions. The
+// ceiling sits 1.7 percent over the measurement so that the old count fails it, with the lookup count beside it.
+const REVIEW_FRAME_CALLS: u64 = 24_800;
+// Measured 2026-12-20: 15,190 lookups in 5 frames (about 3 per row, one of them the row's own); the three-lookup row made 10,000 more.
+const REVIEW_LOOKUPS: u64 = 15_300;
 
 /// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
 /// the filter counts and a stored count, so they scan nothing.

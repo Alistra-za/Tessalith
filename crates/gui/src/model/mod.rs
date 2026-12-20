@@ -332,6 +332,30 @@ pub fn item_scans() -> u64 {
     ITEM_SCANS.with(std::cell::Cell::get)
 }
 
+/// Tests (Note PJ): the costly calls a settled frame must not make, counted where each is made.
+#[cfg(feature = "test-hooks")]
+#[derive(Clone, Copy)]
+pub enum Hot {
+    /// `AppModel::item`.
+    ItemLookups,
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static HOT: [std::cell::Cell<u64>; 1] = const { [std::cell::Cell::new(0)] };
+}
+
+#[cfg(feature = "test-hooks")]
+pub(crate) fn hot(h: Hot) {
+    HOT.with(|c| c[h as usize].set(c[h as usize].get() + 1));
+}
+
+/// Calls of `h` made on this thread so far.
+#[cfg(feature = "test-hooks")]
+pub fn hot_calls(h: Hot) -> u64 {
+    HOT.with(|c| c[h as usize].get())
+}
+
 pub struct ResolvedSelection {
     pub selection: Selection,
     pub target: Option<SetTarget>,
@@ -5363,6 +5387,8 @@ impl AppModel {
     }
 
     pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        #[cfg(feature = "test-hooks")]
+        hot(Hot::ItemLookups);
         self.item_index
             .get(key)
             .and_then(|&i| self.items.get(i))
