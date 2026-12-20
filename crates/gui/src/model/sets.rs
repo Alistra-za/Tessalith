@@ -1612,25 +1612,32 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     #[cfg(feature = "test-hooks")]
     m.view_builds.set(m.view_builds.get() + 1);
     let root = m.sets_root();
-    let entries = m
-        .sets_doc
-        .as_ref()
-        .map(|d| d.entries().to_vec())
-        .unwrap_or_default();
+    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    // The first entry of each folded id, as `entry_of` finds it (a duplicate id never wins).
+    let mut first_of: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        first_of.entry(fold_id(&e.id)).or_insert(i);
+    }
+    let first_entry = |id: &str| first_of.get(&fold_id(id)).map(|&i| &entries[i]);
     let order = m.sets_doc.as_ref().map(|d| d.order()).unwrap_or_default();
 
     let (shown, hidden): (Vec<&SetItem>, Vec<&SetItem>) = m
         .sets
         .iter()
         .partition(|s| !card_hidden(m, &entries, &root, s));
-    let hidden: Vec<String> = hidden.iter().map(|s| set_id(&root, &s.key)).collect();
+    let hidden: HashSet<String> = hidden
+        .iter()
+        .map(|s| fold_id(&set_id(&root, &s.key)))
+        .collect();
     let mut views: Vec<SetView> = shown.iter().map(|s| base_view(m, &root, s)).collect();
+    let mut seen: HashSet<String> = views.iter().map(|v| fold_id(&v.id)).collect();
     // Created sets that have no members yet, and entries whose files have all gone (spec §7.1: shown as missing,
     // never silently dropped). Note GY5: an entry that says nothing about a hidden set is neither.
-    for e in &entries {
-        if !views.iter().any(|v| same_id(&v.id, &e.id)) && !hidden.iter().any(|h| same_id(h, &e.id))
-        {
+    for e in entries.iter() {
+        let id = fold_id(&e.id);
+        if !seen.contains(&id) && !hidden.contains(&id) {
             views.push(SetView::new(String::new(), e.id.clone(), vec![]));
+            seen.insert(id);
         }
     }
     sort_by_saved_order(&mut views, &order);
@@ -1650,10 +1657,9 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             .find(|(id, _)| same_id(id, from))
             .map(|(_, s)| s.clone())
     };
-    let lender_borrow =
-        |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
+    let lender_borrow = |id: &str, n: u8| first_entry(id).and_then(|e| e.borrow.get(&n).cloned());
     for v in &mut views {
-        if let Some(e) = entry_of(&entries, &v.id) {
+        if let Some(e) = first_entry(&v.id) {
             entry_view(m, v, e, own, lender_borrow);
         }
     }

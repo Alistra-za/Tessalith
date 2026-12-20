@@ -498,3 +498,35 @@ fn reordering_never_changes_membership() {
         assert_eq!(stored(&m), before, "{id} to {to}");
     }
 }
+
+/// Note GY5 (G-H04): an entry whose id folds to a set the plan holds, or to another entry already shown, makes no
+/// second view; one that names no set makes one.
+#[test]
+fn entries_naming_a_shown_set_or_each_other_make_one_view_each() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    let before = ids(&m);
+    let doc = m.sets_doc.as_mut().expect("the sets file");
+    for id in ["G/A", "g/new", "G/NEW"] {
+        doc.create_set(id);
+    }
+    m.invalidate_views();
+    let after = ids(&m);
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(
+        after
+            .iter()
+            .filter(|i| i.eq_ignore_ascii_case("g/new"))
+            .count(),
+        1,
+        "{after:?}"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|i| i.eq_ignore_ascii_case("g/a"))
+            .count(),
+        1,
+        "{after:?}"
+    );
+}

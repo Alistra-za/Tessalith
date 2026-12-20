@@ -1584,3 +1584,34 @@ fn a_plan_view_finds_a_sets_packed_outputs_without_visiting_every_item() {
 }
 // Measured 2026-12-20: 211,127 calls over 500 PBR sets (2,000 items). 211127 * 1.10 = 232240, rounded up to three figures.
 const PLAN_VIEW_CALLS: u64 = 233_000;
+
+/// H04 (Note PM1): a cold set-view rebuild joins each set to its sets-doc entry through one folded index, not by
+/// folding ids across the entries and the views for every set. Every set has a matching entry here.
+#[test]
+fn a_cold_set_view_rebuild_joins_entries_through_an_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), PLAN_SETS);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    let doc = m.sets_doc.as_mut().expect("the project's sets file");
+    for id in &ids {
+        doc.create_set(id);
+    }
+    m.invalidate_views();
+    let (views, calls, _) = counted(|| sdc_gui::model::sets::views(&m));
+    eprintln!(
+        "cold views over {} sets with matching entries: {calls} allocation calls",
+        views.len()
+    );
+    assert_eq!(views.len(), PLAN_SETS);
+    assert!(
+        calls <= COLD_VIEWS_CALLS,
+        "a cold set-view rebuild made {calls} allocation calls, budget {COLD_VIEWS_CALLS}"
+    );
+}
+// Measured 2026-12-20: 136,563 calls over 1,500 sets (13,629,062 with the ids folded across the entries and views for each
+// set). 136563 * 1.10 = 150219, rounded up to three figures.
+const COLD_VIEWS_CALLS: u64 = 151_000;
