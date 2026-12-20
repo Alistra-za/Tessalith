@@ -1367,6 +1367,15 @@ fn pack_impl(
         _ => {}
     }
     let sdc = dest.join(SDC);
+    // A fresh destination has no record, so a run with nothing to pack stops before it makes a folder, `_sdc` or lock
+    // (Note IY2). The result is dropped: the real walk below runs after the inventory, as ever.
+    // shortcut: a first run into a new destination walks its input twice; upgrade if the walk shows in Create timings.
+    if matches!(std::fs::symlink_metadata(&sdc), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        let early = walk(job, &input, input_is_textures, &dest, None, hooks.max_entry)?;
+        if early.files.is_empty() {
+            return Err(nothing_to_pack(job.recipe, input, early));
+        }
+    }
     refuse_links(&sdc)?;
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);

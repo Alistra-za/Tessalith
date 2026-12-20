@@ -1075,6 +1075,59 @@ fn pack_with_no_textures_writes_nothing() {
     assert!(listing(&fx.dest).is_empty());
 }
 
+/// B7 (Note IY2): a run with nothing to pack makes no destination on a fresh path.
+#[test]
+fn a_create_with_nothing_to_pack_makes_no_destination() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(!fx.dest.exists());
+}
+
+#[test]
+fn a_create_with_nothing_to_pack_makes_no_sdc_in_an_existing_destination() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    std::fs::write(fx.dest.join("keep.txt"), b"k").unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(fx.dest.join("keep.txt").is_file());
+    assert!(!fx.sdc().exists());
+}
+
+#[test]
+fn a_run_with_nothing_to_pack_keeps_an_earlier_sdc_folder() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(fx.sdc()).unwrap();
+    std::fs::write(fx.sdc().join("pack.lock"), b"L").unwrap();
+    std::fs::write(fx.sdc().join("note.txt"), b"n").unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert_eq!(std::fs::read(fx.sdc().join("pack.lock")).unwrap(), b"L");
+    assert_eq!(std::fs::read(fx.sdc().join("note.txt")).unwrap(), b"n");
+}
+
+#[test]
+fn a_run_with_nothing_to_pack_and_an_empty_sdc_behaves_as_today() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(fx.sdc()).unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(fx.sdc().join("pack.lock").is_file());
+}
+
 /// The length of an archive holding only `rel` (packed alone into a scratch folder).
 fn alone_len(rel: &str, bytes: &[u8]) -> u64 {
     let fx = Fx::new();
