@@ -1636,7 +1636,7 @@ mod tests {
     }
 
     /// Each optional field is read on its own: a field of the wrong shape is `None` (or empty `sources`) and costs
-    /// the others nothing, a legacy line has no stamp, hash or spelling, and `raw` is the line's value untouched.
+    /// the others nothing, a line without `spelling` is legacy (keyed lowercase) and keeps its other fields, and `raw`\r\n    /// is the line's value untouched.
     #[test]
     fn a_record_reads_each_field_on_its_own() {
         let d = tempfile::tempdir().unwrap();

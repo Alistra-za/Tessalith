@@ -827,7 +827,7 @@ fn layered_profile_with(
     let mut doc = Value::Object(Map::new());
     let mut prov = BTreeMap::new();
     let mut sources = FormatSources::default();
-    // `layers_of` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
+    // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
     for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
         .into_iter()

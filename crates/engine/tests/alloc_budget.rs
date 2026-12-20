@@ -96,18 +96,21 @@ const REPLAN_CALLS: u64 = 26_000;
 // write (Note LH5): 17888 calls in all five (1550583 bytes); 20446 calls in all five before (1859388 bytes).
 // 17888 * 1.10 = 19677, rounded up to two significant figures.
 const PATCH_CALLS: u64 = 20_000;
-// Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 113 before E-H20.
-// 89 * 1.10 = 98.
+// Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 89 * 1.10 = 98. Cloning
+// each field's value before reading it reads 113.
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
-// Measured 2026-12-20 on the helper selector test (8 overrides), with E-H21: 4 calls a file; 13 before E-H18 (7 with E-H18, before the glob fold of E-H21). 4 * 1.10 = 5.
+// Measured 2026-12-20 on the helper selector test (8 overrides): 4 calls a file;
+// 4 * 1.10 = 5. Ranking the overrides once for each of the four fields reads about 10.
 const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 5;
-// Measured 2026-12-20 on the config-tables test: 245 calls a file with its large project config (191 without one). 245 * 1.10 = 270.
+// Measured 2026-12-20 on the config-tables test: 245 calls a file with its large project config (191 without one).
+// 245 * 1.10 = 270.
 const LAYERED_PROFILE_CALLS_PER_FILE: u64 = 270;
-// Measured 2026-12-20 on the same test: the config's two tables add 54 calls to a layering; cloning them adds 86.
-// 54 * 1.10 = 59.
+// Measured 2026-12-20 on the same test: the config's two tables add 54 calls to a layering (54 * 1.10 = 59); cloning them
+// adds 86.
 const CONFIG_LAYER_CALLS: (u64, u64) = (45, 59);
 // Measured 2026-12-20 on the glob-rules test: 0 extra calls a file for 20 rules (194 a file with or without them; the
-// preset's own glob rules fold the file); 60 extra before E-H21 (3 a rule). The ceiling is left loose enough for noise.
+// preset's own glob rules fold the file). Folding the paths once for each rule adds 60 (3 a rule). The ceiling is left
+// loose enough for noise.
 const GLOB_RULES_EXTRA_CALLS_PER_FILE: u64 = 6;
 
 fn reporter() -> Reporter {
