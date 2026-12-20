@@ -52,11 +52,14 @@ pub struct SetCounts {
 pub(crate) struct SetsFilterCache {
     list: Option<(ListKey, Arc<Vec<usize>>)>,
     counts: Option<(CountsKey, SetsFilter, SetCounts)>,
-    cm: Option<(
-        Arc<Vec<crate::sets_doc::SetEntry>>,
-        Arc<std::collections::HashSet<String>>,
-    )>,
+    cm: Option<CmExports>,
 }
+
+/// The document entries cm_exporting read, and the folded ids of the sets that export, from them.
+type CmExports = (
+    Arc<Vec<crate::sets_doc::SetEntry>>,
+    Arc<std::collections::HashSet<String>>,
+);
 
 #[derive(Clone)]
 struct CountsKey {
