@@ -401,20 +401,23 @@ fn a_failed_write_of_the_listing_is_exit_3() {
     );
 }
 
+/// A stdout whose reader is already gone: every write fails with a broken pipe, with no timing involved.
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
+}
+
 /// A closed pipe is the reader going away, not a failed write: the listing stops quietly and the exit stays 0.
 #[test]
 fn a_listing_into_a_closed_pipe_is_exit_0() {
     let fx = Fx::new();
     let a = three(&fx);
-    let mut child = common::sdc()
+    let o = common::sdc()
         .args(["bsa", "list", &s(&a)])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stdout(closed_pipe())
+        .output()
         .unwrap();
-    // The listing is written when the archive has been read, long after this handle is closed.
-    drop(child.stdout.take());
-    let o = child.wait_with_output().unwrap();
     assert_eq!(
         o.status.code(),
         Some(0),
