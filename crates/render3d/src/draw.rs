@@ -4,6 +4,7 @@
 //! 8 render targets (`ShapeDraw::deferred`), as in game (answers.md, hint 15); blended shapes stay forward into RT0.
 use crate::cbuffer::CbWriter;
 use crate::compile::{Compiled, Reflection, SrvKind};
+use crate::cs_settings::FeatureCache;
 use crate::device::Gpu;
 use crate::material::{
     pipe, receives_shadows, shadow_receiver, write_material, write_skin_flags, Bound, Pipe,
@@ -14,7 +15,7 @@ use crate::permutation;
 #[cfg(feature = "test-hooks")]
 use crate::scene::Scene;
 use crate::scene::{
-    rows, write_static, LightValues, Mat3x4, PointValues, SceneFields, View, ViewValues,
+    world_rows, write_static, LightValues, Mat3x4, PointValues, SceneFields, View, ViewValues,
 };
 use nif::material::MaterialState;
 use windows::Win32::Graphics::Direct3D11::{
@@ -95,6 +96,8 @@ pub struct ShapeDraw {
     /// The program's reflected cbuffer names, namespace-stripped (VS + PS): what `cs_settings::feature_data` keys
     /// its CS-build exceptions on (P1-D).
     pub fields: std::collections::BTreeSet<String>,
+    /// This draw's FeatureData values, kept between edits (key and clearing events: [`FeatureCache`]).
+    pub fv: Option<FeatureCache>,
 }
 
 /// The VS/PS pair of a permutation, compiled and created once per renderer.
@@ -168,9 +171,9 @@ impl ShapeDraw {
         let full = std::mem::take(&mut self.stale);
         let (lights, view) = (full || f.lights_changed, full || f.view_changed);
         let world = if view {
-            rows(&f.view.world(&self.model))
+            world_rows(f.view, &self.model)
         } else {
-            vec![]
+            [0.0; 12]
         };
         let mut uploads = 0;
         for cb in self.vs_cbs.iter_mut().chain(self.ps_cbs.iter_mut()) {

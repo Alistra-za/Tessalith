@@ -255,6 +255,7 @@ pub fn diffuse_curve(gamma: f64, mid: f64, white: f64) -> f64 {
 /// Every cbuffer variable name of `layouts` without its namespace (`SharedData::linearLightingSettings.diffuseCurve`
 /// → `linearLightingSettings.diffuseCurve`): the shape evidence [`feature_data`] keys its exceptions on (P1-D).
 pub fn reflected_fields<'a>(layouts: impl IntoIterator<Item = &'a CbLayout>) -> BTreeSet<String> {
+    crate::counters::bump(crate::counters::Counter::ReflectedFieldBuilds);
     layouts
         .into_iter()
         .flat_map(|l| &l.vars)
@@ -278,6 +279,7 @@ pub fn feature_data(
     features_on: bool,
     head: bool,
 ) -> Vec<(String, Vec<f64>)> {
+    crate::counters::bump(crate::counters::Counter::FeatureValueBuilds);
     let mut out: Vec<(String, Vec<f64>)> = FEATURE_FLOATS
         .iter()
         .map(|(n, v)| (n.to_string(), v.iter().map(|x| f64::from(*x)).collect()))
@@ -400,6 +402,49 @@ pub fn feature_data(
     out.push(("skinPerGeometry".into(), vec![0.0; 4]));
     out.push(("skinMaterialFlags".into(), vec![0.0; 4]));
     out
+}
+
+/// [`feature_data`] values, shared between the cache and the writers that read them.
+pub type FeatureValues = std::sync::Arc<[(String, Vec<f64>)]>;
+
+/// The FeatureData values of one program (a draw's, or the composite's) and what they were built from: the settings
+/// revision, the "features on" toggle and the head flag. The reflected field set is the program's own and fixed for
+/// the life of the cache, which lives beside it (Note IX). Cleared by: a settings change (even with equal defines),
+/// a feature toggle, a material texture edit and a texture rebind (that draw), a composite rebuild, and device
+/// replacement; a lookup under another key rebuilds it as well.
+pub struct FeatureCache {
+    revision: u64,
+    features_on: bool,
+    head: bool,
+    values: FeatureValues,
+}
+
+impl FeatureCache {
+    /// The values for this key: the kept ones when the key is the same, else a new [`feature_data`] build kept in
+    /// `slot`.
+    pub fn get(
+        slot: &mut Option<FeatureCache>,
+        s: &CsSettings,
+        revision: u64,
+        fields: &BTreeSet<String>,
+        features_on: bool,
+        head: bool,
+    ) -> FeatureValues {
+        if let Some(c) = slot
+            .as_ref()
+            .filter(|c| (c.revision, c.features_on, c.head) == (revision, features_on, head))
+        {
+            return c.values.clone();
+        }
+        let values: FeatureValues = feature_data(s, fields, features_on, head).into();
+        *slot = Some(FeatureCache {
+            revision,
+            features_on,
+            head,
+            values: values.clone(),
+        });
+        values
+    }
 }
 
 fn put(out: &mut Vec<(String, Vec<f64>)>, name: &str, vals: Vec<f64>) {

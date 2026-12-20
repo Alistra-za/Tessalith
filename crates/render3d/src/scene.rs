@@ -278,16 +278,21 @@ pub fn mul4(a: &Mat4, b: &Mat4) -> Mat4 {
 
 /// General 4×4 inverse (cofactors); the zero matrix when singular.
 pub fn inverse4(m: &Mat4) -> Mat4 {
-    let a: Vec<f64> = m.iter().flatten().map(|&v| v as f64).collect();
+    let mut a = [0.0f64; 16];
+    for (o, &v) in a.iter_mut().zip(m.iter().flatten()) {
+        *o = v as f64;
+    }
     let mut inv = [0.0f64; 16];
     for (i, out) in inv.iter_mut().enumerate() {
         let (r, c) = (i / 4, i % 4);
         // cofactor C[c][r] (transpose = adjugate)
-        let minor: Vec<f64> = (0..4)
+        let mut minor = [0.0f64; 9];
+        let cells = (0..4)
             .filter(|&rr| rr != c)
-            .flat_map(|rr| (0..4).filter(move |&cc| cc != r).map(move |cc| (rr, cc)))
-            .map(|(rr, cc)| a[rr * 4 + cc])
-            .collect();
+            .flat_map(|rr| (0..4).filter(move |&cc| cc != r).map(move |cc| (rr, cc)));
+        for (o, (rr, cc)) in minor.iter_mut().zip(cells) {
+            *o = a[rr * 4 + cc];
+        }
         let det3 = minor[0] * (minor[4] * minor[8] - minor[5] * minor[7])
             - minor[1] * (minor[3] * minor[8] - minor[5] * minor[6])
             + minor[2] * (minor[3] * minor[7] - minor[4] * minor[6]);
@@ -378,6 +383,12 @@ impl View {
         }
         w
     }
+}
+
+/// The camera-relative World rows of one shape in register order (`View::world`, flattened).
+pub fn world_rows(view: &View, model: &Mat3x4) -> [f32; 12] {
+    let w = view.world(model);
+    std::array::from_fn(|i| w[i / 4][i % 4])
 }
 
 /// Flattens rows for `CbWriter::set` (row_major: each row is one 16-byte register).
@@ -598,7 +609,7 @@ pub const LIGHT_NAMES: [&str; 7] = [
     "Timer",
 ];
 
-/// The values of [`VIEW_NAMES`] for one frame, computed once per frame (the four inverses included) instead of
+/// The values of [`VIEW_NAMES`] for one frame, computed once per frame (the inverses included: three computed, the projection one shared by two fields) instead of
 /// once per cbuffer (03 §7). Same values as [`Scene::write`].
 pub struct ViewValues {
     pub values: Vec<Vec<f32>>,
@@ -609,6 +620,7 @@ impl ViewValues {
         let (fw, fh) = (v.width.max(1) as f32, v.height.max(1) as f32);
         let vp = rows(&v.view_proj);
         let eye4 = vec![v.eye[0], v.eye[1], v.eye[2], 0.0];
+        let proj_inv = rows(&inverse4(&v.proj));
         ViewValues {
             values: vec![
                 vp.clone(),
@@ -624,8 +636,8 @@ impl ViewValues {
                 vp.clone(),
                 vp,
                 rows(&inverse4(&v.view)),
-                rows(&inverse4(&v.proj)),
-                rows(&inverse4(&v.proj)),
+                proj_inv.clone(),
+                proj_inv,
                 rows(&inverse4(&v.view_proj)),
                 eye4.clone(),
                 eye4,
