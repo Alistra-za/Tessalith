@@ -44,9 +44,11 @@ pub enum Row {
     CacheProbes,
     /// `AnalysisCache::file`: lookups that went on to the disk store.
     CacheDiskGets,
+    /// `policy::ranked_overrides`: ranked override lists built.
+    RankedLists,
 }
 
-const ROWS: usize = Row::CacheDiskGets as usize + 1;
+const ROWS: usize = Row::RankedLists as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };

@@ -99,6 +99,8 @@ const PATCH_CALLS: u64 = 20_000;
 // Measured 2026-12-20 on the full-record fixture of the manifest reader test: 89 calls a record; 113 before E-H20.
 // 89 * 1.10 = 98.
 const MANIFEST_READ_CALLS_PER_RECORD: u64 = 98;
+// Measured 2026-12-20 on the helper selector test (8 overrides): 7 calls a file; 13 before E-H18. 7 * 1.10 = 8.
+const HELPER_REQUESTED_CALLS_PER_FILE: u64 = 8;
 
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
@@ -476,4 +478,129 @@ fn the_manifest_reader_does_not_clone_fields_it_deserializes() {
         (60..=MANIFEST_READ_CALLS_PER_RECORD).contains(&per),
         "{per} allocation calls a record"
     );
+}
+
+/// A fixture of the per-file policy calls: a context with `n` `--set file:` overrides of `field`, the last of which
+/// reaches the file `textures/a/x.png`.
+fn policy_ctx_fixture(
+    field: &str,
+    value: &str,
+    n: usize,
+) -> (
+    engine::presets::PresetRegistry,
+    Vec<engine::overrides::SetOverride>,
+    engine::discover::InputFile,
+) {
+    use engine::overrides::parse_set;
+    let mut overrides: Vec<_> = (0..n - 1)
+        .map(|i| parse_set(&format!("file:**/other{i}.png.{field}={value}")).unwrap())
+        .collect();
+    overrides.push(parse_set(&format!("file:**/x.png.{field}={value}")).unwrap());
+    let input = engine::discover::InputFile {
+        path: "x.png".into(),
+        rel: "x.png".into(),
+        game_path: "textures/a/x.png".into(),
+        output: "x.dds".into(),
+        kind: engine::discover::InputKind::Image,
+        real_rel: None,
+    };
+    (
+        engine::presets::PresetRegistry::builtin().unwrap(),
+        overrides,
+        input,
+    )
+}
+
+fn policy_ctx<'a>(
+    registry: &'a engine::presets::PresetRegistry,
+    overrides: &'a [engine::overrides::SetOverride],
+    project_config: Option<&'a engine::presets::ConfigFile>,
+    allow: &'a std::collections::BTreeSet<engine::codes::Code>,
+) -> engine::policy::ResolveCtx<'a> {
+    engine::policy::ResolveCtx {
+        target: engine::config::Target::Cs,
+        registry,
+        preset: "cs-quality",
+        user_config: None,
+        project_config,
+        overrides,
+        accept: engine::policy::AcceptSuggestions::None,
+        allow,
+        files: &engine::overrides::NO_FILE_SCOPES,
+        shaders: &engine::policy::NO_SHADERS,
+        mesh_alpha: &engine::policy::NO_MESH_ALPHA,
+        edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+    }
+}
+
+/// The four `helper.*` selectors of a file are read from one ranked list of the overrides, not one list each (hot-path
+/// sweep E-H18). Eight overrides of one field, so the other three fields' reads cost only the ranking.
+#[test]
+fn the_helper_selectors_rank_the_overrides_once() {
+    use engine::policy::helper_requested;
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("helper.invert", "true", 8);
+    let allow = std::collections::BTreeSet::new();
+    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    const FILES: u64 = 100;
+    let lists = engine::visits::get(engine::visits::Row::RankedLists);
+    let (invert, calls, _) = counted_here(|| {
+        let mut invert = 0;
+        for _ in 0..FILES {
+            invert += u64::from(helper_requested(&ctx, &input).invert);
+        }
+        invert
+    });
+    assert_eq!(invert, FILES);
+    let lists = engine::visits::get(engine::visits::Row::RankedLists) - lists;
+    assert_eq!(
+        lists, FILES,
+        "one ranked list for the four selectors of a file"
+    );
+    let per = calls / FILES;
+    eprintln!("helper_requested with 8 overrides: {per} allocation calls a file");
+    assert!(
+        (1..=HELPER_REQUESTED_CALLS_PER_FILE).contains(&per),
+        "{per} allocation calls a file"
+    );
+}
+
+/// A profile layering of one file ranks the `--set` overrides once, not once for the alpha rules and again for the
+/// per-file entries (hot-path sweep E-H18).
+#[test]
+fn a_profile_layering_ranks_the_overrides_once() {
+    use engine::policy::{layered_profile, FileFacts};
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("format", "bc7", 8);
+    let allow = std::collections::BTreeSet::new();
+    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    let img = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let info = engine::image::SourceInfo {
+        bit_depth: 8,
+        channels: 3,
+        has_alpha: false,
+        is_float: false,
+        stored_half: false,
+    };
+    let analysis = engine::analyse::analyse(&img, &info);
+    let set = engine::group::TextureSet {
+        key: "x".into(),
+        members: vec![0],
+        suffixes: Default::default(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let facts = FileFacts {
+        input: &input,
+        suffix: None,
+        alias: None,
+        set: &set,
+        analysis: &analysis,
+        info: &info,
+    };
+    let lists = engine::visits::get(engine::visits::Row::RankedLists);
+    let (p, _) = layered_profile(&ctx, &facts, engine::config::Subtype::Diffuse).unwrap();
+    assert_eq!(p.format, engine::config::Format::Bc7);
+    let lists = engine::visits::get(engine::visits::Row::RankedLists) - lists;
+    assert_eq!(lists, 1);
 }

@@ -504,3 +504,62 @@ fn two_channel_dds_normal_turns_on_reconstruct_z() {
         &["file:**/x_n.dds.channels.reconstruct_z=false"]
     ));
 }
+
+/// Note DY: each `helper.*` selector takes its value from the highest-ranked override that reaches the file: the
+/// later of two file globs that reach it wins.
+#[test]
+fn helper_selectors_read_the_highest_ranked_override_of_each_field() {
+    use engine::helper::{FillTarget, HelperRead, HelperRole, HelperSel};
+    let reg = PresetRegistry::builtin().unwrap();
+    let allow = BTreeSet::new();
+    let overrides = [
+        "file:**/x.png.helper.read=r",
+        "file:**/*.png.helper.read=b",
+        "file:**/x.png.helper.read=luma",
+        "file:**/*.png.helper.invert=true",
+        "file:**/x.png.helper.invert=false",
+        "file:**/*.png.helper.role=ao",
+        "file:**/other.png.helper.role=metallic",
+        "file:**/*.png.helper.fills=[\"diffuse.a\"]",
+        "file:**/x.png.helper.fills=[\"rmaos.a\"]",
+    ]
+    .map(|s| parse_set(s).unwrap());
+    let ctx = ResolveCtx {
+        target: Target::Cs,
+        registry: &reg,
+        preset: "cs-quality",
+        user_config: None,
+        project_config: None,
+        overrides: &overrides,
+        accept: AcceptSuggestions::None,
+        allow: &allow,
+        files: &NO_FILE_SCOPES,
+        shaders: &NO_SHADERS,
+        mesh_alpha: &NO_MESH_ALPHA,
+        edge_evidence: &NO_EDGE_EVIDENCE,
+    };
+    let sel = |game: &str| helper_requested(&ctx, &input(game));
+    let fills = |s| FillTarget::parse(s).unwrap();
+    assert_eq!(
+        sel("textures/a/x.png"),
+        HelperSel {
+            role: Some(HelperRole::parse("ao").unwrap()),
+            fills: Some(vec![fills("rmaos.a")]),
+            read: Some(HelperRead::Luma),
+            invert: false,
+        }
+    );
+    assert_eq!(
+        sel("textures/a/y.png"),
+        HelperSel {
+            role: Some(HelperRole::parse("ao").unwrap()),
+            fills: Some(vec![fills("diffuse.a")]),
+            read: Some(HelperRead::B),
+            invert: true,
+        }
+    );
+    assert_eq!(
+        sel("textures/a/other.png").role,
+        Some(HelperRole::parse("metallic").unwrap())
+    );
+}

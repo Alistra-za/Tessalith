@@ -305,6 +305,7 @@ fn ranked_overrides<'a>(
     input: &InputFile,
     forms: &LazyForms<'a>,
 ) -> Vec<&'a SetOverride> {
+    visit!(RankedLists, 1);
     let rank = |o: &SetOverride| match o.scope {
         Scope::All => 0,
         Scope::Subtype(_) => 1,
@@ -362,14 +363,27 @@ pub fn subtype_requested(ctx: &ResolveCtx, input: &InputFile) -> bool {
 /// (`[files]`, then unscoped, file-glob and path `--set`; a sub-type scope is refused at parse time).
 fn selector_value<'a>(ctx: &ResolveCtx<'a>, input: &InputFile, field: &str) -> Option<&'a Value> {
     let forms = LazyForms::new();
-    ranked_overrides(ctx, input, &forms)
-        .into_iter()
+    let ranked = ranked_overrides(ctx, input, &forms);
+    selector_in(ctx, input, &forms, &ranked, field)
+}
+
+/// [`selector_value`] over the already ranked overrides of `input`.
+fn selector_in<'a>(
+    ctx: &ResolveCtx<'a>,
+    input: &InputFile,
+    forms: &LazyForms<'a>,
+    ranked: &[&'a SetOverride],
+    field: &str,
+) -> Option<&'a Value> {
+    ranked
+        .iter()
         .rev()
+        .copied()
         .filter(|o| o.field == field)
         .find(|o| match &o.scope {
             Scope::All => true,
             Scope::File(g) => glob_match_input(g, input),
-            Scope::Path(k) => path_matches(ctx, &forms, input, k),
+            Scope::Path(k) => path_matches(ctx, forms, input, k),
             Scope::Subtype(_) | Scope::Set(_) => false,
         })
         .map(|o| &o.value)
@@ -378,7 +392,9 @@ fn selector_value<'a>(ctx: &ResolveCtx<'a>, input: &InputFile, field: &str) -> O
 /// Note DY: what the `helper.*` selectors hand-set for `input`, each field as [`selector_value`] reads its key.
 pub fn helper_requested(ctx: &ResolveCtx, input: &InputFile) -> crate::helper::HelperSel {
     use crate::helper::*;
-    let v = |field| selector_value(ctx, input, field);
+    let forms = LazyForms::new();
+    let ranked = ranked_overrides(ctx, input, &forms);
+    let v = |field| selector_in(ctx, input, &forms, &ranked, field);
     HelperSel {
         role: v(ROLE_FIELD)
             .and_then(Value::as_str)
@@ -952,7 +968,7 @@ fn layered_profile_with(
         }
     }
     let own_scope = |o: &SetOverride| matches!(o.scope, Scope::File(_) | Scope::Path(_));
-    let overrides: Vec<&SetOverride> = ranked_overrides(ctx, f.input, &forms)
+    let overrides: Vec<&SetOverride> = ranked
         .into_iter()
         .filter(|o| o.field != "subtype" && !crate::overrides::is_selector(&o.field))
         .collect();
