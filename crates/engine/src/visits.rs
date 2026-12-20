@@ -46,7 +46,7 @@ pub enum Row {
     CacheDiskGets,
     /// `policy::ranked_overrides`: ranked override lists built.
     RankedLists,
-    /// `policy::glob_match_input`: lookups in the compiled-glob cache.
+    /// `policy::glob_match_input`: hashes of the compiled-glob cache's map, one per operation (`CountingHasher`).
     GlobProbes,
 }
 
@@ -81,4 +81,18 @@ pub fn total(row: Row) -> u64 {
 pub fn reset() {
     HERE.with(|c| c.iter().for_each(|x| x.set(0)));
     ALL.iter().for_each(|x| x.store(0, Ordering::Relaxed));
+}
+
+/// A hasher that counts each finished hash as a [`Row::GlobProbes`] visit: a hash map hashes its key once per operation.
+#[derive(Default)]
+pub struct CountingHasher(std::collections::hash_map::DefaultHasher);
+
+impl std::hash::Hasher for CountingHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+    fn finish(&self) -> u64 {
+        add(Row::GlobProbes, 1);
+        self.0.finish()
+    }
 }

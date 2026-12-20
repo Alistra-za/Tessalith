@@ -150,10 +150,15 @@ pub fn takes_green(st: Subtype) -> bool {
 /// input-relative path. A glob without '/' also matches the file name alone, so `file:*.png` and
 /// `file:wood01.png` work in any folder.
 fn glob_match_input(glob: &str, input: &InputFile) -> bool {
+    // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
+    #[cfg(feature = "test-hooks")]
+    type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
+    #[cfg(not(feature = "test-hooks"))]
+    type GlobHasher = std::collections::hash_map::RandomState;
     thread_local! {
         // shortcut: never evicted; globs come from presets, configs and --set (dozens), so bound it if they ever come
         // from data.
-        static GLOBS: std::cell::RefCell<std::collections::HashMap<String, Option<globset::GlobMatcher>>> =
+        static GLOBS: std::cell::RefCell<std::collections::HashMap<String, Option<globset::GlobMatcher>, GlobHasher>> =
             Default::default();
     }
     /// An input's folded paths, keyed by the `rel` and `game_path` they were folded from.
@@ -199,11 +204,9 @@ fn glob_match_input(glob: &str, input: &InputFile) -> bool {
             })
         };
         GLOBS.with_borrow_mut(|c| {
-            visit!(GlobProbes, 1);
             if let Some(m) = c.get(glob) {
                 return test(m);
             }
-            visit!(GlobProbes, 1);
             test(
                 c.entry(glob.to_owned())
                     .or_insert_with(|| compile_glob(glob).ok()),
