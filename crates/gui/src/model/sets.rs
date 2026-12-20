@@ -1646,7 +1646,6 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     if let Some(d) = m.sets_doc.as_ref() {
         super::set_groups::pull_groups(&mut views, &d.groups());
     }
-    // Entry data: created flag, settings, missing members, borrowed slots.
     let own_slots: Vec<(String, BTreeMap<SlotKind, SlotFill>)> = views
         .iter()
         .map(|v| (v.id.clone(), v.slots.clone()))
@@ -1665,7 +1664,6 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
         }
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
-    // PBR, derived match, prefix.
     for v in &mut views {
         finish_view(m, v);
     }
@@ -1677,7 +1675,6 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     // Review E1: after `finish_view` (`exports_json` reads `json`) and the short names (a link names its source's).
     link_slots(m, &mut views);
     finish_empty(&mut views);
-    // Ownership marks.
     let owners = owners(&views);
     for v in &mut views {
         v.owns = owns_of(v, &owners);

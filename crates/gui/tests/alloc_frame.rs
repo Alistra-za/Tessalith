@@ -1618,7 +1618,7 @@ fn a_cold_set_view_rebuild_joins_entries_through_an_index() {
 const COLD_VIEWS_CALLS: u64 = 151_000;
 
 /// H18 (Note PM1): a plan that lands over a selection of 500 sets keeps or drops each selected set without searching the
-/// plan's sets for it. (125,250 sets visited by `has_card` before.)
+/// plan's sets for it. (125,251 sets visited by `has_card` before: 500 * 501 / 2 and the active set's own check.)
 #[test]
 fn a_landing_prunes_a_set_selection_without_searching_the_sets_per_key() {
     use sdc_gui::model::{hot_calls, Hot};

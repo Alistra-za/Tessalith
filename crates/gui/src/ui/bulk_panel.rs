@@ -63,9 +63,10 @@ fn undecided_card(
         format!("What kind are these {n} textures?")
     });
     let id = ui.scope_id().with("bulk-undecided-type");
-    // The pick belongs to this set of textures and to a type every one of them is offered: another selection, a
-    // changed target or a changed grass context shows no pick (and Apply stays off) rather than a stale one.
-    // The stored pick is kept only while it names a type; a frame with none stores no key list.
+    // The pick belongs to this folder, this set of textures and a type every one of them is offered (offered;
+    // complex_grass depends on the texture): another folder, selection, target or grass context shows no pick and
+    // leaves Apply off. It is compared in place, and a frame with no pick stores no key list, so a stable frame copies
+    // none.
     let mut chosen: Option<Subtype> = ui
         .data_mut(|d| {
             let (epoch, ks, st) = d.get_temp_mut_or_default::<Pick>(id);
