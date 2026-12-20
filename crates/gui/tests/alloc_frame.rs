@@ -976,11 +976,18 @@ fn a_settled_textures_frame_makes_no_pass_over_the_items() {
     for _ in 0..5 {
         h.step();
     }
-    let per_frame = (sdc_gui::model::item_scans() - before) / 5;
-    eprintln!("settled Textures frame over {REVIEW_ROWS}+ items: {per_frame} items scanned");
+    let scanned = sdc_gui::model::item_scans() - before;
+    eprintln!("5 settled Textures frames over {REVIEW_ROWS}+ items: {scanned} items scanned");
     assert_eq!(
-        per_frame, TEXTURES_FRAME_SCANS,
-        "a settled Textures frame scanned items"
+        scanned, TEXTURES_FRAME_SCANS,
+        "settled Textures frames scanned items"
+    );
+    // The flag is a plain field, so a pass over it is not counted: the column must not count it itself, nor ask for
+    // the count that scans.
+    let column = include_str!("../src/ui/columns.rs");
+    assert!(
+        !column.contains("changed_on_disk).count()") && !column.contains(".undecided()"),
+        "ui/columns.rs counts the items itself"
     );
 }
 
