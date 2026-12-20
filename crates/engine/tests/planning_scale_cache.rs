@@ -34,8 +34,8 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
     let reporter = Reporter::new(Arc::new(VecSink::default()), "t");
     let n = FILES as u64;
 
-    // Cold: every file misses memory and the empty disk store at admission. The worker looks again in memory (another
-    // worker may have stored it since), not on disk.
+    // Cold: every file misses memory and the empty disk store at admission, and its worker looks again (another worker
+    // or session may have stored it since).
     visits::reset();
     let cold = session
         .plan(request(tmp.path()), &reporter, &CancelToken::default())
@@ -51,7 +51,11 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
         2 * n,
         "memory probes, cold"
     );
-    assert_eq!(visits::total(Row::CacheDiskGets), n, "disk probes, cold");
+    assert_eq!(
+        visits::total(Row::CacheDiskGets),
+        2 * n,
+        "disk probes, cold"
+    );
     // One split to read the hints at admission and one in the pass after it, not a third in the worker.
     assert_eq!(visits::total(Row::MemberSplits), 2 * n, "name splits, cold");
 
@@ -80,8 +84,8 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
     assert!(edited.peak_admitted_bytes > 0);
     assert_eq!(
         visits::total(Row::CacheDiskGets),
-        1,
-        "only the changed file reaches the disk store"
+        2,
+        "only the changed file reaches the disk store, at dispatch and again in its worker"
     );
     assert_eq!(
         visits::total(Row::CacheProbes),

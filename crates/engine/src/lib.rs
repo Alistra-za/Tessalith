@@ -71,3 +71,6 @@ mod test_support;
 pub mod validate;
 #[doc(hidden)]
 pub mod visits;
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub mod worker_boundary;

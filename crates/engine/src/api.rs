@@ -3257,43 +3257,43 @@ impl Engine {
                 };
                 enter(Stage::Load);
                 // `source`, `hints`, `hit` and `split` come from the spawner: one stat, one hint lookup, one cache read
-                // and one name split per file. A spawner miss is looked up in memory again here: a worker that ran
-                // meanwhile may have stored this file, and the bytes admitted for it are then released without a load.
-                let (a, info) = match hit
-                    .or_else(|| source.and_then(|s| cache.file_in_memory(&f.path, s, hints)))
-                {
-                    Some(hit) => {
-                        drop(admitted);
-                        hit
-                    }
-                    None => {
-                        let (img, info, meta) = {
-                            let _span = profile::span(Timing::PlanLoad);
-                            load_image_meta(&f.path)?
-                        };
-                        cache.count_loads(1);
-                        enter(Stage::Analyse);
-                        let _span = profile::span(Timing::PlanAnalyse);
-                        let mut a = analyse_with(&img, &info, hints);
-                        a.dds_dxgi = meta.dds_dxgi;
-                        a.dds_cube = meta.dds_cube;
-                        a.exr_stored = meta.exr_stored.map(Into::into);
-                        if let Some(s) = source {
-                            cache.put_file(
-                                &f.path,
-                                s,
-                                hints,
-                                a.clone(),
-                                info,
-                                cache.make_thumb(&img, &info),
-                            );
+                // and one name split per file. A spawner miss reads the cache again (memory, then disk): another worker
+                // or session may have stored this file while it waited for admission, and the bytes admitted for it are
+                // then released without a load.
+                let (a, info) =
+                    match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
+                        Some(hit) => {
+                            drop(admitted);
+                            hit
                         }
-                        drop(_span);
-                        drop(img);
-                        drop(admitted);
-                        (a, info)
-                    }
-                };
+                        None => {
+                            let (img, info, meta) = {
+                                let _span = profile::span(Timing::PlanLoad);
+                                load_image_meta(&f.path)?
+                            };
+                            cache.count_loads(1);
+                            enter(Stage::Analyse);
+                            let _span = profile::span(Timing::PlanAnalyse);
+                            let mut a = analyse_with(&img, &info, hints);
+                            a.dds_dxgi = meta.dds_dxgi;
+                            a.dds_cube = meta.dds_cube;
+                            a.exr_stored = meta.exr_stored.map(Into::into);
+                            if let Some(s) = source {
+                                cache.put_file(
+                                    &f.path,
+                                    s,
+                                    hints,
+                                    a.clone(),
+                                    info,
+                                    cache.make_thumb(&img, &info),
+                                );
+                            }
+                            drop(_span);
+                            drop(img);
+                            drop(admitted);
+                            (a, info)
+                        }
+                    };
                 enter(Stage::Resolve);
                 let facts = FileFacts {
                     input: f,
@@ -3349,6 +3349,8 @@ impl Engine {
                     budget.acquire(est);
                 }
                 let admitted = Admitted(&budget, est);
+                #[cfg(feature = "test-hooks")]
+                crate::worker_boundary::run(cache, path, source, hints, cancel);
                 let resolve_one = &resolve_one;
                 let progress = &progress;
                 scope.spawn(move |_| {
