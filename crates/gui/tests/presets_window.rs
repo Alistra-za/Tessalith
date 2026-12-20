@@ -1,5 +1,5 @@
 //! Note AM: the preset creator, a centre tab since Note FB7 (kittest). No presets folder: nothing can be written.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;

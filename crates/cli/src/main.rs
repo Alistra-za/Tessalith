@@ -9,6 +9,23 @@ macro_rules! err {
     }};
 }
 
+/// `println!` to stdout that ignores write errors: a reader that closes the pipe early (`| head -n1`) is not a
+/// crash (audit REPORT #1, Note BC).
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+
+/// [`out!`] without the newline (`print!`).
+macro_rules! out_raw {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stdout().lock(), $($t)*);
+    }};
+}
+
 mod args;
 mod bsa;
 mod cancel;
@@ -100,7 +117,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     // Before planning, so a Ctrl-C during a long scan is not lost. A failed install is not fatal, but it is
     // reported: without the handler Ctrl-C ends the process at once, as for any console program.
     let cancel = CancelToken::default();
-    if let Err(e) = cancel::install(cancel.clone()) {
+    if let Err(e) = cancel::install(cancel.clone(), cancel::CONVERT_NOTE) {
         err!(
             "warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );

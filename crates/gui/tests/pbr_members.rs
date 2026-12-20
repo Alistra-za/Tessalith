@@ -1,5 +1,5 @@
 //! M3b polish Task 2: a set's inferred members follow its diffuse to PBR types, and PBR types lead the dropdown.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
@@ -8,7 +8,7 @@ use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::{accept_drop, session};
 
 const DIFFUSE: &str = "m/rock01.png";
@@ -45,13 +45,6 @@ fn fixture(dir: &Path) -> AppModel {
     m.open_folder(dir.to_path_buf());
     idle(&mut m);
     m
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn subtype(m: &AppModel, key: &str) -> Option<serde_json::Value> {

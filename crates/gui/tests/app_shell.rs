@@ -4394,6 +4394,62 @@ fn a_recovery_report_outlives_the_next_job() {
     assert_eq!(logged(&h), 1, "still once");
 }
 
+/// Ruling C12: the kept recovery report's own x ends it: it leaves Create and no longer holds a close.
+#[test]
+fn the_kept_recovery_reports_x_dismisses_it() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::{Job, PageTab};
+    use sdc_gui::ui::archives::DISMISS_REPORT_NAME;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_create(&mut h, &d.path().join("create"), true);
+    archive_open(&mut h, small_archive(d.path()));
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    h.run_steps(1);
+    release.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(a.archives.job, Job::Created { .. })
+    });
+    {
+        let a = &mut h.state_mut().archives;
+        a.extract_dest = Some(d.path().join("extracted"));
+        let scope = a.extract_scope().expect("a shown file");
+        a.request_extract(scope);
+    }
+    step_until(&mut h, "the extract", |a| {
+        matches!(a.archives.job, Job::Extracted { .. })
+    });
+    h.run_steps(1);
+    close_event(&mut h);
+    h.run_steps(2);
+    assert_eq!(h.state().archives.tab, PageTab::Create);
+    assert!(
+        h.state().archives.kept_report_apart().is_some(),
+        "premise: the report is kept apart from the result band"
+    );
+    support::widget(&h, Role::Button, DISMISS_REPORT_NAME).click();
+    h.run_steps(2);
+    assert_eq!(
+        h.state().archives.kept_report_apart(),
+        None,
+        "the x took the click"
+    );
+    assert!(
+        h.query_all_by_label_contains("Run the same create again to finish.")
+            .next()
+            .is_none(),
+        "the report left Create"
+    );
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "a dismissed report holds no close"
+    );
+}
+
 /// Ruling C12: an open Pack dialog waits under a recovery report that a Stop and close brought up, so the report is on
 /// top and its controls take clicks; Pack comes back, as it was, once the report is dismissed.
 #[test]

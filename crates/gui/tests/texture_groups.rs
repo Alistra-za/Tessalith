@@ -1,5 +1,5 @@
 //! The texture panel's group list and their open state (texture-panel-compact plan, Task 1).
-mod support;
+use crate::support;
 
 use eframe::egui::{self, accesskit::Role, Key};
 use egui_kittest::kittest::{NodeT as _, Queryable};

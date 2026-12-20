@@ -1,5 +1,5 @@
 //! Layout v2 Task 1.2: the Problems list in the model.
-mod support;
+use crate::support;
 use engine::codes::{Code, Warning};
 use engine::config::Subtype;
 use sdc_gui::model::bottom::{filtered, problems, problems_builds, At, Level, ProblemsFilter};

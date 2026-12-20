@@ -513,16 +513,7 @@ fn resample_core_sums<const N: usize, const SUMS: bool>(
             *o = acc.map(|v| v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32);
         }
     };
-    match profile::capture() {
-        None => rows.for_each(horizontal),
-        Some(cap) => {
-            let _join = profile::span(Timing::RowJoin);
-            rows.for_each(|row| {
-                let _row = cap.span(Timing::FilterRows);
-                horizontal(row);
-            });
-        }
-    }
+    profile::for_each_row(rows, Timing::FilterRows, horizontal);
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
     let rows = out.px.par_chunks_mut(dw).zip(ty.par_iter());
     let vertical = |(row, taps): (&mut [[f32; 4]], &Vec<(u32, f64)>)| {
@@ -549,16 +540,7 @@ fn resample_core_sums<const N: usize, const SUMS: bool>(
             };
         }
     };
-    match profile::capture() {
-        None => rows.for_each(vertical),
-        Some(cap) => {
-            let _join = profile::span(Timing::RowJoin);
-            rows.for_each(|row| {
-                let _row = cap.span(Timing::FilterRows);
-                vertical(row);
-            });
-        }
-    }
+    profile::for_each_row(rows, Timing::FilterRows, vertical);
     out
 }
 

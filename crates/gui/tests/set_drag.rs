@@ -1,10 +1,9 @@
 //! Notes JW1 to JW7: set cards and dragging (owner additions A4 to A9).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::sets::{
     set_views, slot_shown, BorrowOccupant, DropChoice, DropOutcome, SetView, SlotCommand, SlotFill,
     SlotKind, SlotShown,
@@ -14,6 +13,7 @@ use sdc_gui::ui::sets_column::{Pending, DEFAULT_HINT, DEFAULT_HOVER, DEFAULT_SUF
 use sdc_gui::ui::State;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
@@ -2081,34 +2081,9 @@ const AO: &str = "a/rock_ao.png";
 const A: &str = "a/rock";
 const B: &str = "b/stone";
 
-/// `textures/<f>` for each of `files` (a colour ramp for a name with no `_`, a grey ramp otherwise), `toml` as the
-/// `sdc.toml`, opened as the app opens a folder.
-fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
-    let root = dir.join("textures");
-    for f in files {
-        let p = root.join(f);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        if p.file_stem().unwrap().to_string_lossy().contains('_') {
-            ImageBuffer::from_fn(64, 64, |x, y| Luma([(x * 3 + y) as u8]))
-                .save(p)
-                .unwrap();
-        } else {
-            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-                .save(p)
-                .unwrap();
-        }
-    }
-    if !toml.is_empty() {
-        std::fs::write(root.join("sdc.toml"), toml).unwrap();
-    }
-    let mut m = opened_as_the_app(root, dir.join("export"));
-    idle(&mut m);
-    m
-}
-
 /// Task 1's fixture: set `a` (rock, rock_ao) and set `b` (stone, stone_roughness).
 fn ab(dir: &Path) -> AppModel {
-    fixture(
+    support::textures_fixture(
         dir,
         &["a/rock.png", AO, "b/stone.png", "b/stone_roughness.png"],
         "",
@@ -2149,10 +2124,6 @@ fn harness_observing(m: AppModel, after_draw: impl Fn(&egui::Context) + 'static)
         s.interaction.show_tooltips_only_when_still = false;
     });
     h
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
 }
 
 fn choice(item: &str, set: &str, from: &str) -> Pending {

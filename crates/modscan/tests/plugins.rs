@@ -76,6 +76,36 @@ fn plugin_files_take_the_highest_priority_origin() {
     assert!(!f.contains_key("readme.txt") && !f.contains_key("deep.esp"));
 }
 
+/// A deploy tool may link plugins into a mod folder: the link counts like the file it points to (loose NIFs do);
+/// a link to a folder and a broken link do not (Note IW).
+#[test]
+fn a_symlinked_plugin_in_a_loose_origin_is_found() {
+    let d = instance_fixture("+A\n");
+    let r = d.path();
+    put(r, "Real/X.esp", b"x");
+    fs::create_dir(r.join("Real/Dir")).unwrap();
+    let a = r.join("mods/A");
+    if !common::symlink(&r.join("Real/X.esp"), &a.join("X.esp"), false) {
+        return;
+    }
+    assert!(common::symlink(
+        &r.join("Real/Dir"),
+        &a.join("dir.esp"),
+        true
+    ));
+    assert!(common::symlink(
+        &r.join("Real/gone"),
+        &a.join("gone.esp"),
+        false
+    ));
+    let inst = Instance::load(r, None).unwrap();
+    let (loose, _) = loose_origins(&inst).unwrap();
+    let f = plugin_files(&loose);
+    assert_eq!(fs::read(&f["x.esp"].0).unwrap(), b"x");
+    assert_eq!(f["x.esp"].0, a.join("X.esp"), "the link path is kept");
+    assert!(!f.contains_key("dir.esp") && !f.contains_key("gone.esp"));
+}
+
 /// Full plugins count their own `LL`; light ones their own `LLL` in FE space (ruling R2).
 #[test]
 fn prefixes_count_full_and_light_separately() {

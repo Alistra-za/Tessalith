@@ -1,5 +1,5 @@
 //! Task 8 (item 15): the error heatmap is made off the UI thread, keyed by (result, mip, channel, full scale).
-mod support;
+use crate::support;
 use engine::config::Format;
 use engine::image::Rgba32F;
 use engine::session::{PreviewResult, SourcePreview};

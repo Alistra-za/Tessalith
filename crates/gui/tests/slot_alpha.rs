@@ -1,6 +1,6 @@
 //! Note JI5: the diffuse slot row's alpha type is a dropdown (the texture panel's alpha meanings) with a Confirm
 //! button while the type is only the engine's proposal; the Opaque checkbox is gone.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

@@ -145,51 +145,37 @@ fn a_pbr_normal_is_offered_bc5_and_rg8_and_no_other_xy_format() {
     assert!(allowed_encodings(PbrNormal, Target::Vanilla).is_empty());
 }
 
-/// Note FM37: a Gray map is BC4 or R8, linear UNORM, under every target, grey source or not.
+/// Note FM37: a Gray map is BC4 or R8, linear UNORM, under every target.
 #[test]
 fn gray_allows_bc4_and_r8_only() {
-    use engine::policy::allowed_encodings_for;
     for t in [Target::Cs, Target::Vanilla] {
-        for grey in [false, true] {
-            let mut a = allowed_encodings_for(Subtype::Gray, t, grey);
-            a.sort_by_key(|(f, _)| f.id());
-            assert_eq!(
-                a,
-                vec![
-                    (Format::Bc4, ColorTag::Unorm),
-                    (Format::R8, ColorTag::Unorm)
-                ],
-                "{t:?} grey={grey}: {}",
-                pairs(&a)
-            );
-        }
+        let mut a = allowed_encodings(Subtype::Gray, t);
+        a.sort_by_key(|(f, _)| f.id());
+        assert_eq!(
+            a,
+            vec![
+                (Format::Bc4, ColorTag::Unorm),
+                (Format::R8, ColorTag::Unorm)
+            ],
+            "{t:?}: {}",
+            pairs(&a)
+        );
     }
 }
 
 /// CS's skin texture loader reads RGBA8, BGRA8, BC1, BC2, BC3 and BC7 only, so a `skin_wet` or `skin_rfaos` is offered
-/// nothing else; the grey flag no longer changes the answer for any sub-type.
+/// nothing else.
 #[test]
 fn skin_wet_allows_only_cs_loader_formats() {
-    use engine::policy::allowed_encodings_for;
     let ok = [Format::Bc1, Format::Bc3, Format::Bc7, Format::Rgba8];
     for st in [Subtype::SkinWet, Subtype::SkinRfaos] {
-        for grey in [false, true] {
-            let a = allowed_encodings_for(st, Target::Cs, grey);
-            assert!(!a.is_empty(), "{st:?}");
-            assert!(
-                a.iter().all(|(f, _)| ok.contains(f)),
-                "{st:?}: {}",
-                pairs(&a)
-            );
-        }
-    }
-    for t in [Target::Cs, Target::Vanilla] {
-        for st in Subtype::ALL {
-            assert_eq!(
-                allowed_encodings_for(st, t, false),
-                allowed_encodings(st, t)
-            );
-        }
+        let a = allowed_encodings(st, Target::Cs);
+        assert!(!a.is_empty(), "{st:?}");
+        assert!(
+            a.iter().all(|(f, _)| ok.contains(f)),
+            "{st:?}: {}",
+            pairs(&a)
+        );
     }
 }
 

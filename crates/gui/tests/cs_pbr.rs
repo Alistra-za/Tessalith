@@ -1,6 +1,6 @@
 //! Community Shaders PBR blocks (design 2026-10-13): the template library, blocks in sdc-project.toml, the
 //! PGPatcher mapping, the statics rule and the EDID checks.
-mod support;
+use crate::support;
 use sdc_gui::model::cs_pbr::*;
 use serde_json::{json, Value as Json};
 use std::path::PathBuf;

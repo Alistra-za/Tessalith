@@ -1,22 +1,15 @@
 //! M6 Track F3a D2/D5: the bulk plan and the panel's rows share one rule.
-mod support;
+use crate::support;
 use sdc_gui::model::bulk::{bulk_fields, plan_bulk_edit, BulkField, BulkOp, Change, NO_SETTINGS};
 use sdc_gui::model::AppModel;
 use serde_json::json;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
 const ODD: &str = "landscape/odd.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
 const RAW: &str = "landscape/rock01_roughness.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 fn strings(k: &[&str]) -> Vec<String> {
     k.iter().map(|s| s.to_string()).collect()

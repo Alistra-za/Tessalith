@@ -1,6 +1,6 @@
 //! AG126: the header row never overlaps itself at any window width, and every control stays in the row. Layout v2 A4:
 //! one row, Export to ▾ · Save · Export at the right edge; the header is the same in the Meshes view (C7).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{by, NodeT as _, Queryable};
 use egui_kittest::Harness;

@@ -1,6 +1,6 @@
 //! Note FC9 (theme 9): one word per concept. A sweep over the main views: no stray word, the PGPatcher lock is a grey
 //! padlock with a caption, and a feature that is on but blocked says so.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

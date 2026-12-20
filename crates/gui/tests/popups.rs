@@ -1,6 +1,6 @@
 //! AG125: a popup that holds a filter box or a list stays open while it is used, and closes on a click outside, Esc
 //! or a pick.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{by, Queryable};
 use egui_kittest::Harness;

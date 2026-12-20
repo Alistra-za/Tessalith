@@ -1,20 +1,13 @@
 //! Chunk E final review (Note GW1): the GUI reads a set's detail tails by the engine's rule, so a rename preview and a
 //! helper's target name agree with the plan's outputs.
-mod support;
+use crate::support;
 use engine::shader::Shader;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::session;
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 /// `files` under `dir` (a normal for `_n` and `_detail*`, a grey ramp for exporter terms, a diffuse otherwise), opened.
 fn fixture(dir: &Path, files: &[&str]) -> AppModel {

@@ -1,6 +1,6 @@
 //! egui 0.37 behaviour the owner accepted, tested where Tessalith has the widget for it (owner rulings 3 to 5; the
 //! others are in `set_order`, `problems_accept` and `popups`).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;

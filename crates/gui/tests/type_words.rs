@@ -1,11 +1,12 @@
 //! Texture type words: the table's labels and descriptions, and where the card and the pills show them.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::{Answer, AppModel};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 fn harness(model: AppModel) -> Harness<'static, AppModel> {
@@ -38,10 +39,6 @@ fn waiting_folder(dir: &Path) -> AppModel {
         .save(c.join("rock_bump.png"))
         .unwrap();
     opened_as_the_app(dir.join("textures"), dir.join("export"))
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
 }
 
 fn entry_below<'a, S>(

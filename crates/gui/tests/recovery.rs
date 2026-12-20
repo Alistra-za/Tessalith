@@ -1,7 +1,7 @@
 //! Note FB5 (owner amendment E): a crash's `.recovery` file restores itself on the next open, as an unsaved change
 //! with one Undo step and a toast. Only a user's save deletes the file. No banner, except beside a document that
 //! is read-only. Every folder here is a temp dir.
-mod support;
+use crate::support;
 use sdc_gui::crash_log::recovery_path;
 use sdc_gui::model::messages::ToastAction;
 use sdc_gui::model::AppModel;

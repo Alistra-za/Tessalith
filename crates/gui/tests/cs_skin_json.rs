@@ -1,6 +1,6 @@
 //! Task 4b: the Advanced skin `_wet` and `_detail_n` fill slots 9 and 10, which the cards, locks and borrows know but no
 //! game-facing writer (PGPatcher `slotN`, TXST, NIF) ever sees.
-mod support;
+use crate::support;
 use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -12,6 +12,7 @@ use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::session;
 
 #[test]
@@ -142,13 +143,6 @@ fn view(m: &AppModel, id: &str) -> SetView {
         .into_iter()
         .find(|v| v.id == id)
         .unwrap_or_else(|| panic!("no set {id}"))
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 #[test]

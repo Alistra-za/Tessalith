@@ -1,7 +1,7 @@
 //! Fast re-plan (R2 §5): an edit to a `[files]` key shows a partial plan of the sets it reaches at once; the full
 //! plan lands behind it and always wins. `hold_plan_results` parks the plan messages so each test delivers them in
 //! the order it wants.
-mod support;
+use crate::support;
 use engine::config::{AlphaPolicy, GreenConvention, Subtype};
 use sdc_gui::model::bottom::{problems, problems_builds, At, Level};
 use sdc_gui::model::bulk::MenuAction;
@@ -1232,8 +1232,8 @@ fn subtype_edit_on_the_fast_path_clears_an_invalid_format() {
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});
     m.hold_plan_results = false;
-    let normal = engine::policy::allowed_encodings_for(Subtype::Normal, m.target, false);
-    let pair = engine::policy::allowed_encodings_for(Subtype::Diffuse, m.target, false)
+    let normal = engine::policy::allowed_encodings(Subtype::Normal, m.target);
+    let pair = engine::policy::allowed_encodings(Subtype::Diffuse, m.target)
         .into_iter()
         .find(|p| !normal.contains(p))
         .expect("a diffuse encoding a normal map does not allow");

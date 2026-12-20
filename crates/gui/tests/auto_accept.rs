@@ -1,7 +1,7 @@
 //! Note FC1: the GUI's automatic decisions (High suggestions, mesh-vote sub-types, mesh-alpha verdicts) are written
 //! into the project as plain values, each recording a baseline value with one Problems row; a missing preset blocks
 //! the export with a row.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use engine::config::{AlphaPolicy, Subtype, Target};

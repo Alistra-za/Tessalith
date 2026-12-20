@@ -1,5 +1,5 @@
 //! The coat settings sit under the Multilayer checkbox (DECISIONS AJ1-AJ6) and every colour key has the colour field.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

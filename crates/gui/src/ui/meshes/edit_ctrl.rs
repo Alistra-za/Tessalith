@@ -172,7 +172,7 @@ fn chain(
             ui.add(egui::Label::new(egui::RichText::new(text).color(AMBER)).wrap());
             if ui.button("Split alpha").clicked() {
                 let at = anchor_shape(&e.model, shape.block);
-                act.push = Some((vec![Op::SplitAlpha { at }], None));
+                act.push(vec![Op::SplitAlpha { at }], None);
             }
         } else {
             let text = format!("Shared by {users} shapes: controller edits change all of them.");
@@ -259,7 +259,7 @@ fn row(
                 None,
             );
             if r.clicked() {
-                act.push = Some((vec![Op::RemoveController { at: at.clone() }], None));
+                act.push(vec![Op::RemoveController { at: at.clone() }], None);
             }
             r.on_disabled_hover_text("Driven by a clip: it cannot be removed.");
         },
@@ -297,7 +297,7 @@ fn row(
         );
         take_focus(ui, &r, Field::CtrlFlags);
         if pick != cycle {
-            act.push = Some((vec![bits(at, c.flags, 0x6, (pick as u32) << 1)], None));
+            act.push(vec![bits(at, c.flags, 0x6, (pick as u32) << 1)], None);
         }
     });
     for (label, what, mask) in [
@@ -313,10 +313,10 @@ fn row(
                 egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, sel, name.clone())
             });
             if r.changed() {
-                act.push = Some((
+                act.push(
                     vec![bits(at, c.flags, mask, if on { mask } else { 0 })],
                     None,
-                ));
+                );
             }
         });
     }
@@ -659,22 +659,31 @@ fn key_table(
                 }
                 ui.label("");
                 ui.end_row();
+                // Note IW: every change of this frame builds on the data the earlier ones left, so a value edit and a
+                // removal both survive; `removed` counts this frame's removals, which shift the rows below.
+                let mut removed = 0usize;
                 for k in 0..n {
                     let num = k + 1;
+                    let at_k = k - removed;
                     ui.label(num.to_string());
                     let (t, done) =
                         cell(ui, curve::time(keys, k), &format!("{title} key {num} time"));
                     act.flush |= done;
                     if let Some(t) = t {
-                        let mut d = keys.clone();
-                        curve::set_time(&mut d, k, t);
-                        next = Some((d, true));
+                        let mut d = evolved(&next, keys).clone();
+                        curve::set_time(&mut d, at_k, t);
+                        next = Some((d, removed == 0));
                     }
                     if nch == 3 {
-                        let (d, done) = swatch(ui, keys, k, &format!("{title} key {num} colour"));
+                        let (d, done) = swatch(
+                            ui,
+                            evolved(&next, keys),
+                            at_k,
+                            &format!("{title} key {num} colour"),
+                        );
                         act.flush |= done;
-                        if d.is_some() {
-                            next = d.map(|d| (d, true));
+                        if let Some(d) = d {
+                            next = Some((d, removed == 0));
                         }
                     }
                     for &p in &parts {
@@ -683,9 +692,9 @@ fn key_table(
                             let (v, done) = cell(ui, curve::get(keys, k, ch, p), &name);
                             act.flush |= done;
                             if let Some(v) = v {
-                                let mut d = keys.clone();
-                                curve::set(&mut d, k, ch, p, v);
-                                next = Some((d, true));
+                                let mut d = evolved(&next, keys).clone();
+                                curve::set(&mut d, at_k, ch, p, v);
+                                next = Some((d, removed == 0));
                             }
                         }
                     }
@@ -698,7 +707,8 @@ fn key_table(
                         None,
                     );
                     if r.clicked() {
-                        next = Some((without_key(keys, k), false));
+                        next = Some((without_key(evolved(&next, keys), at_k), false));
+                        removed += 1;
                     }
                     ui.end_row();
                 }
@@ -707,6 +717,11 @@ fn key_table(
     if let Some((d, merge)) = next {
         push_keys(act, e, c, at, clip, d, keys, merge);
     }
+}
+
+/// The key data with this frame's changes so far (`keys` when there are none).
+fn evolved<'a>(next: &'a Option<(KeyData, bool)>, keys: &'a KeyData) -> &'a KeyData {
+    next.as_ref().map_or(keys, |(d, _)| d)
 }
 
 /// `keys` without key `k`; the last key going leaves the empty group (`key_type: None`).
@@ -883,7 +898,7 @@ fn push_keys(
             }
         }
     }
-    act.push = Some((ops, merge.then_some(key)));
+    act.push(ops, merge.then_some(key));
 }
 
 /// Adds a controller to `prop` (D9). Shader: a class (Float | Colour) and variable picker; alpha: TestRef only.
@@ -1013,7 +1028,7 @@ fn add_row(
         } else {
             vec![add]
         };
-        act.push = Some((ops, None));
+        act.push(ops, None);
     }
     // AddController's validate_ops errors target the property.
     warnings(ui, e, &Target::Block { block: prop.block }, act);
@@ -1160,7 +1175,7 @@ fn variable(
             r.on_hover_text("Its clips follow the new variable.");
         }
         if pick != v {
-            act.push = Some((
+            act.push(
                 vec![Op::SetField {
                     at: at.clone(),
                     field: Field::Variable,
@@ -1168,7 +1183,7 @@ fn variable(
                     base: Value::U32(v),
                 }],
                 None,
-            ));
+            );
         }
     });
     warnings(

@@ -1,5 +1,5 @@
 //! Review E: Problems and Notes. Every code is a Problem or a Note once; a Note row says why it is fine.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

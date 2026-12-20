@@ -1,5 +1,5 @@
 //! Task 3 (item 3, AG3, AG17-AG20): the window and layout are remembered in gui.toml.
-mod support;
+use crate::support;
 use eframe::egui::{self, pos2, vec2, Rect};
 use sdc_gui::layout::{fit_window, initial_window, native_points, SaveDebounce, DEFAULT_SIZE};
 use sdc_gui::model::view::Channel;

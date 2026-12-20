@@ -1,6 +1,6 @@
 //! Note GI (XPMF Task 5, design X2-X9): the XPMF profile writer: file name, defaults from the set, text, the write
 //! guard, refusals and schema validation.
-mod support;
+use crate::support;
 use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::history::{record_key, sha256_of};

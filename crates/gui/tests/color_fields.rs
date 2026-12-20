@@ -1,5 +1,5 @@
 //! AG2: the shared colour field (swatch + hex) and its two sites, the TruePBR colours and the 3D background grey.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::viewport3d::{V3State, Viewport3d};

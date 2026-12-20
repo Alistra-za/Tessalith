@@ -1,6 +1,6 @@
 //! Sets menu: Copy JSON settings from one set to the selected sets (material values only, skips explained, one undo
 //! step).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
@@ -15,19 +15,13 @@ use sdc_gui::sets_doc::{SetEntry, SetsDoc};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01";
 const LEAF: &str = "landscape/leaf";
 const ODD: &str = "landscape/odd";
 const LEAF_FILE: &str = "landscape/leaf.png";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 /// Rock on plain `Pbr`, leaf decided as a PBR albedo and picked as plain `Pbr` (both PGPatcher JSON sets), and odd,
 /// which writes no PGPatcher JSON.

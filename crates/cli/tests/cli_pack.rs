@@ -110,7 +110,7 @@ fn packs_and_prints_summary() {
         .lines()
         .find(|l| l.starts_with(T0))
         .unwrap_or_else(|| panic!("no archive line: {out}"));
-    assert!(line.ends_with(" MiB  3 files"), "{line}");
+    assert_eq!(line, "X - Textures.bsa  14.9 KiB  3 files");
     assert!(out.lines().any(|l| l == "loose: 0 files"), "{out}");
     assert!(out.lines().any(|l| l.contains("packed ")), "{out}");
     let bsa = Bsa::open(&fx.out.join(T0)).unwrap();
@@ -133,11 +133,11 @@ fn max_size_flag_and_layout() {
     let (code, out, err) = fx.run("X", &["--max-size", CAP3]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(fx.names(), [T0, "X.bsa", "X1 - Textures.bsa", "X1.esp"]);
-    // 4 files of 100 KiB noise: 414 720 bytes = 0.4 MiB (bytes printed instead would not match)
+    // 4 files of 100 KiB noise: 409 928 bytes = 400.3 KiB (B12: not 0.4 MiB; bytes printed instead would not match)
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines[0], "X - Textures.bsa  0.4 MiB  4 files", "{out}");
-    assert_eq!(lines[1], "X.bsa  0.4 MiB  4 files", "{out}");
-    assert_eq!(lines[2], "X1 - Textures.bsa  0.4 MiB  4 files", "{out}");
+    assert_eq!(lines[0], "X - Textures.bsa  400.3 KiB  4 files", "{out}");
+    assert_eq!(lines[1], "X.bsa  400.3 KiB  4 files", "{out}");
+    assert_eq!(lines[2], "X1 - Textures.bsa  400.3 KiB  4 files", "{out}");
     assert!(lines.contains(&"wrote X1.esp"), "plugin line: {out}");
 
     let again = Fx::new("Mod");
@@ -280,6 +280,53 @@ fn nothing_to_pack_lists_reasons() {
         .unwrap_or_else(|| panic!("the file is not listed: {err}"));
     assert!(line.starts_with("  "), "{line}");
     assert!(line.contains("not ASCII"), "{line}");
+}
+
+/// B26 / Note IW4: a texture Pack could not store warns on stderr and the exit stays 0; a non-texture never does.
+#[test]
+fn a_file_pack_could_not_store_warns() {
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    fx.add("textures\\\u{e9}.dds", &noise(2_000, 2));
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("loose: 1 file"), "{out}");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    // Two unstorable textures beside a non-texture: one line, counting only the two.
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    fx.add("textures\\\u{e9}.dds", &noise(2_000, 2));
+    fx.add("textures\\\u{e8}.dds", &noise(2_000, 3));
+    fx.add(r"meshes\a.nif", &noise(2_000, 4));
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("loose: 3 files"), "{out}");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 2 files could not be stored and were left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    let fx = Fx::new("Mod");
+    fx.add(r"textures\a\b.dds", &noise(2_000, 1));
+    fx.add(r"meshes\a.nif", &noise(2_000, 2));
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("(not a .dds under textures\\)"), "{out}");
+    assert!(!err.contains("could not be stored"), "{err}");
 }
 
 #[test]

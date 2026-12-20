@@ -95,7 +95,13 @@ fn list_prints_the_header_and_every_file() {
         ),
         "{first}"
     );
-    assert!(first.ends_with(" MiB"), "{first}");
+    // B12: a small archive prints bytes or KiB, not `0.0 MiB`.
+    let size = std::fs::metadata(&a).unwrap().len();
+    assert!(
+        first.ends_with(&format!("  {}", vfs::fmt::human(size))),
+        "{first}"
+    );
+    assert!(first.ends_with("  458 B"), "{first}");
     let r = rows(&out);
     assert_eq!(r.len(), 3, "{out}");
     assert!(r.iter().all(|c| c.len() == 4), "{out}");
@@ -107,6 +113,17 @@ fn list_prints_the_header_and_every_file() {
     assert_eq!(r[0][0], "500");
     assert_eq!(r[0][2], "lz4");
     assert!(r[0][1].parse::<u64>().unwrap() < 500, "{out}");
+}
+
+/// B12 guard: from 1 MiB up the unit is MiB.
+#[test]
+fn list_header_says_mib_from_one_mib() {
+    let fx = Fx::new();
+    let a = fx.archive(&[rec(b"meshes", b"big.nif", &noise(1 << 21, 5), false)]);
+    let (code, out, err) = run(&["list", &s(&a)]);
+    assert_eq!(code, 0, "{err}");
+    let first = out.lines().next().unwrap();
+    assert!(first.ends_with("  2.0 MiB"), "{first}");
 }
 
 #[test]
@@ -193,7 +210,8 @@ fn extract_writes_the_files() {
     let out = fx.out();
     let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out)]);
     assert_eq!(code, 0, "{err}");
-    assert!(so.starts_with("extracted 3 files (0.0 MiB) to "), "{so}");
+    // B12: 12 + 300 + 70 bytes.
+    assert!(so.starts_with("extracted 3 files (382 B) to "), "{so}");
     assert!(so.contains(&s(&out)), "{so}");
     assert_eq!(
         std::fs::read(out.join("meshes").join("A.NIF")).unwrap(),
@@ -299,6 +317,24 @@ fn written(out: &Path) -> Vec<String> {
     v
 }
 
+/// A lone separator names no folder, even in an archive with a file at the root (Note IW1): exit 2, the argument as
+/// typed, nothing created.
+#[test]
+fn extract_folder_lone_separator_is_a_usage_error() {
+    let fx = Fx::new();
+    let a = fx.archive(&[
+        rec(b"", b"r.nif", b"root", false),
+        rec(b"meshes", b"a.nif", b"a", false),
+    ]);
+    for bad in ["/", r"\"] {
+        let out = fx.dir.path().join("out_sep");
+        let (code, so, err) = run(&["extract", &s(&a), "--out", &s(&out), "--folder", bad]);
+        assert_eq!(code, 2, "{bad:?}: {so}\n{err}");
+        assert!(err.contains(&format!("no files under {bad}")), "{err}");
+        assert!(!out.exists(), "the destination was created");
+    }
+}
+
 #[test]
 fn extract_folder_and_file_scopes() {
     let fx = Fx::new();
@@ -307,6 +343,19 @@ fn extract_folder_and_file_scopes() {
     let (code, _, err) = run(&["extract", &s(&a), "--out", &s(&out), "--folder", "MESHES"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(written(&out), ["meshes/A.NIF", "meshes/sub/b.nif"]);
+
+    // Note IW1: a trailing separator names the same folder.
+    let out_slash = fx.dir.path().join("out_slash");
+    let (code, _, err) = run(&[
+        "extract",
+        &s(&a),
+        "--out",
+        &s(&out_slash),
+        "--folder",
+        "MESHES/",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(written(&out_slash), ["meshes/A.NIF", "meshes/sub/b.nif"]);
 
     let out2 = fx.dir.path().join("out2");
     let (code, so, err) = run(&[
@@ -398,6 +447,80 @@ fn a_failed_write_of_the_listing_is_exit_3() {
         Some(3),
         "{}",
         String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+/// A stdout whose reader is already gone: every write fails with a broken pipe, with no timing involved.
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
+}
+
+/// A closed pipe is the reader going away, not a failed write: the listing stops quietly and the exit stays 0.
+#[test]
+fn a_listing_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let o = common::sdc()
+        .args(["bsa", "list", &s(&a)])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn an_extract_summary_into_a_closed_pipe_is_exit_0() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4)
+    );
+}
+
+#[test]
+fn a_failed_write_of_the_extract_summary_is_exit_3_and_keeps_the_not_written_rows() {
+    let fx = Fx::new();
+    let a = three(&fx);
+    let out = fx.out();
+    let mine = out.join("meshes").join("A.NIF");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, b"my own edit").unwrap();
+    // A read-only handle as stdout: every write to it fails.
+    let ro = std::fs::File::open(fx.put("ro.txt", b"x")).unwrap();
+    let o = common::sdc()
+        .args(["bsa", "extract", &s(&a), "--out", &s(&out)])
+        .stdout(ro)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("cannot write the summary"), "{err}");
+    assert!(err.contains("Not written (1):"), "{err}");
+    assert_eq!(std::fs::read(&mine).unwrap(), b"my own edit");
+    assert_eq!(
+        std::fs::read(out.join("textures").join("a.dds")).unwrap(),
+        noise(70, 4),
+        "the files are written before the summary"
     );
 }
 
@@ -588,6 +711,39 @@ fn create_splits_and_writes_plugins() {
     assert!(fx.out().join("X1.esp").is_file());
 }
 
+/// Note IW3: a decimal and the 2 GiB limit are accepted; a bad value names itself and exits 2.
+#[test]
+fn max_size_takes_decimals_and_two_gib() {
+    for size in ["1.5G", "2G"] {
+        let fx = Fx::new();
+        let (input, _) = mod_input(&fx);
+        let (code, so, err) = run(&[
+            "create",
+            &s(&input),
+            "--name",
+            "X",
+            "--out",
+            &s(&fx.out()),
+            "--max-size",
+            size,
+        ]);
+        assert_eq!(code, 0, "{size}: {so}\n{err}");
+        assert!(fx.out().join("X.bsa").is_file(), "{size}");
+    }
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, _, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--max-size",
+        "2.5G",
+    ]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("\"2.5G\" is over the 2 GiB limit"), "{err}");
+}
+
 #[test]
 fn the_suggested_max_size_fits() {
     let fx = Fx::new();
@@ -756,6 +912,32 @@ fn a_foreign_archive_is_exit_2_and_untouched() {
         "run again with --overwrite to replace or remove them"
     );
     assert_eq!(std::fs::read(&theirs).unwrap(), bytes);
+}
+
+/// B9: the foreign file's time reads like the GUI's, not as seconds since the epoch.
+#[test]
+fn a_foreign_archive_shows_its_time_as_local_date_and_minute() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::create_dir(fx.out()).unwrap();
+    let theirs = fx.out().join("MyMod.bsa");
+    std::fs::write(&theirs, b"someone else's archive").unwrap();
+    // 2001-09-09 01:46:40 UTC: the date shifts with the zone, so the expected text comes from the shared helper.
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(&theirs)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    let want = sdc_gui::model::archives::local_date_time(when).unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(
+        err.contains(&format!(" B, {want}, not written by")),
+        "{err}"
+    );
+    assert!(!err.contains("since Unix epoch"), "{err}");
 }
 
 #[test]
@@ -1031,6 +1213,95 @@ fn create_exclude_leaves_files_loose() {
     assert!(listed
         .iter()
         .all(|n| !n.ends_with(".pex") && !n.ends_with(".fuz")));
+}
+
+/// B26 / Note IW4: a file Create could not store warns on stderr and the exit stays 0; an excluded or at-root file never does.
+#[test]
+fn create_warns_about_a_file_it_could_not_store() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::write(input.join("scripts").join("caf\u{e9}.pex"), b"pex").unwrap();
+    let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("loose: 2 files\n"), "{so}");
+    assert!(
+        so.contains("  scripts\\caf\u{e9}.pex (not ASCII)\n"),
+        "{so}"
+    );
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 1 file could not be stored and was left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    // Two unstorable files and an exclusion: one line, counting only the two.
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    for n in ["a", "b"] {
+        std::fs::write(input.join("scripts").join(format!("{n}\u{e9}.pex")), b"pex").unwrap();
+    }
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        r"sound\voice\**",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("(excluded)"), "{so}");
+    let warnings: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains("could not be stored"))
+        .collect();
+    assert_eq!(
+        warnings,
+        ["sdc: warning: 2 files could not be stored and were left loose (see the loose: list)"],
+        "{err}"
+    );
+
+    // Only an excluded file (no at-root file) left loose: no warning.
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    std::fs::remove_file(input.join("readme.txt")).unwrap();
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "*.pex",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("(excluded)"), "{so}");
+    assert!(!err.contains("could not be stored"), "{err}");
+}
+
+/// Note IW1: `--exclude scripts/` is the folder `scripts\**`.
+#[test]
+fn create_exclude_with_a_trailing_separator_names_the_folder() {
+    let fx = Fx::new();
+    let (input, _) = mod_input(&fx);
+    let (code, so, err) = run(&[
+        "create",
+        &s(&input),
+        "--out",
+        &s(&fx.out()),
+        "--exclude",
+        "scripts/",
+    ]);
+    assert_eq!(code, 0, "{so}\n{err}");
+    assert!(so.contains("loose:"), "{so}");
+    assert!(so.contains(r"  scripts\thing.pex (excluded)"), "{so}");
+    let listed = names_listed(&fx.out().join("MyMod.bsa"));
+    assert!(
+        listed.iter().all(|n| !n.starts_with("scripts")),
+        "{listed:?}"
+    );
 }
 
 /// A folder shaped like the `archives` driver fixture's `pack\mixed`: files in `textures`, `source` and four other

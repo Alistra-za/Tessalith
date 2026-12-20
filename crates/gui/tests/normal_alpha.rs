@@ -1,5 +1,5 @@
 //! Note JS (N-17, N-18, N-19, N-10): a normal's alpha follows where it is used.
-mod support;
+use crate::support;
 use engine::config::{AlphaPolicy, Subtype};
 use engine::shader::Shader;
 use image::{ImageBuffer, Luma, Rgb, Rgba};

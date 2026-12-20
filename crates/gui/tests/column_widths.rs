@@ -1,5 +1,5 @@
 //! The Textures view's resizable columns keep their minimum width, and a divider drag stops at it.
-mod support;
+use crate::support;
 use eframe::egui::{self, Event, Modifiers, PointerButton};
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;

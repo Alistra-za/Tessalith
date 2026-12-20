@@ -20,7 +20,7 @@ fn pickers_never_offer_complex_grass() {
     assert_eq!(*heading, "Packed and data");
 }
 
-mod support;
+use crate::support;
 use std::time::Duration;
 
 /// A `w` x `2w` grass PNG (as the engine tests' `grass`): top colour with cutout dots, bottom unit normals, alpha 12.
@@ -66,7 +66,7 @@ fn gras_db(dir: &std::path::Path, tex: &str) -> std::path::PathBuf {
     let scan = nif::scan::NifScan {
         bsver: 100,
         le_mesh: false,
-        shapes: vec![lighting_shape(3, &[tex])],
+        shapes: vec![support::lighting_shape(3, "Grass", &[tex])],
         problems: vec![],
         index3d: Default::default(),
     };
@@ -99,54 +99,6 @@ fn gras_db(dir: &std::path::Path, tex: &str) -> std::path::PathBuf {
     )
     .unwrap();
     p
-}
-
-/// `set_preview_model.rs`'s lighting shape (block `block`, slots `slots`), copied: test binaries cannot share it.
-fn lighting_shape(block: u32, slots: &[&str]) -> nif::scan::ShapeRow {
-    use nif::props::{Lighting, LightingParams, LightingTrailer};
-    use nif::shape_head::{ShapeHead, ShapeKind};
-    nif::scan::ShapeRow {
-        block,
-        head: ShapeHead {
-            kind: ShapeKind::BSTriShape,
-            name: Some("Grass".into()),
-            skinned: false,
-            shader: 1,
-            alpha: -1,
-            vertex_desc: None,
-            num_triangles: Some(1),
-            num_vertices: Some(3),
-        },
-        shader: nif::scan::Shader::Lighting(
-            Lighting {
-                name: None,
-                shader_type: 0,
-                slsf1: 0,
-                slsf2: 0,
-                texture_set: 2,
-                params: LightingParams {
-                    uv_offset: [0.0; 2],
-                    uv_scale: [1.0; 2],
-                    emissive_color: [0.0; 3],
-                    emissive_multiple: 1.0,
-                    texture_clamp_mode: 3,
-                    alpha: 1.0,
-                    refraction_strength: 0.0,
-                    glossiness: 80.0,
-                    specular_color: [1.0; 3],
-                    specular_strength: 1.0,
-                    lighting_effect_1: 0.3,
-                    lighting_effect_2: 2.0,
-                    trailer: LightingTrailer::None,
-                },
-            },
-            slots
-                .iter()
-                .map(|p| nif::path::canon_texture(p.as_bytes()))
-                .collect(),
-        ),
-        alpha: None,
-    }
 }
 
 /// Design §5 end to end in the model: the scan names the texture as a GRAS diffuse, the next plan tags it.

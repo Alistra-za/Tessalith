@@ -1,5 +1,5 @@
 //! Cubemap GUI debts: the sub-type dropdown offers Cubemap, the size estimate counts six faces, a six-face set is named so.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::config::{Subtype, Target};

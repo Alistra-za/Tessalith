@@ -1,6 +1,6 @@
 //! Note IO1: PGPatcher 2.5.0 removed `cubemap` and `lock_cubemap`. Opening or reloading a project drops them from the
 //! sets and the extra PGPatcher sections in memory, says so once, and the next Save writes the project without them.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use egui_kittest::Harness;

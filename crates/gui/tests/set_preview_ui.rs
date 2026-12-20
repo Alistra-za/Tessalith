@@ -1,6 +1,6 @@
 //! The set preview panel (P1-A Task 15): its states without a GPU (no render thread starts, the shaders are never
 //! confirmed): no scan DB, plain textures (D3), no matching mesh → built-in, the Skip badge, the JSON line.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use nif::material::MaterialState;

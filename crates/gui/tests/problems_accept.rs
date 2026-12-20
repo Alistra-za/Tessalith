@@ -1,6 +1,6 @@
 //! Owner amendment A (Note FB9): a Problems row with a suggestion accepts it in one click, Enter or Space; ▾ opens the
 //! type picker; "Accept all suggestions (n)" sits at the top. Every accept edits the in-memory document only.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

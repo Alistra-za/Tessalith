@@ -5,8 +5,8 @@ mod publish;
 mod record;
 
 use crate::archive::{
-    check_exclude, exclude_key, file_flags, is_texture, stored_by_rule, Decision, LeftOut, Mode,
-    RuleHits, Seen,
+    check_exclude, exclude_key, file_flags, is_texture, rule_key, stored_by_rule, Decision,
+    LeftOut, Mode, RuleHits, Seen,
 };
 use crate::bsa::MAX_ENTRY;
 use crate::bsa_write::{
@@ -584,24 +584,36 @@ pub fn default_name(input: &Path) -> String {
 /// Whether Windows reserves `name` for a device: `CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`, any case, any
 /// extension (the rule of the GUI's `check_file_name`; `vfs` cannot depend on the GUI).
 fn is_device_name(name: &str) -> bool {
-    let device = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
+    let device = name.split('.').next().unwrap_or_default().trim_end();
+    // Allocation-free: the Pack dialog checks the name each frame.
     let numbered = |p: &str| {
-        device
-            .strip_prefix(p)
-            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() && n != "0")
+        device.len() == 4
+            && device.as_bytes()[..3].eq_ignore_ascii_case(p.as_bytes())
+            && matches!(device.as_bytes()[3], b'1'..=b'9')
     };
-    ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || numbered("COM") || numbered("LPT")
+    ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|d| device.eq_ignore_ascii_case(d))
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// A name every archive and plugin name is built from (Note IK2): ASCII, a valid Windows file name, and never one
 /// that makes `<name>1.esp` a device name.
 pub fn check_pack_name(name: &str) -> Result<(), String> {
-    let err = |why: &str| Err(format!("the name {name:?} {why}"));
+    // A control character is escaped so a rejected name cannot split the message; a backslash stays as typed.
+    // Built only on the error path: a valid name allocates nothing (the Pack dialog calls this each frame).
+    let err = |why: &str| {
+        let mut shown = String::new();
+        for c in name.chars() {
+            if c.is_control() {
+                shown.extend(c.escape_default());
+            } else {
+                shown.push(c);
+            }
+        }
+        Err(format!("the name \"{shown}\" {why}"))
+    };
     if name.is_empty() {
         return Err("the name is empty".into());
     }
@@ -626,33 +638,124 @@ pub fn check_pack_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Bytes, or a number with K, M or G (1024-based, any case).
-pub fn parse_size(s: &str) -> Result<u64, String> {
-    let t = s.trim();
-    let (num, unit) = match t.as_bytes().last() {
-        Some(b'k' | b'K') => (&t[..t.len() - 1], 1u64 << 10),
-        Some(b'm' | b'M') => (&t[..t.len() - 1], 1 << 20),
-        Some(b'g' | b'G') => (&t[..t.len() - 1], 1 << 30),
-        _ => (t, 1),
+/// What a number with no K, M or G after it counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeUnit {
+    Bytes,
+    GiB,
+}
+
+/// Why a size text is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeError {
+    Empty,
+    NotANumber,
+    NotPositive,
+    TooBig,
+    FractionalBytes,
+}
+
+impl SizeError {
+    /// The CLI and Pack dialog wording: lower case, the input quoted as typed (no escaping; name errors escape control characters and leave only backslashes plain).
+    pub fn message(&self, text: &str, bare: SizeUnit) -> String {
+        let unit = match bare {
+            SizeUnit::Bytes => "bytes",
+            SizeUnit::GiB => "GiB",
+        };
+        match self {
+            SizeError::Empty => {
+                format!("\"{text}\" is empty: give {unit}, or a number with K, M or G")
+            }
+            SizeError::NotANumber => {
+                format!("\"{text}\" is not a size: give {unit}, or a number with K, M or G")
+            }
+            SizeError::NotPositive => format!("\"{text}\" is not a size: it must be more than 0"),
+            SizeError::TooBig => format!("\"{text}\" is over the 2 GiB limit of an archive"),
+            SizeError::FractionalBytes => {
+                format!("\"{text}\" is a fraction of a byte: give whole bytes, or add K, M or G")
+            }
+        }
+    }
+}
+
+/// Reads a size: a decimal with `.` or one `,` (digits after it, at most 30), then optionally K, M or G (any case,
+/// then `B` or `iB`, spaces before it allowed). A bare number is in `bare`. Integer arithmetic on every digit,
+/// rounded to the nearest byte (halves up). A result above `DEFAULT_MAX_SIZE` and at most 2 GiB is
+/// `DEFAULT_MAX_SIZE` (so `2G` and a Create field's `2` agree); above 2 GiB is `TooBig`. No allocation (Pack calls
+/// it each frame). Note IW3.
+pub fn parse_size_in(s: &str, bare: SizeUnit) -> Result<u64, SizeError> {
+    let t = s.trim().as_bytes();
+    let n = t.len();
+    if n == 0 {
+        return Err(SizeError::Empty);
+    }
+    let ci = |i: usize, c: u8| t[i].eq_ignore_ascii_case(&c);
+    let body = if n >= 2 && ci(n - 2, b'i') && ci(n - 1, b'b') {
+        n - 2
+    } else if ci(n - 1, b'b') {
+        n - 1
+    } else {
+        n
     };
-    let too_big = || format!("{s:?} is over the {MAX_MAX_SIZE}-byte limit of an archive");
-    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "{s:?} is not a size: give bytes, or a whole number with K, M or G"
-        ));
+    // `shift` is the unit as a power of two: K 10, M 20, G 30.
+    let (end, shift, suffixed) = match body.checked_sub(1).map(|i| t[i].to_ascii_lowercase()) {
+        Some(b'k') => (body - 1, 10u32, true),
+        Some(b'm') => (body - 1, 20, true),
+        Some(b'g') => (body - 1, 30, true),
+        _ => (n, if bare == SizeUnit::GiB { 30 } else { 0 }, false),
+    };
+    // `end` follows an ASCII suffix or is `n`, so it is a char boundary; Unicode spaces (NBSP) before the suffix pass.
+    let num = s.trim()[..end].trim_end().as_bytes();
+    let (negative, num) = match num {
+        [b'-', rest @ ..] => (true, rest),
+        _ => (false, num),
+    };
+    let (int, frac, sep) = match num.iter().position(|&c| c == b'.' || c == b',') {
+        Some(i) => (&num[..i], &num[i + 1..], true),
+        None => (num, &num[..0], false),
+    };
+    let digits = |d: &[u8]| d.iter().all(u8::is_ascii_digit);
+    // A trailing separator (`1.`) is no number; 30 decimals keep every sum below in a u128.
+    if !digits(int)
+        || !digits(frac)
+        || int.len() + frac.len() == 0
+        || (sep && frac.is_empty())
+        || frac.len() > 30
+    {
+        return Err(SizeError::NotANumber);
     }
-    let v = num
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(unit))
-        .ok_or_else(too_big)?;
-    if v == 0 {
-        return Err("the size must be more than 0".into());
+    let int = &int[int.iter().position(|&c| c != b'0').unwrap_or(int.len())..];
+    let frac = &frac[..frac.iter().rposition(|&c| c != b'0').map_or(0, |i| i + 1)];
+    if negative || int.is_empty() && frac.is_empty() {
+        return Err(SizeError::NotPositive);
     }
-    if v > MAX_MAX_SIZE {
-        return Err(too_big());
+    if bare == SizeUnit::Bytes && !suffixed && !frac.is_empty() {
+        return Err(SizeError::FractionalBytes);
     }
-    Ok(v)
+    if int.len() > 12 {
+        return Err(SizeError::TooBig);
+    }
+    let acc = |d: &[u8]| d.iter().fold(0u128, |a, &c| a * 10 + u128::from(c - b'0'));
+    // frac / 10^k * 2^shift, rounded half up: both sides divided by 2^min(k, shift) so nothing overflows.
+    let k = frac.len() as u32;
+    let from_frac = if k == 0 {
+        0
+    } else {
+        let m = k.min(shift);
+        let num = acc(frac) << (shift - m);
+        let den = 10u128.pow(k) >> m;
+        (2 * num + den) / (2 * den)
+    };
+    match (acc(int) << shift) + from_frac {
+        0 => Err(SizeError::NotPositive),
+        b if b > MAX_MAX_SIZE as u128 + 1 => Err(SizeError::TooBig),
+        b => Ok((b as u64).min(DEFAULT_MAX_SIZE)),
+    }
+}
+
+/// Bytes, or a number with K, M or G (1024-based, any case): the CLI and Pack dialog's reading.
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    parse_size_in(s, SizeUnit::Bytes).map_err(|e| e.message(s, SizeUnit::Bytes))
 }
 
 /// Which archive a slot is. `k == 0` is the unnumbered pair.
@@ -762,7 +865,7 @@ impl Job {
             list.iter()
                 .map(|r| {
                     check_exclude(r).map_err(PackError::Usage)?;
-                    exclude_key(r).map_err(PackError::Usage)
+                    rule_key(r).map_err(PackError::Usage)
                 })
                 .collect()
         };

@@ -1,7 +1,7 @@
 //! The Pack dialog (Note IK9): the draft, the job on its thread, its summary or failure, the folder pickers and the
 //! Files tab's Pack… button. Fixtures are generated payloads in temp folders (bytes, not real DDS; Pack never parses
 //! them). The dialog harness draws the dialogs only and does not poll, so each loop turn polls the model itself.
-mod support;
+use crate::support;
 
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -240,7 +240,7 @@ fn bad_size_disables_pack() {
     h.state_mut().pack.draft.max_size_text = "abc".into();
     h.run();
     assert!(disabled(&h, "Pack"), "a size that does not parse");
-    let why = "\"abc\" is not a size: give bytes, or a whole number with K, M or G";
+    let why = "\"abc\" is not a size: give bytes, or a number with K, M or G";
     assert_eq!(
         h.query_all_by_label(why).count(),
         1,

@@ -965,7 +965,7 @@ fn archives_created(_dir: &Path) -> Frame {
     h.get_by_label("Wrote StoneWork.esp");
     h.get_by_label_contains("(40 LZ4, 26 not compressed)");
     // The split cap the form shows is below the 26.5 MiB the archives add up to, which is why textures are apart.
-    h.get_by_label_contains("split at 0.025 GB");
+    h.get_by_label_contains("split at 0.025 GiB");
     let tick = h
         .query_all_by_role(Role::CheckBox)
         .find(|n| {

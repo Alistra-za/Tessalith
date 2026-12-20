@@ -24,6 +24,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_SHADER_VARIABLE_DESC, D3D11_SIGNATURE_PARAMETER_DESC,
 };
 
+/// Marks the error text of a compile that failed with no compiler message; the renderer does not memoise it (Note IW).
+pub const TRANSIENT: &str = "(no compiler message)";
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CbLayout {
     pub name: String,
@@ -302,7 +305,7 @@ pub fn compile(
                     .trim_end_matches('\0')
                     .to_string()
             })
-            .unwrap_or_else(|| e.to_string()));
+            .unwrap_or_else(|| format!("D3DCompile failed {TRANSIENT}: {e}")));
     }
     let bytecode = blob_bytes(&code.ok_or("D3DCompile returned no bytecode")?);
     let reflection = reflect(&bytecode)?;

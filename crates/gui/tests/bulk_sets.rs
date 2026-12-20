@@ -1,5 +1,5 @@
 //! M6 Track F3a D3/D4: map-kind chips over selected sets, and the right-click menus.
-mod support;
+use crate::support;
 use engine::config::Subtype;
 use sdc_gui::model::bulk::{kind_chips, members_of, MenuAction};
 use sdc_gui::model::sets::SlotKind;

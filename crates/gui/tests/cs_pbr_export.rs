@@ -1,5 +1,5 @@
 //! The CS runtime JSON (design §5): text, files per EDID, the hand-edit guard, refusals and orphans.
-mod support;
+use crate::support;
 use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::cs_pbr_export::*;
 use serde_json::{json, Map, Value as Json};

@@ -969,6 +969,16 @@ impl Viewport3d {
         r
     }
 
+    /// Test seam: the render thread panicked (`tx` is private); `poll` applies it.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn panic_for_test(&mut self, message: &str) {
+        let _ = self.tx.send(WorkerMsg::Panicked {
+            what: "viewport3d",
+            message: message.into(),
+        });
+    }
+
     #[cfg(feature = "test-hooks")]
     pub fn render_sent_for_test(&self) -> u64 {
         self.render_sent
@@ -1073,6 +1083,10 @@ impl Viewport3d {
     pub fn set_content(&mut self, c: Option<Content>, keep_view: bool) {
         if self.content == c {
             return;
+        }
+        // Note IW6: a new selection retries a dead preview (`thread` is `None`, so `ensure_thread` respawns it).
+        if matches!(self.state, V3State::Error(_)) {
+            self.state = V3State::Ready;
         }
         self.content = c;
         let le = self.content.as_ref().is_some_and(Content::le_mesh);
@@ -1895,10 +1909,12 @@ fn load(r: &mut Renderer, c: &Content, edits: &BTreeMap<ShapeId, MaterialState>)
                 r.load_parsed_sync(&p, &textures)
             }
             Err(e) => {
+                // Note IW6: empty the renderer, or its reply carries the previous mesh's shapes and bounds.
+                r.load_parsed_sync(&render3d::ParsedNif::default(), &textures);
                 return LoadReport {
                     errors: vec![format!("NIF: {e}")],
                     ..Default::default()
-                }
+                };
             }
         },
         Content::Parsed { nif, .. } => r.load_parsed(nif, &textures),

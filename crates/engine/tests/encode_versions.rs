@@ -363,10 +363,13 @@ fn max_bc6h_reference(job: &ResolvedJob, items: encoders_sys::Bc6hRefineItems) -
         .collect()
 }
 
-/// Note NN (plan 3.4-bc6h-ispc-refine Task 15): a conversion of `max_bc6h_fixture` writes, for `file`, the payload of
-/// Max with the re-pick on both routes (`MaxRepick`) from `rrefine`, which differs from the Max search without it.
-fn max_bc6h_writes_the_selected_payload(file: &str) {
+/// Note NN (plan 3.4-bc6h-ispc-refine Task 15): one conversion of `max_bc6h_fixture` writes, for each of the two
+/// files, the payload of Max with the re-pick on both routes (`MaxRepick`) from `rrefine`, which differs from the Max
+/// search without it.
+#[test]
+fn max_value_and_peak_write_the_selected_payload() {
     use encoders_sys::Bc6hRefineItems::{Max, MaxRepick};
+    const FILES: [&str; 2] = ["max_value.png", "max_peak.tif"];
     let d = tempfile::tempdir().unwrap();
     let sets = max_bc6h_fixture(d.path());
     let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
@@ -381,12 +384,13 @@ fn max_bc6h_writes_the_selected_payload(file: &str) {
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "max-bc6h-payload");
     let plan = e.plan(req, &rep, &cancel).unwrap();
-    let job = plan
-        .jobs
-        .iter()
-        .find(|j| j.input.file_name().is_some_and(|n| n == file))
-        .unwrap()
-        .clone();
+    let jobs = FILES.map(|file| {
+        plan.jobs
+            .iter()
+            .find(|j| j.input.file_name().is_some_and(|n| n == file))
+            .unwrap()
+            .clone()
+    });
     let summary = {
         let _encode = FIXTURE_ENCODE.lock().unwrap();
         e.run(plan, &rep, &cancel).unwrap()
@@ -397,33 +401,25 @@ fn max_bc6h_writes_the_selected_payload(file: &str) {
         "{:#?}",
         sink.take()
     );
-    let written = engine::dds::read_dds(&std::fs::read(&job.output).unwrap())
-        .unwrap()
-        .data;
-    let want = max_bc6h_reference(&job, MaxRepick);
-    assert_ne!(
-        want,
-        max_bc6h_reference(&job, Max),
-        "{file}: the re-pick moves no block"
-    );
-    assert!(
-        written == want,
-        "{file}: block {:?} differs from rrefine's Max + re-pick",
-        written
-            .chunks(16)
-            .zip(want.chunks(16))
-            .position(|(a, b)| a != b)
-    );
-}
-
-#[test]
-fn max_value_writes_the_selected_payload() {
-    max_bc6h_writes_the_selected_payload("max_value.png");
-}
-
-#[test]
-fn max_peak_writes_the_selected_payload() {
-    max_bc6h_writes_the_selected_payload("max_peak.tif");
+    for (file, job) in FILES.into_iter().zip(&jobs) {
+        let written = engine::dds::read_dds(&std::fs::read(&job.output).unwrap())
+            .unwrap()
+            .data;
+        let want = max_bc6h_reference(job, MaxRepick);
+        assert_ne!(
+            want,
+            max_bc6h_reference(job, Max),
+            "{file}: the re-pick moves no block"
+        );
+        assert!(
+            written == want,
+            "{file}: block {:?} differs from rrefine's Max + re-pick",
+            written
+                .chunks(16)
+                .zip(want.chunks(16))
+                .position(|(a, b)| a != b)
+        );
+    }
 }
 
 /// A 64×128 complex-grass source as complex_grass.rs builds one: top = colour with a cutout alpha, bottom = unit

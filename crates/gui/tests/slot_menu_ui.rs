@@ -1,5 +1,5 @@
 //! F3a Task 8: the slot menu on a set-editor card, drawn.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;

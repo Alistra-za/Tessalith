@@ -24,7 +24,8 @@ pub fn plugin_files(loose: &[LooseOrigin]) -> HashMap<String, (PathBuf, String)>
             let name = e.file_name().to_string_lossy().into_owned();
             let low = name.to_ascii_lowercase();
             let plugin = [".esm", ".esp", ".esl"].iter().any(|x| low.ends_with(x));
-            if !plugin || !e.file_type().is_ok_and(|t| t.is_file()) {
+            // Note IW: follow links like the loose walk does; a broken link or a folder link is not a file.
+            if !plugin || !std::fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
                 continue;
             }
             if best.get(&low).is_none_or(|b| o.priority > b.2) {

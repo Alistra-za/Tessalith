@@ -1,6 +1,6 @@
 //! Notes NZ3, NZ4, PA4: the set editor's rows read Slot (with its Match toggle), File, Size, Alpha, Format, Status; the
 //! Size combo lists the steps of the texture's own size, each once, and a pick is measured from the texture itself.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -8,6 +8,7 @@ use sdc_gui::model::AppModel;
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "landscape/rock01.png";
@@ -27,10 +28,6 @@ fn harness_at(m: AppModel, w: f32) -> Harness<'static, AppModel> {
     });
     h.run_steps(4);
     h
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
 /// The PBR rock01 set, selected, its diffuse 2048x1024 and its normal 1024x1024.

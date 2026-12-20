@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use engine::config::{GreenConvention, Subtype};
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::cs_skin_json::fnv1a64;
@@ -7,11 +7,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::idle;
 use support::*;
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn png(dir: &Path, name: &str, rgb: [u8; 3]) {
     ImageBuffer::from_fn(64, 64, |_, _| Rgb(rgb))

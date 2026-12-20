@@ -1,7 +1,7 @@
 //! Task 16 (Note LY, spec C11): Save report writes the export it was asked for, to the file the Save dialog chose.
 //! The picker thread observes the chosen path as the dialog returns; a file that appears or changes after that is
 //! never truncated, and a report for an export that was replaced while the dialog was open is refused.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use engine::publish::{sha256_hex, Observation};

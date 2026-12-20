@@ -1,7 +1,7 @@
 //! Note FB1 (review C2, amendment B): a project never inherits another project's export folder from `gui.toml`; the
 //! header's `Export to:` chip says `not chosen` until one is, and its Export button reads `Review {n} files` until
 //! Review would write without skipping anything (Note FI5 amended FB1's "chip only when chosen").
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -9,17 +9,10 @@ use sdc_gui::model::meshes::MeshesModel;
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::{GuiSettings, MeshesSettings};
 use sdc_gui::ui::meshes::UndoTarget;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const NO_FOLDER: &str = "No export folder chosen";
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-}
 
 /// The mod fixture opened with `gui.toml` holding another mod's export folder and no per-project choice.
 fn fresh(dir: &std::path::Path) -> AppModel {

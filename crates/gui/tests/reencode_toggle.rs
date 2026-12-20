@@ -1,6 +1,6 @@
 //! Note FI3: a DDS input is re-encoded from a button (texture panel, bulk panel), which writes the S6 `reencode`
 //! selector; the panel says a skipped DDS is not written, and its header issues read in words.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

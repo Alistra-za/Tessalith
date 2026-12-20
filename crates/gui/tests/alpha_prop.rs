@@ -1,5 +1,5 @@
 //! Task 4b: the NiAlphaProperty keys of the PGPatcher schema (AG27-AG31): flag bits, writer, pitfalls, the card.
-mod support;
+use crate::support;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;

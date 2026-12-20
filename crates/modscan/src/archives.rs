@@ -105,7 +105,9 @@ impl BsaIndex {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let low = name.to_ascii_lowercase();
-                if !low.ends_with(".bsa") || !e.file_type().is_ok_and(|t| t.is_file()) {
+                // Note IW: follow links like the loose walk does; a broken link or a folder link is not a file.
+                if !low.ends_with(".bsa") || !std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())
+                {
                     continue;
                 }
                 if o.kind == OriginKind::GameData {

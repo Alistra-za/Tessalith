@@ -2,15 +2,19 @@
 //! instead of one per file. Each `tests/<name>.rs` is a module here, so a test is named `<name>::<test>`. Run one file
 //! with `cargo test -p sdc-gui -p sdc --test it <name>::`.
 //!
-//! A new test file gets its two lines below. A file that changes process-wide state (an environment variable, the
-//! panic hook, the device-lost flag) gets a `[[test]]` entry in `crates/gui/Cargo.toml` instead: here it would
-//! change what the tests on the other threads see. `every_test_file_is_built` fails when a file is in neither place
-//! or in both.
+//! A new test file gets its two lines below, and `use crate::support;` for the shared fixtures. A file that changes
+//! process-wide state (an environment variable, the panic hook, the device-lost flag) gets a `[[test]]` entry in
+//! `crates/gui/Cargo.toml` instead: here it would change what the tests on the other threads see.
+//! `every_test_file_is_built` fails when a file is in neither place or in both.
 
 #![allow(
     clippy::duplicate_mod,
-    reason = "each file declares mod support (and a few the nif, esp or modscan fixture builder) for itself, as it did as its own binary"
+    reason = "a few files declare the nif, esp or modscan fixture builder for themselves, as they did as their own binary"
 )]
+
+// Compiled once for the whole binary; a file that uses it says `use crate::support;` (Note PF).
+#[path = "../support/mod.rs"]
+mod support;
 
 #[path = "../accepted_037.rs"]
 mod accepted_037;

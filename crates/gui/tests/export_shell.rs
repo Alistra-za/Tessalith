@@ -1,10 +1,11 @@
 //! Review E export shell: the per-project "Export without review" key in `sdc-project.toml` (Task 1).
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::Harness;
 use engine::presets::AlsoTarget;
 use sdc_gui::model::{AppModel, Dialog};
 use std::time::Duration;
+use support::idle_long;
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -252,7 +253,7 @@ fn the_header_number_is_the_progress_total_and_the_result_sum() {
         m.open_review();
         m.export_from_review();
         assert_eq!(m.export.progress(), (0, 4));
-        idle(m);
+        idle_long(m);
         assert_eq!(m.export.progress(), (4, 4));
         let line = format!("{written} written, {current} up to date, 0 failed");
         assert!(m
@@ -272,16 +273,16 @@ fn review_splits_will_be_written_from_up_to_date() {
     support::colour(&d.path().join("textures/g/a.png"), 160);
     m.check_sources();
     m.reload_changed();
-    idle(&mut m);
+    idle_long(&mut m);
     use engine::config::Subtype;
     use sdc_gui::model::Answer;
     let normal = "g/a_n.png";
     m.decide(normal, Answer::Subtype(Subtype::Msn));
-    idle(&mut m);
+    idle_long(&mut m);
     m.clear_field("g/u_n.png", "subtype");
-    idle(&mut m);
+    idle_long(&mut m);
     m.decide(normal, Answer::Subtype(Subtype::Normal));
-    idle(&mut m);
+    idle_long(&mut m);
     let sets = m.sets_doc.as_mut().unwrap();
     assert!(!sets.auto_normal().contains_key(normal));
     assert!(sdc_gui::sets_doc::SetsDoc::open(m.root.as_deref().unwrap())
@@ -290,9 +291,9 @@ fn review_splits_will_be_written_from_up_to_date() {
     sets.set_dirty(false);
     let sets_path = sets.path().to_owned();
     m.set_field("g/a.png", "subtype", serde_json::json!("normal"));
-    idle(&mut m);
+    idle_long(&mut m);
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     let files = m.project.as_ref().unwrap();
     assert!(files.user_dirty());
     let files_path = files.path().to_owned();
@@ -300,7 +301,7 @@ fn review_splits_will_be_written_from_up_to_date() {
     // the document (FS-C89, 3c-48).
     sdc_gui::crash_log::write_recovery_one(&files_path, "restore").unwrap();
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let writes = m.review_writes();
     assert_eq!(writes.outputs.len(), 1);
     assert!(writes.outputs[0].path.ends_with("g/a.dds") && writes.outputs[0].marked);
@@ -309,7 +310,7 @@ fn review_splits_will_be_written_from_up_to_date() {
     std::fs::remove_file(&writes.outputs[0].path).unwrap();
     m.close_review();
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.written_text(), "Will be written (1) · Up to date (3)");
     let writes = m.review_writes();
     assert_eq!(writes.outputs.len(), 1);
@@ -339,10 +340,10 @@ fn the_up_to_date_count_never_outlives_its_plan() {
     let mut m = support::opened_chosen_decided(d.path());
     export_and_compare(&mut m, d.path());
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     m.replan();
     assert_eq!(m.written_text(), "4 files · checking which changed…");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.written_text(), "Will be written (0) · Up to date (4)");
     assert!(m.review_gate().is_ok());
 }
@@ -397,7 +398,7 @@ fn a_stale_preview_result_is_dropped() {
         let drops = m.stale_replies_dropped(StaleKind::Currency);
         m.handle_held(error);
         assert_eq!(m.written_text(), "4 files · checking which changed…");
-        idle(&mut m);
+        idle_long(&mut m);
         m.handle_held(held);
         assert_eq!(m.stale_replies_dropped(StaleKind::Currency), drops + 2);
         let expected = if change == "re-encode" {
@@ -421,7 +422,7 @@ fn a_stale_preview_result_is_dropped() {
     assert!(m.written_text().contains("checking which changed"));
     m.export_from_review();
     assert!(m.export.running.is_some() && !m.reencode_all);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.result.as_ref().unwrap().primary.written, 4);
 }
 
@@ -431,7 +432,7 @@ fn review_replans_for_a_new_ready_set() {
     let mut m = support::opened_chosen_decided(d.path());
     support::add_ready_set(d.path(), "b");
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export_files(), 6);
     let writes = m.review_writes();
     for name in ["b.dds", "b_n.dds"] {
@@ -515,7 +516,7 @@ fn check_review_replans_once(start_scan: bool) {
     let generation = m.generation();
     m.set_reencode_all(true);
     assert!(m.written_text().contains("checking which changed"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.generation(),
         generation,
@@ -525,7 +526,7 @@ fn check_review_replans_once(start_scan: bool) {
     m.close_review();
     support::add_ready_set(d.path(), "e");
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export_files(), 10);
 }
 
@@ -538,12 +539,12 @@ fn reload_from_disk_preserves_the_open_reviews_spent_reconcile() {
     let mut m = support::opened_chosen_decided(d.path());
     support::add_ready_set(d.path(), "b");
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export_files(), 6);
     m.save().unwrap();
 
     m.set_field("g/a_n.png", "subtype", serde_json::json!("msn"));
-    idle(&mut m);
+    idle_long(&mut m);
     support::touch_sdc_toml_by_hand(m.root.as_deref().unwrap(), "\n# external edit\n");
     assert!(m.save().is_err());
     assert_eq!(m.dialog, Some(Dialog::ExternalChange(DocKind::SdcToml)));
@@ -573,12 +574,12 @@ fn changing_group_exclusion_refreshes_the_open_review_request() {
         .unwrap();
     export_and_compare(&mut m, d.path());
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.review_writes().current.len(), 4);
     m.set_group_excluded("Armor", true).unwrap();
     assert_eq!(m.written_text(), "2 files · checking which changed…");
     assert!(m.review_gate().is_ok());
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_group_excluded("Armor", true).unwrap();
     assert_eq!(m.written_text(), "Will be written (0) · Up to date (2)");
     let root = m.output_root().join("textures/g");
@@ -597,7 +598,7 @@ fn export_during_preview_counts_new_writer_keys() {
     assert!(m.written_text().contains("checking which changed"));
     assert!(m.review_gate().is_ok());
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(support::dds_under(&m.output_root()), 6);
     assert_eq!(m.export.progress(), (6, 6));
     assert_eq!(
@@ -621,7 +622,7 @@ fn a_corrupt_source_counts_as_failed_alongside_ready_outputs() {
     std::fs::write(d.path().join("textures/g/broken.png"), b"broken image").unwrap();
     m.open_review();
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(m
         .export
         .rows
@@ -645,7 +646,7 @@ fn an_unreadable_manifest_reports_the_files_result_in_messages() {
     std::fs::create_dir_all(m.export_root().join("textures/_sdc/manifest.jsonl")).unwrap();
     m.open_review();
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let error = m.export.error.as_ref().unwrap();
     assert!(m
         .messages
@@ -666,12 +667,12 @@ fn a_file_in_place_of_the_output_directory_keeps_writes_conditional() {
     std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
     std::fs::write(&parent, b"occupied").unwrap();
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let writes = m.review_writes();
     assert_eq!(writes.outputs.len(), 4);
     assert!(writes.outputs.iter().all(|o| o.marked));
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.result.as_ref().unwrap().primary.failed, 4);
     assert_eq!(std::fs::read(parent).unwrap(), b"occupied");
 }
@@ -686,7 +687,7 @@ fn a_dangling_destination_is_conditional_beside_three_definite_writes() {
     dir_link(&link, &d.path().join("missing"));
     assert!(!link.exists() && link.symlink_metadata().is_ok());
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let writes = m.review_writes();
     assert_eq!(writes.outputs.len(), 4);
     for output in &writes.outputs {
@@ -698,7 +699,7 @@ fn a_dangling_destination_is_conditional_beside_three_definite_writes() {
         );
     }
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.result.as_ref().unwrap().primary.written, 3);
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink() || link.read_link().is_ok());
 }
@@ -727,7 +728,7 @@ fn the_review_footer_shows_the_first_dds_with_space_available() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -828,7 +829,7 @@ fn a_failed_currency_check_leaves_the_conditional_list_and_export_available() {
     );
     m.hold_plan_results = false;
     m.handle_held(reply);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.written_text(), "4 DDS files");
     assert!(m.export.rows.is_empty());
     let conditional = m.review_writes();
@@ -837,7 +838,7 @@ fn a_failed_currency_check_leaves_the_conditional_list_and_export_available() {
     assert!(m.review_gate().is_ok());
     std::fs::remove_dir(&manifest).unwrap();
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.result.as_ref().unwrap().primary.written, 4);
 }
 
@@ -847,11 +848,11 @@ fn a_skipped_dds_input_has_a_files_row_outside_the_progress_total() {
     let mut m = support::opened_chosen_decided(d.path());
     std::fs::write(d.path().join("textures/g/kept.dds"), b"already a DDS").unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     m.open_review();
     m.export_from_review();
     assert_eq!(m.export.progress(), (0, 4));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.progress(), (4, 4));
     assert!(m.export.rows.iter().any(|r| r.path.ends_with("kept.dds")));
     let p = &m.export.result.as_ref().unwrap().primary;
@@ -873,7 +874,7 @@ fn cancelling_before_the_first_discovery_accounts_for_every_primary_key() {
         m.export.running.as_ref().unwrap().cancel();
     });
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     let p = &m.export.result.as_ref().unwrap().primary;
     assert_eq!(p.cancelled, 4);
     assert_eq!(p.cancelled + p.written, 4);
@@ -911,7 +912,7 @@ fn a_foreign_dds_is_protected_in_review_and_not_written_in_the_result() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"foreign").unwrap();
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.written_text(),
         "Will be written (3) · Up to date (0) · Not Tessalith's (1)"
@@ -942,7 +943,7 @@ fn an_unused_helper_and_shared_pack_input_count_once_each() {
         m.drop_choice("a/rock_roughness.png", "pbr/c/slab", DropChoice::Share),
         DropOutcome::Joined
     );
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         m.status_line
             .starts_with("4 files → 4 textures (2 packed or generated)"),
@@ -3480,7 +3481,7 @@ fn re_encode_all_while_the_press_waits_drops_it() {
     let mut m = support::opened_chosen_decided(d.path());
     export_and_compare(&mut m, d.path());
     m.open_review();
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.written_text(), "Will be written (0) · Up to date (4)");
     let _read = support::scan_read_pending(&mut m);
     m.export_from_review();
@@ -3498,7 +3499,7 @@ fn re_encode_all_while_the_press_waits_drops_it() {
     );
     m.export_from_review();
     assert!(m.export.running.is_some(), "the next press exports");
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(m.export.result.as_ref().unwrap().primary.written, 4);
 }
 
@@ -3525,7 +3526,7 @@ fn a_currency_reply_while_the_press_waits_does_not_drop_it() {
     assert!(m.export_queued(), "guard: still waiting");
     land_the_read(&mut m);
     assert!(m.export.running.is_some(), "{}", m.status_line);
-    idle(&mut m);
+    idle_long(&mut m);
 }
 
 /// Note NW8, review r2: a source renamed on disk and seen by the focus return, which leaves the old rows on screen.
@@ -4567,7 +4568,7 @@ fn export_and_compare(m: &mut AppModel, dir: &std::path::Path) -> Seen {
     }
     assert!(m.review.is_some(), "the header opens Review");
     assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
-    idle(m);
+    idle_long(m);
     let w = (*m.review_writes()).clone();
     let pending = support::PendingRemovals::before_export(m);
     let listed: BTreeSet<PathBuf> = support::listed(&w).into_iter().map(|e| e.path).collect();
@@ -4672,7 +4673,7 @@ fn review_omits_an_unchanged_sdc_toml_after_undoing_a_saved_type_edit() {
         "equal bytes are adopted, not rewritten"
     );
     assert_eq!(std::fs::read(&file).unwrap(), saved);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         !list.contains(&file),
         "Review listed an sdc.toml that Save leaves unchanged"
@@ -4693,7 +4694,7 @@ fn review_omits_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() 
     try_dir_link(&link, &target).expect("mklink /J");
     std::fs::remove_dir(&target).unwrap();
     let list = export_and_get_project_list(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         !list.contains(&file),
         "Review listed sdc.toml for a link Save does not remove"
@@ -4712,7 +4713,7 @@ fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
     let (mut m, file, _, _) = undone_to_saved_text(d.path());
     let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, "# from a crash\n").unwrap();
     let list = export_and_get_project_list(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(list.contains(&file), "{list:?}");
     assert!(!rec.exists(), "the save removed it");
 }
@@ -4757,7 +4758,7 @@ fn review_does_not_list_sdc_toml_for_a_recovery_the_load_could_not_read() {
         "precondition: the held file was not read"
     );
     let list = export_and_get_project_list(&mut m);
-    idle(&mut m);
+    idle_long(&mut m);
     assert!(
         !list.contains(&file),
         "Review listed sdc.toml for a removal Save does not make: {list:?}"
@@ -4800,7 +4801,7 @@ fn undone_to_saved_text_with<T, G>(
         .unwrap();
     let (value, guard) = before_reload(&file, &saved);
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     drop(guard);
     let key = "g/a.png";
     assert_eq!(
@@ -4808,13 +4809,13 @@ fn undone_to_saved_text_with<T, G>(
         Some(serde_json::json!("diffuse"))
     );
     m.set_field(key, "subtype", serde_json::json!("normal"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.project.as_ref().unwrap().file_value(key, "subtype"),
         Some(serde_json::json!("normal"))
     );
     m.undo();
-    idle(&mut m);
+    idle_long(&mut m);
     let doc = m.project.as_ref().unwrap();
     assert_eq!(doc.text().as_bytes(), saved);
     assert!(!doc.is_dirty() && doc.user_dirty());
@@ -4834,7 +4835,7 @@ fn review_lists_save_first_write_of_a_quiet_sidecar_difference() {
     std::fs::write(&side, hash_record).unwrap();
     let before = std::fs::read_to_string(&file).unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let doc = m.sets_doc.as_ref().unwrap();
     let expected = doc.text();
     assert!(!doc.is_dirty() && !m.unsaved());
@@ -4847,7 +4848,7 @@ fn review_lists_save_first_write_of_a_quiet_sidecar_difference() {
         .also_updated
         .iter()
         .any(|e| e.path == file));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(std::fs::read_to_string(&side).unwrap(), hash_record);
     assert!(
         list.contains(&file),
@@ -4954,7 +4955,7 @@ fn undoing_a_rename_after_the_first_copy_and_cm_export_is_clean() {
         serde_json::json!("complex_material"),
     );
     m.set_cm_export("m/iron", true);
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     let doc = m.sets_doc.as_ref().unwrap();
     assert!(doc.copy_shas().is_empty() && doc.cm_json_shas().is_empty());
@@ -4963,7 +4964,7 @@ fn undoing_a_rename_after_the_first_copy_and_cm_export_is_clean() {
     assert!(m.export.running.is_some(), "{:?}", m.review_gate());
     m.rename_set("landscape/rock01", "landscape/renamed")
         .unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let doc = m.sets_doc.as_ref().unwrap();
     assert!(copy.is_file());
     let hashes = (doc.copy_shas(), doc.cm_json_shas());
@@ -4998,7 +4999,7 @@ fn a_repeat_export_with_nothing_changed_lists_only_marked_entries() {
     let mut m = pbr_exported_once(d.path());
     m.open_review();
     assert!(m.written_text().contains("checking which changed…"));
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.written_text(),
         format!("Will be written (0) · Up to date ({})", m.export_files())
@@ -5556,7 +5557,7 @@ fn a_failed_initial_save_cannot_credit_the_previous_cm_exports_twin() {
     std::fs::rename(&json, &old).unwrap();
     let hash = sdc_gui::model::history::sha256_of(&old).unwrap();
     m.set_field("m/iron.png", "mips.filter", serde_json::json!("tent"));
-    idle(&mut m);
+    idle_long(&mut m);
     let settings = m.project.as_ref().unwrap();
     assert!(settings.is_dirty());
     let lock = std::fs::File::options()
@@ -5570,7 +5571,7 @@ fn a_failed_initial_save_cannot_credit_the_previous_cm_exports_twin() {
     let w = m.review_writes();
     let pending = support::PendingRemovals::before_export(&m);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     drop(lock);
     assert!(matches!(m.dialog, Some(Dialog::Error(_))), "{:?}", m.dialog);
     assert!(m.project.as_ref().unwrap().is_dirty());
@@ -5593,7 +5594,7 @@ fn a_failed_second_save_credits_only_the_completed_settings_save() {
     let old = json.with_file_name("IRON_M.json");
     std::fs::rename(&json, &old).unwrap();
     m.set_field("m/iron.png", "mips.filter", serde_json::json!("tent"));
-    idle(&mut m);
+    idle_long(&mut m);
     let settings = m.project.as_ref().unwrap().path().to_owned();
     let (recovery, _) =
         sdc_gui::crash_log::write_recovery_one(&settings, "recover settings").unwrap();
@@ -5611,7 +5612,7 @@ fn a_failed_second_save_credits_only_the_completed_settings_save() {
     let pending = support::PendingRemovals::before_export(&m);
     let before = support::tree_hashes(&[d.path()]);
     m.export_from_review();
-    idle(&mut m);
+    idle_long(&mut m);
     drop(lock);
     let after = support::tree_hashes(&[d.path()]);
     assert!(matches!(m.dialog, Some(Dialog::Error(_))));
@@ -5747,7 +5748,7 @@ fn the_listing_rules_reject_recovery_removal_by_a_record_only_save() {
         Some(serde_json::json!(0.07)),
     );
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let doc = m.sets_doc.as_ref().unwrap().path().to_path_buf();
     let (recovery, _) = sdc_gui::crash_log::write_recovery_one(&doc, "crash").unwrap();
     let s = export_and_compare(&mut m, d.path());
@@ -6034,10 +6035,6 @@ fn review_writes_is_cached() {
 
 // ---- Task 4 fix round 2 (rulings 3c-50 to 3c-52): one row per finding of the re-review ----
 
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(120)));
-}
-
 /// Finding 1: the borrower's copy already holds the owner's next DDS while its record names the old one. The writer
 /// adopts it (same bytes) and records the new hash: both record files change and are listed.
 #[test]
@@ -6054,20 +6051,20 @@ fn a_copy_already_holding_the_owners_next_dds_lists_both_record_files() {
     // The owner's next DDS, as an export writes it.
     next(&source);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     let n = std::fs::read(&want).unwrap();
     // Back to the old one, exported: the copy and its record are the old DDS again.
     std::fs::write(&source, &old).unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     assert_ne!(std::fs::read(&want).unwrap(), n, "guard: the old DDS");
     // The next DDS put at the copy by hand, then the owner changed to it.
     std::fs::write(&want, &n).unwrap();
     next(&source);
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = export_and_compare(&mut m, d.path());
     assert!(!s.changed.contains(&want), "adopted, not rewritten");
     for f in [
@@ -6105,7 +6102,7 @@ fn an_unrecorded_skin_json_with_its_bytes_lists_both_record_files() {
     std::fs::write(&project, kept).unwrap();
     std::fs::remove_file(m.root.clone().unwrap().join("_sdc").join("generated.json")).unwrap();
     m.reload_documents();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = export_and_compare(&mut m, d.path());
     assert!(!s.changed.contains(&json), "adopted, not rewritten");
     for f in [
@@ -6142,7 +6139,7 @@ fn a_two_set_json_with_one_manifest_entry_gone_lists_the_json() {
             .id
             .clone();
         m.set_shader(&id, Some(engine::shader::Shader::Pbr));
-        idle(&mut m);
+        idle_long(&mut m);
     }
     export_and_compare(&mut m, d.path());
     let json = support::pgp_json_path(&m);
@@ -6187,7 +6184,7 @@ fn cm_project(dir: &std::path::Path, stem: &str) -> AppModel {
     let mut m = AppModel::new(settings, None, support::session());
     m.accept = engine::policy::AcceptSuggestions::High;
     m.open_folder(dir.join("src"));
-    idle(&mut m);
+    idle_long(&mut m);
     support::choose_export(&mut m, dir.join("export"));
     let set = sdc_gui::model::sets::set_views(&m)
         .into_iter()
@@ -6196,7 +6193,7 @@ fn cm_project(dir: &std::path::Path, stem: &str) -> AppModel {
         .id;
     m.set_cm_export(&set, true);
     m.set_cm_value(&set, "glossiness", Some(serde_json::json!(80)));
-    idle(&mut m);
+    idle_long(&mut m);
     m
 }
 
@@ -6259,7 +6256,7 @@ fn new_tree_anim_evidence_while_review_is_open_lists_the_json() {
         "subtype",
         serde_json::json!("pbr_subsurface"),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     let json = support::pgp_json_path(&m);
     let before =
@@ -6314,7 +6311,7 @@ fn an_excluded_owner_replaced_with_the_same_length_and_time_lists_the_copy() {
     )
     .unwrap();
     m.set_group_excluded("Owner", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.header_export_clicked();
     let _ = m.review_writes();
     let mut bytes = std::fs::read(&owner).unwrap();
@@ -6348,13 +6345,13 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
     support::flat(&d.join("textures/landscape/leaf_normal.png"));
     let mut m = support::pbr_ready(d);
     m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
-    idle(&mut m);
+    idle_long(&mut m);
     let leaf = m.drop_new_set("landscape/leaf.png").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_target(engine::config::Target::Vanilla);
-    idle(&mut m);
+    idle_long(&mut m);
     let out = m.drop_new_set("landscape/leaf_normal.png").unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     for (item, set) in [
         ("landscape/rock01_normal.png", leaf.as_str()),
         ("landscape/leaf_normal.png", "landscape/odd"),
@@ -6363,7 +6360,7 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
             m.drop_choice(item, set, DropChoice::Share),
             DropOutcome::Joined
         );
-        idle(&mut m);
+        idle_long(&mut m);
     }
     m.move_to_group(&[out], GroupTarget::New("Out".into()))
         .unwrap();
@@ -6383,7 +6380,7 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
         m.decide("landscape/odd.png", Answer::Acknowledge(Code::DimSmall));
     }
     m.set_shader(&leaf, Some(engine::shader::Shader::Landscape));
-    idle(&mut m);
+    idle_long(&mut m);
     m.set_xpmf_on(&leaf, true);
     m.set_xpmf_value(&leaf, "editorIds", Some(json!(["MatoA"])));
     m.set_xpmf_value(
@@ -6391,7 +6388,7 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
         "normalTexture",
         Some(json!("textures/landscape/leaf_n.dds")),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     let land = m.export_root().join("textures").join("landscape");
     let copies: Vec<_> = sdc_gui::model::pbr_export::prepare(&m)
         .expect("the copies")
@@ -6471,7 +6468,7 @@ fn check_dangling_borrowed_normal(file_link: bool) {
     support::colour(&src.join("other/leaf.png"), 90);
     let mut m = support::opened_as_the_app(src, d.path().join("export"));
     m.set_target(engine::config::Target::Vanilla);
-    idle(&mut m);
+    idle_long(&mut m);
     assert_eq!(
         m.drop_choice("alias/rock_n.png", "other/leaf", DropChoice::Share),
         DropOutcome::Joined
@@ -6479,7 +6476,7 @@ fn check_dangling_borrowed_normal(file_link: bool) {
     m.move_to_group(&["alias/rock".into()], GroupTarget::New("Owner".into()))
         .unwrap();
     m.set_group_excluded("Owner", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     let out = m.export_root().join("textures");
     std::fs::create_dir_all(&out).unwrap();
@@ -6547,7 +6544,7 @@ fn check_job_at_borrower_destination(key: &str) {
     let (mut m, owner_source, dst) = vanilla_borrow(d.path());
     m.set_field(key, "subtype", serde_json::json!("landscape_normal"));
     m.decide(key, Answer::Green(GreenConvention::Directx));
-    idle(&mut m);
+    idle_long(&mut m);
     let output = &m.item(key).unwrap().job.as_ref().unwrap().output;
     if key.starts_with("job/") {
         assert_ne!(output, &dst);
@@ -6578,7 +6575,7 @@ fn check_job_at_borrower_destination(key: &str) {
     m.set_group_excluded("Owner", true).unwrap();
     std::fs::copy(owner_source, &leaf).unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     m.save().unwrap();
     let s = export_and_compare(&mut m, d.path());
     assert_eq!(std::fs::read(&dst).unwrap(), owner);
@@ -6619,7 +6616,7 @@ fn new_evidence_for_a_set_out_of_scope_lists_the_json_it_changes() {
         "subtype",
         serde_json::json!("pbr_subsurface"),
     );
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     let json = support::pgp_json_path(&m);
     let odd = sdc_gui::model::sets::set_views(&m)
@@ -6661,7 +6658,7 @@ fn a_cm_json_whose_m_this_run_writes_is_marked_even_when_the_m_is_on_disk() {
         .id;
     m.set_cm_value(&iron, "glossiness", Some(serde_json::json!(40)));
     m.save().unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = export_and_compare(&mut m, d.path());
     let out: Vec<_> = s.w.outputs.iter().filter(|o| o.path == json).collect();
     assert!(out.len() == 1 && out[0].marked, "{:?}", s.w.outputs);
@@ -6676,7 +6673,7 @@ fn an_xpmf_profile_is_marked_when_the_run_rewrites_a_required_dds_already_on_dis
     let id = "landscape/rock01";
     m.set_xpmf_on(id, true);
     m.set_xpmf_value(id, "editorIds", Some(json!(["MatoA"])));
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     let profile = m
         .output_root()
@@ -6691,7 +6688,7 @@ fn an_xpmf_profile_is_marked_when_the_run_rewrites_a_required_dds_already_on_dis
     m.set_xpmf_value(id, "editorIds", Some(json!(["MatoB"])));
     m.save().unwrap();
     m.replan();
-    idle(&mut m);
+    idle_long(&mut m);
     let s = export_and_compare(&mut m, d.path());
     assert!(s.changed.contains(&diffuse) && s.changed.contains(&profile));
     assert!(
@@ -6718,7 +6715,7 @@ fn borrowers_of_one_owner_share_one_read_of_it_per_build() {
         ),
         DropOutcome::Joined
     );
-    idle(&mut m);
+    idle_long(&mut m);
     export_and_compare(&mut m, d.path());
     let odd_copy = leaf_copy.with_file_name("odd_n.dds");
     assert!(odd_copy.is_file(), "{:?}", m.export.notes);
@@ -6735,7 +6732,7 @@ fn borrowers_of_one_owner_share_one_read_of_it_per_build() {
     )
     .unwrap();
     m.set_group_excluded("Owner", true).unwrap();
-    idle(&mut m);
+    idle_long(&mut m);
     // The owner changes on disk, so each borrower's own check lists its copy.
     let mut bytes = std::fs::read(&owner).unwrap();
     let last = bytes.len() - 1;

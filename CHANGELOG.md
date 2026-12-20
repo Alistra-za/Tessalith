@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
+
 ## 3.6.0
 
 ### Main

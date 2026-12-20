@@ -58,7 +58,7 @@ pub const CREATE_BUTTON: &str = "Create archives";
 pub const NOT_CHOSEN: &str = "(not chosen)";
 /// The Split archives at field's hover.
 pub const SIZE_HOVER: &str =
-    "The game cannot load an archive over 2 GB. 2 leaves a small safety margin.";
+    "The game cannot load an archive over 2 GiB. 2 leaves a small safety margin.";
 /// Under the compression choice while LZ4 is chosen.
 pub const STORED_LINE: &str =
     "Sound, music, scripts and interface files are never compressed, as in the game's own archives.";
@@ -1579,11 +1579,10 @@ fn options(ui: &mut egui::Ui, m: &ArchivesModel, d: &mut CreateDraft, act: &mut 
         )
         .labelled_by(l.id)
         .on_hover_text(SIZE_HOVER);
-        ui.label("GB");
+        ui.label("GiB");
     });
-    if let Some(e) = m.size_error() {
-        ui.colored_label(warn, e);
-    }
+    // The line is always there, so a message does not push the controls below it down.
+    ui.colored_label(warn, m.size_error().unwrap_or_default());
     ui.horizontal(|ui| {
         field_label(ui, "Compression", LABEL_COLUMN);
         ui.radio_value(&mut d.mode, Mode::Lz4, "LZ4");

@@ -680,7 +680,7 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
 /// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out, the uncompressed colour
 /// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
-/// a `data` alpha is kept, and no BC3 where the alpha is gone, unless BC1 cannot be picked in its place. A colour type
+/// a `data` alpha is kept, and no BC3 where the alpha is gone. A colour type
 /// gets no format of one or two channels (Note PA5). The current format stays listed. An offer, not a validity rule: the write guard and the bulk and Presets lists do not read it.
 pub fn texture_encodings(
     target: Target,
@@ -698,12 +698,11 @@ pub fn texture_encodings(
     let mut all = options_as(st, target, p);
     let gone = alpha_is_gone(job, analysis);
     let colour = uncompressed_colour(p, &all, gone);
-    let bc1_locked = landscape_bc1_lock(job, analysis, Format::Bc1).is_some();
     all.retain(|((f, _), _)| {
         let unfit = match f {
             Format::Rgba8 | Format::Rgb8 => *f != colour,
             Format::Bc1 => !gone && p.alpha.policy == AlphaPolicy::Data,
-            Format::Bc3 => gone && !bc1_locked,
+            Format::Bc3 => gone,
             Format::Bc4 | Format::Bc5 | Format::R8 | Format::Rg8 => {
                 p.subtype.category() == Category::Color
             }

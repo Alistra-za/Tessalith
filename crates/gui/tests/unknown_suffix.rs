@@ -1,6 +1,6 @@
 //! Note GY: a lone file with an unknown suffix (`rock_bump.png`) waits for a type. It is undecided, with one Problems
 //! row and one Review row, an amber tile, no set card, and it writes nothing until a type is assigned.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -13,6 +13,7 @@ use sdc_gui::model::sets::{slot_of, views};
 use sdc_gui::model::{Answer, AppModel, Selection};
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::*;
 
 const ROCK: &str = "clutter/rock_bump.png";
@@ -32,10 +33,6 @@ fn folder(dir: &Path) -> AppModel {
         .save(c.join("barrel_n.png"))
         .unwrap();
     opened_as_the_app(dir.join("textures"), dir.join("export"))
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
 }
 
 fn card_key(m: &AppModel, stem: &str) -> Option<String> {

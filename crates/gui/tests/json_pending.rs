@@ -1,5 +1,5 @@
 //! Trace #18, #20, #21: the JSON editor's pending match pills (added from "+ key", no value yet).
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;

@@ -1,7 +1,7 @@
 //! E28 (egui 0.37): every input widget has an accessible name. egui_kittest's own check runs at every `run()` and
 //! sees only the input roles on screen, so these tests open the screens other tests may not reach, check the one role
 //! it skips (`ProgressIndicator`), and pin the short names: a hover sentence would otherwise become the name.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

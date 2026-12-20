@@ -1,6 +1,6 @@
 //! Task 13 (item 11, DECISIONS AG106-AG110): the PGPatcher JSON editor shows its errors on the entries, counts them,
 //! walks them with Next error / Prev (F8 / Shift+F8), filters by search, and builds its JSON text once per revision.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;

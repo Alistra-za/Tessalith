@@ -559,16 +559,7 @@ fn encode_level_with(
             let encode = |(o, b): (&mut [u8], &[[u8; 4]])| {
                 encode_band(b, o, p, route, alpha_zero);
             };
-            match profile::capture() {
-                None => rows.for_each(encode),
-                Some(cap) => {
-                    let _join = profile::span(Timing::RowJoin);
-                    rows.for_each(|row| {
-                        let _row = cap.span(Timing::EncodeBand);
-                        encode(row);
-                    });
-                }
-            }
+            profile::for_each_row(rows, Timing::EncodeBand, encode);
             if p.subtype == Subtype::ComplexGrass
                 && p.format == Format::Bc7
                 && !skipped.load(Ordering::Relaxed)
@@ -831,20 +822,6 @@ fn bc6h_value_block(
 /// two-pass flow (plan D8). Each route's record name moves with its items (`encoders_sys::versions`).
 const BC6H_MAX_ITEMS: Bc6hRefineItems = Bc6hRefineItems::MaxRepick;
 
-/// Runs `encode` on every band of `bands`, under the profiler's band spans when it is capturing.
-fn for_each_band<I: ParallelIterator>(bands: I, encode: impl Fn(I::Item) + Sync + Send) {
-    match profile::capture() {
-        None => bands.for_each(encode),
-        Some(cap) => {
-            let _join = profile::span(Timing::RowJoin);
-            bands.for_each(|band| {
-                let _band = cap.span(Timing::EncodeBand);
-                encode(band);
-            });
-        }
-    }
-}
-
 fn encode_bc6h_mip(
     halves: &[[u16; 4]],
     w: u32,
@@ -1084,12 +1061,13 @@ fn encode_bc6h_mip(
         // Plan D8: the skip threshold needs every base of the mip, so the bases come first, then the refine.
         let blocks_x = width / 4;
         let mut naturals = vec![None; out.len() / 16];
-        for_each_band(
+        profile::for_each_row(
             out.par_chunks_mut(band_bytes)
                 .zip(padded.par_chunks(width * 4))
                 .zip(naturals.par_chunks_mut(blocks_x))
                 .enumerate()
                 .filter(|_| go()),
+            Timing::EncodeBand,
             |(band, ((o, rows), naturals))| {
                 base_band(o, rows);
                 band_naturals(band, o, rows, naturals);
@@ -1107,12 +1085,13 @@ fn encode_bc6h_mip(
             .iter()
             .map(|&natural| rrefine::bc6h::skips_repick(natural, threshold))
             .collect();
-        for_each_band(
+        profile::for_each_row(
             out.par_chunks_mut(band_bytes)
                 .zip(padded.par_chunks(width * 4))
                 .zip(no_repick.par_chunks(blocks_x))
                 .enumerate()
                 .filter(|_| go()),
+            Timing::EncodeBand,
             |(band, ((o, rows), no_repick))| refine_band(band, o, rows, no_repick),
         );
     } else {
@@ -1121,11 +1100,12 @@ fn encode_bc6h_mip(
         } else {
             Vec::new()
         };
-        for_each_band(
+        profile::for_each_row(
             out.par_chunks_mut(band_bytes)
                 .zip(padded.par_chunks(width * 4))
                 .enumerate()
                 .filter(|_| go()),
+            Timing::EncodeBand,
             |(band, (o, rows))| {
                 base_band(o, rows);
                 refine_band(band, o, rows, &no_repick);

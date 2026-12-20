@@ -735,21 +735,26 @@ impl Manifest {
     /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        self.scan(true)
+        self.load_above(COMPACT_MIN_BYTES)
+    }
+
+    /// [`Manifest::load`] with the compaction threshold as an argument, so a test needs no 32 MiB file.
+    fn load_above(&self, min: u64) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        self.scan(Some(min))
     }
 
     /// [`Manifest::load`] without the compaction rewrite: for a reader that writes nothing (a dry run, `inspect`),
     /// which must not rewrite a manifest another process may be appending to (trace-debug #22, Note BQ).
     pub fn read(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        self.scan(false)
+        self.scan(None)
     }
 
-    fn scan(&self, compact: bool) -> io::Result<BTreeMap<String, ManifestEntry>> {
+    fn scan(&self, compact_above: Option<u64>) -> io::Result<BTreeMap<String, ManifestEntry>> {
         let Some(metadata) = self.checked_metadata()? else {
             return Ok(BTreeMap::new());
         };
         // A lock that is not free at once, or cannot be taken at all, skips compaction this time: a plain read follows.
-        if compact && metadata.len() > COMPACT_MIN_BYTES {
+        if compact_above.is_some_and(|min| metadata.len() > min) {
             if let Ok(Some(map)) = with_locks(self.dir(), Duration::ZERO, || self.compact()) {
                 return map;
             }
@@ -1225,18 +1230,28 @@ mod tests {
         }
     }
 
-    /// The record line for `r<i>.dds`, padded with spaces to 64 KiB so a file past `COMPACT_MIN_BYTES` has few lines.
+    /// The compaction threshold the tests load with, through `load_above`.
+    const TEST_MIN: u64 = 1024;
+
+    #[test]
+    fn the_production_compaction_threshold_is_32_mib() {
+        assert_eq!(COMPACT_MIN_BYTES, 32 << 20);
+    }
+
+    /// The record line for `r<i>.dds`, padded with spaces to 64 bytes so a file past `TEST_MIN` has few lines.
     fn padded_record(i: usize) -> Vec<u8> {
         let mut line = format!(r#"{{"schema":1,"output":"r{i}.dds"}}"#).into_bytes();
-        line.resize(1 << 16, b' ');
+        line.resize(1 << 6, b' ');
         line.push(b'\n');
         line
     }
 
-    /// Four records repeated until the file is past `COMPACT_MIN_BYTES`, with `between` after the first half.
+    /// Four records repeated until the file is past `TEST_MIN`, with `between` after the first half. Each output
+    /// gets `n` records, and compaction needs more than three per output (`n` is 4 at these sizes).
     fn compactable(between: &[u8]) -> Vec<u8> {
         let block: Vec<u8> = (0..4).flat_map(padded_record).collect();
-        let n = COMPACT_MIN_BYTES as usize / block.len() + 1;
+        let n = TEST_MIN as usize / block.len() + 1;
+        assert!(n > 3, "the fixture would not compact");
         let mut bytes = block.repeat(n / 2);
         bytes.extend_from_slice(between);
         bytes.extend(block.repeat(n - n / 2));
@@ -1367,7 +1382,7 @@ mod tests {
         let linked_to = std::fs::read_link(&link).unwrap();
 
         assert!(
-            manifest.load().is_err(),
+            manifest.load_above(TEST_MIN).is_err(),
             "loaded a compactable manifest through {link:?}"
         );
         assert_eq!(std::fs::read_link(&link).unwrap(), linked_to);
@@ -1385,9 +1400,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = Manifest::at(d.path());
         let line = b"not a record\n";
-        let t = write_aged(&m, &line.repeat((33 << 20) / line.len()));
+        let t = write_aged(&m, &line.repeat(2 * TEST_MIN as usize / line.len()));
         let before = std::fs::metadata(m.path()).unwrap().len();
-        assert!(m.load().unwrap().is_empty());
+        assert!(m.load_above(TEST_MIN).unwrap().is_empty());
         assert_eq!(std::fs::metadata(m.path()).unwrap().len(), before);
         assert_eq!(mtime(&m), t, "rewritten");
     }
@@ -1399,7 +1414,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let m = Manifest::at(d.path());
         let line = b"not a record\n";
-        let half = line.repeat((17 << 20) / line.len());
+        let half = line.repeat(TEST_MIN as usize / line.len());
         let mut bytes = half.clone();
         for i in 0..3 {
             bytes.extend(format!("{{\"schema\":1,\"output\":\"r{i}.dds\"}}\n").bytes());
@@ -1407,7 +1422,7 @@ mod tests {
         bytes.extend_from_slice(&half);
         let t = write_aged(&m, &bytes);
         for _ in 0..2 {
-            assert_eq!(m.load().unwrap().len(), 3);
+            assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 3);
         }
         assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
         assert_eq!(mtime(&m), t, "rewritten");
@@ -1423,9 +1438,13 @@ mod tests {
         let mut bytes = compactable(b"");
         bytes.extend_from_slice(tail);
         write_manifest(&m, &bytes);
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         let after = std::fs::read(m.path()).unwrap();
-        assert!(after.len() < 1024, "{} bytes left", after.len());
+        assert!(
+            after.len() < TEST_MIN as usize,
+            "{} bytes left",
+            after.len()
+        );
         let (head, end) = after.split_at(after.len() - tail.len());
         assert_eq!(end, tail);
         let lines: Vec<&[u8]> = head.split(|&b| b == b'\n').collect();
@@ -1453,7 +1472,7 @@ mod tests {
                 .unwrap();
             f.write_all(late).unwrap();
         });
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         let mut want = bytes;
         want.extend_from_slice(late);
         assert!(
@@ -1505,7 +1524,7 @@ mod tests {
                 .unwrap();
             f.write_all(late).unwrap();
         });
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "one staged file at the hook");
         assert_eq!(
@@ -1528,7 +1547,7 @@ mod tests {
         let bytes = compactable(b"");
         let t = write_aged(&m, &bytes);
         std::fs::create_dir(m.path().with_file_name("manifest.lock")).unwrap();
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         let e = m.append(&record("b.dds")).unwrap_err();
         assert!(
             e.kind() != io::ErrorKind::ResourceBusy && e.raw_os_error().is_some(),
@@ -1546,9 +1565,13 @@ mod tests {
         let mut bytes = b"{\"other\":1}\n".to_vec();
         bytes.extend(compactable(b"{\"other\": 2}\n"));
         write_manifest(&m, &bytes);
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         let after = std::fs::read(m.path()).unwrap();
-        assert!(after.len() < 1024, "{} bytes left", after.len());
+        assert!(
+            after.len() < TEST_MIN as usize,
+            "{} bytes left",
+            after.len()
+        );
         let lines: Vec<&[u8]> = after.split(|&b| b == b'\n').collect();
         assert_eq!(lines.len(), 7, "{}", String::from_utf8_lossy(&after));
         for (i, line) in lines[..4].iter().enumerate() {
@@ -1571,14 +1594,14 @@ mod tests {
             "publish::tests::lock_child",
             &m.path().with_file_name("manifest.lock"),
         );
-        assert_eq!(m.load().unwrap().len(), 4);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
         assert!(
             std::fs::read(m.path()).unwrap() == bytes,
             "compacted under another process's lock"
         );
         child.release();
-        m.load().unwrap();
-        assert!(std::fs::metadata(m.path()).unwrap().len() < 1024);
+        m.load_above(TEST_MIN).unwrap();
+        assert!(std::fs::metadata(m.path()).unwrap().len() < TEST_MIN);
     }
 
     /// An append waits `APPEND_WAIT` for the cross-process lock, then fails and writes nothing; once the other

@@ -1,6 +1,6 @@
 //! Note FB8 (amendment D): no code text in the UI. Problems rows and banners carry a sentence that names the action;
 //! the code stays on hovers and in the Messages log.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;

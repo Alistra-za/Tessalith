@@ -658,6 +658,25 @@ pub fn span(stage: Stage) -> Span {
     ctx.map_or(Span(None, PhantomData), |ctx| ctx.span(stage, 0))
 }
 
+/// Runs `work` on every item of `rows`, each under a `stage` span when the profiler is capturing, and the whole loop
+/// under one `RowJoin` span. Without a capture it is a plain `for_each`.
+pub(crate) fn for_each_row<I: rayon::iter::ParallelIterator>(
+    rows: I,
+    stage: Stage,
+    work: impl Fn(I::Item) + Sync + Send,
+) {
+    match capture() {
+        None => rows.for_each(work),
+        Some(cap) => {
+            let _join = span(Stage::RowJoin);
+            rows.for_each(|row| {
+                let _row = cap.span(stage);
+                work(row);
+            });
+        }
+    }
+}
+
 /// The size Rayon actually built, including its environment overrides for an automatic pool.
 pub(crate) fn note_pool_threads(threads: usize) {
     LOCAL.with_borrow(|local| {

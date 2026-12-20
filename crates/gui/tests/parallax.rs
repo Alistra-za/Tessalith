@@ -1,6 +1,6 @@
 //! DECISIONS AH2 (owner, 2026-10-14): "Enable parallax" on the complex `_m`. Off writes alpha 0 (complex material on,
 //! parallax off); a source without alpha cannot turn it on.
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use engine::config::{Subtype, Target};
@@ -11,6 +11,7 @@ use sdc_gui::settings::GuiSettings;
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
+use support::idle;
 use support::session;
 
 const IRON_M: &str = "m/iron_m.png";
@@ -44,13 +45,6 @@ fn fixture(dir: &Path) -> AppModel {
     m.open_folder(dir.to_path_buf());
     idle(&mut m);
     m
-}
-
-fn idle(m: &mut AppModel) {
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
 }
 
 fn parallax(m: &AppModel, key: &str) -> Option<bool> {

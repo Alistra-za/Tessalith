@@ -1,20 +1,19 @@
 //! Note HH (Task 2): drag a helper onto a set to share it. The file stays where it is (its own set, or no set); the
 //! target gets one `share` line, and nothing is copied. The set editor lists it with Stop sharing, the helper panel
 //! says where else it goes.
-mod support;
+use crate::support;
 use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::RawMap;
 use engine::pack::ChannelSource;
-use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::items::{helper_target_text, ItemKind, ItemStatus};
 use sdc_gui::model::pack_fills::channel_helpers;
 use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome, SetView, SlotKind};
 use sdc_gui::model::{AppModel, Selection};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const AO: &str = "a/rock_ao.png";
@@ -22,38 +21,9 @@ const A: &str = "a/rock";
 const B: &str = "b/stone";
 const RMAOS: &str = "b/stone_rmaos";
 
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
-
-/// `textures/<f>` for each of `files` (a colour ramp for a name with no `_`, a grey ramp otherwise), `toml` as the
-/// `sdc.toml`, opened as the app opens a folder.
-fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
-    let root = dir.join("textures");
-    for f in files {
-        let p = root.join(f);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        if p.file_stem().unwrap().to_string_lossy().contains('_') {
-            ImageBuffer::from_fn(64, 64, |x, y| Luma([(x * 3 + y) as u8]))
-                .save(p)
-                .unwrap();
-        } else {
-            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-                .save(p)
-                .unwrap();
-        }
-    }
-    if !toml.is_empty() {
-        std::fs::write(root.join("sdc.toml"), toml).unwrap();
-    }
-    let mut m = opened_as_the_app(root, dir.join("export"));
-    idle(&mut m);
-    m
-}
-
 /// Task 1's fixture: set `a` (rock, rock_ao) and set `b` (stone, stone_roughness).
 fn ab(dir: &Path) -> AppModel {
-    fixture(
+    support::textures_fixture(
         dir,
         &["a/rock.png", AO, "b/stone.png", "b/stone_roughness.png"],
         "",
@@ -206,7 +176,7 @@ fn the_share_reaches_the_plan() {
 fn a_lone_helper_still_moves() {
     // A lone cs AO packs an `_rmaos`, so its set has two members; a lone `_opacity` packs nothing.
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         d.path(),
         &["a/rock_opacity.png", "b/stone.png", "b/stone_roughness.png"],
         "",
@@ -290,7 +260,8 @@ fn a_no_set_helper_can_still_move() {
 #[test]
 fn a_plain_no_set_texture_still_moves() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &["a/rock.png", "a/rock_n.png", "b/stone.png"], "");
+    let mut m =
+        support::textures_fixture(d.path(), &["a/rock.png", "a/rock_n.png", "b/stone.png"], "");
     m.remove_member(A, "a/rock_n.png").unwrap();
     idle(&mut m);
     assert!(m.is_no_set("a/rock_n.png"));
@@ -318,7 +289,7 @@ fn an_empty_set_refuses_a_share() {
 fn a_finished_texture_still_borrows() {
     let d = tempfile::tempdir().unwrap();
     // `c` has no RMAOS of its own, so the borrow needs no replace.
-    let mut m = fixture(d.path(), &["a/rock.png", AO, "c/slab.png"], "");
+    let mut m = support::textures_fixture(d.path(), &["a/rock.png", AO, "c/slab.png"], "");
     assert_eq!(
         m.drop_choice("a/rock_rmaos", "c/slab", DropChoice::Share),
         DropOutcome::Joined
@@ -388,7 +359,7 @@ fn stop_sharing_takes_a_line_in_another_case() {
 fn a_non_helper_still_cannot_be_shared() {
     // Pins of `choice_allowed`: a file with no slot that is no helper, and a no-set texture.
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         d.path(),
         &[
             "a/rock.png",
@@ -417,7 +388,7 @@ fn a_helper_no_set_uses_reads_not_used() {
     // b's own `stone_ao.png` sorts before `z/rock_ao.tga` and takes the channel; `z`'s `rock_ao.png` takes its own.
     let d = tempfile::tempdir().unwrap();
     let tga = "z/rock_ao.tga";
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         d.path(),
         &[
             "z/rock.png",
@@ -443,7 +414,7 @@ fn a_helper_no_set_uses_reads_not_used() {
 fn a_sharing_sets_skipped_target_is_not_shown_under_the_home_sets_fill() {
     let d = tempfile::tempdir().unwrap();
     let helper = "a/rock_opacity.png";
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         d.path(),
         &["a/rock.png", "a/rock_n.png", helper, "b/stone.png"],
         "[files.\"a/rock_opacity.png\"]\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n",
@@ -589,7 +560,7 @@ fn an_edit_on_the_helper_refreshes_the_target() {
 #[test]
 fn a_share_keeps_a_waiting_sets_card() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &["a/rock.png", AO, "b/iron_ore.png"], "");
+    let mut m = support::textures_fixture(d.path(), &["a/rock.png", AO, "b/iron_ore.png"], "");
     let ore = "b/iron_ore.png";
     assert!(m.item(ore).unwrap().waiting, "precondition: it waits");
     let key = m.item(ore).unwrap().set_key.clone().unwrap();
@@ -633,7 +604,7 @@ fn the_helper_row_says_where_it_goes() {
     // A lone opacity map fills nothing in its own set, so the share is all it does.
     let d = tempfile::tempdir().unwrap();
     let op = "a/rock_opacity.png";
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         d.path(),
         &[op, "b/stone.png", "b/stone_roughness.png"],
         "[files.\"a/rock_opacity.png\"]\nhelper.fills = [\"diffuse.a\"]\n",
@@ -654,7 +625,7 @@ fn the_helper_row_says_where_it_goes() {
 /// `a`'s roughness shared into `c/slab`: both sets pack an `_rmaos` from it.
 fn shared_roughness(dir: &Path) -> AppModel {
     let rough = "a/rock_roughness.png";
-    let mut m = fixture(dir, &["a/rock.png", rough, "c/slab.png"], "");
+    let mut m = support::textures_fixture(dir, &["a/rock.png", rough, "c/slab.png"], "");
     assert_eq!(
         m.drop_choice(rough, "c/slab", DropChoice::Share),
         DropOutcome::Joined
@@ -798,7 +769,7 @@ fn harness(m: AppModel, w: f32) -> Harness<'static, AppModel> {
 }
 
 fn editing_b(dir: &Path, helper: &str) -> AppModel {
-    let mut m = fixture(
+    let mut m = support::textures_fixture(
         dir,
         &["a/rock.png", helper, "b/stone.png", "b/stone_roughness.png"],
         "",

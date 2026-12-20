@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use sdc_gui::model::history::{Command, History, Snapshot};
 use serde_json::json;
 use support::*;

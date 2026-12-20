@@ -87,21 +87,7 @@ pub fn header_reads_on_this_thread() -> u32 {
     HEADER_READS.with(|c| c.get())
 }
 
-/// "5.3 MiB", "148 B".
-pub fn human(bytes: u64) -> String {
-    const U: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{v:.1} {}", U[i])
-    }
-}
+pub use vfs::fmt::human;
 
 /// The source size of an image, from its header only, by the engine's reader (DDS, PSD, KRA/ORA and every
 /// `image` format). `None` for an unreadable file or one over MAX_DIM: that texture then shows no estimate.

@@ -1,6 +1,6 @@
 //! The Slot commands dialog (`ui::slot_commands`): what each choice in a slot's combo writes, and that a Path waits
 //! for Apply and keeps a refusal on its row.
-mod support;
+use crate::support;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;

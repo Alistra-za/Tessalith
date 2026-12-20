@@ -1,6 +1,6 @@
 //! Note HJ3 (owner, 2026-11-09): a rename on a set with more than one match row or a `path_contains` writes slot
 //! commands naming the renamed files; a plain rename keeps `match_diffuse` + `rename` (HJ4).
-mod support;
+use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::pbr_export::json_entries;
@@ -9,17 +9,13 @@ use sdc_gui::model::sets::{set_views, DropChoice, DropOutcome, SlotFill, SlotKin
 use sdc_gui::model::{AppModel, Dialog};
 use sdc_gui::pgp::writer::{document, entry_node, to_text, EntryInput};
 use serde_json::{json, Value};
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 const SET: &str = "landscape/rock01";
 const STEEL: &str = r"textures\pbr\landscape\steel.dds";
 const STEEL_N: &str = r"textures\pbr\landscape\steel_n.dds";
 const STEEL_RMAOS: &str = r"textures\pbr\landscape\steel_rmaos.dds";
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)));
-}
 
 fn input(m: &AppModel, id: &str) -> EntryInput {
     json_entries(m)

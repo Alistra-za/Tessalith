@@ -11,13 +11,6 @@ use engine::suggest::{suggest, SuggestContext};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-macro_rules! out {
-    ($($t:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout().lock(), $($t)*);
-    }};
-}
-
 /// How an input's texels are filled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {

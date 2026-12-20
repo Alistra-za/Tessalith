@@ -1,7 +1,7 @@
 //! Note HF6: groups in the Sets column. A header per group (chevron, name, count, worst status), members indented,
 //! collapse kept in `gui.toml`, a filter that only hides, a reveal that opens the group, a set dropped on a header,
 //! and the menus. Everything is found by the AccessKit name the header and the cards carry.
-mod support;
+use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
@@ -10,14 +10,10 @@ use sdc_gui::model::set_groups::{GroupTarget, SetGroup};
 use sdc_gui::model::sets::set_views;
 use sdc_gui::model::AppModel;
 use std::path::Path;
-use std::time::Duration;
+use support::idle;
 use support::*;
 
 type H = Harness<'static, AppModel>;
-
-fn idle(m: &mut AppModel) {
-    assert!(m.wait_idle(Duration::from_secs(60)), "model did not settle");
-}
 
 fn harness_at(m: AppModel, w: f32, h: f32) -> H {
     let h = Harness::builder()

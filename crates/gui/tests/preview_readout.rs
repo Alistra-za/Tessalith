@@ -1,6 +1,6 @@
 //! Task 8 (items 1 and 15): the pixel readout, the lens, tiling, exposure and the heatmap's full scale, through the
 //! model helpers (the preview itself needs a GPU).
-mod support;
+use crate::support;
 use engine::config::Format;
 use engine::image::Rgba32F;
 use engine::ops::HdrDisplay;
