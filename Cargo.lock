@@ -1161,7 +1161,6 @@ dependencies = [
  "humantime",
  "image",
  "lz4f",
- "nif",
  "rayon",
  "rrefine",
  "same-file",
