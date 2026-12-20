@@ -107,6 +107,13 @@ mod test_hooks {
     }
 }
 
+/// The one metadata read of the active-plugin step (counted by `plugin_stats`); any other read there goes through it too.
+fn plugin_metadata(p: &std::path::Path) -> std::io::Result<std::fs::Metadata> {
+    #[cfg(feature = "test-hooks")]
+    test_hooks::count_stat();
+    std::fs::metadata(p)
+}
+
 /// An active plugin found on disk.
 struct Found {
     name: String,
@@ -151,9 +158,7 @@ pub fn scan_plugins(
             }
             continue;
         };
-        #[cfg(feature = "test-hooks")]
-        test_hooks::count_stat();
-        match std::fs::metadata(path) {
+        match plugin_metadata(path) {
             Ok(md) => active.push(Found {
                 name: name.clone(),
                 path: path.clone(),

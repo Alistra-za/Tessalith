@@ -106,7 +106,15 @@ pub(crate) fn md_mtime(m: &std::fs::Metadata) -> i64 {
 }
 
 pub(crate) fn file_mtime(p: &std::path::Path) -> i64 {
-    std::fs::metadata(p).map_or(0, |m| md_mtime(&m))
+    file_mtime_with(p, |p| std::fs::metadata(p))
+}
+
+/// `file_mtime` through the caller's metadata read (the plugin step passes its counted one).
+pub(crate) fn file_mtime_with(
+    p: &std::path::Path,
+    stat: impl Fn(&std::path::Path) -> std::io::Result<std::fs::Metadata>,
+) -> i64 {
+    stat(p).map_or(0, |m| md_mtime(&m))
 }
 
 fn kind_code(k: OriginKind) -> i32 {
