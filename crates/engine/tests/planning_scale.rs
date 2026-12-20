@@ -1,6 +1,9 @@
 //! Batch P1: the planner's per-file lookups must not grow with the batch. Each test counts the visits one lookup makes
 //! (`engine::visits`, `test-hooks`) on a synthetic batch of thousands of sets, which no allocation budget sees, and
 //! pins the answer the lookup gives (Notes HH1, DY).
+use engine::also::derive_sets;
+use engine::api::{BatchRequest, KeptTwins, Plan, SkippedFile};
+use engine::codes::Code;
 use engine::config::*;
 use engine::discover::{InputFile, InputKind};
 use engine::group::{join_detail_n, join_helpers, join_skin_wet, TextureSet};
@@ -12,6 +15,7 @@ use engine::pack::plan::{plan_packing, PackPlan};
 use engine::pack::PackSource;
 use engine::policy::*;
 use engine::presets::PresetRegistry;
+use engine::shader::{Shader, ShaderOrigin, ShaderPick};
 use engine::visits::{self, Row};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -493,4 +497,151 @@ fn a_large_batch_joins_without_scanning_the_sets_per_companion() {
             "{tail}: {seen} key comparisons for {n} companions"
         );
     }
+}
+
+/// A PBR plan of the given sets: every job and skipped record is the plan's, in the order given.
+fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) -> Plan {
+    Plan {
+        request: BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs),
+        registry: PresetRegistry::builtin().unwrap(),
+        preset_id: "cs-quality".into(),
+        target: Target::Cs,
+        jobs,
+        skipped,
+        failed: vec![],
+        peak_admitted_bytes: 0,
+        cancelled: vec![],
+        shaders: keys
+            .iter()
+            .map(|k| {
+                let pick = ShaderPick {
+                    shader: Shader::Pbr,
+                    provenance: ShaderOrigin::Set,
+                    wanted: None,
+                };
+                (k.clone(), pick)
+            })
+            .collect(),
+        derive_own: BTreeSet::new(),
+        fill_ends: vec![],
+        helpers: vec![],
+        no_set: BTreeSet::new(),
+        no_set_sets: BTreeSet::new(),
+        carried_not_written: vec![],
+        kept_twins: KeptTwins::default(),
+    }
+}
+
+/// The key of PBR set `id` under the plan's output root.
+fn pbr_key(id: &str) -> String {
+    let root = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs).output_root;
+    engine::sets::set_key(&root, id)
+}
+
+fn pbr_job(set: &str, name: &str, subtype: Subtype, status: JobStatus) -> ResolvedJob {
+    let f = file(set, &format!("{name}.png"));
+    let mut j = job(&f, set, subtype, status);
+    j.set_key = pbr_key(set);
+    j
+}
+
+fn kept_record(set: &str, name: &str) -> SkippedFile {
+    SkippedFile {
+        path: PathBuf::from(format!("in/textures/{set}/{name}.dds")),
+        output: PathBuf::from(format!("out/textures/{set}/{name}.dds")),
+        set: Some(pbr_key(set)),
+        code: Some(Code::InDdsSkipped),
+        reason: String::new(),
+    }
+}
+
+/// Note CN (derive): a PBR set's members, albedo and normal come from its own jobs and skipped files, in plan order,
+/// with the other sets' interleaved; a set with a failed map or a skip id is dropped with its note.
+#[test]
+fn derived_sets_take_their_own_jobs_and_skipped_files() {
+    let ok = JobStatus::Ready;
+    let jobs = vec![
+        pbr_job("pbr/a", "a", Subtype::PbrAlbedo, ok.clone()),
+        pbr_job("pbr/b", "b", Subtype::PbrAlbedo, ok.clone()),
+        pbr_job("pbr/a", "a_n", Subtype::PbrNormal, ok.clone()),
+        pbr_job("pbr/c", "c", Subtype::PbrAlbedo, ok.clone()),
+        pbr_job(
+            "pbr/b",
+            "b_n",
+            Subtype::PbrNormal,
+            JobStatus::Error { codes: vec![] },
+        ),
+        pbr_job("pbr/c", "c_n", Subtype::PbrNormal, ok),
+    ];
+    let skipped = vec![kept_record("pbr/a", "a_old"), kept_record("pbr/b", "b_old")];
+    let keys: Vec<String> = ["pbr/a", "pbr/b", "pbr/c"]
+        .iter()
+        .map(|s| pbr_key(s))
+        .collect();
+    let plan = pbr_plan(&keys, jobs, skipped);
+    let skip = BTreeSet::from(["pbr/c".to_string()]);
+    let (sets, drop, notes) = derive_sets(&plan, &skip);
+    let p = |s: &str| PathBuf::from(format!("in/textures/pbr/{s}"));
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].id, "pbr/a");
+    assert_eq!(
+        sets[0].members,
+        [p("a/a.png"), p("a/a_n.png"), p("a/a_old.dds")]
+    );
+    assert_eq!(sets[0].albedo, Some(p("a/a.png")));
+    assert_eq!(sets[0].normal, Some(p("a/a_n.png")));
+    assert_eq!(sets[0].dds, [p("a/a_old.dds")]);
+    // `b` has a failed map, `c` is in `skip`: both drop their members, in set-key order.
+    assert_eq!(
+        drop,
+        [
+            p("b/b.png"),
+            p("b/b_n.png"),
+            p("b/b_old.dds"),
+            p("c/c.png"),
+            p("c/c_n.png")
+        ]
+    );
+    let notes: Vec<(&str, &str)> = notes
+        .iter()
+        .map(|n| (n.id.as_str(), n.why.as_str()))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].0, "pbr/b");
+    assert!(
+        notes[0].1.starts_with("not derived: 1 map failed"),
+        "{notes:?}"
+    );
+    assert_eq!(notes[1].0, "pbr/c");
+}
+
+#[test]
+fn a_large_batch_derives_sets_without_scanning_every_job_per_set() {
+    let n = N / 2;
+    let mut keys = vec![];
+    let mut jobs = vec![];
+    let mut skipped = vec![];
+    for i in 0..n {
+        let s = format!("pbr/s{i:05}");
+        keys.push(pbr_key(&s));
+        for (name, st) in [
+            (format!("s{i:05}"), Subtype::PbrAlbedo),
+            (format!("s{i:05}_n"), Subtype::PbrNormal),
+            (format!("s{i:05}_x"), Subtype::GenericData),
+            (format!("s{i:05}_y"), Subtype::GenericData),
+        ] {
+            jobs.push(pbr_job(&s, &name, st, JobStatus::Ready));
+        }
+        skipped.push(kept_record(&s, &format!("s{i:05}_old")));
+    }
+    let total = (jobs.len() + skipped.len() + keys.len()) as u64;
+    let plan = pbr_plan(&keys, jobs, skipped);
+    visits::reset();
+    let (sets, drop, notes) = derive_sets(&plan, &BTreeSet::new());
+    assert_eq!((sets.len(), drop.len(), notes.len()), (n, 0, 0));
+    let seen = visits::get(Row::DerivedKeys);
+    assert!(
+        seen <= 3 * total,
+        "{seen} key visits for {total} jobs, records and sets"
+    );
 }
