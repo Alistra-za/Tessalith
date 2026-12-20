@@ -196,7 +196,7 @@ struct ProjectList {
 
 /// The Browse popup's project part: `make`'s list (`project_textures`), the hint when the walk was cut, the rows `q`
 /// finds, the pick. Apart from `browse` so a test can feed a list without 20,001 files.
-/// Caches: the list by (`bucket`, `root`), replaced when the 10 s bucket (expiry, Note BF) or the root changes; the
+/// Caches: the list by (`bucket`, `root`), replaced when the 10 s bucket (expiry, Note GN2) or the root changes; the
 /// rows by (list generation, `q`), so a replaced list of any length shows its own rows.
 pub fn project_browse(
     ui: &mut egui::Ui,
@@ -234,21 +234,27 @@ fn project_section(
     ui.label(egui::RichText::new("Project (Textures export folder)").strong());
     let cut = project_cut_hint(project.len());
     let hid = egui::Id::unique("skin-card-project-hits");
-    let hits = match ui.data(|d| d.get_temp::<(u64, String, Arc<Vec<usize>>)>(hid)) {
-        Some((g, cq, h)) if g == generation && cq == q => h,
+    // Behind an `Arc`, so a hit clones a pointer, not the query text.
+    let hits = match ui.data(|d| d.get_temp::<Arc<Hits>>(hid)) {
+        Some(h) if h.generation == generation && h.q == q => h,
         _ => {
             #[cfg(feature = "test-hooks")]
             PROJECT_FILTERS.with(|n| n.set(n.get() + 1));
             // The walk holds one name past the limit to tell it was cut; that one is not listed.
-            let h = Arc::new(filter_indices(
-                &project[..project.len().min(PROJECT_LIMIT)],
-                q,
-                path_picker::LIMIT,
-            ));
-            ui.data_mut(|d| d.insert_temp(hid, (generation, q.to_string(), h.clone())));
+            let h = Arc::new(Hits {
+                generation,
+                q: q.to_string(),
+                rows: filter_indices(
+                    &project[..project.len().min(PROJECT_LIMIT)],
+                    q,
+                    path_picker::LIMIT,
+                ),
+            });
+            ui.data_mut(|d| d.insert_temp(hid, h.clone()));
             h
         }
     };
+    let hits = &hits.rows;
     if !has_root {
         ui.weak("No Textures export folder is set.");
     } else if hits.is_empty() {
@@ -257,12 +263,38 @@ fn project_section(
         ui.weak(hint);
     }
     let mut picked = None;
-    for &i in hits.iter() {
+    for &i in hits {
         if ui.selectable_label(false, project[i].as_str()).clicked() {
             picked = Some(project[i].clone());
         }
     }
     picked
+}
+
+/// The rows a query found in one list generation. Its `Clone` copies the query text, so a test build counts it.
+#[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
+struct Hits {
+    generation: u64,
+    q: String,
+    rows: Vec<usize>,
+}
+
+#[cfg(feature = "test-hooks")]
+impl Clone for Hits {
+    fn clone(&self) -> Self {
+        HIT_CLONES.with(|n| n.set(n.get() + 1));
+        Hits {
+            generation: self.generation,
+            q: self.q.clone(),
+            rows: self.rows.clone(),
+        }
+    }
+}
+
+/// Deep copies of a kept hit record this thread made (a settled popup makes none).
+#[cfg(feature = "test-hooks")]
+pub fn project_hit_clones() -> usize {
+    HIT_CLONES.with(std::cell::Cell::get)
 }
 
 /// Full filter passes over the project list this thread ran (a settled popup runs none).
@@ -274,6 +306,7 @@ pub fn project_filters() -> usize {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static PROJECT_FILTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static HIT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn hash(v: &impl std::hash::Hash) -> u64 {

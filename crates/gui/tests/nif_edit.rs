@@ -18178,6 +18178,9 @@ fn the_edit_browse_copies_its_list_no_frame() {
     h.get_by_role_and_label(AkRole::Button, browse).click();
     h.run_steps(4);
     h.get_by_label_contains("t/000.dds");
+    // The popup holds the 200-name limit: new.dds and t/000..t/198, not t/199.
+    h.get_by_label_contains("t/198.dds");
+    assert!(h.query_by_label_contains("t/199.dds").is_none());
     let before = sdc_gui::ui::meshes::browse_list_clones();
     h.run_steps(10);
     assert_eq!(

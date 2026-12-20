@@ -102,7 +102,7 @@ mod edit_panel;
 pub use edit_panel::{draft_text_builds, layout_rects, writes_builds, EditPanelRects};
 mod skin_preview;
 #[cfg(feature = "test-hooks")]
-pub use skin_preview::{project_browse, project_filters};
+pub use skin_preview::{project_browse, project_filters, project_hit_clones};
 mod txst_preview;
 use crate::model::meshes::skin_preview::has_skin_card;
 use skin_preview::SkinAct;

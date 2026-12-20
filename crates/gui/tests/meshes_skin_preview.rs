@@ -300,15 +300,21 @@ fn a_settled_project_browse_makes_no_filter_pass() {
         1,
         "one pass"
     );
+    let clones = sdc_gui::ui::meshes::project_hit_clones();
     h.run_steps(5);
     assert_eq!(
         sdc_gui::ui::meshes::project_filters() - before,
         1,
         "settled frames filter again"
     );
+    assert_eq!(
+        sdc_gui::ui::meshes::project_hit_clones(),
+        clones,
+        "a settled frame copied the kept hits and their query text"
+    );
 }
 
-/// D3, expiry (Note BF): the next 10 s bucket reads the list again; a same-length list at the unchanged query shows
+/// D3, expiry (Note GN2): the next 10 s bucket reads the list again; a same-length list at the unchanged query shows
 /// its own rows (the key is the list's generation, not its length).
 #[test]
 fn an_expired_project_list_is_filtered_again_even_at_the_same_length() {
