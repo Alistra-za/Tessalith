@@ -14,7 +14,7 @@ use crate::permutation;
 #[cfg(feature = "test-hooks")]
 use crate::scene::Scene;
 use crate::scene::{
-    rows, write_static, LightValues, Mat3x4, PointValues, SceneFields, View, ViewValues,
+    world_rows, write_static, LightValues, Mat3x4, PointValues, SceneFields, View, ViewValues,
 };
 use nif::material::MaterialState;
 use windows::Win32::Graphics::Direct3D11::{
@@ -168,9 +168,9 @@ impl ShapeDraw {
         let full = std::mem::take(&mut self.stale);
         let (lights, view) = (full || f.lights_changed, full || f.view_changed);
         let world = if view {
-            rows(&f.view.world(&self.model))
+            world_rows(f.view, &self.model)
         } else {
-            vec![]
+            [0.0; 12]
         };
         let mut uploads = 0;
         for cb in self.vs_cbs.iter_mut().chain(self.ps_cbs.iter_mut()) {
