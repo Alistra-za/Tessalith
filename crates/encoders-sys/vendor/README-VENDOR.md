@@ -484,8 +484,8 @@ covariances of the subset in `int32` (exact: at most 16 x 16 x 65,025), takes th
 leader (ties to R, then G), and swaps the two endpoints of each channel whose covariance with the leader is below zero.
 With no such channel it is today's line. `bc7e_compress_block_params::m_unused4` became `m_signed_partitions` (the
 layout is unchanged); `estimate_partition_list` reads it for modes 0 to 3 of an opaque block and, since 2026-12-17, for
-mode 7, which only a block with a texel below 255 ranks (`handle_alpha_block`); a level that tries one partition per
-mode (`estimate_partition`) never does. Mode 7's line is `color_cell_compression_est_mode7_signed`, a copy of
+mode 7, which only a block with a texel below 255 ranks (`handle_alpha_block`); modes 0 to 3 of a level that tries one partition per
+mode (`estimate_partition`) never read it, but mode 7 always ranks through the list, so Basic reads it there. Mode 7's line is `color_cell_compression_est_mode7_signed`, a copy of
 `color_cell_compression_est_mode7` with the covariance block inserted before its `N`: it sums the six covariances of the
 four channels in `int32` (at most 16 x 16 x 65,025, the same bound), takes the widest channel as leader (ties to R, G,
 B, then A) and swaps the endpoints of each channel whose covariance with the leader is below zero. The plain function is
