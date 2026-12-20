@@ -609,14 +609,14 @@ Exit codes: 0 everything written or unchanged, and a `list` with no unreadable f
 
 ### sdc bsa create
 
-Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <size>  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. A file Create could not store (a name that isn't plain ASCII, a file over 512 MiB) makes a successful Create run print one summary line on stderr for the whole run, `sdc: warning: <n> files could not be stored and were left loose` (`1 file ... was left loose` for one), and the exit code stays 0. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
+Packs a folder of any files (meshes, textures, sounds, scripts, interface) into Skyrim SE archives, so a mod uploads as a few files. Prints one line per archive, `<file name>  <size>  <n> files (<a> LZ4, <b> stored)  flags 0x<archive flags>  file flags 0x<file flags>`, then `wrote <plugin>`, `replaced <archive>` and `removed <name>` for the plugins written, archives replaced and stale archives or plugins removed. `loose: <n> files` (`1 file` for one, as in the archive lines) follows, with one `  <path> (<reason>)` line per file left out. Files Create could not store (a name that isn't plain ASCII, a file over 512 MiB) get the same stderr summary line as in `sdc pack` on a successful run, and the exit code stays 0. On a terminal it also prints `packing <done>/<total>` on stderr every 2 seconds.
 
 | Argument | Meaning |
 |---|---|
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
 | `--name <name>` | The base name of the archives. Default: the folder's name. |
-| `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
+| `--max-size <size>` | The largest archive, written as for `sdc pack` (`1.5G`, `1900M`, `2G` for the default). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
 | `--overwrite` | Allow Create to replace or remove existing archives. |
