@@ -128,8 +128,9 @@ fn compress_chunked(pixels: &[[u8; 4]], out: &mut [u8], p: Bc7Params, target: i3
             &mut out[start * 16..(start + len) * 16],
             |src, dst| {
                 // SAFETY: `src` holds 16 * len texels and `dst` 2 * len u64 (16 bytes per block), as `run_chunk` sizes
-                // them; `level` comes from the closed `Bc7Level` enum (0..=7), which the shim indexes without a range
-                // check; a forced `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
+                // them; both are naturally aligned (u32, u64) and live through this synchronous call. `level` comes
+                // from the closed `Bc7Level` enum (0..=7), and the shim checks the range and initialization; a forced
+                // `target` was checked against the CPU by `bc7e_compress_blocks_on` or `shim_number`.
                 unsafe {
                     ffi::sdc_bc7e_compress(
                         len as u32,

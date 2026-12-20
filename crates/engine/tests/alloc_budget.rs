@@ -783,45 +783,49 @@ fn two_interleaved_files_keep_their_glob_folds() {
 }
 
 /// A BC7 band's 64-block kernel calls stage their texels and blocks in fixed scratch, not in two heap buffers each
-/// (hot-path sweep E-H23): 32768 calls for one 4096 x 4096 mip. The first call is the warm-up (kernel table init).
+/// (hot-path sweep E-H23): 16384 calls and 32768 allocations for one 4096 x 4096 mip. Calls of 1, 37 and 64 blocks
+/// cover a tiny mip, a partial band and a full call. The first call of each size is the warm-up (kernel table init).
 #[test]
-fn a_64_block_bc7_call_allocates_nothing() {
+fn a_bc7_call_of_up_to_64_blocks_allocates_nothing() {
     use encoders_sys::{
         bc7e_compress_blocks, bc7e_compress_blocks_tuned, bc7e_compress_blocks_weighted, Bc7Level,
         Bc7Params, Bc7Tune,
     };
     let _x = exclusive();
-    const BLOCKS: usize = 64;
-    // Varied texels, so a wrong staging copy changes the output the byte pins read.
-    let px: Vec<[u8; 4]> = (0..BLOCKS * 16)
-        .map(|i| {
-            [
-                (i * 7) as u8,
-                ((i * 13) >> 1) as u8,
-                (i * 29) as u8,
-                255 - (i % 9) as u8,
-            ]
-        })
-        .collect();
-    let p = Bc7Params {
-        level: Bc7Level::Basic,
-        perceptual: false,
-        exact_opaque: false,
-    };
-    let weights = vec![[1u32, 1, 1, 2]; BLOCKS];
-    let mut out = vec![0u8; BLOCKS * 16];
-    let run = |out: &mut [u8]| {
-        bc7e_compress_blocks(&px, out, p);
-        bc7e_compress_blocks_tuned(&px, out, p, Bc7Tune::default());
-        bc7e_compress_blocks_weighted(&px, out, p, Bc7Tune::default(), &weights);
-    };
-    run(&mut out);
-    let (_, calls, bytes) = counted_here(|| {
-        for _ in 0..16 {
-            run(&mut out);
-        }
-    });
-    eprintln!("48 calls of 64 blocks: {calls} allocation calls, {bytes} bytes");
-    assert_eq!(calls, 0, "{calls} allocation calls, {bytes} bytes");
-    assert!(out.iter().any(|&b| b != 0));
+    for blocks in [1usize, 37, 64] {
+        let px: Vec<[u8; 4]> = (0..blocks * 16)
+            .map(|i| {
+                [
+                    (i * 7) as u8,
+                    ((i * 13) >> 1) as u8,
+                    (i * 29) as u8,
+                    255 - (i % 9) as u8,
+                ]
+            })
+            .collect();
+        let p = Bc7Params {
+            level: Bc7Level::Basic,
+            perceptual: false,
+            exact_opaque: false,
+        };
+        let weights = vec![[1u32, 1, 1, 2]; blocks];
+        let mut out = vec![0u8; blocks * 16];
+        let run = |out: &mut [u8]| {
+            bc7e_compress_blocks(&px, out, p);
+            bc7e_compress_blocks_tuned(&px, out, p, Bc7Tune::default());
+            bc7e_compress_blocks_weighted(&px, out, p, Bc7Tune::default(), &weights);
+        };
+        run(&mut out);
+        let (_, calls, bytes) = counted_here(|| {
+            for _ in 0..16 {
+                run(&mut out);
+            }
+        });
+        eprintln!("48 calls of {blocks} blocks: {calls} allocation calls, {bytes} bytes");
+        assert_eq!(
+            calls, 0,
+            "{blocks} blocks: {calls} allocation calls, {bytes} bytes"
+        );
+        assert!(out.iter().any(|&b| b != 0));
+    }
 }
