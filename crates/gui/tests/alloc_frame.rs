@@ -948,6 +948,34 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
 // 24389 * 1.10 = 26828, rounded up to two significant figures.
 const REVIEW_FRAME_CALLS: u64 = 27_000;
 
+/// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
+/// the filter counts and a stored count, so they scan nothing.
+// Measured 2026-12-20: 0 items scanned in a frame; 2014 (two passes over 1,007 items) with the two counts made in the frame.
+const TEXTURES_FRAME_SCANS: u64 = 0;
+
+/// H14 (Note PJ3): a settled Textures frame over 1,000 undecided textures counts neither the undecided ones nor the
+/// ones changed on disk with a pass over the items.
+#[test]
+fn a_settled_textures_frame_makes_no_pass_over_the_items() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
+    let m = support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    assert!(m.undecided() >= REVIEW_ROWS);
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let before = sdc_gui::model::item_scans();
+    for _ in 0..5 {
+        h.step();
+    }
+    let per_frame = (sdc_gui::model::item_scans() - before) / 5;
+    eprintln!("settled Textures frame over {REVIEW_ROWS}+ items: {per_frame} items scanned");
+    assert!(
+        per_frame <= TEXTURES_FRAME_SCANS,
+        "a settled Textures frame scanned {per_frame} items, budget {TEXTURES_FRAME_SCANS}"
+    );
+}
+
 /// Packed outputs the helper rows' pack lines are searched among.
 const PACKED_JOBS: usize = 1_000;
 

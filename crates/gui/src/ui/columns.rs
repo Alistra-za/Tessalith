@@ -557,7 +557,8 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     // Note FB13 (C23): one line however many are selected. The "undecided" link keeps its place on the right;
     // the selection count truncates, with the full text on hover.
     let stats = column_stats(ui.ctx(), model);
-    let n = model.undecided();
+    // The pill counts are cached by the items revision: this is the count `undecided` makes.
+    let n = model.filter_counts().needs_decision;
     let mut open_undecided = false;
     ui.horizontal(|ui| {
         collapse_arrow(ui, model, crate::ui::Column::Textures);
@@ -578,7 +579,7 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
     if open_undecided {
         model.open_problems(Some(crate::model::bottom::ProblemsFilter::Undecided));
     }
-    let changed = model.items.iter().filter(|i| i.changed_on_disk).count();
+    let changed = model.changed_on_disk_count();
     if changed > 0 {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(AMBER, format!("{changed} changed on disk"));

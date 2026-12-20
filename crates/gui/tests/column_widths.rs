@@ -1,6 +1,7 @@
 //! The Textures view's resizable columns keep their minimum width, and a divider drag stops at it.
 use crate::support;
 use eframe::egui::{self, Event, Modifiers, PointerButton};
+use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;
 use sdc_gui::ui::columns::{SETS_MIN, TEXTURES_MIN};
@@ -126,10 +127,23 @@ fn a_drag_past_the_minimum_stops_at_the_minimum() {
 fn the_changed_on_disk_row_does_not_hold_the_column_open() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(d.path(), 1280.0);
-    for i in &mut h.state_mut().0.items {
-        i.changed_on_disk = true;
+    // The way the app flags them: the sources differ from what the plan read.
+    let root = h.state().0.root.clone().unwrap();
+    for e in std::fs::read_dir(root.join("landscape")).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "png") {
+            image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([9u8, 9, 9]))
+                .save(&p)
+                .unwrap();
+        }
     }
+    assert!(h.state_mut().0.check_sources() > 0);
     h.run_steps(3);
+    assert!(h.state().0.changed_on_disk_count() > 0);
+    assert!(
+        h.query_all_by_label_contains("changed on disk").count() > 0,
+        "the row is not drawn, so it could not hold the column open"
+    );
     drag_to_minimum(&mut h);
 }
 

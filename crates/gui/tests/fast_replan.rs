@@ -297,6 +297,31 @@ fn partial_lands_before_full() {
     equals_a_fresh_open(d.path(), &mut m);
 }
 
+/// H14: the stored count of textures changed on disk follows the source check, a landed partial (the flags of sets
+/// outside its scope stay) and the full plan behind it (fresh items, read after the change).
+#[test]
+fn the_changed_on_disk_count_follows_each_way_items_land() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |_| {});
+    assert_eq!(m.changed_on_disk_count(), 0);
+    let p = m.root.clone().unwrap().join("landscape/rock01.png");
+    image::ImageBuffer::from_fn(32, 32, |_, _| image::Rgb([9u8, 9, 9]))
+        .save(&p)
+        .unwrap();
+    assert_eq!(m.check_sources(), 1);
+    let flagged = |m: &AppModel| m.items.iter().filter(|i| i.changed_on_disk).count();
+    assert_eq!((m.changed_on_disk_count(), flagged(&m)), (1, 1));
+    cutout(&mut m, LEAF);
+    let (partials, full) = collect(&mut m, 1, 1);
+    deliver(&mut m, partials);
+    assert_eq!(
+        (m.changed_on_disk_count(), flagged(&m)),
+        (1, 1),
+        "the flag of a set outside the partial's scope stays"
+    );
+    finish(&mut m, full);
+    assert_eq!((m.changed_on_disk_count(), flagged(&m)), (0, 0));
+}
 #[test]
 fn two_partials_in_a_row_keep_both() {
     for reversed in [false, true] {
