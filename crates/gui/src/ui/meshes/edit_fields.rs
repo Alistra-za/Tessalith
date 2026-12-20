@@ -22,7 +22,8 @@ use render3d::material::{engine_blend, verified_blend};
 /// What the user did this frame; applied after the panel is drawn (the widgets only borrow the session).
 #[derive(Default)]
 pub(super) struct Act {
-    pub push: Option<(Vec<Op>, Option<String>)>,
+    /// Note IW: every edit of the frame, in widget order (two widgets can change in one frame).
+    pub pushes: Vec<(Vec<Op>, Option<String>)>,
     /// Note HS15: a texture path committed this frame; its own slot, so the click that ended the typing keeps its edit.
     pub path: Option<(Vec<Op>, Option<String>)>,
     /// A drag or a typed value ended: the next change is a new undo step.
@@ -44,6 +45,12 @@ pub(super) struct Act {
     pub playing: Option<crate::model::meshes::nif_edit::Playing>,
     /// Note CS: the line shown after `push` (a shader type change that also fixed a flag).
     pub notice: Option<String>,
+}
+
+impl Act {
+    pub(super) fn push(&mut self, ops: Vec<Op>, merge: Option<String>) {
+        self.pushes.push((ops, merge));
+    }
 }
 
 const LABEL_W: f32 = 132.0;
@@ -91,7 +98,7 @@ pub(super) fn warnings(ui: &mut egui::Ui, e: &NifEdit, target: &Target, act: &mu
                 let name = format!("{label}: {} ({})", w.text, target_name(target));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if r.clicked() {
-                    act.push = Some((vec![fix.clone()], None));
+                    act.push(vec![fix.clone()], None);
                 }
             }
         });
@@ -141,7 +148,7 @@ pub(super) fn float_named(
                 base: Value::F32(v.to_bits()),
             };
             let key = merge_key(&op);
-            act.push = Some((vec![op], Some(key)));
+            act.push(vec![op], Some(key));
         }
         if r.drag_stopped() || r.lost_focus() {
             act.flush = true;
@@ -268,7 +275,7 @@ fn color(
                 base: Value::F32(v[i].to_bits()),
             })
             .collect();
-        act.push = Some((ops, Some(format!("Color|{}|{name}", at.block))));
+        act.push(ops, Some(format!("Color|{}|{name}", at.block)));
     }
     act.flush |= done;
     warnings(
@@ -417,7 +424,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
             if !notice.is_empty() {
                 act.notice = Some(notice.join(" "));
             }
-            act.push = Some((ops, None));
+            act.push(ops, None);
         }
     });
     if let Some(n) = &e.notice {
@@ -489,7 +496,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
             format!("Clamp mode {clamp} in the NIF. Wrap repeats the texture past its edge; clamp stretches the edge pixel.")
         });
         if c != p.texture_clamp_mode {
-            act.push = Some((
+            act.push(
                 vec![Op::SetField {
                     at: at.clone(),
                     field: Field::ClampMode,
@@ -497,7 +504,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
                     base: Value::U32(p.texture_clamp_mode),
                 }],
                 None,
-            ));
+            );
         }
     });
     warnings(
@@ -641,7 +648,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
                     if let Some(h) = locked {
                         r.on_disabled_hover_text(h);
                     } else if r.changed() {
-                        act.push = Some((
+                        act.push(
                             vec![Op::SetBits {
                                 at: at.clone(),
                                 field,
@@ -650,7 +657,7 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
                                 base: v,
                             }],
                             None,
-                        ));
+                        );
                     }
                 }
             });
@@ -771,7 +778,7 @@ fn texture_slots(
                     let name = format!("Fix slot {n}: {}", w.text);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                     if r.clicked() {
-                        act.push = Some((vec![fix.clone()], None));
+                        act.push(vec![fix.clone()], None);
                     }
                 }
             }
@@ -915,14 +922,14 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
         ui.label("This shape has no alpha settings.")
             .on_hover_text("The NIF has no NiAlphaProperty block for this shape.");
         if ui.button("Add alpha").clicked() {
-            act.push = Some((
+            act.push(
                 vec![Op::AddAlpha {
                     at: on_shape,
                     flags: DEFAULT_FLAGS,
                     threshold: DEFAULT_THRESH,
                 }],
                 None,
-            ));
+            );
         }
         return;
     };
@@ -964,7 +971,7 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
             ],
             false => vec![op],
         };
-        act.push = Some((ops, merge));
+        act.push(ops, merge);
     };
     let flags = a.alpha.flags;
     let fl = AlphaFlags::from_raw(flags);
@@ -1057,6 +1064,6 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     };
     warnings(ui, e, &w, act);
     if ui.button("Remove alpha").clicked() {
-        act.push = Some((vec![Op::RemoveAlpha { at: on_shape }], None));
+        act.push(vec![Op::RemoveAlpha { at: on_shape }], None);
     }
 }

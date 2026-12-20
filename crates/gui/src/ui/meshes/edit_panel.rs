@@ -727,21 +727,21 @@ fn fit_writes_line(ui: &egui::Ui, font: &egui::FontId, data: &str, export: &str)
     )
 }
 
-fn apply(m: &mut MeshesModel, act: Act) {
+fn apply(m: &mut MeshesModel, mut act: Act) {
     // Note HS15: the same slot's Fix clicked while its path was typed is dropped: after the path its base is stale,
     // so it would only become a Conflict.
-    let same_slot = match (&act.path, &act.push) {
-        (Some((p, _)), Some((q, _))) => matches!(
-            (p.as_slice(), q.as_slice()),
-            ([Op::SetTexturePath { at: a, slot: s, .. }], [Op::SetTexturePath { at: b, slot: t, .. }])
-                if a == b && s == t
-        ),
-        _ => false,
-    };
-    let push = if same_slot { None } else { act.push };
-    // the typed path first: the click that ended the typing came after it
+    if let Some((p, _)) = &act.path {
+        act.pushes.retain(|(q, _)| {
+            !matches!(
+                (p.as_slice(), q.as_slice()),
+                ([Op::SetTexturePath { at: a, slot: s, .. }], [Op::SetTexturePath { at: b, slot: t, .. }])
+                    if a == b && s == t
+            )
+        });
+    }
+    // the typed path first: the click that ended the typing came after it; then Note IW: every push, in widget order
     let mut pushed = false;
-    for (ops, merge) in [act.path, push].into_iter().flatten() {
+    for (ops, merge) in act.path.into_iter().chain(act.pushes) {
         m.edit_push(ops, merge);
         pushed = true;
     }

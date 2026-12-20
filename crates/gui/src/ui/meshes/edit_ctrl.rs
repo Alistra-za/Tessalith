@@ -172,7 +172,7 @@ fn chain(
             ui.add(egui::Label::new(egui::RichText::new(text).color(AMBER)).wrap());
             if ui.button("Split alpha").clicked() {
                 let at = anchor_shape(&e.model, shape.block);
-                act.push = Some((vec![Op::SplitAlpha { at }], None));
+                act.push(vec![Op::SplitAlpha { at }], None);
             }
         } else {
             let text = format!("Shared by {users} shapes: controller edits change all of them.");
@@ -259,7 +259,7 @@ fn row(
                 None,
             );
             if r.clicked() {
-                act.push = Some((vec![Op::RemoveController { at: at.clone() }], None));
+                act.push(vec![Op::RemoveController { at: at.clone() }], None);
             }
             r.on_disabled_hover_text("Driven by a clip: it cannot be removed.");
         },
@@ -297,7 +297,7 @@ fn row(
         );
         take_focus(ui, &r, Field::CtrlFlags);
         if pick != cycle {
-            act.push = Some((vec![bits(at, c.flags, 0x6, (pick as u32) << 1)], None));
+            act.push(vec![bits(at, c.flags, 0x6, (pick as u32) << 1)], None);
         }
     });
     for (label, what, mask) in [
@@ -313,10 +313,10 @@ fn row(
                 egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, sel, name.clone())
             });
             if r.changed() {
-                act.push = Some((
+                act.push(
                     vec![bits(at, c.flags, mask, if on { mask } else { 0 })],
                     None,
-                ));
+                );
             }
         });
     }
@@ -883,7 +883,7 @@ fn push_keys(
             }
         }
     }
-    act.push = Some((ops, merge.then_some(key)));
+    act.push(ops, merge.then_some(key));
 }
 
 /// Adds a controller to `prop` (D9). Shader: a class (Float | Colour) and variable picker; alpha: TestRef only.
@@ -1013,7 +1013,7 @@ fn add_row(
         } else {
             vec![add]
         };
-        act.push = Some((ops, None));
+        act.push(ops, None);
     }
     // AddController's validate_ops errors target the property.
     warnings(ui, e, &Target::Block { block: prop.block }, act);
@@ -1160,7 +1160,7 @@ fn variable(
             r.on_hover_text("Its clips follow the new variable.");
         }
         if pick != v {
-            act.push = Some((
+            act.push(
                 vec![Op::SetField {
                     at: at.clone(),
                     field: Field::Variable,
@@ -1168,7 +1168,7 @@ fn variable(
                     base: Value::U32(v),
                 }],
                 None,
-            ));
+            );
         }
     });
     warnings(

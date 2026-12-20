@@ -4769,6 +4769,80 @@ fn a_path_typed_without_enter_survives_a_click_on_a_later_control() {
     );
 }
 
+/// Note IW: a numeric field edited in the frame a flag's Fix is clicked is two edits in one frame; both apply.
+#[test]
+fn two_edits_in_one_frame_both_apply() {
+    let (_d, mut m) = export_session();
+    m.open_edit();
+    let (shape, shader) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let e = m.edit.as_ref().unwrap();
+    let f1 = e.model.lighting[&shader].lighting.slsf1;
+    assert_eq!(f1 & (1 << 21), 0, "precondition: the skin tint flag is off");
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetBits {
+            at,
+            field: Field::Slsf1,
+            mask: 1 << 21,
+            value: 1 << 21,
+            base: f1,
+        }],
+        None,
+    );
+    let mut h = view(m);
+    h.run_steps(3);
+    let clear = format!("Clear the flag: {SKIN_TINT} (Shader flags 1)");
+    h.get_by_role_and_label(AkRole::Button, &clear)
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Glossiness").focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    // `Harness::step` runs one frame per queued event, so the events go straight into the frame's input: the typed
+    // value commits on Enter in the frame the Fix is pressed (a pointer press would end the typing first).
+    let (target_node, target_tree) = h
+        .get_by_role_and_label(AkRole::Button, &clear)
+        .accesskit_node()
+        .locate();
+    h.input_mut().events.extend([
+        egui::Event::Text("77.5".into()),
+        egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_node,
+            target_tree,
+            data: None,
+        }),
+    ]);
+    h.step();
+    h.run_steps(4);
+    let m = h.state();
+    assert!(
+        ops(m).iter().any(|o| matches!(
+            o,
+            Op::SetField { field: Field::Glossiness, value: Value::F32(b), .. } if *b == 77.5f32.to_bits()
+        )),
+        "the typed value is kept: {:?}",
+        ops(m)
+    );
+    assert!(
+        ops(m).iter().any(|o| matches!(
+            o,
+            Op::SetBits { field: Field::Slsf1, mask, value: 0, .. } if *mask & (1 << 21) != 0
+        )),
+        "the flag's Fix is kept: {:?}",
+        ops(m)
+    );
+}
+
 /// Note HS15 (pin: it passed before the fix too, and fails if the `same_slot` drop is removed): the same slot's Fix
 /// clicked while a path is typed is dropped (the typed path wins), never a Conflict.
 #[test]
