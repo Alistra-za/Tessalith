@@ -8,7 +8,7 @@
 //! [`Inputs`]: the GUI passes the deferred depth and the HDRI cube ([`EnvMaps`]), the replay the captured ones. A
 //! reflected input that is not given is an error (fail closed).
 use crate::compile::{compile, to_defines, Reflection, SrvKind};
-use crate::cs_settings;
+use crate::cs_settings::{self, FeatureCache, FeatureValues};
 use crate::device::{Gpu, Target};
 use crate::draw::{cbuffers, upload, Cb};
 use crate::hdri::{self, Hdr};
@@ -270,6 +270,10 @@ pub struct Composite {
     main_slot: u32,
     /// Reflected SRVs/UAVs left unbound ("t4 DepthTexture", "u1 NormalTAAMaskSpecularMaskRW").
     pub unbound: Vec<String>,
+    /// The reflected cbuffer field names, namespace-stripped (what `cs_settings::feature_data` keys on); taken once.
+    fields: BTreeSet<String>,
+    /// The FeatureData values the composite writes each frame, kept while their key holds; dropped with the composite.
+    fv: Option<FeatureCache>,
 }
 
 fn input(name: &str) -> Option<usize> {
@@ -373,10 +377,12 @@ impl Composite {
             cs: cs.ok_or("no compute shader")?,
             linear: linear.ok_or("no sampler")?,
             cbs: cbuffers(gpu, &r)?,
+            fields: cs_settings::reflected_fields(&r.cbuffers),
             reflection: r,
             defines: defines.to_vec(),
             main_slot,
             unbound,
+            fv: None,
         })
     }
 
@@ -388,9 +394,20 @@ impl Composite {
             .any(|s| s.0 == "EnvTexture" || s.0 == "EnvReflectionsTexture")
     }
 
-    /// The reflected cbuffer field names, namespace-stripped (what `cs_settings::feature_data` keys on).
-    pub fn fields(&self) -> BTreeSet<String> {
-        cs_settings::reflected_fields(&self.reflection.cbuffers)
+    /// The FeatureData values for these settings, kept until the key (settings revision, toggle) changes or
+    /// `clear_feature_values` drops them. The composite is never a head.
+    pub fn feature_values(
+        &mut self,
+        s: &cs_settings::CsSettings,
+        revision: u64,
+        features_on: bool,
+    ) -> FeatureValues {
+        FeatureCache::get(&mut self.fv, s, revision, &self.fields, features_on, false)
+    }
+
+    /// Drops the kept FeatureData values.
+    pub(crate) fn clear_feature_values(&mut self) {
+        self.fv = None;
     }
 
     /// The scene by name into every cbuffer (BufferDim, the camera inverses, DynamicResolutionParams2), uploaded.

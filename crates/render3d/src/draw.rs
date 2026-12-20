@@ -4,6 +4,7 @@
 //! 8 render targets (`ShapeDraw::deferred`), as in game (answers.md, hint 15); blended shapes stay forward into RT0.
 use crate::cbuffer::CbWriter;
 use crate::compile::{Compiled, Reflection, SrvKind};
+use crate::cs_settings::FeatureCache;
 use crate::device::Gpu;
 use crate::material::{
     pipe, receives_shadows, shadow_receiver, write_material, write_skin_flags, Bound, Pipe,
@@ -95,6 +96,8 @@ pub struct ShapeDraw {
     /// The program's reflected cbuffer names, namespace-stripped (VS + PS): what `cs_settings::feature_data` keys
     /// its CS-build exceptions on (P1-D).
     pub fields: std::collections::BTreeSet<String>,
+    /// This draw's FeatureData values, kept between edits (key and clearing events: [`FeatureCache`]).
+    pub fv: Option<FeatureCache>,
 }
 
 /// The VS/PS pair of a permutation, compiled and created once per renderer.

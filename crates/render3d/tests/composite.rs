@@ -892,3 +892,92 @@ fn bundled_prefilter_matches_the_cpu_chain() {
         assert!(diff / sum < 0.005, "level {l}: {}", diff / sum);
     }
 }
+
+// ---- H18: the composite's FeatureData values are kept, not rebuilt every frame ----
+// The stand-in composite reflects no FeatureData field, so these use the bundled CS, whose composite does.
+
+/// Bundled deferred renderer with one opaque plane, `ambientMult` set to `ambient` (a settings change that leaves
+/// the defines alone).
+fn bundled_deferred(ambient: Option<f64>) -> Renderer {
+    let mut r = common::bundled(common::shared_cache(), true, vec![opaque()]);
+    if let Some(a) = ambient {
+        set_ambient(&mut r, a);
+    }
+    r
+}
+
+fn set_ambient(r: &mut Renderer, ambient: f64) {
+    let mut s = r.settings().clone();
+    s.merged
+        .get_mut("Linear Lighting")
+        .and_then(|v| v.as_object_mut())
+        .expect("the bundled defaults have a Linear Lighting section")
+        .insert("ambientMult".into(), ambient.into());
+    r.set_settings(s);
+}
+
+/// What a deferred frame left: RT0 as floats and the composite's cbuffers whole.
+fn composite_frame(r: &mut Renderer) -> (Vec<f32>, Vec<(u32, Vec<u8>)>) {
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    (r.read_mrt(0).unwrap(), r.composite_cb_bytes().unwrap())
+}
+
+/// H18 parity: the composite's constants and pixels over two frames, and after a settings change that leaves the
+/// defines alone, are those of a renderer built straight with those settings.
+#[test]
+fn composite_constants_follow_the_settings_over_frames() {
+    let mut r = bundled_deferred(None);
+    let first = composite_frame(&mut r);
+    assert_eq!(composite_frame(&mut r), first, "a second frame");
+    assert_eq!(first, composite_frame(&mut bundled_deferred(None)));
+    set_ambient(&mut r, 0.5);
+    let changed = composite_frame(&mut r);
+    assert_ne!(
+        changed.1, first.1,
+        "ambientMult reaches the composite's cbuffer"
+    );
+    assert_eq!(changed, composite_frame(&mut bundled_deferred(Some(0.5))));
+}
+
+/// H18: lit deferred frames after the first build neither the composite's values nor its reflected field set.
+#[test]
+fn deferred_frames_rebuild_no_composite_values() {
+    let mut r = bundled_deferred(None);
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    let (values, fields) = (
+        render3d::counters::feature_value_builds(),
+        render3d::counters::reflected_field_builds(),
+    );
+    for _ in 0..2 {
+        r.render(&Scene::neutral(), 64, 64).unwrap();
+    }
+    assert_eq!(render3d::counters::feature_value_builds() - values, 0);
+    assert_eq!(render3d::counters::reflected_field_builds() - fields, 0);
+}
+
+/// D3, composite rebuild: a features change makes the composite stale, so the next frame builds a new one, and the
+/// cached values go with the old one. The constants are those of a renderer whose old composite never held values.
+#[test]
+fn a_composite_rebuild_clears_the_feature_values() {
+    let fewer = |r: &Renderer| {
+        r.features()
+            .iter()
+            .filter(|f| f.as_str() != "VANILLA_FRESNEL")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut r = bundled_deferred(Some(0.5));
+    r.render(&Scene::neutral(), 64, 64).unwrap();
+    let (clears, builds) = (
+        render3d::counters::feature_cache_clears(),
+        r.composite_builds(),
+    );
+    let features = fewer(&r);
+    r.set_features(features.clone());
+    let rebuilt = composite_frame(&mut r);
+    assert_eq!(r.composite_builds(), builds + 1);
+    assert!(render3d::counters::feature_cache_clears() > clears);
+    let mut fresh = bundled_deferred(Some(0.5));
+    fresh.set_features(features);
+    assert_eq!(rebuilt, composite_frame(&mut fresh));
+}

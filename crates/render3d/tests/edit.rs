@@ -353,3 +353,93 @@ fn builtin_load_keeps_the_fixed_pipeline() {
     );
     assert_eq!(r.pipe_of(ShapeId(0)), Some(render3d::material::Pipe::FIXED));
 }
+
+// ---- H15, H16, H18: an in-place edit skips the work its inputs did not change ----
+
+/// `n` UV edits of CYL1, each value different from the last, so each is a `Cbuffer` edit.
+fn uv_edits(r: &mut Renderer, n: usize) {
+    for i in 0..n {
+        let mut m = material(r, CYL1);
+        m.params.uv_scale = [1.5 + i as f32 * 0.01, 2.0];
+        assert_eq!(r.set_material(CYL1, m, &|_| None), Ok(EditKind::Cbuffer));
+    }
+}
+
+/// H15: a UV edit keeps drawing status and blend bucket, so the draw order is not sorted again.
+#[test]
+fn uv_edits_do_not_sort_the_draw_order() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path());
+    let before = render3d::counters::draw_order_sorts();
+    uv_edits(&mut r, 100);
+    assert_eq!(render3d::counters::draw_order_sorts() - before, 0);
+}
+
+/// H16: equal permutation inputs and deferred flags build no define lists in `classify`.
+#[test]
+fn uv_edits_build_no_define_lists() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path());
+    let before = render3d::counters::material_classifications();
+    uv_edits(&mut r, 100);
+    assert_eq!(render3d::counters::material_classifications() - before, 0);
+}
+
+/// H18: with the settings unchanged, an in-place edit takes the draw's cached FeatureData values.
+#[test]
+fn uv_edits_build_no_feature_values() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = furniture(cache.path());
+    let before = render3d::counters::feature_value_builds();
+    uv_edits(&mut r, 100);
+    assert_eq!(render3d::counters::feature_value_builds() - before, 0);
+}
+
+/// A plane with an alpha property whose blend bit is `blend`: the permutation is the same either way.
+fn alpha_plane(id: u32, emissive: [f32; 3], blend: bool) -> render3d::ParsedShape {
+    let mut s = plane_shape(id, IDENT, emissive, 1);
+    s.material.alpha = Some(Alpha {
+        flags: if blend { 0x00ED } else { 0x00EC },
+        threshold: 0,
+    });
+    s
+}
+
+/// H15 parity: a shape that keeps `Some(Alpha)` and turns its blend bit on moves from the opaque bucket to the
+/// blended one, behind the lower-id blended shape it overlaps. The frame is the one a fresh load of the final
+/// materials draws, whose blended pass runs in block order; a stale order draws the edited shape first.
+#[test]
+fn a_blend_toggle_takes_its_place_in_the_blended_bucket() {
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    let cache = tempfile::tempdir().unwrap();
+    let frame = |r: &mut Renderer| r.render(&Scene::neutral(), 64, 64).unwrap();
+    let mut r = planes(
+        cache.path(),
+        vec![alpha_plane(0, BLUE, true), alpha_plane(1, RED, false)],
+    );
+    let opaque_red = frame(&mut r);
+    let mut m = material(&r, ShapeId(1));
+    m.alpha = Some(Alpha {
+        flags: 0x00ED,
+        threshold: 0,
+    });
+    assert_eq!(
+        r.set_material(ShapeId(1), m, &|_| None),
+        Ok(EditKind::Cbuffer)
+    );
+    let edited = frame(&mut r);
+    let fresh = |a: render3d::ParsedShape, b: render3d::ParsedShape| {
+        frame(&mut planes(cache.path(), vec![a, b]))
+    };
+    assert_eq!(
+        edited,
+        fresh(alpha_plane(0, BLUE, true), alpha_plane(1, RED, true))
+    );
+    // The fixture shows the order: the other order, and the frame before the edit, are different pixels.
+    assert_ne!(
+        edited,
+        fresh(alpha_plane(0, RED, true), alpha_plane(1, BLUE, true))
+    );
+    assert_ne!(edited, opaque_red);
+}
