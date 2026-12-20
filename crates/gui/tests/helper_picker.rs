@@ -7,52 +7,16 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::pack::ChannelSource;
-use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::pack_fills::channel_helpers;
 use sdc_gui::model::AppModel;
-use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
 use support::idle;
-use support::session;
 
 type H = Harness<'static, AppModel>;
 
 const RMAOS: &str = "x_rmaos";
 const AO_SOURCE: &str = "AO channel source";
-
-/// A folder with `files` (a diffuse for names without `_`, flat normals for `_n`, grey ramps for the rest) and `toml`
-/// as its `sdc.toml`, opened with high-confidence suggestions accepted.
-fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
-    for f in files {
-        let p = dir.join(f);
-        if f.ends_with("_n.png") {
-            ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 255]))
-                .save(p)
-                .unwrap();
-        } else if !f.contains('_') {
-            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-                .save(p)
-                .unwrap();
-        } else {
-            ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
-                .save(p)
-                .unwrap();
-        }
-    }
-    if !toml.is_empty() {
-        std::fs::write(dir.join("sdc.toml"), toml).unwrap();
-    }
-    let settings = GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.accept = engine::policy::AcceptSuggestions::High;
-    m.open_folder(dir.to_path_buf());
-    idle(&mut m);
-    m
-}
 
 /// `x_ao.png` feeds `rmaos.b` by its hand-set `helper.fills`; `x_cavity2.png` is an AO helper by its hand-set role.
 /// (A hand-set role alone is assigned and would win the channel by Ruling 8, so `x_ao` holds it by hand here.)
@@ -138,7 +102,7 @@ fn options(h: &mut H, name: &str) -> Vec<String> {
 fn picker_lists_greyscale_helpers_of_set_only() {
     let d = tempfile::tempdir().unwrap();
     let files = ["x.png", "x_ao.png", "x_n.png", "y.png", "y_ao.png"];
-    let m = fixture(d.path(), &files, "");
+    let m = support::flat_fixture(d.path(), &files, "");
     // The other set's helper is a helper, just not this channel's.
     let helpers: Vec<&str> = m
         .items
@@ -162,7 +126,7 @@ fn picker_lists_greyscale_helpers_of_set_only() {
 #[test]
 fn picking_b_removes_channel_from_a() {
     let d = tempfile::tempdir().unwrap();
-    let m = fixture(d.path(), &TWO_AO, TWO_AO_TOML);
+    let m = support::flat_fixture(d.path(), &TWO_AO, TWO_AO_TOML);
     assert_eq!(
         source_of(&m, 2).as_deref(),
         Some("x_ao.png"),
@@ -195,7 +159,7 @@ fn picking_b_removes_channel_from_a() {
 #[test]
 fn picker_can_switch_between_twins() {
     let d = tempfile::tempdir().unwrap();
-    let m = fixture(
+    let m = support::flat_fixture(
         d.path(),
         &["x.png", "x_roughness.png", "x_ao.png", "x_ao.tga"],
         "",
@@ -227,7 +191,7 @@ fn picker_can_switch_between_twins() {
 #[test]
 fn picking_value_removes_channel_from_all_helpers() {
     let d = tempfile::tempdir().unwrap();
-    let m = fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], "");
+    let m = support::flat_fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], "");
     assert_eq!(source_of(&m, 2).as_deref(), Some("x_ao.png"), "suggested");
     let mut h = editor(m, egui::vec2(1400.0, 900.0));
     pick(&mut h, AO_SOURCE, "Value");
@@ -265,7 +229,7 @@ fn picking_value_removes_channel_from_all_helpers() {
 fn picker_is_one_undo_step() {
     let d = tempfile::tempdir().unwrap();
     let mut h = editor(
-        fixture(d.path(), &TWO_AO, TWO_AO_TOML),
+        support::flat_fixture(d.path(), &TWO_AO, TWO_AO_TOML),
         egui::vec2(1400.0, 900.0),
     );
     assert!(!h.state().can_undo());
@@ -315,7 +279,7 @@ fn value_option(h: &mut H, name: &str) -> (bool, Vec<String>) {
 fn value_is_disabled_for_a_non_helper_source() {
     let d = tempfile::tempdir().unwrap();
     let mut h = editor(
-        fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
+        support::flat_fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
         egui::vec2(1600.0, 900.0),
     );
     let (enabled, _) = value_option(&mut h, AO_SOURCE);
@@ -344,7 +308,7 @@ fn value_is_disabled_for_a_non_helper_source() {
 fn value_is_enabled_for_a_helper_source() {
     let d = tempfile::tempdir().unwrap();
     let mut h = editor(
-        fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
+        support::flat_fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
         egui::vec2(1600.0, 900.0),
     );
     let (enabled, tips) = value_option(&mut h, AO_SOURCE);
@@ -357,7 +321,7 @@ fn value_is_enabled_for_a_helper_source() {
 fn picking_the_current_source_writes_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut h = editor(
-        fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
+        support::flat_fixture(d.path(), &["x.png", "x_roughness.png", "x_ao.png"], ""),
         egui::vec2(1400.0, 900.0),
     );
     let steps = h.state().history.undo.len();
@@ -370,7 +334,7 @@ fn picking_the_current_source_writes_nothing() {
 fn picker_combo_inside_card_at_1100() {
     let d = tempfile::tempdir().unwrap();
     let mut h = editor(
-        fixture(d.path(), &TWO_AO, TWO_AO_TOML),
+        support::flat_fixture(d.path(), &TWO_AO, TWO_AO_TOML),
         egui::vec2(1100.0, 800.0),
     );
     // Note FB2: the set editor is one column; the rows end at the centre's right edge.
@@ -426,7 +390,7 @@ fn shots() {
     let d = tempfile::tempdir().unwrap();
     for (w, hgt) in [(1100.0, 800.0), (1280.0, 800.0), (1600.0, 900.0)] {
         for open in [false, true] {
-            let mut m = fixture(d.path(), &TWO_AO, TWO_AO_TOML);
+            let mut m = support::flat_fixture(d.path(), &TWO_AO, TWO_AO_TOML);
             let key = m
                 .sets
                 .iter()

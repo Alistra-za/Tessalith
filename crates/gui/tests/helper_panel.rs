@@ -5,49 +5,13 @@ use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::items::ItemKind;
 use sdc_gui::model::AppModel;
-use sdc_gui::settings::GuiSettings;
 use serde_json::{json, Value};
 use std::path::Path;
 use support::idle;
-use support::session;
 
 type H = Harness<'static, AppModel>;
-
-/// A folder with `files` (a diffuse for `<base>.png`, flat normals for `_n` and `_cnr`, grey ramps for the rest) and
-/// `toml` as its `sdc.toml`, opened with high-confidence suggestions accepted.
-fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
-    for f in files {
-        let p = dir.join(f);
-        if f.ends_with("_n.png") || f.ends_with("_cnr.png") {
-            ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 255]))
-                .save(p)
-                .unwrap();
-        } else if !f.contains('_') {
-            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-                .save(p)
-                .unwrap();
-        } else {
-            ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
-                .save(p)
-                .unwrap();
-        }
-    }
-    if !toml.is_empty() {
-        std::fs::write(dir.join("sdc.toml"), toml).unwrap();
-    }
-    let settings = GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.accept = engine::policy::AcceptSuggestions::High;
-    m.open_folder(dir.to_path_buf());
-    idle(&mut m);
-    m
-}
 
 const XSET: [&str; 3] = ["x.png", "x_roughness.png", "x_opacity.png"];
 const CNRSET: [&str; 3] = ["x.png", "x_roughness.png", "x_cnr.png"];
@@ -153,7 +117,10 @@ fn row_name(h: &H, file: &str) -> Option<String> {
 #[test]
 fn role_combo_writes_helper_role() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, ""),
+        "x_roughness.png",
+    );
     assert_eq!(
         h.query_all_by_label("Reset role").count(),
         0,
@@ -174,7 +141,10 @@ fn role_combo_writes_helper_role() {
 #[test]
 fn read_and_invert_write_their_keys() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, ""),
+        "x_roughness.png",
+    );
     let read = h.get_by_role_and_label(Role::ComboBox, "Read from");
     assert_eq!(read.accesskit_node().value().as_deref(), Some("Auto (R)"));
     pick(&mut h, "Read from", "G");
@@ -203,7 +173,7 @@ fn read_and_invert_write_their_keys() {
 #[test]
 fn not_a_helper_makes_a_tile() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_opacity.png");
+    let mut h = app(support::flat_fixture(d.path(), &XSET, ""), "x_opacity.png");
     assert!(row_name(&h, "x_opacity.png").is_some());
     tick(&mut h);
     assert_eq!(
@@ -231,7 +201,10 @@ fn not_a_helper_makes_a_tile() {
 fn not_a_helper_leaves_a_subtype_key_alone() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"x_opacity.png\"]\nsubtype = \"diffuse\"\nhelper.role = \"opacity\"\n";
-    let mut h = app(fixture(d.path(), &XSET, toml), "x_opacity.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, toml),
+        "x_opacity.png",
+    );
     let subtype = Some(json!("diffuse"));
     assert!(
         row_name(&h, "x_opacity.png").is_some(),
@@ -252,7 +225,10 @@ fn not_a_helper_leaves_a_subtype_key_alone() {
 #[test]
 fn fills_add_and_remove_write_the_list() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &CNRSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &CNRSET, ""),
+        "x_roughness.png",
+    );
     h.get_by_label("suggested");
     pick(&mut h, "Add fill target", "CNR alpha  x_cnr");
     assert_eq!(
@@ -281,7 +257,7 @@ fn fills_add_and_remove_write_the_list() {
 fn hand_targets_that_did_not_land_stay_listed() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"x_opacity.png\"]\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n";
-    let mut m = fixture(d.path(), &["x.png", "x_opacity.png"], toml);
+    let mut m = support::flat_fixture(d.path(), &["x.png", "x_opacity.png"], toml);
     m.set_target(engine::config::Target::Vanilla);
     idle(&mut m);
     let mut h = app(m, "x_opacity.png");
@@ -298,7 +274,10 @@ fn hand_targets_that_did_not_land_stay_listed() {
 fn fills_reset_returns_to_suggestion() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"x_roughness.png\"]\nhelper.fills = [\"cnr.a\"]\n";
-    let mut h = app(fixture(d.path(), &CNRSET, toml), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &CNRSET, toml),
+        "x_roughness.png",
+    );
     assert_eq!(h.query_all_by_label("suggested").count(), 0);
     click(&mut h, "Reset fills");
     assert_eq!(value(&h, "x_roughness.png", "helper.fills"), None);
@@ -309,7 +288,10 @@ fn fills_reset_returns_to_suggestion() {
 #[test]
 fn read_only_project_disables_controls() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, "target = [\n"), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, "target = [\n"),
+        "x_roughness.png",
+    );
     for (role, name) in [
         (Role::ComboBox, "Helper role"),
         (Role::ComboBox, "Add fill target"),
@@ -339,7 +321,7 @@ fn panel_controls_inside_panel_at_1100() {
     let files = [diffuse.as_str(), cnr.as_str(), long.as_str()];
     let toml = format!("[files.\"{long}\"]\nhelper.fills = [\"rmaos.r\", \"cnr.a\"]\n");
     let h = open(
-        fixture(d.path(), &files, &toml),
+        support::flat_fixture(d.path(), &files, &toml),
         &long,
         egui::vec2(1100.0, 800.0),
     );
@@ -384,7 +366,10 @@ fn panel_controls_inside_panel_at_1100() {
 #[test]
 fn one_undo_step_per_edit() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, ""),
+        "x_roughness.png",
+    );
     assert!(!h.state().can_undo());
     pick(&mut h, "Helper role", "Glossiness");
     assert!(value(&h, "x_roughness.png", "helper.role").is_some());
@@ -407,7 +392,7 @@ const HAND_FILLS: &str = "[files.\"x_roughness.png\"]\nhelper.role = \"roughness
 fn fills_rows_line_up() {
     let d = tempfile::tempdir().unwrap();
     let mut h = open(
-        fixture(d.path(), &CNRSET, HAND_FILLS),
+        support::flat_fixture(d.path(), &CNRSET, HAND_FILLS),
         "x_roughness.png",
         egui::vec2(1280.0, 800.0),
     );
@@ -446,7 +431,7 @@ fn the_hint_column_says_set_by_you_or_suggested_on_the_first_fills_line() {
     let d = tempfile::tempdir().unwrap();
     for (toml, hint) in [("", "suggested"), (HAND_FILLS, "set by you")] {
         let h = open(
-            fixture(d.path(), &CNRSET, toml),
+            support::flat_fixture(d.path(), &CNRSET, toml),
             "x_roughness.png",
             egui::vec2(1280.0, 800.0),
         );
@@ -470,7 +455,7 @@ fn the_hint_column_says_set_by_you_or_suggested_on_the_first_fills_line() {
 #[test]
 fn a_packed_target_is_named_by_its_output() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &CNRSET, "");
+    let mut m = support::flat_fixture(d.path(), &CNRSET, "");
     let set = sdc_gui::model::sets::views(&m)
         .iter()
         .find(|v| v.key.ends_with("/x") || v.key == "x")
@@ -522,7 +507,7 @@ fn shots() {
     let toml = "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"cnr.a\"]\nhelper.read = \"g\"\n";
     for (w, hgt) in [(1100.0, 800.0), (1280.0, 800.0), (1600.0, 900.0)] {
         let key = "x_roughness.png";
-        let mut m = fixture(d.path(), &files, toml);
+        let mut m = support::flat_fixture(d.path(), &files, toml);
         m.select_item(key);
         let mut h = Harness::builder()
             .with_context_setup(|ctx| {
@@ -550,7 +535,10 @@ fn picking_the_guessed_role_hand_sets_it() {
     })
     .save(d.path().join("x.png"))
     .unwrap();
-    let mut h = app(fixture(d.path(), &["x_opacity.png"], ""), "x_opacity.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &["x_opacity.png"], ""),
+        "x_opacity.png",
+    );
     let rep = |h: &H| {
         h.state()
             .item("x_opacity.png")
@@ -616,7 +604,7 @@ fn tiny_dds(p: &Path) {
 fn ordinary_image_can_become_a_helper() {
     let d = tempfile::tempdir().unwrap();
     let mut h = app(
-        fixture(d.path(), &["x.png", "x_mask.png"], ""),
+        support::flat_fixture(d.path(), &["x.png", "x_mask.png"], ""),
         "x_mask.png",
     );
     let item = |h: &H| h.state().item("x_mask.png").unwrap().clone();
@@ -656,7 +644,10 @@ fn ordinary_image_can_become_a_helper() {
 fn dds_has_no_helper_role_row() {
     let d = tempfile::tempdir().unwrap();
     tiny_dds(&d.path().join("y_mask.dds"));
-    let h = app(fixture(d.path(), &["x.png"], ""), "y_mask.dds");
+    let h = app(
+        support::flat_fixture(d.path(), &["x.png"], ""),
+        "y_mask.dds",
+    );
     assert_eq!(h.state().item("y_mask.dds").unwrap().kind, ItemKind::Dds);
     assert_eq!(h.query_all_by_label("Helper role").count(), 0);
     assert_eq!(
@@ -671,7 +662,7 @@ fn dds_has_no_helper_role_row() {
 fn read_only_disables_the_helper_role_row() {
     let d = tempfile::tempdir().unwrap();
     let mut h = app(
-        fixture(d.path(), &["x.png", "x_mask.png"], "target = [\n"),
+        support::flat_fixture(d.path(), &["x.png", "x_mask.png"], "target = [\n"),
         "x_mask.png",
     );
     let n = h.get_by_role_and_label(Role::CheckBox, "Helper");
@@ -695,7 +686,7 @@ fn read_only_disables_the_helper_role_row() {
 #[test]
 fn ticking_helper_swaps_the_dropdown_and_writes_nothing() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x.png");
+    let mut h = app(support::flat_fixture(d.path(), &XSET, ""), "x.png");
     let sub = in_centre(&h, Role::ComboBox, "Texture type");
     assert_eq!(sub.len(), 1, "{sub:?}");
     let (text, dirty) = (toml_text(&h), h.state().is_dirty());
@@ -724,7 +715,7 @@ fn ticking_helper_swaps_the_dropdown_and_writes_nothing() {
 #[test]
 fn picking_a_role_makes_it_a_helper() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x.png");
+    let mut h = app(support::flat_fixture(d.path(), &XSET, ""), "x.png");
     tick(&mut h);
     pick(&mut h, "Helper role", "Glossiness");
     assert_eq!(
@@ -740,7 +731,7 @@ fn picking_a_role_makes_it_a_helper() {
 #[test]
 fn unticking_before_picking_goes_back() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x.png");
+    let mut h = app(support::flat_fixture(d.path(), &XSET, ""), "x.png");
     let text = toml_text(&h);
     tick(&mut h);
     tick(&mut h);
@@ -753,7 +744,10 @@ fn unticking_before_picking_goes_back() {
 #[test]
 fn the_tick_stays_on_its_own_file() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &["x.png", "y.png"], ""), "x.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &["x.png", "y.png"], ""),
+        "x.png",
+    );
     let text = toml_text(&h);
     tick(&mut h);
     h.state_mut().select_item("y.png");
@@ -772,7 +766,10 @@ fn the_tick_stays_on_its_own_file() {
 #[test]
 fn unticking_a_helper_writes_none() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, ""),
+        "x_roughness.png",
+    );
     assert!(ticked(&h), "a helper reads ticked");
     tick(&mut h);
     assert_eq!(
@@ -798,7 +795,10 @@ fn unticking_a_helper_writes_none() {
 #[test]
 fn a_helper_role_list_has_no_not_a_helper_entry() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET, ""), "x_roughness.png");
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, ""),
+        "x_roughness.png",
+    );
     h.get_by_role_and_label(Role::ComboBox, "Helper role")
         .click();
     h.run();
@@ -810,7 +810,7 @@ fn a_helper_role_list_has_no_not_a_helper_entry() {
 #[test]
 fn a_jobless_image_keeps_the_tick() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let i = m.items.iter().position(|i| i.key == "x.png").unwrap();
     m.items[i].status = sdc_gui::model::items::ItemStatus::Failed("no good".into());
     m.items[i].job = None;
@@ -836,7 +836,7 @@ fn packed_keys(m: &AppModel) -> Vec<String> {
 #[test]
 fn a_joined_helpers_packed_output_is_keyed_as_the_set() {
     let d = tempfile::tempdir().unwrap();
-    let m = fixture(
+    let m = support::flat_fixture(
         d.path(),
         &["x.png", "x_ao.png", "x_mask.png"],
         MASK_ROUGHNESS,
@@ -850,7 +850,7 @@ fn a_joined_helpers_packed_output_is_keyed_as_the_set() {
 #[test]
 fn a_joined_helper_differing_in_case_keeps_one_item() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(
+    let mut m = support::flat_fixture(
         d.path(),
         &["X.png", "X_ao.png", "x_mask.png"],
         MASK_ROUGHNESS,

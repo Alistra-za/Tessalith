@@ -81,6 +81,64 @@ pub fn lighting_shape(block: u32, name: &str, slots: &[&str]) -> nif::scan::Shap
     }
 }
 
+/// `textures/<f>` for each of `files` (a colour ramp for a name with no `_`, a grey ramp otherwise), `toml` as the
+/// `sdc.toml`, opened as the app opens a folder.
+pub fn textures_fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
+    let root = dir.join("textures");
+    for f in files {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        if p.file_stem().unwrap().to_string_lossy().contains('_') {
+            ImageBuffer::from_fn(64, 64, |x, y| Luma([(x * 3 + y) as u8]))
+                .save(p)
+                .unwrap();
+        } else {
+            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
+                .save(p)
+                .unwrap();
+        }
+    }
+    if !toml.is_empty() {
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    }
+    let mut m = opened_as_the_app(root, dir.join("export"));
+    idle(&mut m);
+    m
+}
+
+/// A folder with `files` (a diffuse for `<base>.png`, flat normals for `_n` and `_cnr`, grey ramps for the rest) and
+/// `toml` as its `sdc.toml`, opened with high-confidence suggestions accepted.
+pub fn flat_fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
+    for f in files {
+        let p = dir.join(f);
+        if f.ends_with("_n.png") || f.ends_with("_cnr.png") {
+            ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 255]))
+                .save(p)
+                .unwrap();
+        } else if !f.contains('_') {
+            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
+                .save(p)
+                .unwrap();
+        } else {
+            ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
+                .save(p)
+                .unwrap();
+        }
+    }
+    if !toml.is_empty() {
+        std::fs::write(dir.join("sdc.toml"), toml).unwrap();
+    }
+    let settings = GuiSettings {
+        export_folder: Some(dir.join("export")),
+        ..GuiSettings::default()
+    };
+    let mut m = AppModel::new(settings, None, session());
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.open_folder(dir.to_path_buf());
+    idle(&mut m);
+    m
+}
+
 pub fn instant_tips(ctx: &eframe::egui::Context) {
     ctx.global_style_mut(|s| {
         s.interaction.tooltip_delay = 0.0;

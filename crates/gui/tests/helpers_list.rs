@@ -5,49 +5,11 @@ use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use image::{ImageBuffer, Luma, Rgb};
 use sdc_gui::model::items::ItemKind;
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::path::Path;
-use std::time::Duration;
 use support::session;
-
-/// A folder with `files` (a diffuse for `<base>.png`, a flat normal for `_n`, grey ramps for the rest) and `toml` as
-/// its `sdc.toml`, opened with high-confidence suggestions accepted.
-fn fixture(dir: &Path, files: &[&str], toml: &str) -> AppModel {
-    for f in files {
-        let p = dir.join(f);
-        if f.ends_with("_n.png") {
-            ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 255]))
-                .save(p)
-                .unwrap();
-        } else if !f.contains('_') {
-            ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
-                .save(p)
-                .unwrap();
-        } else {
-            ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
-                .save(p)
-                .unwrap();
-        }
-    }
-    if !toml.is_empty() {
-        std::fs::write(dir.join("sdc.toml"), toml).unwrap();
-    }
-    let settings = GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.accept = engine::policy::AcceptSuggestions::High;
-    m.open_folder(dir.to_path_buf());
-    assert!(
-        m.wait_idle(Duration::from_secs(60)),
-        "planning did not finish"
-    );
-    m
-}
 
 const XSET: [&str; 3] = ["x.png", "x_roughness.png", "x_opacity.png"];
 
@@ -100,7 +62,7 @@ fn header_name(n: usize) -> String {
 #[test]
 fn helpers_group_sits_below_tiles() {
     let d = tempfile::tempdir().unwrap();
-    let h = app(fixture(d.path(), &XSET, ""));
+    let h = app(support::flat_fixture(d.path(), &XSET, ""));
     let m = h.state();
     let rough = m
         .items
@@ -141,7 +103,7 @@ fn helpers_group_sits_below_tiles() {
 #[test]
 fn helpers_is_not_a_pill() {
     let d = tempfile::tempdir().unwrap();
-    let h = app(fixture(d.path(), &XSET, ""));
+    let h = app(support::flat_fixture(d.path(), &XSET, ""));
     assert_eq!(h.state().filter_counts().helpers, 2);
     assert_eq!(
         h.query_all_by_label("Helpers filter").count(),
@@ -155,7 +117,7 @@ fn helpers_is_not_a_pill() {
 #[test]
 fn helpers_group_collapses() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET3, ""));
+    let mut h = app(support::flat_fixture(d.path(), &XSET3, ""));
     let name = header_name(3);
     assert_eq!(rows(&h).len(), 3, "open by default");
     let toggled = |h: &Harness<'static, AppModel>| {
@@ -184,7 +146,7 @@ fn helpers_group_collapses() {
 #[test]
 fn the_group_header_does_not_overlap_the_first_row() {
     let d = tempfile::tempdir().unwrap();
-    let h = app(fixture(d.path(), &XSET3, ""));
+    let h = app(support::flat_fixture(d.path(), &XSET3, ""));
     let header = h
         .get_by_role_and_label(Role::Button, &header_name(3))
         .rect();
@@ -201,7 +163,7 @@ fn the_group_header_does_not_overlap_the_first_row() {
 #[test]
 fn no_helpers_no_header() {
     let d = tempfile::tempdir().unwrap();
-    let h = app(fixture(d.path(), &["x.png"], ""));
+    let h = app(support::flat_fixture(d.path(), &["x.png"], ""));
     assert_eq!(h.query_all_by_label_contains("Helpers (").count(), 0);
 }
 
@@ -209,7 +171,7 @@ fn no_helpers_no_header() {
 fn hand_set_role_chip_is_amber_with_pencil() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"x_roughness.png\"]\nhelper.role = \"glossiness\"\n";
-    let h = app(fixture(d.path(), &XSET, toml));
+    let h = app(support::flat_fixture(d.path(), &XSET, toml));
     let (name, _) = row(&h, "x_roughness.png");
     assert!(name.contains(": Glossiness (set by you)"), "{name}");
     h.get_by_label("✎ Glossiness");
@@ -236,7 +198,7 @@ fn every_row_says_its_target_or_not_used() {
     let d = tempfile::tempdir().unwrap();
     let mut files = XSET.to_vec();
     files.push("y_opacity.png");
-    let h = app(fixture(d.path(), &files, ""));
+    let h = app(support::flat_fixture(d.path(), &files, ""));
     let (y, _) = row(&h, "y_opacity.png");
     assert!(y.contains("not used:"), "{y}");
     let (x, _) = row(&h, "x_roughness.png");
@@ -254,7 +216,7 @@ fn helper_row_stays_inside_column_at_1100() {
     let d = tempfile::tempdir().unwrap();
     let long = format!("x_{}_roughness.png", "a".repeat(64));
     assert_eq!(long.len(), 80);
-    let m = fixture(d.path(), &["x.png", &long], "");
+    let m = support::flat_fixture(d.path(), &["x.png", &long], "");
     let mut h = harness(m, egui::vec2(1100.0, 800.0));
     h.run();
     h.run();
@@ -311,7 +273,7 @@ fn helper_row_stays_inside_column_at_1100() {
 #[test]
 fn ten_thousand_helpers_build_once() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let base = m
         .items
         .iter()
@@ -356,7 +318,7 @@ fn shift_click_between_helpers_selects_the_range() {
     let d = tempfile::tempdir().unwrap();
     let mut files = XSET.to_vec();
     files.push("y_opacity.png");
-    let mut m = fixture(d.path(), &files, "");
+    let mut m = support::flat_fixture(d.path(), &files, "");
     let rows = helper_keys(&m);
     assert_eq!(rows.len(), 3, "{rows:?}");
     m.click_item(&rows[0], false, false);
@@ -371,7 +333,7 @@ fn shift_arrow_from_a_helper_selects_tiles_only() {
     let d = tempfile::tempdir().unwrap();
     let mut files = XSET.to_vec();
     files.push("y_opacity.png");
-    let mut m = fixture(d.path(), &files, "");
+    let mut m = support::flat_fixture(d.path(), &files, "");
     let rows = helper_keys(&m);
     let tiles: Vec<String> = m
         .visible_items()
@@ -411,7 +373,7 @@ fn press(h: &mut Harness<'static, AppModel>, key: egui::Key) {
 #[test]
 fn helper_rows_move_with_arrow_keys() {
     let d = tempfile::tempdir().unwrap();
-    let mut h = app(fixture(d.path(), &XSET3, ""));
+    let mut h = app(support::flat_fixture(d.path(), &XSET3, ""));
     let rows = helper_keys(h.state());
     assert_eq!(rows.len(), 3, "{rows:?}");
     let last_tile = {
@@ -464,7 +426,7 @@ fn down_enters_the_helper_rows_only_from_the_last_grid_row() {
     let d = tempfile::tempdir().unwrap();
     let mut files = XSET.to_vec();
     files.extend(["a.png", "b.png", "c.png", "d.png", "e.png"]);
-    let mut m = fixture(d.path(), &files, "");
+    let mut m = support::flat_fixture(d.path(), &files, "");
     let (tiles, rows) = (tile_keys(&m), helper_keys(&m));
     assert_eq!(tiles.len(), 7, "{tiles:?}");
     assert!(!rows.is_empty(), "{rows:?}");
@@ -495,7 +457,7 @@ fn down_without_helper_rows_is_the_plain_grid_row_move() {
     let files = [
         "a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png",
     ];
-    let mut m = fixture(d.path(), &files, "");
+    let mut m = support::flat_fixture(d.path(), &files, "");
     let tiles = tile_keys(&m);
     assert_eq!(tiles.len(), 7, "{tiles:?}");
     assert!(helper_keys(&m).is_empty());
@@ -522,7 +484,7 @@ fn down_without_helper_rows_is_the_plain_grid_row_move() {
 #[test]
 fn the_helper_row_the_keys_reach_stays_in_view() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let base = m
         .items
         .iter()
@@ -557,7 +519,7 @@ fn the_helper_row_the_keys_reach_stays_in_view() {
 #[test]
 fn ctrl_clicked_visible_helpers_are_not_hidden() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let rows = helper_keys(&m);
     m.click_item(&rows[0], false, false);
     m.click_item(&rows[1], true, false);
@@ -568,7 +530,7 @@ fn ctrl_clicked_visible_helpers_are_not_hidden() {
 #[test]
 fn a_selected_helper_in_a_collapsed_group_is_named_in_the_hint() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let rows = helper_keys(&m);
     m.click_item("x.png", false, false);
     m.click_item(&rows[0], true, false);
@@ -588,7 +550,7 @@ fn a_selected_helper_in_a_collapsed_group_is_named_in_the_hint() {
 #[test]
 fn a_collapsed_group_is_out_of_reach_of_select_all_and_ranges() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET3, "");
+    let mut m = support::flat_fixture(d.path(), &XSET3, "");
     let rows = helper_keys(&m);
     let tiles: Vec<String> = m
         .visible_items()
@@ -614,7 +576,7 @@ fn a_collapsed_group_is_out_of_reach_of_select_all_and_ranges() {
 #[test]
 fn revealing_a_helper_opens_the_group() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET3, "");
+    let mut m = support::flat_fixture(d.path(), &XSET3, "");
     let key = helper_keys(&m)[1].clone();
     m.filter.hide_helpers = true;
     let mut h = app(m);
@@ -633,7 +595,7 @@ fn revealing_a_helper_opens_the_group() {
 fn a_problems_click_on_a_helper_opens_the_group() {
     use engine::codes::{Code, Warning};
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET3, "");
+    let mut m = support::flat_fixture(d.path(), &XSET3, "");
     let key = helper_keys(&m)[1].clone();
     m.items.iter_mut().find(|i| i.key == key).unwrap().warnings =
         vec![Warning::new(Code::LossReencode, "re-encoded")];
@@ -669,7 +631,7 @@ fn shots() {
     ];
     let toml = "[files.\"x_roughness.png\"]\nhelper.role = \"glossiness\"\n";
     for (w, hgt) in [(1100.0, 800.0), (1280.0, 800.0), (1600.0, 900.0)] {
-        let m = fixture(d.path(), &files, toml);
+        let m = support::flat_fixture(d.path(), &files, toml);
         let mut h = Harness::builder()
             .with_context_setup(|ctx| {
                 sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
@@ -689,7 +651,7 @@ fn shots() {
 #[test]
 fn textures_heading_stays_one_line_with_ten_thousand_selected() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = fixture(d.path(), &XSET, "");
+    let mut m = support::flat_fixture(d.path(), &XSET, "");
     let base = m
         .items
         .iter()
