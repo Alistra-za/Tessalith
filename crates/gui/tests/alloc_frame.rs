@@ -658,6 +658,54 @@ fn a_cached_bulk_view_does_not_copy_the_selection() {
     assert_eq!(calls, 0, "a cached bulk view allocated");
 }
 
+/// H12 (Note PJ2): the Sets column's "N selected" line looks the selected keys up among the visible sets in place; it
+/// copies none of the 1,000 visible keys (1015 calls before, 7 now: the two small tables and the text).
+#[test]
+fn the_sets_selection_summary_does_not_copy_every_visible_key() {
+    use sdc_gui::model::SetTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), BULK_SETS);
+    let (a, b) = (m.sets[0].key.clone(), m.sets[1].key.clone());
+    m.select_set(&a);
+    m.click_set(SetTarget::Key(b), true, false);
+    assert!(m.in_bulk());
+    let (summary, calls, _) = counted(|| m.selection_summary(true));
+    eprintln!("selection_summary over {BULK_SETS} visible sets: {calls} allocation calls");
+    assert_eq!(summary.as_deref(), Some("2 selected"));
+    assert!(
+        calls <= SUMMARY_CALLS,
+        "the summary made {calls} allocation calls, budget {SUMMARY_CALLS}"
+    );
+}
+// Measured 2026-12-20: 7 calls, 3 of them the text. Ten is the measured count plus a margin of three.
+const SUMMARY_CALLS: u64 = 10;
+
+/// A settled frame with every one of `BULK_SETS` sets selected: the bulk panel over the selection and the Sets column's
+/// summary line. (9719 calls before H09 and H12.)
+#[test]
+fn a_settled_bulk_selection_frame_stays_within_its_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = every_set_selected(tmp.path());
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    assert!(
+        h.query_by_label_contains(&format!("{BULK_SETS} sets selected"))
+            .is_some(),
+        "the bulk panel is not on screen, so the frame would not measure it"
+    );
+    let calls = five_frames(&mut h);
+    let largest = *calls.iter().max().unwrap();
+    eprintln!("settled bulk selection frame: calls {calls:?}, largest {largest} calls");
+    assert!(
+        largest <= BULK_FRAME_CALLS,
+        "a settled bulk selection frame made {largest} allocation calls, budget {BULK_FRAME_CALLS}"
+    );
+}
+// Measured 2026-12-20, 5 frames: 6716 calls in each. 6716 * 1.10 = 7388, rounded up to two significant figures.
+const BULK_FRAME_CALLS: u64 = 7_400;
+
 /// Review SN2 (Note PA7): `set_editor::row` asks for a title per row each frame, so an empty row's and a linked row's
 /// come from what is there already.
 #[test]

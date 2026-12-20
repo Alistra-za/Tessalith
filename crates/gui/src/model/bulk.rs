@@ -452,27 +452,39 @@ impl AppModel {
             return None;
         }
         let keys = &self.multi.keys;
-        let shown: std::collections::HashSet<String> = if sets {
-            self.set_order(false)
-        } else {
-            self.shown_keys()
-        }
-        .into_iter()
-        .collect();
         // Note FB12: a selected helper in a collapsed Helpers group is hidden by the fold, not by a filter.
-        let folded: std::collections::HashSet<String> = if !sets && self.filter.hide_helpers {
-            self.visible_helpers_shared()
+        let (hidden, in_fold) = if sets {
+            // The selected keys are looked up in the visible views in place, so a frame copies none of the thousands
+            // of keys the column may hold.
+            let views = super::sets::views(self);
+            let visible = self.visible_sets();
+            let selected: std::collections::HashSet<&str> =
+                keys.iter().map(String::as_str).collect();
+            let shown: std::collections::HashSet<&str> = visible
                 .iter()
-                .map(|&i| self.items[i].key.clone())
-                .collect()
+                .map(|&i| views[i].key.as_str())
+                .filter(|k| selected.contains(k))
+                .collect();
+            (
+                keys.iter().filter(|k| !shown.contains(k.as_str())).count(),
+                0,
+            )
         } else {
-            Default::default()
+            let shown: std::collections::HashSet<String> = self.shown_keys().into_iter().collect();
+            let folded: std::collections::HashSet<String> = if self.filter.hide_helpers {
+                self.visible_helpers_shared()
+                    .iter()
+                    .map(|&i| self.items[i].key.clone())
+                    .collect()
+            } else {
+                Default::default()
+            };
+            let hidden = keys
+                .iter()
+                .filter(|k| !shown.contains(*k) && !folded.contains(*k))
+                .count();
+            (hidden, keys.iter().filter(|k| folded.contains(*k)).count())
         };
-        let in_fold = keys.iter().filter(|k| folded.contains(*k)).count();
-        let hidden = keys
-            .iter()
-            .filter(|k| !shown.contains(*k) && !folded.contains(*k))
-            .count();
         let mut s = format!("{} selected", keys.len());
         match (hidden, in_fold) {
             (0, 0) => {}
