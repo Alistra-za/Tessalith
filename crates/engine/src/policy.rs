@@ -2080,7 +2080,8 @@ pub fn bc6h_source_fault(
 
 /// Note FM39: whether `a`'s alpha is gone before `p`'s encode, so a format without alpha loses nothing: policy
 /// `remove`, or a `data` alpha that is written as 255 everywhere ([`written_alpha`]; such a format decodes alpha as
-/// 255). A complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`).
+/// 255). A complex material is excluded: its empty alpha is written as 0 (`ops::complex_alpha_zero`). So is a packed
+/// hair normal: its alpha is flow Y, written at unit length (Note PP).
 pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
     written_alpha_gone(p, &written_alpha(p, a))
 }
@@ -2089,7 +2090,10 @@ pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
 fn written_alpha_gone(p: &Profile, written: &WrittenAlpha) -> bool {
     p.alpha.policy == AlphaPolicy::Remove
         || (p.alpha.policy == AlphaPolicy::Data
-            && p.subtype != Subtype::ComplexMaterial
+            && !matches!(
+                p.subtype,
+                Subtype::ComplexMaterial | Subtype::HairNormalFlow
+            )
             && written.empty)
 }
 
@@ -2674,6 +2678,21 @@ fn check_profile_with(
             add(
                 CfgInvalid,
                 "hair_normal_flow needs alpha.policy = data: its alpha is the flow's Y".into(),
+            );
+        }
+        // The loader counts a legacy A8L8 DDS as four channels; its unknown DXGI format (0) tells it from RGBA.
+        let missing = match (f.info.channels, f.info.has_alpha) {
+            (0 | 1, _) => Some("green, blue or alpha"),
+            (2, false) => Some("blue or alpha"),
+            (2, true) => Some("green or blue"),
+            (3, _) => Some("alpha"),
+            _ if a.dds_dxgi == Some(0) => Some("green or blue"),
+            _ => None,
+        };
+        if let Some(missing) = missing {
+            add(
+                CfgInvalid,
+                format!("hair_normal_flow needs an image with the normal in red and green and the flow in blue and alpha; this one has no {missing}"),
             );
         }
     }

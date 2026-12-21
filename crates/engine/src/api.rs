@@ -3274,6 +3274,9 @@ impl Engine {
                             hit
                         }
                         None => {
+                            // shortcut: the type is not resolved yet, so the statistics and thumbnail of a packed EXR
+                            // (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export reads it as
+                            // stored. Reload it as stored if packed EXR sources turn up.
                             let (img, info, meta) = {
                                 let _span = profile::span(Timing::PlanLoad);
                                 load_image_meta(&f.path)?
@@ -3963,7 +3966,8 @@ impl Engine {
                             stage.set(Stage::Analyse);
                             let mut a = analyse_with(&img, &info, hints);
                             if let Some(&dxgi) = load_meta.get(&c.target) {
-                                a.dds_dxgi = dxgi;
+                                // 0 marks a legacy layout whose missing channels the loader made up; this alpha is real.
+                                a.dds_dxgi = dxgi.filter(|&d| d != 0);
                             }
                             // No key, no entry to keep a thumbnail in.
                             let thumb = key.as_ref().and_then(|_| cache.make_thumb(&img, &info));
@@ -4007,11 +4011,19 @@ impl Engine {
                 // Mirrors opaque_alpha so the fact follows the job that is exported; unobservable while both analyses of one fill agree on the profile and on source alpha.
                 job.data_alpha = crate::policy::alpha_is_data(&job.profile, &a);
                 drop(admitted);
-                // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
-                if job.profile.subtype == Subtype::Cubemap {
+                let refused = match job.profile.subtype {
+                    // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
+                    Subtype::Cubemap => Some("a cubemap, and a helper cannot fill a cubemap"),
+                    // Note PP: a one-channel fill leaves the normal's Z in B, which would be read as flow X.
+                    Subtype::HairNormalFlow => {
+                        Some("hair_normal_flow, and a one-channel helper cannot fill a flow")
+                    }
+                    _ => None,
+                };
+                if let Some(why) = refused {
                     let helper = c.fill.source.path.file_name().unwrap_or_default();
                     return Err(PlanFailure::Pack(format!(
-                        "with its helper {} applied it becomes a cubemap, and a helper cannot fill a cubemap: set its sub-type, or remove the helper",
+                        "with its helper {} applied it becomes {why}: set its sub-type, or remove the helper",
                         helper.to_string_lossy()
                     )));
                 }
@@ -6701,6 +6713,9 @@ mod tests {
         j.profile.resize = crate::config::ResizeMode::Half;
         j.profile.resize_floor = 1;
         assert_eq!(extra(&mut j), 32 * 256 * 128);
+        // 62x32 is written 64x32.
+        let mut j = png_job(d.path(), "up.png", (62, 32), Subtype::GenericData);
+        assert_eq!(extra(&mut j), 32 * 64 * 32);
     }
 
     #[test]

@@ -182,6 +182,16 @@ mod tests {
         close(&chain(&small, 2)[1].px[0][2..], &right);
     }
 
+    /// Catches the emitted neutral in an enlarged working image: it decodes to +Y and bends the first mip.
+    #[test]
+    fn enlarging_keeps_no_direction_at_zero() {
+        let img = row(&[(FLAT, [0.0, 0.0]), (FLAT, [1.0, 0.0])]);
+        let big = resize(&img, (4, 1), CLAMP);
+        assert_eq!((big.width, big.height), (4, 1));
+        close(&big.px[0][2..], &[0.5, 0.5]);
+        close(&chain(&big, 2)[1].px[0][2..], &[1.0, 0.0].map(code));
+    }
+
     /// 8-bit codes have no exact zero: (128, 128) decodes to a length of 0.0055. Catches it counted as a direction.
     #[test]
     fn a_texel_without_direction_does_not_bend() {

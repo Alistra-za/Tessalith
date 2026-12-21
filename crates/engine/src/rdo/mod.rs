@@ -120,6 +120,9 @@ fn no_level(p: &Profile) -> Option<NoLevel> {
     {
         return Some(NoLevel::ByType);
     }
+    if p.subtype == Subtype::HairNormalFlow {
+        return Some(NoLevel::Unmeasured);
+    }
     let supported_format = match p.format {
         Format::Bc7 => true,
         Format::Bc1 => {
@@ -132,8 +135,6 @@ fn no_level(p: &Profile) -> Option<NoLevel> {
     };
     Some(if !supported_format {
         NoLevel::ByFormat
-    } else if p.subtype == Subtype::HairNormalFlow {
-        NoLevel::Unmeasured
     } else if p.encoder.perceptual {
         NoLevel::Perceptual
     } else if p.format == Format::Bc7

@@ -339,18 +339,91 @@ fn settings_the_type_refuses_are_errors() {
     }
 }
 
-/// The policy an alpha-less or all-255 source suggests (`remove`) would drop flow Y.
+/// The policy an all-255 alpha suggests (`remove`) would drop flow Y, and mip 0 writes the flow at unit length, so its
+/// alpha is neither opaque nor gone.
 #[test]
-fn alpha_stays_data_whatever_the_source_holds() {
+fn an_opaque_source_keeps_its_alpha_as_data() {
     let rgb = DynamicImage::ImageRgba8(packed(64, 64)).to_rgb8();
-    let opaque = DynamicImage::ImageRgb8(rgb.clone()).to_rgba8();
-    for img in [DynamicImage::from(rgb), DynamicImage::from(opaque)] {
+    let opaque = DynamicImage::ImageRgb8(rgb).to_rgba8();
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/x_n.png", opaque.into());
+    let j = plan_jobs(request(d.path(), Target::Cs, &[TYPE])).remove(0);
+    assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+    assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
+    assert!(!j.opaque_alpha);
+    let (img, info) = engine::load::load_image(&j.input).unwrap();
+    let a = engine::analyse::analyse(&img, &info);
+    assert!(!engine::policy::alpha_gone(&j.profile, &a));
+}
+
+/// A legacy DDS header for a 64x64 image: pixel format flags, FourCC, bit count and masks.
+fn legacy_dds(flags: u32, fourcc: &[u8; 4], bits: u32, masks: [u32; 4], data: &[u8]) -> Vec<u8> {
+    let mut words = vec![u32::from_le_bytes(*b"DDS "), 124, 0x1007, 64, 64, 0, 0, 1];
+    words.extend([0; 11]);
+    words.extend([32, flags, u32::from_le_bytes(*fourcc), bits]);
+    words.extend(masks);
+    words.extend([0x1000, 0, 0, 0, 0]);
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    bytes.extend(data);
+    bytes
+}
+
+/// Every layout is read as four channels, with the missing ones made up. Catches a check of `has_alpha` alone (grey
+/// with alpha), of the channel count alone (A8L8 counts four), and one of the pixels (the last image is grey too).
+#[test]
+fn a_source_without_its_own_four_channels_is_refused() {
+    let rgba = DynamicImage::ImageRgba8(packed(64, 64));
+    let png = |img: DynamicImage| {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let pairs = [100u8, 50].repeat(64 * 64);
+    let rg8 = legacy_dds(0x40, &[0; 4], 16, [0xff, 0xff00, 0, 0], &pairs);
+    let a8l8 = legacy_dds(0x2_0001, &[0; 4], 16, [0xff, 0, 0, 0xff00], &pairs);
+    let bc5 = legacy_dds(0x4, b"ATI2", 0, [0; 4], &[0; 64 * 64]);
+    let grey_rgba = ImageBuffer::from_pixel(64, 64, Rgba([100u8, 100, 100, 50]));
+    let grey_alpha = ImageBuffer::from_pixel(64, 64, image::LumaA([100u8, 50]));
+    for (what, name, bytes, missing) in [
+        ("RGB", "x_n.png", png(rgba.to_rgb8().into()), "no alpha"),
+        ("RG8", "x_n.dds", rg8, "no blue or alpha"),
+        ("BC5", "x_n.dds", bc5, "no blue or alpha"),
+        (
+            "grey",
+            "x_n.png",
+            png(rgba.to_luma8().into()),
+            "no green, blue or alpha",
+        ),
+        (
+            "grey with alpha",
+            "x_n.png",
+            png(grey_alpha.into()),
+            "no green or blue",
+        ),
+        ("A8L8", "x_n.dds", a8l8, "no green or blue"),
+        ("RGBA", "x_n.png", png(rgba), ""),
+        ("grey RGBA", "x_n.png", png(grey_rgba.into()), ""),
+    ] {
         let d = tempfile::tempdir().unwrap();
-        put(d.path(), "textures/a/x_n.png", img);
-        let j = plan_jobs(request(d.path(), Target::Cs, &[TYPE])).remove(0);
-        assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
-        assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
-        assert!(!j.opaque_alpha, "mip 0 writes the flow at unit length");
+        let input = d.path().join("in/textures/a").join(name);
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::write(&input, bytes).unwrap();
+        let req = request(d.path(), Target::Cs, &[TYPE, "reencode=true"]);
+        let j = plan_jobs(req).remove(0);
+        let refusals: Vec<_> = (j.warnings.iter())
+            .filter(|w| w.code == Code::CfgInvalid)
+            .map(|w| w.message.as_str())
+            .collect();
+        if missing.is_empty() {
+            assert_eq!(j.status, JobStatus::Ready, "{what}: {:?}", j.warnings);
+            continue;
+        }
+        assert!(matches!(j.status, JobStatus::Error { .. }), "{what}");
+        assert_eq!(refusals.len(), 1, "{what}: {refusals:?}");
+        assert!(
+            refusals[0].ends_with(&format!("this one has {missing}")),
+            "{what}: {refusals:?}"
+        );
     }
 }
 
@@ -391,20 +464,23 @@ fn the_type_is_offered_on_cs_and_never_suggested() {
 
 #[test]
 fn rdo_changes_nothing_and_says_why() {
-    let with = |level: &str| {
-        let set = format!("file:**/x_n.png.encoder.rdo={level}");
-        converted("x_n.png", packed(64, 64).into(), &[TYPE, &set])
-    };
-    let ((off, _), (strong, events)) = (with("off"), with("strong"));
-    assert!(off.data == strong.data, "RDO changed the bytes");
-    let why = "no measured level for this texture type";
-    assert!(
-        events.iter().any(|e| matches!(
-            &e.kind,
-            EventKind::Warning(w) if w.code == Code::RdoNoLevel && w.message.contains(why)
-        )),
-        "{events:#?}"
-    );
+    for format in ["bc7", "rgba8"] {
+        let format = format!("file:**/x_n.png.format={format}");
+        let with = |level: &str| {
+            let set = format!("file:**/x_n.png.encoder.rdo={level}");
+            converted("x_n.png", packed(64, 64).into(), &[TYPE, &format, &set])
+        };
+        let ((off, _), (strong, events)) = (with("off"), with("strong"));
+        assert!(off.data == strong.data, "{format}: RDO changed the bytes");
+        let why = "no measured level for this texture type";
+        assert!(
+            events.iter().any(|e| matches!(
+                &e.kind,
+                EventKind::Warning(w) if w.code == Code::RdoNoLevel && w.message.contains(why)
+            )),
+            "{format}: {events:#?}"
+        );
+    }
 }
 
 /// 48x64 is written 32x64; `resize = half` halves both sides. Catches codes averaged without Z, and a level built from

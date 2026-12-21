@@ -666,6 +666,38 @@ fn a_larger_helper_raises_fill_colour_upscaled() {
         .all(|w| w.code != engine::codes::Code::PackSourceResized));
 }
 
+/// Note PP: a rule on the filled alpha turns the normal into `hair_normal_flow`, which would read the normal's Z and the
+/// specular as a flow. The rule as `generic_data` keeps the fill.
+#[test]
+fn a_scalar_fill_never_makes_a_packed_hair_normal() {
+    let planned = |st: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("in/textures/hair");
+        std::fs::create_dir_all(&dir).unwrap();
+        ImageBuffer::from_pixel(N, N, Rgb([128u8, 128, 255]))
+            .save(dir.join("x_n.png"))
+            .unwrap();
+        ImageBuffer::from_fn(N, N, |x, y| Luma([checker_value(x, y, 40, 200)]))
+            .save(dir.join("x_spec.png"))
+            .unwrap();
+        toml(
+            d.path(),
+            &format!("[[rules]]\nmatch = {{ glob = \"**/x_n.png\", alpha = \"varying\" }}\nsubtype = \"{st}\"\n"),
+        );
+        plan(d.path(), Target::Cs, &[])
+    };
+    let p = planned("generic_data");
+    assert!(job(&p, "x_n.png").fill.is_some(), "premise");
+    let p = planned("hair_normal_flow");
+    assert!(p.jobs.is_empty(), "{:#?}", p.jobs);
+    assert_eq!(p.failed.len(), 1, "{:?}", p.failed);
+    let why = &p.failed[0].error;
+    assert!(
+        why.contains("x_spec.png") && why.contains("hair_normal_flow"),
+        "{why}"
+    );
+}
+
 /// Note NS18: the Warning is for every colour map, by the sub-type the job has once its filled alpha is resolved: a
 /// diffuse, a `_f` and a `_s` get it. A `_n` or `_cnr` enlarged to its helper keeps the Info, and so does a diffuse that
 /// a rule on its filled alpha turns into a `normal` or a data map; one turned into another colour type keeps the

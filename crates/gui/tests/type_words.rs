@@ -236,6 +236,32 @@ fn likely_types_rank_a_written_type_then_pixels() {
     );
 }
 
+/// Note PP: Hair normal + flow is the user's choice only; a file name ending says nothing about it.
+#[test]
+fn a_packed_hair_normal_is_never_a_likely_type() {
+    use engine::config::Subtype;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, a, b) = two_bumps(d.path());
+    m.decide(&a, Answer::Subtype(Subtype::HairNormalFlow));
+    idle(&mut m);
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(&a, "subtype"),
+        Some(serde_json::json!("hair_normal_flow")),
+        "premise"
+    );
+    assert!(
+        m.type_offered_to(&b, Subtype::HairNormalFlow),
+        "the picker keeps it"
+    );
+    assert_eq!(
+        sdc_gui::model::likely::likely_types(&m, &[b]),
+        vec![(
+            Subtype::Normal,
+            "The pixels look like a normal map.".to_string()
+        )]
+    );
+}
+
 #[test]
 fn a_restricted_picker_skips_an_unavailable_likely_type() {
     use engine::config::{Subtype, Target};
