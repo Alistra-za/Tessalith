@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
+- BSAs that Tessalith packs (**Pack…**, Archives **Create**, `sdc pack` and `sdc bsa create`) decode about 10 % faster (one thread, from memory) for about 0.8 % more size. Compressing them takes about 1.5x as long on files that compress well. An archive an older version packed is still Tessalith's and is replaced as before.
+- RDO prices each texture with the archives' new compression. Under `if-changed`, an RDO output from an older version is kept until `--ev --property rdo` re-encodes it.
 
 ## 3.6.0
 

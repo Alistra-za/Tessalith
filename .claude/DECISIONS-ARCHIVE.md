@@ -3000,6 +3000,14 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-13)
   after the guard (RDO-C-R27). Cancellation maps to `FileError::Cancelled` and LZ4 failures map to Compress.
   Test hooks provide a replacement table and capture each pre-guard candidate and decision.
 
+ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
+- **LP1 Pack's entry rule in `lz4f`.** `vfs::pack::compress_one` passes the bytes read for the whole BSA entry to
+  `lz4f::compress_entry`, which calls `lz4f::compress_frame_independent` above `lz4f::INDEPENDENT_ABOVE` and
+  `lz4f::compress_frame` at or below it (IK10); a small frame can still be one independent block.
+  A single entry point gives Pack and the RDO guard the same compression rule for pricing.
+  Pack stores the same frame bytes as at Task 0 base `aeda5c50939db282f72ec2e7ba8a08ba63977ae5` and
+  implementation base `b5d02196ed553e4f619f730b8172811f405dbdb4`.
+
 ## Note NL — Direction-aware BC7 weights for normal maps (owner + controller, 2026-12-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
@@ -3263,3 +3271,11 @@ ARCHIVED (wording before the edit; superseded in part by Note PN1, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by Note IY1, 2026-12-20)
 - **IK2 Slots and plugins.** The archives for the name `<N>` fill this list in order: 0 `<N> - Textures.bsa`, 1 `<N>.bsa`, then for k ≥ 1 `<Nk> - Textures.bsa` and `<Nk>.bsa`, both loaded by `<Nk>.esp` (`<N>` followed by k, no space; CAO numbers from 0, Pack keeps the spec's 1). Keep main free drops `<N>.bsa`: 0 `<N> - Textures.bsa`, then the k ≥ 1 pairs. The archives without a plugin of their own (slot 0, and slot 1 unless main is kept free) load beside the author's `<N>.esp`, `.esm` or `.esl` (a warning says so when none is in the input or the destination); the loader-plugin switch writes `<N>.esp`. Every plugin Pack writes is `BLANK_PLUGIN`, 42 bytes: `TES4`, data size 18, flags 0x200 (ESL), form id 0, version control 0, form version 44, then `HEDR` (size 12) with version 1.7 (`9A 99 D9 3F`), 0 records and next object id 0x800, no masters. It loaded in game as a light plugin on 2026-11-28 (owner ruling 3; CAO's 128-byte `DummyPlugin.esp` has the same flags, form version and HEDR version plus CNAM and the Skyrim and Update masters). `check_pack_name` takes ASCII Windows file names that are not device names, and refuses `COM` and `LPT`, since `<N>1.esp` would be one. In-game check of Pack's own output (Task B5, 2026-11-28): `sdc pack --max-size 2621440 --loader-plugin` on a generated mod wrote all six slots (`PackTest - Textures.bsa` to `PackTest2.bsa`) and `PackTest.esp`, `PackTest1.esp`, `PackTest2.esp`; installed into an enabled MO2 mod with no loose copies, the three plugins loaded as light plugins and four solid-colour textures rendered from slot 0, `PackTest1 - Textures.bsa`, `PackTest1.bsa` and `PackTest2.bsa` (screenshot outside the repo: `devbench\captures\adhoc\default\packtest_b5d.png` under the MO2 overwrite folder). Rerun with IK10 (2026-11-28): every entry, including four 1024x1024 colour markers (524416 bytes decoded), stored as independent 64 KiB blocks (FLG 0x60, BD 0x40); without Faster Archives installed, all four rendered (`packtest_b6.png`).
+
+ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
+- **IK10 Independent blocks for large entries** (owner, 2026-11-28: "Default on cheaper form, 3.3"). An entry whose length as read (the decoded length its record declares) is over 262,144 bytes (256 KiB) is stored as an LZ4 frame of independent 64 KiB blocks (`lz4f::compress_frame_independent`); an entry up to 256 KiB uses the existing compressor (`compress_frame`), whose frame of 64 KiB or less is already one independent block (IJ3). Always on, with no setting. This is the form the Faster Archives SKSE plugin decodes in parallel and never offers to repack (`Header::Parallel()`: FLG independent bit, no dictionary, block max 256 KiB or less; entries of 256 KiB or less count as small whatever their form), and the game reads both forms. Measured 2026-11-28 with liblz4 1.11.1: independent blocks decode 3-10 % faster on one core and store 2.7-2.9 % more on texture archives; on the 12 Q1 textures (all over 256 KiB) `q1_frames_match_ba2` checks 12 independent descriptors and byte-exact round trips, while `matches_ba2_q1_frame_sizes` still finds `compress_frame` equal to ba2 on 12/12.
+
+## Note IJ — lz4f: own binding over liblz4 1.11.1 replaces lzzzz (NIF team, 2026-11-28)
+
+ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
+- **IJ3 Compression.** `lz4f::compress_frame(src, dst)` appends one frame with the HC9 settings: level 9, 64 KB blocks, linked, auto-flush, no block or content checksum, no content size, no dict id. liblz4 makes a frame of 64 KiB or less one independent block (FLG 0x60) and a larger one FLG 0x40, BD 0x40. On the 12 Q1 textures of the RDO study the frame sizes equal the ones ba2 stored (`matches_ba2_q1_frame_sizes`, `equal 12/12`). `build.rs` passes `/QIntel-jcc-erratum` where the compiler takes it (upstream's CMake flag for the JCC-erratum slowdown); it changes code layout, never the bytes produced.
