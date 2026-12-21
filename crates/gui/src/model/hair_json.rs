@@ -1,7 +1,7 @@
 //! The JSON beside an exported hair normal that tells PGPatcher (PR 905) whether the normal holds the flow or which flow
 //! map to use (Note PP). It describes the `_n.dds` on disk, never the plan: the plan only names the files to look at.
 //! No egui types.
-use super::cs_skin_json::output_game_path;
+use super::cs_skin_json::rebased_game_path;
 use super::helpers::is_hair;
 use super::history::{normalized_records, one_regular_file, record_for, under_root};
 use super::sets::{slot_kind, views, SlotKind};
@@ -21,7 +21,7 @@ use std::sync::Arc;
 pub enum HairState {
     /// Its blue and alpha hold the flow.
     Packed,
-    /// An ordinary normal; `flow` is the game path of the separate flow map (`textures\...`, ASCII).
+    /// An ordinary normal; `flow` is the path of the separate flow map (`flow_path`).
     Separate { flow: String },
     /// An ordinary normal with no flow map to name, where Tessalith wrote a JSON before.
     Cleared,
@@ -160,8 +160,15 @@ fn below(root: &Path, p: &Path) -> bool {
         .is_ok_and(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
 }
 
+/// The flow map's path as PGPatcher reads it: relative to the `textures` folder or starting with it, ASCII only.
 fn flow_path(root: &Path, flow: &ResolvedJob) -> Result<String, String> {
-    output_game_path(root, flow).map(|g| g.replace('/', "\\"))
+    let g = rebased_game_path(root, flow)?;
+    let safe = |c: &str| !c.is_empty() && c != "." && c != "..";
+    if g.is_ascii() && g.ends_with(".dds") && g.split('/').all(safe) {
+        Ok(g.replace('/', "\\"))
+    } else {
+        Err(format!("{g} is not a relative ASCII .dds path"))
+    }
 }
 
 /// The normals whose JSON an export may write, cached with the set views.

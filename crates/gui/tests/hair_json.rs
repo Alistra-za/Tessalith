@@ -646,6 +646,20 @@ fn the_flow_path_is_a_game_path() {
         export(&mut m);
         check(&m, X_N, false, Some(&x_flow_map()));
     }
+    // No `textures` anywhere: PGPatcher takes a path relative to that folder too.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src");
+    textures(&root.join("hair"), "x", true);
+    let mut m = open(d.path(), &root, &entries("hair/", "x", false));
+    let listed = lines(&m).len();
+    export(&mut m);
+    check(
+        &m,
+        "hair/x_n.dds",
+        false,
+        Some(&flow_map(r"hair\x_flow.dds")),
+    );
+    assert_eq!(listed, 1);
     // Read as another name, in another folder.
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path(), false);

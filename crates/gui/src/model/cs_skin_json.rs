@@ -147,11 +147,11 @@ fn skin_only(st: Subtype) -> bool {
 /// own game path. The engine derives both from one `rel` (the input's, or its `[inputs]` alias's: output
 /// `out_root/rel`, game path from `root/rel`), so they have the same depth below the opened folder, which can sit
 /// above or inside `textures`; a renamed output or a project opened at `textures` still gets `textures/...`. The
-/// original input path is never used: an alias keeps it. `Err` unless it is `textures/...dds` in lower-case ASCII
-/// with `/`: CS ignores a whole file for one bad path.
+/// original input path is never used: an alias keeps it. ASCII letters come in lower case, with `/`; each caller checks
+/// the shape its reader needs. `Err` for an output outside `out_root`.
 /// shortcut: an output moved to another depth than its game path's `rel` (none is, for skin and hair outputs) would get a
 /// wrong prefix; resolve such overrides first if one appears.
-pub(super) fn output_game_path(out_root: &Path, job: &ResolvedJob) -> Result<String, String> {
+pub(super) fn rebased_game_path(out_root: &Path, job: &ResolvedJob) -> Result<String, String> {
     let comps = |p: &Path| -> Vec<String> {
         p.components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
@@ -168,7 +168,12 @@ pub(super) fn output_game_path(out_root: &Path, job: &ResolvedJob) -> Result<Str
         Some(n) => game[..n].iter().map(|s| s.to_string()).chain(out).collect(),
         None => out.into_iter().skip(src - game.len()).collect(),
     };
-    let g = parts.join("/").to_ascii_lowercase();
+    Ok(parts.join("/").to_ascii_lowercase())
+}
+
+/// `rebased_game_path`, or `Err` unless it is `textures/...dds` in ASCII: CS ignores a whole file for one bad path.
+fn output_game_path(out_root: &Path, job: &ResolvedJob) -> Result<String, String> {
+    let g = rebased_game_path(out_root, job)?;
     let shape = g.starts_with("textures/")
         && g.ends_with(".dds")
         && g.is_ascii()
