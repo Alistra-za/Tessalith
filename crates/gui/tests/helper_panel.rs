@@ -1355,3 +1355,29 @@ fn set_flow(m: &mut AppModel) {
     let role = engine::helper::HelperRole::Raw(engine::config::RawMap::HairFlow);
     m.set_helper_role("x_flow.png", Some(role));
 }
+
+/// The diffuse's follow-on moves the normals Tessalith typed on its own; a packed one waits for the untick as it is.
+#[test]
+fn a_pbr_diffuse_leaves_a_packed_normals_recorded_type_alone() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::flat_fixture(d.path(), &HAIR, "");
+    let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+    m.set_shader(&id, Some(Shader::Hair));
+    idle(&mut m);
+    set_flow(&mut m);
+    idle(&mut m);
+    let recorded = Some(Subtype::Normal);
+    assert_eq!(m.untouched_normal("x_n.png"), recorded, "premise");
+    let entry = |m: &AppModel| m.project.as_ref().unwrap().entry_fields("x_n.png");
+    let before = entry(&m);
+    for st in [Subtype::PbrAlbedo, Subtype::Diffuse] {
+        m.decide("x.png", sdc_gui::model::Answer::Subtype(st));
+        idle(&mut m);
+        assert_eq!(type_of(&m, "x.png"), Some(st));
+        let packed = Some(Subtype::HairNormalFlow);
+        assert_eq!(type_of(&m, "x_n.png"), packed, "premise, {st:?}");
+        assert_eq!(entry(&m), before, "{st:?}");
+        assert_eq!(m.untouched_normal("x_n.png"), recorded, "{st:?}");
+    }
+}

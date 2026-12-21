@@ -285,7 +285,12 @@ impl AppModel {
         // F3a Task 8: a member filling a locked slot, here or in a set borrowing it, keeps its sub-type (the bulk rule).
         let locked = &index.locked;
         let safe = super::shared_alpha::safe_subtype_write(self);
-        let free = |mk: &&String| !locked.contains_key(*mk) && safe(mk);
+        // Note PP: a packed normal's type is the flow's; its own entry waits for the untick.
+        let packed = |mk: &str| {
+            let job = self.item(mk).and_then(|i| i.job.as_ref());
+            job.is_some_and(|j| super::helpers::packed_flow(j).is_some())
+        };
+        let free = |mk: &&String| !locked.contains_key(*mk) && safe(mk) && !packed(mk);
         if leaves {
             // Note JS6 (N-28): an untouched listed `pbr_normal` goes back to the engine's type (`tangent_back`), unless
             // the set's explicit pick is a PBR-set shader, which keeps it `pbr_normal` (the pick types it).
