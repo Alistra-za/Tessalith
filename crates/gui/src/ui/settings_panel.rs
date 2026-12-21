@@ -696,6 +696,12 @@ pub(super) fn combo_locked(
                         if let Ok(p) = serde_json::from_value::<AlphaPolicy>(v.clone()) {
                             r = r.on_hover_text(alpha_hint(p));
                         }
+                    } else if field == "subtype" {
+                        if let Ok(st) = serde_json::from_value::<Subtype>(v.clone()) {
+                            r = r.on_hover_ui(|ui| {
+                                ui.label(type_hover(st));
+                            });
+                        }
                     } else if field == "color.tag" && *v == json!(ColorTag::Unorm) {
                         r = r.on_hover_text(UNORM_HOVER);
                     } else if field == "mips.normal" && *v == json!("renormalize_bake") {

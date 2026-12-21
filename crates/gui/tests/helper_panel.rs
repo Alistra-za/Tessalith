@@ -1119,7 +1119,8 @@ fn the_type_is_picked_by_hand() {
     const LABEL: &str = "Hair normal + flow";
     let bumps = ["a_bump.png", "b_bump.png"];
     let model = |dir: &Path, vanilla: bool| {
-        let mut m = support::flat_fixture(dir, &["x_n.png", bumps[0], bumps[1]], "");
+        let files = ["x_n.png", "y_n.png", bumps[0], bumps[1]];
+        let mut m = support::flat_fixture(dir, &files, "");
         if vanilla {
             m.set_target(Target::Vanilla);
             idle(&mut m);
@@ -1130,8 +1131,9 @@ fn the_type_is_picked_by_hand() {
         m
     };
     // (the opener, the textures selected, the button that writes the pick)
-    let pickers: [(&str, &[&str], Option<&str>); 3] = [
+    let pickers: [(&str, &[&str], Option<&str>); 4] = [
         ("Texture type", &["x_n.png"], None),
+        ("Texture type", &["x_n.png", "y_n.png"], None),
         ("Type for this texture", &bumps[..1], Some("Confirm")),
         ("Type for 2 textures", &bumps, Some("Apply to 2")),
     ];
@@ -1169,6 +1171,14 @@ fn the_type_is_picked_by_hand() {
             }
             h.get_by_label(LABEL).scroll_to_me();
             h.run();
+            // One texture's picker shows the same words in its own pane.
+            if keys != ["x_n.png"] {
+                support::instant_tips(&h.ctx);
+                h.get_by_label(LABEL).hover();
+                h.run();
+                let hover = sdc_gui::model::labels::type_hover(Subtype::HairNormalFlow);
+                assert!(h.query_by_label(&hover).is_some(), "{what}: the hover");
+            }
             h.get_by_label(LABEL).click();
             settle(&mut h);
             if let Some(b) = apply {
