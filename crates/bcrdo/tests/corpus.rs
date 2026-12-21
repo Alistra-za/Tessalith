@@ -154,7 +154,7 @@ fn check(
 
 #[test]
 #[ignore = "needs SDC_RDO_CORPUS (phase2/corpus) and the research data/sample_main.csv"]
-fn matches_the_prototype_on_the_corpus() {
+fn search_matches_the_prototype_and_guard_its_level_10_pins() {
     let root = std::env::var_os("SDC_RDO_CORPUS").expect("set SDC_RDO_CORPUS");
     let root = Path::new(&root);
     let out = std::env::var_os("SDC_RDO_CORPUS_OUT").expect("set SDC_RDO_CORPUS_OUT");
