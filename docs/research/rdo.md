@@ -193,7 +193,7 @@ Across the three BC7 classes the combined Balanced ratio was 11.03x at one job a
 
 ## LZ4 level 10 with favorDecSpeed
 
-In 3.7 Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner, 2026-12-20, after an archive decode bench outside this repository: decode 1.10x as fast for 0.83 % more bytes). The guard prices each changed mip with Pack's compressor, so it can follow Pack or keep level 9 as a proxy of its own. Measured on 2026-12-20 at `462709886`, built twice: arm A as shipped, arm B with the shim's `compressionLevel = 10` and `favorDecSpeed = 1` (a local build, not committed).
+In 3.7 Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner, 2026-12-20, after a benchmark of compressed archive entries outside this repository, read from RAM on one thread: decode 1.10x as fast for 0.83 % more frame bytes). The guard prices each changed mip with Pack's compressor, so it can follow Pack or keep level 9 as a proxy of its own. Measured on 2026-12-20 at `462709886`, built twice: arm A as shipped, arm B with the shim's `compressionLevel = 10` and `favorDecSpeed = 1` (a local build, not committed).
 
 **Decisions.** The engine's own pass (the `rdo_probe` test) ran each class at Light, Balanced and Strong at its shipped lambda, on the Phase 2 corpus and the NR2 sets: 1,038 textures-at-a-level per arm, 11,418 mips. The search never calls the compressor, and both arms made byte-identical candidates. The guard priced 6,842 changed mips. Level 10 gave 4,408 of them other frame sizes, and 14 decisions changed, in 14 textures-at-a-level. The other five classes changed none.
 
@@ -208,21 +208,21 @@ In 3.7 Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner
 
 | Class | Guard share of the level 9 pass | Guard B / A | Pass B / A |
 | --- | ---: | ---: | ---: |
-| Bc7Colour | 0.56 % | 1.162x | 0.9917x |
-| Bc7ColourAlpha | 0.39 % | 1.163x | 0.9960x |
-| Bc7Data | 0.70 % | 1.355x | 1.0031x |
-| Bc7Normal | 0.53 % | 1.289x | 1.0035x |
-| Bc1Colour | 0.54 % | 1.264x | 1.0047x |
-| Bc1Perceptual | 0.56 % | 1.258x | 0.9977x |
-| Bc1Data | 0.62 % | 1.407x | 1.0063x |
-| Bc3ColourAlpha | 2.86 % | 1.493x | 1.0162x |
+| Bc7Colour | 0.56 % | 1.165x | 0.9917x |
+| Bc7ColourAlpha | 0.39 % | 1.160x | 0.9960x |
+| Bc7Data | 0.71 % | 1.354x | 1.0031x |
+| Bc7Normal | 0.53 % | 1.288x | 1.0035x |
+| Bc1Colour | 0.54 % | 1.265x | 1.0047x |
+| Bc1Perceptual | 0.56 % | 1.256x | 0.9977x |
+| Bc1Data | 0.62 % | 1.403x | 1.0063x |
+| Bc3ColourAlpha | 2.86 % | 1.494x | 1.0161x |
 | All 24 cells | 0.64 % (3.00 s of 468.4 s) | 1.310x | 1.0005x |
 
-The pass ratio is 1 + share x (guard ratio - 1): at a guard ratio of 1.310x, the guard would have to be about 97 % of the pass to reach 1.30x. `sdc convert` of two files per class and level (24 cells, Wine start included) took 1.0011x as long. `sdc pack` of a 114-file PBR texture mod (585 MB of DDS, which level 9 stores in 542 MB, 7.4 % smaller) took 1.047x as long and wrote 0.008 % more bytes. That folder barely compresses, so it shows little of the level's cost; the decode bench's entries grew 0.83 %.
+The pass column is measured, and its search times vary between runs. With the search time held constant, the pass ratio is 1 + share x (guard ratio - 1): about 1.002x for all 24 cells. On that assumption, at a guard ratio of 1.310x, the guard would have to be about 97 % of the pass to reach 1.30x. `sdc convert` of two files per class and level (24 cells, Wine start included) took 1.0011x as long. `sdc pack` of a 114-file PBR texture mod (585 MB of DDS, which level 9 stores in 542 MB, 7.4 % smaller) took 1.047x as long and wrote 0.008 % more bytes. That folder barely compresses, so it shows little of the level's cost; the frames in the entry benchmark grew 0.83 %.
 
-**Quality at equal size.** Every output of both arms and Off was sized as a Pack record at level 10 + fds and scored as in the sections above (colour PSNR, RGBA for Bc7Data and cutouts, pooled angle-dB for Bc7Normal). Per class and level the two arms differ by at most 0.005 dB of loss and 0.001 percentage points of S. Interpolated at equal loss over the range both reach, S agrees within 0.0001 percentage points in six classes and is higher with the level 10 guard by 0.0073 percentage points in Bc7ColourAlpha and 0.0006 in Bc3ColourAlpha.
+**Saving at equal loss.** Every output of both arms and Off was sized as a Pack record at level 10 + fds and scored as in the sections above (colour PSNR, RGBA for Bc7Data and cutouts, pooled angle-dB for Bc7Normal). Per class and level the two arms differ by at most 0.005 dB of loss and 0.0013 percentage points of S. Interpolated at equal loss and averaged over the loss range both reach, S is higher with the level 10 guard by a mean of 0.0073 percentage points in Bc7ColourAlpha (at most 0.0243) and 0.0006 in Bc3ColourAlpha (at most 0.0012); in the other six classes the mean difference is 0.0000.
 
-The guard follows Pack: pricing with level 10 + `favorDecSpeed` costs 0.05 % of the RDO pass, well under the 1.30x limit, and keeps the guard's choice true to the archive.
+The guard follows Pack: with level 10 + `favorDecSpeed` the whole RDO pass measured 1.0005x as long (about 1.002x with the search time held constant), well under the 1.30x limit, and keeps the guard's choice true to the archive.
 
 - `VERDICT: LZ4L10 rdo-guard same-compressor 1.0005x whole pass (guard 1.310x, 0.64 % of the pass; 9 + 5 of 6,842 decisions change)`
 
