@@ -1702,3 +1702,141 @@ fn bulk_weighting_picks_are_one_step_of_flat_work() {
         );
     }
 }
+
+// ---- Note PP: a normal with a hair flow packed into it ----
+
+const FLOW_ROLE: &str = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+/// The fields the packed flow decides, and the hand-written spelling of the last one.
+const FLOW_FIELDS: [&str; 5] = [
+    "subtype",
+    "alpha.policy",
+    "alpha.exr_straight",
+    "alpha.exact_opaque",
+    "encoder.channel_guard.a",
+];
+const OWN: &str = "[files.\"x_n.png\"]\nsubtype = \"normal\"\nalpha.policy = \"data\"\nalpha.exr_straight = false\nalpha.exact_opaque = true\nencoder.channel_guard = { r = true, a = true }\n";
+
+/// The set `x` with its flow packed into `x_n` (`own` is that file's entry), beside a plain normal `y_n`.
+fn hair(dir: &Path, own: &str) -> AppModel {
+    let files = ["x.png", "x_n.png", "x_flow.png", "y.png", "y_n.png"];
+    let m = flat_fixture(dir, &files, &format!("{FLOW_ROLE}{own}"));
+    let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+    assert!(job.fill.is_some(), "premise: packed, {:?}", job.status);
+    m
+}
+
+fn flow_fields(m: &AppModel, k: &str) -> Vec<Option<serde_json::Value>> {
+    FLOW_FIELDS.iter().map(|f| file(m, k, f)).collect()
+}
+
+/// Every edit that can reach the normal's entry leaves the packed fields as they are and still does the rest.
+#[test]
+fn edits_leave_a_packed_normals_own_type_and_alpha_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hair(d.path(), OWN);
+    let (x, y) = ("x_n.png", "y_n.png");
+    let before = flow_fields(&m, x);
+    assert!(before.iter().all(Option::is_some), "premise: {before:?}");
+    let steps = m.history.undo.len();
+    let values = [
+        json!("pbr_normal"),
+        json!("remove"),
+        json!(true),
+        json!(false),
+    ];
+    for (f, v) in FLOW_FIELDS.into_iter().zip(&values) {
+        m.set_field(x, f, v.clone());
+        m.clear_field(x, f);
+    }
+    assert_eq!(flow_fields(&m, x), before, "single edits");
+    assert_eq!(m.history.undo.len(), steps, "no empty steps");
+    m.clear_field(x, sdc_gui::model::fields::CHANNEL_GUARD);
+    idle_long(&mut m);
+    assert_eq!(flow_fields(&m, x), before, "the guard row's reset");
+    assert_eq!(file(&m, x, "encoder.channel_guard.r"), None);
+
+    let both = strings(&[x, y]);
+    let why = "set by the flow packed into this texture";
+    // Straight alpha is no bulk field.
+    let bulk = ["subtype", "alpha.policy", "alpha.exact_opaque"];
+    for (f, v) in bulk.into_iter().zip([&values[0], &values[1], &values[3]]) {
+        m.apply_bulk_edit(&both, f, BulkOp::Set(v.clone()));
+        idle_long(&mut m);
+        assert_eq!(flow_fields(&m, x), before, "bulk {f}");
+        assert_eq!(file(&m, y, f), Some(v.clone()), "bulk {f} on {y}");
+        let report = m.bulk.report.clone().unwrap();
+        assert!(report.contains(why), "{report}");
+    }
+    m.set_field(y, "encoder.effort", json!("fast"));
+    idle_long(&mut m);
+    let mut fields = strings(&FLOW_FIELDS[..4]);
+    fields.push("encoder.effort".into());
+    m.apply_copy_settings(y, &strings(&[x]), &fields);
+    idle_long(&mut m);
+    assert_eq!(flow_fields(&m, x), before, "Copy settings");
+    assert_eq!(file(&m, x, "encoder.effort"), Some(json!("fast")));
+
+    for f in bulk {
+        m.apply_bulk_edit(&both, f, BulkOp::Clear);
+        idle_long(&mut m);
+        assert_eq!(flow_fields(&m, x), before, "bulk Clear of {f}");
+        assert_eq!(file(&m, y, f), None, "bulk Clear of {f} on {y}");
+    }
+    m.reset_all_settings(&both);
+    idle_long(&mut m);
+    assert_eq!(flow_fields(&m, x), before, "Reset all");
+    assert_eq!(file(&m, x, "encoder.effort"), None, "Reset all");
+}
+
+/// A type picked by hand has no flow file behind it: a value its entry should not hold can still be cleared.
+#[test]
+fn a_hand_picked_flow_types_stale_alpha_settings_clear() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\nalpha.exr_straight = false\nalpha.exact_opaque = true\n";
+    let mut m = flat_fixture(d.path(), &["x.png", "x_n.png"], toml);
+    let k = strings(&["x_n.png"]);
+    let guard = "alpha.exact_opaque";
+    m.apply_bulk_edit(&k, guard, BulkOp::Set(json!(false)));
+    assert_eq!(file(&m, &k[0], guard), Some(json!(true)), "off");
+    m.apply_bulk_edit(&k, guard, BulkOp::Clear);
+    assert_eq!(file(&m, &k[0], guard), None);
+    idle_long(&mut m);
+    m.clear_field(&k[0], "alpha.exr_straight");
+    assert_eq!(file(&m, &k[0], "alpha.exr_straight"), None);
+    idle_long(&mut m);
+    m.apply_bulk_edit(&k, "subtype", BulkOp::Set(json!("normal")));
+    assert_eq!(file(&m, &k[0], "subtype"), Some(json!("normal")));
+}
+
+/// The document says `normal`, which takes BC5 and any header; the packed type does not.
+#[test]
+fn a_packed_normals_format_tag_and_header_are_judged_as_the_packed_type() {
+    use engine::config::{ColorTag, Format};
+    for own in ["", "[files.\"x_n.png\"]\nsubtype = \"normal\"\n"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = hair(d.path(), own);
+        let k = strings(&["x_n.png"]);
+        let entry = |m: &AppModel| m.project.as_ref().unwrap().entry_fields("x_n.png");
+        let before = entry(&m);
+        m.set_format(&k[0], Format::Bc5, ColorTag::Unorm);
+        for (f, v) in [
+            ("format", "bc5"),
+            ("color.tag", "srgb"),
+            ("header", "legacy"),
+        ] {
+            m.set_field(&k[0], f, json!(v));
+            assert_eq!(entry(&m), before, "{f}, {own}");
+            m.apply_bulk_edit(&k, f, BulkOp::Set(json!(v)));
+            assert_eq!(entry(&m), before, "bulk {f}, {own}");
+            let report = m.bulk.report.take().unwrap();
+            assert!(report.contains("on 1 of 1: "), "{report}");
+        }
+        m.set_field(&k[0], "header", json!("dx10"));
+        assert_eq!(file(&m, &k[0], "header"), Some(json!("dx10")));
+        m.set_format(&k[0], Format::Rgba8, ColorTag::Unorm);
+        idle_long(&mut m);
+        assert_eq!(file(&m, &k[0], "format"), Some(json!("rgba8")));
+        m.set_field(&k[0], "header", json!("legacy"));
+        assert_eq!(file(&m, &k[0], "header"), Some(json!("legacy")));
+    }
+}

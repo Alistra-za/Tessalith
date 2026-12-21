@@ -5,6 +5,7 @@ use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
+use engine::config::Subtype;
 use sdc_gui::model::items::ItemKind;
 use sdc_gui::model::AppModel;
 use serde_json::{json, Value};
@@ -54,11 +55,18 @@ fn pick(h: &mut H, name: &str, option: &str) {
     h.run();
     // The option in the open popup: the nearest button of that label below the combo (a "G" or "CNR" label or chip may be
     // elsewhere, and a set card's member chip can sit below the combo: Note FI13 moved one there).
-    h.query_all_by_role_and_label(Role::Button, option)
-        .filter(|n| n.rect().min.y >= below - 1.0)
-        .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
-        .unwrap_or_else(|| panic!("no {option} under {name}"))
-        .click();
+    let entry = |h: &H, act: &dyn Fn(&egui_kittest::Node<'_>)| {
+        let n = h
+            .query_all_by_role_and_label(Role::Button, option)
+            .filter(|n| n.rect().min.y >= below - 1.0)
+            .min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y))
+            .unwrap_or_else(|| panic!("no {option} under {name}"));
+        act(&n);
+    };
+    // A long list scrolls.
+    entry(h, &|n| n.scroll_to_me());
+    h.run();
+    entry(h, &|n| n.click());
     settle(h);
 }
 
@@ -505,9 +513,20 @@ fn shots() {
     let d = tempfile::tempdir().unwrap();
     let files = ["x.png", "x_roughness.png", "x_cnr.png", "x_n.png"];
     let toml = "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"cnr.a\"]\nhelper.read = \"g\"\n";
-    for (w, hgt) in [(1100.0, 800.0), (1280.0, 800.0), (1600.0, 900.0)] {
-        let key = "x_roughness.png";
-        let mut m = support::flat_fixture(d.path(), &files, toml);
+    // The Hair flow role and the normal it is packed into (Note PP).
+    let scenes = [
+        ("x_roughness.png", &files[..], toml),
+        ("x_flow.png", &HAIR[..], FLOW_ROLE),
+        ("x_n.png", &HAIR[..], FLOW_ROLE),
+    ];
+    let sizes = [(1100.0, 800.0), (1280.0, 800.0), (1600.0, 900.0)];
+    for ((key, files, toml), (w, hgt)) in
+        scenes.into_iter().flat_map(|s| sizes.map(|size| (s, size)))
+    {
+        let dir = d.path().join(key);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = support::flat_fixture(&dir, files, toml);
+        support::open_texture_groups(&mut m);
         m.select_item(key);
         let mut h = Harness::builder()
             .with_context_setup(|ctx| {
@@ -871,4 +890,468 @@ fn a_joined_helper_differing_in_case_keeps_one_item() {
         },
         "{keys:?}"
     );
+}
+
+// ---- Note PP: a hair flow packed into the set's normal ----
+
+const HAIR: [&str; 3] = ["x.png", "x_n.png", "x_flow.png"];
+const FLOW_ROLE: &str = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+const PACKED_HOVER: &str = "Set by x_flow.png, packed into this texture.";
+
+fn type_of(m: &AppModel, key: &str) -> Option<Subtype> {
+    Some(m.item(key)?.job.as_ref()?.profile.subtype)
+}
+
+fn undo(h: &mut H) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    settle(h);
+}
+
+#[test]
+fn a_flow_is_packed_from_the_helper_tick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app(support::flat_fixture(d.path(), &HAIR, ""), "x_flow.png");
+    let types = |h: &H| ["x_n.png", "x_flow.png"].map(|k| type_of(h.state(), k));
+    let (text, before) = (toml_text(&h), types(&h));
+    assert_eq!(before, [Some(Subtype::Normal), Some(Subtype::Flow)]);
+    tick(&mut h);
+    pick(&mut h, "Helper role", "Hair flow");
+    assert_eq!(
+        value(&h, "x_flow.png", "helper.role"),
+        Some(json!("hairflow"))
+    );
+    assert!(
+        h.query_all_by_label_contains("fills N blue + alpha")
+            .count()
+            >= 1
+    );
+    assert_eq!(types(&h), [Some(Subtype::HairNormalFlow), None]);
+    undo(&mut h);
+    assert_eq!(toml_text(&h), text);
+    assert_eq!(types(&h), before);
+}
+
+/// `helper.read` and `helper.invert` do nothing for this role, so values left from another role are not shown either.
+#[test]
+fn the_hair_flow_panel_has_no_read_or_invert() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = format!(
+        "{FLOW_ROLE}helper.read = \"g\"\nhelper.invert = true\n[files.\"x_ao.png\"]\nhelper.role = \"ao\"\n"
+    );
+    let files = ["x.png", "x_n.png", "x_flow.png", "x_ao.png"];
+    let mut h = app(support::flat_fixture(d.path(), &files, &toml), "x_ao.png");
+    for (key, n) in [("x_ao.png", 1), ("x_flow.png", 0)] {
+        h.state_mut().select_item(key);
+        h.run();
+        h.run();
+        assert!(ticked(&h), "{key} is a helper");
+        for (role, name) in [(Role::ComboBox, "Read from"), (Role::CheckBox, "Invert")] {
+            let seen = h.query_all_by_role_and_label(role, name).count();
+            assert_eq!(seen, n, "{key}: {name}");
+        }
+    }
+}
+
+#[test]
+fn unticking_exports_the_flow_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app(
+        support::flat_fixture(d.path(), &HAIR, FLOW_ROLE),
+        "x_flow.png",
+    );
+    let packed = Some(Subtype::HairNormalFlow);
+    assert_eq!(type_of(h.state(), "x_n.png"), packed, "premise");
+    tick(&mut h);
+    assert_eq!(type_of(h.state(), "x_flow.png"), Some(Subtype::Flow));
+    assert_eq!(type_of(h.state(), "x_n.png"), Some(Subtype::Normal));
+}
+
+/// A target list of another role stops the pack ("a hair flow only fills N blue + alpha"), and `n.ba` stops another role.
+#[test]
+fn a_change_to_or_from_hair_flow_drops_the_target_list() {
+    // (the file, its entry, what the user does, the fills kept)
+    let picks: [(&str, &str, &str, Option<Value>); 5] = [
+        // The texture panel's role list: the file is no helper yet.
+        (
+            "x_flow.png",
+            "helper.fills = [\"rmaos.r\"]\nhelper.role = \"none\"\n",
+            "pick Hair flow",
+            None,
+        ),
+        // The helper panel's.
+        (
+            "x_ao.png",
+            "helper.role = \"ao\"\nhelper.fills = [\"rmaos.b\"]\n",
+            "pick Hair flow",
+            None,
+        ),
+        (
+            "x_ao.png",
+            "helper.role = \"hairflow\"\nhelper.fills = [\"n.ba\"]\n",
+            "pick Glossiness",
+            None,
+        ),
+        (
+            "x_ao.png",
+            "helper.role = \"hairflow\"\nhelper.fills = [\"n.ba\"]\n",
+            "reset",
+            None,
+        ),
+        // Between two other roles the list is the user's.
+        (
+            "x_ao.png",
+            "helper.role = \"ao\"\nhelper.fills = [\"rmaos.r\"]\n",
+            "pick Glossiness",
+            Some(json!(["rmaos.r"])),
+        ),
+    ];
+    for (key, entry, does, kept) in picks {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!("[files.\"{key}\"]\n{entry}");
+        let files = ["x.png", "x_n.png", "x_flow.png", "x_ao.png"];
+        let mut m = support::flat_fixture(d.path(), &files, &toml);
+        let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+        m.set_shader(&id, Some(engine::shader::Shader::Hair));
+        idle(&mut m);
+        let mut h = app(m, key);
+        let text = toml_text(&h);
+        match does {
+            "reset" => click(&mut h, "Reset role"),
+            _ => {
+                if !ticked(&h) {
+                    tick(&mut h);
+                }
+                pick(&mut h, "Helper role", does.trim_start_matches("pick "));
+            }
+        }
+        let what = format!("{key}, {entry}, {does}");
+        assert_ne!(toml_text(&h), text, "{what}");
+        assert_eq!(value(&h, key, "helper.fills"), kept, "{what}");
+        if does == "pick Hair flow" {
+            assert_eq!(
+                type_of(h.state(), "x_n.png"),
+                Some(Subtype::HairNormalFlow),
+                "{what}"
+            );
+        }
+        undo(&mut h);
+        assert_eq!(toml_text(&h), text, "one step: {what}");
+    }
+}
+
+#[test]
+fn the_role_is_offered_only_where_it_works() {
+    use engine::shader::Shader;
+    let files = ["x.png", "x_n.png", "x_flow.png", "x_ao.png"];
+    let model = |dir: &Path, toml: &str, vanilla: bool, shader: Shader| {
+        let mut m = support::flat_fixture(dir, &files, toml);
+        let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+        m.set_shader(&id, Some(shader));
+        if vanilla {
+            m.set_target(engine::config::Target::Vanilla);
+        }
+        idle(&mut m);
+        m
+    };
+    let mut wrong = vec![];
+    for (vanilla, shader, works) in [
+        (false, Shader::Hair, true),
+        (true, Shader::Hair, false),
+        (false, Shader::Default, false),
+    ] {
+        // The helper panel's list (x_ao is a helper) and the texture panel's (x_flow, once ticked).
+        for key in ["x_ao.png", "x_flow.png"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut h = app(model(d.path(), "", vanilla, shader), key);
+            if !ticked(&h) {
+                tick(&mut h);
+            }
+            h.get_by_role_and_label(Role::ComboBox, "Helper role")
+                .click();
+            h.run();
+            h.get_by_role_and_label(Role::Button, "Glossiness");
+            let offered = h
+                .query_all_by_role_and_label(Role::Button, "Hair flow")
+                .count();
+            if (offered == 1) != works {
+                wrong.push(format!(
+                    "{key}, vanilla {vanilla}, {shader:?}: {offered} entries"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A role already there stays shown, with why it fills nothing.
+    for (vanilla, shader, why) in [
+        (
+            true,
+            Shader::Hair,
+            "packed hair is a Community Shaders feature",
+        ),
+        (false, Shader::Default, "the set's shader is not Hair"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app(model(d.path(), FLOW_ROLE, vanilla, shader), "x_flow.png");
+        let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre");
+        let line = format!("not used: x_flow.png: {why}");
+        assert!(
+            h.query_all_by_label_contains(&line)
+                .any(|n| c.contains(n.rect().center())),
+            "{line}"
+        );
+        let combo = h.get_by_role_and_label(Role::ComboBox, "Helper role");
+        assert_eq!(combo.accesskit_node().value().as_deref(), Some("Hair flow"));
+        combo.click();
+        h.run();
+        assert_eq!(
+            h.query_all_by_role_and_label(Role::Button, "Hair flow")
+                .count(),
+            1,
+            "{why}"
+        );
+    }
+}
+
+/// The type is offered on cs, in the texture's own picker, the Undecided card's and the bulk card's; never on vanilla.
+#[test]
+fn the_type_is_picked_by_hand() {
+    use engine::config::Target;
+    const LABEL: &str = "Hair normal + flow";
+    let bumps = ["a_bump.png", "b_bump.png"];
+    let model = |dir: &Path, vanilla: bool| {
+        let mut m = support::flat_fixture(dir, &["x_n.png", bumps[0], bumps[1]], "");
+        if vanilla {
+            m.set_target(Target::Vanilla);
+            idle(&mut m);
+        }
+        for b in bumps {
+            assert!(m.subtype_question(b).is_some(), "premise: {b} asks");
+        }
+        m
+    };
+    // (the opener, the textures selected, the button that writes the pick)
+    let pickers: [(&str, &[&str], Option<&str>); 3] = [
+        ("Texture type", &["x_n.png"], None),
+        ("Type for this texture", &bumps[..1], Some("Confirm")),
+        ("Type for 2 textures", &bumps, Some("Apply to 2")),
+    ];
+    for vanilla in [false, true] {
+        for (opener, keys, apply) in pickers {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = model(d.path(), vanilla);
+            for (i, k) in keys.iter().enumerate() {
+                m.click_item(k, i > 0, false);
+            }
+            let mut h = Harness::builder()
+                .with_context_setup(|ctx| {
+                    sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .with_size(egui::vec2(1500.0, 900.0))
+                .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+            h.run();
+            h.run();
+            let text = toml_text(&h);
+            let steps = h.state().history.undo.len();
+            let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre");
+            h.query_all_by_label(opener)
+                .find(|n| c.contains(n.rect().center()))
+                .unwrap_or_else(|| panic!("no {opener}"))
+                .click();
+            h.run();
+            assert!(
+                h.query_all_by_label("Normal map").count() >= 1,
+                "{opener}: the list is open"
+            );
+            let what = format!("{opener}, vanilla {vanilla}");
+            if vanilla {
+                assert_eq!(h.query_all_by_label(LABEL).count(), 0, "{what}");
+                continue;
+            }
+            h.get_by_label(LABEL).scroll_to_me();
+            h.run();
+            h.get_by_label(LABEL).click();
+            settle(&mut h);
+            if let Some(b) = apply {
+                h.get_by_label(b).click();
+                settle(&mut h);
+            }
+            for k in keys {
+                assert_eq!(
+                    value(&h, k, "subtype"),
+                    Some(json!("hair_normal_flow")),
+                    "{what}: {k}"
+                );
+            }
+            assert_eq!(h.state().history.undo.len(), steps + 1, "{what}: one step");
+            h.state_mut().undo();
+            settle(&mut h);
+            assert_eq!(toml_text(&h), text, "{what}: undone");
+        }
+    }
+}
+
+#[test]
+fn the_type_sits_right_after_normal() {
+    use sdc_gui::ui::settings_panel::{subtype_groups, subtype_label};
+    assert_eq!(subtype_label(Subtype::HairNormalFlow), "Hair normal + flow");
+    let groups = subtype_groups(|s| engine::policy::offered(engine::config::Target::Cs, s));
+    let (heading, types) = groups
+        .iter()
+        .find(|g| g.1.contains(&Subtype::HairNormalFlow))
+        .expect("a group");
+    assert_eq!(*heading, "Normal maps");
+    let at = types.iter().position(|s| *s == Subtype::Normal).unwrap();
+    assert_eq!(types[at + 1], Subtype::HairNormalFlow);
+    let preset_row = sdc_gui::model::presets::group_of(Subtype::HairNormalFlow);
+    assert_eq!(preset_row, "Normal");
+}
+
+/// The set's normal as an EXR, so the Straight alpha row is there too.
+fn exr_hair(dir: &Path, toml: &str) -> AppModel {
+    image::DynamicImage::ImageRgba32F(image::ImageBuffer::from_pixel(
+        64,
+        64,
+        image::Rgba([0.5f32, 0.5, 1.0, 1.0]),
+    ))
+    .save(dir.join("x_n.exr"))
+    .unwrap();
+    let mut m = support::flat_fixture(dir, &["x.png", "x_flow.png"], toml);
+    support::open_texture_groups(&mut m);
+    m
+}
+
+/// Catches a lock on the whole Channel guard row, a lock that also takes a hand-picked type's own row, and one that
+/// takes the green rows the packed normal still reads.
+#[test]
+fn a_packed_normals_settings_are_off() {
+    let by_hand = "[files.\"x_n.exr\"]\nsubtype = \"hair_normal_flow\"\n";
+    let rows = [
+        (Role::ComboBox, "Texture type"),
+        (Role::ComboBox, "Alpha"),
+        (Role::CheckBox, "Straight alpha"),
+        (Role::CheckBox, "Channel guard A"),
+    ];
+    for (toml, packed) in [(FLOW_ROLE, true), (by_hand, false), ("", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = open(
+            exr_hair(d.path(), toml),
+            "x_n.exr",
+            egui::vec2(1500.0, 1600.0),
+        );
+        support::instant_tips(&h.ctx);
+        let flow = !toml.is_empty();
+        let mut seen = 0;
+        for (role, name) in rows {
+            let Some(n) = h
+                .query_all_by_role_and_label(role, name)
+                .find(|n| n.rect().is_finite())
+            else {
+                continue;
+            };
+            seen += 1;
+            let off = if name == "Texture type" { packed } else { flow };
+            assert_eq!(n.accesskit_node().is_disabled(), off, "{name}, {toml}");
+            if !packed {
+                continue;
+            }
+            n.hover();
+            h.run();
+            assert!(h.query_by_label(PACKED_HOVER).is_some(), "{name}'s hover");
+            h.event(egui::Event::PointerGone);
+            h.run();
+            assert!(h.query_by_label(PACKED_HOVER).is_none(), "{name}");
+        }
+        assert_eq!(seen, 4, "every row is drawn, {toml}");
+        for name in ["Channel guard R", "Channel guard G", "Channel guard B"] {
+            let n = h.get_by_role_and_label(Role::CheckBox, name);
+            assert!(!n.accesskit_node().is_disabled(), "{name}, {toml}");
+        }
+        let combo = h.get_by_role_and_label(Role::ComboBox, "Format");
+        assert!(!combo.accesskit_node().is_disabled(), "{toml}");
+    }
+}
+
+/// BC7 has no legacy header, and the engine drops one asked of a packed normal: the option is off, never a silent no-op.
+#[test]
+fn a_packed_normals_legacy_header_is_off_on_bc7() {
+    for (format, off) in [("bc7", true), ("rgba8", false)] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!("{FLOW_ROLE}[files.\"x_n.png\"]\nformat = \"{format}\"\n");
+        let mut m = support::flat_fixture(d.path(), &HAIR, &toml);
+        support::open_texture_groups(&mut m);
+        let mut h = open(m, "x_n.png", egui::vec2(1500.0, 1600.0));
+        h.get_by_role_and_label(Role::ComboBox, "DDS header")
+            .click();
+        h.run();
+        let n = h.get_by_role_and_label(Role::Button, "Legacy FourCC");
+        assert_eq!(n.accesskit_node().is_disabled(), off, "{format}");
+    }
+}
+
+/// What the user set on the normal itself is untouched by a pack: the packed type and its alpha live in the plan only.
+#[test]
+fn the_normals_own_settings_survive() {
+    let hand = "[files.\"x_n.png\"]\nsubtype = \"normal\"\nalpha.policy = \"remove\"\nalpha.exact_opaque = true\nformat = \"bc5\"\n";
+    for toml in ["", hand] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::flat_fixture(d.path(), &HAIR, toml);
+        let id = sdc_gui::model::sets::views(&m)[0].id.clone();
+        let entry = |m: &AppModel| m.project.as_ref().unwrap().entry_fields("x_n.png");
+        let before = entry(&m);
+        let packed = |m: &AppModel| type_of(m, "x_n.png") == Some(Subtype::HairNormalFlow);
+        type Step = (&'static str, fn(&mut AppModel, &str), bool);
+        let steps: [Step; 9] = [
+            ("pack", |m, _| set_flow(m), true),
+            ("undo", |m, _| m.undo(), false),
+            ("redo", |m, _| m.redo(), true),
+            (
+                "save and reopen",
+                |m, _| {
+                    m.save().unwrap();
+                    let toml = m.project.as_ref().unwrap().path().to_path_buf();
+                    m.open_folder(toml.parent().unwrap().to_path_buf());
+                },
+                true,
+            ),
+            (
+                "another shader",
+                |m, id| m.set_shader(id, Some(engine::shader::Shader::Default)),
+                false,
+            ),
+            (
+                "hair again",
+                |m, id| m.set_shader(id, Some(engine::shader::Shader::Hair)),
+                true,
+            ),
+            (
+                "vanilla",
+                |m, _| m.set_target(engine::config::Target::Vanilla),
+                false,
+            ),
+            (
+                "cs again",
+                |m, _| m.set_target(engine::config::Target::Cs),
+                true,
+            ),
+            (
+                "untick",
+                |m, _| {
+                    m.set_helper_role("x_flow.png", Some(engine::helper::HelperRole::NotHelper));
+                },
+                false,
+            ),
+        ];
+        for (what, step, now) in steps {
+            step(&mut m, &id);
+            idle(&mut m);
+            assert_eq!(packed(&m), now, "{what}, {toml}");
+            assert_eq!(entry(&m), before, "{what}, {toml}");
+        }
+        assert_eq!(type_of(&m, "x_n.png"), Some(Subtype::Normal));
+    }
+}
+
+fn set_flow(m: &mut AppModel) {
+    let role = engine::helper::HelperRole::Raw(engine::config::RawMap::HairFlow);
+    m.set_helper_role("x_flow.png", Some(role));
 }

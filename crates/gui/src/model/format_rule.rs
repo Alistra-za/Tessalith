@@ -138,19 +138,27 @@ impl super::AppModel {
     /// cannot take (`fields::format_option_lock`, FMT-BC6H-SOURCE) is refused too, judged on that sub-type. Ruling
     /// R-T5a: a texture with no plan has no facts and no landed target, so only P5 applies to it: where its document
     /// names a type the rule covers under either target, BC6H is refused; every other write passes, as it always has.
-    /// Other fields pass.
+    /// Note PP: a legacy header is refused on a packed normal whose format has none. Other fields pass.
     pub(super) fn format_write_ok(
         &self,
         item: &str,
         field: &str,
         value: &serde_json::Value,
     ) -> bool {
+        if field == "header" {
+            let job = self.item(item).and_then(|i| i.job.as_ref());
+            return job.is_none_or(|j| super::fields::packed_header_lock(j, value).is_none());
+        }
         if field != "format" && field != "color.tag" {
             return true;
         }
+        // Note PP: the type a packed flow gives the normal wins over its entry's.
+        let packed = (self.item(item).and_then(|i| i.job.as_ref()))
+            .is_some_and(|j| super::helpers::packed_flow(j).is_some());
         let own = self
             .project
             .as_ref()
+            .filter(|_| !packed)
             .and_then(|d| d.file_value(item, "subtype"))
             .and_then(|v| serde_json::from_value::<Subtype>(v).ok());
         let Some((i, job)) = self.item(item).and_then(|i| Some((i, i.job.as_ref()?))) else {

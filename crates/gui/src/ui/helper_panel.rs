@@ -2,7 +2,7 @@
 //! from and whether it is inverted. Every value shown is the engine's `HelperReport`; the GUI only writes the keys.
 use crate::look::Combo036 as _;
 use crate::model::fields::HELPER_HELP;
-use crate::model::helpers::{fill_text, target_file};
+use crate::model::helpers::{fill_text, target_file, HAIR_FLOW};
 use crate::model::sets::Tails;
 use crate::model::AppModel;
 use eframe::egui;
@@ -161,10 +161,14 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, h: &HelperReport
         egui::Grid::new(("helper-panel", key))
             .num_columns(3)
             .show(ui, |ui| {
-                role_row(ui, key, h, &ro, &mut edits);
+                let flow = || model.takes_hair_flow(&h.set_key);
+                role_row(ui, key, h, flow, &ro, &mut edits);
                 let now = model.current_fills(key, h);
                 fills_rows(ui, key, h, tails, now, &ro, &mut edits);
-                read_rows(ui, key, h, &ro, &mut edits);
+                // Note PP: the engine reads neither key for a hair flow.
+                if h.role != HAIR_FLOW {
+                    read_rows(ui, key, h, &ro, &mut edits);
+                }
             });
         for (t, reason) in &h.skipped_targets {
             ui.weak(format!("Skipped {}: {reason}", fill_text(*t)));
@@ -251,13 +255,14 @@ fn role_row(
     ui: &mut egui::Ui,
     key: &str,
     h: &HelperReport,
+    flow: impl Fn() -> bool,
     ro: &Option<String>,
     edits: &mut Vec<Edit>,
 ) {
     field_label(ui, true, "Role", None);
     let w = control_w(ui);
     ui.horizontal(|ui| {
-        if let Some(role) = role_combo(ui, key, Some(h.role), h.role_hand_set, ro, w) {
+        if let Some(role) = role_combo(ui, key, Some(h.role), h.role_hand_set, flow, ro, w) {
             edits.push(Edit::Role(Some(role)));
         }
         if h.role_hand_set && reset(ui, "Reset role", "Use the role guessed from the name", ro) {
@@ -285,21 +290,24 @@ fn role_row(
 
 /// The "Helper role" combo (`w` wide): every role but "Not a helper" (the unticked Helper box, Note HI6); `None` shows
 /// "Pick a role…". Returns the role picked, if it is to be written: a different role, or the current one while it is
-/// not hand-set (an assigned role beats a suggestion).
+/// not hand-set (an assigned role beats a suggestion). `flow` is asked only while the list is open: whether the set takes
+/// a hair flow (Note PP), without which only a file that has the role lists it.
 pub(crate) fn role_combo(
     ui: &mut egui::Ui,
     key: &str,
     current: Option<HelperRole>,
     hand_set: bool,
+    flow: impl Fn() -> bool,
     ro: &Option<String>,
     w: f32,
 ) -> Option<HelperRole> {
     let mut picked = None;
     let shown = current.map_or_else(|| "Pick a role…".to_string(), |r| r.label());
     let r = combo(ui, (key, "helper-role"), &shown, w, |ui| {
+        let flow = current == Some(HAIR_FLOW) || flow();
         for role in HelperRole::all()
             .into_iter()
-            .filter(|r| *r != HelperRole::NotHelper)
+            .filter(|r| *r != HelperRole::NotHelper && (flow || *r != HAIR_FLOW))
         {
             let new = Some(role) != current || !hand_set;
             if ui

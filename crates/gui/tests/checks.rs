@@ -1246,3 +1246,23 @@ fn a_replaced_normal_without_a_stamp_is_not_checked_as_the_old_file() {
     assert!(i.source_normal.is_none(), "no analysis of this file");
     assert_eq!(codes(&m), []);
 }
+
+/// Note PP: **Set type…** on this row would write a type the packed flow overrides, so the row has no fix there.
+#[test]
+fn a_packed_normals_contradiction_offers_no_type() {
+    let toml = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    for (toml, packed) in [("", false), (toml, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["x.png", "x_n.png", "x_flow.png"];
+        let mut m = support::flat_fixture(d.path(), &files, toml);
+        let i = m.items.iter().position(|i| i.key == "x_n.png").unwrap();
+        let job = m.items[i].job.as_ref().unwrap();
+        assert_eq!(job.fill.is_some(), packed, "premise");
+        let w = Warning::new(Code::SugContradiction, "looks like another type");
+        m.items[i].warnings.push(w);
+        m.invalidate_views();
+        let rows = bottom::problems(&m);
+        let row = (rows.iter().find(|p| p.code == Some(Code::SugContradiction))).expect("the row");
+        assert_eq!(row.fix.is_none(), packed, "{:?}", row.fix);
+    }
+}

@@ -1543,3 +1543,34 @@ fn the_set_editor_still_offers_pair_labels() {
     assert!(pbr.contains(&"BC7 · sRGB".to_string()), "{pbr:?}");
     assert!(plain.contains(&"BC7 · linear".to_string()), "{plain:?}");
 }
+
+/// Note PP: a row the packed flow decides shows no ↺, though the normal's own entry holds the same value, and the Alpha
+/// header says the flow has it instead of "not used". The guard row keeps its ↺ for the ticks that are the user's.
+#[test]
+fn a_packed_normals_flow_rows_have_no_reset() {
+    use sdc_gui::model::panel_groups::{panel_views, summary, SummaryExtra};
+    let own = "alpha.policy = \"data\"\nalpha.exact_opaque = false\n";
+    for (extra, guard_edited) in [("", false), ("encoder.channel_guard.r = true\n", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n[files.\"x_n.png\"]\n{own}{extra}"
+        );
+        let m = flat_fixture(d.path(), &["x.png", "x_n.png", "x_flow.png"], &toml);
+        let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+        assert!(job.fill.is_some(), "premise: {:?}", job.status);
+        let views = panel_views(Target::Cs, job);
+        let row = |f: &str| views.iter().find(|v| v.field == f).unwrap();
+        for f in ["subtype", "alpha.policy"] {
+            assert_eq!(
+                (row(f).lock, row(f).edited),
+                (Some(PACKED_LOCK), false),
+                "{f}"
+            );
+        }
+        let guard = row(CHANNEL_GUARD);
+        assert_eq!((guard.lock, guard.edited), (None, guard_edited));
+        let none = SummaryExtra { channels: None };
+        let head = summary(PanelGroup::Alpha, &views, Target::Cs, &job.profile, &none);
+        assert_eq!((head.text.as_str(), head.changed), (PACKED_LOCK, false));
+    }
+}

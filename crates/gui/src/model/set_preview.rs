@@ -385,7 +385,11 @@ fn spawn_encode(
         move || {
             let t0 = Instant::now();
             let result = encode_member(&session, &source, run.cap, run.mode, &cancel).and_then(
-                |(dds, rdo_skipped)| {
+                |(mut dds, rdo_skipped)| {
+                    // Note PP: blue and alpha hold the flow, and no shader of the preview reads them so.
+                    if holds_hair_flow(&source) {
+                        dds = rebuild_blue(&dds)?;
+                    }
                     let rebuilt = lacks_blue(run.kind, &source)
                         .then(|| rebuild_blue(&dds))
                         .transpose()?;
@@ -652,6 +656,11 @@ fn lacks_blue(kind: SlotKind, source: &Source) -> bool {
     kind == SlotKind::Normal
         && matches!(source, Source::Job(job)
             if stores_two_channels(job.profile.format) && job.profile.subtype != Subtype::Msn)
+}
+
+/// Note PP: a normal whose blue and alpha are a hair flow, packed by the plan or by hand.
+fn holds_hair_flow(source: &Source) -> bool {
+    matches!(source, Source::Job(job) if job.profile.subtype == Subtype::HairNormalFlow)
 }
 
 /// `dds` with every mip's blue made from red and green, uncompressed.

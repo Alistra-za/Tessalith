@@ -96,7 +96,7 @@ fn pct(s: f64) -> String {
 /// Whether a flow is packed into the job's normal (Note PP). Its blue and alpha are the flow, so its checks read
 /// `TextureItem::source_normal`.
 fn packs_flow(job: &ResolvedJob) -> bool {
-    job.fill.as_ref().is_some_and(|f| f.two_channel())
+    super::helpers::packed_flow(job).is_some()
 }
 
 /// Checks 4 and 5 of one texture, from its cached stats: `a` is of the job's image, or of the source normal's where

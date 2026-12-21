@@ -3197,3 +3197,86 @@ fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(shown(&m), (Bc7Route::PdmSigned, data), "and back");
 }
+
+// ---- Note PP: a normal that holds a hair flow in blue and alpha is served as the normal it is ----
+
+/// Catches the flow served as blue, and a rule that follows the shader pick (a Hair set reads stored blue) or the slot
+/// the bytes are borrowed into. Every fixture's stored blue and alpha differ from `WALL`'s.
+#[test]
+fn a_packed_normal_previews_with_blue_rebuilt() {
+    const ROLE: &str = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    let [r, g, b, _] = WALL;
+    let flow = |dir: &Path, px: [u8; 3]| {
+        image::RgbImage::from_pixel(64, 64, image::Rgb(px))
+            .save(dir.join("x_flow.png"))
+            .unwrap();
+    };
+    let mut wrong = vec![];
+    for case in ["packed", "by hand", "a DDS", "borrowed"] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let (mut item, mut toml) = ("x_n.png", ROLE.to_string());
+        if case != "by hand" {
+            flow(dir, [20, 200, 0]);
+        }
+        match case {
+            "by hand" => {
+                image::RgbaImage::from_pixel(64, 64, image::Rgba([r, g, 20, 200]))
+                    .save(dir.join(item))
+                    .unwrap();
+                toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n".into();
+            }
+            "a DDS" => {
+                item = "x_n.dds";
+                let px = WALL.map(|c| f32::from(c) / 255.0);
+                let level = engine::image::Rgba32F::new(64, 64, px);
+                std::fs::write(
+                    dir.join(item),
+                    uncompressed_dds(&[level], false, false).unwrap(),
+                )
+                .unwrap();
+                toml.push_str("[files.\"x_n.dds\"]\nreencode = true\n");
+            }
+            _ => image::RgbImage::from_pixel(64, 64, image::Rgb([r, g, b]))
+                .save(dir.join(item))
+                .unwrap(),
+        }
+        let mut m = flat_fixture(dir, &["x.png", "y.png"], &toml);
+        let id_of = |m: &AppModel, k: &str| {
+            let views = sdc_gui::model::sets::views(m);
+            let v = views.iter().find(|v| v.members.iter().any(|x| x == k));
+            v.unwrap().id.clone()
+        };
+        let mut set = id_of(&m, "x.png");
+        if case == "borrowed" {
+            let (from, to) = (set, id_of(&m, "y.png"));
+            m.edit_docs("t", None, true, |_, s| s.set_borrow(&to, 2, Some(&from)));
+            idle_for(&mut m);
+            set = to;
+        }
+        let job = m.item(item).unwrap().job.as_ref().unwrap();
+        assert_eq!(job.profile.subtype, Subtype::HairNormalFlow, "{case}");
+        assert_eq!(job.fill.is_some(), case != "by hand", "{case}");
+        select(&mut m, &set);
+        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        for mode in [PreviewMode::Encoded, PreviewMode::Source] {
+            s.set_mode(mode);
+            run(&mut s, &m);
+            assert_eq!(s.enc.members[&SlotKind::Normal].slot.item, item, "{case}");
+            let (_, px) = served_normal(&s);
+            if !near(&px, WALL) {
+                wrong.push((case, mode, px[0]));
+            }
+        }
+        if case == "by hand" {
+            continue;
+        }
+        let old = served_normal(&s).0;
+        flow(dir, [200, 30, 0]);
+        m.reload_changed();
+        idle_for(&mut m);
+        run(&mut s, &m);
+        assert_ne!(served_normal(&s).0, old, "{case}: an edited flow");
+    }
+    assert!(wrong.is_empty(), "the flow is served as blue: {wrong:?}");
+}

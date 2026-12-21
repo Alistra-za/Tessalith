@@ -6644,7 +6644,16 @@ impl AppModel {
         self.edit("Alpha", move |d| d.clear_file_value(&k, "alpha.policy"));
     }
 
+    /// Note PP: whether a flow packed into `item` decides `field`, so no edit of its own entry reaches it.
+    fn packed_field(&self, item: &str, field: &str) -> bool {
+        let job = self.item(item).and_then(|i| i.job.as_ref());
+        job.is_some_and(|j| fields::packed_lock(j, field).is_some())
+    }
+
     pub fn set_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
+        if self.packed_field(item_key, field) {
+            return self.note_refused(item_key, field);
+        }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
                 return self.edit_subtype("Change type", item_key, Some(st));
@@ -6698,6 +6707,9 @@ impl AppModel {
     }
 
     pub fn clear_field(&mut self, item_key: &str, field: &str) {
+        if self.packed_field(item_key, field) {
+            return self.note_refused(item_key, field);
+        }
         if field == "subtype" {
             return self.edit_subtype("Reset type", item_key, None);
         }
@@ -6730,8 +6742,12 @@ impl AppModel {
         let k = item_key.to_string();
         let f = field.to_string();
         let label = field_step_label("Reset", field);
+        let guard_a = !self.packed_field(item_key, "alpha.exact_opaque");
         self.edit_docs(&label, merge, true, move |p, _| {
-            p.clear_file_value(&k, &f);
+            // Note PP: the whole `channel_guard` table holds the A's alias too.
+            if guard_a || f != fields::CHANNEL_GUARD {
+                p.clear_file_value(&k, &f);
+            }
             // The Format row writes the tag with the format (`set_format`), so its reset clears both.
             if f == "format" {
                 p.clear_file_value(&k, "color.tag");
@@ -6743,10 +6759,12 @@ impl AppModel {
             // Task 6g: the Channel guard row stands for its four fields, and the guard's A for its alias too.
             if f == fields::CHANNEL_GUARD {
                 for (g, _) in fields::GUARD_FIELDS {
-                    p.clear_file_value(&k, g);
+                    if guard_a || g != "alpha.exact_opaque" {
+                        p.clear_file_value(&k, g);
+                    }
                 }
             }
-            if f == fields::CHANNEL_GUARD || f == "alpha.exact_opaque" {
+            if guard_a && (f == fields::CHANNEL_GUARD || f == "alpha.exact_opaque") {
                 p.clear_file_value(&k, fields::GUARD_A_ALIAS);
             }
         });

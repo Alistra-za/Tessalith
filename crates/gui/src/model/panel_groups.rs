@@ -6,8 +6,8 @@ use super::code_text::{row_class, RowClass};
 use super::fields::{
     cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
     mips_on, no_effect_reason, FieldView, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD, CUBE_FIELDS,
-    EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, GUARD_FIELDS,
-    LEVELS_FIELD, MSN_SOURCE, SEARCH_FIELDS, WEIGHTING,
+    EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, FLOW_ALPHA_LOCK,
+    GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -198,8 +198,11 @@ pub fn summary(
         } else {
             "Each row below says why it is not used.".to_string()
         };
+        // Note PP: the alpha is used, by the flow.
+        let mut locks = rows.iter().filter_map(|v| v.lock);
+        let flow = locks.find(|l| [PACKED_LOCK, FLOW_ALPHA_LOCK].contains(l));
         return GroupSummary {
-            text: NOT_USED.into(),
+            text: flow.unwrap_or(NOT_USED).into(),
             hover: Some(hover),
             changed,
             all_locked: true,

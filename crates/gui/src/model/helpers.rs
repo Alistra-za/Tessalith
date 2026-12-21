@@ -3,11 +3,24 @@
 //! also holds the read-only dock mapping (which chip and channel a fill lands on).
 use super::sets::{SetView, SlotKind, Tails};
 use super::AppModel;
+use engine::config::{RawMap, Target};
 use engine::helper::report::HelperReport;
 use engine::helper::{FillTarget, HelperRead, HelperRole};
 use engine::helper::{FILLS_FIELD, INVERT_FIELD, READ_FIELD, ROLE_FIELD};
+use engine::policy::ResolvedJob;
+use engine::shader::Shader;
 use serde_json::{json, Value};
 use std::path::Path;
+
+/// The role whose file is packed into the set's normal (Note PP).
+pub const HAIR_FLOW: HelperRole = HelperRole::Raw(RawMap::HairFlow);
+
+/// The flow file packed into the job's normal (Note PP); `None` for every other job, a hand-picked Hair normal + flow
+/// included.
+pub fn packed_flow(job: &ResolvedJob) -> Option<&Path> {
+    let fill = job.fill.as_ref().filter(|f| f.two_channel())?;
+    Some(&fill.source.path)
+}
 
 /// The set's base name that a fill target with no output is filed under.
 pub fn set_base(h: &HelperReport) -> String {
@@ -141,6 +154,16 @@ impl AppModel {
             .map_or(Tails::Plain, |s| s.tails())
     }
 
+    /// Note PP: whether a normal of the set `set_key` can take a flow: a Hair set on Community Shaders.
+    pub fn takes_hair_flow(&self, set_key: &str) -> bool {
+        self.target == Target::Cs
+            && super::sets::views(self)
+                .iter()
+                .find(|v| v.key == set_key)
+                .and_then(|v| v.shader.as_ref())
+                .is_some_and(|p| p.shader == Shader::Hair)
+    }
+
     /// Note DY18b: a helper's current list. A hand-set list is its `sdc.toml` `helper.fills`, so a target that did not
     /// land is not lost; otherwise the engine's reported fills.
     pub fn current_fills(&self, key: &str, h: &HelperReport) -> Vec<FillTarget> {
@@ -163,10 +186,21 @@ impl AppModel {
         });
     }
 
-    /// `None` clears `helper.role` (the role guessed from the name again).
+    /// `None` clears `helper.role` (the role guessed from the name again). Note PP: a hair flow and the other roles
+    /// share no target, so a change to or from it clears `helper.fills` in the same step.
     pub fn set_helper_role(&mut self, key: &str, role: Option<HelperRole>) {
-        let v = role.map(|r| json!(r.id()));
-        self.helper_edit("Helper role", key, ROLE_FIELD, v);
+        let k = key.to_string();
+        self.edit("Helper role", move |p| {
+            let flow = json!(HAIR_FLOW.id());
+            let was_flow = p.file_value(&k, ROLE_FIELD).as_ref() == Some(&flow);
+            if was_flow != (role == Some(HAIR_FLOW)) {
+                p.clear_file_value(&k, FILLS_FIELD);
+            }
+            match role {
+                Some(r) => p.set_file_value(&k, ROLE_FIELD, &json!(r.id())),
+                None => p.clear_file_value(&k, ROLE_FIELD),
+            }
+        });
     }
 
     /// `None` clears `helper.fills` (the suggestion again); `Some(vec![])` writes `[]` (not used).

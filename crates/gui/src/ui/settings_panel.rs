@@ -10,14 +10,16 @@ use crate::model::code_text::{
 };
 use crate::model::fields::{
     auto_subtype_reason, bc3_pair, channel_text, field_help, filter_option_lock,
-    filter_option_note, format_choices, format_option_lock, guard_channel_lock, guard_on,
-    is_weighting, landscape_bc1_lock, mips_on, provenance_text, requested_pair,
-    texture_format_choices, weighting_option_lock, weighting_options, FieldView, BC1_ALPHA_HOVER,
-    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD,
-    EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS,
-    GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD, NOT_VALID, PARALLAX_HOVER,
+    filter_option_note, flow_lock, format_choices, format_option_lock, guard_channel_lock,
+    guard_on, is_weighting, landscape_bc1_lock, mips_on, packed_header_lock, packed_hover,
+    provenance_text, requested_pair, texture_format_choices, weighting_option_lock,
+    weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
+    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
+    NOT_VALID, PACKED_LOCK, PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
+use crate::model::helpers::packed_flow;
 use crate::model::items::{Decision, ItemKind, ItemStatus};
 use crate::model::labels::{
     bc3_custom_label, effort_choice, type_hover, GREEN_TO_DIRECTX, GREEN_TO_OPENGL,
@@ -90,6 +92,8 @@ impl Surface {
 struct HelperTick {
     on: bool,
     none: bool,
+    /// Note PP: the role list offers Hair flow; asked only while `on`.
+    flow: bool,
 }
 
 /// The groups the preview strip draws, in panel order.
@@ -1085,6 +1089,17 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
     (picked, response)
 }
 
+/// The texture panel's DDS header combo: `editor`'s, with Legacy off on a packed normal whose format has none (Note PP).
+fn header_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
+    let options = picker_options(f.field, cx.target, &cx.job.profile).unwrap_or_default();
+    let extra = |v: &Value| OptionExtra {
+        off: packed_header_lock(cx.job, v).map(String::from),
+        bpp: None,
+    };
+    let id = egui::Id::unique((cx.key, f.field));
+    combo_locked(f.field, ui, id, &f.value, &options, None, extra)
+}
+
 /// Everything a group's rows need besides the group name.
 pub struct Ctx<'a> {
     pub key: &'a str,
@@ -1307,7 +1322,10 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
             }
             for (i, (field, name)) in GUARD_FIELDS.into_iter().enumerate() {
                 let letter = GUARD_LETTERS[i];
-                let lock = (i == 3).then(|| guard_channel_lock(p, 'A')).flatten();
+                let lock = (i == 3)
+                    .then(|| flow_lock(cx.job, field).or_else(|| guard_channel_lock(p, 'A')))
+                    .flatten();
+                let flow = packed_flow(cx.job).filter(|_| lock == Some(PACKED_LOCK));
                 let mut b = on[i];
                 let r = ui.add_enabled(lock.is_none(), egui::Checkbox::new(&mut b, letter));
                 // The box's text is the letter alone; a screen reader hears "Channel guard A".
@@ -1327,7 +1345,9 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
                     // A disabled box shows only its disabled hover: the text, then why it is off.
                     r.on_disabled_hover_ui(|ui| {
                         ui.label(hover);
-                        if let Some(why) = lock.or(cx.edit_off.as_deref()) {
+                        if let Some(flow) = flow {
+                            ui.label(packed_hover(flow));
+                        } else if let Some(why) = lock.or(cx.edit_off.as_deref()) {
                             ui.label(why);
                         }
                     })
@@ -1372,6 +1392,9 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             if f.field == "format" {
                 return format_editor(ui, cx, f);
             }
+            if f.field == "header" {
+                return header_editor(ui, cx, f);
+            }
             editor(ui, cx.key, cx.target, cx.job, cx.busy, f, false)
         })
         .inner
@@ -1395,7 +1418,11 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     } else {
         r
     };
-    if let Some(reason) = f.lock.map(str::to_string).or(cx.edit_off.clone()) {
+    if let Some(flow) = packed_flow(cx.job).filter(|_| f.lock == Some(PACKED_LOCK)) {
+        r.on_disabled_hover_ui(|ui| {
+            ui.label(packed_hover(flow));
+        });
+    } else if let Some(reason) = f.lock.map(str::to_string).or(cx.edit_off.clone()) {
         r.on_disabled_hover_text(reason);
     }
     if let Some(v) = set {
@@ -1639,12 +1666,14 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
 fn helper_role_row(
     ui: &mut egui::Ui,
     key: &str,
+    flow: bool,
     edit_off: &Option<String>,
     actions: &mut Vec<Action>,
 ) {
     field_label(ui, true, "Helper role", None);
     let w = column_widths(ui).1;
-    if let Some(role) = super::helper_panel::role_combo(ui, key, None, false, edit_off, w) {
+    if let Some(role) = super::helper_panel::role_combo(ui, key, None, false, || flow, edit_off, w)
+    {
         actions.push(Action::HelperRole(Some(role)));
     }
     hint_label(ui, "pick a role to make this a helper");
@@ -1852,8 +1881,8 @@ fn first_screen(
                     continue;
                 }
                 // Note HI4: an image's Helper row under Sub-type; ticked, the role list takes Sub-type's place.
-                if tick.is_some_and(|t| t.on) {
-                    helper_role_row(ui, cx.key, &cx.edit_off, actions);
+                if let Some(t) = tick.filter(|t| t.on) {
+                    helper_role_row(ui, cx.key, t.flow, &cx.edit_off, actions);
                 } else if show_type {
                     field_row(ui, cx, f, actions);
                 }
@@ -2747,15 +2776,20 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     }
     // Note HI4 (DY17): any image can be made a helper from its Helper tick, one with no helper suffix too (HI15: one in
     // no set as well). A file the user unticked (`helper.role = "none"`) reads unticked, "set by you".
-    let tick = (kind == ItemKind::Image && !compact).then(|| HelperTick {
-        on: ui
+    let tick = (kind == ItemKind::Image && !compact).then(|| {
+        let on = ui
             .data(|d| d.get_temp::<bool>(super::helper_panel::tick_id(key)))
-            .unwrap_or(false),
-        none: model
-            .project
-            .as_ref()
-            .and_then(|p| p.file_value(key, engine::helper::ROLE_FIELD))
-            .is_some_and(|v| v == json!("none")),
+            .unwrap_or(false);
+        let set = model.item(key).and_then(|i| i.set_key.as_deref());
+        HelperTick {
+            on,
+            none: model
+                .project
+                .as_ref()
+                .and_then(|p| p.file_value(key, engine::helper::ROLE_FIELD))
+                .is_some_and(|v| v == json!("none")),
+            flow: on && set.is_some_and(|k| model.takes_hair_flow(k)),
+        }
     });
     let mut cube_edits: super::cube_section::Edits = vec![];
     // Note FK3: with a job, each edit control waits on `edit_off` itself, so the headers stay usable read-only.
@@ -2801,7 +2835,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                             ui.disable();
                         }
                         if t.on {
-                            helper_role_row(ui, key, &edit_off, &mut actions);
+                            helper_role_row(ui, key, t.flow, &edit_off, &mut actions);
                         }
                         helper_tick_row(ui, key, t, &edit_off, &mut actions);
                     });

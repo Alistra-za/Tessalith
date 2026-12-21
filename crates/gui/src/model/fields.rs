@@ -944,6 +944,54 @@ pub fn parallax_lock(job: &ResolvedJob) -> Option<&'static str> {
     no_alpha.then_some("the source has no alpha channel: alpha 0 is written")
 }
 
+/// Note PP: the fields a flow packed into the normal decides; the engine drops the file's own values of the last three.
+pub const FLOW_FIELDS: [&str; 4] = [
+    "subtype",
+    "alpha.policy",
+    "alpha.exr_straight",
+    "alpha.exact_opaque",
+];
+
+/// Why a packed normal's [`FLOW_FIELDS`] are off. The panel's hover names the file ([`packed_hover`]).
+pub const PACKED_LOCK: &str = "set by the flow packed into this texture";
+
+/// Why a hand-picked Hair normal + flow's alpha fields are off.
+pub const FLOW_ALPHA_LOCK: &str = "blue and alpha hold the hair flow";
+
+/// The disabled hover of a field [`PACKED_LOCK`] holds.
+pub fn packed_hover(flow: &std::path::Path) -> String {
+    let name = flow.file_name().unwrap_or_default().to_string_lossy();
+    format!("Set by {name}, packed into this texture.")
+}
+
+/// [`PACKED_LOCK`] where a packed flow decides `field`. No edit reaches such a field, a reset included: the file's own
+/// value is not used now and applies again once the flow is not packed.
+pub fn packed_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
+    let own = FLOW_FIELDS.contains(&field) || field == GUARD_A_ALIAS;
+    (own && super::helpers::packed_flow(job).is_some()).then_some(PACKED_LOCK)
+}
+
+/// Note PP: why `field` is off on a normal that holds a hair flow. A hand-picked type keeps its own Texture type row, and
+/// its Alpha row too while an entry's policy is not the type's Data, so that error can be fixed there.
+pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
+    let p = &job.profile;
+    packed_lock(job, field).or((p.subtype == Subtype::HairNormalFlow
+        && FLOW_FIELDS[1..].contains(&field)
+        && (field != "alpha.policy" || p.alpha.policy == AlphaPolicy::Data))
+        .then_some(FLOW_ALPHA_LOCK))
+}
+
+/// Note PP: why a packed normal cannot take header form `v`: its format has no legacy one, and the engine drops it.
+pub fn packed_header_lock(job: &ResolvedJob, v: &Value) -> Option<&'static str> {
+    use engine::dds::{resolve_header, HeaderForm, ResolvedHeader};
+    let p = &job.profile;
+    let legacy = HeaderForm::Legacy;
+    (super::helpers::packed_flow(job).is_some()
+        && *v == serde_json::json!(legacy)
+        && resolve_header(p.format, p.srgb_tag(), legacy) != ResolvedHeader::Legacy)
+        .then_some("this format has no legacy header")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldView {
     pub field: &'static str,
@@ -1156,7 +1204,8 @@ pub(crate) fn views_of(
                 .map(ToString::to_string)
                 .unwrap_or_else(|| "builtin".into());
             // The set's shader decided it: change the shader, not the row.
-            let lock = field_lock(target, &job.profile, field)
+            let lock = flow_lock(job, field)
+                .or_else(|| field_lock(target, &job.profile, field))
                 .or((provenance == "shader:complex_grass" && field == "subtype")
                     .then_some("set by the set's Complex grass shader"))
                 .or((field == "alpha.parallax")
@@ -1167,7 +1216,7 @@ pub(crate) fn views_of(
                 label,
                 value,
                 // A Kaiser the range rule replaced with tent (Note LZ2) is still the texture's own when it was set there.
-                edited: provenance == "project_file"
+                edited: (provenance == "project_file" && lock != Some(PACKED_LOCK))
                     || (field == FILTER_FIELD.0
                         && job.provenance.get(engine::policy::FILTER_REPLACED)
                             == Some(&Provenance::ProjectFile)),
@@ -1223,7 +1272,8 @@ pub fn guard_on(p: &Profile) -> [bool; 4] {
 fn guard_view(target: Target, job: &ResolvedJob, label: &'static str) -> FieldView {
     let on = guard_on(&job.profile);
     let prov_of = |i: usize| job.provenance.get(GUARD_FIELDS[i].0);
-    let edited = (0..4).any(|i| prov_of(i) == Some(&Provenance::ProjectFile));
+    let own = |i: usize| packed_lock(job, GUARD_FIELDS[i].0).is_none();
+    let edited = (0..4).any(|i| own(i) && prov_of(i) == Some(&Provenance::ProjectFile));
     let provenance = if edited {
         "project_file".to_string()
     } else {

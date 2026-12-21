@@ -3,10 +3,11 @@
 use super::fields::{
     all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
     filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
-    landscape_bc1_lock, no_effect_reason, requested_pair, views_of, weighting_option_lock,
-    weighting_options, weighting_value, FieldView, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
-    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_FIELDS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
+    views_of, weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
+    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
+    FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, LEVELS_FIELD,
+    NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -594,7 +595,8 @@ pub fn field_label(field: &str) -> &str {
 /// The one rule (F3a D2, Note Z2): why a write of `field` skips the texture whose job and view these are, or `None`
 /// when it reaches it. `plan_bulk_edit` and `bulk_fields` both call it, so the panel and the apply cannot drift.
 /// `op` is `None` for the panel's value-independent counts (locks apply, no value is checked). A Clear is not
-/// blocked by a field lock (R6): dropping a stale `[files]` entry is harmless and the only way to remove it. A
+/// blocked by a field lock (R6): dropping a stale `[files]` entry is harmless and the only way to remove it. Note PP:
+/// what a packed flow decides (`packed_lock`) takes no Clear either: the entry is not stale, it waits for the untick. A
 /// texture filling a locked slot (`slot_locked` is its reason, F3a Task 8) takes neither. `facts` are the texture's
 /// source facts (`Facts`), which a format write is checked against (Note NC5).
 fn skip_of(
@@ -618,6 +620,9 @@ fn skip_of(
     let Some(view) = view else {
         return Some(format!("{field} is not a texture setting"));
     };
+    if let Some(why) = packed_lock(job, field) {
+        return Some(why.into());
+    }
     // Note JI4: a format no encoder search reads skips every Effort field with the Effort row's own reason.
     let no_search = EFFORT_FIELDS.contains(&field) && effort_field(&job.profile).is_none();
     if let Some(lock) = no_search.then_some(NO_SEARCH).or(view.lock) {
@@ -664,6 +669,12 @@ fn skip_of(
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
             .map(|t| (requested, t));
+        if let Some(why) = (field == "header")
+            .then(|| packed_header_lock(job, v))
+            .flatten()
+        {
+            return Some(why.into());
+        }
         if let Some(e) = pair_written(job, target, field, v).or(tag) {
             // Note JG: the GUI's list (BC4 and R8 only on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
@@ -1838,8 +1849,8 @@ impl AppModel {
     }
 
     /// F3a D4 (Note Z6, R3): remove each texture's `[files]` settings as one step, keeping its `allow` (acknowledged
-    /// warnings are decisions, not settings). A `[files]` sub-type is cleared first through `clear_field`, so PBR
-    /// follow-on members revert as for a single reset.
+    /// warnings are decisions, not settings) and what a packed flow decides (Note PP). A `[files]` sub-type is cleared
+    /// first through `clear_field`, so PBR follow-on members revert as for a single reset.
     pub fn reset_all_settings(&mut self, keys: &[String]) {
         self.dialog = None;
         if !self.toml_writable() {
@@ -1852,17 +1863,30 @@ impl AppModel {
         let label = format!("Reset all settings on {}", textures(keys.len()));
         let changed = self.batch_edit(&label, |m| {
             for k in &keys {
-                if m.project
-                    .as_ref()
-                    .is_some_and(|p| p.file_value(k, "subtype").is_some())
+                // Note PP: what a packed flow decides is off in the panel, so this reset does not take it unseen.
+                let packed = (m.item(k).and_then(|i| i.job.as_ref()))
+                    .is_some_and(|j| super::helpers::packed_flow(j).is_some());
+                if !packed
+                    && m.project
+                        .as_ref()
+                        .is_some_and(|p| p.file_value(k, "subtype").is_some())
                 {
                     m.clear_field(k, "subtype");
                 }
                 let k = (*k).clone();
                 m.edit("Reset all settings", move |p| {
                     let allow = p.allow(&k);
+                    let kept: Vec<_> = FLOW_FIELDS
+                        .into_iter()
+                        .chain([GUARD_A_ALIAS])
+                        .filter(|_| packed)
+                        .filter_map(|f| Some((f, p.file_value(&k, f)?)))
+                        .collect();
                     p.remove_file_entry(&k);
                     p.set_allow(&k, &allow);
+                    for (f, v) in &kept {
+                        p.set_file_value(&k, f, v);
+                    }
                 });
             }
         });

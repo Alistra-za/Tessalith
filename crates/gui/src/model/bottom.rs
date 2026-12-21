@@ -1,6 +1,7 @@
 //! The bottom panel's state (layout v2 A1, A9; R7, R8): which tab shows, and whether the panel is open.
 use super::code_text::{note_sentence, row_class, RowClass};
 use super::cs_pbr::{set_key, statics_text, Kind, StaticsStatus, NO_TXST_USES};
+use super::helpers::packed_flow;
 use super::items::{self, Decision};
 use super::meshes::{NifLevel, NifTab};
 use super::nav::SlotTarget;
@@ -1049,7 +1050,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             let fix = match w.code {
                 Code::ChanNormalLength => Some(Fix::RebuildZ(k())),
                 Code::AlphaParallaxNoAlpha => Some(Fix::ParallaxOff(k())),
-                Code::SugContradiction => Some(Fix::SetType(k())),
+                // Note PP: a packed normal's type is not its entry's to set.
+                Code::SugContradiction
+                    if (i.job.as_ref()).is_none_or(|j| packed_flow(j).is_none()) =>
+                {
+                    Some(Fix::SetType(k()))
+                }
                 // Owner A1-4: both rows sit on the planned packed key.
                 // Only where a recipe is written on the entries: a project or preset value is out of its reach.
                 Code::PackRecipeConflict | Code::PackRecipeUnbuildable
