@@ -1808,7 +1808,8 @@ fn a_hand_picked_flow_types_stale_alpha_settings_clear() {
     assert_eq!(file(&m, &k[0], "subtype"), Some(json!("normal")));
 }
 
-/// The document says `normal`, which takes BC5 and any header; the packed type does not.
+/// The document says `normal`, which takes BC5, BC3 and any header; the packed type does not. (BC5 is also hidden from a
+/// single pick by another rule, so BC3 is the one that tells the two types apart there.)
 #[test]
 fn a_packed_normals_format_tag_and_header_are_judged_as_the_packed_type() {
     use engine::config::{ColorTag, Format};
@@ -1821,6 +1822,7 @@ fn a_packed_normals_format_tag_and_header_are_judged_as_the_packed_type() {
         m.set_format(&k[0], Format::Bc5, ColorTag::Unorm);
         for (f, v) in [
             ("format", "bc5"),
+            ("format", "bc3"),
             ("color.tag", "srgb"),
             ("header", "legacy"),
         ] {
