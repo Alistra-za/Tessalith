@@ -951,6 +951,16 @@ fn blocked_retype(first: &str, then: &str) {
 /// `x_m` was a hair normal and is now a complex material with a JSON of its own at the same path.
 #[test]
 fn another_json_kinds_file_is_left_to_it() {
+    retype_to_complex(false);
+}
+
+/// The blocked `x_m.dds` stays packed on disk, but the plan gives its JSON to the complex material.
+#[test]
+fn a_blocked_retype_leaves_the_json_to_the_other_kind() {
+    retype_to_complex(true);
+}
+
+fn retype_to_complex(blocked: bool) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
     support::colour(&root.join("misc/x.png"), 90);
@@ -964,6 +974,13 @@ fn another_json_kinds_file_is_left_to_it() {
     let json = out(&m, "textures/misc/x_m.json");
     assert_eq!(std::fs::read_to_string(&json).unwrap(), PACKED);
     std::fs::remove_file(&json).unwrap();
+    if blocked {
+        image::ImageBuffer::from_pixel(2, 2, packed)
+            .save(root.join("misc/x_m.png"))
+            .unwrap();
+        m.replan();
+        idle_long(&mut m);
+    }
     m.set_field(
         "misc/x_m.png",
         "subtype",
@@ -974,6 +991,9 @@ fn another_json_kinds_file_is_left_to_it() {
     m.set_cm_value(&id, "glossiness", Some(serde_json::json!(80.0)));
     m.set_cm_export(&id, true);
     idle_long(&mut m);
+    let job = m.item("misc/x_m.png").unwrap().job.as_ref().unwrap();
+    let is_blocked = matches!(job.status, engine::policy::JobStatus::Blocked { .. });
+    assert_eq!(is_blocked, blocked, "guard: {:?}", job.status);
     let mut listed = vec![];
     for _ in 0..2 {
         listed.extend(lines(&m));
@@ -1127,13 +1147,50 @@ fn overwrite_all(m: &mut AppModel) {
     idle_long(m);
 }
 
+/// Rename Inputs: `wigs/x.png` and `wigs/x_n.png` are read as `X.png` and `X_n.png`.
+#[cfg(windows)]
+fn upper_case(m: &mut AppModel) {
+    use sdc_gui::model::rename::{Case, RenameMode};
+    m.click_item("wigs/x.png", false, false);
+    m.click_item("wigs/x_n.png", true, false);
+    m.open_rename(RenameMode::Inputs);
+    let Some(sdc_gui::model::Dialog::Rename(dialog)) = m.dialog.as_mut() else {
+        panic!("guard: the Rename dialog");
+    };
+    dialog.recipe.case = Case::Upper;
+    assert!(m.apply_rename(), "guard: renamed");
+    idle_long(m);
+}
+
+/// The renamed set is outside the run and its JSON was deleted: the record under the old spelling does not bring it back.
+#[cfg(windows)]
+#[test]
+fn a_scoped_export_leaves_a_renamed_set_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let wigs = root.join("wigs");
+    textures(&wigs, "x", true);
+    textures(&wigs, "keep", false);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let n = "textures/wigs/x_n.dds";
+    check(&m, n, true, Some(PACKED));
+    std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+    remove_x(&mut m, &wigs, &["x_flow.png"]);
+    upper_case(&mut m);
+    scope_to(&mut m, "keep");
+    let listed = lines(&m);
+    m.export_from_review();
+    idle_long(&mut m);
+    check(&m, n, true, None);
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
 /// The output's name changes only in case and the flow goes: the manifest knows the new spelling, the hash record the old
 /// one. One JSON and one record are left, both under the new name.
 #[cfg(windows)]
 #[test]
 fn a_case_only_rename_clears_the_flag() {
-    use sdc_gui::model::rename::{Case, RenameMode};
-    use sdc_gui::model::Dialog;
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
     textures(&root.join("wigs"), "x", true);
@@ -1141,15 +1198,7 @@ fn a_case_only_rename_clears_the_flag() {
     export(&mut m);
     check(&m, "textures/wigs/x_n.dds", true, Some(PACKED));
     remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
-    m.click_item("wigs/x.png", false, false);
-    m.click_item("wigs/x_n.png", true, false);
-    m.open_rename(RenameMode::Inputs);
-    let Some(Dialog::Rename(dialog)) = m.dialog.as_mut() else {
-        panic!("guard: the Rename dialog");
-    };
-    dialog.recipe.case = Case::Upper;
-    assert!(m.apply_rename(), "guard: renamed");
-    idle_long(&mut m);
+    upper_case(&mut m);
     export(&mut m);
     // The old file has a record under the old spelling only, so the engine asks first.
     if !m.export.not_written.is_empty() {
