@@ -30,6 +30,7 @@ pub fn type_info(st: Subtype) -> TypeInfo {
         Normal => ("Normal map", "The surface bumps of an ordinary material (tangent space).", "_n"),
         LandscapeNormal => ("Landscape normal", "The normal map of a landscape texture.", "_n, under a landscape folder"),
         PbrNormal => ("PBR normal", "The normal map of a PBR material. The default drops specular alpha. Pick Data on the Alpha row to keep it (not with BC5 or RG8).", "_n, in a PBR or Advanced Skin set"),
+        HairNormalFlow => ("Hair normal + flow", "For an image that already has the flow in blue and alpha. To pack a separate _flow, tick Helper on the _flow.", "none (pick it by hand)"),
         DetailNormal => ("Detail normal", "A landscape set's fine detail normal.", "_detail, _detailnorm, _detail_n in a Landscape or PBR Landscape set"),
         Msn => ("Model-space normal", "A normal map baked in the model's own space, as for vanilla skin and eyes.", "_msn"),
         CoatNormal => ("PBR coat normal", "The normal of a PBR coat layer, with the coat roughness in alpha.", "_cnr, _crn"),

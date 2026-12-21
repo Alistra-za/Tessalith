@@ -44,8 +44,10 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
         }
         Domain::Normal | Domain::Msn => RefKind::Vector { normalise: true },
         Domain::SignedRg => RefKind::SignedRg,
-        Domain::Hdr | Domain::HdrSrgb => {
-            unreachable!("HDR has no per-level score here (`score_prepared` returns first)")
+        Domain::Hdr | Domain::HdrSrgb | Domain::NormalFlow => {
+            unreachable!(
+                "HDR and packed hair normals have no per-level score here (`score_prepared` returns first)"
+            )
         }
     }
 }
@@ -611,6 +613,11 @@ fn score_prepared(
         } else {
             score.row["why"] = json!("hdr");
         }
+        return Ok(());
+    }
+    // Note PP: scoring it needs two vectors read from RG and BA; `normal_flow`'s own tests check its levels.
+    if prep.domain == Domain::NormalFlow {
+        score.row["why"] = json!("normal and flow in one map");
         return Ok(());
     }
     let baseline = coverage_baseline(prep, p);

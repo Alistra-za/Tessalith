@@ -835,6 +835,7 @@ const CS_ONLY: &[Subtype] = &[
     Subtype::SkinSk,
     Subtype::SkinWet,
     Subtype::SkinDetail,
+    Subtype::HairNormalFlow,
 ];
 
 /// Runs the fixture in `d/in` under `target` into `d/out-<prefix>` and returns the summary, the skip and fail

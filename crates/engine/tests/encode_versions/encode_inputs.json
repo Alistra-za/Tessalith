@@ -59,6 +59,10 @@
     "sha256": "a40690b67e844168d5cb97021932ee59b9fc8400d89f87dab1f3cdca4d36bb2d",
     "subtype": "gray"
   },
+  "textures/h/hair_normal_flow.dds": {
+    "sha256": "6e5c6e6908d5b0996732ffac9db646392d5bf5f9fa9796fd763ce9ad72c52b71",
+    "subtype": "hair_normal_flow"
+  },
   "textures/h/hdr_sky.dds": {
     "sha256": "64e345ab945d6e5846f809aed4fad96851365a785bac06712f07ad827d576bdf",
     "subtype": "hdr_sky"

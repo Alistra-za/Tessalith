@@ -213,6 +213,10 @@ pub fn suggest_alpha(
     alpha: AlphaContent,
     near_binary_share: f64,
 ) -> Option<(AlphaPolicy, Confidence, String)> {
+    // Note PP: its alpha is flow Y, whatever the source holds.
+    if st == Subtype::HairNormalFlow {
+        return None;
+    }
     match alpha {
         // DECISIONS AH1: the complex `_m` keeps a written alpha, filled with 0 (`ops::complex_alpha_zero`).
         AlphaContent::None if st == Subtype::ComplexMaterial => Some((

@@ -434,6 +434,7 @@ fn txst_slots_follow_the_owners_slot_words() {
         (PbrAlbedo, Some(1)),
         (Normal, Some(2)),
         (Msn, Some(2)),
+        (HairNormalFlow, Some(2)),
         (Glow, Some(3)),
         (SkinSk, Some(3)),
         (Height, Some(4)),

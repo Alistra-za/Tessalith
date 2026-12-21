@@ -827,7 +827,8 @@
         "cubemap",
         "projected_noise",
         "detail_normal",
-        "gray"
+        "gray",
+        "hair_normal_flow"
       ],
       "type": "string"
     },

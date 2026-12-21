@@ -1678,7 +1678,8 @@
         "cubemap",
         "projected_noise",
         "detail_normal",
-        "gray"
+        "gray",
+        "hair_normal_flow"
       ],
       "type": "string"
     },
@@ -1785,6 +1786,9 @@
           "$ref": "#/$defs/PartialProfile"
         },
         "gray": {
+          "$ref": "#/$defs/PartialProfile"
+        },
+        "hair_normal_flow": {
           "$ref": "#/$defs/PartialProfile"
         },
         "hdr_sky": {

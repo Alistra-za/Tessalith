@@ -1202,7 +1202,14 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         } else {
             0
         };
+        // Note PP: the two vector images `normal_flow` decodes the map into, for the resize or the chain.
+        let vectors = if domain == crate::ops::Domain::NormalFlow {
+            32 * texels.max(u64::from(to.0) * u64::from(to.1))
+        } else {
+            0
+        };
         texels * (filter + resize)
+            + vectors
             + gloss
             + taps
             + grass
@@ -6676,6 +6683,24 @@ mod tests {
         s.profile.resize = crate::config::ResizeMode::Half;
         s.profile.resize_floor = 1;
         assert_eq!(with_bake(&mut s), 16 * 512 * 512);
+    }
+
+    /// Note PP: a packed hair normal is decoded into two float images (32 B a texel), at the larger of the two sizes when
+    /// it is resized.
+    #[test]
+    fn a_packed_hair_normal_is_charged_its_two_vector_images() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "n.png", (256, 128), Subtype::GenericData);
+        let extra = |j: &mut ResolvedJob| {
+            j.profile.subtype = Subtype::GenericData;
+            let generic = job_bytes(j);
+            j.profile.subtype = Subtype::HairNormalFlow;
+            job_bytes(j) - generic
+        };
+        assert_eq!(extra(&mut j), 32 * 256 * 128);
+        j.profile.resize = crate::config::ResizeMode::Half;
+        j.profile.resize_floor = 1;
+        assert_eq!(extra(&mut j), 32 * 256 * 128);
     }
 
     #[test]

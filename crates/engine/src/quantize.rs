@@ -121,7 +121,7 @@ pub fn stored_rgb(q: &[f32; 4], domain: Domain) -> [f32; 3] {
         Domain::HdrSrgb => [enc_half(q[0]), enc_half(q[1]), enc_half(q[2])],
         Domain::Normal | Domain::Msn => [signed(q[0]), signed(q[1]), signed(q[2])],
         Domain::SignedRg => [signed(q[0]), signed(q[1]), 0.0],
-        Domain::Stored | Domain::Hdr => [q[0], q[1], q[2]],
+        Domain::Stored | Domain::NormalFlow | Domain::Hdr => [q[0], q[1], q[2]],
     }
 }
 

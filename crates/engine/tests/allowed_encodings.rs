@@ -163,6 +163,16 @@ fn gray_allows_bc4_and_r8_only() {
     }
 }
 
+/// Note PP: four 8-bit channels of vector data, linear, under cs only.
+#[test]
+fn hair_normal_flow_allows_bc7_and_rgba8_unorm_only() {
+    let mut a = allowed_encodings(Subtype::HairNormalFlow, Target::Cs);
+    a.sort_by_key(|(f, _)| f.id());
+    let want = [Format::Bc7, Format::Rgba8].map(|f| (f, ColorTag::Unorm));
+    assert_eq!(a, want, "{}", pairs(&a));
+    assert!(allowed_encodings(Subtype::HairNormalFlow, Target::Vanilla).is_empty());
+}
+
 /// CS's skin texture loader reads RGBA8, BGRA8, BC1, BC2, BC3 and BC7 only, so a `skin_wet` or `skin_rfaos` is offered
 /// nothing else.
 #[test]
@@ -188,8 +198,10 @@ fn rgb8_is_allowed_where_rgba8_unorm_is() {
             let a = allowed_encodings(st, t);
             let rgba8 = a.contains(&(Format::Rgba8, ColorTag::Unorm));
             let rgb8 = a.contains(&(Format::Rgb8, ColorTag::Unorm));
-            // CS's skin loader reads no RGB8 (it has no 24-bit format).
-            let want = rgba8 && engine::policy::cs_skin_loader_ok(st, Format::Rgb8);
+            // CS's skin loader reads no RGB8 (it has no 24-bit format), and a packed hair normal needs its alpha.
+            let want = rgba8
+                && engine::policy::cs_skin_loader_ok(st, Format::Rgb8)
+                && st != Subtype::HairNormalFlow;
             assert_eq!(rgb8, want, "{st:?} {t:?}: {}", pairs(&a));
             assert!(
                 !a.iter()

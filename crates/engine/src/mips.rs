@@ -193,14 +193,17 @@ pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
     out
 }
 
-/// Alpha-weighted RGB filtering (spec §5.5) is for colour. A vector chain (normal, `_msn`, `_flow`) or a roughness
+/// Alpha-weighted RGB filtering (spec §5.5) is for colour. A vector chain (normal, `_msn`, `_flow`, packed hair) or a roughness
 /// chain is never weighted, even with an alpha-tested policy forced on it (Task 29 carry, DECISIONS R11):
 /// weighting would bend the vectors, and the bake's footprint lengths, toward opaque texels.
 pub(crate) fn weighted_rgb(work: &Work, p: &Profile) -> bool {
     work.alpha_present
         && p.alpha_weighted_mips()
         && !work.roughness_r_squared
-        && !matches!(work.domain, Domain::Normal | Domain::Msn | Domain::SignedRg)
+        && !matches!(
+            work.domain,
+            Domain::Normal | Domain::Msn | Domain::SignedRg | Domain::NormalFlow
+        )
 }
 
 /// The filter the RGB levels use (S-mips-3): `p.mips.filter` when policy allows it ([`crate::filter::filter_allowed`]),
@@ -317,7 +320,7 @@ pub(crate) fn auto_axis(n: u32, mesh_wrap: Option<bool>, ratio: impl FnOnce() ->
     }
 }
 
-/// The domain clamp of RGB for a level >= 1: both HDR domains at 0 and above, linear light and stored data in [0, 1];
+/// The domain clamp of RGB for a level >= 1: both HDR domains at 0 and above, linear light and stored codes in [0, 1];
 /// vectors and `SignedRg` are untouched.
 pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
     match domain {
@@ -326,7 +329,7 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
                 *c = c.max(0.0);
             }
         }
-        Domain::LinearLight | Domain::Stored => {
+        Domain::LinearLight | Domain::Stored | Domain::NormalFlow => {
             for c in &mut px[..3] {
                 *c = c.clamp(0.0, 1.0);
             }
@@ -577,6 +580,9 @@ pub(crate) fn build_chain_for_output(
     output: Subtype,
 ) -> Vec<Rgba32F> {
     let n = level_count(work.img.width, work.img.height, &p.mips.levels);
+    if work.domain == Domain::NormalFlow {
+        return crate::normal_flow::chain(&work.img, n);
+    }
     let coat = coat_self_bake(p, work.domain, work.alpha_present);
     if keeps_normal_lengths(p, output, work.domain, n) {
         return kept_normal_chain(&work.img, n, coat);

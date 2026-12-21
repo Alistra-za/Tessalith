@@ -25,6 +25,9 @@ overrides = { format = "bc1", resize = "none" }
 [subtypes.normal]
 resize = "half"
 resize_relative_to = "slot1"
+[subtypes.hair_normal_flow]
+resize = "half"
+resize_relative_to = "slot1"
 [subtypes.landscape_normal]
 resize = "half"
 resize_relative_to = "slot1"

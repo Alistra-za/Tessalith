@@ -141,9 +141,10 @@ pub fn vocab_for(f: &FileFacts) -> Option<&'static Vocab> {
     )
 }
 
-/// Sub-types that read `channels.green_convention` (spec §3.2): every Normal sub-type except `msn`.
+/// Sub-types that read `channels.green_convention` (spec §3.2): every Normal sub-type except `msn`, and
+/// `hair_normal_flow`, whose G alone is flipped (Note PP).
 pub fn takes_green(st: Subtype) -> bool {
-    st.category() == Category::Normal && st != Subtype::Msn
+    (st.category() == Category::Normal && st != Subtype::Msn) || st == Subtype::HairNormalFlow
 }
 
 /// Case-insensitive glob (Unicode simple lower-casing of the pattern and both paths) over the game path or the
@@ -1083,6 +1084,15 @@ fn layered_profile_with(
     }
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
+    // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so
+    // only a layer above it can have cleared it. First, because the checks below read how the source loads.
+    if st == Subtype::HairNormalFlow && !profile.alpha.exr_straight {
+        const FIELD: &str = "alpha.exr_straight";
+        profile.alpha.exr_straight = true;
+        if let Some(from) = prov.insert(FIELD.into(), Provenance::Builtin) {
+            dropped_inherited.push((FIELD.into(), json!(false), from));
+        }
+    }
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
     // Note NC5: the one later writer of `format` outside `apply`: an analysis fact is no preset's choice.
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
@@ -1679,6 +1689,8 @@ pub fn availability(t: Target, s: Subtype) -> Availability {
         (_, PbrEmissive) => un(Some(Glow)),
         (_, PbrNormal) => un(Some(Normal)),
         (_, PbrSubsurface | PbrFuzz | CoatNormal | Rmaos | SkinRfaos | Flow | HdrSky) => un(None),
+        // Note PP: no fallback; an ordinary normal would read the flow in blue as Z.
+        (_, HairNormalFlow) => un(None),
         (_, SkinAlbedo | SkinSk | SkinWet | SkinDetail) => un(None),
         _ => Availability::Available,
     }
@@ -2167,7 +2179,10 @@ pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
     if p.alpha.policy == AlphaPolicy::Remove {
         return true;
     }
-    if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None) {
+    // Note PP: mip 0 writes the flow at unit length, which moves an alpha of 1.0.
+    if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None)
+        || p.subtype == Subtype::HairNormalFlow
+    {
         return false;
     }
     let (min, max, nonfinite) = match alpha_letter(p) {
@@ -2337,6 +2352,15 @@ fn encoding_warnings(
     // Note FM37: a Gray map is one channel, so only the one-channel formats fit.
     if st == Subtype::Gray && !matches!(format, Format::Bc4 | Format::R8) {
         add(CfgInvalid, "gray is written as BC4 or R8".into());
+    }
+    // Note PP: four channels of vector data.
+    if st == Subtype::HairNormalFlow
+        && !(matches!(format, Format::Bc7 | Format::Rgba8) && tag == ColorTag::Unorm)
+    {
+        add(
+            CfgInvalid,
+            "hair_normal_flow is written as BC7 or RGBA8".into(),
+        );
     }
     if st == Subtype::Cubemap
         && !(matches!(
@@ -2636,6 +2660,20 @@ fn check_profile_with(
             add(
                 CfgInvalid,
                 format!("channels.swizzle '{s}' must be 4 of r,g,b,a,0,1"),
+            );
+        }
+    }
+    if st == Subtype::HairNormalFlow {
+        if p.channels.swizzle.is_some() {
+            add(
+                CfgInvalid,
+                "hair_normal_flow takes no channels.swizzle: each channel is one part of the normal or the flow".into(),
+            );
+        }
+        if p.alpha.policy != AlphaPolicy::Data {
+            add(
+                CfgInvalid,
+                "hair_normal_flow needs alpha.policy = data: its alpha is the flow's Y".into(),
             );
         }
     }

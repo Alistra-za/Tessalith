@@ -66,6 +66,7 @@ pub fn class(p: &Profile) -> Option<RdoClass> {
         Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
             (p.format == Bc7).then_some(Bc7Data)
         }
+        HairNormalFlow => None,  // Unmeasured (Note PP).
         ComplexMaterial => None, // Exact-zero alpha and margin guard.
         ComplexGrass => None,    // Corner-block guard.
         Cubemap => None,         // Six faces.
@@ -131,6 +132,8 @@ fn no_level(p: &Profile) -> Option<NoLevel> {
     };
     Some(if !supported_format {
         NoLevel::ByFormat
+    } else if p.subtype == Subtype::HairNormalFlow {
+        NoLevel::Unmeasured
     } else if p.encoder.perceptual {
         NoLevel::Perceptual
     } else if p.format == Format::Bc7
@@ -602,6 +605,7 @@ mod tests {
             ProjectedNoise,
             Gray,
             HdrSky,
+            HairNormalFlow,
         ];
         assert_eq!(
             colour.len() + normal.len() + data.len() + excluded.len(),

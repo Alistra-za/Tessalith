@@ -5,12 +5,13 @@
 //! Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
 //! Kaiser. A Kaiser down path clamps RGB to each texel's footprint in the grown image before the domain clamp, a
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
-//! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job).
+//! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A packed hair normal
+//! (`Domain::NormalFlow`) takes its own path, [`crate::normal_flow::resize`].
 use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
 use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::mips;
-use crate::ops::Work;
+use crate::ops::{Domain, Work};
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -240,6 +241,11 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     if to == (w, h) {
         return;
     }
+    if work.domain == Domain::NormalFlow {
+        let edges = mips::resolve_edges(&work.img, p);
+        work.img = crate::normal_flow::resize(&work.img, to, edges);
+        return;
+    }
     let weighted = mips::weighted_rgb(work, p);
     let filt = mips::effective_filter(work, p);
     if work.roughness_r_squared {
@@ -296,7 +302,7 @@ mod tests {
     use crate::image::Rgba32F;
     use crate::mips::tests::footprint_clamped;
     use crate::mips::{area_resample, build_chain};
-    use crate::ops::{preprocess, Domain};
+    use crate::ops::preprocess;
     use crate::test_support::{profile, rnd_image, work};
 
     fn close(a: f32, b: f64) -> bool {

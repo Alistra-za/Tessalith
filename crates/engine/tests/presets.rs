@@ -184,7 +184,9 @@ fn the_per_type_bc7_settings_follow_the_table() {
                 let (tolerance, guard) = match st {
                     Rmaos | SkinRfaos | ComplexMaterial => (json!("data"), json!({ "g": true })),
                     Normal | LandscapeNormal | PbrNormal | Msn | CoatNormal | DetailNormal
-                    | SkinWet | SkinDetail => (json!("data"), serde_json::Value::Null),
+                    | SkinWet | SkinDetail | HairNormalFlow => {
+                        (json!("data"), serde_json::Value::Null)
+                    }
                     _ => (serde_json::Value::Null, serde_json::Value::Null),
                 };
                 let at = format!("{id}/{target:?}/{st:?}");
@@ -289,6 +291,7 @@ fn compact_and_fast_preview_resolve_as_designed() {
         Subtype::BacklightTint,
         Subtype::UiSky,
         Subtype::SkinAlbedo,
+        Subtype::HairNormalFlow,
     ];
     for st in Subtype::ALL {
         let p = r.profile("cs-compact", Target::Cs, st).unwrap();

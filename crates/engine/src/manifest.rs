@@ -34,7 +34,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.6.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type is on 3.5.0. 3.6 moves no arm (Note PB2), and neither does 3.7 (Note PO). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 is on 3.5.0. 3.6 moves no arm (Note PB2), and neither does 3.7 (Note PO), whose new `hair_normal_flow` starts on 3.7.0 (Note PP). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -53,11 +53,13 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::SkinSk
         | Subtype::ProjectedNoise
         | Subtype::Gray => "3.5.0",
+        // New in 3.7 (Note PP).
+        Subtype::HairNormalFlow => "3.7.0",
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // Every sub-type is on the 3.5.0 arm (Notes NS17, NU6) and the cubemap refuses BC6H, so a
-        // format = "bc6h_uf16" from before 3.5 reads as an older encode on every sub-type that can write it.
+        // Every sub-type that can write BC6H is on the 3.5.0 arm (Notes NS17, NU6), so a
+        // format = "bc6h_uf16" from before 3.5 reads as an older encode on all of them.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
         Subtype::HdrSky => "3.5.0",
@@ -1040,11 +1042,17 @@ mod tests {
     }
 
     /// Notes PB2 and PO: versions 3.6 and 3.7 move no mark, so every sub-type stays on 3.5.0 and the version alone makes
-    /// no output an older encode. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is one.
+    /// no output an older encode; `hair_normal_flow` is new in 3.7 (Note PP). The RDO ID is separate: 3.7 moves it, so an
+    /// RDO output of 3.6 is one.
     #[test]
-    fn every_subtype_is_marked_3_5_0() {
+    fn every_subtype_but_hair_normal_flow_is_marked_3_5_0() {
         for st in Subtype::ALL {
-            assert_eq!(encode_version(st), "3.5.0", "{st:?}");
+            let want = if st == Subtype::HairNormalFlow {
+                "3.7.0"
+            } else {
+                "3.5.0"
+            };
+            assert_eq!(encode_version(st), want, "{st:?}");
         }
         assert_eq!(ENGINE_VERSION, "3.7.0");
     }

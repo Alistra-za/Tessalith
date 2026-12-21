@@ -214,9 +214,20 @@ static HAIR: ShaderSpec = ShaderSpec {
     required: &[role("diffuse", D), role("_n", N)],
     optional: &[],
 };
-/// Note CL35: CS hair also reads a `_flow`; vanilla hair does not (`HAIR`). By suffix, so a skipped DDS fills it.
+/// Note CL35: CS hair also reads a `_flow`; vanilla hair does not (`HAIR`). By suffix, so a skipped DDS fills it. Its
+/// `_n` may carry the flow itself (Note PP).
 static HAIR_CS: ShaderSpec = ShaderSpec {
-    required: HAIR.required,
+    required: &[
+        role("diffuse", D),
+        role(
+            "_n",
+            &[
+                Subtype::Normal,
+                Subtype::LandscapeNormal,
+                Subtype::HairNormalFlow,
+            ],
+        ),
+    ],
     optional: &[sfx("_flow", &[], &["flow"])],
 };
 static EYE: ShaderSpec = ShaderSpec {
@@ -1988,6 +1999,37 @@ mod tests {
         assert_eq!(codes(&w), vec![crate::codes::Code::ShaderExtraMap; 2]);
         assert_eq!(w[0].data["member"], "x_flow.dds");
         assert_eq!(w[1].data["member"], "y_flow.dds");
+    }
+
+    /// Note PP: a packed normal is CS hair's `_n`; vanilla hair and the other shaders with the shared role don't read it.
+    #[test]
+    fn a_packed_hair_normal_fills_the_cs_hair_normal_role_only() {
+        use crate::codes::Code::{ShaderExtraMap, ShaderMissingMap};
+        let check = |shader, target| {
+            let p = ShaderPick {
+                shader,
+                provenance: ShaderOrigin::Set,
+                wanted: None,
+            };
+            let ms = [
+                m("x.dds", None, Some(Subtype::Diffuse)),
+                m("x_n.dds", Some("n"), Some(Subtype::HairNormalFlow)),
+            ];
+            let mut c = codes(&check_maps(&p, target, &ms));
+            c.sort();
+            c
+        };
+        assert_eq!(check(Shader::Hair, Target::Cs), []);
+        for (shader, target) in [
+            (Shader::Hair, Target::Vanilla),
+            (Shader::Default, Target::Cs),
+        ] {
+            let c = check(shader, target);
+            assert!(
+                c.contains(&ShaderExtraMap) && c.contains(&ShaderMissingMap),
+                "{shader:?} {target:?}: {c:?}"
+            );
+        }
     }
 
     #[test]

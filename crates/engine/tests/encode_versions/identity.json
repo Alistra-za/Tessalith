@@ -405,6 +405,13 @@
     "subtype": "gray",
     "width": 64
   },
+  "textures/h/hair_normal_flow.dds": {
+    "format": "Bc7 { srgb: false }",
+    "height": 64,
+    "payload_sha256@avx2": "2638225dd21c3e9be835e35775284b55edddfdb9f67757911afcc73381f803b3",
+    "subtype": "hair_normal_flow",
+    "width": 64
+  },
   "textures/h/hdr_sky.dds": {
     "format": "Bc6hUf16",
     "height": 64,

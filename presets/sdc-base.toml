@@ -45,6 +45,11 @@ mips = { levels = "none" }
 [subtypes.normal]
 alpha = { policy = "data" }
 encoder = { bc7_flat_tolerance = "data" }
+# A hair normal with its flow in blue and alpha (Note PP): alpha is flow Y, so an EXR is never divided by it.
+[subtypes.hair_normal_flow]
+format = "bc7"
+alpha = { policy = "data", exr_straight = true }
+encoder = { bc7_flat_tolerance = "data" }
 [subtypes.landscape_normal]
 alpha = { policy = "data" }
 encoder = { bc7_flat_tolerance = "data" }

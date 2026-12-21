@@ -37,6 +37,9 @@ pub enum Domain {
     Msn,
     /// `_flow`: signed RG vector, never normalised.
     SignedRg,
+    /// `hair_normal_flow` (Note PP): normal X/Y in RG and flow X/Y in BA, all four stored codes in [0, 1]
+    /// ([`crate::normal_flow`]). A flow without direction is [0.5, 0.5]; only an emitted mip holds [0.5, 1.0] for it.
+    NormalFlow,
     /// Linear float for BC6H and RGBA16F, stored as is.
     Hdr,
     /// Linear float for BC6H and RGBA16F, stored sRGB-encoded as halves (Note NC3): non-PBR colour with `srgb`
@@ -80,6 +83,8 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::Hdr
     } else if p.subtype == Subtype::Msn {
         Domain::Msn
+    } else if p.subtype == Subtype::HairNormalFlow {
+        Domain::NormalFlow
     } else if p.category == Category::Normal {
         Domain::Normal
     } else if p.subtype == Subtype::Flow {
@@ -285,6 +290,13 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
                     *c = *c * 2.0 - 1.0;
                 }
             }
+            // The codes stay stored; a float source's values outside [0, 1] are no vector.
+            Domain::NormalFlow => {
+                *px = px.map(|c| c.clamp(0.0, 1.0));
+                if p.channels.flip_green {
+                    px[1] = 1.0 - px[1];
+                }
+            }
             _ => {}
         }
     }
@@ -430,6 +442,10 @@ pub(crate) mod tests {
         assert_eq!(domain_for(&profile(Subtype::Flow)), Domain::SignedRg);
         assert_eq!(domain_for(&profile(Subtype::PbrEmissive)), Domain::Hdr);
         assert_eq!(domain_for(&profile(Subtype::Rmaos)), Domain::Stored);
+        // The type decides, not the content: sRGB content must not decode vectors.
+        let mut p = profile(Subtype::HairNormalFlow);
+        p.color.content = ColorContent::Srgb;
+        assert_eq!(domain_for(&p), Domain::NormalFlow);
         assert!(
             preprocess(Rgba32F::new(1, 1, [0.5; 4]), &profile(Subtype::SkinRfaos))
                 .roughness_r_squared
@@ -474,6 +490,17 @@ pub(crate) mod tests {
         assert_eq!(w.domain, Domain::SignedRg);
         assert_eq!(w.img.px[0][..3], [-0.5, 1.0, 0.7]);
         assert_eq!(w.img.px[0][3], 0.9);
+    }
+
+    /// Note PP: the four codes stay stored; the flip is the normal's alone, so A (flow Y) keeps its sign.
+    #[test]
+    fn a_packed_hair_normal_keeps_its_codes_and_flips_only_g() {
+        let mut p = profile(Subtype::HairNormalFlow);
+        let px = [0.25, 0.75, -0.5, 1.5];
+        let run = |p: &Profile| preprocess(Rgba32F::new(1, 1, px), p).img.px[0];
+        assert_eq!(run(&p), [0.25, 0.75, 0.0, 1.0]);
+        p.channels.flip_green = true;
+        assert_eq!(run(&p), [0.25, 0.25, 0.0, 1.0]);
     }
 
     #[test]

@@ -45,6 +45,7 @@ mod mip_quality;
 #[cfg(test)]
 mod mip_render;
 pub mod mips;
+mod normal_flow;
 pub mod ops;
 pub mod overrides;
 pub mod pack;

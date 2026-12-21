@@ -85,6 +85,9 @@ Subtype {
     // A plain grey map (Note FM37): BC4 or R8, read from the red channel unless `channels.grayscale_source` says
     // otherwise. Picked by hand only: no suffix, suggestion or shader mapping.
     Gray = "gray",
+    // A hair normal map that carries its flow map (Note PP): normal X/Y in RG, flow X/Y in BA. BC7 or RGBA8 UNORM, cs
+    // only. Picked by hand or made by the Hair flow helper: no suffix or suggestion.
+    HairNormalFlow = "hair_normal_flow",
 });
 
 cfg_enum!(ColorContent, "lowercase" { Srgb, Linear });
@@ -534,7 +537,7 @@ impl Subtype {
             | DetailNormal => Category::Normal,
             Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray => Category::Grayscale,
             ComplexMaterial | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData
-            | ComplexGrass => Category::MixedPacked,
+            | ComplexGrass | HairNormalFlow => Category::MixedPacked,
             HdrSky => Category::Hdr,
         }
     }
@@ -546,7 +549,7 @@ impl Subtype {
         use Subtype::*;
         match self {
             Diffuse | LandscapeDiffuse | PbrAlbedo | SkinAlbedo | ComplexGrass => Some(1),
-            Normal | LandscapeNormal | PbrNormal | Msn => Some(2),
+            Normal | LandscapeNormal | PbrNormal | Msn | HairNormalFlow => Some(2),
             PbrEmissive | Glow | SkinSk | SubsurfaceTint => Some(3),
             Height => Some(4),
             Cubemap => Some(5),
@@ -1156,16 +1159,17 @@ mod tests {
 
     #[test]
     fn subtype_all_order() {
-        assert_eq!(Subtype::ALL.len(), 34);
+        assert_eq!(Subtype::ALL.len(), 35);
         assert_eq!(
-            Subtype::ALL[Subtype::ALL.len() - 3..],
+            Subtype::ALL[Subtype::ALL.len() - 4..],
             [
                 Subtype::ProjectedNoise,
                 Subtype::DetailNormal,
-                Subtype::Gray
+                Subtype::Gray,
+                Subtype::HairNormalFlow
             ]
         );
-        assert_eq!(Subtype::ALL[Subtype::ALL.len() - 4], Subtype::Cubemap);
+        assert_eq!(Subtype::ALL[Subtype::ALL.len() - 5], Subtype::Cubemap);
         assert_eq!(Subtype::Cubemap.id(), "cubemap");
         assert_eq!(Subtype::Cubemap.category(), Category::Color);
     }

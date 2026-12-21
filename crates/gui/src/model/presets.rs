@@ -34,6 +34,10 @@ pub fn group_of(st: Subtype) -> &'static str {
     if matches!(st, Subtype::ComplexGrass | Subtype::Cubemap) {
         return "Special";
     }
+    // Note PP: a packed map by category, but it refuses the Channel remap a Data row offers.
+    if st == Subtype::HairNormalFlow {
+        return "Normal";
+    }
     match st.category() {
         Category::Color => "Colour",
         Category::Normal => "Normal",

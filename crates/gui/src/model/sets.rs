@@ -1047,9 +1047,11 @@ pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
         | Subtype::LandscapeDiffuse
         | Subtype::SkinAlbedo
         | Subtype::ComplexGrass => SlotKind::Diffuse,
-        Subtype::PbrNormal | Subtype::Normal | Subtype::LandscapeNormal | Subtype::Msn => {
-            SlotKind::Normal
-        }
+        Subtype::PbrNormal
+        | Subtype::Normal
+        | Subtype::LandscapeNormal
+        | Subtype::Msn
+        | Subtype::HairNormalFlow => SlotKind::Normal,
         Subtype::PbrEmissive | Subtype::Glow => SlotKind::Emissive,
         Subtype::SkinSk => SlotKind::SkinSk,
         Subtype::Height => SlotKind::Height,
@@ -1888,9 +1890,9 @@ pub(crate) fn missing_map_slot(w: &Warning) -> Option<u8> {
 }
 
 /// A tangent-space normal (HH8's name for it): the engine's `policy::takes_green`, a normal-category sub-type that is
-/// not model-space.
+/// not model-space. Not a packed hair normal, whose blue holds flow: only CS hair's own role reads one (Note PP).
 fn tangent_space_normal(st: Subtype) -> bool {
-    engine::policy::takes_green(st)
+    st != Subtype::HairNormalFlow && engine::policy::takes_green(st)
 }
 
 /// Note HH8: whether a resolved borrow fills the slot of the missing map `w` names with a file whose sub-type answers
@@ -5969,6 +5971,20 @@ mod copy_tests {
         let kept = dir.path().join("copy.png.kept-1");
         assert_eq!(std::fs::read(&kept).unwrap(), b"foreign");
         assert!(note.contains(&kept.display().to_string()), "{note}");
+    }
+}
+
+#[cfg(test)]
+mod borrowed_normal_tests {
+    use super::*;
+
+    /// Note PP: a borrowed packed hair normal answers only a role that names it, so no other shader's missing `_n`.
+    #[test]
+    fn a_packed_hair_normal_is_no_tangent_space_normal() {
+        let taken = Subtype::ALL.map(|st| (st, tangent_space_normal(st)));
+        let yes = |st| taken.contains(&(st, true));
+        assert!(yes(Subtype::Normal) && yes(Subtype::PbrNormal));
+        assert!(!yes(Subtype::HairNormalFlow) && !yes(Subtype::Msn));
     }
 }
 
