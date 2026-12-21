@@ -760,27 +760,34 @@ fn a_scoped_export_leaves_other_sets_alone() {
 /// "packed" JSON; a whole run clears both.
 #[test]
 fn a_partial_export_clears_only_a_wrong_flag_of_a_gone_texture() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = project(d.path(), false);
-    textures(&d.path().join("textures/hair"), "keep", false);
-    m.replan();
-    export(&mut m);
-    for f in ["x.png", "x_n.png", "x_flow.png"] {
-        std::fs::remove_file(d.path().join("textures/hair").join(f)).unwrap();
-    }
-    m.replan();
-    idle_long(&mut m);
-    let views = set_views(&m);
-    let keep = views.iter().find(|v| v.id.ends_with("keep")).unwrap();
-    m.export_sets([keep.key.clone()].into(), "Export set keep".into());
-    if m.review.is_some() {
+    for wrong in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), wrong);
+        let hair = d.path().join("textures/hair");
+        textures(&hair, "keep", false);
+        m.replan();
+        export(&mut m);
+        let separate = x_flow_map();
+        let mut before = &*separate;
+        if wrong {
+            // The JSON was edited while the normal became an ordinary one, and is put back: recorded, and wrong.
+            let json = out(&m, X_N).with_extension("json");
+            std::fs::write(&json, "{}").unwrap();
+            pack(&mut m, X_FLOW, false);
+            export(&mut m);
+            std::fs::write(&json, PACKED).unwrap();
+            before = PACKED;
+        }
+        check(&m, X_N, false, Some(before));
+        remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+        scope_to(&mut m, "keep");
         m.export_from_review();
+        idle_long(&mut m);
+        assert!(m.export.summary.is_some());
+        check(&m, X_N, false, Some(if wrong { CLEARED } else { before }));
+        export(&mut m);
+        check(&m, X_N, false, Some(CLEARED));
     }
-    idle_long(&mut m);
-    assert!(m.export.summary.is_some());
-    check(&m, X_N, false, Some(&x_flow_map()));
-    export(&mut m);
-    check(&m, X_N, false, Some(CLEARED));
 }
 
 #[test]
