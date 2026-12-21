@@ -589,7 +589,14 @@ fn a_borrowed_normal_writes_one_json() {
         let fill = &set_views(&m).into_iter().find(|v| v.id == b).unwrap().slots;
         let normal = &fill[&SlotKind::Normal];
         assert!(matches!(normal, SlotFill::Borrowed { .. }), "{normal:?}");
+        let mut listed: Vec<PathBuf> = lines(&m).into_iter().map(|l| l.path).collect();
+        listed.sort();
+        let stems: &[&str] = if own { &["a", "b"] } else { &["a"] };
+        let json = |s: &&str| out(&m, &format!("textures/hair/{s}_n.json"));
+        assert_eq!(listed, stems.iter().map(json).collect::<Vec<_>>());
         export(&mut m);
+        let written = format!("Hair JSON written: {} file", stems.len());
+        assert!(notes(&m).contains(&written), "{}", notes(&m));
         let a = flow_map(r"textures\hair\a_flow.dds");
         check(&m, "textures/hair/a_n.dds", false, Some(&a));
         let hidden = "textures/hair/b_n.dds";
