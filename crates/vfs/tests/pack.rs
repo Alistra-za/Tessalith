@@ -405,7 +405,7 @@ fn pack_name_refuses_an_archive_extension_or_the_textures_suffix() {
     );
     assert!(check_pack_name("a - Textures")
         .unwrap_err()
-        .contains("- Textures"));
+        .contains(r#"ends in " - Textures", which Tessalith adds"#));
 }
 
 /// B1: the name is quoted as typed; Debug quoting printed the backslash twice.
@@ -1077,7 +1077,7 @@ fn pack_with_no_textures_writes_nothing() {
 
 /// B7 (Note IY2): a run with nothing to pack makes no destination on a fresh path.
 #[test]
-fn a_create_with_nothing_to_pack_makes_no_destination() {
+fn a_pack_with_nothing_to_pack_makes_no_destination() {
     let fx = Fx::new();
     fx.add("a.dds", b"dds");
     assert!(matches!(
@@ -1088,7 +1088,7 @@ fn a_create_with_nothing_to_pack_makes_no_destination() {
 }
 
 #[test]
-fn a_create_with_nothing_to_pack_makes_no_sdc_in_an_existing_destination() {
+fn a_pack_with_nothing_to_pack_makes_no_sdc_in_an_existing_destination() {
     let fx = Fx::new();
     fx.add("a.dds", b"dds");
     std::fs::create_dir_all(&fx.dest).unwrap();

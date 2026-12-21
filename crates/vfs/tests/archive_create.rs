@@ -937,6 +937,23 @@ fn nothing_to_pack() {
     assert!(listing(&fx.dest).is_empty());
 }
 
+/// B7 (Note IY2) for Create: an all-excluded input makes no destination on a fresh path, and no `_sdc` in an
+/// existing destination that has none.
+#[test]
+fn a_create_with_nothing_to_pack_makes_no_destination_and_no_sdc() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"nif");
+    let mut o = fx.opts();
+    o.exclude = strs(&["**"]);
+    assert!(matches!(run(&o), Err(CreateError::NothingToPack { .. })));
+    assert!(!fx.dest.exists());
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    std::fs::write(fx.dest.join("keep.txt"), b"k").unwrap();
+    assert!(matches!(run(&o), Err(CreateError::NothingToPack { .. })));
+    assert!(fx.dest.join("keep.txt").is_file());
+    assert!(!fx.dest.join("_sdc").exists());
+}
+
 #[test]
 fn one_file_over_the_limit_is_too_big() {
     let fx = Fx::new();
