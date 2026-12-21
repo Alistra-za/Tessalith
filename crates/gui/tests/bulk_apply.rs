@@ -1842,3 +1842,47 @@ fn a_packed_normals_format_tag_and_header_are_judged_as_the_packed_type() {
         assert_eq!(file(&m, &k[0], "header"), Some(json!("legacy")));
     }
 }
+
+/// A header is judged with the format and tag the copy writes beside it, by the plan and the write alike.
+#[test]
+fn a_copied_header_is_judged_on_the_copied_format() {
+    // (the source's entry, the packed normal's, the format and header it ends with, what the report says)
+    let rgba8 = "format = \"rgba8\"\ncolor.tag = \"unorm\"\nheader = \"legacy\"\n";
+    let bc7 = "format = \"bc7\"\ncolor.tag = \"unorm\"\nheader = \"legacy\"\n";
+    let cases = [
+        (
+            rgba8,
+            "format = \"bc7\"\nheader = \"dx10\"\n",
+            ("rgba8", Some("legacy")),
+            "written to 1 of 1",
+        ),
+        (
+            bc7,
+            "format = \"rgba8\"\n",
+            ("bc7", None),
+            "this format has no legacy header",
+        ),
+    ];
+    let mut wrong = vec![];
+    for (from, to, (format, header), said) in cases {
+        for fields in [["header", "format"], ["format", "header"]] {
+            let d = tempfile::tempdir().unwrap();
+            let own = format!("[files.\"x_n.png\"]\n{to}[files.\"y_n.png\"]\n{from}");
+            let mut m = hair(d.path(), &own);
+            m.apply_copy_settings("y_n.png", &strings(&["x_n.png"]), &strings(&fields));
+            assert_eq!(file(&m, "x_n.png", "format"), Some(json!(format)));
+            let got = file(&m, "x_n.png", "header");
+            if got != header.map(|h| json!(h)) {
+                wrong.push((format, fields, got));
+                continue;
+            }
+            let report = m.bulk.report.clone().unwrap();
+            let line = report
+                .lines()
+                .find(|l| l.starts_with("DDS header"))
+                .unwrap();
+            assert!(line.contains(said), "{report}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

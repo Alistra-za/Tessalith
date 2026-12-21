@@ -1721,6 +1721,8 @@ impl AppModel {
         self.rejudge(&mut writes, to, |f| {
             matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
         });
+        // Note PP: so can a copied format take a packed normal's legacy header away.
+        self.rejudge(&mut writes, to, |f| f == "header");
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.
