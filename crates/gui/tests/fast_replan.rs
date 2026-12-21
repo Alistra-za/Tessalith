@@ -3082,3 +3082,48 @@ fn a_hair_flow_is_no_packed_source_after_either_plan_alone() {
         assert_eq!(listed(&m), ["rock01_roughness.png"], "settled");
     }
 }
+
+/// Note PP: the item of a normal with a flow packed into it keeps the analysis of the normal's own file, which its checks
+/// read, after the partial plan on its own and after the full plan on its own.
+#[test]
+fn a_packed_hair_normal_keeps_its_source_analysis_after_either_plan_alone() {
+    const NORMAL: &str = "hair/x_n.png";
+    // Blue is 1.0 in the normal and 0.0 (flow X) in the packed image.
+    let source_blue = |m: &AppModel| {
+        let i = m.item(NORMAL).unwrap();
+        assert!(i.job.as_ref().unwrap().fill.is_some(), "packed");
+        assert!(i.analysis.as_ref().unwrap().channels[2].mean < 0.1);
+        i.source_normal.as_ref().expect("its own").channels[2].mean
+    };
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |root| {
+            std::fs::create_dir_all(root.join("hair")).unwrap();
+            for (name, px) in [
+                ("x.png", [90u8, 60, 30]),
+                ("x_n.png", [128, 128, 255]),
+                ("x_flow.png", [0, 128, 0]),
+            ] {
+                image::ImageBuffer::from_pixel(64, 64, image::Rgb(px))
+                    .save(root.join("hair").join(name))
+                    .unwrap();
+            }
+            let toml = "[files.\"hair/x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+            std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        });
+        assert!(source_blue(&m) > 0.9, "as opened");
+        m.set_field(NORMAL, "channels.flip_green", json!(true));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let (first, rest) = if partial_first {
+            (partials, full)
+        } else {
+            (full, partials)
+        };
+        deliver(&mut m, first);
+        let job = m.item(NORMAL).unwrap().job.as_ref().unwrap();
+        assert!(job.profile.channels.flip_green, "landed, {partial_first}");
+        assert!(source_blue(&m) > 0.9, "partial first: {partial_first}");
+        finish(&mut m, rest);
+        assert!(source_blue(&m) > 0.9, "settled");
+    }
+}
