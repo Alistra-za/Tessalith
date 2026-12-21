@@ -3224,7 +3224,7 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
             .save(dir.join("x_n.png"))
             .unwrap(),
     };
-    let mut wrong = vec![];
+    let (mut wrong, mut stale) = (vec![], vec![]);
     for case in ["packed", "by hand", "a DDS", "borrowed"] {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path();
@@ -3257,7 +3257,13 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
         let job = m.item(item).unwrap().job.as_ref().unwrap();
         assert_eq!(job.profile.subtype, Subtype::HairNormalFlow, "{case}");
         assert_eq!(job.fill.is_some(), case != "by hand", "{case}");
-        select(&mut m, &set);
+        // By key: the first reload turns a selected id into one, and the preview then encodes every member again whatever
+        // the signatures say.
+        let views = sdc_gui::model::sets::views(&m);
+        let v = views.iter().find(|v| v.id == set).unwrap();
+        m.select_target(sdc_gui::model::SetTarget::view(v));
+        let chosen = m.selection.clone();
+        let sig = |s: &SetPreview| s.enc.members[&SlotKind::Normal].slot.sig.clone();
         let mut s = SetPreview::new(None, DEFAULT_CAP);
         for mode in [PreviewMode::Encoded, PreviewMode::Source] {
             s.set_mode(mode);
@@ -3268,17 +3274,20 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
                 wrong.push((case, mode, px[0]));
             }
         }
+        let was = sig(&s);
         normal(dir, case, LEAF);
         m.reload_changed();
         idle_for(&mut m);
         run(&mut s, &m);
+        assert_eq!(m.selection, chosen, "premise, {case}");
         let (_, px) = served_normal(&s);
-        assert!(near(&px, LEAF), "{case}: an edited normal, {:?}", px[0]);
+        if !near(&px, LEAF) || sig(&s) == was {
+            stale.push((case, sig(&s) == was, px[0]));
+        }
         if case == "by hand" {
             continue;
         }
         // A reload alone makes a new memory id, so the signature is what says that the flow's change is seen.
-        let sig = |s: &SetPreview| s.enc.members[&SlotKind::Normal].slot.sig.clone();
         let was = (served_normal(&s).0, sig(&s));
         flow(dir, [200, 30, 0]);
         m.reload_changed();
@@ -3288,6 +3297,7 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
         assert_ne!(sig(&s), was.1, "{case}: an edited flow");
     }
     assert!(wrong.is_empty(), "the flow is served as blue: {wrong:?}");
+    assert!(stale.is_empty(), "an edited normal: {stale:?}");
 }
 
 /// The bytes decide, not the slot that serves them: another set's JSON can name the packed normal in any slot.
