@@ -93,7 +93,14 @@ fn pct(s: f64) -> String {
     format!("{:.0}", s * 100.0)
 }
 
-/// Checks 4 and 5 of one texture, from its cached stats. Empty without stats.
+/// Whether a flow is packed into the job's normal (Note PP). Its blue and alpha are the flow, so its checks read
+/// `TextureItem::source_normal`.
+fn packs_flow(job: &ResolvedJob) -> bool {
+    job.fill.as_ref().is_some_and(|f| f.two_channel())
+}
+
+/// Checks 4 and 5 of one texture, from its cached stats: `a` is of the job's image, or of the source normal's where
+/// [`packs_flow`]. Empty without stats.
 pub fn texture_checks(
     job: &ResolvedJob,
     a: &Analysis,
@@ -105,7 +112,7 @@ pub fn texture_checks(
     };
     let st = job.profile.subtype;
     let mut out = vec![];
-    if on.green && st.category() == Category::Normal {
+    if on.green && (st.category() == Category::Normal || packs_flow(job)) {
         // Review E10: Rebuild Z (`reconstruct_z`) writes a blue that points out of the surface, so the check is done.
         if st != Subtype::Msn
             && !s.two_channel
@@ -319,7 +326,15 @@ impl AppModel {
             }
         }
         for i in &self.items {
-            let (Some(job), Some(a)) = (&i.job, &i.analysis) else {
+            let Some(job) = &i.job else {
+                continue;
+            };
+            let image = if packs_flow(job) {
+                &i.source_normal
+            } else {
+                &i.analysis
+            };
+            let Some(a) = image else {
                 continue;
             };
             let n = i

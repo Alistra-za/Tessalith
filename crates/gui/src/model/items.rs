@@ -87,6 +87,9 @@ pub struct TextureItem {
     /// The cached analysis, check stats included (DECISIONS Note CL); `None` for skipped, failed and packed-source
     /// items.
     pub analysis: Option<std::sync::Arc<engine::analyse::Analysis>>,
+    /// Note PP: for a normal with a flow packed into it, the analysis of the normal's own file, which its checks read
+    /// (`checks::texture_checks`); `None` for every other item.
+    pub source_normal: Option<std::sync::Arc<engine::analyse::Analysis>>,
     /// Note NC5: the source facts the BC6H lock reads (`fields::format_option_lock`), from the same cache entry as
     /// `analysis`; `None` wherever `analysis` is, and for a derived job.
     pub source: Option<engine::image::SourceInfo>,
@@ -122,6 +125,7 @@ impl TextureItem {
             warnings: vec![],
             thumb: None,
             analysis: None,
+            source_normal: None,
             source: None,
             changed_on_disk: false,
             stamp: None,
@@ -450,6 +454,10 @@ impl PlanView {
                 warnings: job.warnings.clone(),
                 thumb: session.thumbnail(job),
                 analysis: session.cache().analysis(job).map(std::sync::Arc::new),
+                source_normal: (job.fill.as_ref())
+                    .filter(|f| f.two_channel())
+                    .and_then(|_| session.cache().analysis_of(&job.input))
+                    .map(std::sync::Arc::new),
                 source: session.cache().source_info(job),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
                 job: Some(job.clone()),

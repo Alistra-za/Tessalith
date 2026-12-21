@@ -1169,3 +1169,45 @@ fn check_findings_on_generated_maps_say_generated() {
         );
     }
 }
+
+/// Note PP: a normal with a flow packed into it is checked by its own file's pixels, never by the packed blue and alpha.
+/// A normal the user packed by hand has no such file and is not checked.
+#[test]
+fn a_packed_hair_normal_is_checked_as_its_source() {
+    const FLOW: &str = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    const REBUILD: &str = "[files.\"x_n.png\"]\nchannels.reconstruct_z = true\n";
+    const FLIP: &str = "[files.\"x_n.png\"]\nchannels.flip_green = true\n";
+    const BY_HAND: &str = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n";
+    // Slopes of the height sin(x / 4) * sin(y / 4), with green the wrong way round.
+    let bumps = |x: u32, y: u32| {
+        let (x, y) = (f64::from(x) / 4.0, f64::from(y) / 4.0);
+        let (p, q) = (x.cos() * y.sin() * 0.5, x.sin() * y.cos() * 0.5);
+        let l = (p * p + q * q + 1.0).sqrt();
+        [-p / l, q / l, 1.0 / l].map(|v| ((v * 0.5 + 0.5) * 255.0).round() as u8)
+    };
+    let inward = |_: u32, _: u32| [128u8, 128, 0];
+    let codes = |px: &dyn Fn(u32, u32) -> [u8; 3], toml: &str| {
+        let d = tempfile::tempdir().unwrap();
+        // `flat_fixture` writes no file it is not asked for, so the normal is this one.
+        ImageBuffer::from_fn(64, 64, |x, y| Rgb(px(x, y)))
+            .save(d.path().join("x_n.png"))
+            .unwrap();
+        // Blue is under one half on average for the packed image: flow X is negative.
+        ImageBuffer::from_fn(64, 64, |_, _| Rgb([20u8, 200, 0]))
+            .save(d.path().join("x_flow.png"))
+            .unwrap();
+        let m = support::flat_fixture(d.path(), &["x.png"], toml);
+        let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+        assert_eq!(job.fill.is_some(), toml.contains("hairflow"), "{toml}");
+        let found: Vec<Code> = m.check_warnings("x_n.png").iter().map(|w| w.code).collect();
+        found
+    };
+    for flow in ["", FLOW] {
+        assert_eq!(codes(&inward, flow), [Code::ChkZSign], "{flow}");
+        assert_eq!(codes(&bumps, flow), [Code::ChkGreenGuess], "{flow}");
+        assert!(codes(&inward, &format!("{flow}{REBUILD}")).is_empty());
+        assert!(codes(&bumps, &format!("{flow}{FLIP}")).is_empty());
+        assert!(codes(&|_, _| [128, 128, 255], flow).is_empty(), "{flow}");
+    }
+    assert!(codes(&inward, BY_HAND).is_empty());
+}

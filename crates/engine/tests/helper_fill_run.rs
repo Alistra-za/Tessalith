@@ -1965,6 +1965,82 @@ fn float_normal(d: &Path, px: [f32; 3]) {
         .unwrap();
 }
 
+/// Rulings 10 and 12: the green convention describes the source normal, so the packed one flips as the plain one does,
+/// also for a setting on the plain normal's sub-type, and its notes are judged on the same values.
+#[test]
+fn a_convention_on_the_normals_type_reaches_the_packed_normal() {
+    use engine::codes::Code::{CfgGreenConflict, InGreenUnstated};
+    let table = |keys: &str| format!("[subtypes.normal]\nchannels = {{ {keys} }}\n");
+    let opengl = table("green_convention = \"opengl\"");
+    let clash = table("green_convention = \"opengl\", flip_green = false");
+    // The convention, and the flip alone.
+    for (text, y) in [
+        (String::new(), 0.6),
+        (opengl.clone(), -0.6),
+        (table("flip_green = true"), -0.6),
+        (clash.clone(), 0.6),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_pixel(N, N, Rgb([0.0, 0.6, 0.8].map(vcode)))
+            .save(at(d.path(), "x_n.png"))
+            .unwrap();
+        flow_png(d.path(), N);
+        toml(d.path(), &text);
+        let got = convert_n(d.path(), &[HAIR_FLOW, N_RGBA8]);
+        assert!(got[0][1].abs_diff(vcode(y)) <= 1, "{text}: {:?}", got[0]);
+    }
+    for (text, unstated, conflict) in [(String::new(), 1, 0), (opengl, 0, 0), (clash, 0, 1)] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_fn(N, N, unit_normal)
+            .save(at(d.path(), "x_normal.png"))
+            .unwrap();
+        flow_png(d.path(), N);
+        toml(d.path(), &text);
+        for sets in [&[][..], &[HAIR_FLOW][..]] {
+            let p = plan(d.path(), Target::Cs, sets);
+            let j = job(&p, "x_normal.png");
+            assert_eq!(j.fill.is_some(), !sets.is_empty());
+            assert_eq!(
+                codes_of(j, InGreenUnstated).len(),
+                unstated,
+                "{text} {sets:?}"
+            );
+            assert_eq!(
+                codes_of(j, CfgGreenConflict).len(),
+                conflict,
+                "{text} {sets:?}"
+            );
+        }
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        let plain = plan(d.path(), Target::Cs, &[]);
+        for key in ["channels.green_convention", "channels.flip_green"] {
+            assert_eq!(
+                job(&p, "x_normal.png").provenance.get(key),
+                job(&plain, "x_normal.png").provenance.get(key),
+                "{text} {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn if_changed_follows_the_green_convention_of_the_normals_type() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let again = |text: &str| {
+        toml(d.path(), text);
+        let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+        r.on_existing = OnExisting::IfChanged;
+        let s = run(plan_of(r).0).0;
+        (s.converted, s.up_to_date)
+    };
+    let opengl = "[subtypes.normal]\nchannels = { green_convention = \"opengl\" }\n";
+    assert_eq!(again(""), (1, 0));
+    assert_eq!(again(opengl), (1, 0));
+    assert_eq!(again(opengl), (0, 1));
+}
+
 /// Both codes are under the threshold of a direction, so they are the same flow: none. The first columns decide whether
 /// the edges wrap, and a wrapped enlarge to 64 px reaches the last column.
 #[test]
@@ -2108,5 +2184,36 @@ fn a_user_presets_alpha_is_judged_against_the_packed_type() {
             .map(|w| w.data["field"].as_str().unwrap())
             .collect();
         assert_eq!(notes, dropped, "{alpha}");
+    }
+}
+
+/// Rulings 11 and 12: what the plain `_n` says about its own pixels is still said once a flow is packed into it.
+#[test]
+fn the_source_normals_warnings_stay() {
+    use engine::codes::Code::{ChanNormalLength, SugContradiction};
+    let bad_blue = [0.3, 0.4, -1.0].map(vcode);
+    for (px, rebuild, codes) in [
+        ([128, 128, 255], false, &[][..]),
+        ([160; 3], false, &[SugContradiction, ChanNormalLength][..]),
+        (bad_blue, false, &[ChanNormalLength][..]),
+        (bad_blue, true, &[][..]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_pixel(N, N, Rgb(px))
+            .save(at(d.path(), "x_n.png"))
+            .unwrap();
+        flow_png(d.path(), N);
+        for role in [&[][..], &[HAIR_FLOW][..]] {
+            let mut sets = role.to_vec();
+            sets.extend(rebuild.then_some(REBUILD_Z));
+            let p = plan(d.path(), Target::Cs, &sets);
+            let j = job(&p, "x_n.png");
+            assert_eq!(j.fill.is_some(), !role.is_empty());
+            assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+            for c in [SugContradiction, ChanNormalLength] {
+                let want = usize::from(codes.contains(&c));
+                assert_eq!(codes_of(j, c).len(), want, "{px:?} {sets:?} {c:?}");
+            }
+        }
     }
 }

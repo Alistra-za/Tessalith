@@ -825,8 +825,9 @@ enum Inherit<'a> {
     /// and that this job's type forbids is not taken, nor is the tag that went with it.
     Source(&'a InputFile),
     /// Note PP: a normal re-typed because a hair flow is packed into it. Every layer above the built-in presets was
-    /// written for the plain normal ([`without_refused`]).
-    Filled,
+    /// written for the plain normal ([`without_refused`]), whose own job this is: it says what the source image is
+    /// ([`take_source_normal`]).
+    Filled(&'a ResolvedJob),
 }
 
 /// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
@@ -912,7 +913,7 @@ fn layered_profile_with(
     let mut sources = FormatSources::default();
     let mut dropped_inherited = Vec::new();
     // The type's own settings are complete only with the sub-type tables, which lie above a user preset's `[defaults]`.
-    let own = matches!(inherit, Inherit::Filled).then(|| {
+    let own = matches!(inherit, Inherit::Filled(_)).then(|| {
         let builtin: Vec<_> = (chain.iter().copied())
             .filter(|p| ctx.registry.is_builtin(&p.id))
             .collect();
@@ -1134,7 +1135,7 @@ fn layered_profile_with(
             analysis: f.analysis,
             info: f.info,
         }),
-        Inherit::Own | Inherit::Filled => None,
+        Inherit::Own | Inherit::Filled(_) => None,
     };
     let from_source = |o: &SetOverride| {
         own_scope(o)
@@ -3445,17 +3446,39 @@ pub(crate) fn resolve_filled(
         waits: false,
         ..decide_subtype_with(ctx, f, gras_diffuse)
     };
-    let mut job = resolve_unhinted(ctx, f, d, Inherit::Filled);
-    // It says whether the source's blue is usable, so it is the plain normal's, `[subtypes.normal]` and the two-channel
-    // default included.
-    const REBUILD_Z: &str = "channels.reconstruct_z";
-    job.profile.channels.reconstruct_z = unfilled.profile.channels.reconstruct_z;
-    match unfilled.provenance.get(REBUILD_Z) {
-        Some(from) => job.provenance.insert(REBUILD_Z.into(), from.clone()),
-        None => job.provenance.remove(REBUILD_Z),
-    };
+    let mut job = resolve_unhinted(ctx, f, d, Inherit::Filled(unfilled));
     attach_edge_evidence(ctx, &mut job);
     job
+}
+
+/// Note PP: the settings that say how the source normal's green and blue are read are the plain normal's, wherever it got
+/// them (`[subtypes.normal]` and the two-channel default included).
+fn take_source_normal(
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    normal: &ResolvedJob,
+) {
+    let from = &normal.profile.channels;
+    p.channels.green_convention = from.green_convention;
+    p.channels.flip_green = from.flip_green;
+    p.channels.reconstruct_z = from.reconstruct_z;
+    for key in [
+        "channels.green_convention",
+        "channels.flip_green",
+        "channels.reconstruct_z",
+    ] {
+        match normal.provenance.get(key) {
+            Some(source) => prov.insert(key.into(), source.clone()),
+            None => prov.remove(key),
+        };
+    }
+}
+
+/// Note PP: what a plain normal's job says about its source image, which the packed image no longer shows.
+/// IN-NONFINITE is counted by the packing (`helper::apply_fill`), and the green notices are judged again on the settings of
+/// [`take_source_normal`].
+fn of_source_normal(w: &Warning) -> bool {
+    matches!(w.code, Code::ChanNormalLength | Code::SugContradiction)
 }
 
 /// [`resolve_decided`] for a derived job (Note IP2). `inherited` is its source file when that has another sub-type, so
@@ -3536,7 +3559,7 @@ fn resolve_unhinted(
         }
     }
     let (
-        profile,
+        mut profile,
         mut provenance,
         dropped_filter,
         range_peak,
@@ -3567,6 +3590,9 @@ fn resolve_unhinted(
             };
         }
     };
+    if let Inherit::Filled(normal) = inherit {
+        take_source_normal(&mut profile, &mut provenance, normal);
+    }
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
     provenance.insert("category".into(), subtype_prov);
@@ -3628,6 +3654,10 @@ fn resolve_unhinted(
         alpha_policy_explicit(ctx, &provenance),
         filter_key,
     ));
+    if let Inherit::Filled(normal) = inherit {
+        let source = normal.warnings.iter().filter(|w| of_source_normal(w));
+        warnings.extend(source.cloned());
+    }
     // Notes IP1, IR: CS rebuilds a two-channel normal's Z only under a shader for which `rebuilds_bc5_normal_z` holds,
     // so a `pbr_normal` of any other pick keeps the block. No pick is no evidence: the type's own rule holds.
     if profile.subtype == Subtype::PbrNormal
