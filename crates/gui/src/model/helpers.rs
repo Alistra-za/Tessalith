@@ -2,7 +2,9 @@
 //! `sdc.toml` as one undo step, then plans again; a read-only `sdc.toml` takes none (`AppModel::edit`). Note HN: it
 //! also holds the read-only dock mapping (which chip and channel a fill lands on).
 use super::sets::{SetView, SlotKind, Tails};
+use super::shared_alpha::{input_matches, InputMatch};
 use super::AppModel;
+use crate::project::ProjectDoc;
 use engine::config::{RawMap, Target};
 use engine::helper::report::HelperReport;
 use engine::helper::{FillTarget, HelperRead, HelperRole};
@@ -187,18 +189,42 @@ impl AppModel {
     }
 
     /// `None` clears `helper.role` (the role guessed from the name again). Note PP: a hair flow and the other roles
-    /// share no target, so a change to or from it clears `helper.fills` in the same step.
+    /// share no target, so a change to or from it clears `helper.fills` in the same step, in every table of this file
+    /// alone.
     pub fn set_helper_role(&mut self, key: &str, role: Option<HelperRole>) {
         let k = key.to_string();
+        // The engine applies every table that names the file in key order: the last one with the field decides.
+        let tables = |p: &ProjectDoc, k: &str| {
+            let mut t = p.matching_file_keys(k);
+            t.sort();
+            t
+        };
+        let mut own = (self.project.as_ref()).map_or_else(Vec::new, |p| tables(p, key));
+        let inputs = input_matches(self, &self.cube_face_keys());
+        own.retain(|t| {
+            matches!(
+                inputs.get(&t.to_lowercase()),
+                Some(InputMatch::Full(_) | InputMatch::Stem)
+            )
+        });
         self.edit("Helper role", move |p| {
-            let flow = json!(HAIR_FLOW.id());
-            let was_flow = p.file_value(&k, ROLE_FIELD).as_ref() == Some(&flow);
-            if was_flow != (role == Some(HAIR_FLOW)) {
-                p.clear_file_value(&k, FILLS_FIELD);
-            }
+            let is_flow = |p: &ProjectDoc| {
+                let mut roles = tables(p, &k).into_iter().rev();
+                let role = roles.find_map(|t| p.file_value(&t, ROLE_FIELD));
+                role == Some(json!(HAIR_FLOW.id()))
+            };
+            let was_flow = is_flow(p);
             match role {
                 Some(r) => p.set_file_value(&k, ROLE_FIELD, &json!(r.id())),
                 None => p.clear_file_value(&k, ROLE_FIELD),
+            }
+            if was_flow == is_flow(p) {
+                return;
+            }
+            for t in &own {
+                if let Some(v) = p.file_value(t, FILLS_FIELD) {
+                    p.clear_exact_file_value(t, FILLS_FIELD, &v);
+                }
             }
         });
     }

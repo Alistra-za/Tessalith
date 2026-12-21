@@ -1417,3 +1417,67 @@ fn the_bulk_header_list_counts_the_packed_normals() {
         assert!(!n.accesskit_node().is_disabled(), "{y}");
     }
 }
+
+/// The engine reads the role and the target list from every table that names the file, the one without its extension
+/// included. A table another file reads too keeps its list: that file may need it.
+#[test]
+fn a_role_change_drops_the_target_list_of_every_table_that_is_the_files_own() {
+    use engine::config::RawMap;
+    use engine::helper::HelperRole;
+    let hair = ["x.png", "x_n.png", "x_flow.png"];
+    let shared = ["x.png", "x_n.png", "x_flow.png", "x_flow.tga"];
+    let own_none = "[files.\"x_flow.png\"]\nhelper.role = \"none\"\n";
+    let (flow, ao) = (
+        HelperRole::Raw(RawMap::HairFlow),
+        HelperRole::Raw(RawMap::Ao),
+    );
+    // (the files, sdc.toml, the role picked, whether a list stays)
+    let cases: [(&[&str], String, HelperRole, bool); 4] = [
+        (
+            &hair,
+            format!("[files.x_flow]\nhelper.fills = []\n{own_none}"),
+            flow,
+            false,
+        ),
+        (
+            &hair,
+            "[files.x_flow]\nhelper.role = \"hairflow\"\nhelper.fills = [\"n.ba\"]\n[files.\"x_flow.png\"]\nhelper.invert = true\n".into(),
+            ao,
+            false,
+        ),
+        // Between two other roles the list is the user's, wherever it stands.
+        (
+            &hair,
+            format!("[files.x_flow]\nhelper.fills = [\"rmaos.r\"]\n{own_none}"),
+            ao,
+            true,
+        ),
+        (
+            &shared,
+            format!("[files.x_flow]\nhelper.fills = []\n{own_none}"),
+            flow,
+            true,
+        ),
+    ];
+    let mut wrong = vec![];
+    for (files, toml, role, stays) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::flat_fixture(d.path(), files, &toml);
+        let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+        let (before, steps) = (text(&m), m.history.undo.len());
+        m.set_helper_role("x_flow.png", Some(role));
+        let after = text(&m);
+        if after.contains("helper.fills") != stays {
+            wrong.push(toml);
+            continue;
+        }
+        assert_eq!(m.history.undo.len(), steps + 1, "one step: {toml}");
+        m.undo();
+        assert_eq!(text(&m), before, "{toml}");
+        m.redo();
+        idle(&mut m);
+        let packed = type_of(&m, "x_n.png") == Some(Subtype::HairNormalFlow);
+        assert_eq!(packed, role == flow && !stays, "{after}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
