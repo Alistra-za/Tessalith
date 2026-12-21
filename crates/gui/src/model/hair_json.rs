@@ -295,6 +295,8 @@ impl PendingHair {
         if !below(&self.root, p) {
             return Ok(None);
         }
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::HairFileReads);
         written_subtype(entries, &self.manifest_root, p)
     }
 
@@ -302,12 +304,11 @@ impl PendingHair {
     /// Tessalith wrote there before.
     fn state(
         &self,
-        entries: &BTreeMap<String, ManifestEntry>,
+        on_disk: &mut dyn FnMut(&Path) -> Result<Option<Subtype>, String>,
         r: &HairRow,
         recorded: Option<&str>,
         notes: &mut Vec<String>,
-    ) -> std::io::Result<Option<HairState>> {
-        let on_disk = |p: &Path| self.on_disk(entries, p);
+    ) -> Result<Option<HairState>, String> {
         match on_disk(&r.normal)? {
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(st) if takes_flow(st) => {}
@@ -374,10 +375,16 @@ impl super::json_finish::Guarded for PendingHair {
                 return out;
             }
         };
+        // The normals of one set share its flow map: each file is hashed once.
+        let mut types: HashMap<PathBuf, Result<Option<Subtype>, String>> = HashMap::new();
+        let mut on_disk = |p: &Path| {
+            let read = || self.on_disk(&entries, p).map_err(|e| e.to_string());
+            types.entry(p.to_path_buf()).or_insert_with(read).clone()
+        };
         let before = done.len();
         for r in self.rows.iter().chain(&self.recorded_normals(&entries)) {
             let last = record_for(&out, &r.json).map(str::to_owned);
-            let state = match self.state(&entries, r, last.as_deref(), notes) {
+            let state = match self.state(&mut on_disk, r, last.as_deref(), notes) {
                 Ok(Some(s)) => s,
                 Ok(None) => continue,
                 Err(e) => {

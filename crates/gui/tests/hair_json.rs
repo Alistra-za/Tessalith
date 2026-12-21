@@ -1236,3 +1236,30 @@ fn a_partial_review_promises_only_what_it_writes() {
     check(&m, X_N, false, None);
     assert!(listed.is_empty(), "{listed:?}");
 }
+
+/// Two normals of one hair set share its flow map: three files, each read once.
+#[test]
+fn a_shared_flow_is_hashed_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", true);
+    px(&root.join("hair/y_n.png"), [128, 128, 255]);
+    let toml = format!(
+        "{}{}",
+        entries("hair/", "x", false),
+        uncompressed("hair/", "y")
+    );
+    let mut m = open(d.path(), &root, &toml);
+    let id = id_of(&m, "x");
+    m.edit_docs("two normals", None, true, |_, s| {
+        s.add_member(&id, "hair/y_n.png")
+    });
+    idle_long(&mut m);
+    let before = hot_calls(Hot::HairFileReads);
+    export(&mut m);
+    for n in [X_N, "textures/hair/y_n.dds"] {
+        check(&m, n, false, Some(&x_flow_map()));
+    }
+    assert_eq!(hot_calls(Hot::HairFileReads) - before, 3);
+}

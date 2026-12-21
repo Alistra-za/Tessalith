@@ -357,11 +357,13 @@ pub enum Hot {
     KeyTests,
     /// `AppModel::takes_hair_flow`, which searches the set views.
     HairFlowAsks,
+    /// The files a hair JSON finish reads and hashes.
+    HairFileReads,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 10] = const { [const { std::cell::Cell::new(0) }; 10] };
+    static HOT: [std::cell::Cell<u64>; 11] = const { [const { std::cell::Cell::new(0) }; 11] };
 }
 
 #[cfg(feature = "test-hooks")]
