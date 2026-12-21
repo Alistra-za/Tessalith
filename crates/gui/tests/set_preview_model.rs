@@ -3271,12 +3271,15 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
         if case == "by hand" {
             continue;
         }
-        let old = served_normal(&s).0;
+        // A reload alone makes a new memory id, so the signature is what says that the flow's change is seen.
+        let sig = |s: &SetPreview| s.enc.members[&SlotKind::Normal].slot.sig.clone();
+        let was = (served_normal(&s).0, sig(&s));
         flow(dir, [200, 30, 0]);
         m.reload_changed();
         idle_for(&mut m);
         run(&mut s, &m);
-        assert_ne!(served_normal(&s).0, old, "{case}: an edited flow");
+        assert_ne!(served_normal(&s).0, was.0, "{case}: an edited flow");
+        assert_ne!(sig(&s), was.1, "{case}: an edited flow");
     }
     assert!(wrong.is_empty(), "the flow is served as blue: {wrong:?}");
 }
