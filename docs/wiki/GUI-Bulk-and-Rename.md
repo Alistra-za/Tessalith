@@ -42,7 +42,7 @@ Right-clicking a selected tile or set keeps the selection; right-clicking anothe
 - **Copy JSON settings from <set> to N selected…** copies the last-clicked set's exported material values (PGPatcher, CS PBR texture set and material object, complex material, XPMF, Advanced skin) to the other selected sets. <!-- D:LJ1 -->
 - **Copy JSON settings** and **Paste JSON settings from <set> to N selected…** do the same through a clipboard that lasts until Tessalith closes, also into another project.
 - Matches, slot commands, Rename, locks, paths, record fields, each set's export choice, its XPMF PBR switch and `disabled` in its complex material JSON stay its own. <!-- D:NS16 --> A value a target can't take is skipped, and the reason shows in Messages. Copy settings and bulk edits skip BC6H on a colour map whose source can't take it ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)), with that reason, and switching the project's preset to one that would give such a map BC6H keeps its old format in its own `sdc.toml` entry and says so in Problems, with an Undo while that is the last step (an entry still waiting behind Redo steps when you save and reopen is lost: the map shows as blocked, and you pick its format). <!-- D:NC5,NC12 -->
-- **Reset all settings for N…** removes their `sdc.toml` entries after asking. It keeps your acknowledgements and skips a texture in a pinned slot.
+- **Reset all settings for N…** removes their `sdc.toml` entries after asking. It keeps your acknowledgements, skips a texture in a pinned slot, and leaves a normal with a [packed hair flow](Texture-Packing.md#what-changes-in-the-panels) its own texture type and alpha settings.
 
 ## Renaming
 

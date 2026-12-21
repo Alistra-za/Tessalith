@@ -6,7 +6,7 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 
 - **Raw maps are never their own DDS.** They pack into the layout the target reads.
 - **A raw map is read from its red channel.** For a map that keeps its value elsewhere, set [`channels.grayscale_source`](Project-Config-Fields.md#channels).
-- **Packed maps in a different format, _orm, can be used for the maps they contain.
+- **An `_orm`** gives the maps it contains.
 
 ### Community Shaders
 
@@ -15,13 +15,11 @@ For modders whose sources come as separate maps (Substance or Blender exports): 
 | Channel | Source | Default when missing |
 |---|---|---|
 | R | roughness, or inverted glossiness | `packing.roughness_default` |
-| G | metallic\fuzzmask | 0 |
+| G | metallic (`_rfaos`: fuzz mask) | 0 |
 | B | AO | 1 |
 | A | specular | 1 |
 
 `_rfaos` replaces it when you picked **Advanced Skin** as the set's shader, or when a skin fuzz mask fills G: a `_fuzz` or `_sheen` map in a set its other maps or types make skin ([which sets are skin](Texture-Types.md#suffixes)). Under a picked **Advanced Skin** the fuzz map fills G too. In a PBR set the same map is written as the PBR fuzz texture (`<base>_f.dds`), and the set keeps `_rmaos`. <!-- D:JQ1,JQ2 --> The recipe key is [`packing.recipe`](Project-Config-Fields.md#packing).
-
-The channels are the same as in the `_rmaos` table, except G is the fuzzmask (default 0).
 
 ### Vanilla
 
@@ -52,9 +50,47 @@ Use the packed output's card in the [set editor](GUI-Set-Editor.md#packed-channe
 - **Sizes:** sources of one recipe may differ if they share an aspect ratio; each smaller one is enlarged to the largest (`PACK-SOURCE-RESIZED` names it). Different aspect ratios fail the recipe (`PACK-SIZE-MISMATCH`).
 - **`packing.enabled = false`** turns that packed output off ([key](Project-Config-Fields.md#packing)).
 
+## Pack a hair flow into its normal
+
+One `foo_n.dds` can hold a hair normal in red and green and its flow in blue and alpha. It needs a Community Shaders version with PR 3538 and a PGPatcher version with PR 905. Neither is released yet.
+
+1. Open a `cs` project with `foo_n.png` and `foo_flow.png` in one set. The set's shader must be **Hair**; the `_flow` usually [picks it](Set-Shaders.md#how-the-shader-is-picked).
+2. Select the `_flow`, tick **Helper** and pick the role **Hair flow**. It reads "fills N blue + alpha", and the `_n`'s **Texture type** reads **Hair normal + flow**.
+3. Export from the GUI. You get `foo_n.dds` and `foo_n.json`, and the `_flow` gets no DDS of its own. <!-- D:PP1 -->
+4. Delete the `foo_flow.dds` of an earlier export. Tessalith leaves it, and a PGPatcher without the PR finds it by name.
+5. Install both files and run PGPatcher again.
+
+To go back, untick **Helper** on the `_flow` and export. Install the normal, its JSON and the new `foo_flow.dds`, then run PGPatcher again.
+
+**IMPORTANT** A packed normal needs a mesh that PGPatcher marked for it: any other mesh reads the flow as the normal's blue. After switching either way, install the JSON and run PGPatcher again.
+
+### What the JSON says
+
+It describes the `foo_n.dds` on disk after the export, also when you cancelled or a file failed. <!-- D:PP9,PP10 -->
+
+| `foo_n.dds` | `foo_n.json` |
+|---|---|
+| Packed | `{"normal_flow": true}` |
+| Ordinary, with a separate `foo_flow.dds` | `{"flow_map": "textures\\hair\\foo_flow.dds"}` |
+| Ordinary, without a flow, where Tessalith wrote a JSON before | `{"normal_flow": false}` |
+
+- **`flow_map` replaces the mesh's slot 7 texture** and turns on Back Lighting, so hair with a back light map there loses it.
+- **The flow's path must be plain ASCII.** Otherwise the JSON doesn't name it, and **Export details** says so.
+- **You removed the flow?** Delete the old `foo_flow.dds` too: with `false`, PGPatcher still matches it by name. <!-- D:PP11 -->
+- **`false` doesn't remove a flow marker** the mesh's author set.
+- **`sdc.exe` packs the flow but writes no JSON** ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
+
+### What changes in the panels
+
+- **Hair flow** is in the role list only in a `cs` set with the **Hair** shader. It has no **Read from** and no **Invert**, because it fills two channels. <!-- D:PP4 -->
+- On the packed `_n`, **Texture type**, **Alpha**, **Straight alpha** and Channel guard **A** are off, with "Set by foo_flow.png, packed into this texture." on hover. Your own values apply again when you untick. **Normal handling** and **Normal base level** are fixed. <!-- D:PP6,PP7 -->
+- A specular mask in the `_n`'s alpha is replaced (`PACK-ALPHA-REPLACED`), and no other helper can fill that alpha.
+- The set preview shows only the normal. <!-- D:PP8 -->
+- **Your `_n` already holds a flow?** Leave **Helper** off and set its type to **Hair normal + flow**.
+
 ## Helper textures
 
-A **helper** is a source file that fills one channel of another output in its own set and is never written as its own DDS: the raw maps above, an opacity map, and fuzz or subsurface weight maps you mark by hand. The GUI writes them as `sdc.toml` keys.
+A **helper** is a source file that fills a channel of another output in its own set and is never written as its own DDS: the raw maps above, an opacity map, and fuzz or subsurface weight maps you mark by hand.
 
 | Role (`helper.role`) | Suggested target | Also offered |
 |---|---|---|
@@ -62,26 +98,27 @@ A **helper** is a source file that fills one channel of another output in its ow
 | Specular (`specular`) | `n.a` on a texture of type `normal`, plus the [packed channel for the target](#packing-loose-maps) | other packed channels |
 | Fuzz weight, PBR (`fuzzweight`) | the PBR `_f` alpha (`f.a`) | packed channels |
 | Subsurface weight, PBR (`subsurfaceweight`) | the PBR `_s` alpha (`s.a`) | packed channels |
+| Hair flow (`hairflow`) | blue and alpha of a hair `_n` (`n.ba`): [steps](#pack-a-hair-flow-into-its-normal) | nothing |
 | Roughness, glossiness, metallic, AO, height, fuzz mask (skin), `_orm`, curvature, cavity | the packed channels of the tables above | any planned alpha target; the `_cnr` alpha (`cnr.a`, coat roughness) is offered, never suggested |
 
-Fuzz weight and subsurface weight have no file-name term: a file is one only when you set its role.
+Fuzz weight, subsurface weight and hair flow have no file-name term: a file is one only when you set its role.
 
-A `_fuzz` or `_sheen` map is a helper only in an Advanced skin set. Under any other shader it isn't one ([Texture types](Texture-Types.md#exporter-names)).
+A `_fuzz` or `_sheen` map is a helper only in an Advanced skin set ([Texture types](Texture-Types.md#exporter-names)).
 
 ### Which data wins
 
 - A **suggested** helper (role and targets from its name) fills an alpha only when that alpha is empty in the source: none, fully opaque, or one flat value. A colour PNG with a real alpha keeps it, and the helper reads "not used: x.png already has alpha".
 - An **assigned** helper (you set its role or targets) always replaces what the channel holds, a PNG's own alpha included.
-- Two helpers on one channel: an assigned one beats a suggested one; otherwise the first by path wins and the other reads "`<target>` is filled by `<winner>`".
+- Two helpers on one channel: a hair flow wins, then an assigned one beats a suggested one; otherwise the first by path wins and the other reads "`<target>` is filled by `<winner>`".
 - A value fill (`packing.fill.*`) applies only when no helper fills the channel.
 
 A `_fuzz` or `_sheen` map that no set reads is not converted. [Problems](GUI-Problems.md#problems-and-notes) lists it under **Notes** as *{file} isn't used: {reason}. Nothing else changes.* <!-- D:JQ28 --> The reasons and their fixes:
 
 | Reason | Fix |
 |---|---|
-| `the <shader> shader reads no fuzz map` | Pick **Advanced Skin** or a PBR shader for the set, or leave the map out: no other shader reads a fuzz map. <!-- D:JQ3 --> |
-| `<f file> is the set's PBR fuzz texture (_f)` | Remove one of the two fuzz files: both would be `<base>_f.dds`. The `_f` can be an image or a kept `_f.dds`, but not the `<base>_f.dds` the map itself wrote when you export into the source folder: the map keeps converting to that file. <!-- D:JQ4,JQ53 --> |
-| `<f file> (<type>) is written at the set's _f path` | Check the type Tessalith gave the file, including any preset rule. For example, a height map called `iron_f.png` takes the output name `iron_f.dds`. Rename the height map if you want the fuzz map to write there. If the set also has a PBR fuzz texture or a kept `_f.dds`, the Note names that file first. <!-- D:JQ53 --> |
+| `the <shader> shader reads no fuzz map` | Pick **Advanced Skin** or a PBR shader for the set, or leave the map out. <!-- D:JQ3 --> |
+| `<f file> is the set's PBR fuzz texture (_f)` | Remove one of the two fuzz files: both would be `<base>_f.dds`. The `_f` can be an image or a kept `_f.dds`, but not the file the map itself wrote when you export into the source folder: the map keeps converting to it. <!-- D:JQ4,JQ53 --> |
+| `<f file> (<type>) is written at the set's _f path` | Check the file's type, preset rules included, or rename it: a height map called `iron_f.png` writes `iron_f.dds`. A PBR fuzz texture or a kept `_f.dds` in the set is named first. <!-- D:JQ53 --> |
 | `the <shader> shader of set <id> reads no fuzz map, and set <id> (<shader> shader) would read it as its fuzz texture, which only the file's own set can convert` | The map is shared between sets. Pick **Advanced Skin** or a PBR shader for the set that holds the file. <!-- D:JQ51 --> |
 
 A shared fuzz map does the job its own set gives it. An Advanced skin set that borrows a map its own PBR set converts gets the default G, and its `_rfaos` row reads *{output} G: the shared {file} is converted by its own set {id} ({shader} shader) and is not read here, so the default 0 (no fuzz) is used.* A PBR set that borrows a skin set's fuzz map gets no `<base>_f.dds` and no row. <!-- D:JQ51 -->
@@ -95,7 +132,7 @@ The fill happens before analysis, so alpha policy, format choice and coverage mi
 
 ### Helper settings
 
-Every control writes the helper file's own `[files]` entry in `sdc.toml` as one undo step, and the folder is planned again.
+Every control writes the helper file's own `[files]` entry in `sdc.toml` as one undo step and plans the folder again.
 
 | GUI control | Key | Effect |
 |---|---|---|
@@ -104,8 +141,8 @@ Every control writes the helper file's own `[files]` entry in `sdc.toml` as one 
 | **Read from** | `helper.read` | `r`, `g`, `b`, `a` or `luma` (Rec. 709). **Auto (R)** removes the key. For a mask stored in another channel. |
 | **Invert** | `helper.invert` | One minus the value. In a packed channel it flips on top of the recipe's own conversion. |
 
-- **Gloss maps:** give the file the role *Glossiness* and leave **Invert** off. Packing already turns gloss into roughness, so Invert would write gloss into the roughness channel. An alpha fill has no automatic conversion, so there Invert is the only flip.
-- **`_cnr` alpha** (coat roughness) is never suggested; add it yourself if your roughness map is meant for the coat.
+- **Gloss maps:** give the file the role *Glossiness* and leave **Invert** off, because packing already turns gloss into roughness. An alpha fill converts nothing, so there Invert is the only flip.
+- **`_cnr` alpha:** add it yourself if your roughness map is meant for the coat.
 - **A file with a role and no known suffix** (`iron_mask.png`) joins the set `iron`, its name without the last `_part`, when that set exists.
 - **Without the GUI:** `helper.role = "opacity"` on the file's `[files]` entry ([keys](Project-Config.md#files)). On the command line: [CLI reference](CLI-Reference.md#packing-and-helpers-from-the-command-line).
 
@@ -119,11 +156,11 @@ A helper that fills nothing is reported (`PACK-UNUSED-INPUT`, or `IN-PACKING-INP
 
 ## Variance and gloss bake
 
-On `cs`, the red channel of an `_rmaos` or `_rfaos` can gain roughness where normal directions vary across a smaller mip. Tessalith takes the direction of each texel after resizing, before fitting the normal to the roughness map. Short normals that all point the same way add zero roughness. Mip 0 keeps its authored roughness. `mips.bake_clamp` limits the increase. A `_cnr` uses its own directions to bake coat roughness into alpha. <!-- D:HD1,LA3 -->
+On `cs`, the red channel of an `_rmaos` or `_rfaos` can gain roughness where normal directions vary across a smaller mip. Tessalith uses each texel's direction after resizing, before fitting the normal to the roughness map, so short normals that all point the same way add none. Mip 0 keeps its authored roughness. `mips.bake_clamp` limits the increase. A `_cnr` uses its own directions to bake coat roughness into alpha. <!-- D:HD1,LA3 -->
 
 Tessalith looks for a `pbr_normal` first under any shader. A chosen or automatic PBR, PBR Grass or PBR Landscape shader can then use a plain `normal`, followed by a `landscape_normal`. Advanced Skin can use a plain normal too. It flags a landscape normal as an extra map and leaves the roughness unbaked if that is its only normal. Ties within a type go to the first source path in sort order. <!-- D:JS2 -->
 
-When you borrow a Normal slot, your set’s shader decides which normals it can bake from in the other set. For example, the slot can show that set’s landscape normal while your PBR roughness bakes from its plain normal. The bake takes the highest-priority normal your shader accepts. If the other set borrows its Normal slot too, the bake reads the set that one borrows from. <!-- D:JS2,NS15 -->
+When you borrow a Normal slot, the bake takes the highest-priority normal in the other set that your set’s shader accepts. So the slot can show that set’s landscape normal while your PBR roughness bakes from its plain normal. If the other set borrows its Normal slot too, the bake reads the set that one borrows from. <!-- D:JS2,NS15 -->
 
 - **Include both inputs in the batch.** A decided normal and a writable linear roughness map with smaller mips can bake. DDS inputs skip the bake. A shared roughness map bakes once if every set uses the same eligible normal, including a borrowed one. Otherwise its mips skip the bake and **Problems** explains why. <!-- D:LE1 --> With `mips.levels = "none"` the roughness has no smaller mips to bake. Different sizes or shapes work. Set `mips.normal = "renormalize"` on the normal to opt out. See [companion diagnostics](Diagnostic-Codes.md#sets-and-suggestions) for a missing input. <!-- D:HD2,HD5 -->
 - **Complex `_m` gloss bake (opt-in).** On either target, choose **Bake normal detail into roughness or gloss** under **Normal handling** (`mips.normal = "renormalize_bake"`) on the set's plain `_n`. Each smaller mip of the `_m`'s green channel averages roughness over the texels it covers, as the roughness bake does, and adds the spread of the normal's directions, so gloss falls where the normal map is bumpy. Mip 0 keeps its gloss. Only an explicit choice enables this bake. <!-- D:CL40,JS2 -->

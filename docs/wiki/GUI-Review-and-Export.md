@@ -4,7 +4,7 @@ For mod authors exporting a project or a few sets, Review shows which files Tess
 
 ## The Export button
 
-Click **Review n files…** in the header to review the whole project. Pending NIF edits appear beside the file count. **Export** in the **Ctrl+K** palette does what the header button says, even with Review open for one set or group. If the header says **Export n files now**, the palette starts the whole-project export immediately. <!-- D:JY2 -->
+Click **Review n files…** in the header to review the whole project. Pending NIF edits appear beside the file count. **Export** in the **Ctrl+K** palette does what the header button says, even with Review open for one set or group. <!-- D:JY2 -->
 
 To skip Review on a clean export, tick **Export without review next time** beside **Close** in Review. Clear **Export without review** in **Settings…** to bring Review back. Both controls need an open, writable project that has finished opening. <!-- D:JY3 --> The choice belongs to this project and starts off. It saves at once if the project document is clean, or with your next **Save** if you have edits. <!-- D:JY1 -->
 
@@ -18,7 +18,7 @@ When the export opens Review, follow these steps.
 2. Click Review's **Export** button. Tessalith saves pending settings in `sdc.toml` and `sdc-project.toml` before writing outputs. Review writes only over the list on screen: while a plan runs the button is off with **Planning…** beside it. If the plan or the JSON file name changes as you press, nothing is written, the status line says so and the next press exports.
 3. If a source changed on disk, Tessalith plans again and writes nothing: check the new list and press **Export** again. An alpha helper, any face of a cube and the normal a roughness bake reads count as sources too. <!-- D:PB7 -->
 4. The [Files tab](#the-files-tab) opens when the export starts.
-5. After a complete texture export, Tessalith writes the [PGPatcher JSON](GUI-PGPatcher-JSON.md#where-the-json-goes), then any [NIF edits](GUI-NIF-Edit.md).
+5. After a complete texture export, Tessalith writes the [PGPatcher JSON](GUI-PGPatcher-JSON.md#where-the-json-goes), then any [NIF edits](GUI-NIF-Edit.md). A hair normal's JSON is written after a cancelled or failed export too.
 
 Export can't write into the folder it reads. With no export folder chosen, Review blocks the write. [Choose the destination](GUI-Main-Window.md#export-to).
 
@@ -55,13 +55,13 @@ These entries are greyed while an export runs, and **Export set** is greyed on a
 
 Review opens in the bottom panel. Even with **Export without review** on, blockers, undecided textures, counted problems, writable NIF edits or an applicable **Also export** tick bring you here. Checks, Notes, queued fixes and marked warnings don't prevent a clean export. <!-- D:JY2 -->
 
-You can edit the project with Review open and its lists update. Deciding the last texture doesn't start the export. Enter does nothing here. Click **Export** to write, or **Close** to leave. <!-- D:CA19 -->
+You can edit the project with Review open and its lists update. Only a click on **Export** writes: deciding the last texture doesn't, and neither does Enter. **Close** leaves. <!-- D:CA19 -->
 
 ![The Review tab.](../img/gui/GUI-Review-and-Export/review-tab.png)
 
 - **Blockers** (red) carry the buttons of [Rows and their fixes](GUI-Problems.md#rows-and-their-fixes). A missing export folder, a missing preset (**Choose preset…**) and a read-only `sdc.toml` count as blockers. <!-- D:FP8 --> Export stays greyed with the reason ("Fix 2 blockers first").
 - **Undecided** rows carry the same buttons as Problems, and **Accept all suggestions**: [Deciding from the list](GUI-Problems.md#deciding-from-the-list). Warnings aren't listed here: they never hold back Export ([Problems](GUI-Problems.md#rows-and-their-fixes)).
-- **What will be written** groups the primary outputs by path under **Will be written**, **Up to date**, **Kept** and **Not Tessalith's** (files the export will leave alone: [why](Validation-and-Output.md#files-tessalith-didnt-write)). While it says *checking which changed…*, you can still export. A path labelled *depends on this export* shows where the file goes. Review hasn't confirmed yet whether this export will write it. **Will be written** counts only definite writes. The list also shows the state of each JSON. <!-- D:JY7,JY8 -->
+- **What will be written** groups the primary outputs by path under **Will be written**, **Up to date**, **Kept** and **Not Tessalith's** (files the export will leave alone: [why](Validation-and-Output.md#files-tessalith-didnt-write)). You can export while it says *checking which changed…*. A path labelled *depends on this export* is one Review can't yet say will be written. **Will be written** counts only definite writes. The list also shows the state of each JSON. <!-- D:JY7,JY8 --> A hair normal's JSON [follows the exported normal](Texture-Packing.md#what-the-json-says), and its line says so.
 - **Also updated:** lists other paths the export can change, including project settings, ownership records, the output manifest and borrowed-slot copies. Hover an entry for its full path and purpose. An extra output folder has one entry for its contents. <!-- D:JY4 --> For each NIF that will be written, the list includes the NIF and its export record. It includes the draft when Export needs to save edits or identify an older draft for its first export, plus any recovery files it will back up or remove. <!-- D:LD1,LD3 -->
 - **NIF edits** lists each edited NIF. An edit that can't be written appears in amber with its reason. You can still export the textures. Cancelling the texture export leaves the NIFs alone.
 
@@ -75,7 +75,7 @@ You can edit the project with Review open and its lists update. Deciding the las
 
 A NIF whose export path holds a file Tessalith didn't write asks **Keep the edited file** or **Overwrite it**. Neither is preselected, and Review's **Export** stays off until each is answered. The answer is tied to the file as it is now and applies to the next export only ([NIF exports](GUI-NIF-Edit.md#a-file-tessalith-did-not-write)).
 
-A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. Once you have chosen to overwrite it, Review reads "edited outside Tessalith; will be overwritten, as you chose", until the file changes again. <!-- D:LY9 -->
+A JSON edited outside Tessalith asks nothing here: the export keeps it and lists it under [Not written](#not-written), where you can overwrite it. Once you have chosen to overwrite it, Review reads "edited outside Tessalith; will be overwritten, as you chose", until the file changes again. <!-- D:LY9 --> For an edited hair JSON it warns "it may not match the exported normal until you choose Overwrite". Until then PGPatcher may read the normal as the wrong kind. <!-- D:PP10 -->
 
 ## The Files tab
 
@@ -115,8 +115,8 @@ Or click **Keep these n files**: the list clears and the files stay as they are.
 
 ![The Pack textures into BSAs dialog with its folder, name, destination and size fields.](../img/gui/GUI-Review-and-Export/pack-dialog.png)
 
-- Files Pack can't store stay loose, and so does everything that isn't a `.dds` under `textures\` ([what stays loose, and how the archives are named](CLI-Reference.md#sdc-pack)). Large textures are stored so the Faster Archives mod can unpack them in parallel, and the game reads them with or without it ([how](CLI-Reference.md#sdc-pack)).
+- Files Pack can't store stay loose, and so does everything that isn't a `.dds` under `textures\` ([what stays loose, and how the archives are named](CLI-Reference.md#sdc-pack)). Large textures are stored so the Faster Archives mod can unpack them in parallel; the game reads them without it too.
 - Pack replaces or removes only files it wrote into that destination. If a file it didn't write is at one of its names when it checks, before it puts anything in place, it stops and names that file in red: no archive or plugin was published or removed ([the ownership rule](CLI-Reference.md#sdc-pack)). Pack recognises its own files by content, so a byte-identical copy of a file Pack recorded counts as Pack's. <!-- D:IK5 -->
 - A file that appears or changes while Pack is putting the archives in place stops it there. The red text lists what was already replaced, installed or removed, and where any moved file is kept; pack again to finish.
 - **Cancel** while it runs stops it before the archives are put in place, so nothing is published. Once that step has started, it finishes. While Pack stops, **Cancel** is greyed and the dialog says it is stopping.
-- Closing Tessalith while Pack runs asks first. **Stop the pack and close** cancels it the same way and closes the window once Pack has ended; **Keep packing** keeps the window. Once Pack is stopping (after **Cancel** or **Stop the pack and close**), closing asks nothing: the window waits for Pack to stop, then closes. <!-- D:IK9 -->
+- Closing Tessalith while Pack runs asks first. **Stop the pack and close** cancels it the same way and closes the window once Pack has ended; **Keep packing** keeps the window. While Pack is already stopping, closing asks nothing: the window closes once Pack has stopped. <!-- D:IK9 -->

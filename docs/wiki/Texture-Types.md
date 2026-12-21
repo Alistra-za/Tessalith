@@ -121,6 +121,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `skin_albedo` | Skin albedo | Color | BC7 | UNORM | remove | no | Advanced skin. UNORM because the CS skin shader reads it that way. |
 | `cubemap` | Cubemap | Color | BC7 (BC1 for `vanilla_metal` and `room`) | UNORM | remove | yes | See [Cubemaps](Cubemaps.md). BC1, BC3, BC7, RGBA8 or RGB8 only. |
 | `normal` | Normal map | Normal | BC7 | UNORM | data | yes | Alpha often holds specular. See [Variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
+| `hair_normal_flow` | Hair normal + flow | MixedPacked | BC7 | UNORM | data | no | `cs` only. BC7 or RGBA8. A hair `_n` with the flow in blue and alpha: [pack a `_flow`](Texture-Packing.md#pack-a-hair-flow-into-its-normal), or pick the type for an image that is already packed (Tessalith never suggests it). An EXR is read as stored. <!-- D:PP2 --> |
 | `landscape_normal` | Landscape normal | Normal | BC7 | UNORM | data | yes | |
 | `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it; with BC5 or RG8 it is blocked when the source alpha varies ([`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)). For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
 | `detail_normal` | Detail normal | Normal | BC7 | UNORM | data | yes | A landscape set's detail normal ([Detail names](#detail-names)). |
@@ -167,14 +168,11 @@ Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bak
 
 A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
 
-**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at Default scores 63.4 dB RGB and 66.5 dB luma, where BC7 at Default scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures cover encoded storage only; they say nothing about PBR colour or an explicit `color.content = "linear"`, which store other values.
+**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at Default scores 63.4 dB RGB and 66.5 dB luma, where BC7 at Default scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures don't cover PBR colour or an explicit `color.content = "linear"`, which store other values.
 
 **When it doesn't.**
 - Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
-- An 8-bit source is not offered BC6H.
-- Normals and packed maps are not offered BC6H either: it is for colour types only.
-
-**What it costs.** The same file size as BC7, and no alpha channel in the file.
+- 8-bit sources, normals and packed maps are not offered BC6H.
 
 **How it was measured.** Per-image PSNR against the source on the sRGB 0 to 255 scale, using Default's stored-value search for BC6H and level 5 for BC7. [Encoder settings](Project-Config-Fields.md#encoder) <!-- D:NC10 -->
 
@@ -182,7 +180,7 @@ A source that fails the second test greys BC6H in the picker and blocks it with 
 
 Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base` sets two encoder keys for them ([what each does](Project-Config-Fields.md#encoder)): <!-- D:LR8 -->
 - `rmaos`, `skin_rfaos` and `complex_material` guard G, their metal or mask channel, and take `encoder.bc7_flat_tolerance = "data"`.
-- Every [normal type](#normal-maps) takes `data` alone.
+- Every [normal type](#normal-maps) and `hair_normal_flow` take `data` alone.
 - Every other type sets neither, and other formats ignore both.
 
 `pbr_subsurface` and `pbr_fuzz` turn on guard A instead: their alpha is a weight, so in BC7 a block whose alpha is 0 or 255 throughout keeps it exactly. <!-- D:NC7 -->
@@ -199,6 +197,7 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 
 - **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` BC5 and RG8 work for a `pbr_normal` in a PBR set (CS PR 3385) or an Advanced Skin set (PR 3404), in CS's `dev` build only; older CS renders them dark. The presets keep BC7. <!-- D:IP1,IR2,NZ1 -->
 - **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
+- **A `hair_normal_flow` averages its two halves separately**, each back to unit length, with box mips only. Where the flow has no direction, a mip holds 128, 255 in blue and alpha. <!-- D:PP3 -->
 
 ### Model-space normals (MSN)
 

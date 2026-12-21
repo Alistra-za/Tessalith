@@ -4,6 +4,12 @@ One entry per built-in preset version. A preset's version moves at a release, an
 resolves to differently. The version alone re-encodes nothing: `--on-existing if-changed` compares an output's resolved
 profile and its encode version.
 
+## 2026-12-20 - sdc 3.7.0 (presets stay at their versions)
+
+- New sub-type in `sdc-base`: `hair_normal_flow` (BC7, alpha `data`, `alpha.exr_straight = true`,
+  `encoder.bc7_flat_tolerance = "data"`), a hair normal with its flow in blue and alpha.
+- `cs-compact` and `vanilla-compact` halve `hair_normal_flow` like `normal`, with `resize_relative_to = "slot1"`.
+
 ## 2026-12-12 - sdc 3.5.0 (presets stay at their versions)
 
 - `cs-max`'s unscoped Kaiser now resolves to Kaiser, not box, on `cutout`, `blend` and `cutout_blend` colour, and every Kaiser level is clamped to its source range.

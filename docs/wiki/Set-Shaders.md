@@ -18,7 +18,7 @@ Each set is made for one Skyrim shader. The shader says which maps the set shoul
 | `glow` | diffuse, `_n`, `_g` | | yes |
 | `parallax` | diffuse, `_n`, `_p` | | yes |
 | `skin` | diffuse, `_n`/`_msn` | `_sk`, `_s` (with `_msn`) | yes |
-| `hair` | diffuse, `_n` | `_flow` (`cs` only; vanilla hair doesn't read it) | yes |
+| `hair` | diffuse, `_n` (on `cs` also a `hair_normal_flow`) | `_flow` (`cs` only; vanilla hair doesn't read it), or [packed into the `_n`](Texture-Packing.md#pack-a-hair-flow-into-its-normal) <!-- D:PP2 --> | yes |
 | `eye` | diffuse, `_n` (as msn) | `_sk`, `_m`, `_e` | yes |
 | `multilayer` | diffuse, `_n`, `_i` | `_m`, `_e`, `_b` | yes |
 | `landscape` | diffuse, `_n` | | yes |
