@@ -913,12 +913,30 @@ fn layered_profile_with(
     let mut sources = FormatSources::default();
     let mut dropped_inherited = Vec::new();
     // The type's own settings are complete only with the sub-type tables, which lie above a user preset's `[defaults]`.
-    let own = matches!(inherit, Inherit::Filled(_)).then(|| {
-        let builtin: Vec<_> = (chain.iter().copied())
+    let mut own = None;
+    if matches!(inherit, Inherit::Filled(_)) {
+        let mut builtin: Vec<_> = (chain.iter().copied())
             .filter(|p| ctx.registry.is_builtin(&p.id))
             .collect();
-        crate::presets::chain_doc(&builtin, &[], st)
-    });
+        let standalone = builtin.is_empty();
+        if standalone {
+            builtin = ctx.registry.chain(crate::presets::BASE_ID)?;
+        }
+        let of_type = crate::presets::chain_doc(&builtin, &[], st);
+        if standalone {
+            // No layer below the preset holds a value for what `without_refused` takes out of it, so the type's own go
+            // there: these fields only, as the rest of such a preset is the user's.
+            let below = json!({
+                "alpha": of_type["alpha"],
+                "color": { "tag": of_type["color"]["tag"] },
+                "format": of_type["format"],
+                "header": of_type["header"],
+            });
+            let from = Provenance::Builtin;
+            apply(&mut doc, &mut prov, &mut sources, &below, from, GENERIC);
+        }
+        own = Some(of_type);
+    }
     let own = own.as_ref();
     // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();

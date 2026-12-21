@@ -2195,6 +2195,63 @@ fn a_user_presets_alpha_is_judged_against_the_packed_type() {
     }
 }
 
+/// A complete preset with no built-in below it packs too: what the type refuses of it is replaced by the type's own
+/// value, and nothing else is. Catches a refused field left without a value, and the whole built-in base put under it.
+#[test]
+fn a_standalone_preset_packs_a_flow() {
+    const BASE: &str = include_str!("../../../presets/sdc-base.toml");
+    let (_, rest) = BASE.split_once("[defaults]").unwrap();
+    let (defaults, _) = rest.split_once("[subtypes.").unwrap();
+    let defaults = defaults.replace("effort = \"default\"", "effort = \"fast\"");
+    let typed = |t: &str| format!("[subtypes.hair_normal_flow]\n{t}\n");
+    let mut wrong = vec![];
+    for (packed, dropped) in [
+        (String::new(), &["alpha.policy"][..]),
+        (
+            typed("format = \"bc5\"\ncolor.tag = \"srgb\"\nheader = \"legacy\""),
+            &["alpha.policy", "color.tag", "format", "header"][..],
+        ),
+        (typed("alpha.policy = \"data\""), &["alpha.policy"][..]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        let file = d.path().join("mine.toml");
+        let head = "schema_version = 1\nid = \"mine\"\nversion = \"1\"\ntarget = \"cs\"\n";
+        std::fs::write(&file, format!("{head}[defaults]{defaults}{packed}")).unwrap();
+        let planned = |sets: &[&str]| {
+            let mut r = req(d.path(), Target::Cs, sets);
+            r.preset_files = vec![file.clone()];
+            r.preset = Some("mine".into());
+            job(&plan_of(r).0, "x_n.png").clone()
+        };
+        let plain = planned(&[]);
+        assert_eq!(plain.status, JobStatus::Ready, "{:#?}", plain.warnings);
+        assert_eq!(plain.profile.subtype, Subtype::Normal);
+        assert_eq!(plain.profile.encoder.effort, Effort::Fast);
+        let j = planned(&[HAIR_FLOW]);
+        if j.status != JobStatus::Ready {
+            wrong.push((packed, format!("{:?}", j.warnings)));
+            continue;
+        }
+        let p = &j.profile;
+        assert_eq!(p.subtype, Subtype::HairNormalFlow);
+        assert_eq!(p.alpha.policy, AlphaPolicy::Data, "{packed}");
+        assert_eq!(p.alpha.threshold, 127, "{packed}");
+        assert!(p.alpha.exr_straight, "{packed}");
+        assert_eq!((p.format, p.color.tag), (Format::Bc7, ColorTag::Unorm));
+        assert_eq!(p.header, engine::dds::HeaderForm::Auto, "{packed}");
+        assert_eq!(p.encoder, plain.profile.encoder, "{packed}");
+        let mut notes: Vec<&str> = codes_of(&j, engine::codes::Code::CfgInheritDropped)
+            .iter()
+            .map(|w| w.data["field"].as_str().unwrap())
+            .collect();
+        notes.sort_unstable();
+        assert_eq!(notes, dropped, "{packed}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Rulings 11 and 12: what the plain `_n` says about its own pixels is still said once a flow is packed into it.
 #[test]
 fn the_source_normals_warnings_stay() {
