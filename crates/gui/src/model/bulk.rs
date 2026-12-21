@@ -6,8 +6,8 @@ use super::fields::{
     landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
     views_of, weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
     BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
-    FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, LEVELS_FIELD,
-    NOT_VALID, NO_SEARCH, WEIGHTING,
+    FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS,
+    LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -1176,6 +1176,7 @@ pub fn is_value_dependent(field: &str) -> bool {
         BC1_WEIGHTING,
         "format",
         "color.tag",
+        "header",
     ]
     .contains(&field)
 }
@@ -1196,6 +1197,10 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
         "format" => bulk_encodings(m, keys)
             .into_iter()
             .map(|(f, l)| (l, serde_json::json!(f)))
+            .collect(),
+        "header" => HEADER_OPTIONS
+            .iter()
+            .map(|(v, l)| (l.to_string(), Value::from(*v)))
             .collect(),
         "color.tag" => {
             let mut tags: Vec<ColorTag> = vec![];

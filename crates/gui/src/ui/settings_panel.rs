@@ -15,8 +15,8 @@ use crate::model::fields::{
     provenance_text, requested_pair, texture_format_choices, weighting_option_lock,
     weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
-    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HELPER_HELP, LEVELS_FIELD,
-    NOT_VALID, PACKED_LOCK, PARALLAX_HOVER,
+    GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS, HELPER_HELP,
+    LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER,
 };
 use crate::model::format_rule::Retype;
 use crate::model::helpers::packed_flow;
@@ -446,11 +446,10 @@ pub(super) fn picker_options(
             .map(|(e, label)| (json!(e), label))
             .collect(),
         "encoder.rdo" => RDO_OPTIONS.clone(),
-        "header" => vec![
-            opt(json!("auto"), "Auto"),
-            opt(json!("dx10"), "DX10 extended header"),
-            opt(json!("legacy"), "Legacy FourCC"),
-        ],
+        "header" => HEADER_OPTIONS
+            .iter()
+            .map(|(v, l)| opt(json!(v), l))
+            .collect(),
         "mips.filter" => FILTER_OPTIONS
             .iter()
             .map(|(m, l)| opt(json!(m), l))

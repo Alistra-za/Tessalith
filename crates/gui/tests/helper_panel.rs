@@ -1381,3 +1381,39 @@ fn a_pbr_diffuse_leaves_a_packed_normals_recorded_type_alone() {
         assert_eq!(m.untouched_normal("x_n.png"), recorded, "{st:?}");
     }
 }
+
+/// Legacy is off where no selected normal can take it, and says how many can where some do.
+#[test]
+fn the_bulk_header_list_counts_the_packed_normals() {
+    for (y, reach) in [("bc7", 0), ("rgba8", 1)] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!(
+            "{FLOW_ROLE}[files.\"y_flow.png\"]\nhelper.role = \"hairflow\"\n[files.\"x_n.png\"]\nformat = \"bc7\"\n[files.\"y_n.png\"]\nformat = \"{y}\"\n"
+        );
+        let files = [
+            "x.png",
+            "x_n.png",
+            "x_flow.png",
+            "y.png",
+            "y_n.png",
+            "y_flow.png",
+        ];
+        let mut m = support::flat_fixture(d.path(), &files, &toml);
+        support::open_texture_groups(&mut m);
+        for k in ["x_n.png", "y_n.png"] {
+            assert_eq!(type_of(&m, k), Some(Subtype::HairNormalFlow), "premise");
+        }
+        let mut h = open(m, "x_n.png", egui::vec2(1500.0, 1600.0));
+        h.state_mut().click_item("y_n.png", true, false);
+        h.run();
+        h.run();
+        h.get_by_role_and_label(Role::ComboBox, "DDS header")
+            .click();
+        h.run();
+        let legacy = format!("Legacy FourCC ({reach} of 2)");
+        let n = h.get_by_role_and_label(Role::Button, &legacy);
+        assert_eq!(n.accesskit_node().is_disabled(), reach == 0, "{y}");
+        let n = h.get_by_role_and_label(Role::Button, "DX10 extended header (2 of 2)");
+        assert!(!n.accesskit_node().is_disabled(), "{y}");
+    }
+}

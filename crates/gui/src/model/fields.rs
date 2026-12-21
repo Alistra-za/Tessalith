@@ -981,6 +981,13 @@ pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
         .then_some(FLOW_ALPHA_LOCK))
 }
 
+/// The DDS header row's choices: (value, label).
+pub const HEADER_OPTIONS: [(&str, &str); 3] = [
+    ("auto", "Auto"),
+    ("dx10", "DX10 extended header"),
+    ("legacy", "Legacy FourCC"),
+];
+
 /// Note PP: why a packed normal cannot take header form `v`: its format has no legacy one, and the engine drops it.
 pub fn packed_header_lock(job: &ResolvedJob, v: &Value) -> Option<&'static str> {
     use engine::dds::{resolve_header, HeaderForm, ResolvedHeader};
