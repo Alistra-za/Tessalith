@@ -276,6 +276,40 @@ function checkGit(toks, ei, dir, root) {
   return r && (typeof r === 'string' ? deny(r) : r);
 }
 
+// Why removing the worktree `arg` would lose a plan's gitignored workspace (.superpowers/sdd/<plan>), or null. Every
+// file must already sit in the main checkout at the same size. The hook runs before the command, so a copy chained in
+// front of the remove does not count.
+// shortcut: only `git worktree remove` is checked, not a Remove-Item / rm of the folder. Add those if one loses a workspace.
+function uncopiedWorkspace(tok, gdir) {
+  if (!tok) return null;
+  const arg = tok.v;
+  if (!/^'[^']*'$/.test(tok.raw) && /[$`]/.test(arg)) return 'Write the worktree path out in `git worktree remove`: the guard can\'t check a variable for a plan workspace that was not copied.';
+  const top = gitTop(gdir);
+  if (!top) return null;
+  const main = top.replace(/[\\/]\.worktrees[\\/][^\\/]+$/i, '');
+  // git matches a bare name to a worktree before it reads it as a path.
+  const named = /^[^.\\/][^\\/]*$/.test(arg) ? [path.join(main, '.worktrees', arg)] : [];
+  const wt = [...named, path.resolve(gdir, winPath(arg))].find((d) => fs.existsSync(d));
+  if (!wt || sameDir(wt, main)) return null;
+  const from = path.join(wt, '.superpowers', 'sdd');
+  const to = path.join(main, '.superpowers', 'sdd');
+  if (!fs.existsSync(from)) return null;
+  const size = (f) => fs.statSync(f, { throwIfNoEntry: false })?.size;
+  const missing = [];
+  const walk = (rel) => {
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(from, rel), { withFileTypes: true }); } catch { return; } // a test's leftover folder can be unreadable, and then it can't be copied either
+    for (const e of entries) {
+      const f = path.join(rel, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.isFile() && size(path.join(from, f)) !== size(path.join(to, f))) missing.push(f);
+    }
+  };
+  walk('');
+  if (!missing.length) return null;
+  return `This worktree holds a plan workspace (ledger, reports, reviews) that is not in the main checkout: ${missing.length} file(s), first \`${missing[0]}\`. Copy it in a command of its own, then remove the worktree: \`cp -r ${from.replace(/\\/g, '/')}/* ${to.replace(/\\/g, '/')}/\`.`;
+}
+
 function checkGitSub(sub, args, gdir) {
   if (sub === 'add') {
     const ops = [];
@@ -338,6 +372,8 @@ function checkGitSub(sub, args, gdir) {
   }
   if (sub === 'worktree' && args[0]?.v === 'remove') {
     if (args.slice(1).some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return KEPT;
+    const lost = uncopiedWorkspace(args.slice(1).find((a) => !a.v.startsWith('-')), gdir);
+    if (lost) return lost;
   }
   if (sub === 'branch' && args.some((a) => a.v === '--delete' || /^-[a-zA-Z]*[dD][a-zA-Z]*$/.test(a.v))) {
     if (args.some((a) => !a.v.startsWith('-') && KEEP.test(a.v))) return KEPT;
