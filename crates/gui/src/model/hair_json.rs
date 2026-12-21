@@ -13,7 +13,7 @@ use engine::policy::ResolvedJob;
 use engine::publish::{path_key, sha256_hex};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 /// What the normal on disk is to PGPatcher.
@@ -73,7 +73,9 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
         .collect();
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
-        if !seen.insert(path_key(&json)) {
+        // The user can edit the record: a key naming a DDS would have it overwritten with JSON text.
+        let names_json = below(&root, &json) && json.extension().is_some_and(|e| e == "json");
+        if !names_json || !seen.insert(path_key(&json)) {
             continue;
         }
         let normal = json.with_extension("dds");
@@ -133,6 +135,12 @@ fn set_rows(
             });
         }
     }
+}
+
+/// Whether `p` is a path under `root` without `..`.
+fn below(root: &Path, p: &Path) -> bool {
+    p.strip_prefix(root)
+        .is_ok_and(|r| r.components().all(|c| matches!(c, Component::Normal(_))))
 }
 
 fn flow_path(root: &Path, flow: &ResolvedJob) -> Result<String, String> {
@@ -210,7 +218,7 @@ impl PendingHair {
             .map(|e| self.manifest_root.join(&e.output).components().collect())
             .filter(|p: &PathBuf| {
                 let key = path_key(p);
-                p.starts_with(&self.root) && !known.contains(&key) && !self.left_out.contains(&key)
+                below(&self.root, p) && !known.contains(&key) && !self.left_out.contains(&key)
             })
             .map(|normal| HairRow {
                 json: normal.with_extension("json"),

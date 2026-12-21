@@ -9,6 +9,7 @@ use sdc_gui::model::helpers::HAIR_FLOW;
 use sdc_gui::model::review::{DiskState, JsonKind, JsonLine};
 use sdc_gui::model::sets::{set_views, SlotFill, SlotKind};
 use sdc_gui::model::AppModel;
+use sdc_gui::sets_doc::HashTable;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -940,4 +941,40 @@ fn the_plan_follows_either_plan_alone() {
         idle_long(&mut m);
         assert_eq!(lines(&m).len(), 1, "settled");
     }
+}
+
+/// A hand-edited record that names the DDS itself, or a path with `..`, writes nothing and gets no line in Review.
+#[test]
+fn a_record_that_names_no_json_touches_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    export(&mut m);
+    let normal = out(&m, X_N);
+    let bytes = std::fs::read(&normal).unwrap();
+    let key = |rel: &str| out(&m, rel).to_string_lossy().replace('\\', "/");
+    let sha = engine::publish::sha256_hex(&bytes);
+    let mut shas = m.sets_doc.as_ref().unwrap().hair_shas();
+    shas.insert(key(X_N), sha.clone());
+    shas.insert(key("textures/hair/../hair/x_n.json"), sha);
+    let touched = shas.keys().cloned().collect();
+    let doc = m.sets_doc.as_mut().unwrap();
+    doc.record_table(HashTable::Hair, &shas, &touched).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    let listed: Vec<PathBuf> = lines(&m).into_iter().map(|l| l.path).collect();
+    let unchanged = |m: &AppModel| {
+        assert!(
+            std::fs::read(out(m, X_N)).unwrap() == bytes,
+            "the DDS changed"
+        );
+        assert!(
+            m.export.not_written.is_empty(),
+            "{:?}",
+            m.export.not_written
+        );
+    };
+    export(&mut m);
+    unchanged(&m);
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert_eq!(listed, [normal.with_extension("json")]);
 }
