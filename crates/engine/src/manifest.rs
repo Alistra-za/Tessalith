@@ -34,7 +34,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.6.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type is on 3.5.0. 3.6 moves no arm (Note PB2). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type is on 3.5.0. 3.6 moves no arm (Note PB2), and neither does 3.7 (Note PO). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -1039,13 +1039,14 @@ mod tests {
         }
     }
 
-    /// Note PB2: version 3.6 moves no mark, so every sub-type stays on 3.5.0 and no output reads as an older encode.
+    /// Notes PB2 and PO: versions 3.6 and 3.7 move no mark, so every sub-type stays on 3.5.0 and no output reads as an
+    /// older encode.
     #[test]
     fn every_subtype_is_marked_3_5_0() {
         for st in Subtype::ALL {
             assert_eq!(encode_version(st), "3.5.0", "{st:?}");
         }
-        assert_eq!(ENGINE_VERSION, "3.6.0");
+        assert_eq!(ENGINE_VERSION, "3.7.0");
     }
 
     #[test]
