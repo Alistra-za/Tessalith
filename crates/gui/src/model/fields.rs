@@ -879,6 +879,9 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "alpha.threshold" | "alpha.compare" if !cutout => {
             Some("used only by cutout and cutout + blend")
         }
+        "mips.normal" | "mips.normal_base" if p.subtype == Subtype::HairNormalFlow => {
+            Some("fixed for this type")
+        }
         "mips.normal" | "mips.normal_base" if p.subtype.category() != Category::Normal => {
             Some("normal maps only")
         }

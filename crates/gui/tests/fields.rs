@@ -49,6 +49,14 @@ fn locks_say_why() {
         field_lock(Target::Cs, &p, "mips.normal"),
         Some("normal maps only")
     );
+    // It is a normal map, with one way to handle it.
+    let flow = REG.base_profile(Target::Cs, Subtype::HairNormalFlow);
+    for f in ["mips.normal", "mips.normal_base"] {
+        assert_eq!(
+            field_lock(Target::Cs, &flow, f),
+            Some("fixed for this type")
+        );
+    }
     // BC6H wins over the target for the tag; perceptual needs colour, no data alpha and BC7.
     let mut h = REG.base_profile(Target::Cs, Subtype::HdrSky);
     h.format = Format::Bc6hUf16;

@@ -453,6 +453,13 @@ fn confirm_reset_all(ctx: &egui::Context, model: &mut AppModel, keys: &[String])
         "Reset all settings of {}?",
         crate::model::code_text::counted(keys.len(), "texture", "textures")
     );
+    // shortcut: one look-up per texture while the question is open; keep the answer in the dialog if a huge selection
+    // makes it slow.
+    let packed = |k: &String| {
+        let job = model.item(k).and_then(|i| i.job.as_ref());
+        job.is_some_and(|j| crate::model::helpers::packed_flow(j).is_some())
+    };
+    let packed = keys.iter().any(packed);
     let buttons = [
         ("Reset", Role::Destructive, true),
         ("Cancel", Role::Default, true),
@@ -469,6 +476,11 @@ fn confirm_reset_all(ctx: &egui::Context, model: &mut AppModel, keys: &[String])
             "Their entries in sdc.toml are removed; acknowledged warnings are kept. Settings in \
              sdc-project.toml are not touched. Undo brings everything back.",
         );
+            if packed {
+                ui.label(
+                    "A normal with a hair flow packed into it keeps its own texture type and alpha settings.",
+                );
+            }
         },
     );
     if clicked == Some(0) {

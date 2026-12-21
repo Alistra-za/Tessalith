@@ -1642,3 +1642,17 @@ fn the_role_list_asks_for_the_sets_shader_only_while_open() {
     h.run();
     assert!(hot_calls(Hot::HairFlowAsks) > before, "open");
 }
+
+/// Reset all keeps what the flow set on a packed normal, and says so only when one is selected.
+#[test]
+fn the_reset_all_question_names_what_a_packed_normal_keeps() {
+    const KEPT: &str = "keeps its own texture type and alpha settings";
+    for (key, says) in [("x_n.png", 1), ("x.png", 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::flat_fixture(d.path(), &HAIR, FLOW_ROLE);
+        m.dialog = Some(sdc_gui::model::Dialog::ConfirmResetAll(vec![key.into()]));
+        let h = app(m, key);
+        assert_eq!(h.query_all_by_label_contains(KEPT).count(), says, "{key}");
+        h.get_by_label_contains("acknowledged warnings are kept");
+    }
+}
