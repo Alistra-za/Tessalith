@@ -283,7 +283,7 @@ function checkGit(toks, ei, dir, root) {
 function uncopiedWorkspace(tok, gdir) {
   if (!tok) return null;
   const arg = tok.v;
-  if (!tok.raw.startsWith("'") && /[$`]/.test(arg)) return 'Write the worktree path out in `git worktree remove`: the guard can\'t check a variable for a plan workspace that was not copied.';
+  if (!/^'[^']*'$/.test(tok.raw) && /[$`]/.test(arg)) return 'Write the worktree path out in `git worktree remove`: the guard can\'t check a variable for a plan workspace that was not copied.';
   const top = gitTop(gdir);
   if (!top) return null;
   const main = top.replace(/[\\/]\.worktrees[\\/][^\\/]+$/i, '');
