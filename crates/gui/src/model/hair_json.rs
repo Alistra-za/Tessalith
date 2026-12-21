@@ -3,7 +3,7 @@
 //! No egui types.
 use super::cs_skin_json::output_game_path;
 use super::helpers::is_hair;
-use super::history::{normalized_records, record_for, under_root};
+use super::history::{normalized_records, one_regular_file, record_for, under_root};
 use super::sets::{views, SlotKind};
 use super::xpmf_json::data_rel;
 use super::AppModel;
@@ -66,10 +66,13 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
     if shas.is_empty() {
         return rows;
     }
-    let writers: HashMap<String, &str> = m
+    let writers: HashMap<String, (&str, &ResolvedJob)> = m
         .items
         .iter()
-        .filter_map(|i| Some((path_key(&i.job.as_ref()?.output), i.key.as_str())))
+        .filter_map(|i| {
+            let j = i.job.as_ref()?;
+            Some((path_key(&j.output), (i.key.as_str(), j)))
+        })
         .collect();
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
@@ -79,10 +82,11 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
             continue;
         }
         let normal = json.with_extension("dds");
+        let writer = writers.get(&path_key(&normal));
         rows.push(HairRow {
-            item: writers.get(&path_key(&normal)).map(|k| k.to_string()),
+            item: writer.map(|(k, _)| k.to_string()),
             json,
-            normal,
+            normal: writer.map_or(normal, |(_, j)| j.output.clone()),
             flow: None,
             expected: true,
         });
@@ -171,6 +175,22 @@ pub struct PendingHair {
     partial: bool,
 }
 
+/// A recorded JSON whose name differs from its writer's output only in the fold takes the writer's spelling, which the
+/// manifest has, when both name one file; otherwise it is another file's, which no texture writes. Asked per export, not
+/// in the cached plan: the disk decides.
+fn as_on_disk(mut r: HairRow) -> HairRow {
+    let named = r.normal.with_extension("json");
+    if named != r.json {
+        if one_regular_file(&r.json, &named).unwrap_or(false) {
+            r.json = named;
+        } else {
+            r.normal = r.json.with_extension("dds");
+            r.item = None;
+        }
+    }
+    r
+}
+
 /// `None` when the export can neither write nor meet a hair normal's JSON.
 pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
     let opened = m.root.as_ref()?;
@@ -188,13 +208,14 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
         HashSet::new()
     };
     let root = m.output_root();
-    let rows = plan.iter().filter(|r| match &r.item {
+    let rows = plan.iter().cloned().map(as_on_disk);
+    let rows = rows.filter(|r| match &r.item {
         Some(k) => m.item(k).is_some_and(|i| m.item_in_run(i)),
         None => true,
     });
     Some(PendingHair {
         manifest_root: engine::discover::effective_output_root(opened, &root),
-        rows: rows.cloned().collect(),
+        rows: rows.collect(),
         left_out,
         partial: !m.reports_orphans(),
         root,

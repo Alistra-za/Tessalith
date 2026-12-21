@@ -403,7 +403,10 @@ fn reparse_point(_: &std::fs::Metadata) -> bool {
 }
 
 /// `fix_case`'s test: `old` and `new` are both regular files (`regular_entry`) and one file by identity.
-fn one_regular_file(old: &std::path::Path, new: &std::path::Path) -> std::io::Result<bool> {
+pub(super) fn one_regular_file(
+    old: &std::path::Path,
+    new: &std::path::Path,
+) -> std::io::Result<bool> {
     Ok(regular_entry(old)? && regular_entry(new)? && engine::publish::same_file(old, new)?)
 }
 

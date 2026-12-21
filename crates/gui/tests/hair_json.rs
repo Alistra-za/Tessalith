@@ -978,3 +978,65 @@ fn a_record_that_names_no_json_touches_nothing() {
     check(&m, X_N, false, Some(&x_flow_map()));
     assert_eq!(listed, [normal.with_extension("json")]);
 }
+
+/// Remove the textures `files` of `folder` and plan again.
+fn remove_x(m: &mut AppModel, folder: &Path, files: &[&str]) {
+    for f in files {
+        std::fs::remove_file(folder.join(f)).unwrap();
+    }
+    m.replan();
+    idle_long(m);
+}
+
+#[cfg(windows)]
+fn overwrite_all(m: &mut AppModel) {
+    let rows = &mut m.export.not_written;
+    assert!(!rows.is_empty(), "guard: something to overwrite");
+    rows.iter_mut().for_each(|r| r.selected = true);
+    m.overwrite_not_written().unwrap();
+    idle_long(m);
+}
+
+/// The output's name changes only in case and the flow goes: the manifest knows the new spelling, the hash record the old
+/// one. One JSON and one record are left, both under the new name.
+#[cfg(windows)]
+#[test]
+fn a_case_only_rename_clears_the_flag() {
+    use sdc_gui::model::rename::{Case, RenameMode};
+    use sdc_gui::model::Dialog;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    check(&m, "textures/wigs/x_n.dds", true, Some(PACKED));
+    remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+    m.click_item("wigs/x.png", false, false);
+    m.click_item("wigs/x_n.png", true, false);
+    m.open_rename(RenameMode::Inputs);
+    let Some(Dialog::Rename(dialog)) = m.dialog.as_mut() else {
+        panic!("guard: the Rename dialog");
+    };
+    dialog.recipe.case = Case::Upper;
+    assert!(m.apply_rename(), "guard: renamed");
+    idle_long(&mut m);
+    export(&mut m);
+    // The old file has a record under the old spelling only, so the engine asks first.
+    if !m.export.not_written.is_empty() {
+        overwrite_all(&mut m);
+    }
+    let n = "textures/wigs/X_n.dds";
+    let written = &m.item("wigs/x_n.png").unwrap().job.as_ref().unwrap().output;
+    assert_eq!(written, &out(&m, n), "guard: the new spelling");
+    check(&m, n, false, Some(CLEARED));
+    let names: Vec<String> = std::fs::read_dir(out(&m, "textures/wigs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".json"))
+        .collect();
+    assert_eq!(names, ["X_n.json"]);
+    let shas = m.sets_doc.as_ref().unwrap().hair_shas();
+    let keys: Vec<&String> = shas.keys().collect();
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(keys[0].ends_with("wigs/X_n.json"), "{keys:?}");
+}
