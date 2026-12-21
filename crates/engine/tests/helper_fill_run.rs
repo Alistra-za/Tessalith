@@ -1385,7 +1385,13 @@ fn a_two_channel_source_normal_is_taken_as_it_is() {
     let bytes = dds_bytes(&desc, &[texels]).unwrap();
     std::fs::write(at(d.path(), "x_n.dds"), bytes).unwrap();
     flow_png(d.path(), N);
-    let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.dds.reencode=true"];
+    // A two-channel source has Rebuild Z on by itself, which alone would keep the blue out.
+    let sets = [
+        HAIR_FLOW,
+        N_RGBA8,
+        "file:**/x_n.dds.reencode=true",
+        "file:**/x_n.dds.channels.reconstruct_z=false",
+    ];
     let got = convert_n(d.path(), &sets);
     assert_texels(&got, N, |x, y| {
         let [fx, fy] = hair_dir(x, y);
@@ -1420,7 +1426,8 @@ fn a_legacy_rgb_dds_normal_takes_a_flow() {
 }
 
 /// A grey or A8L8 `_n` has one or two channels of its own, and four once it is filled, so the packed type does not refuse
-/// it. Catches the source's channel count kept for the filled image.
+/// it. The PNG decodes as one channel, so its X and Y stay; the A8L8 file as four, so they are made unit with its blue.
+/// Catches the source's channel count kept for the filled image.
 #[test]
 fn a_grey_normal_takes_a_flow() {
     for dds in [false, true] {
@@ -1449,9 +1456,10 @@ fn a_grey_normal_takes_a_flow() {
         let got = convert_n(d.path(), &sets);
         for (i, p) in got.iter().enumerate() {
             let [fx, fy] = hair_dir(i as u32 % N, i as u32 / N);
-            let want = [vcode(fx), vcode(fy)];
+            let xy = if dds { vcode(1.0 / 3f64.sqrt()) } else { 160 };
+            let want = [xy, xy, vcode(fx), vcode(fy)];
             assert!(
-                p[2].abs_diff(want[0]) <= 1 && p[3].abs_diff(want[1]) <= 1,
+                p.iter().zip(want).all(|(p, w)| p.abs_diff(w) <= 1),
                 "{name} {i}: {p:?}, want {want:?}"
             );
         }
@@ -2216,4 +2224,64 @@ fn the_source_normals_warnings_stay() {
             }
         }
     }
+}
+
+/// One export folder under `if-changed`: the flow as its own file, packed, and as its own file again. Packing neither
+/// deletes nor rewrites the `_flow.dds` of the first export, and unpacking brings it up to date.
+#[test]
+fn a_flow_is_exported_again_once_the_helper_is_off() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let export = |sets: &[&str]| {
+        let mut r = req(d.path(), Target::Cs, sets);
+        r.on_existing = OnExisting::IfChanged;
+        let (s, ev) = run(plan_of(r).0);
+        assert_eq!(s.failed, 0, "{ev:#?}");
+        let m = engine::manifest::Manifest::at(&d.path().join("out"));
+        ((s.converted, s.up_to_date), m.load().unwrap())
+    };
+    let bytes = |name: &str| std::fs::read(out(d.path(), name)).unwrap();
+    let entry = |m: &std::collections::BTreeMap<String, engine::manifest::ManifestEntry>,
+                 name: &str| {
+        let hits: Vec<_> = m.values().filter(|e| e.output.ends_with(name)).collect();
+        assert_eq!(hits.len(), 1, "{name}: {:?}", m.keys());
+        hits[0].clone()
+    };
+
+    let (n, m) = export(&[]);
+    assert_eq!(n, (2, 0));
+    let (flow, normal) = (bytes("x_flow.dds"), bytes("x_n.dds"));
+    let (flow_entry, normal_entry) = (entry(&m, "x_flow.dds"), entry(&m, "x_n.dds"));
+
+    let (n, m) = export(&[HAIR_FLOW]);
+    assert_eq!(n, (1, 0));
+    assert_ne!(bytes("x_n.dds"), normal, "packed");
+    assert_eq!(
+        entry(&m, "x_n.dds").sources[0].fill.as_deref(),
+        Some("ba:rg")
+    );
+    assert_eq!(bytes("x_flow.dds"), flow, "the earlier export stays");
+    assert_eq!(entry(&m, "x_flow.dds"), flow_entry);
+
+    ImageBuffer::from_fn(N, N, |x, y| flow_px(y, x + 9))
+        .save(at(d.path(), "x_flow.png"))
+        .unwrap();
+    assert_eq!(export(&[HAIR_FLOW]).0, (1, 0), "the edited flow");
+    assert_eq!(bytes("x_flow.dds"), flow);
+
+    let (n, m) = export(&[]);
+    assert_eq!(n, (2, 0));
+    assert_eq!(bytes("x_n.dds"), normal, "the plain normal is back");
+    let back = entry(&m, "x_n.dds");
+    assert_eq!(
+        (back.sources, back.profile_sha256),
+        (normal_entry.sources, normal_entry.profile_sha256)
+    );
+    let restored = entry(&m, "x_flow.dds");
+    assert_ne!(bytes("x_flow.dds"), flow, "from the edited source");
+    assert_ne!(restored.source_sha256, flow_entry.source_sha256);
+    let hash = engine::publish::sha256_hex(&bytes("x_flow.dds"));
+    assert_eq!(restored.output_sha256.as_deref(), Some(hash.as_str()));
+    assert_eq!(export(&[]).0, (0, 2));
 }
