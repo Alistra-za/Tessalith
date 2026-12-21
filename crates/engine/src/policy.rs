@@ -3405,12 +3405,14 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
 }
 
 /// [`resolve_file_with`] for a target whose filled image `f` describes, filled by a helper of `role`. A hair flow makes it
-/// `hair_normal_flow` (Note PP), decided by the set, with the suggestions its name gives a plain normal.
+/// `hair_normal_flow` (Note PP), decided by the set, with the suggestions its name gives a plain normal. `unfilled` is the
+/// target's job without the helper.
 pub(crate) fn resolve_filled(
     ctx: &ResolveCtx,
     f: &FileFacts,
     gras_diffuse: bool,
     role: RawMap,
+    unfilled: &ResolvedJob,
 ) -> ResolvedJob {
     if role != RawMap::HairFlow {
         return resolve_file_with(ctx, f, gras_diffuse);
@@ -3423,6 +3425,14 @@ pub(crate) fn resolve_filled(
         ..decide_subtype_with(ctx, f, gras_diffuse)
     };
     let mut job = resolve_unhinted(ctx, f, d, Inherit::Filled);
+    // It says whether the source's blue is usable, so it is the plain normal's, `[subtypes.normal]` and the two-channel
+    // default included.
+    const REBUILD_Z: &str = "channels.reconstruct_z";
+    job.profile.channels.reconstruct_z = unfilled.profile.channels.reconstruct_z;
+    match unfilled.provenance.get(REBUILD_Z) {
+        Some(from) => job.provenance.insert(REBUILD_Z.into(), from.clone()),
+        None => job.provenance.remove(REBUILD_Z),
+    };
     attach_edge_evidence(ctx, &mut job);
     job
 }

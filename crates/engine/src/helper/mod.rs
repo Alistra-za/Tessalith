@@ -281,7 +281,8 @@ pub fn apply_fill(
     // Note NS17: both images grow with the edges the target resolves, so the plan and the run agree.
     let edges = crate::mips::resolve_edges(img, p);
     if flow {
-        pack_flow(img, src, info.channels >= 3, to, edges);
+        let has_blue = info.channels >= 3 && !p.channels.reconstruct_z;
+        pack_flow(img, src, has_blue, to, edges);
         info.has_alpha = true;
         info.channels = 4;
         return Ok(());
@@ -308,7 +309,8 @@ pub fn apply_fill(
 
 /// Note PP: `img` becomes a working image of `Domain::NormalFlow` at size `to`: the X and Y of its normal in RG, `flow`'s
 /// R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an image
-/// without blue keeps its X and Y. Each is enlarged as the vector it is.
+/// without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y. Each is enlarged as the
+/// vector it is.
 fn pack_flow(
     img: &mut crate::image::Rgba32F,
     mut flow: crate::image::Rgba32F,

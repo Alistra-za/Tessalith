@@ -3997,7 +3997,7 @@ impl Engine {
                         info: &info,
                     };
                     let role = c.fill.source.role;
-                    let job = crate::policy::resolve_filled(&ctx, &facts, gras_diffuse, role);
+                    let job = crate::policy::resolve_filled(&ctx, &facts, gras_diffuse, role, old);
                     let same = crate::session::fill_shape(&job.profile, role)
                         == crate::session::fill_shape(prof, role);
                     if same {

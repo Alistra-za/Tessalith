@@ -143,7 +143,7 @@ pub fn fill_cache_key(
 
 /// What of `p` shapes the image a helper of `role` fills ([`fill_cache_key`]); the plan loads again when it changes. A
 /// hair flow (Note PP) always makes the packed type, read as stored, so the plain normal's profile gives the packed
-/// one's key and a warm re-plan hits the cache.
+/// one's key and a warm re-plan hits the cache. Only it reads `channels.reconstruct_z`.
 // shortcut: a different `mips.edge` on the two types costs two loads per re-plan; keep both keys if a real project does
 // that.
 pub(crate) fn fill_shape(
@@ -154,13 +154,15 @@ pub(crate) fn fill_shape(
     crate::config::MipEdge,
     crate::config::Subtype,
     Option<crate::edge_evidence::EdgeEvidence>,
+    bool,
 ) {
-    let (straight, subtype) = if role == RawMap::HairFlow {
-        (true, crate::config::Subtype::HairNormalFlow)
+    let (straight, subtype, rebuild_z) = if role == RawMap::HairFlow {
+        let packed = crate::config::Subtype::HairNormalFlow;
+        (true, packed, p.channels.reconstruct_z)
     } else {
-        (p.alpha.exr_straight, p.subtype)
+        (p.alpha.exr_straight, p.subtype, false)
     };
-    (straight, p.mips.edge, subtype, p.edge_evidence)
+    (straight, p.mips.edge, subtype, p.edge_evidence, rebuild_z)
 }
 
 impl AnalysisCache {

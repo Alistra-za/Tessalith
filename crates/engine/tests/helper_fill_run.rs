@@ -1834,3 +1834,126 @@ fn an_unchanged_replan_loads_nothing() {
     assert_eq!(replan(), 4 + 3, "the changed flow, then the fill's two");
     assert_eq!(replan(), 7);
 }
+
+const REBUILD_Z: &str = "file:**/x_n.png.channels.reconstruct_z=true";
+
+/// X 0.3 and Y 0.4 with a blue of 0, which is no Z.
+fn no_blue_png(d: &Path) {
+    let [x, y] = [0.3, 0.4].map(vcode);
+    ImageBuffer::from_pixel(N, N, Rgb([x, y, 0]))
+        .save(at(d, "x_n.png"))
+        .unwrap();
+}
+
+/// Rebuild Z says the blue is unusable, so X and Y are taken as they are, wherever the plain normal got the setting. Off,
+/// the normal is made unit with its blue. Catches a setting lost with the plain normal's sub-type.
+#[test]
+fn rebuild_z_keeps_the_blue_out_of_the_packed_normal() {
+    for (text, set, xy) in [
+        ("", None, [0.6, 0.8]),
+        ("", Some(REBUILD_Z), [0.3, 0.4]),
+        (
+            "[files.\"textures/a/x_n\"]\nchannels.reconstruct_z = true\n",
+            None,
+            [0.3, 0.4],
+        ),
+        (
+            "[[rules]]\nmatch = { suffix = \"n\" }\noverrides = { channels = { reconstruct_z = true } }\n",
+            None,
+            [0.3, 0.4],
+        ),
+        (
+            "[defaults]\nchannels = { reconstruct_z = true }\n",
+            None,
+            [0.3, 0.4],
+        ),
+        (
+            "[subtypes.normal]\nchannels = { reconstruct_z = true }\n",
+            None,
+            [0.3, 0.4],
+        ),
+        (
+            "[subtypes.normal]\nchannels = { reconstruct_z = true }\n",
+            Some("file:**/x_n.png.channels.reconstruct_z=false"),
+            [0.6, 0.8],
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        no_blue_png(d.path());
+        flow_png(d.path(), N);
+        toml(d.path(), text);
+        let sets: Vec<&str> = [HAIR_FLOW, N_RGBA8].into_iter().chain(set).collect();
+        let got = convert_n(d.path(), &sets);
+        eprintln!("{text:?} {set:?}");
+        assert_texels(&got, N, |x, y| {
+            let [fx, fy] = hair_dir(x, y);
+            [xy[0], xy[1], fx, fy]
+        });
+    }
+}
+
+#[test]
+fn if_changed_follows_rebuild_z() {
+    let d = tempfile::tempdir().unwrap();
+    no_blue_png(d.path());
+    flow_png(d.path(), N);
+    let again = |text: &str| {
+        toml(d.path(), text);
+        let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+        r.on_existing = OnExisting::IfChanged;
+        let s = run(plan_of(r).0).0;
+        (s.converted, s.up_to_date)
+    };
+    for on in [
+        "[files.\"textures/a/x_n\"]\nchannels.reconstruct_z = true\n",
+        "[subtypes.normal]\nchannels = { reconstruct_z = true }\n",
+    ] {
+        assert_eq!(again(""), (1, 0), "off, {on}");
+        assert_eq!(again(on), (1, 0), "{on}");
+        assert_eq!(again(on), (0, 1), "unchanged, {on}");
+    }
+}
+
+/// The plan's analysis is of the image the run writes, so switching Rebuild Z fills again, once. A two-channel source has
+/// it on by itself. Catches a cache key without the setting, and one that misses on every re-plan.
+#[test]
+fn rebuild_z_fills_again_once() {
+    let d = tempfile::tempdir().unwrap();
+    no_blue_png(d.path());
+    flow_png(d.path(), N);
+    let s = engine::session::Session::new().unwrap();
+    let replan = |input: &str, sets: &[&str]| {
+        let p = s
+            .plan_and_keep(
+                req(d.path(), Target::Cs, sets),
+                &Reporter::new(Arc::new(NullSink), "hair-rebuild-z"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        let red = s.cache().analysis(job(&p, input)).unwrap().channels[0].max;
+        (code(red), s.cache().loads())
+    };
+    let (off, on) = ([HAIR_FLOW], [HAIR_FLOW, REBUILD_Z]);
+    let near = |a: u8, v: f64| a.abs_diff(vcode(v)) <= 1;
+    let (red, loads) = replan("x_n.png", &off);
+    assert!(near(red, 0.6), "{red}");
+    let (red, switched) = replan("x_n.png", &on);
+    assert!(near(red, 0.3), "{red}");
+    assert_eq!(switched, loads + 2, "the fill's two");
+    assert_eq!(replan("x_n.png", &on).1, switched, "unchanged");
+
+    std::fs::remove_file(at(d.path(), "x_n.png")).unwrap();
+    let desc = engine::dds::DdsDesc {
+        width: N,
+        height: N,
+        format: Format::Rg8,
+        srgb: false,
+        header: engine::dds::ResolvedHeader::Dx10,
+    };
+    let texels = [vcode(0.6), vcode(0.3)].repeat((N * N) as usize);
+    let bytes = engine::dds::dds_bytes(&desc, &[texels]).unwrap();
+    std::fs::write(at(d.path(), "x_n.dds"), bytes).unwrap();
+    let sets = [HAIR_FLOW, "file:**/x_n.dds.reencode=true"];
+    let first = replan("x_n.dds", &sets);
+    assert_eq!(replan("x_n.dds", &sets), first, "RG8, unchanged");
+}
