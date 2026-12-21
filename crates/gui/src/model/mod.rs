@@ -6664,9 +6664,8 @@ impl AppModel {
         job.is_some_and(|j| fields::packed_lock(j, field).is_some())
     }
 
-    fn type_refused(&self, item: &str, st: Subtype) -> bool {
-        let job = self.item(item).and_then(|i| i.job.as_ref());
-        fields::type_lock(self.type_target(), job, st).is_some()
+    fn type_refused(&self, st: Subtype) -> bool {
+        fields::type_lock(self.type_target(), st).is_some()
     }
 
     /// The target a Texture type is judged by: the document's, which `target` follows only once the plan lands.
@@ -6683,7 +6682,7 @@ impl AppModel {
         }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
-                if self.type_refused(item_key, st) {
+                if self.type_refused(st) {
                     return self.note_refused(item_key, field);
                 }
                 return self.edit_subtype("Change type", item_key, Some(st));
@@ -6805,7 +6804,7 @@ impl AppModel {
     /// that follows shows the texture decided (it may ask something else next). R2: deciding the last row never exports.
     pub fn decide(&mut self, item_key: &str, answer: Answer) {
         if let Answer::Subtype(st) = answer {
-            if self.type_refused(item_key, st) {
+            if self.type_refused(st) {
                 return;
             }
             return self.edit_subtype("Decide", item_key, Some(st));

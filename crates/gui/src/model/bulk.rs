@@ -648,7 +648,7 @@ fn skip_of(
         let no_type = (field == "subtype")
             .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
             .flatten()
-            .and_then(|st| type_lock(target, Some(job), st));
+            .and_then(|st| type_lock(target, st));
         if let Some(why) = no_type {
             return Some(why.into());
         }

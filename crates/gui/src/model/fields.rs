@@ -984,11 +984,11 @@ pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
         .then_some(FLOW_ALPHA_LOCK))
 }
 
-/// Why texture `job` cannot be given type `st`: the target does not have it. The type it already is stays.
-pub fn type_lock(target: Target, job: Option<&ResolvedJob>, st: Subtype) -> Option<&'static str> {
+/// Why no texture can be given type `st`: the target does not have it. One that a rule or an earlier target gave the type
+/// is refused too: an entry of its own would keep it there (Note PP).
+pub fn type_lock(target: Target, st: Subtype) -> Option<&'static str> {
     use engine::policy::{availability, Availability};
-    (job.is_none_or(|j| j.profile.subtype != st)
-        && availability(target, st) != Availability::Available)
+    (availability(target, st) != Availability::Available)
         .then_some("this target does not have the type")
 }
 

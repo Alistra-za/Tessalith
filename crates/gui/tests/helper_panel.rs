@@ -1692,6 +1692,46 @@ fn vanilla_gives_no_other_texture_the_packed_type() {
     assert_eq!(value(&h, "x_n.png", "subtype"), Some(json!("normal")));
 }
 
+/// A rule gives `y_n` the type, which Vanilla cannot replace, so the texture keeps it. An entry of its own would outlive
+/// the rule. Catches the type a texture already has let through the write check.
+#[test]
+fn a_type_the_target_lacks_is_not_written_where_a_rule_gives_it() {
+    use sdc_gui::model::bulk::BulkOp;
+    use sdc_gui::model::Answer;
+    let hair = || json!("hair_normal_flow");
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n\n[[rules]]\nmatch = { glob = \"**/y_n.png\" }\nsubtype = \"hair_normal_flow\"\n";
+    let mut m = support::flat_fixture(d.path(), &["x.png", "x_n.png", "y.png", "y_n.png"], toml);
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    assert_eq!(
+        type_of(&m, "y_n.png"),
+        Some(Subtype::HairNormalFlow),
+        "premise"
+    );
+    let y = || ["y_n.png".to_string()];
+    let mut wrong = vec![];
+    for how in ["a field", "an answer", "bulk", "Copy settings"] {
+        match how {
+            "a field" => m.set_field("y_n.png", "subtype", hair()),
+            "an answer" => m.decide("y_n.png", Answer::Subtype(Subtype::HairNormalFlow)),
+            "bulk" => m.apply_bulk_edit(&y(), "subtype", BulkOp::Set(hair())),
+            _ => m.apply_copy_settings("x_n.png", &y(), &["subtype".to_string()]),
+        }
+        let report = m.bulk.report.take();
+        let own = m.project.as_ref().unwrap().file_value("y_n.png", "subtype");
+        if own.is_some() {
+            wrong.push(how);
+            m.undo();
+            idle(&mut m);
+        } else if ["bulk", "Copy settings"].contains(&how) {
+            let why = "this target does not have the type";
+            assert!(report.is_some_and(|r| r.contains(why)), "{how}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// The engine forces Straight alpha on for the type, so only the reset can take a stale `false` out of the file.
 #[test]
 fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
