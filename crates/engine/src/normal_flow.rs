@@ -19,6 +19,12 @@ fn unit_flow(x: f32, y: f32) -> Option<[f32; 2]> {
     (len >= MIN_FLOW).then(|| [x / len, y / len])
 }
 
+/// A flow's stored codes for a working image: one without direction is the zero vector, whatever its codes, so nothing
+/// that reads the codes (an analysis, `mips::resolve_edges`) sees a difference that means nothing.
+pub(crate) fn working_flow(x: f32, y: f32) -> [f32; 2] {
+    unit_flow(x * 2.0 - 1.0, y * 2.0 - 1.0).map_or(WORKING_NO_DIRECTION, |_| [x, y])
+}
+
 /// The two vectors of an image as unnormalised accumulators: (X, Y, Z, 1) and (X, Y, 0, 1).
 struct Vectors {
     normal: Rgba32F,

@@ -1957,3 +1957,94 @@ fn rebuild_z_fills_again_once() {
     let first = replan("x_n.dds", &sets);
     assert_eq!(replan("x_n.dds", &sets), first, "RG8, unchanged");
 }
+
+/// A float normal of `px` as `x_n.tif`.
+fn float_normal(d: &Path, px: [f32; 3]) {
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_pixel(N, N, Rgb(px)))
+        .save(at(d, "x_n.tif"))
+        .unwrap();
+}
+
+/// Both codes are under the threshold of a direction, so they are the same flow: none. The first columns decide whether
+/// the edges wrap, and a wrapped enlarge to 64 px reaches the last column.
+#[test]
+fn a_flow_without_direction_is_the_same_in_any_code() {
+    const M: u32 = 61;
+    let written = |none: [u8; 2]| {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_pixel(M, M, Rgb([128u8, 128, 255]))
+            .save(at(d.path(), "x_n.png"))
+            .unwrap();
+        ImageBuffer::from_fn(M, M, |x, _| {
+            let [r, g] = match x {
+                0 | 1 => none,
+                60 => [255, 128],
+                _ => [127, 255],
+            };
+            Rgb([r, g, 0])
+        })
+        .save(at(d.path(), "x_flow.png"))
+        .unwrap();
+        let edge = "file:**/x_n.png.mips.edge=auto";
+        let got = convert_n(d.path(), &[HAIR_FLOW, N_RGBA8, edge]);
+        (got[0], std::fs::read(out(d.path(), "x_n.dds")).unwrap())
+    };
+    let (a, b) = (written([126, 128]), written([128, 128]));
+    assert_eq!(a.0, b.0, "the first texel");
+    assert!(a.1 == b.1, "the files differ");
+}
+
+/// A broken sample is replaced as Preprocess does, before the arithmetic: NaN red is X = -1, so (NaN, 0.5, 1) is the unit
+/// vector of (-1, 0, 1), and a flow of (NaN, 0.5) points along -X. Only the samples read are counted, also on a cached
+/// plan.
+#[test]
+fn broken_samples_are_replaced_before_the_packing() {
+    use engine::codes::Code::InNonfinite;
+    let texels = u64::from(N * N);
+    let broken_flow = |d: &Path| {
+        let px = Rgb([f32::NAN, 0.5, f32::NAN]);
+        image::DynamicImage::ImageRgb32F(ImageBuffer::from_pixel(N, N, px))
+            .save(at(d, "x_flow.tif"))
+            .unwrap();
+    };
+    let x = -std::f64::consts::FRAC_1_SQRT_2;
+    for (normal, flow_broken, want, samples) in [
+        ([f32::NAN, 0.5, 1.0], false, [vcode(x), 128], texels),
+        ([0.5, 0.5, 1.0], true, [128, 128], texels),
+        ([f32::NAN, 0.5, 1.0], true, [vcode(x), 128], 2 * texels),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        float_normal(d.path(), normal);
+        if flow_broken {
+            broken_flow(d.path());
+        } else {
+            flow_png(d.path(), N);
+        }
+        let s = engine::session::Session::new().unwrap();
+        let mut loads = vec![];
+        for _ in 0..2 {
+            let p = s
+                .plan_and_keep(
+                    req(d.path(), Target::Cs, &[HAIR_FLOW, N_RGBA8]),
+                    &Reporter::new(Arc::new(NullSink), "hair-broken"),
+                    &CancelToken::default(),
+                )
+                .unwrap();
+            let j = job(&p, "x_n.tif");
+            let w = codes_of(j, InNonfinite);
+            assert_eq!(w.len(), 1, "{:#?}", j.warnings);
+            assert_eq!(w[0].data["samples"], samples);
+            loads.push(s.cache().loads());
+        }
+        assert_eq!(loads[0], loads[1], "the second plan is cached");
+        for p in convert_n(d.path(), &[HAIR_FLOW, N_RGBA8]) {
+            assert!(
+                p[0].abs_diff(want[0]) <= 1 && p[1].abs_diff(want[1]) <= 1,
+                "{p:?}, want {want:?}"
+            );
+            if flow_broken {
+                assert!(p[2] == 0 && p[3].abs_diff(128) <= 1, "{p:?}");
+            }
+        }
+    }
+}

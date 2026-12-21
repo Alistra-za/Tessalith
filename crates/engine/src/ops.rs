@@ -163,7 +163,7 @@ fn swizzle(px: [f32; 4], s: &str) -> [f32; 4] {
 /// replaced. NaN and -inf become 0 (for vector channels that decodes to -1, the most negative
 /// component), +inf becomes 65504 in the two half-float domains and 1 otherwise. Alpha: NaN and -inf become 0,
 /// +inf becomes 1. A dropped alpha channel (`remove`) is not touched or counted.
-fn sanitize_non_finite(img: &mut Rgba32F, hdr: bool, alpha_present: bool) -> u64 {
+pub(crate) fn sanitize_non_finite(img: &mut Rgba32F, hdr: bool, alpha_present: bool) -> u64 {
     let mut replaced = 0;
     for px in &mut img.px {
         for (c, v) in px.iter_mut().enumerate() {

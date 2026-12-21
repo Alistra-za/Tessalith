@@ -265,13 +265,14 @@ impl FillJob {
 
 /// Writes the helper's channel into `img`'s alpha (Note DY), or packs a hair flow into its blue and alpha (Note PP, see
 /// [`pack_flow`]): the plan analyses and the run encodes the same filled image (Note M6). `info` keeps the target's bit
-/// depth and float-ness (Ruling 10).
+/// depth and float-ness (Ruling 10). Returns how many broken samples (NaN or infinite) the packing replaced; an alpha fill
+/// leaves them to Preprocess.
 pub fn apply_fill(
     img: &mut crate::image::Rgba32F,
     info: &mut crate::image::SourceInfo,
     f: &FillJob,
     p: &crate::config::Profile,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // An EXR flow's alpha is no opacity, so its codes are never divided by it (Note PP).
     let flow = f.two_channel();
     let (mut src, _) =
@@ -286,15 +287,15 @@ pub fn apply_fill(
             f.source.path.display()
         ));
     };
-    // Note NS17: both images grow with the edges the target resolves, so the plan and the run agree.
-    let edges = crate::mips::resolve_edges(img, p);
     if flow {
         let has_blue = info.channels >= 3 && !p.channels.reconstruct_z;
-        pack_flow(img, src, has_blue, to, edges);
+        let replaced = pack_flow(img, src, has_blue, to, p);
         info.has_alpha = true;
         info.channels = 4;
-        return Ok(());
+        return Ok(replaced);
     }
+    // Note NS17: both images grow with the edges the target resolves, so the plan and the run agree.
+    let edges = crate::mips::resolve_edges(img, p);
     if sized != to {
         src = crate::resize::enlarge(&src, to, false, edges);
     }
@@ -312,20 +313,22 @@ pub fn apply_fill(
     }
     info.has_alpha = true;
     info.channels = 4;
-    Ok(())
+    Ok(0)
 }
 
 /// Note PP: `img` becomes a working image of `Domain::NormalFlow` at size `to`: the X and Y of its normal in RG, `flow`'s
 /// R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an image
 /// without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y. Each is enlarged as the
-/// vector it is.
+/// vector it is, with the edges the normal's X and Y resolve. Returns the count of broken samples it replaced, among those
+/// it reads: they are replaced as Preprocess does, but before the arithmetic here.
 fn pack_flow(
     img: &mut crate::image::Rgba32F,
     mut flow: crate::image::Rgba32F,
     has_blue: bool,
     to: (u32, u32),
-    edges: (crate::filter::AxisEdge, crate::filter::AxisEdge),
-) {
+    p: &crate::config::Profile,
+) -> u64 {
+    let mut replaced = crate::ops::sanitize_non_finite(img, false, false);
     for px in &mut img.px {
         if has_blue {
             let mut n = px.map(|c| c * 2.0 - 1.0);
@@ -338,8 +341,14 @@ fn pack_flow(
         px[2..].fill(0.5);
     }
     for px in &mut flow.px {
-        *px = [0.5, 0.5, px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0)];
+        *px = [0.5, 0.5, px[0], px[1]];
     }
+    replaced += crate::ops::sanitize_non_finite(&mut flow, false, true);
+    for px in &mut flow.px {
+        let [x, y] = [px[2], px[3]].map(|c| c.clamp(0.0, 1.0));
+        px[2..].copy_from_slice(&crate::normal_flow::working_flow(x, y));
+    }
+    let edges = crate::mips::resolve_edges(img, p);
     for i in [&mut *img, &mut flow] {
         if (i.width, i.height) != to {
             *i = crate::normal_flow::enlarge(i, to, edges);
@@ -348,6 +357,7 @@ fn pack_flow(
     for (o, q) in img.px.iter_mut().zip(&flow.px) {
         o[2..].copy_from_slice(&q[2..]);
     }
+    replaced
 }
 
 /// `helper.fills`'s value: a list of target ids.

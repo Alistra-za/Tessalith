@@ -3963,11 +3963,14 @@ impl Engine {
                             let (mut img, mut info) =
                                 crate::load::load_image_as(&c.target, straight)
                                     .map_err(PlanFailure::Load)?;
-                            crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
-                                .map_err(PlanFailure::Pack)?;
+                            let replaced =
+                                crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
+                                    .map_err(PlanFailure::Pack)?;
                             cache.count_loads(2);
                             stage.set(Stage::Analyse);
                             let mut a = analyse_with(&img, &info, hints);
+                            // For IN-NONFINITE, which adds up the channels: the packed image has none left (Note PP).
+                            a.nonfinite[0] += replaced;
                             if let Some(&dxgi) = load_meta.get(&c.target) {
                                 // 0 marks a legacy layout whose missing channels the loader made up; this alpha is real.
                                 a.dds_dxgi = dxgi.filter(|&d| d != 0);
