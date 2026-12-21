@@ -1398,6 +1398,22 @@ impl ProjectDoc {
         }
     }
 
+    /// Clear every field of `key`'s entry but `keep`. Those stay as written in the table that holds them: written back
+    /// after the entry is gone, they would land in another table that names the file (its stem's).
+    pub(crate) fn reset_file_entry(&mut self, key: &str, keep: &[&str]) {
+        let Some(table) = self.file_table_key(key) else {
+            return;
+        };
+        if keep.iter().all(|f| self.file_value(&table, f).is_none()) {
+            return self.remove_file_entry(&table);
+        }
+        for (f, v) in self.entry_fields(&table) {
+            if !keep.contains(&f.as_str()) {
+                self.clear_exact_file_value(&table, &f, &v);
+            }
+        }
+    }
+
     /// `[export]` (Track A, TA9), the default when absent or unparsable. Cached by `rev`.
     pub fn export_config(&self) -> ExportConfig {
         self.with_export_config(|c| {

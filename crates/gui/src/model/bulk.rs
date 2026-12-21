@@ -1899,18 +1899,9 @@ impl AppModel {
                 }
                 let k = (*k).clone();
                 m.edit("Reset all settings", move |p| {
-                    let allow = p.allow(&k);
-                    let kept: Vec<_> = FLOW_FIELDS
-                        .into_iter()
-                        .chain([GUARD_A_ALIAS])
-                        .filter(|_| packed)
-                        .filter_map(|f| Some((f, p.file_value(&k, f)?)))
-                        .collect();
-                    p.remove_file_entry(&k);
-                    p.set_allow(&k, &allow);
-                    for (f, v) in &kept {
-                        p.set_file_value(&k, f, v);
-                    }
+                    let flow = FLOW_FIELDS.into_iter().chain([GUARD_A_ALIAS]);
+                    let keep: Vec<&str> = flow.filter(|_| packed).chain(["allow"]).collect();
+                    p.reset_file_entry(&k, &keep);
                 });
             }
         });

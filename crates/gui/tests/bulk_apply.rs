@@ -1788,6 +1788,50 @@ fn edits_leave_a_packed_normals_own_type_and_alpha_alone() {
     assert_eq!(file(&m, x, "encoder.effort"), None, "Reset all");
 }
 
+/// Two tables name one normal and the engine lets the stem's win, so what Reset all keeps stays in the table that holds
+/// it, byte for byte. Catches a kept value written back through the lookup, which finds the stem once the first table is
+/// gone, and an `allow` cleared there. `y_n` has no flow and keeps its `allow` alone.
+#[test]
+fn reset_all_keeps_what_it_keeps_in_its_own_table() {
+    let mut wrong = vec![];
+    for (k, first, stem, policy, allow) in [
+        ("x_n.png", "X_n.png", "x_n", true, true),
+        ("x_n.png", "X_n.png", "x_n", true, false),
+        ("y_n.png", "Y_n.png", "y_n", false, true),
+    ] {
+        let policy = if policy {
+            "alpha.policy = \"remove\" # mine\n"
+        } else {
+            ""
+        };
+        let allow = if allow {
+            "allow = [ \"DIM-SMALL\" ]\n"
+        } else {
+            ""
+        };
+        let own = format!(
+            "\n[files.\"{first}\"]\n{policy}encoder.effort = \"fast\"\n{allow}\n[files.{stem}]\nalpha.policy = \"data\"\nallow = [\"TAG-UNORM-PBR\"]\n"
+        );
+        let d = tempfile::tempdir().unwrap();
+        let mut m = hair(d.path(), &own);
+        let doc = |m: &AppModel| m.project.as_ref().unwrap().text();
+        let (before, steps) = (doc(&m), m.history.undo.len());
+        m.reset_all_settings(&strings(&[k]));
+        idle_long(&mut m);
+        // The fixture gives `y_n` its type.
+        let want = before
+            .replace("encoder.effort = \"fast\"\n", "")
+            .replace("subtype = \"normal\"\n\n[files.y_n]", "\n[files.y_n]");
+        if doc(&m) != want {
+            wrong.push((want, doc(&m)));
+        }
+        assert_eq!(m.history.undo.len(), steps + 1, "one step");
+        m.undo();
+        assert_eq!(doc(&m), before);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A type picked by hand has no flow file behind it: a value its entry should not hold can still be cleared.
 #[test]
 fn a_hand_picked_flow_types_stale_alpha_settings_clear() {
