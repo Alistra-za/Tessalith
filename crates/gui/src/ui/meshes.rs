@@ -832,6 +832,8 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
                         Some((q, p)) if p + 1 == pass => (q, false),
                         _ => (String::new(), true),
                     };
+                    // `changed()` is also set by a Backspace in an empty box, so the text itself is compared.
+                    let before = egui::util::hash(&q);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut q)
                             .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -857,7 +859,7 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
                         .max_height((room - 4.0).max(row_h))
                         .auto_shrink([false, true]);
                     // A changed filter starts the list at its first hit (Note IY5).
-                    if r.changed() {
+                    if r.changed() && egui::util::hash(&q) != before {
                         list = list.vertical_scroll_offset(0.0);
                     }
                     list.show_rows(ui, row_h, hits.len() + 1, |ui, range| {
