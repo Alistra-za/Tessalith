@@ -74,18 +74,20 @@ It describes the `foo_n.dds` on disk after the export, also when you cancelled o
 | Ordinary, with a separate `foo_flow.dds` | `{"flow_map": "textures\\hair\\foo_flow.dds"}` |
 | Ordinary, without a flow, where Tessalith wrote a JSON before | `{"normal_flow": false}` |
 
+- **Tessalith must have exported the DDS files, and nothing may have changed them since.** A normal it didn't write gets no JSON. A `foo_flow.dds` you kept or replaced isn't named: the normal is then treated as one without a flow.
 - **`flow_map` replaces the mesh's slot 7 texture** and turns on Back Lighting, so hair with a back light map there loses it.
 - **The flow's path must be plain ASCII.** Otherwise the JSON doesn't name it, and **Export details** says so.
 - **You removed the flow?** Delete the old `foo_flow.dds` too: with `false`, PGPatcher still matches it by name. <!-- D:PP11 -->
+- **You moved or renamed the export folder?** Delete the old `foo_n.json` before you export without the flow. Tessalith recorded the file under the old folder, so it leaves the JSON as it is and `true` can stay beside an ordinary normal. <!-- D:PP10 -->
 - **`false` doesn't remove a flow marker** the mesh's author set.
 - **`sdc.exe` packs the flow but writes no JSON** ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
 
 ### What changes in the panels
 
-- **Hair flow** is in the role list only in a `cs` set with the **Hair** shader. It has no **Read from** and no **Invert**, because it fills two channels. <!-- D:PP4 -->
+- **Hair flow** is in the role list only in a `cs` set with the **Hair** shader, or on a file that already has the role. It has no **Read from** and no **Invert**, because it fills two channels. <!-- D:PP4 -->
 - On the packed `_n`, **Texture type**, **Alpha**, **Straight alpha** and Channel guard **A** are off, with "Set by foo_flow.png, packed into this texture." on hover. Your own values apply again when you untick. **Normal handling** and **Normal base level** are fixed. <!-- D:PP6,PP7 -->
 - A specular mask in the `_n`'s alpha is replaced (`PACK-ALPHA-REPLACED`), and no other helper can fill that alpha.
-- The set preview shows only the normal. <!-- D:PP8 -->
+- The set preview shows only the normal. A DDS you keep shows as stored. <!-- D:PP8 -->
 - **Your `_n` already holds a flow?** Leave **Helper** off and set its type to **Hair normal + flow**.
 
 ## Helper textures
@@ -137,7 +139,7 @@ Every control writes the helper file's own `[files]` entry in `sdc.toml` as one 
 | GUI control | Key | Effect |
 |---|---|---|
 | **Role** | `helper.role` | What the file is. Unticking **Helper** (`"none"`) makes it an ordinary texture again. Any other role makes it a helper even when its name says otherwise. Picking the guessed role also writes it, so it counts as set by hand. **Reset** goes back to the name's guess. |
-| **Fills** and **Add target** | `helper.fills` | One line per channel the helper fills, each with a **✕**. **Add target** lists what the engine would accept in this set. Once you edit the list it is yours; removing the last target reads "not used: no targets chosen". **Reset** returns to the suggestion. |
+| **Fills** and **Add target** | `helper.fills` | One line per channel the helper fills, each with a **✕**. **Add target** lists what the engine would accept in this set. Once you edit the list it is yours; removing the last target reads "not used: no targets chosen". **Reset** returns to the suggestion. So does a **Role** change to or from **Hair flow**, unless the list stands in a `[files]` entry that another file shares: that list stays, and the helper reads "not used: no targets chosen". <!-- D:PP7 --> |
 | **Read from** | `helper.read` | `r`, `g`, `b`, `a` or `luma` (Rec. 709). **Auto (R)** removes the key. For a mask stored in another channel. |
 | **Invert** | `helper.invert` | One minus the value. In a packed channel it flips on top of the recipe's own conversion. |
 

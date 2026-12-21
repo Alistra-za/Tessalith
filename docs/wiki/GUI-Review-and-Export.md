@@ -4,7 +4,7 @@ For mod authors exporting a project or a few sets, Review shows which files Tess
 
 ## The Export button
 
-Click **Review n files…** in the header to review the whole project. Pending NIF edits appear beside the file count. **Export** in the **Ctrl+K** palette does what the header button says, even with Review open for one set or group. <!-- D:JY2 -->
+Click **Review n files…** in the header to review the whole project. Pending NIF edits appear beside the file count. **Export** in the **Ctrl+K** palette does what the header button says, even with Review open for one set or group. If the header says **Export n files now**, the palette starts the whole-project export immediately. <!-- D:JY2 -->
 
 To skip Review on a clean export, tick **Export without review next time** beside **Close** in Review. Clear **Export without review** in **Settings…** to bring Review back. Both controls need an open, writable project that has finished opening. <!-- D:JY3 --> The choice belongs to this project and starts off. It saves at once if the project document is clean, or with your next **Save** if you have edits. <!-- D:JY1 -->
 
@@ -55,7 +55,7 @@ These entries are greyed while an export runs, and **Export set** is greyed on a
 
 Review opens in the bottom panel. Even with **Export without review** on, blockers, undecided textures, counted problems, writable NIF edits or an applicable **Also export** tick bring you here. Checks, Notes, queued fixes and marked warnings don't prevent a clean export. <!-- D:JY2 -->
 
-You can edit the project with Review open and its lists update. Only a click on **Export** writes: deciding the last texture doesn't, and neither does Enter. **Close** leaves. <!-- D:CA19 -->
+You can edit the project with Review open and its lists update. A click on **Export** writes: deciding the last texture doesn't, and neither does Enter. **Close** leaves. <!-- D:CA19 -->
 
 ![The Review tab.](../img/gui/GUI-Review-and-Export/review-tab.png)
 
