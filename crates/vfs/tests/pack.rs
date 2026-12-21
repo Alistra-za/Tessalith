@@ -2947,7 +2947,7 @@ fn pack_bytes_are_pinned_for_mixed_sizes() {
 
 #[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study's Q1 textures and ba2_q1.csv)"]
-fn q1_frames_match_ba2() {
+fn q1_frames_have_packs_layout() {
     let Ok(root) = std::env::var("SDC_RDO_RESEARCH") else {
         eprintln!("skipped: SDC_RDO_RESEARCH is not set");
         return;
@@ -2975,48 +2975,137 @@ fn q1_frames_match_ba2() {
     let mut lines = text.lines();
     let head: Vec<&str> = lines.next().unwrap().split(',').collect();
     let col = |n: &str| head.iter().position(|h| *h == n).unwrap();
-    let (ci, cs) = (col("entry"), col("stored"));
-    let mut want: BTreeMap<String, usize> = lines
+    let ci = col("entry");
+    let mut want: std::collections::BTreeSet<String> = lines
         .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            let f: Vec<&str> = l.split(',').collect();
-            (f[ci].replace('\\', "/"), f[cs].parse().unwrap())
-        })
+        .map(|l| l.split(',').nth(ci).unwrap().replace('\\', "/"))
         .collect();
-    let total = want.len();
-    assert_eq!(total, 12);
+    assert_eq!(want.len(), 12);
     let archive = fx.dest.join(T0);
     let bsa = Bsa::open(&archive).unwrap();
     let frames = stored_frames(&archive);
     let inputs = input_files(&fx);
-    // ba2 writes linked frames, so only an entry Pack keeps on the existing compressor (decoded 256 KiB or less) can
-    // match ba2's stored size; a larger one is checked for its independent descriptor and an exact round trip.
-    let (mut sized, mut indep) = (0, 0);
+    // Frame layout only: sizes are not compared with ba2's, which differ at level 10 with favorDecSpeed (Note PO).
     for e in &bsa.entries {
-        // Each csv row is matched once.
-        let w = want
-            .remove(&e.norm)
-            .unwrap_or_else(|| panic!("{} not in the csv, or seen twice", e.norm));
+        assert!(
+            want.remove(&e.norm),
+            "{} not in the csv, or seen twice",
+            e.norm
+        );
         let (orig, f) = &frames[&e.norm];
         let source = &inputs[&e.norm];
-        // The header's length is the source's, and the source's length picks the check.
         assert_eq!(*orig as usize, source.len(), "{}", e.norm);
-        if source.len() > 262_144 {
-            assert!(independent(f), "{}: FLG {:#04x}", e.norm, f[4]);
-            assert_eq!(f[5], 0x40, "{}", e.norm);
-            assert_eq!(&bsa.read(e).unwrap(), source, "{}", e.norm);
-            indep += 1;
-        } else {
-            eprintln!("{}: ours {}, ba2 {w}", e.norm, f.len());
-            assert_eq!(f.len(), w, "{}", e.norm);
-            sized += 1;
-        }
+        // Every Q1 texture is over 256 KiB, so each frame has independent 64 KiB blocks.
+        assert!(source.len() > 262_144, "{}", e.norm);
+        assert_eq!(f[4..6], [0x60, 0x40], "{}: FLG and BD", e.norm);
+        assert_eq!(f[f.len() - 4..], [0, 0, 0, 0], "{}: end mark", e.norm);
+        assert_eq!(&bsa.read(e).unwrap(), source, "{}", e.norm);
     }
-    eprintln!(
-        "{indep} independent descriptors and byte-exact round trips, {sized} size comparisons"
-    );
     assert!(want.is_empty(), "csv rows with no entry: {want:?}");
     assert_eq!(bsa.entries.len(), 12);
-    // Every Q1 texture is over 256 KiB.
-    assert_eq!((indep, sized), (12, 0));
+    eprintln!("12 independent descriptors and byte-exact round trips");
+}
+
+/// Literal runs and 19- to 40-byte copies of earlier bytes: liblz4 level 9 and level 10 with favorDecSpeed store
+/// these differently.
+fn copies(n: usize, seed: u64) -> Vec<u8> {
+    let mut v = noise(512, seed);
+    let mut s = seed | 1;
+    let mut next = |m: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) % m
+    };
+    while v.len() < n {
+        for _ in 0..1 + next(8) {
+            v.push(next(256) as u8);
+        }
+        let len = 19 + next(22) as usize;
+        let from = next((v.len() - len) as u64) as usize;
+        for i in 0..len {
+            v.push(v[from + i]);
+        }
+    }
+    v.truncate(n);
+    v
+}
+
+/// `X - Textures.bsa` as Pack 3.6.0 (liblz4 level 9) wrote it for `textures\a\a.dds` = `copies(3000, 21)`.
+const PACK_3_6_ARCHIVE: &str = "\
+    4253410069000000240000000701000001000000010000000b0000000600000002000000615c0a74ec22fe2601000000\
+    0000000042000000000000000b74657874757265735c6100e1800161c5a9db8dba0400005e000000612e646473001074\
+    657874757265735c615c612e646473b80b000004224d1860408296040000fffff7a25b066ab4bca16995ff1ab7f6cfa5\
+    e12a8f6ddd5429a406b4de39233f93b0dd0980cca80b88257d493b2e6a908d6ca47f95e32cef311d4e95edda633ae447\
+    c20e9d088638519e6cb40fea797efe00c1abb63ad3f8d331810609e8a8c42121129458b3ab86b21539259b6a177eaf25\
+    545327202c443c9912ddd3210f84cb1c003ac7447b9578b7bd34c00c989baca46ab454629d31d8839e1d3d6196fc38db\
+    242718efe026828a05d72f422a5f296bd048bef73d40cf342f34c3c2b13a1e6f55b20b13fb7cc0e08625811ba503cf93\
+    9c675f5b2afd75165d19d0068d7ed9a094f9fb591c98c10fa34e96fc2956b1a42ce23c871107b8f96a1b4ac10d6d9b45\
+    0c4f2e55d23677176bd3f7d560c150b718fcc86bf805f10eb76da0acd07932d54c6d42f2182c04b693a99d4c0f0188ed\
+    93d24e64d03be9dec7cf7293d20b0eeedaea076700d7357b4e657391b1c6f87084c32844272d130c6752f0bcc99b36f7\
+    2d32dd7db50019d4c4082ad6043c461b885c04ac8403674a1f54cb87bee6137fd4c291e6087b9513b1616ca9cd59a725\
+    d9f90617341b70b76ab4b6098a77b0d478d98814c0f9566e0488b7bdc87d4361d7e72e7ef7feb2cd317a8b330646690f\
+    17ec726a92b7097536099d9d13122f776e73c49aeb4281f4053b8d04ca6cc5e45fe1aad656bdc8ef5bf49f6573b80bfb\
+    86cb298c3aebcffddd58237a8c7f3c1f370036cc22898201063fcf59455d01051f2333000e7f4c3eaeae29caeea40001\
+    5f37b22b523cf200078fa02c8389a66f7e10a5000b6ffa43bc07710abd00154f347838a04900032ff914f401007f454d\
+    130f74c6a9a3000d1f8edb020a8fce8203708c0fddfd5a03118f855aca9c136f98d54803021f802d030d5f2661354b21\
+    ca010a5f19b66e5a799d00151fd8b301014fd640f4831e04105f0f600088431e03096f1defa4e84e058101137f405a80\
+    7eb5beaf1e00013f82fad33a00038f9481360e71f102ec2d010a2f8e9f2e04157f967266ffaedc93ec00122fb3b64600\
+    123f93691dac00156fd2edb9b11fb6ce00136fcbbc2a0339082a040f6fc31ddf3adb54c103076f10b739176918fd040d\
+    7fefae6450e663181f00082f15d9e4010c4f27925306ef00026f19e0c6f483428f03137ff61866acfac01b0a01032f59\
+    d1f502064fa8f65cfec702036fafd948c61384b806077f9073678e09786d1c04062f038d0f01051f6a96010a7fa03879\
+    ba46361dba000f6f99574a66a706a100152f43554403007fbf89941b41aea8c100057f428ed67130316406080f8f3212\
+    d960b281c3ebed01101f853d01066f556ca1ed195e8b00076f7afa3cf0cf2ea307032f6a131001098fa1134eccb42e2f\
+    2b24000a6f50376636abc81702143f63f1e91009095fcfa85a9be82908146f1a30457223e172070b3f3ba6b54305012f\
+    e5bff4050d4fe349abead108087fe3215d8916b6bc08050f3ff8b9428f04025ff8bcaee6938708058fe8ea56d45a6b41\
+    9278090e3f9bbbfec100127f98060999e6f5db0d04054fb499c42331030b8fdedf0bb5d98f437b430a024fdfa1ce0b79\
+    04002fa5c4a503078f7af7a6a889629c2868050b5f898d2f84f30a0a0c8f74f01bf9a149b0dca60708283a80d40550b2\
+    cd317a8b00000000";
+
+#[test]
+fn an_archive_from_3_6_is_replaced_and_an_edited_one_is_kept() {
+    // Note PO: ownership is the recorded SHA-256 and size, so a 3.6 archive stays Pack's under the level 10 compressor.
+    let input = copies(3000, 21);
+    let old = hex::decode(PACK_3_6_ARCHIVE).unwrap();
+    for edited in [false, true] {
+        let fx = Fx::new();
+        fx.add(r"textures\a\a.dds", &input);
+        run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+        let new = fx.read(T0);
+        assert_ne!(new, old, "level 10 stores other bytes than 3.6");
+        // The state a 3.6 Pack left: its archive, recorded by hash and size.
+        let mut rec = fx.record();
+        let entry = rec["files"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["file"] == T0)
+            .unwrap();
+        entry["accepted"] = serde_json::json!([{"sha256": sha(&old), "size": old.len()}]);
+        std::fs::write(fx.record_path(), serde_json::to_vec_pretty(&rec).unwrap()).unwrap();
+        std::fs::write(fx.dest.join(T0), &old).unwrap();
+        assert_eq!(
+            contents(&fx.dest.join(T0)),
+            input_files(&fx),
+            "the 3.6 archive"
+        );
+        if edited {
+            let mut bytes = old.clone();
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xFF;
+            std::fs::write(fx.dest.join(T0), &bytes).unwrap();
+            let before = listing(&fx.dest);
+            let rec = std::fs::read(fx.record_path()).unwrap();
+            match run(&fx.opts(DEFAULT_MAX_SIZE)) {
+                Err(PackError::Foreign(p)) => assert!(p.ends_with(T0), "{}", p.display()),
+                other => panic!("want Foreign, got {other:?}"),
+            }
+            assert_eq!(listing(&fx.dest), before);
+            assert_eq!(std::fs::read(fx.record_path()).unwrap(), rec);
+        } else {
+            run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
+            assert_eq!(fx.read(T0), new);
+            assert_eq!(accepted(&fx.record(), T0), [(sha(&new), new.len() as u64)]);
+        }
+    }
 }
