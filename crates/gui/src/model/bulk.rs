@@ -817,6 +817,15 @@ pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
     }
 }
 
+/// The target `skip_of` judges a write of `field` by. The other fields' choices come from the landed jobs.
+fn judged_by(m: &AppModel, field: &str) -> Target {
+    if field == "subtype" {
+        m.type_target()
+    } else {
+        m.target
+    }
+}
+
 /// F3a D5: what a bulk edit of `field` does to each of `keys`, in order. Pure: the apply writes exactly this.
 pub fn plan_bulk_edit(
     m: &AppModel,
@@ -825,6 +834,7 @@ pub fn plan_bulk_edit(
     op: &BulkOp,
 ) -> Vec<(String, Change)> {
     let locked = locked_items(m);
+    let target = judged_by(m, field);
     keys.iter()
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
@@ -835,7 +845,7 @@ pub fn plan_bulk_edit(
                 field,
                 Some(op),
                 locked.get(k).map(String::as_str),
-                m.target,
+                target,
                 facts_of(m, k),
             )
             .map_or(Change::Write, Change::Skip);
@@ -1713,7 +1723,7 @@ impl AppModel {
                         f,
                         Some(&op),
                         None,
-                        self.target,
+                        judged_by(self, f),
                         facts,
                     ) {
                         None => {

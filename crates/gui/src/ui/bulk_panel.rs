@@ -267,6 +267,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                     })
                     .flatten();
                 let job = reader.unwrap_or(&job);
+                let target = if r.field == "subtype" {
+                    model.type_target()
+                } else {
+                    target
+                };
                 let hover = |rung: &str| {
                     EFFORT_RUNGS
                         .iter()

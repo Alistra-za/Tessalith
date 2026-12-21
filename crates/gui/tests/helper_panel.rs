@@ -5,7 +5,7 @@ use eframe::egui;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use engine::config::Subtype;
+use engine::config::{Subtype, Target};
 use sdc_gui::model::items::ItemKind;
 use sdc_gui::model::AppModel;
 use serde_json::{json, Value};
@@ -1556,6 +1556,88 @@ fn the_bulk_type_list_leaves_out_what_the_target_lacks() {
     h.run();
     assert!(h.query_all_by_label("Normal map").count() >= 1, "open");
     assert_eq!(entries(&h), closed, "not in the list");
+}
+
+/// `hand_typed` with `from` landed and `to` in the document, its plan still out: nothing here polls the model.
+fn between_targets(dir: &Path, from: Target, to: Target) -> AppModel {
+    let mut m = hand_typed(dir);
+    m.set_target(from);
+    idle(&mut m);
+    m.set_target(to);
+    m
+}
+
+/// The plan of a changed target can take seconds, and the bulk row and Copy settings work meanwhile. Catches the landed
+/// plan's target in the planner, the copy's second look at a skipped field, or the writer.
+#[test]
+fn a_type_is_judged_by_the_documents_target_while_its_plan_runs() {
+    use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change};
+    use sdc_gui::model::Answer;
+    const WHY: &str = "this target does not have the type";
+    let hair = || json!("hair_normal_flow");
+    let y = || ["y_n.png".to_string()];
+    let own = |m: &AppModel| m.project.as_ref().unwrap().file_value("y_n.png", "subtype");
+    let mut wrong = vec![];
+    for (from, to) in [(Target::Cs, Target::Vanilla), (Target::Vanilla, Target::Cs)] {
+        let has = to == Target::Cs;
+        for how in ["a field", "an answer", "bulk", "Copy settings"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = between_targets(d.path(), from, to);
+            assert!(m.target == from && m.plan_wait(), "premise: {to:?} is out");
+            let before = own(&m);
+            assert_ne!(before, Some(hair()), "premise");
+            let planned = plan_bulk_edit(&m, &y(), "subtype", &BulkOp::Set(hair()));
+            match how {
+                "a field" => m.set_field("y_n.png", "subtype", hair()),
+                "an answer" => m.decide("y_n.png", Answer::Subtype(Subtype::HairNormalFlow)),
+                "bulk" => m.apply_bulk_edit(&y(), "subtype", BulkOp::Set(hair())),
+                _ => m.apply_copy_settings("x_n.png", &y(), &["subtype".to_string()]),
+            }
+            let want = if has { Some(hair()) } else { before };
+            let skip = Change::Skip(WHY.into());
+            let report = m.bulk.report.take();
+            let told = !["bulk", "Copy settings"].contains(&how)
+                || report.is_some_and(|r| r.contains(WHY) != has);
+            if own(&m) != want || (planned[0].1 == skip) == has || !told {
+                wrong.push((to, how));
+            }
+            idle(&mut m);
+            assert_eq!(m.target, to);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The bulk row stays live during that plan, so its list offers what the writer takes.
+#[test]
+fn the_bulk_type_list_follows_the_documents_target_while_its_plan_runs() {
+    let mut wrong = vec![];
+    for (from, to) in [(Target::Cs, Target::Vanilla), (Target::Vanilla, Target::Cs)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app(between_targets(d.path(), from, from), "y_n.png");
+        h.state_mut().click_item("x_n.png", true, false);
+        h.run();
+        h.state_mut().set_target(to);
+        h.run_steps(4);
+        let entries = |h: &H| {
+            h.query_all_by_role_and_label(Role::Button, FLOW_TYPE)
+                .count()
+        };
+        let closed = entries(&h);
+        let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre");
+        h.query_all_by_label("Texture type")
+            .find(|n| c.contains(n.rect().center()))
+            .expect("the row")
+            .click();
+        h.run_steps(4);
+        assert!(h.query_all_by_label("Normal map").count() >= 1, "open");
+        assert_eq!(h.state().target, from, "premise: {to:?} is out");
+        if (entries(&h) > closed) != (to == Target::Cs) {
+            wrong.push(to);
+        }
+        idle(h.state_mut());
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// What is there already stays shown and can be corrected.

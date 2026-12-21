@@ -6666,7 +6666,15 @@ impl AppModel {
 
     fn type_refused(&self, item: &str, st: Subtype) -> bool {
         let job = self.item(item).and_then(|i| i.job.as_ref());
-        fields::type_lock(self.target, job, st).is_some()
+        fields::type_lock(self.type_target(), job, st).is_some()
+    }
+
+    /// The target a Texture type is judged by: the document's, which `target` follows only once the plan lands.
+    // shortcut: a document that names no target (a Mode change undone, a preset that brings its own) is judged by the
+    // landed one until its plan lands; resolve it as the engine does if a refused or misplaced type is reported there.
+    pub(crate) fn type_target(&self) -> Target {
+        let own = self.project.as_ref().and_then(ProjectDoc::target);
+        own.unwrap_or(self.target)
     }
 
     pub fn set_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
