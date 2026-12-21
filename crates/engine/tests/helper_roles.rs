@@ -556,12 +556,12 @@ fn parse_set_helper_fields() {
 #[test]
 fn role_and_target_ids_round_trip() {
     let roles = HelperRole::all();
-    assert_eq!(roles.len(), 1 + 13);
+    assert_eq!(roles.len(), 1 + 14);
     for r in roles {
         assert_eq!(HelperRole::parse(&r.id()), Some(r), "{}", r.id());
     }
     let targets = FillTarget::all();
-    assert_eq!(targets.len(), 5 + 4 + 4 + 4 + 1);
+    assert_eq!(targets.len(), 5 + 1 + 4 + 4 + 4 + 1);
     for t in targets {
         assert_eq!(FillTarget::parse(&t.id()), Some(t), "{}", t.id());
     }

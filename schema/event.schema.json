@@ -498,6 +498,7 @@
         "PACK-SOURCE-RESIZED",
         "FILL-COLOUR-UPSCALED",
         "PACK-SIZE-MISMATCH",
+        "PACK-ALPHA-REPLACED",
         "PACK-CONFLICT",
         "PACK-UNUSED-INPUT",
         "PACK-RECIPE-CONFLICT",
@@ -977,7 +978,7 @@
       "type": "string"
     },
     "FillJob": {
-      "description": "How a helper fills its target's alpha (Note DY): the source, the channel read (`None` = R, Ruling 9), whether it\nis inverted, and whether it was hand-set (assigned replaces any alpha; suggested fills only an empty one).",
+      "description": "How a helper fills its target's alpha (Note DY): the source, the channel read (`None` = R, Ruling 9), whether it\nis inverted, and whether it was hand-set (assigned replaces any alpha; suggested fills only an empty one). A hair\nflow fills two channels ([`FillJob::two_channel`]) and has neither read nor invert.",
       "properties": {
         "assigned": {
           "type": "boolean"
@@ -1712,7 +1713,8 @@
         "cavity",
         "rmaos",
         "fuzzweight",
-        "subsurfaceweight"
+        "subsurfaceweight",
+        "hairflow"
       ],
       "type": "string"
     },

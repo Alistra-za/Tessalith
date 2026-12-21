@@ -592,3 +592,37 @@ fn plan_honours_hand_set_fills() {
         "R lost its source: {ch:?}"
     );
 }
+
+/// Note PP: a hair flow starts no packed output and takes no packed channel, whatever its fill list holds, and is no
+/// source of its own either. Catches the list forcing a recipe before the role is looked at.
+#[test]
+fn a_hair_flow_never_packs() {
+    let files = raw(&[("x_flow.png", HairFlow), ("x_specular.png", Specular)]);
+    let only_n = "a hair flow only fills N blue + alpha";
+    for (target, complex, list, why) in [
+        (Target::Cs, false, Some(&["rmaos.r"][..]), only_n),
+        (Target::Cs, false, Some(&["p.r", "n.ba"][..]), only_n),
+        (Target::Vanilla, true, Some(&["m.r"][..]), only_n),
+        (Target::Cs, false, None, only_n),
+        (
+            Target::Cs,
+            false,
+            Some(&[][..]),
+            "helper.fills is empty: not used",
+        ),
+    ] {
+        let s = HelperSel {
+            role: Some(engine::helper::HelperRole::Raw(HairFlow)),
+            ..list.map(fills).unwrap_or_default()
+        };
+        let (r, u) = recipes_for_sel(
+            target,
+            &files,
+            PackRecipe::Auto,
+            complex,
+            &sel(vec![("x_flow.png", s)]),
+        );
+        assert!(r.is_empty(), "{list:?}: {r:?}");
+        assert_eq!(reason(&u, "x_flow.png"), why, "{list:?}");
+    }
+}

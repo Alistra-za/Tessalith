@@ -1186,3 +1186,651 @@ fn a_helper_filled_alpha_decides_whether_bc1_keeps_data_alpha() {
     );
     assert_codes(&a, |_, _| 255);
 }
+
+// Note PP: a `_flow` with the Hair flow role, packed into its set's `_n`.
+
+const HAIR_FLOW: &str = "file:**/x_flow.*.helper.role=hairflow";
+const N_RGBA8: &str = "file:**/x_n.*.format=rgba8";
+
+/// The nearest 8-bit code of a signed component.
+fn vcode(v: f64) -> u8 {
+    ((v * 0.5 + 0.5) * 255.0).round() as u8
+}
+
+/// What 8-bit code `c` decodes to.
+fn signed(c: u8) -> f64 {
+    f64::from(c) / 255.0 * 2.0 - 1.0
+}
+
+/// The normal's X and Y at `(x, y)`: both vary along both axes. Y turns far from texel to texel, so the length of an
+/// average shows.
+fn hair_xy(x: u32, y: u32) -> [f64; 2] {
+    let (x, y) = (f64::from(x), f64::from(y));
+    [
+        0.5 * (x * 0.037 + y * 0.011).sin(),
+        0.4 * (y * 1.7 + x * 0.9).cos() - 0.2,
+    ]
+}
+
+/// The unit flow at `(x, y)`.
+fn hair_dir(x: u32, y: u32) -> [f64; 2] {
+    let a = f64::from(x) * 0.02 + f64::from(y) * 0.035;
+    [a.cos(), a.sin()]
+}
+
+fn unit_normal(x: u32, y: u32) -> Rgb<u8> {
+    let [nx, ny] = hair_xy(x, y);
+    let nz = (1.0 - nx * nx - ny * ny).sqrt();
+    Rgb([nx, ny, nz].map(vcode))
+}
+
+/// Blue is no part of a flow, so it is noise here.
+fn flow_px(x: u32, y: u32) -> Rgb<u8> {
+    let [fx, fy] = hair_dir(x, y);
+    Rgb([vcode(fx), vcode(fy), (x * 7 + y * 3) as u8])
+}
+
+fn normal_png(d: &Path, n: u32) {
+    ImageBuffer::from_fn(n, n, unit_normal)
+        .save(at(d, "x_n.png"))
+        .unwrap();
+}
+
+fn flow_png(d: &Path, n: u32) {
+    ImageBuffer::from_fn(n, n, flow_px)
+        .save(at(d, "x_flow.png"))
+        .unwrap();
+}
+
+/// Mip 0 of the written `x_n.dds`: its size and its texels' codes.
+fn packed_n(d: &Path) -> (u32, u32, Vec<[u8; 4]>) {
+    let f = read_dds(&std::fs::read(out(d, "x_n.dds")).unwrap()).unwrap();
+    let (w, h, r) = f.surfaces()[0].clone();
+    let px = decode_level_rgba(f.format, w, h, &f.data[r]).unwrap();
+    let codes = |p: &[f32; 4]| p.map(|c| (c * 255.0).round() as u8);
+    (w, h, px.iter().map(codes).collect())
+}
+
+/// Converts the one packed `_n` of `d` and reads it.
+fn convert_n(d: &Path, sets: &[&str]) -> Vec<[u8; 4]> {
+    let p = plan(d, Target::Cs, sets);
+    let j = p.jobs.iter().find(|j| j.output.ends_with("x_n.dds"));
+    let j = j.unwrap_or_else(|| panic!("{:#?}", p.failed));
+    assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+    assert_eq!(j.profile.subtype, Subtype::HairNormalFlow);
+    let (s, ev) = run(p);
+    assert_eq!((s.converted, s.failed), (1, 0), "{ev:#?}");
+    packed_n(d).2
+}
+
+fn assert_texels(got: &[[u8; 4]], w: u32, want: impl Fn(u32, u32) -> [f64; 4]) {
+    for (i, g) in got.iter().enumerate() {
+        let (x, y) = (i as u32 % w, i as u32 / w);
+        let v = want(x, y).map(|v| (v * 0.5 + 0.5) * 255.0);
+        assert!(
+            g.iter()
+                .zip(v)
+                .all(|(g, v)| (f64::from(*g) - v).abs() <= 1.0),
+            "texel ({x}, {y}): {g:?}, want {v:?}"
+        );
+    }
+}
+
+fn codes_of(j: &ResolvedJob, code: engine::codes::Code) -> Vec<&engine::codes::Warning> {
+    j.warnings.iter().filter(|w| w.code == code).collect()
+}
+
+#[test]
+fn a_flow_is_packed_into_the_normal() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let p = plan(d.path(), Target::Cs, &[HAIR_FLOW, N_RGBA8]);
+    let j = job(&p, "x_n.png");
+    assert_eq!(j.provenance["subtype"].to_string(), "set");
+    assert_eq!(j.provenance["fill.b"].to_string(), "source:x_flow.png:R");
+    assert_eq!(j.provenance["fill.a"].to_string(), "source:x_flow.png:G");
+    assert_eq!(j.suggestions[0].subtype, Subtype::Normal);
+    let got = convert_n(d.path(), &[HAIR_FLOW, N_RGBA8]);
+    assert_texels(&got, N, |x, y| {
+        let ([nx, ny], [fx, fy]) = (hair_xy(x, y), hair_dir(x, y));
+        [nx, ny, fx, fy]
+    });
+    assert!(!out(d.path(), "x_flow.dds").exists());
+    let m = engine::manifest::Manifest::at(&d.path().join("out"))
+        .load()
+        .unwrap();
+    assert_eq!(m.len(), 1, "{m:#?}");
+    let e = m.values().next().unwrap();
+    assert!(e.output.ends_with("x_n.dds"));
+    let helper = e.sources.last().expect("the helper is recorded");
+    assert!(helper.path.ends_with("/x_flow.png"), "{}", helper.path);
+    assert_eq!(helper.fill.as_deref(), Some("ba:rg"));
+}
+
+/// Outside a hair folder the `_flow`'s name is all that says Hair, though the file has no job of its own any more.
+#[test]
+fn the_flow_alone_picks_hair() {
+    use engine::codes::Code::{ShaderExtraMap, ShaderMissingMap};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in/textures/wigs");
+    std::fs::create_dir_all(&dir).unwrap();
+    ImageBuffer::from_fn(N, N, unit_normal)
+        .save(dir.join("x_n.png"))
+        .unwrap();
+    ImageBuffer::from_fn(N, N, flow_px)
+        .save(dir.join("x_flow.png"))
+        .unwrap();
+    ImageBuffer::from_pixel(N, N, Rgb([90u8, 60, 30]))
+        .save(dir.join("x.png"))
+        .unwrap();
+    let (p, ev) = plan_of(req(d.path(), Target::Cs, &[HAIR_FLOW]));
+    assert_eq!(p.jobs.len(), 2, "{:#?}", p.jobs);
+    assert!(p.jobs.iter().all(|j| j.pack.is_none()));
+    let n = job(&p, "x_n.png");
+    assert_eq!(n.profile.subtype, Subtype::HairNormalFlow);
+    let sets: Vec<_> = ev
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::SetResolved {
+                recipes,
+                shader: Some(s),
+                warnings,
+                pbr,
+                ..
+            } => Some((recipes, s, warnings, *pbr)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sets.len(), 1, "{ev:#?}");
+    let (recipes, pick, warnings, pbr) = sets[0];
+    assert_eq!(pick.shader, engine::shader::Shader::Hair);
+    assert!(recipes.is_empty() && !pbr, "{recipes:?}");
+    let maps = [ShaderExtraMap, ShaderMissingMap];
+    assert!(
+        warnings.iter().all(|w| !maps.contains(&w.code)),
+        "{warnings:?}"
+    );
+}
+
+/// (0.3, 0, 0.4) is the direction (0.6, 0, 0.8). Catches X taken as it is, which stays 0.3 through every later step. A Z
+/// below the surface counts as 0, as in a plain normal's export, so (0.3, 0, -0.4) is (1, 0, 0) and not (0.6, 0, -0.8).
+#[test]
+fn a_short_source_normal_is_made_unit() {
+    for (z, x) in [(0.4, 0.6), (-0.4, 1.0)] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_pixel(N, N, Rgb([0.3, 0.0, z].map(vcode)))
+            .save(at(d.path(), "x_n.png"))
+            .unwrap();
+        flow_png(d.path(), N);
+        let got = convert_n(d.path(), &[HAIR_FLOW, N_RGBA8]);
+        let x = vcode(x);
+        assert!(got.iter().all(|p| p[0].abs_diff(x) <= 1), "{:?}", got[0]);
+    }
+}
+
+/// An RG8 DDS has no blue: the loader's 0 is not Z = -1. Catches the length taken with it (0.5 instead of 0.6).
+#[test]
+fn a_two_channel_source_normal_is_taken_as_it_is() {
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+    let d = tempfile::tempdir().unwrap();
+    let desc = DdsDesc {
+        width: N,
+        height: N,
+        format: Format::Rg8,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    let texels = [vcode(0.6), vcode(0.3)].repeat((N * N) as usize);
+    let bytes = dds_bytes(&desc, &[texels]).unwrap();
+    std::fs::write(at(d.path(), "x_n.dds"), bytes).unwrap();
+    flow_png(d.path(), N);
+    let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.dds.reencode=true"];
+    let got = convert_n(d.path(), &sets);
+    assert_texels(&got, N, |x, y| {
+        let [fx, fy] = hair_dir(x, y);
+        [0.6, 0.3, fx, fy]
+    });
+}
+
+/// A legacy 24-bit RGB DDS has no DXGI format and no alpha of its own. The filled image has four real channels, so the
+/// packed type does not refuse it. Catches the source's unknown format (0) carried to the filled image.
+#[test]
+fn a_legacy_rgb_dds_normal_takes_a_flow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut words = vec![u32::from_le_bytes(*b"DDS "), 124, 0x1007, N, N, 0, 0, 1];
+    words.extend([0; 11]);
+    words.extend([32, 0x40, 0, 24, 0xff_0000, 0xff00, 0xff, 0]);
+    words.extend([0x1000, 0, 0, 0, 0]);
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for y in 0..N {
+        for x in 0..N {
+            let [r, g, b] = unit_normal(x, y).0;
+            bytes.extend([b, g, r]);
+        }
+    }
+    std::fs::write(at(d.path(), "x_n.dds"), bytes).unwrap();
+    flow_png(d.path(), N);
+    let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.dds.reencode=true"];
+    let got = convert_n(d.path(), &sets);
+    assert_texels(&got, N, |x, y| {
+        let ([nx, ny], [fx, fy]) = (hair_xy(x, y), hair_dir(x, y));
+        [nx, ny, fx, fy]
+    });
+}
+
+/// A grey or A8L8 `_n` has one or two channels of its own, and four once it is filled, so the packed type does not refuse
+/// it. Catches the source's channel count kept for the filled image.
+#[test]
+fn a_grey_normal_takes_a_flow() {
+    for dds in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (name, sets) = if dds {
+            let mut words = vec![u32::from_le_bytes(*b"DDS "), 124, 0x1007, N, N, 0, 0, 1];
+            words.extend([0; 11]);
+            words.extend([32, 0x2_0001, 0, 16, 0xff, 0, 0, 0xff00]);
+            words.extend([0x1000, 0, 0, 0, 0]);
+            let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            bytes.extend([160u8, 255].repeat((N * N) as usize));
+            std::fs::write(at(d.path(), "x_n.dds"), bytes).unwrap();
+            let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.dds.reencode=true"];
+            ("x_n.dds", sets.to_vec())
+        } else {
+            ImageBuffer::from_pixel(N, N, Luma([160u8]))
+                .save(at(d.path(), "x_n.png"))
+                .unwrap();
+            ("x_n.png", vec![HAIR_FLOW, N_RGBA8])
+        };
+        flow_png(d.path(), N);
+        let p = plan(d.path(), Target::Cs, &sets);
+        let j = job(&p, name);
+        assert_eq!(j.status, JobStatus::Ready, "{name}: {:#?}", j.warnings);
+        assert_eq!(j.profile.subtype, Subtype::HairNormalFlow, "{name}");
+        let got = convert_n(d.path(), &sets);
+        for (i, p) in got.iter().enumerate() {
+            let [fx, fy] = hair_dir(i as u32 % N, i as u32 / N);
+            let want = [vcode(fx), vcode(fy)];
+            assert!(
+                p[2].abs_diff(want[0]) <= 1 && p[3].abs_diff(want[1]) <= 1,
+                "{name} {i}: {p:?}, want {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_opengl_normal_flips_only_its_green() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let with = |green: &str| {
+        let set = format!("file:**/x_n.png.channels.green_convention={green}");
+        convert_n(d.path(), &[HAIR_FLOW, N_RGBA8, &set])
+    };
+    let (dx, gl) = (with("directx"), {
+        std::fs::remove_dir_all(d.path().join("out")).unwrap();
+        with("opengl")
+    });
+    for (a, b) in dx.iter().zip(&gl) {
+        assert_eq!([a[0], a[2], a[3]], [b[0], b[2], b[3]]);
+        assert!(b[1].abs_diff(255 - a[1]) <= 1, "{a:?} {b:?}");
+    }
+}
+
+/// Settings recorded for the plain normal that the packed type cannot use are left out with a note each, whatever layer
+/// holds them, and apply again without the helper.
+#[test]
+fn recorded_settings_do_not_block() {
+    use engine::codes::Code::CfgInheritDropped;
+    let file = "[files.\"textures/a/x_n\"]\nsubtype = \"normal\"\nformat = \"bc3\"\nheader = \"legacy\"\nalpha.policy = \"remove\"\nchannels.swizzle = \"rgb1\"\n";
+    let rule = "[[rules]]\nmatch = { suffix = \"n\" }\noverrides = { format = \"bc3\", header = \"legacy\", alpha = { policy = \"remove\" }, channels = { swizzle = \"rgb1\" } }\n";
+    let tag = "[subtypes.hair_normal_flow]\ncolor = { tag = \"srgb\" }\nformat = \"bc5\"\n";
+    let four = ["alpha.policy", "channels.swizzle", "format", "header"];
+    for (text, fields) in [
+        (file, &four[..]),
+        (rule, &four[..]),
+        (tag, &["color.tag", "format"][..]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        toml(d.path(), text);
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.status, JobStatus::Ready, "{text}: {:#?}", j.warnings);
+        assert_eq!(j.profile.subtype, Subtype::HairNormalFlow);
+        assert_eq!(j.profile.format, Format::Bc7);
+        assert_eq!(j.profile.color.tag, ColorTag::Unorm);
+        assert_eq!(j.profile.header, HeaderForm::Auto);
+        assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
+        assert_eq!(j.profile.channels.swizzle, None);
+        let mut dropped: Vec<&str> = codes_of(j, CfgInheritDropped)
+            .iter()
+            .map(|w| w.data["field"].as_str().unwrap())
+            .collect();
+        dropped.sort_unstable();
+        assert_eq!(dropped, fields, "{text}");
+        let (s, ev) = run(p);
+        assert_eq!((s.converted, s.failed), (1, 0), "{ev:#?}");
+        let kept = std::fs::read_to_string(d.path().join("in/sdc.toml")).unwrap();
+        assert_eq!(kept, text);
+        if fields.len() == 4 {
+            let p = plan(d.path(), Target::Cs, &[]);
+            let q = &job(&p, "x_n.png").profile;
+            assert_eq!(q.subtype, Subtype::Normal);
+            assert_eq!(q.format_requested, Some(Format::Bc3));
+            assert_eq!(q.header, HeaderForm::Legacy);
+            assert_eq!(q.alpha.policy, AlphaPolicy::Remove);
+            assert_eq!(q.channels.swizzle.as_deref(), Some("rgb1"));
+        }
+    }
+}
+
+/// A user preset is a layer above the type's own defaults too, though it is a preset.
+#[test]
+fn a_user_presets_settings_do_not_block() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let file = d.path().join("mine.toml");
+    std::fs::write(
+        &file,
+        "schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n[defaults]\nchannels = { swizzle = \"rgb1\" }\nresize_floor = 32\n",
+    )
+    .unwrap();
+    let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+    r.preset_files = vec![file];
+    r.preset = Some("mine".into());
+    let p = plan_of(r).0;
+    let j = job(&p, "x_n.png");
+    assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+    assert_eq!(j.profile.channels.swizzle, None);
+    assert_eq!(j.profile.resize_floor, 32, "the rest of it applies");
+    let dropped = codes_of(j, engine::codes::Code::CfgInheritDropped);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].data["from"], "preset:mine");
+}
+
+/// RGBA8 has a legacy header, so both settings stay. A refused format over it leaves the layer below in force.
+#[test]
+fn a_recorded_rgba8_is_kept() {
+    use engine::codes::Code::CfgInheritDropped;
+    let files = "[files.\"textures/a/x_n\"]\n";
+    for (text, notes) in [
+        (
+            format!("{files}format = \"rgba8\"\nheader = \"legacy\"\n"),
+            0,
+        ),
+        (
+            format!(
+                "[defaults]\nformat = \"rgba8\"\nheader = \"legacy\"\n{files}format = \"bc5\"\n"
+            ),
+            1,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        toml(d.path(), &text);
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.status, JobStatus::Ready, "{text}: {:#?}", j.warnings);
+        assert_eq!(j.profile.subtype, Subtype::HairNormalFlow);
+        assert_eq!(j.profile.format, Format::Rgba8, "{text}");
+        assert_eq!(j.profile.header, HeaderForm::Legacy, "{text}");
+        assert_eq!(codes_of(j, CfgInheritDropped).len(), notes, "{text}");
+    }
+}
+
+/// `src` (an `n` px image of vectors) at `x, y` of a `to` px one: linear interpolation, clamped at the ends.
+fn bilinear<const C: usize>(
+    src: impl Fn(u32, u32) -> [f64; C],
+    n: u32,
+    to: u32,
+    x: u32,
+    y: u32,
+) -> [f64; C] {
+    let axis = |i: u32| {
+        let s = (f64::from(i) + 0.5) * f64::from(n) / f64::from(to) - 0.5;
+        let at = |v: f64| v.clamp(0.0, f64::from(n - 1)) as u32;
+        (at(s.floor()), at(s.floor() + 1.0), s - s.floor())
+    };
+    let ((x0, x1, tx), (y0, y1, ty)) = (axis(x), axis(y));
+    let [a, b, c, d] = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| src(x, y));
+    std::array::from_fn(|i| {
+        let (top, low) = (a[i] + (b[i] - a[i]) * tx, c[i] + (d[i] - c[i]) * tx);
+        top + (low - top) * ty
+    })
+}
+
+/// A `normal` px `_n` and a `flow` px `_flow` against an f64 reference at the larger size, both decoded from the files'
+/// codes. Catches a nearest or wrapped enlarge, and X and Y interpolated without their Z.
+fn check_enlarged(normal: u32, flow: u32) {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), normal);
+    flow_png(d.path(), flow);
+    let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.png.mips.edge=clamp"];
+    let p = plan(d.path(), Target::Cs, &sets);
+    let j = job(&p, "x_n.png");
+    let resized = codes_of(j, engine::codes::Code::PackSourceResized);
+    assert_eq!(resized.len(), 1, "{:#?}", j.warnings);
+    let to = normal.max(flow);
+    let got = convert_n(d.path(), &sets);
+    assert_eq!(packed_n(d.path()).0, to);
+    let unit = |v: [f64; 3]| {
+        let len = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+        v.map(|c| c / len)
+    };
+    assert_texels(&got, to, |x, y| {
+        let n = bilinear(
+            |x, y| unit(unit_normal(x, y).0.map(signed)),
+            normal,
+            to,
+            x,
+            y,
+        );
+        let f = bilinear(
+            |x, y| {
+                let [r, g, _] = flow_px(x, y).0.map(signed);
+                [r, g, 0.0]
+            },
+            flow,
+            to,
+            x,
+            y,
+        );
+        let ([nx, ny, _], [fx, fy, _]) = (unit(n), unit(f));
+        [nx, ny, fx, fy]
+    });
+}
+
+#[test]
+fn a_larger_flow_enlarges_the_normal() {
+    check_enlarged(64, 128);
+}
+
+#[test]
+fn a_larger_normal_enlarges_the_flow() {
+    check_enlarged(128, 64);
+}
+
+/// A 2 px flow with +X, -X over +X, +X, enlarged to the 3 px normal: the top row's middle cancels, and so does the middle
+/// row's end. Both stay the zero vector, so the 1 px mip is +X. Catches the emitted neutral (0, +1) in the working image,
+/// which bends that mip.
+#[test]
+fn a_cancelling_pair_stays_zero_through_the_enlarge() {
+    let d = tempfile::tempdir().unwrap();
+    ImageBuffer::from_pixel(3, 3, Rgb([128u8, 128, 255]))
+        .save(at(d.path(), "x_n.png"))
+        .unwrap();
+    ImageBuffer::from_fn(2, 2, |x, y| {
+        Rgb([if (x, y) == (1, 0) { 0u8 } else { 255 }, 128, 0])
+    })
+    .save(at(d.path(), "x_flow.png"))
+    .unwrap();
+    let sets = [HAIR_FLOW, N_RGBA8, "file:**/x_n.png.mips.edge=clamp"];
+    let p = plan(d.path(), Target::Cs, &sets);
+    let j = job(&p, "x_n.png");
+    let (mut img, mut info) = load_image(&j.input).unwrap();
+    apply_fill(&mut img, &mut info, j.fill.as_ref().unwrap(), &j.profile).unwrap();
+    assert_eq!((img.width, img.height), (3, 3));
+    for i in [1, 5] {
+        assert_eq!(img.px[i][2..], [0.5, 0.5], "texel {i}");
+    }
+    let mut p = j.profile.clone();
+    p.mips.levels = MipLevels::Keyword(MipKeyword::None);
+    let work = engine::ops::preprocess(img, &p);
+    assert_eq!(work.img.width, 3, "no power of two in the way");
+    p.mips.levels = MipLevels::Count(2);
+    let chain = engine::mips::build_chain(&work, &p);
+    let last = chain[1].px[0];
+    assert!((last[2] - 1.0).abs() < 0.002, "{last:?}");
+    assert!((last[3] - 0.5).abs() < 0.01, "{last:?}");
+}
+
+#[test]
+fn another_aspect_ratio_is_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    ImageBuffer::from_fn(N, N / 2, flow_px)
+        .save(at(d.path(), "x_flow.png"))
+        .unwrap();
+    let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+    assert_eq!(
+        job(&p, "x_n.png").status,
+        JobStatus::Error {
+            codes: vec![engine::codes::Code::PackSizeMismatch]
+        }
+    );
+}
+
+/// An EXR flow, and an EXR normal, whose alpha is neither 0 nor 1: neither is divided by it.
+#[test]
+fn a_flow_exr_is_read_as_stored() {
+    let stored = |v: f64| (v * 0.5 + 0.5) as f32;
+    let exr = |d: &Path, name: &str, px: &dyn Fn(u32, u32) -> [f64; 3]| {
+        ImageBuffer::from_fn(N, N, |x, y| {
+            let [r, g, b] = px(x, y).map(stored);
+            Rgba([r, g, b, 0.25 + 0.5 * x as f32 / 63.0])
+        })
+        .save(at(d, name))
+        .unwrap();
+    };
+    let unit = |x: u32, y: u32| {
+        let [nx, ny] = hair_xy(x, y);
+        [nx, ny, (1.0 - nx * nx - ny * ny).sqrt()]
+    };
+    let dir = |x: u32, y: u32| {
+        let [fx, fy] = hair_dir(x, y);
+        [fx, fy, 0.0]
+    };
+    for (n_exr, flow_exr) in [(false, true), (true, false)] {
+        let d = tempfile::tempdir().unwrap();
+        if n_exr {
+            exr(d.path(), "x_n.exr", &unit);
+        } else {
+            normal_png(d.path(), N);
+        }
+        if flow_exr {
+            exr(d.path(), "x_flow.exr", &dir);
+        } else {
+            flow_png(d.path(), N);
+        }
+        let got = convert_n(d.path(), &[HAIR_FLOW, N_RGBA8]);
+        assert_texels(&got, N, |x, y| {
+            let ([nx, ny], [fx, fy]) = (hair_xy(x, y), hair_dir(x, y));
+            [nx, ny, fx, fy]
+        });
+        // The plan's analysis is of the same pixels. Blue is flow X.
+        let cache = engine::session::AnalysisCache::default();
+        let p = Engine::new()
+            .unwrap()
+            .plan_cached(
+                req(d.path(), Target::Cs, &[HAIR_FLOW, N_RGBA8]),
+                &Reporter::new(Arc::new(NullSink), "hair-exr"),
+                &CancelToken::default(),
+                &cache,
+            )
+            .unwrap();
+        let a = cache.analysis(&p.jobs[0]).expect("the packed analysis");
+        for c in 0..4 {
+            let codes = || got.iter().map(|p| p[c]);
+            let (min, max) = (codes().min().unwrap(), codes().max().unwrap());
+            let seen = [a.channels[c].min, a.channels[c].max].map(code);
+            assert!(
+                seen[0].abs_diff(min) <= 1 && seen[1].abs_diff(max) <= 1,
+                "channel {c}: {seen:?}, written {min}..{max}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_specular_mask_warns() {
+    for (mask, warned) in [(true, 1), (false, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        ImageBuffer::from_fn(N, N, |x, y| {
+            let [r, g, b] = unit_normal(x, y).0;
+            Rgba([r, g, b, if mask { (x * 4) as u8 } else { 255 }])
+        })
+        .save(at(d.path(), "x_n.png"))
+        .unwrap();
+        flow_png(d.path(), N);
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+        let w = codes_of(j, engine::codes::Code::PackAlphaReplaced);
+        assert_eq!(w.len(), warned, "{:#?}", j.warnings);
+        if let [w] = w[..] {
+            let said = |s| w.message.contains(s);
+            assert!(said("x_n.png") && said("x_flow.png"), "{}", w.message);
+        }
+    }
+}
+
+#[test]
+fn if_changed_follows_the_flow() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let again = || {
+        let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+        r.on_existing = OnExisting::IfChanged;
+        let s = run(plan_of(r).0).0;
+        (s.converted, s.up_to_date)
+    };
+    assert_eq!(again(), (1, 0));
+    assert_eq!(again(), (0, 1));
+    ImageBuffer::from_fn(N, N, |x, y| flow_px(y, x + 9))
+        .save(at(d.path(), "x_flow.png"))
+        .unwrap();
+    assert_eq!(again(), (1, 0));
+}
+
+/// Pass 1 loads both files and the fill step loads both again, once: the re-typed job keeps the first fill's cache key.
+/// Catches a key that holds the plain normal's sub-type or EXR setting, which misses on every re-plan.
+#[test]
+fn an_unchanged_replan_loads_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let s = engine::session::Session::new().unwrap();
+    let replan = || {
+        let p = s
+            .plan_and_keep(
+                req(d.path(), Target::Cs, &[HAIR_FLOW]),
+                &Reporter::new(Arc::new(NullSink), "hair-fill-cache"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        assert_eq!(job(&p, "x_n.png").profile.subtype, Subtype::HairNormalFlow);
+        s.cache().loads()
+    };
+    assert_eq!(replan(), 4);
+    assert_eq!(replan(), 4, "no file changed");
+    ImageBuffer::from_pixel(N, N, Rgb([255u8, 128, 0]))
+        .save(at(d.path(), "x_flow.png"))
+        .unwrap();
+    assert_eq!(replan(), 4 + 3, "the changed flow, then the fill's two");
+    assert_eq!(replan(), 7);
+}

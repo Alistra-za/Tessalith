@@ -8,6 +8,7 @@ use engine::helper::{AlphaTarget, FillTarget};
 use engine::overrides::parse_set;
 use engine::policy::*;
 use engine::presets::PresetRegistry;
+use engine::shader::{Shader, ShaderOrigin, ShaderPick};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -103,6 +104,28 @@ fn run(target: Target, sets: &[&str], fx: &mut Fx) -> FillPlan {
 }
 
 fn run_sets(target: Target, sets: &[&str], fx: &mut Fx, texture_sets: &[TextureSet]) -> FillPlan {
+    run_picked(target, sets, fx, texture_sets, &NO_SHADERS)
+}
+
+/// [`run`] with the set's shader picked by hand as `shader`.
+fn run_as(target: Target, shader: Shader, sets: &[&str], fx: &mut Fx) -> FillPlan {
+    let pick = ShaderPick {
+        shader,
+        provenance: ShaderOrigin::Set,
+        wanted: None,
+    };
+    let picks = BTreeMap::from([(fx.set.key.clone(), pick)]);
+    let one = [fx.set.clone()];
+    run_picked(target, sets, fx, &one, &picks)
+}
+
+fn run_picked(
+    target: Target,
+    sets: &[&str],
+    fx: &mut Fx,
+    texture_sets: &[TextureSet],
+    shaders: &BTreeMap<String, ShaderPick>,
+) -> FillPlan {
     let reg = PresetRegistry::builtin().unwrap();
     let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = Default::default();
@@ -120,7 +143,7 @@ fn run_sets(target: Target, sets: &[&str], fx: &mut Fx, texture_sets: &[TextureS
         accept: AcceptSuggestions::High,
         allow: &allow,
         files: &engine::overrides::NO_FILE_SCOPES,
-        shaders: &NO_SHADERS,
+        shaders,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
     };
@@ -569,4 +592,189 @@ fn helper_never_fills_itself() {
     );
     assert!(p.candidates.is_empty(), "{:?}", landed(&p));
     assert!(p.not_used.contains_key(&path("x_d.png")), "{p:?}");
+}
+
+const FLOW: &str = "file:**/x_flow.png.helper.role=hairflow";
+const ONLY_N: &str = "a hair flow only fills N blue + alpha";
+
+/// Set `x` with `x_n` of sub-type `n` and `x_flow` as a waiting hair flow.
+fn hair_set(target: Target, n: Subtype) -> Fx {
+    fx(
+        target,
+        &[
+            ("x_n.png", Kind::Plain(n)),
+            ("x_flow.png", Kind::Raw(RawMap::HairFlow)),
+        ],
+    )
+}
+
+/// Note PP: `helper.read` and `helper.invert` left from an earlier role have no say in a two-channel fill.
+#[test]
+fn a_hair_flow_fills_the_normals_blue_and_alpha() {
+    let mut f = hair_set(Target::Cs, Subtype::Normal);
+    let sets = [
+        FLOW,
+        "file:**/x_flow.png.helper.read=a",
+        "file:**/x_flow.png.helper.invert=true",
+    ];
+    let p = run_as(Target::Cs, Shader::Hair, &sets, &mut f);
+    assert_eq!(landed(&p), own("x_flow.png", "x_n.png", true));
+    let fill = &p.candidates[0].fill;
+    assert_eq!(fill.source.role, RawMap::HairFlow);
+    assert_eq!(fill.identity(), "ba:rg");
+    assert_eq!((fill.read, fill.invert), (None, false));
+    assert!(p.used.contains(&path("x_flow.png")) && p.not_used.is_empty());
+}
+
+#[test]
+fn a_hair_flow_needs_a_cs_hair_normal() {
+    for (target, n, shader, why) in [
+        (
+            Target::Vanilla,
+            Subtype::Normal,
+            Shader::Hair,
+            "packed hair is a Community Shaders feature",
+        ),
+        (
+            Target::Cs,
+            Subtype::PbrNormal,
+            Shader::Hair,
+            "no non-PBR _n planned",
+        ),
+        (
+            Target::Cs,
+            Subtype::Normal,
+            Shader::Envmap,
+            "the set's shader is not Hair",
+        ),
+    ] {
+        let mut f = hair_set(target, n);
+        let p = run_as(target, shader, &[FLOW], &mut f);
+        assert!(p.candidates.is_empty(), "{why}: {:?}", landed(&p));
+        assert_eq!(reason(&p, "x_flow.png"), why);
+    }
+}
+
+#[test]
+fn a_hair_flow_skips_an_already_packed_normal() {
+    let mut f = hair_set(Target::Cs, Subtype::HairNormalFlow);
+    let p = run_as(Target::Cs, Shader::Hair, &[FLOW], &mut f);
+    assert!(p.candidates.is_empty(), "{:?}", landed(&p));
+    assert_eq!(reason(&p, "x_flow.png"), "x_n already holds a flow");
+}
+
+/// A list left from an earlier role: each target but `n.ba` is refused by itself.
+#[test]
+fn a_hair_flow_takes_no_other_target() {
+    let planned = |list: &str| {
+        let mut f = fx(
+            Target::Cs,
+            &[
+                ("x.png", Kind::Plain(Subtype::Diffuse)),
+                ("x_n.png", Kind::Plain(Subtype::Normal)),
+                ("x_flow.png", Kind::Raw(RawMap::HairFlow)),
+            ],
+        );
+        let fills = format!("file:**/x_flow.png.helper.fills=[{list}]");
+        run_as(Target::Cs, Shader::Hair, &[FLOW, &fills], &mut f)
+    };
+    for t in ["\"diffuse.a\"", "\"n.a\"", "\"rmaos.r\"", "\"p.r\""] {
+        let p = planned(t);
+        assert!(p.candidates.is_empty(), "{t}: {:?}", landed(&p));
+        assert_eq!(reason(&p, "x_flow.png"), ONLY_N, "{t}");
+    }
+    let p = planned("\"rmaos.r\",\"n.ba\",\"diffuse.a\"");
+    assert_eq!(landed(&p), own("x_flow.png", "x_n.png", true));
+    let refused = |id: &str| (FillTarget::parse(id).unwrap(), ONLY_N.to_string());
+    assert_eq!(
+        p.skipped_targets[&("textures/a/x".to_string(), path("x_flow.png"))],
+        [refused("rmaos.r"), refused("diffuse.a")]
+    );
+}
+
+#[test]
+fn an_empty_list_fills_nothing() {
+    let mut f = hair_set(Target::Cs, Subtype::Normal);
+    let sets = [FLOW, "file:**/x_flow.png.helper.fills=[]"];
+    let p = run_as(Target::Cs, Shader::Hair, &sets, &mut f);
+    assert!(p.candidates.is_empty(), "{:?}", landed(&p));
+    assert!(p.used.is_empty(), "{:?}", p.used);
+}
+
+#[test]
+fn no_other_role_takes_n_ba() {
+    let mut f = fx(
+        Target::Cs,
+        &[
+            ("x_n.png", Kind::Plain(Subtype::Normal)),
+            ("x_ao.png", Kind::Raw(RawMap::Ao)),
+        ],
+    );
+    let sets = ["file:**/x_ao.png.helper.fills=[\"n.ba\"]"];
+    let p = run_as(Target::Cs, Shader::Hair, &sets, &mut f);
+    assert!(p.candidates.is_empty(), "{:?}", landed(&p));
+    assert_eq!(
+        reason(&p, "x_ao.png"),
+        "only a hair flow fills N blue + alpha"
+    );
+}
+
+/// `n.a` and `n.ba` are one physical alpha. Catches two winners in one file, and a path order that lets an assigned
+/// `x_a.png` in first.
+#[test]
+fn a_hair_flow_wins_the_normals_alpha() {
+    for (spec, assigned) in [
+        ("x_a.png", true),
+        ("x_z.png", true),
+        ("x_a.png", false),
+        ("x_z.png", false),
+    ] {
+        let mut f = fx(
+            Target::Cs,
+            &[
+                ("x_n.png", Kind::Plain(Subtype::Normal)),
+                (spec, Kind::Raw(RawMap::Specular)),
+                ("x_flow.png", Kind::Raw(RawMap::HairFlow)),
+            ],
+        );
+        let role = format!("file:**/{spec}.helper.role=specular");
+        let sets: &[&str] = if assigned { &[FLOW, &role] } else { &[FLOW] };
+        let p = run_as(Target::Cs, Shader::Hair, sets, &mut f);
+        assert_eq!(landed(&p), own("x_flow.png", "x_n.png", true), "{spec}");
+        assert_eq!(
+            reason(&p, spec),
+            "x_n alpha is filled by x_flow.png",
+            "{spec} {assigned}"
+        );
+    }
+    // A flow that cannot land leaves the alpha to the specular.
+    let mut f = fx(
+        Target::Cs,
+        &[
+            ("x_n.png", Kind::Plain(Subtype::Normal)),
+            ("x_spec.png", Kind::Raw(RawMap::Specular)),
+            ("x_flow.png", Kind::Raw(RawMap::HairFlow)),
+        ],
+    );
+    let p = run_as(Target::Cs, Shader::Envmap, &[FLOW], &mut f);
+    assert_eq!(landed(&p), own("x_spec.png", "x_n.png", false));
+}
+
+#[test]
+fn two_hair_flows_the_first_by_path_wins() {
+    let mut f = fx(
+        Target::Cs,
+        &[
+            ("x_n.png", Kind::Plain(Subtype::Normal)),
+            ("x_flow.png", Kind::Raw(RawMap::HairFlow)),
+            ("x_dirs.png", Kind::Raw(RawMap::HairFlow)),
+        ],
+    );
+    let sets = [FLOW, "file:**/x_dirs.png.helper.role=hairflow"];
+    let p = run_as(Target::Cs, Shader::Hair, &sets, &mut f);
+    assert_eq!(landed(&p), own("x_dirs.png", "x_n.png", true));
+    assert_eq!(
+        reason(&p, "x_flow.png"),
+        "x_n blue + alpha is filled by x_dirs.png"
+    );
 }

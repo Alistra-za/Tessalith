@@ -350,8 +350,9 @@ fn yes() -> bool {
 fn is_true(b: &bool) -> bool {
     *b
 }
-// `FuzzWeight` and `SubsurfaceWeight` (Note DY) come only from a hand-set `helper.role`: no name carries them.
-cfg_enum!(RawMap, "lowercase" { Roughness, Metallic, Ao, Specular, Glossiness, Height, Opacity, Fuzz, Orm, Curves, Cavity, Rmaos, FuzzWeight, SubsurfaceWeight });
+// `FuzzWeight`, `SubsurfaceWeight` (Note DY) and `HairFlow` (Note PP) come only from a hand-set `helper.role`: no name
+// carries them.
+cfg_enum!(RawMap, "lowercase" { Roughness, Metallic, Ao, Specular, Glossiness, Height, Opacity, Fuzz, Orm, Curves, Cavity, Rmaos, FuzzWeight, SubsurfaceWeight, HairFlow });
 
 impl RawMap {
     /// The single-channel roles, each with a `packing.fill.<role>`. `Orm` is not one (DECISIONS Note AL), nor are
@@ -392,6 +393,7 @@ impl RawMap {
             RawMap::Rmaos => "rmaos",
             RawMap::FuzzWeight => "fuzzweight",
             RawMap::SubsurfaceWeight => "subsurfaceweight",
+            RawMap::HairFlow => "hairflow",
         }
     }
 
@@ -483,7 +485,8 @@ impl FillSpec {
             | RawMap::Cavity
             | RawMap::Rmaos
             | RawMap::FuzzWeight
-            | RawMap::SubsurfaceWeight => None,
+            | RawMap::SubsurfaceWeight
+            | RawMap::HairFlow => None,
         }
     }
 }

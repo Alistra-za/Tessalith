@@ -1,4 +1,5 @@
-//! Note DY: which alpha channel each helper of a set fills (Rulings 4-8, 11, 12). Runs before `plan_packing` and
+//! Note DY: which alpha channel each helper of a set fills (Rulings 4-8, 11, 12), and which `_n` a hair flow is packed
+//! into (Note PP). Runs before `plan_packing` and
 //! decides only from the plain file jobs, the [`AlphaFacts`] and the `helper.*` selectors; packed targets belong to
 //! packing (`pack::recipes_for_sel`).
 use super::{AlphaTarget, FillJob, FillTarget, HelperRole, HelperSel};
@@ -58,15 +59,28 @@ pub struct FillPlan {
     pub skipped_targets: BTreeMap<(String, PathBuf), Vec<(FillTarget, String)>>,
 }
 
-/// Ruling 5: the alpha a role fills when nothing is hand-set (`cnr.a` never: base roughness is not coat roughness).
-fn suggested(role: RawMap) -> Option<AlphaTarget> {
+/// Ruling 5: the channels a role fills when nothing is hand-set (`cnr.a` never: base roughness is not coat roughness).
+fn suggested(role: RawMap) -> Option<FillTarget> {
     match role {
-        RawMap::Opacity => Some(AlphaTarget::Diffuse),
-        RawMap::Specular => Some(AlphaTarget::N),
-        RawMap::FuzzWeight => Some(AlphaTarget::F),
-        RawMap::SubsurfaceWeight => Some(AlphaTarget::S),
+        RawMap::Opacity => Some(FillTarget::Alpha(AlphaTarget::Diffuse)),
+        RawMap::Specular => Some(FillTarget::Alpha(AlphaTarget::N)),
+        RawMap::FuzzWeight => Some(FillTarget::Alpha(AlphaTarget::F)),
+        RawMap::SubsurfaceWeight => Some(FillTarget::Alpha(AlphaTarget::S)),
+        RawMap::HairFlow => Some(FillTarget::NormalFlow),
         _ => None,
     }
+}
+
+/// Why a hair flow fills no other target than `n.ba` (Note PP).
+pub(crate) const FLOW_FILLS_N_ONLY: &str = "a hair flow only fills N blue + alpha";
+
+/// Note PP: Community Shaders reads a packed hair normal, and only its Hair shader does.
+pub(super) fn reads_packed_hair(ctx: &ResolveCtx, set_key: &str) -> bool {
+    ctx.target == Target::Cs
+        && ctx
+            .shaders
+            .get(set_key)
+            .is_some_and(|p| p.shader == crate::shader::Shader::Hair)
 }
 
 /// Ruling 4: the sub-types whose alpha `t` is.
@@ -108,7 +122,7 @@ struct Helper<'a> {
     f: &'a InputFile,
     role: RawMap,
     sel: HelperSel,
-    targets: Vec<AlphaTarget>,
+    targets: Vec<FillTarget>,
 }
 
 /// Note NS18: the target `output` is enlarged from `from` to `to` to match `helper`. It has no Go to: the
@@ -136,6 +150,22 @@ fn colour_upscaled_warning(
         "helper": helper.to_string_lossy().replace('\\', "/"),
         "from": [from.0, from.1],
         "to": [to.0, to.1],
+    }))
+}
+
+/// Note PP: `normal`'s own alpha varies, so it held a mask that the packed `flow` replaces.
+pub(crate) fn alpha_replaced_warning(normal: &Path, flow: &Path) -> crate::codes::Warning {
+    crate::codes::Warning::new(
+        crate::codes::Code::PackAlphaReplaced,
+        format!(
+            "{}: its alpha held a specular mask, which the packed flow {} replaces; untick Helper on the flow to keep the mask",
+            name(normal),
+            name(flow)
+        ),
+    )
+    .with_data(serde_json::json!({
+        "normal": normal.to_string_lossy().replace('\\', "/"),
+        "helper": flow.to_string_lossy().replace('\\', "/"),
     }))
 }
 
@@ -184,13 +214,12 @@ pub fn plan_fills(
                     },
                 },
             };
-            let mut targets: Vec<AlphaTarget> = match &sel.fills {
+            // Another role's packed targets are packing's; a hair flow has none, so each is refused below (Note PP).
+            let mut targets: Vec<FillTarget> = match &sel.fills {
                 Some(v) => v
                     .iter()
-                    .filter_map(|t| match t {
-                        FillTarget::Alpha(a) => Some(*a),
-                        FillTarget::Packed { .. } => None,
-                    })
+                    .copied()
+                    .filter(|t| role == RawMap::HairFlow || !matches!(t, FillTarget::Packed { .. }))
                     .collect(),
                 None => suggested(role).into_iter().collect(),
             };
@@ -210,20 +239,40 @@ pub fn plan_fills(
                 });
             }
         }
-        // Ruling 8: assigned before suggested, then the first by path.
-        helpers.sort_by(|a, b| (!a.sel.assigned(), &a.f.path).cmp(&(!b.sel.assigned(), &b.f.path)));
-        let mut winner: BTreeMap<String, PathBuf> = BTreeMap::new();
+        // Ruling 8: assigned before suggested, then the first by path; a hair flow before all (Note PP).
+        let turn = |h: &Helper| (h.role != RawMap::HairFlow, !h.sel.assigned());
+        helpers.sort_by(|a, b| (turn(a), &a.f.path).cmp(&(turn(b), &b.f.path)));
+        // Keyed by the physical alpha, which `n.a` and `n.ba` share.
+        let mut winner: BTreeMap<AlphaTarget, (&Path, RawMap)> = BTreeMap::new();
         for h in helpers {
             let assigned = h.sel.assigned();
+            let hair_flow = h.role == RawMap::HairFlow;
             let mut landed = false;
             let mut why = vec![];
             for t in h.targets {
-                let id = FillTarget::Alpha(t).id();
-                if let Some(w) = winner.get(&id) {
-                    why.push((
-                        FillTarget::Alpha(t),
-                        format!("{id} is filled by {}", name(w)),
-                    ));
+                let alpha = match (hair_flow, t) {
+                    (true, FillTarget::NormalFlow) => AlphaTarget::N,
+                    (false, FillTarget::Alpha(a)) => a,
+                    (true, _) => {
+                        why.push((t, FLOW_FILLS_N_ONLY.into()));
+                        continue;
+                    }
+                    (false, _) => {
+                        why.push((t, "only a hair flow fills N blue + alpha".into()));
+                        continue;
+                    }
+                };
+                if hair_flow && ctx.target != Target::Cs {
+                    why.push((t, "packed hair is a Community Shaders feature".into()));
+                    continue;
+                }
+                if let Some(&(w, role)) = winner.get(&alpha) {
+                    let what = if role == RawMap::HairFlow {
+                        t.label(set.key.rsplit('/').next().unwrap_or_default())
+                    } else {
+                        t.id()
+                    };
+                    why.push((t, format!("{what} is filled by {}", name(w))));
                     continue;
                 }
                 // Two matching jobs in one set: the first by input.
@@ -233,21 +282,34 @@ pub fn plan_fills(
                     .filter(|&i| {
                         visit!(FillTargets, 1);
                         let j = &jobs[i];
-                        j.input != h.f.path && plain(j) && accepts(t, j.profile.subtype)
+                        j.input != h.f.path && plain(j) && accepts(alpha, j.profile.subtype)
                     })
                     .min_by_key(|&i| (&jobs[i].input, i))
                 else {
+                    let packed = members
+                        .iter()
+                        .filter(|_| hair_flow)
+                        .flat_map(|m| jobs_of(&m.path))
+                        .map(|i| &jobs[i])
+                        // In any status: a source without its own four channels is an error, and still the wrong target.
+                        .find(|j| j.profile.subtype == Subtype::HairNormalFlow);
+                    if let Some(j) = packed {
+                        let stem = j.input.file_stem().unwrap_or_default().to_string_lossy();
+                        why.push((t, format!("{stem} already holds a flow")));
+                        continue;
+                    }
                     let under = if ctx.target == Target::Vanilla {
                         " under vanilla"
                     } else {
                         ""
                     };
-                    why.push((
-                        FillTarget::Alpha(t),
-                        format!("no {} planned{under}", what(t)),
-                    ));
+                    why.push((t, format!("no {} planned{under}", what(alpha))));
                     continue;
                 };
+                if hair_flow && !reads_packed_hair(ctx, &set.key) {
+                    why.push((t, "the set's shader is not Hair".into()));
+                    continue;
+                }
                 let target = jobs[ji].input.clone();
                 // A file without facts failed to load; its own error reports it.
                 let (Some(hf), Some(tf)) = (facts.get(&h.f.path), facts.get(&target)) else {
@@ -256,13 +318,10 @@ pub fn plan_fills(
                     } else {
                         &h.f.path
                     };
-                    why.push((
-                        FillTarget::Alpha(t),
-                        format!("{} was not analysed", name(missing)),
-                    ));
+                    why.push((t, format!("{} was not analysed", name(missing))));
                     // An assigned fill still holds its target: no suggested helper takes it instead.
                     if assigned {
-                        winner.insert(id, h.f.path.clone());
+                        winner.insert(alpha, (&h.f.path, h.role));
                     }
                     continue;
                 };
@@ -274,8 +333,9 @@ pub fn plan_fills(
                         path: h.f.path.clone(),
                         role: h.role,
                     },
-                    read: h.sel.read,
-                    invert: h.sel.invert,
+                    // Note PP: a two-channel fill reads R and G as they are; a selector left from another role is ignored.
+                    read: h.sel.read.filter(|_| !hair_flow),
+                    invert: h.sel.invert && !hair_flow,
                     assigned,
                 };
                 let (mut resized, mut upscaled) = (None, None);
@@ -283,10 +343,7 @@ pub fn plan_fills(
                     let ((hw, hh), (tw, th)) = (hf.size, tf.size);
                     if !assigned {
                         // Ruling 7: a suggestion never makes an existing project fail.
-                        why.push((
-                            FillTarget::Alpha(t),
-                            format!("{hw}x{hh}, target {tw}x{th}: sizes differ"),
-                        ));
+                        why.push((t, format!("{hw}x{hh}, target {tw}x{th}: sizes differ")));
                         continue;
                     }
                     let found = [(h.f.path.clone(), hw, hh), (target.clone(), tw, th)];
@@ -309,17 +366,14 @@ pub fn plan_fills(
                             // The error job keeps the helper, so the run ends the helper with this output (never
                             // run).
                             j.fill = Some(fill);
-                            winner.insert(id, h.f.path.clone());
+                            winner.insert(alpha, (&h.f.path, h.role));
                             landed = true;
                             continue;
                         }
                     }
                 }
                 if !assigned && !tf.empty {
-                    why.push((
-                        FillTarget::Alpha(t),
-                        format!("{} already has alpha", name(&target)),
-                    ));
+                    why.push((t, format!("{} already has alpha", name(&target))));
                     continue;
                 }
                 out.candidates.push(FillCandidate {
@@ -329,7 +383,7 @@ pub fn plan_fills(
                     resized,
                     upscaled,
                 });
-                winner.insert(id, h.f.path.clone());
+                winner.insert(alpha, (&h.f.path, h.role));
                 landed = true;
             }
             // Note HH1: a shared helper is planned once per set; the set it lands in wins over one it didn't.

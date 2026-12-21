@@ -3135,3 +3135,29 @@ fn forced_bc3_with_remove_prints_one_storage_info() {
         DdsPixelFormat::Bc1 { srgb: false }
     );
 }
+
+/// Note PP: a `_flow` given the Hair flow role on the command line is packed into its `_n`. The set JSON comes from the
+/// GUI's export alone.
+#[test]
+fn a_hair_flow_set_on_the_command_line_packs_one_normal() {
+    let fx = Fx::new();
+    fx.normal("x_n.png");
+    ImageBuffer::from_fn(16, 16, |x, _| Rgb([255u8, 128 + x as u8, 0]))
+        .save(fx.p("in/textures/a/x_flow.png"))
+        .unwrap();
+    let role = "file:**/x_flow.png.helper.role=hairflow";
+    let o = fx.convert(&["--accept-suggestions", "high", "--set", role]);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(batch_done(&o)["converted"], 1);
+    let job = &planned(&o)["x_n.png"];
+    assert_eq!(job["profile"]["subtype"], "hair_normal_flow");
+    assert_eq!(
+        fx.format("textures/a/x_n.dds"),
+        DdsPixelFormat::Bc7 { srgb: false }
+    );
+    let written: Vec<PathBuf> = std::fs::read_dir(fx.p("out/textures/a"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(written, [fx.dds("textures/a/x_n.dds")]);
+}

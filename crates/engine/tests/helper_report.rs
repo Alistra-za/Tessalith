@@ -425,3 +425,70 @@ fn old_record_reexports_only_filled_outputs() {
     let s = run(d.path(), &[DIFFUSE, BLEND]);
     assert_eq!((s.converted, s.up_to_date), (0, 3), "{s:?}");
 }
+
+/// Note PP: the packed `_n` is no plain normal any more, so its fill says where the flow went. Catches a report read from
+/// the target's sub-type alone, which leaves `fills` and both helpers' `options` empty of it.
+#[test]
+fn a_hair_flow_reports_its_target() {
+    const FLOW: &str = "file:**/x_flow.png.helper.role=hairflow";
+    let planned = |n: &str, files: &[&str], sets: &[&str]| {
+        let d = tempfile::tempdir().unwrap();
+        for f in files {
+            normal(d.path(), f);
+        }
+        checker(d.path(), "x_spec.png", 40, 200);
+        let n = format!("file:**/x_n.png.subtype={n}");
+        plan(d.path(), &[&[FLOW, &n], sets].concat())
+    };
+    let n_alpha = FillTarget::Alpha(AlphaTarget::N);
+    let files = ["x_n.png", "x_flow.png"];
+
+    let p = planned("normal", &files, &[]);
+    let h = report(&p, "x_flow.png");
+    assert_eq!(h.role, HelperRole::Raw(RawMap::HairFlow));
+    assert_eq!(h.fills, [FillTarget::NormalFlow]);
+    assert_eq!(h.options, [FillTarget::NormalFlow]);
+    assert_eq!(h.outputs.len(), 1);
+    assert!(h.outputs[0].ends_with("x_n.dds"), "{:?}", h.outputs);
+    assert_eq!(h.not_used, None);
+    let spec = report(&p, "x_spec.png");
+    assert!(spec.options.contains(&n_alpha), "{:?}", spec.options);
+    assert!(!spec.options.contains(&FillTarget::NormalFlow));
+    let why = spec.not_used.as_deref().unwrap();
+    assert!(why.contains("x_n alpha is filled by x_flow.png"), "{why}");
+
+    // Switched off, it can be switched on again.
+    let off = "file:**/x_flow.png.helper.fills=[]";
+    let p = planned("normal", &files, &[off]);
+    let h = report(&p, "x_flow.png");
+    assert_eq!(
+        (h.fills.len(), &h.options[..]),
+        (0, &[FillTarget::NormalFlow][..])
+    );
+    assert_eq!(h.not_used.as_deref(), Some("no targets chosen"));
+    assert_eq!(report(&p, "x_spec.png").fills, [n_alpha]);
+
+    for (n, files, sets, why) in [
+        (
+            "hair_normal_flow",
+            &files[..],
+            &[][..],
+            "x_n already holds a flow",
+        ),
+        ("pbr_normal", &files[..], &[][..], "no non-PBR _n planned"),
+        ("normal", &files[1..], &[][..], "no non-PBR _n planned"),
+        (
+            "normal",
+            &files[..],
+            &["file:**/x_flow.png.helper.fills=[\"rmaos.r\"]"][..],
+            "a hair flow only fills N blue + alpha",
+        ),
+    ] {
+        let p = planned(n, files, sets);
+        assert!(p.jobs.iter().all(|j| j.pack.is_none()), "{why}");
+        let h = report(&p, "x_flow.png");
+        assert!(h.fills.is_empty(), "{why}: {:?}", h.fills);
+        let got = h.not_used.as_deref().unwrap_or_default();
+        assert!(got.contains(why), "{got}");
+    }
+}

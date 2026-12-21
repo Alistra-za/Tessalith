@@ -422,3 +422,22 @@ fn shots() {
         }
     }
 }
+
+/// Note PP: the words, the chip and the file of the two-channel fill.
+#[test]
+fn a_hair_flows_target_reads_n_blue_and_alpha() {
+    use engine::helper::FillTarget;
+    use sdc_gui::model::helpers::{fill_channel, fill_slot, fill_text, target_file};
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    let m = support::flat_fixture(d.path(), &["x.png", "x_n.png", "x_flow.png"], toml);
+    let item = m.item("x_flow.png").expect("the flow's row");
+    let h = item.helper.as_ref().expect("a helper");
+    assert_eq!(h.role.label(), "Hair flow");
+    assert_eq!(h.fills, [FillTarget::NormalFlow]);
+    let t = h.fills[0];
+    assert_eq!(fill_text(t), "N blue + alpha");
+    assert_eq!(fill_channel(t), "blue + alpha");
+    assert_eq!(fill_slot(t), Some(sdc_gui::model::sets::SlotKind::Normal));
+    assert_eq!(target_file(h, t, m.helper_tails(h)), "x_n");
+}

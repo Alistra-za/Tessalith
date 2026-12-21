@@ -315,7 +315,8 @@ pub struct SourceRef {
     /// The face (`posx` .. `negz`) a six-file cube's source fills (DECISIONS DS8). Absent on every other source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cube_face: Option<String>,
-    /// Note DY: a helper that fills this output's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`), or a packed
+    /// Note DY: a helper that fills this output's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`; a hair flow fills blue
+    /// and alpha, `ba:rg`, Note PP), or a packed
     /// source's explicit `helper.read` (`read:g`) and the channels it feeds (`ch:ba`, `pack::source_fill`), with the
     /// inverted ones when only some are (`ch:ra,inv:r`, Note HS3). Absent on every other source.
     #[serde(default, skip_serializing_if = "Option::is_none")]

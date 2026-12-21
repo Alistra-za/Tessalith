@@ -760,7 +760,7 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false, None).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, false, Inherit::Own).map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -772,14 +772,14 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true, None).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, true, Inherit::Own).map(|(p, prov, ..)| (p, prov))
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
 /// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
 /// the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6), and the key that supplied
-/// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5), and each source-file entry this
-/// derived job did not take (Note NR8).
+/// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5), and each entry this job did not take
+/// from another sub-type ([`Inherit`]).
 type Layered = (
     Profile,
     BTreeMap<String, Provenance>,
@@ -816,14 +816,67 @@ fn format_is_allowed_for(target: Target, st: Subtype, value: &Value) -> bool {
     })
 }
 
-/// `inherited` is the source file of a derived job whose source has another sub-type (Note IP2): a per-file format
-/// that matched that source's own key and that this job's type forbids is not taken, nor is the tag that went with it.
+/// The settings of another sub-type that reach a job, where its own type may refuse them. Each one left out is listed.
+#[derive(Clone, Copy)]
+enum Inherit<'a> {
+    /// None: a setting the type refuses is the user's error.
+    Own,
+    /// A derived job's source file, of another sub-type (Note IP2): a per-file format that matched that source's own key
+    /// and that this job's type forbids is not taken, nor is the tag that went with it.
+    Source(&'a InputFile),
+    /// Note PP: a normal re-typed because a hair flow is packed into it. Every layer above the built-in presets was
+    /// written for the plain normal ([`without_refused`]).
+    Filled,
+}
+
+/// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
+/// own (`doc` holds it, since none gets past here), and a format or a tag it is never written as. Each one is added to
+/// `dropped`. `header` is judged on the final format, in [`layered_profile_with`]. Not `filled`: the patch as it is.
+fn without_refused<'a>(
+    filled: bool,
+    (target, st): (Target, Subtype),
+    doc: &Value,
+    patch: &'a Value,
+    source: &Provenance,
+    dropped: &mut Vec<(String, Value, Provenance)>,
+) -> std::borrow::Cow<'a, Value> {
+    let mut out = std::borrow::Cow::Borrowed(patch);
+    if !filled {
+        return out;
+    }
+    let mut paths = vec![];
+    leaf_paths(patch, "", &mut paths);
+    for path in paths {
+        let at = format!("/{}", path.replace('.', "/"));
+        let Some(value) = patch.pointer(&at) else {
+            continue;
+        };
+        let refused = match path.as_str() {
+            "channels.swizzle" => true,
+            "format" => !format_is_allowed_for(target, st, value),
+            "color.tag" => serde_json::from_value::<ColorTag>(value.clone()).is_ok_and(|t| {
+                !(Format::ALL.into_iter()).any(|f| pair_allowed(st, target, f, t, false))
+            }),
+            p => p.starts_with("alpha.") && doc.pointer(&at) != Some(value),
+        };
+        if !refused {
+            continue;
+        }
+        let (table, key) = at.rsplit_once('/').unwrap_or_default();
+        if let Some(Value::Object(m)) = out.to_mut().pointer_mut(table) {
+            m.remove(key);
+        }
+        dropped.push((path, value.clone(), source.clone()));
+    }
+    out
+}
+
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
     ignore_alpha_rules: bool,
-    inherited: Option<&InputFile>,
+    inherit: Inherit,
 ) -> Result<Layered, PresetError> {
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
@@ -831,6 +884,8 @@ fn layered_profile_with(
     let mut doc = Value::Object(Map::new());
     let mut prov = BTreeMap::new();
     let mut sources = FormatSources::default();
+    let mut dropped_inherited = Vec::new();
+    let filled = matches!(inherit, Inherit::Filled);
     // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
     for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
@@ -840,7 +895,17 @@ fn layered_profile_with(
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
         // Note NC5: a preset's own table, not the hidden base (`Builtin`).
         sources.preset_layer = matches!(source, Provenance::Preset(_));
-        apply(&mut doc, &mut prov, &mut sources, patch, source, reach);
+        let foreign =
+            filled && matches!(&source, Provenance::Preset(id) if !ctx.registry.is_builtin(id));
+        let patch = without_refused(
+            foreign,
+            (ctx.target, st),
+            &doc,
+            patch,
+            &source,
+            &mut dropped_inherited,
+        );
+        apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
     }
     sources.preset_layer = false;
     for (cfg, source) in [
@@ -849,11 +914,19 @@ fn layered_profile_with(
     ] {
         if let Some(c) = cfg {
             for (reach, patch) in config_patches(c, st) {
+                let patch = without_refused(
+                    filled,
+                    (ctx.target, st),
+                    &doc,
+                    patch,
+                    &source,
+                    &mut dropped_inherited,
+                );
                 apply(
                     &mut doc,
                     &mut prov,
                     &mut sources,
-                    patch,
+                    &patch,
                     source.clone(),
                     reach,
                 );
@@ -902,14 +975,16 @@ fn layered_profile_with(
     for (n, (src, rules)) in rule_sources(ctx, &chain).into_iter().enumerate() {
         sources.preset_layer = n < chain.len();
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
-            apply(
-                &mut doc,
-                &mut prov,
-                &mut sources,
+            let source = Provenance::Rule(format!("{src}#{i}"));
+            let patch = without_refused(
+                filled,
+                (ctx.target, st),
+                &doc,
                 &r.overrides,
-                Provenance::Rule(format!("{src}#{i}")),
-                FILE,
+                &source,
+                &mut dropped_inherited,
             );
+            apply(&mut doc, &mut prov, &mut sources, &patch, source, FILE);
         }
     }
     sources.preset_layer = false;
@@ -1020,14 +1095,17 @@ fn layered_profile_with(
     // `pbr_normal`'s), so one this job's own type forbids is not inherited, and neither is a tag the preset's format
     // cannot take (BC6H's `n/a`).
     let source_forms = LazyForms::new();
-    let source_facts = inherited.map(|input| FileFacts {
-        input,
-        suffix: f.suffix,
-        alias: f.alias,
-        set: f.set,
-        analysis: f.analysis,
-        info: f.info,
-    });
+    let source_facts = match inherit {
+        Inherit::Source(input) => Some(FileFacts {
+            input,
+            suffix: f.suffix,
+            alias: f.alias,
+            set: f.set,
+            analysis: f.analysis,
+            info: f.info,
+        }),
+        Inherit::Own | Inherit::Filled => None,
+    };
     let from_source = |o: &SetOverride| {
         own_scope(o)
             && source_facts
@@ -1040,7 +1118,6 @@ fn layered_profile_with(
             && override_applies(ctx, o, Some(st), f, &forms)
             && !format_is_allowed_for(ctx.target, st, &o.value)
     });
-    let mut dropped_inherited = Vec::new();
     for o in overrides {
         if override_applies(ctx, o, Some(st), f, &forms) {
             let reach = match o.scope {
@@ -1069,14 +1146,16 @@ fn layered_profile_with(
                     continue;
                 }
             }
-            apply(
-                &mut doc,
-                &mut prov,
-                &mut sources,
-                &to_patch(&o.field, &o.value),
-                override_provenance(o),
-                reach,
+            let (patch, source) = (to_patch(&o.field, &o.value), override_provenance(o));
+            let patch = without_refused(
+                filled,
+                (ctx.target, st),
+                &doc,
+                &patch,
+                &source,
+                &mut dropped_inherited,
             );
+            apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
         }
     }
     if st == Subtype::Cubemap {
@@ -1091,6 +1170,17 @@ fn layered_profile_with(
         profile.alpha.exr_straight = true;
         if let Some(from) = prov.insert(FIELD.into(), Provenance::Builtin) {
             dropped_inherited.push((FIELD.into(), json!(false), from));
+        }
+    }
+    // Note PP: RGBA8 has a legacy header and BC7 has none, so this waits for the format that was kept.
+    if filled
+        && profile.header == HeaderForm::Legacy
+        && resolve_header(profile.format, profile.srgb_tag(), HeaderForm::Legacy)
+            != ResolvedHeader::Legacy
+    {
+        profile.header = HeaderForm::Auto;
+        if let Some(from) = prov.insert("header".into(), Provenance::Builtin) {
+            dropped_inherited.push(("header".into(), json!(HeaderForm::Legacy), from));
         }
     }
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
@@ -1427,7 +1517,7 @@ pub(crate) fn layer_label(id: &str) -> String {
     }
 }
 
-/// The CFG-INHERIT-DROPPED notice (Note NR8): a derived job left out an entry of its source file (Note IP2).
+/// The CFG-INHERIT-DROPPED notice (Note NR8): a job left out a setting made for another sub-type ([`Inherit`]).
 fn inherit_dropped_notice((field, value, from): (String, Value, Provenance)) -> Warning {
     let shown = value
         .as_str()
@@ -3251,7 +3341,7 @@ pub fn resolve_file_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) ->
     if gras_diffuse {
         suggest_grass(ctx, f, &mut d);
     }
-    let mut job = resolve_unhinted(ctx, f, d, None);
+    let mut job = resolve_unhinted(ctx, f, d, Inherit::Own);
     if let Some(out) = fuzz_f_output(ctx, f, &job) {
         job.output = out;
     }
@@ -3314,6 +3404,29 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     resolve_decided_inheriting(ctx, f, d, None)
 }
 
+/// [`resolve_file_with`] for a target whose filled image `f` describes, filled by a helper of `role`. A hair flow makes it
+/// `hair_normal_flow` (Note PP), decided by the set, with the suggestions its name gives a plain normal.
+pub(crate) fn resolve_filled(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    gras_diffuse: bool,
+    role: RawMap,
+) -> ResolvedJob {
+    if role != RawMap::HairFlow {
+        return resolve_file_with(ctx, f, gras_diffuse);
+    }
+    let d = SubtypeDecision {
+        subtype: Subtype::HairNormalFlow,
+        provenance: Provenance::Set,
+        decided: true,
+        waits: false,
+        ..decide_subtype_with(ctx, f, gras_diffuse)
+    };
+    let mut job = resolve_unhinted(ctx, f, d, Inherit::Filled);
+    attach_edge_evidence(ctx, &mut job);
+    job
+}
+
 /// [`resolve_decided`] for a derived job (Note IP2). `inherited` is its source file when that has another sub-type, so
 /// the per-file format and tag that matched the source are the source's own and a forbidden one is dropped.
 pub fn resolve_decided_inheriting(
@@ -3322,7 +3435,8 @@ pub fn resolve_decided_inheriting(
     d: SubtypeDecision,
     inherited: Option<&InputFile>,
 ) -> ResolvedJob {
-    let mut job = resolve_unhinted(ctx, f, d, inherited);
+    let inherit = inherited.map_or(Inherit::Own, Inherit::Source);
+    let mut job = resolve_unhinted(ctx, f, d, inherit);
     attach_edge_evidence(ctx, &mut job);
     job
 }
@@ -3343,7 +3457,7 @@ fn resolve_unhinted(
     ctx: &ResolveCtx,
     f: &FileFacts,
     d: SubtypeDecision,
-    inherited: Option<&InputFile>,
+    inherit: Inherit,
 ) -> ResolvedJob {
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
@@ -3399,7 +3513,7 @@ fn resolve_unhinted(
         bc1_alpha_before_storage,
         filter_key,
         dropped_inherited,
-    ) = match layered_profile_with(ctx, f, subtype, false, inherited) {
+    ) = match layered_profile_with(ctx, f, subtype, false, inherit) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
@@ -3602,8 +3716,9 @@ pub fn judge_retype(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
     if !may_retype(ctx, job) {
         return;
     }
-    job.offer.unit_as_pbr_normal = layered_profile_with(ctx, f, Subtype::PbrNormal, false, None)
-        .is_ok_and(|l| l.0.mips.normal_base != NormalBase::Keep);
+    job.offer.unit_as_pbr_normal =
+        layered_profile_with(ctx, f, Subtype::PbrNormal, false, Inherit::Own)
+            .is_ok_and(|l| l.0.mips.normal_base != NormalBase::Keep);
 }
 
 /// Why `resize = mode` is CFG-INVALID on a `src`-sized source under `p`, or `None`: complex grass is never shrunk.

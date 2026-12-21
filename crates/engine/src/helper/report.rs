@@ -1,6 +1,6 @@
 //! Note DY: one report per helper of a planned batch: what it is, where it really went, what else it could fill and,
 //! when it fills nothing, why. Built from the finished plan, so the GUI never decides any of it.
-use super::plan::{accepts, plain, FillPlan};
+use super::plan::{accepts, plain, reads_packed_hair, FillPlan};
 use super::{AlphaTarget, FillTarget, HelperRead, HelperRole};
 use crate::codes::Code;
 use crate::config::{RawMap, Target};
@@ -22,7 +22,8 @@ pub struct HelperReport {
     /// Where it really went: packed channels or an alpha fill.
     pub fills: Vec<FillTarget>,
     pub fills_hand_set: bool,
-    /// The alpha targets planned in its set (Ruling 4) and the channels of the packed recipes valid there.
+    /// The alpha targets planned in its set (Ruling 4) and the channels of the packed recipes valid there; for a hair flow
+    /// only `n.ba`, where the set can take it (Note PP).
     pub options: Vec<FillTarget>,
     pub skipped_targets: Vec<(FillTarget, String)>,
     /// Why it fills nothing (`None` when `fills` is not empty).
@@ -123,13 +124,17 @@ pub fn reports(
                     }
                 }
             }
-            if j.fill.as_ref().is_some_and(|x| x.source.path == f.path) {
-                if let Some(a) = AlphaTarget::ALL
-                    .into_iter()
-                    .find(|&a| accepts(a, j.profile.subtype))
-                {
-                    went.push((FillTarget::Alpha(a), j.output.clone()));
-                }
+            if let Some(x) = j.fill.as_ref().filter(|x| x.source.path == f.path) {
+                // Note PP: a target packed with a flow has another sub-type now, so the fill says which it was.
+                let target = if x.two_channel() {
+                    Some(FillTarget::NormalFlow)
+                } else {
+                    AlphaTarget::ALL
+                        .into_iter()
+                        .find(|&a| accepts(a, j.profile.subtype))
+                        .map(FillTarget::Alpha)
+                };
+                went.extend(target.map(|t| (t, j.output.clone())));
             }
         }
         went
@@ -177,11 +182,14 @@ pub fn reports(
                 },
             };
             let went = went_in(&in_set, f);
-            let alpha = AlphaTarget::ALL.into_iter().filter(|&a| {
-                in_set
-                    .iter()
-                    .any(|j| j.input != f.path && plain(j) && accepts(a, j.profile.subtype))
-            });
+            let offers = |a: AlphaTarget| {
+                in_set.iter().any(|j| {
+                    let packed_n = j.fill.as_ref().is_some_and(|x| x.two_channel());
+                    j.input != f.path
+                        && plain(j)
+                        && (accepts(a, j.profile.subtype) || (a == AlphaTarget::N && packed_n))
+                })
+            };
             let planned: Vec<RecipeKind> = in_set
                 .iter()
                 .filter_map(|j| j.pack.as_ref().map(|p| p.kind))
@@ -194,7 +202,20 @@ pub fn reports(
                         channel,
                     })
                 });
-            let options: Vec<FillTarget> = alpha.map(FillTarget::Alpha).chain(packed).collect();
+            let options: Vec<FillTarget> = if role == HelperRole::Raw(RawMap::HairFlow) {
+                let offered = reads_packed_hair(ctx, &set.key) && offers(AlphaTarget::N);
+                offered
+                    .then_some(FillTarget::NormalFlow)
+                    .into_iter()
+                    .collect()
+            } else {
+                AlphaTarget::ALL
+                    .into_iter()
+                    .filter(|&a| offers(a))
+                    .map(FillTarget::Alpha)
+                    .chain(packed)
+                    .collect()
+            };
             let used_by: Vec<String> = sharing
                 .iter()
                 .filter(|s| !went_in(&index.in_set(&s.key).collect::<Vec<_>>(), f).is_empty())

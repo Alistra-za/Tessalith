@@ -568,6 +568,7 @@
                   "f.a",
                   "s.a",
                   "cnr.a",
+                  "n.ba",
                   "rmaos.r",
                   "rmaos.g",
                   "rmaos.b",
@@ -609,7 +610,8 @@
                 "curves",
                 "cavity",
                 "fuzzweight",
-                "subsurfaceweight"
+                "subsurfaceweight",
+                "hairflow"
               ],
               "type": "string"
             }

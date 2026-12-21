@@ -5,7 +5,7 @@ use crate::analyse::{code8, AnalyseHints, Analysis};
 use crate::analysis_store::AnalysisStore;
 use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
 use crate::codes::Warning;
-use crate::config::{Category, Format, Profile};
+use crate::config::{Category, Format, Profile, RawMap};
 use crate::dds::{dds_bytes, read_dds};
 use crate::decode::{decode_level, Decoded};
 use crate::events::{NullSink, Reporter, Stage};
@@ -136,26 +136,31 @@ pub fn fill_cache_key(
     p: &Profile,
 ) -> Option<String> {
     let stamps = (target_stamp?, fill.source.stamp?);
-    sha256_json(&(target, stamps, fill, fill_shape(p)))
+    sha256_json(&(target, stamps, fill, fill_shape(p, fill.source.role)))
         .ok()
         .map(|k| format!("fill:{k}"))
 }
 
-/// What of `p` shapes a filled image ([`fill_cache_key`]); the plan loads again when it changes.
+/// What of `p` shapes the image a helper of `role` fills ([`fill_cache_key`]); the plan loads again when it changes. A
+/// hair flow (Note PP) always makes the packed type, read as stored, so the plain normal's profile gives the packed
+/// one's key and a warm re-plan hits the cache.
+// shortcut: a different `mips.edge` on the two types costs two loads per re-plan; keep both keys if a real project does
+// that.
 pub(crate) fn fill_shape(
     p: &Profile,
+    role: RawMap,
 ) -> (
     bool,
     crate::config::MipEdge,
     crate::config::Subtype,
     Option<crate::edge_evidence::EdgeEvidence>,
 ) {
-    (
-        p.alpha.exr_straight,
-        p.mips.edge,
-        p.subtype,
-        p.edge_evidence,
-    )
+    let (straight, subtype) = if role == RawMap::HairFlow {
+        (true, crate::config::Subtype::HairNormalFlow)
+    } else {
+        (p.alpha.exr_straight, p.subtype)
+    };
+    (straight, p.mips.edge, subtype, p.edge_evidence)
 }
 
 impl AnalysisCache {

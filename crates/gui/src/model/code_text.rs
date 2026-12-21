@@ -126,6 +126,7 @@ pub fn code_sentence(code: Code) -> &'static str {
         OutUnknownExisting => "An existing output file isn't ours — move or remove it",
         OutChangedExisting => "An output file is no longer the one Tessalith wrote, so it was kept — move or remove it",
         FillColourUpscaled => "The colour map is enlarged to match its helper and goes soft — use a helper of the colour map's size",
+        PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha — untick Helper on the flow to keep the mask, or accept",
         PackDefaulted => "A packed channel had no input and got a default — add the missing map",
         PackSizeMismatch => "The packed maps have different aspect ratios — use maps of the same proportions",
         PackConflict => "A packed file collides with another output — remove one of them",
@@ -213,6 +214,7 @@ pub fn row_class(code: Code) -> RowClass {
         | OutUnknownExisting
         | OutChangedExisting
         | FillColourUpscaled
+        | PackAlphaReplaced
         | PackConflict
         | PackRecipeConflict
         | PackRecipeUnbuildable

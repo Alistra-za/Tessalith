@@ -194,6 +194,9 @@ pub(crate) fn file_name(p: &Path) -> std::borrow::Cow<'_, str> {
 /// The PACK-UNUSED-INPUT reason of a `_curves`/cavity map (Note CN3); the GUI shows it as an Info row (FC7).
 pub const ALSO_ONLY: &str = "read only by Also export as (Vanilla / Complex material)";
 
+/// The PACK-UNUSED-INPUT reason of a helper with `helper.fills = []`.
+const NO_FILLS: &str = "helper.fills is empty: not used";
+
 /// Why a raw map of `role` takes part in no recipe of `target` (DECISIONS Note M2); `complex` is a vanilla set
 /// that packs the complex `_m` (Note AZ).
 fn unused_reason(
@@ -307,7 +310,21 @@ pub fn recipes_for_sel(
     let mut unused = vec![];
     let mut hand: Vec<(&RawInput, &[FillTarget])> = vec![];
     for r in sorted {
-        if let Some(fills) = sel.get(&r.path).and_then(|s| s.fills.as_deref()) {
+        let fills = sel.get(&r.path).and_then(|s| s.fills.as_deref());
+        // Note PP: `helper::plan` places a hair flow; its list, perhaps left from another role, forces no recipe.
+        if r.role == HairFlow {
+            let reason = match fills {
+                Some([]) => NO_FILLS,
+                _ => crate::helper::plan::FLOW_FILLS_N_ONLY,
+            };
+            unused.push(Unused {
+                path: r.path.clone(),
+                role: r.role,
+                reason: reason.into(),
+            });
+            continue;
+        }
+        if let Some(fills) = fills {
             hand.push((r, fills));
             continue;
         }
@@ -553,7 +570,7 @@ pub fn recipes_for_sel(
         if !landed {
             let reason = why.into_iter().next().unwrap_or_else(|| {
                 if fills.is_empty() {
-                    "helper.fills is empty: not used".into()
+                    NO_FILLS.into()
                 } else {
                     "helper.fills names no packed channel".into()
                 }

@@ -33,6 +33,7 @@ pub fn fill_text(t: FillTarget) -> String {
             };
             format!("{chip} alpha")
         }
+        FillTarget::NormalFlow => format!("N {}", fill_channel(t)),
         FillTarget::Packed { suffix, .. } => {
             format!("{} {}", suffix.to_uppercase(), fill_channel(t))
         }
@@ -45,7 +46,7 @@ pub fn target_file(h: &HelperReport, t: FillTarget, tails: Tails) -> String {
     use engine::helper::AlphaTarget as A;
     let suffix = match t {
         FillTarget::Alpha(A::Diffuse) => None,
-        FillTarget::Alpha(A::N) => Some("n"),
+        FillTarget::Alpha(A::N) | FillTarget::NormalFlow => Some("n"),
         FillTarget::Alpha(A::F) => Some("f"),
         FillTarget::Alpha(A::S) => Some("s"),
         FillTarget::Alpha(A::Cnr) => Some("cnr"),
@@ -77,7 +78,7 @@ pub fn fill_slot(t: FillTarget) -> Option<SlotKind> {
     use engine::helper::AlphaTarget as A;
     match t {
         FillTarget::Alpha(A::Diffuse) => Some(SlotKind::Diffuse),
-        FillTarget::Alpha(A::N) => Some(SlotKind::Normal),
+        FillTarget::Alpha(A::N) | FillTarget::NormalFlow => Some(SlotKind::Normal),
         FillTarget::Alpha(A::F) => Some(SlotKind::Fuzz),
         FillTarget::Alpha(A::S) => Some(SlotKind::Subsurface),
         FillTarget::Alpha(A::Cnr) => Some(SlotKind::Coat),
@@ -89,10 +90,11 @@ pub fn fill_slot(t: FillTarget) -> Option<SlotKind> {
     }
 }
 
-/// The channel a fill target writes: `alpha` or `R`/`G`/`B`/`A`.
+/// The channel a fill target writes: `alpha`, `blue + alpha` or `R`/`G`/`B`/`A`.
 pub fn fill_channel(t: FillTarget) -> &'static str {
     match t {
         FillTarget::Alpha(_) => "alpha",
+        FillTarget::NormalFlow => "blue + alpha",
         FillTarget::Packed { channel, .. } => {
             debug_assert!(channel < 4, "a packed channel is 0..=3, got {channel}");
             // the clamp keeps a release build from indexing past A

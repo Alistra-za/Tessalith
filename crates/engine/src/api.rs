@@ -3951,14 +3951,17 @@ impl Engine {
                 // if a real set needs it. At the limit the fill is analysed once more under the final job's profile
                 // and paired with that job: the kept analysis always comes from the edges the job exports with.
                 let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
+                let hair_flow = c.fill.two_channel();
                 let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
                     Ok(match key.as_deref().and_then(|k| cache.fill(k, hints)) {
                         Some(hit) => hit,
                         None => {
                             stage.set(Stage::Load);
+                            // The first try has the plain normal's profile, which may un-premultiply (Note PP).
+                            let straight = prof.alpha.exr_straight || hair_flow;
                             let (mut img, mut info) =
-                                crate::load::load_image_as(&c.target, prof.alpha.exr_straight)
+                                crate::load::load_image_as(&c.target, straight)
                                     .map_err(PlanFailure::Load)?;
                             crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
                                 .map_err(PlanFailure::Pack)?;
@@ -3993,9 +3996,10 @@ impl Engine {
                         analysis: &a,
                         info: &info,
                     };
-                    let job = resolve_file_with(&ctx, &facts, gras_diffuse);
-                    let same = crate::session::fill_shape(&job.profile)
-                        == crate::session::fill_shape(prof);
+                    let role = c.fill.source.role;
+                    let job = crate::policy::resolve_filled(&ctx, &facts, gras_diffuse, role);
+                    let same = crate::session::fill_shape(&job.profile, role)
+                        == crate::session::fill_shape(prof, role);
                     if same {
                         break (job, a);
                     }
@@ -4015,7 +4019,7 @@ impl Engine {
                     // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
                     Subtype::Cubemap => Some("a cubemap, and a helper cannot fill a cubemap"),
                     // Note PP: a one-channel fill leaves the normal's Z in B, which would be read as flow X.
-                    Subtype::HairNormalFlow => {
+                    Subtype::HairNormalFlow if !hair_flow => {
                         Some("hair_normal_flow, and a one-channel helper cannot fill a flow")
                     }
                     _ => None,
@@ -4037,14 +4041,30 @@ impl Engine {
                     crate::shader::pbr_grass_albedo_note(p, job.profile.subtype, a.corner_err)
                 }));
                 job.provenance.insert("target".into(), target_src.clone());
-                let read = pack::ChannelSource::Source {
-                    path: c.fill.source.path.clone(),
-                    role: c.fill.source.role,
-                    invert: c.fill.invert,
-                    channel: c.fill.read.map(|r| r.channel()),
+                let replaced = hair_flow && alpha_facts.get(&c.target).is_some_and(|a| !a.empty);
+                if replaced {
+                    job.warnings
+                        .push(crate::helper::plan::alpha_replaced_warning(
+                            &c.target,
+                            &c.fill.source.path,
+                        ));
+                }
+                let alone = [("fill.a", c.fill.read.map(|r| r.channel()))];
+                let reads = if hair_flow {
+                    &[("fill.b", Some(0)), ("fill.a", Some(1))][..]
+                } else {
+                    &alone[..]
                 };
-                if let Some(p) = read.provenance(GraySource::R) {
-                    job.provenance.insert("fill.a".into(), p);
+                for &(key, channel) in reads {
+                    let read = pack::ChannelSource::Source {
+                        path: c.fill.source.path.clone(),
+                        role: c.fill.source.role,
+                        invert: c.fill.invert,
+                        channel,
+                    };
+                    if let Some(p) = read.provenance(GraySource::R) {
+                        job.provenance.insert(key.into(), p);
+                    }
                 }
                 job.fill = Some(c.fill.clone());
                 Ok(job)

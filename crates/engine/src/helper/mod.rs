@@ -15,8 +15,8 @@ pub const INVERT_FIELD: &str = "helper.invert";
 /// The four `helper.*` selectors.
 pub const FIELDS: [&str; 4] = [ROLE_FIELD, FILLS_FIELD, READ_FIELD, INVERT_FIELD];
 
-/// The raw-map roles a helper can be given by hand: the file-name roles plus the two weights no name carries.
-const RAW_ROLES: [RawMap; 13] = {
+/// The raw-map roles a helper can be given by hand: the file-name roles plus the three no name carries.
+const RAW_ROLES: [RawMap; 14] = {
     use RawMap::*;
     [
         Roughness,
@@ -32,6 +32,7 @@ const RAW_ROLES: [RawMap; 13] = {
         Cavity,
         FuzzWeight,
         SubsurfaceWeight,
+        HairFlow,
     ]
 };
 
@@ -81,6 +82,7 @@ impl HelperRole {
                 RawMap::Curves => "Curvature",
                 RawMap::Cavity => "Cavity",
                 RawMap::Rmaos => "RMAOS",
+                RawMap::HairFlow => "Hair flow",
             }
             .into(),
         }
@@ -123,7 +125,7 @@ impl HelperRead {
 }
 
 /// The output whose alpha a helper fills: the diffuse, `_n`, `_f`, `_s` or `_cnr`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AlphaTarget {
     Diffuse,
     N,
@@ -157,6 +159,8 @@ impl AlphaTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillTarget {
     Alpha(AlphaTarget),
+    // Blue and alpha of the set's `_n` (Note PP), which then is a `hair_normal_flow`.
+    NormalFlow,
     Packed { suffix: &'static str, channel: u8 },
 }
 
@@ -172,14 +176,16 @@ impl FillTarget {
         AlphaTarget::ALL
             .map(FillTarget::Alpha)
             .into_iter()
+            .chain([FillTarget::NormalFlow])
             .chain(packed)
             .collect()
     }
 
-    /// `diffuse.a`, `n.a`, `rmaos.r`, …
+    /// `diffuse.a`, `n.a`, `n.ba`, `rmaos.r`, …
     pub fn id(&self) -> String {
         match self {
             FillTarget::Alpha(a) => format!("{}.a", a.suffix().unwrap_or("diffuse")),
+            FillTarget::NormalFlow => "n.ba".into(),
             FillTarget::Packed { suffix, channel } => {
                 format!("{suffix}.{}", CHANNELS[usize::from(*channel)])
             }
@@ -190,13 +196,14 @@ impl FillTarget {
         FillTarget::all().into_iter().find(|t| t.id() == s)
     }
 
-    /// "rock alpha", "rock_n alpha", "rock_rmaos R" for the set `set_base`.
+    /// "rock alpha", "rock_n alpha", "rock_n blue + alpha", "rock_rmaos R" for the set `set_base`.
     pub fn label(&self, set_base: &str) -> String {
         match self {
             FillTarget::Alpha(a) => match a.suffix() {
                 None => format!("{set_base} alpha"),
                 Some(s) => format!("{set_base}_{s} alpha"),
             },
+            FillTarget::NormalFlow => format!("{set_base}_n blue + alpha"),
             FillTarget::Packed { suffix, channel } => format!(
                 "{set_base}_{suffix} {}",
                 CHANNELS[usize::from(*channel)].to_uppercase()
@@ -222,7 +229,8 @@ impl HelperSel {
 }
 
 /// How a helper fills its target's alpha (Note DY): the source, the channel read (`None` = R, Ruling 9), whether it
-/// is inverted, and whether it was hand-set (assigned replaces any alpha; suggested fills only an empty one).
+/// is inverted, and whether it was hand-set (assigned replaces any alpha; suggested fills only an empty one). A hair
+/// flow fills two channels ([`FillJob::two_channel`]) and has neither read nor invert.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FillJob {
     pub source: crate::pack::PackSource,
@@ -232,22 +240,34 @@ pub struct FillJob {
 }
 
 impl FillJob {
-    /// `a:<read>` plus `:inv` when inverted: what the fill adds to its output's identity.
+    /// Note PP: a hair flow's R and G go into the target's blue and alpha; every other role fills the alpha alone.
+    pub fn two_channel(&self) -> bool {
+        self.source.role == RawMap::HairFlow
+    }
+
+    /// `a:<read>` plus `:inv` when inverted, or `ba:rg` for a hair flow: what the fill adds to its output's identity.
     pub fn identity(&self) -> String {
+        if self.two_channel() {
+            return "ba:rg".into();
+        }
         let read = self.read.unwrap_or(HelperRead::R).id();
         format!("a:{read}{}", if self.invert { ":inv" } else { "" })
     }
 }
 
-/// Writes the helper's channel into `img`'s alpha (Note DY): the plan analyses and the run encodes the same filled
-/// image (Note M6). `info` keeps the target's bit depth and float-ness (Ruling 10).
+/// Writes the helper's channel into `img`'s alpha (Note DY), or packs a hair flow into its blue and alpha (Note PP, see
+/// [`pack_flow`]): the plan analyses and the run encodes the same filled image (Note M6). `info` keeps the target's bit
+/// depth and float-ness (Ruling 10).
 pub fn apply_fill(
     img: &mut crate::image::Rgba32F,
     info: &mut crate::image::SourceInfo,
     f: &FillJob,
     p: &crate::config::Profile,
 ) -> Result<(), String> {
-    let (mut src, _) = crate::load::load_image(&f.source.path).map_err(|e| e.to_string())?;
+    // An EXR flow's alpha is no opacity, so its codes are never divided by it (Note PP).
+    let flow = f.two_channel();
+    let (mut src, _) =
+        crate::load::load_image_as(&f.source.path, flow).map_err(|e| e.to_string())?;
     let (have, sized) = ((img.width, img.height), (src.width, src.height));
     // Only an assigned fill plans with sizes that differ (Note FM30): the smaller of the two is enlarged to the
     // other's size. A suggested one needs equal sizes, so a change since planning stays an error.
@@ -260,6 +280,12 @@ pub fn apply_fill(
     };
     // Note NS17: both images grow with the edges the target resolves, so the plan and the run agree.
     let edges = crate::mips::resolve_edges(img, p);
+    if flow {
+        pack_flow(img, src, info.channels >= 3, to, edges);
+        info.has_alpha = true;
+        info.channels = 4;
+        return Ok(());
+    }
     if sized != to {
         src = crate::resize::enlarge(&src, to, false, edges);
     }
@@ -278,6 +304,40 @@ pub fn apply_fill(
     info.has_alpha = true;
     info.channels = 4;
     Ok(())
+}
+
+/// Note PP: `img` becomes a working image of `Domain::NormalFlow` at size `to`: the X and Y of its normal in RG, `flow`'s
+/// R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an image
+/// without blue keeps its X and Y. Each is enlarged as the vector it is.
+fn pack_flow(
+    img: &mut crate::image::Rgba32F,
+    mut flow: crate::image::Rgba32F,
+    has_blue: bool,
+    to: (u32, u32),
+    edges: (crate::filter::AxisEdge, crate::filter::AxisEdge),
+) {
+    for px in &mut img.px {
+        if has_blue {
+            let mut n = px.map(|c| c * 2.0 - 1.0);
+            // As Preprocess reads a plain normal: a Z below the surface is on it.
+            n[2] = n[2].max(0.0);
+            crate::mips::normalize_vector(&mut n, crate::ops::Domain::Normal);
+            *px = n.map(|c| c * 0.5 + 0.5);
+        }
+        // The half the other image fills: no direction.
+        px[2..].fill(0.5);
+    }
+    for px in &mut flow.px {
+        *px = [0.5, 0.5, px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0)];
+    }
+    for i in [&mut *img, &mut flow] {
+        if (i.width, i.height) != to {
+            *i = crate::normal_flow::enlarge(i, to, edges);
+        }
+    }
+    for (o, q) in img.px.iter_mut().zip(&flow.px) {
+        o[2..].copy_from_slice(&q[2..]);
+    }
 }
 
 /// `helper.fills`'s value: a list of target ids.

@@ -25,6 +25,7 @@
 //! and FMT-RGB8-ALPHA (a 24-bit RGB output for a texture that keeps its alpha, DECISIONS Note FM38).
 //! and FMT-BC6H-SOURCE (BC6H on a colour map from an 8-bit source or one with alpha, DECISIONS Note NC2).
 //! and OUT-KEPT-OLDER-ENCODE / OUT-KEPT-LOWER-TARGET (outputs `if-changed` kept, counted per run, DECISIONS Note JA).
+//! and PACK-ALPHA-REPLACED (a hair flow packed over a normal's specular mask, DECISIONS Note PP).
 //! and CFG-KEY-IGNORED (`mips.anti_ringing`, read from older projects and ignored, DECISIONS Note NQ9).
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -97,7 +98,8 @@ codes! {
     CfgInvalid = "CFG-INVALID" => Error,
     CfgFileUnmatched = "CFG-FILE-UNMATCHED" => Info,
     CfgFilterIgnored = "CFG-FILTER-IGNORED" => Info,
-    // A derived job did not take its source file's `format` or `color.tag` (Note NR8).
+    // A derived job did not take its source file's `format` or `color.tag` (Note NR8), or a normal packed with a hair flow
+    // did not take a setting its type refuses (Note PP).
     CfgInheritDropped = "CFG-INHERIT-DROPPED" => Info,
     // Kaiser on an HDR format whose source has an RGB value above 1 (or a non-finite one) uses tent instead.
     CfgFilterRange = "CFG-FILTER-RANGE" => Info,
@@ -160,6 +162,8 @@ codes! {
     FillColourUpscaled = "FILL-COLOUR-UPSCALED" => Warning,
     // Sources of different aspect ratios (Note FM30).
     PackSizeMismatch = "PACK-SIZE-MISMATCH" => Error,
+    // Note PP: a hair flow packed into a normal replaces the specular mask in its alpha.
+    PackAlphaReplaced = "PACK-ALPHA-REPLACED" => Warning,
     PackConflict = "PACK-CONFLICT" => Warning,
     PackUnusedInput = "PACK-UNUSED-INPUT" => Warning,
     PackRecipeConflict = "PACK-RECIPE-CONFLICT" => Warning,
@@ -285,7 +289,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 104);
+        assert_eq!(Code::ALL.len(), 105);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);
         assert_eq!(
             Code::parse("CFG-INHERIT-DROPPED"),

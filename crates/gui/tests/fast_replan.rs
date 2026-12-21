@@ -3046,3 +3046,39 @@ fn set_lines_after_a_partial_equal_a_fresh_build_and_the_full_plan() {
     finish(&mut m, full);
     assert_eq!(spliced, lines(&m), "the full plan after it says the same");
 }
+
+/// Note PP and the fast re-plan's rule (CODING_STANDARDS B3b): a hair flow is no source of a packed output, though its
+/// fill list names one, after the partial plan on its own and after the full plan on its own. (A `helper.role` edit has no
+/// partial plan, so the role is there from the start.)
+#[test]
+fn a_hair_flow_is_no_packed_source_after_either_plan_alone() {
+    const AO: &str = "landscape/rock01_ao.png";
+    let listed = |m: &AppModel| -> Vec<String> {
+        sdc_gui::model::pack_fills::channel_helpers(m, "landscape/rock01_rmaos")
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect()
+    };
+    for partial_first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |root| {
+            let toml = format!("[files.\"{AO}\"]\nhelper.role = \"hairflow\"\n");
+            std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        });
+        assert_eq!(listed(&m), ["rock01_roughness.png"], "as opened");
+        m.set_field(AO, "helper.fills", json!(["rmaos.b"]));
+        let (partials, full) = collect(&mut m, 1, 1);
+        let (first, rest) = if partial_first {
+            (partials, full)
+        } else {
+            (full, partials)
+        };
+        deliver(&mut m, first);
+        let h = m.item(AO).unwrap().helper.as_ref().unwrap();
+        assert!(h.fills_hand_set, "landed, partial first: {partial_first}");
+        assert!(h.fills.is_empty(), "{:?}", h.fills);
+        assert_eq!(listed(&m), ["rock01_roughness.png"], "{partial_first}");
+        finish(&mut m, rest);
+        assert_eq!(listed(&m), ["rock01_roughness.png"], "settled");
+    }
+}
