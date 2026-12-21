@@ -903,7 +903,18 @@ impl eframe::App for SdcApp {
         }
         crate::ui::messages::draw(&ctx, &mut self.model);
         if let Some(p) = self.archives.open_folder_request.take() {
-            self.model.open_in_explorer(p);
+            // A file would be launched, not shown: the destination may have changed since the result landed (Note IY4).
+            if p.is_dir() {
+                self.model.open_in_explorer(p);
+            } else {
+                self.model.messages.notify(
+                    crate::model::messages::Severity::Warning,
+                    format!(
+                        "{} is not a folder any more, so it was not opened.",
+                        p.display()
+                    ),
+                );
+            }
         }
         // Explorer requests the drawer and the menus queued this frame (Task 5).
         for req in self.model.take_shell() {

@@ -531,7 +531,7 @@ Packs the `.dds` files under `textures\` of a folder (normally your export folde
 |---|---|
 | `<FOLDER>` | The folder to pack. |
 | `--out <dir>` | Where the archives go. Required. |
-| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. Leave out `.bsa` or `.ba2`; a name ending in ` - Textures` is refused. |
 | `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
 | `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
@@ -605,7 +605,7 @@ sdc bsa extract "Data\Mod - Meshes.bsa" --out unpacked --folder meshes\armor
 sdc bsa extract "Data\Mod - Textures.bsa" --out unpacked --file textures\a_n.dds --file textures\a_d.dds --overwrite
 ```
 
-Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
+Exit codes: 0 everything written or unchanged, and a `list` with no unreadable file; 1 cancelled, anything not written, or a `list` file that couldn't be read; 2 a usage error (the file is not a version-105 BSA, a folder given as the archive, `--out` is a file, a `--folder` or `--file` that matches nothing); 3 an I/O error (an archive that can't be opened, a listing that can't be written), and a second Ctrl+C. A first Ctrl+C stops `list` and `extract` with exit 1. Extract checks for it before each batch of up to 64 files or 256 MiB, so the batch it is writing finishes first; if that was the last batch, the run ends as if not cancelled (exit 0 when everything was written). After an earlier stop, `Not written` lists only the files refused before the stop, not the ones it never reached. A Ctrl+C before the archive is open and the `--file` names are matched ends sdc at once without exit 1; nothing has been written by then.
 
 ### sdc bsa create
 
@@ -615,7 +615,7 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 |---|---|
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
-| `--name <name>` | The base name of the archives. Default: the folder's name. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. Leave out `.bsa` or `.ba2`; a name ending in ` - Textures` is refused. |
 | `--max-size <size>` | The largest archive, written as for `sdc pack` (`1.5G`, `1900M`, `2G` for the default). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |

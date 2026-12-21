@@ -647,6 +647,8 @@ pub struct SetsDoc {
     entries_cache: RefCell<Option<(u64, Arc<Vec<SetEntry>>)>>,
     /// `no_set_keys`, by revision.
     no_set_cache: RefCell<Option<(u64, Arc<BTreeSet<String>>)>>,
+    /// `no_set_lowered`, by revision.
+    no_set_lower_cache: RefCell<Option<(u64, Arc<HashSet<String>>)>>,
     /// `intended_keys`, by revision.
     intended_cache: RefCell<Option<(u64, Arc<BTreeSet<IntendedKey>>)>>,
     /// Note FC11: `<project root>/_sdc/generated.json` as last read or written: the records kept outside the undo
@@ -928,6 +930,7 @@ impl SetsDoc {
             f: TomlFile::open(root.join(FILE_NAME)),
             entries_cache: RefCell::default(),
             no_set_cache: RefCell::default(),
+            no_set_lower_cache: RefCell::default(),
             intended_cache: RefCell::default(),
             side: Default::default(),
             sidecar_pending_save: false,
@@ -1780,6 +1783,23 @@ impl SetsDoc {
         }
         let k: Arc<BTreeSet<String>> = Arc::new(self.no_set().into_iter().collect());
         *self.no_set_cache.borrow_mut() = Some((rev, k.clone()));
+        k
+    }
+    /// The `no_set` keys lower-cased, for a lookup by a file's path forms (`AppModel::is_no_set`), by revision.
+    pub fn no_set_lowered(&self) -> Arc<HashSet<String>> {
+        let rev = self.f.rev;
+        if let Some((r, k)) = &*self.no_set_lower_cache.borrow() {
+            if *r == rev {
+                return k.clone();
+            }
+        }
+        let k: Arc<HashSet<String>> = Arc::new(
+            self.no_set_keys()
+                .iter()
+                .map(|k| k.to_lowercase())
+                .collect(),
+        );
+        *self.no_set_lower_cache.borrow_mut() = Some((rev, k.clone()));
         k
     }
     /// Put `key` in no set (`on`) or take it out; no edit when it already is as asked.

@@ -775,7 +775,7 @@ fn band(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
                     *act = Some(Act::ToggleDetails);
                 }
             }
-            if ui.button("Open folder").clicked() {
+            if m.dest_is_folder && ui.button("Open folder").clicked() {
                 *act = Some(Act::OpenFolder(dest.to_path_buf()));
             }
             if let Some(caption) = m.overwrite_caption() {

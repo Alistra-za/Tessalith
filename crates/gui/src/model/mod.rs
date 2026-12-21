@@ -346,11 +346,19 @@ pub enum Hot {
     SlotNameLookups,
     /// `AppModel::row_reveal_with`, which owns the path it chooses.
     RevealCopies,
+    /// `PlanView::build`'s sort key, one lowercased key per call.
+    SortKeys,
+    /// The items `PlanView::build` visits to find a resolved set's packed outputs.
+    PackedJoinVisits,
+    /// The sets has_card visits while it looks for a set by key.
+    SetKeyScans,
+    /// The membership probes a bulk Apply makes against the selection: one per supplied key it asks about.
+    KeyTests,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 5] = const { [const { std::cell::Cell::new(0) }; 5] };
+    static HOT: [std::cell::Cell<u64>; 9] = const { [const { std::cell::Cell::new(0) }; 9] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1057,6 +1065,12 @@ pub struct AppModel {
     pub mesh_tree_anim: std::collections::BTreeMap<String, bool>,
     /// Bumped whenever `mesh_tree_anim` or `known` is replaced (DECISIONS AG109); part of `json_key`.
     pub evidence_rev: u64,
+    /// Advanced when the export blocker list is dropped to be read again from the disk (`drop_blocks`); part of
+    /// `json_key`, since the JSON editor's issues come from that list.
+    pub(crate) blocks_rev: std::cell::Cell<u64>,
+    /// Counts the new selections (set_selection: select all, clear, a click); a plan that prunes the selection is not one.
+    /// The bulk type picker's pick belongs to the count it was made under.
+    pub(crate) new_selections: u64,
     /// Ruling 3b-F24: bumped when a scan-database read replaces `mesh_votes`, `mesh_alpha`, `edge_evidence`,
     /// `gras_diffuses` or `gras_all_diffuses` with other values (`put_mesh_evidence`); part of `PickKey`.
     mesh_rev: u64,
@@ -1609,6 +1623,8 @@ impl AppModel {
             edge_evidence: Default::default(),
             mesh_tree_anim: Default::default(),
             evidence_rev: 0,
+            blocks_rev: std::cell::Cell::new(0),
+            new_selections: 0,
             mesh_rev: 0,
             gras_diffuses: Default::default(),
             gras_all_diffuses: Default::default(),
@@ -5328,11 +5344,12 @@ impl AppModel {
     }
 
     /// What the PGPatcher JSON editor's text and issues are built from (DECISIONS AG109): the set-view key, the
-    /// mesh evidence the auto flags read, and the file name.
-    pub(crate) fn json_key(&self) -> (ViewKey, u64, String) {
+    /// mesh evidence the auto flags read, the export blocker list's drops, and the file name.
+    pub(crate) fn json_key(&self) -> (ViewKey, u64, u64, String) {
         (
             self.view_key(),
             self.evidence_rev,
+            self.blocks_rev.get(),
             crate::model::pbr_export::json_name(self),
         )
     }

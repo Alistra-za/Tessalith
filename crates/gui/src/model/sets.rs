@@ -1612,25 +1612,32 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     #[cfg(feature = "test-hooks")]
     m.view_builds.set(m.view_builds.get() + 1);
     let root = m.sets_root();
-    let entries = m
-        .sets_doc
-        .as_ref()
-        .map(|d| d.entries().to_vec())
-        .unwrap_or_default();
+    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    // The first entry of each folded id, as `entry_of` finds it (a duplicate id never wins).
+    let mut first_of: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        first_of.entry(fold_id(&e.id)).or_insert(i);
+    }
+    let first_entry = |id: &str| first_of.get(&fold_id(id)).map(|&i| &entries[i]);
     let order = m.sets_doc.as_ref().map(|d| d.order()).unwrap_or_default();
 
     let (shown, hidden): (Vec<&SetItem>, Vec<&SetItem>) = m
         .sets
         .iter()
         .partition(|s| !card_hidden(m, &entries, &root, s));
-    let hidden: Vec<String> = hidden.iter().map(|s| set_id(&root, &s.key)).collect();
+    let hidden: HashSet<String> = hidden
+        .iter()
+        .map(|s| fold_id(&set_id(&root, &s.key)))
+        .collect();
     let mut views: Vec<SetView> = shown.iter().map(|s| base_view(m, &root, s)).collect();
+    let mut seen: HashSet<String> = views.iter().map(|v| fold_id(&v.id)).collect();
     // Created sets that have no members yet, and entries whose files have all gone (spec §7.1: shown as missing,
     // never silently dropped). Note GY5: an entry that says nothing about a hidden set is neither.
-    for e in &entries {
-        if !views.iter().any(|v| same_id(&v.id, &e.id)) && !hidden.iter().any(|h| same_id(h, &e.id))
-        {
+    for e in entries.iter() {
+        let id = fold_id(&e.id);
+        if !seen.contains(&id) && !hidden.contains(&id) {
             views.push(SetView::new(String::new(), e.id.clone(), vec![]));
+            seen.insert(id);
         }
     }
     sort_by_saved_order(&mut views, &order);
@@ -1639,7 +1646,6 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     if let Some(d) = m.sets_doc.as_ref() {
         super::set_groups::pull_groups(&mut views, &d.groups());
     }
-    // Entry data: created flag, settings, missing members, borrowed slots.
     let own_slots: Vec<(String, BTreeMap<SlotKind, SlotFill>)> = views
         .iter()
         .map(|v| (v.id.clone(), v.slots.clone()))
@@ -1650,15 +1656,14 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             .find(|(id, _)| same_id(id, from))
             .map(|(_, s)| s.clone())
     };
-    let lender_borrow =
-        |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
+    let lender_borrow = |id: &str, n: u8| first_entry(id).and_then(|e| e.borrow.get(&n).cloned());
+    let by_key = ItemsByKey::new(&m.items);
     for v in &mut views {
-        if let Some(e) = entry_of(&entries, &v.id) {
-            entry_view(m, v, e, own, lender_borrow);
+        if let Some(e) = first_entry(&v.id) {
+            entry_view(m, &by_key, v, e, own, lender_borrow);
         }
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
-    // PBR, derived match, prefix.
     for v in &mut views {
         finish_view(m, v);
     }
@@ -1670,7 +1675,6 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     // Review E1: after `finish_view` (`exports_json` reads `json`) and the short names (a link names its source's).
     link_slots(m, &mut views);
     finish_empty(&mut views);
-    // Ownership marks.
     let owners = owners(&views);
     for v in &mut views {
         v.owns = owns_of(v, &owners);
@@ -1771,10 +1775,28 @@ pub(crate) fn has_card(m: &AppModel, key: &str) -> bool {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     m.sets
         .iter()
-        .find(|s| s.key == key)
+        .find(|s| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::SetKeyScans);
+            s.key == key
+        })
         .is_some_and(|s| !card_hidden(m, &entries, &m.sets_root(), s))
 }
 
+/// `has_card` for many keys: the plan's sets, the document entries and the root are read once, not once per key.
+pub(crate) fn has_card_fn(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
+    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let root = m.sets_root();
+    let mut by_key: HashMap<&str, &SetItem> = HashMap::with_capacity(m.sets.len());
+    for s in &m.sets {
+        by_key.entry(s.key.as_str()).or_insert(s);
+    }
+    move |key| {
+        by_key
+            .get(key)
+            .is_some_and(|s| !card_hidden(m, &entries, &root, s))
+    }
+}
 /// Note GY5: how many of the plan's sets have a card (the status line's count; run per plan and per undo, not per
 /// frame).
 pub(crate) fn carded_sets(m: &AppModel) -> usize {
@@ -1963,10 +1985,43 @@ fn lent_file(
         .ok_or(true)
 }
 
+/// The plan's items by the forms a `[files]`-style key matches (Note N2), built when the first line needs it: the first
+/// item (in plan order) of a key, as `m.items.iter().find(|i| path_key_matches(key, &i.key))` finds it. Keyed by the
+/// plan's items; a rebuild makes its own.
+struct ItemsByKey<'a> {
+    items: &'a [TextureItem],
+    first: std::cell::OnceCell<HashMap<String, usize>>,
+}
+
+impl<'a> ItemsByKey<'a> {
+    fn new(items: &'a [TextureItem]) -> Self {
+        ItemsByKey {
+            items,
+            first: Default::default(),
+        }
+    }
+
+    fn find(&self, key: &str) -> Option<&'a TextureItem> {
+        let first = self.first.get_or_init(|| {
+            let mut first = HashMap::with_capacity(self.items.len());
+            for (n, i) in self.items.iter().enumerate() {
+                let (full, stem) = key_forms(&i.key);
+                first.entry(full).or_insert(n);
+                if let Some(stem) = stem {
+                    first.entry(stem).or_insert(n);
+                }
+            }
+            first
+        });
+        first.get(&key.to_lowercase()).map(|&n| &self.items[n])
+    }
+}
+
 /// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
 /// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
     m: &AppModel,
+    items: &ItemsByKey,
     v: &mut SetView,
     e: &SetEntry,
     own: impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
@@ -1985,14 +2040,14 @@ fn entry_view(
         v.missing.push(Missing::NoFilesLeft);
     }
     for f in e.add.iter().chain(&e.remove).chain(&e.share) {
-        if !m.items.iter().any(|i| path_key_matches(f, &i.key)) {
+        if items.find(f).is_none() {
             v.missing.push(Missing::File(f.clone()));
         }
     }
     v.shared_helpers = e
         .share
         .iter()
-        .filter_map(|f| m.items.iter().find(|i| path_key_matches(f, &i.key)))
+        .filter_map(|f| items.find(f))
         .map(|i| i.key.clone())
         // The engine ignores a share of a member (Note HH1).
         .filter(|k| !v.members.contains(k))
@@ -2197,6 +2252,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         })
         .collect();
     let mut rebuilt = vec![];
+    let by_key = ItemsByKey::new(&m.items);
     for &i in &affected {
         let old = &views[i];
         let mut v = match set_of(&old.key) {
@@ -2204,7 +2260,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
         if let Some(e) = entry_of(&entries, &v.id) {
-            entry_view(m, &mut v, e, own, lender_borrow);
+            entry_view(m, &by_key, &mut v, e, own, lender_borrow);
         }
         finish_view(m, &mut v);
         v.short.clone_from(&old.short);
@@ -3350,15 +3406,36 @@ fn hand_over(s: &mut SetsDoc, h: &Handoff) {
     s.retarget_slot_borrows(&h.lender, h.slot, &h.heir);
 }
 
+/// The two forms a `[files]`-style key is compared with (Note N2): `rel` lower-cased, and that without the last
+/// extension of its file name when a stem is left. `engine::overrides::KeyForms` keeps its fields private, so this
+/// repeats it for `is_no_set` and `ItemsByKey`; `is_no_set_agrees_with_the_engine_rule` holds the two together.
+fn key_forms(rel: &str) -> (String, Option<String>) {
+    let full = rel.to_lowercase();
+    let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
+    let stem = match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => Some(if dir.is_empty() {
+            stem.to_string()
+        } else {
+            format!("{dir}/{stem}")
+        }),
+        _ => None,
+    };
+    (full, stem)
+}
+
 impl AppModel {
     /// Note HF1: the texture `item_key` is in no set (`[project] no_set`): not on a card, written nowhere, its
     /// warnings and questions counted by nothing.
     pub fn is_no_set(&self, item_key: &str) -> bool {
-        self.sets_doc.as_ref().is_some_and(|d| {
-            d.no_set_keys()
-                .iter()
-                .any(|k| engine::sets::no_set_names(k, item_key))
-        })
+        let Some(d) = &self.sets_doc else {
+            return false;
+        };
+        let keys = d.no_set_lowered();
+        if keys.is_empty() {
+            return false;
+        }
+        let (full, stem) = key_forms(item_key);
+        keys.contains(&full) || stem.is_some_and(|s| keys.contains(&s))
     }
 
     /// The plan's set keys whose files are all in no set, per view key.
@@ -6034,5 +6111,87 @@ mod lost_share_tests {
             Some("5 sets shared it; those slots are empty now: s/1, s/2, s/3 and 2 more.")
         );
         assert_eq!(lost_share_text(&lost(&[], &[], 0), "it"), None);
+    }
+}
+
+#[cfg(test)]
+mod items_by_key_tests {
+    use super::*;
+
+    fn items(keys: &[&str]) -> Vec<TextureItem> {
+        keys.iter()
+            .map(|k| {
+                TextureItem::inert(
+                    (*k).to_string(),
+                    PathBuf::from(k),
+                    (*k).to_string(),
+                    ItemKind::Image,
+                    ItemStatus::Ready,
+                )
+            })
+            .collect()
+    }
+
+    /// Note N2 (G-H17): the first item in plan order that a key matches, by its full form or its stem form, is the one
+    /// the old ordered `path_key_matches` scan found: an earlier stem match beats a later exact name, and the later of
+    /// two equal matches never wins.
+    #[test]
+    fn the_index_picks_the_item_the_ordered_scan_picks() {
+        let orders: [&[&str]; 3] = [
+            &[
+                "a/Foo.png",
+                "a/foo",
+                "a/FOO.dds",
+                "b/x.tar.gz",
+                "b/x.tar",
+                ".hid",
+                "\u{e9}/\u{c4}.png",
+            ],
+            &[
+                "a/foo",
+                "a/Foo.png",
+                "a/FOO.dds",
+                "b/x.tar",
+                "b/x.tar.gz",
+                "\u{e9}/\u{e4}.PNG",
+                ".hid",
+            ],
+            &["a/foo.dds", "a/foo.png", "a/foo", "b/x"],
+        ];
+        let keys = [
+            "a/foo",
+            "A/FOO",
+            "a/foo.png",
+            "a/foo.dds",
+            "a/FOO.PNG",
+            "b/x.tar",
+            "b/x",
+            "b/x.tar.gz",
+            ".hid",
+            "\u{e9}/\u{e4}",
+            "\u{c9}/\u{c4}.png",
+            "nothing",
+            "",
+            "a/foo.",
+        ];
+        let mut found = 0;
+        for order in orders {
+            let items = items(order);
+            let by_key = ItemsByKey::new(&items);
+            for k in keys {
+                let scan = items.iter().find(|i| path_key_matches(k, &i.key));
+                let index = by_key.find(k);
+                assert_eq!(
+                    index.map(|i| &i.key),
+                    scan.map(|i| &i.key),
+                    "key {k:?} over {order:?}"
+                );
+                found += usize::from(scan.is_some());
+            }
+        }
+        assert!(
+            found >= 20,
+            "{found} keys matched: the fixture overlaps too little"
+        );
     }
 }

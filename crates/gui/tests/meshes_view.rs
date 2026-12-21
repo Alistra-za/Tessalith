@@ -3099,6 +3099,91 @@ fn a_virtual_picker_picks_the_first_match_on_enter_and_the_row_clicked_after_a_s
     assert_eq!(h.state().selected_mod, Some(2019));
 }
 
+/// Note IY5: a changed filter takes the list back to its top; the list's scroll offset used to carry over, so the
+/// first hits were out of view. "Any mod" is row 0: it sits at the y it had in the unscrolled list only at offset 0
+/// (the rows move by the offset's remainder below one row, so a small offset shows too).
+#[test]
+fn the_mod_picker_scrolls_to_the_top_when_the_filter_changes() {
+    let (_d, mut m) = scanned();
+    many_mods(&mut m, 300);
+    let mut h = harness(m);
+    h.run();
+    picker(&h, "Any mod").click();
+    h.run();
+    let top_y = h
+        .get_by_role_and_label(Role::Button, "Any mod")
+        .rect()
+        .min
+        .y;
+    let scroll_to_bottom = |h: &mut Harness<'static, MeshesModel>| {
+        let first = picker_rows(h)[0].clone();
+        h.get_by_role_and_label(Role::Button, &first).hover();
+        h.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, -100_000.0),
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Wheel,
+            modifiers: eframe::egui::Modifiers::NONE,
+        });
+        h.run_steps(20);
+        assert!(
+            h.query_by_role_and_label(Role::Button, "Any mod").is_none(),
+            "the list is scrolled down"
+        );
+    };
+    let at_top = |h: &Harness<'static, MeshesModel>, first_hit: &str| {
+        let y = h
+            .get_by_role_and_label(Role::Button, "Any mod")
+            .rect()
+            .min
+            .y;
+        assert_eq!(y, top_y, "the list is at offset 0");
+        assert_eq!(picker_rows(h).first().map(String::as_str), Some(first_hit));
+    };
+    scroll_to_bottom(&mut h);
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.is_focused())
+        .unwrap()
+        .type_text("mod 02");
+    h.run();
+    // The words "mod" and "02": about 40 of the 300 names hold both, the first being 0002.
+    at_top(&h, "Mod 0002");
+    scroll_to_bottom(&mut h);
+    h.key_press(eframe::egui::Key::Backspace);
+    h.run();
+    at_top(&h, "Mod 0000");
+}
+
+/// Note IY5: Backspace in an empty filter marks the box changed without changing its text; the list keeps its place.
+#[test]
+fn a_backspace_in_an_empty_picker_filter_keeps_the_scroll() {
+    let (_d, mut m) = scanned();
+    many_mods(&mut m, 300);
+    let mut h = harness(m);
+    h.run();
+    picker(&h, "Any mod").click();
+    h.run();
+    let first = picker_rows(&h)[0].clone();
+    h.get_by_role_and_label(Role::Button, &first).hover();
+    h.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -100_000.0),
+        phase: eframe::egui::TouchPhase::Move,
+        source: eframe::egui::MouseWheelSource::Wheel,
+        modifiers: eframe::egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let scrolled = picker_rows(&h);
+    assert_ne!(scrolled[0], first, "the list is scrolled down");
+    assert!(
+        h.query_all_by_role(Role::TextInput).any(|n| n.is_focused()),
+        "the empty filter is focused"
+    );
+    h.key_press(eframe::egui::Key::Backspace);
+    h.run_steps(5);
+    assert_eq!(picker_rows(&h), scrolled, "the list kept its place");
+}
+
 /// H21 / D3: a reload advances `mods_rev`, so the picker built before it lists the mods after it: one renamed and one
 /// no longer offered (it turned PGPatcher-derived; the count of origins is the same, so only `mods_rev` tells the lists
 /// apart).

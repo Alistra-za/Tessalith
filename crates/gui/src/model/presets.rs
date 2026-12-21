@@ -490,18 +490,7 @@ impl PresetsModel {
         for a in aliases {
             drop_alias_rules(&mut t, &a);
         }
-        self.draft = Some(Draft {
-            saved: toml::Table::new(),
-            table: t,
-            orig: None,
-            read_only: false,
-            source: None,
-            stamp: None,
-            sha256: None,
-            file: None,
-        });
-        self.refresh();
-        self.note = super::format_rule::fix_preset(self);
+        self.begin_new_draft(t);
     }
 
     /// A new preset on the target's quality preset.
@@ -515,9 +504,14 @@ impl PresetsModel {
             engine::presets::default_preset_for(target).into(),
         );
         t.insert("target".into(), json_target(target).into());
+        self.begin_new_draft(t);
+    }
+
+    /// A draft of `table` that is a preset of its own: nothing saved, no file, no stamp and no hash to claim.
+    fn begin_new_draft(&mut self, table: toml::Table) {
         self.draft = Some(Draft {
             saved: toml::Table::new(),
-            table: t,
+            table,
             orig: None,
             read_only: false,
             source: None,
@@ -1870,4 +1864,61 @@ fn item_of(k: &str, v: &toml::Value) -> Result<toml_edit::Item, String> {
     doc.as_table_mut()
         .remove(k)
         .ok_or_else(|| "a serialised value".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_fresh(d: &Draft) {
+        assert!(d.saved.is_empty(), "a new draft has nothing saved");
+        assert!(!d.read_only);
+        assert!(
+            d.orig.is_none()
+                && d.source.is_none()
+                && d.stamp.is_none()
+                && d.sha256.is_none()
+                && d.file.is_none(),
+            "a new draft owns no file"
+        );
+    }
+
+    /// Note LY (G-C02): Duplicate and New start a draft that claims no file, whatever the shown draft held.
+    #[test]
+    fn a_duplicate_and_a_new_preset_start_without_a_file_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mine.toml");
+        std::fs::write(&file, "id = 'mine'\n").unwrap();
+        let mut table = toml::Table::new();
+        table.insert("id".into(), "mine".into());
+        table.insert(
+            "base".into(),
+            engine::presets::default_preset_for(Target::Cs).into(),
+        );
+        // Each action starts from a fully claimed draft of its own, so neither can lean on what the other cleared.
+        let claimed = || {
+            let mut m = PresetsModel::new(None, Target::Cs);
+            let stamp = engine::policy::SourceStamp::of(&file);
+            assert!(stamp.is_some(), "the file's stamp exists before the action");
+            m.draft = Some(Draft {
+                saved: table.clone(),
+                table: table.clone(),
+                orig: Some("mine".into()),
+                read_only: true,
+                source: Some("id = 'mine'\n".into()),
+                stamp,
+                sha256: Some("abc".into()),
+                file: Some(file.clone()),
+            });
+            m
+        };
+        let mut m = claimed();
+        m.duplicate();
+        assert_fresh(m.draft.as_ref().unwrap());
+        assert_eq!(m.id(), "mine-copy");
+        let mut m = claimed();
+        m.new_preset(Target::Cs);
+        assert_fresh(m.draft.as_ref().unwrap());
+        assert_eq!(m.id(), "");
+    }
 }

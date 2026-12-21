@@ -832,6 +832,8 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
                         Some((q, p)) if p + 1 == pass => (q, false),
                         _ => (String::new(), true),
                     };
+                    // `changed()` is also set by a Backspace in an empty box, so the text itself is compared.
+                    let before = egui::util::hash(&q);
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut q)
                             .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -852,28 +854,32 @@ fn mod_picker(ui: &mut egui::Ui, m: &mut MeshesModel) {
                     let row_h = ui.spacing().interact_size.y;
                     let room =
                         ui.spacing().combo_height - r.rect.height() - ui.spacing().item_spacing.y;
-                    egui::ScrollArea::vertical()
+                    let mut list = egui::ScrollArea::vertical()
                         .id_salt("meshes-mod-picker-list")
                         .max_height((room - 4.0).max(row_h))
-                        .auto_shrink([false, true])
-                        .show_rows(ui, row_h, hits.len() + 1, |ui, range| {
-                            for row in range {
-                                let (on, name, id) = match row.checked_sub(1) {
-                                    None => (m.selected_mod.is_none(), "Any mod", None),
-                                    Some(h) => {
-                                        let hit = &m.mods[hits[h] as usize];
-                                        (
-                                            m.selected_mod == Some(hit.id),
-                                            hit.name.as_str(),
-                                            Some(hit.id),
-                                        )
-                                    }
-                                };
-                                if ui.selectable_label(on, name).clicked() {
-                                    pick = Some(id);
+                        .auto_shrink([false, true]);
+                    // A changed filter starts the list at its first hit (Note IY5).
+                    if r.changed() && egui::util::hash(&q) != before {
+                        list = list.vertical_scroll_offset(0.0);
+                    }
+                    list.show_rows(ui, row_h, hits.len() + 1, |ui, range| {
+                        for row in range {
+                            let (on, name, id) = match row.checked_sub(1) {
+                                None => (m.selected_mod.is_none(), "Any mod", None),
+                                Some(h) => {
+                                    let hit = &m.mods[hits[h] as usize];
+                                    (
+                                        m.selected_mod == Some(hit.id),
+                                        hit.name.as_str(),
+                                        Some(hit.id),
+                                    )
                                 }
+                            };
+                            if ui.selectable_label(on, name).clicked() {
+                                pick = Some(id);
                             }
-                        });
+                        }
+                    });
                     if hits.is_empty() && !q.trim().is_empty() {
                         ui.weak("No mod name has every word");
                     }

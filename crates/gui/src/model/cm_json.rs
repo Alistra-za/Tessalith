@@ -285,6 +285,19 @@ pub fn exports(entries: &[SetEntry], set: &str) -> bool {
         .is_some_and(|e| e.cm.as_ref().is_some_and(|b| b.export))
 }
 
+/// The folded ids of the sets `exports` says export: the first entry of an id decides, so a later duplicate never
+/// makes a set export.
+pub fn exporting_ids(entries: &[SetEntry]) -> std::collections::HashSet<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = std::collections::HashSet::new();
+    for e in entries {
+        let id = engine::sets::fold_id(&e.id);
+        if seen.insert(id.clone()) && e.cm.as_ref().is_some_and(|b| b.export) {
+            out.insert(id);
+        }
+    }
+    out
+}
 /// Refuses the targets of exporting sets that share a path with another exporting target. The planner never gives
 /// two outputs one path, so this guards hand edits and future planner changes.
 pub fn refuse_clashes(out: &mut [CmTarget], exporting: impl Fn(&str) -> bool) {

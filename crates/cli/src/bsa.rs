@@ -34,7 +34,7 @@ fn game_path(s: &str) -> String {
 }
 
 /// Exit codes: 0 everything written or unchanged; 1 cancelled, or anything not written, or a `list` read failure; 2 a
-/// usage error (not a version-105 archive, the destination is a file, `--folder` or `--file` matches nothing); 3 an
+/// usage error (not a version-105 archive, a folder given as the archive, the destination is a file, `--folder` or `--file` matches nothing); 3 an
 /// I/O error, and the second Ctrl-C.
 pub fn run(a: BsaArgs) -> Result<i32, EngineError> {
     match a.cmd {
@@ -79,6 +79,9 @@ pub fn run(a: BsaArgs) -> Result<i32, EngineError> {
 
 fn open(path: &Path) -> Result<Archive, EngineError> {
     Archive::open(path).map_err(|e| match e {
+        VfsError::Io(_) if path.is_dir() => {
+            EngineError::Usage(format!("{}: is a folder, not an archive", path.display()))
+        }
         VfsError::Io(io) => EngineError::Fatal(format!("{}: {io}", path.display())),
         e => EngineError::Usage(format!("{}: {e}", path.display())),
     })
