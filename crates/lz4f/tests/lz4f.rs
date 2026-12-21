@@ -198,7 +198,7 @@ fn compress_appends() {
 
 /// Literal runs, 19- to 40-byte copies of earlier bytes and runs with a period under 8: favorDecSpeed shortens
 /// matches of 19 to 36 bytes to 18 and skips offsets under 8, so these bytes tell the settings apart.
-fn fds_fixture() -> Vec<u8> {
+fn fds_fixture(at_least: usize) -> Vec<u8> {
     let mut v = noise(2048, 0x2545_F491_4F6C_DD1D);
     let mut s = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = |n: u64| {
@@ -207,7 +207,7 @@ fn fds_fixture() -> Vec<u8> {
         s ^= s << 17;
         (s >> 11) % n
     };
-    while v.len() < 40_000 {
+    while v.len() < at_least {
         for _ in 0..1 + next(8) {
             v.push(next(256) as u8);
         }
@@ -231,7 +231,7 @@ fn fds_fixture() -> Vec<u8> {
 #[test]
 fn frame_bytes_are_level_10_with_favor_dec_speed() {
     // Level 9 gives 10,907 bytes (d136ffd7...), level 10 without favorDecSpeed 10,910 (81fc9b45...) (Note PO).
-    let src = fds_fixture();
+    let src = fds_fixture(40_000);
     let f = frame(&src);
     assert_eq!(decompress_frame(&f, src.len()).unwrap(), src);
     assert_eq!(
@@ -243,9 +243,42 @@ fn frame_bytes_are_level_10_with_favor_dec_speed() {
     );
 }
 
+/// `len` bytes of the fixture, five blocks or more, as `compress_entry` stores them: FLG, length and SHA-256.
+fn entry_pin(len: usize) -> (u8, usize, String) {
+    let src = &fds_fixture(len)[..len];
+    let mut f = Vec::new();
+    compress_entry(src, &mut f).unwrap();
+    assert_eq!(decompress_frame(&f, len).unwrap(), src);
+    (f[4], f.len(), hex::encode(sha2::Sha256::digest(&f)))
+}
+
+#[test]
+fn linked_entry_bytes_are_level_10_with_favor_dec_speed() {
+    assert_eq!(
+        entry_pin(262_144),
+        (
+            0x40,
+            94_158,
+            "bd6f33545a545d9707084158adbd29e979e0410b9d18c57376903e8c88b539f2".into()
+        )
+    );
+}
+
+#[test]
+fn independent_entry_bytes_are_level_10_with_favor_dec_speed() {
+    assert_eq!(
+        entry_pin(262_145),
+        (
+            0x60,
+            114_263,
+            "98180bf6715756fa29e537d884778b13fe841e4a1eaf556f9a2e4f095e71506f".into()
+        )
+    );
+}
+
 /// On the 12 Q1 textures of the RDO study, `compress_frame` writes Pack's frame layout: FLG 0x40 (0x60 for one
-/// block), BD 0x40 (64 KB blocks), no checksums, an end mark, and an exact round trip. Frame sizes are not compared
-/// with ba2's: at level 10 with favorDecSpeed they differ (Note PO).
+/// block), BD 0x40 (64 KB blocks), no checksums, an end mark, and an exact round trip. Equal frame sizes with ba2 are
+/// not required (Note PO).
 #[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study folder)"]
 fn q1_frames_have_packs_layout() {

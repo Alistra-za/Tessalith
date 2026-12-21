@@ -2985,7 +2985,7 @@ fn q1_frames_have_packs_layout() {
     let bsa = Bsa::open(&archive).unwrap();
     let frames = stored_frames(&archive);
     let inputs = input_files(&fx);
-    // Frame layout only: sizes are not compared with ba2's, which differ at level 10 with favorDecSpeed (Note PO).
+    // Frame layout only: equal frame sizes with ba2 are not required (Note PO).
     for e in &bsa.entries {
         assert!(
             want.remove(&e.norm),
