@@ -1098,14 +1098,20 @@ fn the_plan_follows_either_plan_alone() {
 fn a_record_that_names_no_json_touches_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path(), false);
+    textures(&d.path().join("textures/misc"), "z", false);
+    m.replan();
     export(&mut m);
+    // A JSON no row names, beside a normal of the project, reached only through `..`.
+    let other = out(&m, "textures/misc/z_n.json");
+    std::fs::write(&other, "{}").unwrap();
     let normal = out(&m, X_N);
     let bytes = std::fs::read(&normal).unwrap();
     let key = |rel: &str| out(&m, rel).to_string_lossy().replace('\\', "/");
     let sha = engine::publish::sha256_hex(&bytes);
     let mut shas = m.sets_doc.as_ref().unwrap().hair_shas();
-    shas.insert(key(X_N), sha.clone());
-    shas.insert(key("textures/hair/../hair/x_n.json"), sha);
+    shas.insert(key(X_N), sha);
+    let theirs = engine::publish::sha256_hex(b"{}");
+    shas.insert(key("textures/hair/../misc/z_n.json"), theirs);
     let touched = shas.keys().cloned().collect();
     let doc = m.sets_doc.as_mut().unwrap();
     doc.record_table(HashTable::Hair, &shas, &touched).unwrap();
@@ -1126,6 +1132,7 @@ fn a_record_that_names_no_json_touches_nothing() {
     export(&mut m);
     unchanged(&m);
     check(&m, X_N, false, Some(&x_flow_map()));
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "{}");
     assert_eq!(listed, [normal.with_extension("json")]);
 }
 
