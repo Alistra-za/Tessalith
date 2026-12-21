@@ -1211,3 +1211,38 @@ fn a_packed_hair_normal_is_checked_as_its_source() {
     }
     assert!(codes(&inward, BY_HAND).is_empty());
 }
+
+/// The source normal's analysis belongs to the file it was read from. A file dated before 1970 has no stamp and is never
+/// cached, so the entry of the file it replaced must not answer for it.
+#[test]
+fn a_replaced_normal_without_a_stamp_is_not_checked_as_the_old_file() {
+    let d = tempfile::tempdir().unwrap();
+    let normal = d.path().join("x_n.png");
+    let save = |blue: u8| {
+        ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, blue]))
+            .save(&normal)
+            .unwrap();
+    };
+    save(0);
+    let toml = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    let mut m = support::flat_fixture(d.path(), &["x.png", "x_flow.png"], toml);
+    let codes = |m: &AppModel| -> Vec<Code> {
+        m.check_warnings("x_n.png").iter().map(|w| w.code).collect()
+    };
+    assert_eq!(codes(&m), [Code::ChkZSign], "premise: the old file");
+    save(255);
+    let old = std::time::UNIX_EPOCH - Duration::from_secs(60);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&normal)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    m.reload_changed();
+    support::idle(&mut m);
+    let i = m.item("x_n.png").unwrap();
+    let job = i.job.as_ref().unwrap();
+    assert!(job.fill.is_some() && job.source.is_none(), "premise");
+    assert!(i.source_normal.is_none(), "no analysis of this file");
+    assert_eq!(codes(&m), []);
+}

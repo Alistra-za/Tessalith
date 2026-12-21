@@ -319,9 +319,13 @@ impl AnalysisCache {
     pub fn thumbnail_of(&self, path: &Path) -> Option<Arc<Thumbnail>> {
         lock(&self.files).get(path).and_then(|e| e.thumb.clone())
     }
-    /// The analysis of the source file itself, if the cache holds one: for a filled job, of the target without its helper.
-    pub fn analysis_of(&self, path: &Path) -> Option<Analysis> {
-        lock(&self.files).get(path).map(|e| e.analysis.clone())
+    /// The analysis of the source file itself, if the cache holds one made with its size and mtime at `stamp`: for a
+    /// filled job, of the target without its helper.
+    pub fn analysis_of(&self, path: &Path, stamp: SourceStamp) -> Option<Analysis> {
+        lock(&self.files)
+            .get(path)
+            .filter(|e| e.stamp == stamp)
+            .map(|e| e.analysis.clone())
     }
     /// The job's thumbnail: the filled image's for a filled job (Note NW4), its packed image's for a packed job, else
     /// its source's.

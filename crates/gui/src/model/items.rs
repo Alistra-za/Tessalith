@@ -456,7 +456,7 @@ impl PlanView {
                 analysis: session.cache().analysis(job).map(std::sync::Arc::new),
                 source_normal: (job.fill.as_ref())
                     .filter(|f| f.two_channel())
-                    .and_then(|_| session.cache().analysis_of(&job.input))
+                    .and_then(|_| session.cache().analysis_of(&job.input, job.source?))
                     .map(std::sync::Arc::new),
                 source: session.cache().source_info(job),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
