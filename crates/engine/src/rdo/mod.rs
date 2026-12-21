@@ -194,9 +194,10 @@ pub const TABLE_SHA256: &str = table::TABLE_SHA256;
 /// Note LP: names the bytes RDO writes for a given profile: the method and its parameters, the stream unit, the
 /// table revision and the pricing. Move it in the commit that changes the RDO pass, a guard, the stream unit,
 /// `table.rs` in a way that alters RDO output (a lambda's bits or a level's presence), the vendored liblz4
-/// (`lz4f::liblz4_version()`, Note IJ) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10);
-/// `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails otherwise.
-pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t5";
+/// (`lz4f::liblz4_version()`, Note IJ), its frame settings in `lz4f`'s shim (level 10 with `favorDecSpeed` since t6,
+/// Note PO) or Pack's rule (`lz4f::INDEPENDENT_ABOVE`, IK10); `rdo_outputs_are_pinned_or_the_rdo_id_moved` fails
+/// otherwise, except for the frame settings, which no pin field holds.
+pub const RDO_ENCODE_ID: &str = "lz4n-u64k-r64k-s2048-t6";
 
 /// Every shipped class and non-Off level, including absent levels.
 #[doc(hidden)]

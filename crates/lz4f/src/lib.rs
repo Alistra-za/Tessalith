@@ -1,6 +1,6 @@
-//! liblz4 1.11.1's frame API (vendored in `vendor/liblz4`, compiled by `build.rs`) behind a one-shot HC9 frame
-//! compressor (linked blocks, or independent blocks with `compress_frame_independent`) and an exact-length frame
-//! decompressor (Note IJ). A C shim (`shim/lz4f_shim.c`) owns every
+//! liblz4 1.11.1's frame API (vendored in `vendor/liblz4`, compiled by `build.rs`) behind a one-shot frame
+//! compressor at level 10 with `favorDecSpeed` (linked blocks, or independent blocks with
+//! `compress_frame_independent`; Notes IJ3, PO) and an exact-length frame decompressor (Note IJ). A C shim (`shim/lz4f_shim.c`) owns every
 //! liblz4 struct, so no struct layout is mirrored here.
 use std::ffi::{c_char, c_int, c_void, CStr};
 
@@ -57,8 +57,8 @@ pub fn liblz4_version() -> u32 {
     unsafe { lz4f_shim_version() }
 }
 
-/// Appends one LZ4 frame of `src` to `dst` at level 9 (64 KB linked blocks, auto-flush, no checksums, no content
-/// size) and returns the bytes appended. Reserves the compress bound in `dst` and nothing else.
+/// Appends one LZ4 frame of `src` to `dst` at level 10 with `favorDecSpeed` (64 KB linked blocks, auto-flush, no
+/// checksums, no content size; Note PO) and returns the bytes appended. Reserves the compress bound in `dst` and nothing else.
 pub fn compress_frame(src: &[u8], dst: &mut Vec<u8>) -> Result<usize, Error> {
     compress(src, dst, false)
 }

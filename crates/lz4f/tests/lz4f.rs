@@ -2,6 +2,7 @@ use lz4f::{
     compress_entry, compress_frame, compress_frame_independent, decompress_frame, liblz4_version,
     Error,
 };
+use sha2::Digest;
 
 /// xorshift64 bytes, fixed seed: incompressible enough to fill blocks.
 fn noise(n: usize, mut s: u64) -> Vec<u8> {
@@ -195,10 +196,59 @@ fn compress_appends() {
     }
 }
 
-/// The HC9 frames equal the sizes ba2 stored for 12 Q1 textures (the CAO/ba2 writer uses the same settings).
+/// Literal runs, 19- to 40-byte copies of earlier bytes and runs with a period under 8: favorDecSpeed shortens
+/// matches of 19 to 36 bytes to 18 and skips offsets under 8, so these bytes tell the settings apart.
+fn fds_fixture() -> Vec<u8> {
+    let mut v = noise(2048, 0x2545_F491_4F6C_DD1D);
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        (s >> 11) % n
+    };
+    while v.len() < 40_000 {
+        for _ in 0..1 + next(8) {
+            v.push(next(256) as u8);
+        }
+        if next(4) == 0 {
+            let period = 1 + next(7) as usize;
+            let start = v.len() - period;
+            for i in 0..20 + next(40) as usize {
+                v.push(v[start + i % period]);
+            }
+        } else {
+            let len = 19 + next(22) as usize;
+            let from = next((v.len() - len) as u64) as usize;
+            for i in 0..len {
+                v.push(v[from + i]);
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn frame_bytes_are_level_10_with_favor_dec_speed() {
+    // Level 9 gives 10,907 bytes (d136ffd7...), level 10 without favorDecSpeed 10,910 (81fc9b45...) (Note PO).
+    let src = fds_fixture();
+    let f = frame(&src);
+    assert_eq!(decompress_frame(&f, src.len()).unwrap(), src);
+    assert_eq!(
+        (f.len(), hex::encode(sha2::Sha256::digest(&f)).as_str()),
+        (
+            13_499,
+            "f4ea6ea56cda01ccc094334bc5a14c6839da8e64b15311df02472456080db26a"
+        )
+    );
+}
+
+/// On the 12 Q1 textures of the RDO study, `compress_frame` writes Pack's frame layout: FLG 0x40 (0x60 for one
+/// block), BD 0x40 (64 KB blocks), no checksums, an end mark, and an exact round trip. Frame sizes are not compared
+/// with ba2's: at level 10 with favorDecSpeed they differ (Note PO).
 #[test]
 #[ignore = "needs SDC_RDO_RESEARCH (the RDO study folder)"]
-fn matches_ba2_q1_frame_sizes() {
+fn q1_frames_have_packs_layout() {
     let Ok(root) = std::env::var("SDC_RDO_RESEARCH") else {
         eprintln!("skipped: SDC_RDO_RESEARCH is not set");
         return;
@@ -208,12 +258,11 @@ fn matches_ba2_q1_frame_sizes() {
     let mut lines = csv.lines();
     let head: Vec<&str> = lines.next().unwrap().split(',').collect();
     let col = |name: &str| head.iter().position(|h| *h == name).unwrap();
-    let (c_entry, c_stored) = (col("entry"), col("stored"));
+    let c_entry = col("entry");
     let mut seen = std::collections::BTreeSet::new();
     for line in lines.filter(|l| !l.trim().is_empty()) {
         let cells: Vec<&str> = line.split(',').collect();
         let file = cells[c_entry].rsplit('\\').next().unwrap();
-        let stored: usize = cells[c_stored].parse().unwrap();
         let path = root
             .join("work")
             .join("q1")
@@ -222,11 +271,14 @@ fn matches_ba2_q1_frame_sizes() {
             .join("rdotest")
             .join(file);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let mut dst = Vec::new();
-        let n = compress_frame(&bytes, &mut dst).unwrap();
-        assert_eq!(n, stored, "{file}");
+        let f = frame(&bytes);
+        assert_eq!(f[0..4], [0x04, 0x22, 0x4D, 0x18], "{file}");
+        let flg = if bytes.len() > 65_536 { 0x40 } else { 0x60 };
+        assert_eq!(f[4..6], [flg, 0x40], "{file}");
+        assert_eq!(f[f.len() - 4..], [0, 0, 0, 0], "{file}");
+        assert_eq!(decompress_frame(&f, bytes.len()).unwrap(), bytes, "{file}");
         seen.insert(file.to_string());
     }
-    assert_eq!(seen.len(), 12, "distinct entries matched");
-    eprintln!("equal {}/12", seen.len());
+    assert_eq!(seen.len(), 12, "distinct entries checked");
+    eprintln!("layout {}/12", seen.len());
 }

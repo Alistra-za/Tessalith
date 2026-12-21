@@ -97,7 +97,7 @@ Each changed mip has its own measured LZ4 comparison. Tessalith keeps the candid
 
 At Balanced the best of Off, all candidates, single-level flips and shipped bytes beat the shipped pool by 301 B on the 244 independent-block files (0.0001 %) and 40 B on the 60 linked-block files (0.0009 %). Those gaps are lower bounds on the best combination's savings. Exact enumeration on 20 files found a 12 B gap in 14,755,460 B (0.00008 %). No file in this check grew above Off. These measurements predate the BC7 data-alpha rerun. The whole-file prices are in `phase2/confirm/step4-gap.csv` and `step4-exact.csv`.
 
-The search uses LZ4 token costs to propose changes. The early design proposed the fast `lz4_flex` compressor for the keep decision. The guard and Pack both use vendored liblz4 1.11.1 at HC9. The measured cost above is the cost of per-mip pricing against whole-entry pricing.
+The search uses LZ4 token costs to propose changes. The early design proposed the fast `lz4_flex` compressor for the keep decision. The guard and Pack both use vendored liblz4 1.11.1: at HC9 through 3.6 (the measurements on this page that name HC9), and at level 10 with `favorDecSpeed` from 3.7 ([LZ4 level 10 with favorDecSpeed](#lz4-level-10-with-favordecspeed)). The measured cost above is the cost of per-mip pricing against whole-entry pricing.
 
 ## Which textures share a lambda?
 
@@ -193,7 +193,7 @@ Across the three BC7 classes the combined Balanced ratio was 11.03x at one job a
 
 ## LZ4 level 10 with favorDecSpeed
 
-Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner, 2026-12-20, after an archive decode bench outside this repository: decode 1.10x as fast for 0.83 % more bytes). The guard prices each changed mip with Pack's compressor, so it can follow Pack or keep level 9 as a proxy of its own. Measured on 2026-12-20 at `462709886`, built twice: arm A as shipped, arm B with the shim's `compressionLevel = 10` and `favorDecSpeed = 1` (a local build, not committed).
+In 3.7 Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner, 2026-12-20, after an archive decode bench outside this repository: decode 1.10x as fast for 0.83 % more bytes). The guard prices each changed mip with Pack's compressor, so it can follow Pack or keep level 9 as a proxy of its own. Measured on 2026-12-20 at `462709886`, built twice: arm A as shipped, arm B with the shim's `compressionLevel = 10` and `favorDecSpeed = 1` (a local build, not committed).
 
 **Decisions.** The engine's own pass (the `rdo_probe` test) ran each class at Light, Balanced and Strong at its shipped lambda, on the Phase 2 corpus and the NR2 sets: 1,038 textures-at-a-level per arm, 11,418 mips. The search never calls the compressor, and both arms made byte-identical candidates. The guard priced 6,842 changed mips. Level 10 gave 4,408 of them other frame sizes, and 14 decisions changed, in 14 textures-at-a-level. The other five classes changed none.
 
