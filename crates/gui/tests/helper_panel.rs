@@ -1624,3 +1624,21 @@ fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
         assert_eq!(on_row(&h, y), 0, "nothing left to reset");
     }
 }
+
+/// Whether the set takes a flow is a search over the sets, so a frame with the role list closed must not ask.
+#[test]
+fn the_role_list_asks_for_the_sets_shader_only_while_open() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app(support::flat_fixture(d.path(), &HAIR, ""), "x_flow.png");
+    tick(&mut h);
+    let role = || h.get_by_role_and_label(Role::ComboBox, "Helper role");
+    role();
+    let before = hot_calls(Hot::HairFlowAsks);
+    h.run();
+    assert_eq!(hot_calls(Hot::HairFlowAsks), before, "closed");
+    h.get_by_role_and_label(Role::ComboBox, "Helper role")
+        .click();
+    h.run();
+    assert!(hot_calls(Hot::HairFlowAsks) > before, "open");
+}

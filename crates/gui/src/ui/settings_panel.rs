@@ -92,8 +92,6 @@ impl Surface {
 struct HelperTick {
     on: bool,
     none: bool,
-    /// Note PP: the role list offers Hair flow; asked only while `on`.
-    flow: bool,
 }
 
 /// The groups the preview strip draws, in panel order.
@@ -1674,18 +1672,23 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
     ui.end_row();
 }
 
+/// Note PP: whether the texture's set takes a hair flow. It searches the sets, so only an open role list asks.
+fn takes_flow(model: &AppModel, key: &str) -> bool {
+    let set = model.item(key).and_then(|i| i.set_key.as_deref());
+    set.is_some_and(|k| model.takes_hair_flow(k))
+}
+
 /// "Helper role [Pick a role…]" in the Sub-type row's place while the Helper box is ticked (Note HI4, HI5).
 fn helper_role_row(
     ui: &mut egui::Ui,
     key: &str,
-    flow: bool,
+    flow: &dyn Fn() -> bool,
     edit_off: &Option<String>,
     actions: &mut Vec<Action>,
 ) {
     field_label(ui, true, "Helper role", None);
     let w = column_widths(ui).1;
-    if let Some(role) = super::helper_panel::role_combo(ui, key, None, false, || flow, edit_off, w)
-    {
+    if let Some(role) = super::helper_panel::role_combo(ui, key, None, false, flow, edit_off, w) {
         actions.push(Action::HelperRole(Some(role)));
     }
     hint_label(ui, "pick a role to make this a helper");
@@ -1870,7 +1873,7 @@ fn first_screen(
     ui: &mut egui::Ui,
     cx: &Ctx,
     views: &[FieldView],
-    tick: Option<&HelperTick>,
+    (tick, flow): (Option<&HelperTick>, &dyn Fn() -> bool),
     show_type: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -1893,8 +1896,8 @@ fn first_screen(
                     continue;
                 }
                 // Note HI4: an image's Helper row under Sub-type; ticked, the role list takes Sub-type's place.
-                if let Some(t) = tick.filter(|t| t.on) {
-                    helper_role_row(ui, cx.key, t.flow, &cx.edit_off, actions);
+                if tick.is_some_and(|t| t.on) {
+                    helper_role_row(ui, cx.key, flow, &cx.edit_off, actions);
                 } else if show_type {
                     field_row(ui, cx, f, actions);
                 }
@@ -2795,7 +2798,6 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
         let on = ui
             .data(|d| d.get_temp::<bool>(super::helper_panel::tick_id(key)))
             .unwrap_or(false);
-        let set = model.item(key).and_then(|i| i.set_key.as_deref());
         HelperTick {
             on,
             none: model
@@ -2803,7 +2805,6 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 .as_ref()
                 .and_then(|p| p.file_value(key, engine::helper::ROLE_FIELD))
                 .is_some_and(|v| v == json!("none")),
-            flow: on && set.is_some_and(|k| model.takes_hair_flow(k)),
         }
     });
     let mut cube_edits: super::cube_section::Edits = vec![];
@@ -2850,7 +2851,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                             ui.disable();
                         }
                         if t.on {
-                            helper_role_row(ui, key, t.flow, &edit_off, &mut actions);
+                            let flow = || takes_flow(model, key);
+                            helper_role_row(ui, key, &flow, &edit_off, &mut actions);
                         }
                         helper_tick_row(ui, key, t, &edit_off, &mut actions);
                     });
@@ -2984,7 +2986,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             let asks_type = decisions
                 .iter()
                 .any(|d| matches!(d, Decision::Subtype { .. }));
-            first_screen(ui, &cx, &pc.views, tick.as_ref(), !asks_type, &mut actions);
+            let flow = || takes_flow(model, key);
+            let tick = (tick.as_ref(), &flow as &dyn Fn() -> bool);
+            first_screen(ui, &cx, &pc.views, tick, !asks_type, &mut actions);
             if let Some(size) = size {
                 size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);

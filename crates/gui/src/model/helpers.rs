@@ -158,6 +158,8 @@ impl AppModel {
 
     /// Note PP: whether a normal of the set `set_key` can take a flow: a Hair set on Community Shaders.
     pub fn takes_hair_flow(&self, set_key: &str) -> bool {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::HairFlowAsks);
         self.target == Target::Cs
             && super::sets::views(self)
                 .iter()

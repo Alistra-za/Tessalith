@@ -354,11 +354,13 @@ pub enum Hot {
     SetKeyScans,
     /// The membership probes a bulk Apply makes against the selection: one per supplied key it asks about.
     KeyTests,
+    /// `AppModel::takes_hair_flow`, which searches the set views.
+    HairFlowAsks,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 9] = const { [const { std::cell::Cell::new(0) }; 9] };
+    static HOT: [std::cell::Cell<u64>; 10] = const { [const { std::cell::Cell::new(0) }; 10] };
 }
 
 #[cfg(feature = "test-hooks")]
