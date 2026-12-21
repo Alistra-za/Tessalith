@@ -1139,3 +1139,45 @@ fn a_packed_normal_outside_the_manifest_folder_gets_its_json() {
     assert!(rel.starts_with("textures/pbr/"), "guard: {rel}");
     check(&m, &rel, true, Some(PACKED));
 }
+
+/// The hash record timed out after the packed JSON was written, and then the normal became an ordinary one: the JSON is
+/// listed for Overwrite and never replaced without it.
+#[cfg(windows)]
+#[test]
+fn an_unrecorded_packed_json_is_listed_once_it_is_wrong() {
+    use engine::publish::FileLock;
+    for (reopen, vanilla) in [(false, false), (true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        let lock = side.with_file_name("generated.lock");
+        let held = FileLock::take(&lock, Duration::ZERO).unwrap();
+        assert!(held.is_some(), "guard: the lock");
+        export(&mut m);
+        drop(held);
+        let shas = m.sets_doc.as_ref().unwrap().hair_shas();
+        assert!(shas.is_empty(), "guard: nothing recorded: {shas:?}");
+        let n = "textures/wigs/x_n.dds";
+        check(&m, n, true, Some(PACKED));
+        if reopen {
+            drop(m);
+            m = opened_as_the_app(root.clone(), d.path().join("export"));
+            idle_long(&mut m);
+        }
+        if vanilla {
+            m.set_target(Target::Vanilla);
+            idle_long(&mut m);
+        } else {
+            remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+        }
+        export(&mut m);
+        check(&m, n, false, Some(PACKED));
+        let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
+        assert_eq!(kept, [&out(&m, n).with_extension("json")], "{}", notes(&m));
+        overwrite_all(&mut m);
+        check(&m, n, false, Some(CLEARED));
+        assert!(m.export.not_written.is_empty(), "{}", notes(&m));
+    }
+}

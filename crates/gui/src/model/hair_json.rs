@@ -147,6 +147,13 @@ fn set_rows(
     }
 }
 
+/// Whether `json` holds the very text of `HairState::Packed`: one whose hash record timed out (Note LY13), or the user's.
+fn says_packed(json: &Path) -> bool {
+    let text = sidecar_text(&HairState::Packed);
+    std::fs::metadata(json).is_ok_and(|m| m.len() == text.len() as u64)
+        && std::fs::read(json).is_ok_and(|b| b == text.as_bytes())
+}
+
 /// Whether `p` is a path under `root` without `..`.
 fn below(root: &Path, p: &Path) -> bool {
     p.strip_prefix(root)
@@ -198,15 +205,11 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
     r
 }
 
-/// `None` when the export can neither write nor meet a hair normal's JSON.
+/// `None` without an opened folder or its project document.
 pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
     let opened = m.root.as_ref()?;
     m.sets_doc.as_ref()?;
     let plan = plan(m);
-    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
-    if plan.is_empty() && m.target != Target::Cs {
-        return None;
-    }
     let left_out = if m.leaves_sets_out() {
         let out = m.items.iter().filter(|i| !m.item_in_run(i));
         out.filter_map(|i| Some(path_key(&i.job.as_ref()?.output)))
@@ -236,18 +239,23 @@ impl PendingHair {
         rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
     }
 
-    /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
-    /// left beside a set that has no flow any more.
-    fn recorded_packed(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
+    /// Normals the manifest records that no row names: a packed one the run found after Review or an earlier export left
+    /// beside a set that has no flow any more, and one with an unrecorded JSON that says "packed" (`says_packed`).
+    fn recorded_normals(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
         let known: HashSet<String> = self.rows.iter().map(|r| path_key(&r.normal)).collect();
         entries
             .values()
-            .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
-            .map(|e| self.manifest_root.join(&e.output).components().collect())
-            .filter(|p: &PathBuf| {
+            .filter_map(|e| Some((e.subtype().filter(|st| takes_flow(*st))?, e)))
+            .map(|(st, e)| (st, self.manifest_root.join(&e.output)))
+            .map(|(st, p)| (st, p.components().collect::<PathBuf>()))
+            .filter(|(st, p)| {
                 let key = path_key(p);
-                below(&self.root, p) && !known.contains(&key) && !self.left_out.contains(&key)
+                below(&self.root, p)
+                    && !known.contains(&key)
+                    && !self.left_out.contains(&key)
+                    && (*st == Subtype::HairNormalFlow || says_packed(&p.with_extension("json")))
             })
+            .map(|(_, p)| p)
             .map(|normal| HairRow {
                 json: normal.with_extension("json"),
                 normal,
@@ -311,7 +319,8 @@ impl PendingHair {
             || recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()));
         let clears = match recorded {
             Some(_) => r.item.is_some() || !self.partial || was_packed(),
-            None => false,
+            // Never a claim to the file: `guarded_write` refuses it and lists it for Overwrite.
+            None => says_packed(&r.json),
         };
         Ok(clears.then_some(HairState::Cleared))
     }
@@ -324,8 +333,8 @@ impl super::json_finish::Guarded for PendingHair {
     fn has_files(&self) -> bool {
         !self.rows.is_empty()
     }
-    // shortcut: each row's normal and flow are read and hashed on the UI thread, once per export; move it to the export
-    // worker when a project has hundreds of hair sets.
+    // shortcut: each row's normal and flow are read and hashed on the UI thread, once per export, and each other recorded
+    // normal costs one look for a JSON; move it to the export worker when a project has hundreds of hair sets.
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
@@ -348,7 +357,7 @@ impl super::json_finish::Guarded for PendingHair {
             }
         };
         let before = done.len();
-        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+        for r in self.rows.iter().chain(&self.recorded_normals(&entries)) {
             let last = record_for(&out, &r.json).map(str::to_owned);
             let state = match self.state(&entries, r, last.as_deref(), notes) {
                 Ok(Some(s)) => s,
