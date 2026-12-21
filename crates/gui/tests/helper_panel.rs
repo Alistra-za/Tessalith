@@ -1448,10 +1448,17 @@ fn a_role_change_drops_the_target_list_of_every_table_that_is_the_files_own() {
         HelperRole::Raw(RawMap::Ao),
     );
     // (the files, sdc.toml, the role picked, whether a list stays)
-    let cases: [(&[&str], String, HelperRole, bool); 4] = [
+    let cases: [(&[&str], String, HelperRole, bool); 5] = [
         (
             &hair,
             format!("[files.x_flow]\nhelper.fills = []\n{own_none}"),
+            flow,
+            false,
+        ),
+        // Two lists, and both go: a removal that stops at the first leaves one.
+        (
+            &hair,
+            format!("[files.x_flow]\nhelper.fills = []\n{own_none}helper.fills = [\"rmaos.r\"]\n"),
             flow,
             false,
         ),
