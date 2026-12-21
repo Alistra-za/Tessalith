@@ -38,12 +38,18 @@ fn sample_normal_alpha(sample: &str) -> HashMap<String, bool> {
         .collect()
 }
 
+/// The reference beside `hashes.csv`, which is the prototype's and was priced at liblz4 level 9 (HC9); it stays as it
+/// was. This copy keeps its baseline and pre-guard columns and has the output and guard columns of the level 10
+/// `favorDecSpeed` guard (Note PO), recorded by this test once both copied columns matched on every row.
+const REFERENCE: &str = "hashes-lz4l10fds.csv";
+
+/// Writes the row's result to `output`; true when it matches the reference.
 fn check(
     root: &Path,
     row: [&str; 13],
     normal_alpha: &HashMap<String, bool>,
     output: &mut impl Write,
-) {
+) -> bool {
     let [class, _, variant, stratum, rel, lambda, cut, exact_opaque, mask, base_sha, pre_sha, out_sha, guard] =
         row;
     let base = fs::read(root.join("baseline").join(variant).join(stratum).join(rel)).unwrap();
@@ -143,16 +149,7 @@ fn check(
     )
     .unwrap();
     output.flush().unwrap();
-    assert_eq!(
-        (
-            actual_base.as_str(),
-            actual_pre.as_str(),
-            actual_out.as_str(),
-            actual_guard.as_str()
-        ),
-        (base_sha, pre_sha, out_sha, guard),
-        "{class} {rel}"
-    );
+    ok
 }
 
 #[test]
@@ -177,7 +174,7 @@ fn matches_the_prototype_on_the_corpus() {
         Some(1) => " working tree",
         _ => panic!("git diff --quiet HEAD: {dirty}"),
     };
-    let manifest_path = root.join("hashes.csv");
+    let manifest_path = root.join(REFERENCE);
     let sample_path = root.join("../../data/sample_main.csv");
     let manifest = fs::read_to_string(&manifest_path).unwrap();
     let sample = fs::read_to_string(&sample_path).unwrap();
@@ -194,18 +191,21 @@ fn matches_the_prototype_on_the_corpus() {
     )
     .unwrap();
     assert_eq!(lines.next().unwrap(), "class,role,variant,stratum,rel,lambda_bits,cut,exact_opaque,exact_mask,baseline_sha256,pre_guard_data_sha256,output_data_sha256,guard");
-    let mut count = 0;
+    let (mut count, mut mismatches) = (0, 0);
     for line in lines {
         // The manifest uses unquoted game paths and fixed ASCII fields.
         let fields: Vec<_> = line.split(',').collect();
-        check(
+        if !check(
             root,
             fields.try_into().expect("13 corpus fields"),
             &normal_alpha,
             &mut output,
-        );
+        ) {
+            mismatches += 1;
+        }
         count += 1;
     }
     assert!(count > 0, "empty corpus");
+    assert_eq!(mismatches, 0, "rows marked mismatch in SDC_RDO_CORPUS_OUT");
     eprintln!("{count} corpus rows, 0 mismatches");
 }
