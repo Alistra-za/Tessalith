@@ -169,7 +169,7 @@ const PACKED: [(&str, u8); 4] = [("rmaos", 4), ("rfaos", 4), ("m", 4), ("p", 1)]
 const CHANNELS: [&str; 4] = ["r", "g", "b", "a"];
 
 impl FillTarget {
-    pub fn all() -> Vec<FillTarget> {
+    fn each() -> impl Iterator<Item = FillTarget> {
         let packed = PACKED.into_iter().flat_map(|(suffix, n)| {
             (0..n).map(move |channel| FillTarget::Packed { suffix, channel })
         });
@@ -178,22 +178,30 @@ impl FillTarget {
             .into_iter()
             .chain([FillTarget::NormalFlow])
             .chain(packed)
-            .collect()
+    }
+
+    pub fn all() -> Vec<FillTarget> {
+        FillTarget::each().collect()
+    }
+
+    /// The two halves of [`Self::id`].
+    fn id_parts(&self) -> (&'static str, &'static str) {
+        match self {
+            FillTarget::Alpha(a) => (a.suffix().unwrap_or("diffuse"), "a"),
+            FillTarget::NormalFlow => ("n", "ba"),
+            FillTarget::Packed { suffix, channel } => (suffix, CHANNELS[usize::from(*channel)]),
+        }
     }
 
     /// `diffuse.a`, `n.a`, `n.ba`, `rmaos.r`, …
     pub fn id(&self) -> String {
-        match self {
-            FillTarget::Alpha(a) => format!("{}.a", a.suffix().unwrap_or("diffuse")),
-            FillTarget::NormalFlow => "n.ba".into(),
-            FillTarget::Packed { suffix, channel } => {
-                format!("{suffix}.{}", CHANNELS[usize::from(*channel)])
-            }
-        }
+        let (map, channels) = self.id_parts();
+        format!("{map}.{channels}")
     }
 
     pub fn parse(s: &str) -> Option<FillTarget> {
-        FillTarget::all().into_iter().find(|t| t.id() == s)
+        let id = s.split_once('.')?;
+        FillTarget::each().find(|t| t.id_parts() == id)
     }
 
     /// "rock alpha", "rock_n alpha", "rock_n blue + alpha", "rock_rmaos R" for the set `set_base`.

@@ -161,6 +161,19 @@ fn enum_ids_do_not_allocate() {
     assert_eq!(calls, 0, "enum ids made {calls} allocation calls");
 }
 
+/// `helper.fills` is read for every file with one, so finding a target builds no id.
+#[test]
+fn a_fill_target_is_parsed_without_allocating() {
+    use engine::helper::FillTarget;
+    let _x = exclusive();
+    let (found, calls, _) = counted_here(|| {
+        ["diffuse.a", "n.ba", "rmaos.r", "p.r", "p.g", "none"]
+            .map(|s| FillTarget::parse(std::hint::black_box(s)).is_some())
+    });
+    assert_eq!(found, [true, true, true, true, false, false]);
+    assert_eq!(calls, 0, "parsing made {calls} allocation calls");
+}
+
 #[test]
 fn a_warm_full_plan_stays_within_its_allocation_budget() {
     let _x = exclusive();
