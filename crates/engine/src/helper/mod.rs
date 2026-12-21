@@ -318,7 +318,7 @@ pub fn apply_fill(
 
 /// Note PP: `img` becomes a working image of `Domain::NormalFlow` at size `to`: the X and Y of its normal in RG, `flow`'s
 /// R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an image
-/// without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y. Each is enlarged as the
+/// without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y, clamped to [0, 1]. Each is enlarged as the
 /// vector it is, with the edges the normal's X and Y resolve. Returns the count of broken samples it replaced, among those
 /// it reads: they are replaced as Preprocess does, but before the arithmetic here.
 fn pack_flow(
@@ -329,6 +329,7 @@ fn pack_flow(
     p: &crate::config::Profile,
 ) -> u64 {
     let mut replaced = crate::ops::sanitize_non_finite(img, false, false);
+    let grows = (img.width, img.height) != to;
     for px in &mut img.px {
         if has_blue {
             let mut n = px.map(|c| c * 2.0 - 1.0);
@@ -336,6 +337,11 @@ fn pack_flow(
             n[2] = n[2].max(0.0);
             crate::mips::normalize_vector(&mut n, crate::ops::Domain::Normal);
             *px = n.map(|c| c * 0.5 + 0.5);
+        } else if grows {
+            // The enlarge reads the codes as a vector before Preprocess clamps them. At its own size the image keeps its
+            // range, which LOSS-CLAMP-HDR reads.
+            px[0] = px[0].clamp(0.0, 1.0);
+            px[1] = px[1].clamp(0.0, 1.0);
         }
         // The half the other image fills: no direction.
         px[2..].fill(0.5);

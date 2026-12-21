@@ -1973,6 +1973,40 @@ fn float_normal(d: &Path, px: [f32; 3]) {
         .unwrap();
 }
 
+/// A constant normal keeps its direction, whichever size its flow has. Without a usable blue, red 1.5 counts as 1 in both
+/// (X 1, Y 0.5): catches the enlarge reading X as 2, which gives (251, 158). With one the normal is made unit first, so no
+/// code is out of range. The clamp is still reported where the plan can see it.
+#[test]
+fn a_float_normal_out_of_range_keeps_its_direction_when_enlarged() {
+    const REBUILD: &str = "file:**/x_n.tif.channels.reconstruct_z=true";
+    for (px, set, want, clamped) in [
+        ([1.5, 0.75, 0.9], Some(REBUILD), [242, 185], 1),
+        ([-0.5, 0.75, 0.9], Some(REBUILD), [13, 185], 1),
+        ([1.5, 0.75, 0.9], None, [244, 157], 0),
+    ] {
+        let sets: Vec<&str> = [HAIR_FLOW, N_RGBA8].into_iter().chain(set).collect();
+        for flow in [N, 2 * N] {
+            let d = tempfile::tempdir().unwrap();
+            float_normal(d.path(), px);
+            flow_png(d.path(), flow);
+            let p = plan(d.path(), Target::Cs, &sets);
+            let j = job(&p, "x_n.tif");
+            let got = convert_n(d.path(), &sets);
+            assert_eq!(got.len(), (flow * flow) as usize);
+            for p in got {
+                assert!(
+                    p[0].abs_diff(want[0]) <= 1 && p[1].abs_diff(want[1]) <= 1,
+                    "{px:?} {set:?}, flow {flow}: {p:?}, want {want:?}"
+                );
+            }
+            if flow == N {
+                let said = codes_of(j, engine::codes::Code::LossClampHdr).len();
+                assert_eq!(said, clamped, "{px:?} {set:?}: {:#?}", j.warnings);
+            }
+        }
+    }
+}
+
 /// Rulings 10 and 12: the green convention describes the source normal, so the packed one flips as the plain one does,
 /// also for a setting on the plain normal's sub-type, and its notes are judged on the same values.
 #[test]
