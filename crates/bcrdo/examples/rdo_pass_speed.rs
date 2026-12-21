@@ -1,0 +1,189 @@
+//! Time of the whole per-mip RDO pass as the engine runs it (`engine::rdo::apply_level`): the search
+//! (`bcrdo::apply_level` on a copy of the level) and the size guard (two `lz4f::compress_entry` calls when the
+//! candidate differs). Built once per liblz4 setting to compare the guard's compressors.
+//!
+//!   cargo run -p bcrdo --offline --release --example rdo_pass_speed -- <list.tsv> <out.tsv> [--threads N]
+//!
+//! `<list.tsv>` has a header and one row per texture and level: `id class level lambda_bits opaque_min cut mask
+//! exact_alpha filtered original reference`. `original` is the encoded DDS the pass starts from, `reference` an
+//! 8-bit DDS of the encoder input with the same mips. `opaque_min`, `cut` and `mask` are 0 when off; `filtered` 1
+//! runs BC1 Strong's prefilter on the reference first (untimed; the original then is not the filtered encode, so
+//! that row's candidates differ from production's). Rows run once each, in order; `--threads` sizes rayon's pool.
+//!
+//! `<out.tsv>` gets `ARM <liblz4 version> <frame bytes of a fixed buffer>` (which compressor this build has), one
+//! `ROW id class level search_s guard_s mips` per row and one `MIP id index candidate_sha256 original_frame
+//! rdo_frame decision` per level, decision `rdo`, `original` or `unchanged` as in the engine.
+use bcrdo::{apply_level, prefilter_bc1_strong, Format, Place, Spec};
+use sha2::{Digest, Sha256};
+use std::error::Error;
+use std::fs;
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::time::Instant;
+use texcore::dds::{read_dds, DdsPixelFormat};
+use texcore::decode::{decode_level, Decoded};
+
+struct Level {
+    w: u32,
+    h: u32,
+    offset: usize,
+    bytes: Vec<u8>,
+    px: Vec<[u8; 4]>,
+}
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .map(|i| args[i + 1].clone())
+}
+
+fn load(
+    original: &Path,
+    reference: &Path,
+    filtered: bool,
+) -> Result<(Format, bool, Vec<Level>), Box<dyn Error>> {
+    let base = fs::read(original)?;
+    let reference = fs::read(reference)?;
+    let baseline = read_dds(&base)?;
+    let reference = read_dds(&reference)?;
+    let format = match baseline.format {
+        DdsPixelFormat::Bc1 { .. } => Format::Bc1,
+        DdsPixelFormat::Bc3 { .. } => Format::Bc3,
+        DdsPixelFormat::Bc7 { .. } => Format::Bc7,
+        other => return Err(format!("{}: unexpected format {other:?}", original.display()).into()),
+    };
+    if baseline.levels.len() != reference.levels.len() {
+        return Err(format!(
+            "{}: level count differs from the reference",
+            original.display()
+        )
+        .into());
+    }
+    let header = base.len() - baseline.data.len();
+    let mut levels = Vec::new();
+    for ((w, h, range), (rw, rh, rr)) in baseline.levels.iter().zip(&reference.levels) {
+        if (w, h) != (rw, rh) {
+            return Err(format!(
+                "{}: level size differs from the reference",
+                original.display()
+            )
+            .into());
+        }
+        let Decoded::Ldr(px) = decode_level(reference.format, *w, *h, &reference.data[rr.clone()])?
+        else {
+            return Err("expected an 8-bit reference".into());
+        };
+        let px = if filtered {
+            prefilter_bc1_strong(&px, *w, *h)
+        } else {
+            px
+        };
+        levels.push(Level {
+            w: *w,
+            h: *h,
+            offset: header + range.start,
+            bytes: baseline.data[range.clone()].to_vec(),
+            px,
+        });
+    }
+    // Pack's entry rule: the whole DDS file is one entry (Note LP1).
+    Ok((format, base.len() > lz4f::INDEPENDENT_ABOVE, levels))
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [list, out, ..] = args.as_slice() else {
+        return Err("usage: rdo_pass_speed <list.tsv> <out.tsv> [--threads N]".into());
+    };
+    if let Some(n) = arg(&args, "--threads") {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n.parse()?)
+            .build_global()?;
+    }
+    let list_dir = Path::new(list).parent().unwrap_or(Path::new("."));
+    let mut o = BufWriter::new(fs::File::create(out)?);
+    let probe: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 27) as u8)
+        .collect();
+    let probe_len = lz4f::compress_entry(&probe, &mut Vec::new())?;
+    writeln!(
+        o,
+        "ARM\t{}\t{probe_len}\tthreads {}",
+        lz4f::liblz4_version(),
+        rayon::current_num_threads()
+    )?;
+    let text = fs::read_to_string(list)?;
+    let mut rows = text.lines();
+    let header = rows.next().ok_or("empty list")?;
+    if header != "id\tclass\tlevel\tlambda_bits\topaque_min\tcut\tmask\texact_alpha\tfiltered\toriginal\treference" {
+        return Err(format!("unexpected list header {header}").into());
+    }
+    for row in rows.filter(|r| !r.is_empty()) {
+        let f: Vec<&str> = row.split('\t').collect();
+        let [id, class, level, bits, opaque_min, cut, mask, exact_alpha, filtered, original, reference] =
+            f[..]
+        else {
+            return Err(format!("expected 11 fields: {row}").into());
+        };
+        let (format, independent, levels) = load(
+            &list_dir.join(original),
+            &list_dir.join(reference),
+            filtered == "1",
+        )?;
+        let opaque_min: u8 = opaque_min.parse()?;
+        let cut: u8 = cut.parse()?;
+        let spec = Spec {
+            format,
+            lambda: f32::from_bits(u32::from_str_radix(bits.trim_start_matches("0x"), 16)?),
+            opaque_alpha_min: (opaque_min != 0).then_some(opaque_min),
+            cut: (cut != 0).then_some(cut),
+            exact_mask: mask.parse()?,
+            exact_alpha: exact_alpha == "1",
+        };
+        let (mut search, mut guard) = (0f64, 0f64);
+        let mut mips = Vec::with_capacity(levels.len());
+        for (index, lv) in levels.iter().enumerate() {
+            let place = Place {
+                offset: lv.offset,
+                independent,
+            };
+            let t = Instant::now();
+            let mut candidate = lv.bytes.clone();
+            apply_level(&mut candidate, &lv.px, lv.w, lv.h, place, &spec, &|| false)
+                .map_err(|_| "cancelled")?;
+            search += t.elapsed().as_secs_f64();
+            let (decision, original_frame, rdo_frame) = if candidate == lv.bytes {
+                ("unchanged", 0, 0)
+            } else {
+                let t = Instant::now();
+                let mut frame = Vec::new();
+                let original_frame = lz4f::compress_entry(&lv.bytes, &mut frame)?;
+                frame.clear();
+                let rdo_frame = lz4f::compress_entry(&candidate, &mut frame)?;
+                guard += t.elapsed().as_secs_f64();
+                let decision = if rdo_frame < original_frame {
+                    "rdo"
+                } else {
+                    "original"
+                };
+                (decision, original_frame, rdo_frame)
+            };
+            let sha = hex::encode(Sha256::digest(&candidate));
+            mips.push(format!(
+                "MIP\t{id}\t{index}\t{sha}\t{original_frame}\t{rdo_frame}\t{decision}"
+            ));
+        }
+        writeln!(
+            o,
+            "ROW\t{id}\t{class}\t{level}\t{search:.6}\t{guard:.6}\t{}",
+            mips.len()
+        )?;
+        for m in mips {
+            writeln!(o, "{m}")?;
+        }
+        o.flush()?;
+    }
+    writeln!(o, "END")?;
+    o.flush()?;
+    Ok(())
+}

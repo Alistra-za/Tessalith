@@ -191,3 +191,38 @@ These are release `sdc` ratios over **Off** on the Linux test VM under Wine, six
 
 Across the three BC7 classes the combined Balanced ratio was 11.03x at one job and 6.36x at 16 jobs. The compiled bilateral filter took about 0.75 % of the BC1 Strong RDO pass's time at one thread. See `phase2/scratch/t8/results/ratios.csv` for the VM runs. Live encode and the 3D set preview bypass RDO to keep editing responsive. To see RDO in the preview, use [Encode now](../wiki/GUI-Texture-Panel.md#reading-the-panel).
 
+## LZ4 level 10 with favorDecSpeed
+
+Pack moves from liblz4 HC level 9 to level 10 with `favorDecSpeed` (owner, 2026-12-20, after an archive decode bench outside this repository: decode 1.10x as fast for 0.83 % more bytes). The guard prices each changed mip with Pack's compressor, so it can follow Pack or keep level 9 as a proxy of its own. Measured on 2026-12-20 at `462709886`, built twice: arm A as shipped, arm B with the shim's `compressionLevel = 10` and `favorDecSpeed = 1` (a local build, not committed).
+
+**Decisions.** The engine's own pass (the `rdo_probe` test) ran each class at Light, Balanced and Strong at its shipped lambda, on the Phase 2 corpus and the NR2 sets: 1,038 textures-at-a-level per arm, 11,418 mips. The search never calls the compressor, and both arms made byte-identical candidates. The guard priced 6,842 changed mips. Level 10 gave 4,408 of them other frame sizes, and 14 decisions changed, in 14 textures-at-a-level. The other five classes changed none.
+
+| Class | Files | Priced mips L / B / S | Kept, now rejected | Rejected, now kept |
+| --- | ---: | --- | ---: | ---: |
+| Bc7Colour | 46 | 265 / 281 / 313 | 1 | 0 |
+| Bc7ColourAlpha | 42 | 236 / 263 / 278 | 1 | 3 |
+| Bc3ColourAlpha | 34 | 216 / 228 / 231 | 7 | 2 |
+| Bc7Data, Bc7Normal, Bc1Colour (Strong filtered), Bc1Perceptual, Bc1Data | 30, 50, 42, 42, 60 | 4,531 in all | 0 | 0 |
+
+**Time.** Linux VM under Wine, six threads, three interleaved rounds, best round per arm and cell, ratios B / A. `crates/bcrdo/examples/rdo_pass_speed.rs` times the search and the guard as the engine runs them, on four files per class at all three levels. On the PC its candidates, frame sizes and decisions match the probe's on every mip of Bc7Colour, Bc7ColourAlpha, Bc7Data, Bc1Colour Light and Balanced, Bc1Perceptual and Bc1Data, and Bc3ColourAlpha. Three cells use near-production inputs instead: BC1 Strong starts from the unfiltered encode; the Off encode of the alpha-removed normal maps takes the direction-weighted route the pass does not use; and the VM's Bc1Perceptual rows read a BC1 decode as their reference.
+
+| Class | Guard share of the level 9 pass | Guard B / A | Pass B / A |
+| --- | ---: | ---: | ---: |
+| Bc7Colour | 0.56 % | 1.162x | 0.9917x |
+| Bc7ColourAlpha | 0.39 % | 1.163x | 0.9960x |
+| Bc7Data | 0.70 % | 1.355x | 1.0031x |
+| Bc7Normal | 0.53 % | 1.289x | 1.0035x |
+| Bc1Colour | 0.54 % | 1.264x | 1.0047x |
+| Bc1Perceptual | 0.56 % | 1.258x | 0.9977x |
+| Bc1Data | 0.62 % | 1.407x | 1.0063x |
+| Bc3ColourAlpha | 2.86 % | 1.493x | 1.0162x |
+| All 24 cells | 0.64 % (3.00 s of 468.4 s) | 1.310x | 1.0005x |
+
+The guard compresses each mip on one thread while the search uses them all, so with fewer threads its share and the pass ratio fall. `sdc convert` of two files per class and level (24 cells, Wine start included) took 1.0011x as long. `sdc pack` of a 114-file PBR texture mod (542 MB) took 1.047x as long and wrote 0.008 % more bytes, far less than the 0.83 % of the decode bench's own entries.
+
+**Quality at equal size.** Every output of both arms and Off was sized as a Pack record at level 10 + fds and scored as in the sections above (colour PSNR, RGBA for Bc7Data and cutouts, pooled angle-dB for Bc7Normal). Per class and level the two arms differ by at most 0.005 dB of loss and 0.001 percentage points of S. Interpolated at equal loss over the range both reach, S agrees within 0.0001 percentage points in six classes and is higher with the level 10 guard by 0.0073 percentage points in Bc7ColourAlpha and 0.0006 in Bc3ColourAlpha.
+
+The guard follows Pack: pricing with level 10 + `favorDecSpeed` costs 0.05 % of the RDO pass, well under the 1.30x limit, and keeps the guard's choice true to the archive.
+
+- `VERDICT: LZ4L10 rdo-guard same-compressor 1.0005x whole pass (guard 1.310x, 0.64 % of the pass; 9 + 5 of 6,842 decisions change)`
+
