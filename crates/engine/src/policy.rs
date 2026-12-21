@@ -830,20 +830,20 @@ enum Inherit<'a> {
 }
 
 /// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
-/// own (`doc` holds it, since none gets past here), and a format or a tag it is never written as. Each one is added to
-/// `dropped`. `header` is judged on the final format, in [`layered_profile_with`]. Not `filled`: the patch as it is.
+/// own, and a format or a tag it is never written as. Each one is added to `dropped`. So is every `header`, which
+/// [`take_headers`] judges once the format is known. `own`: the type's settings in the built-in presets; `None` leaves the
+/// patch as it is.
 fn without_refused<'a>(
-    filled: bool,
+    own: Option<&Value>,
     (target, st): (Target, Subtype),
-    doc: &Value,
     patch: &'a Value,
     source: &Provenance,
     dropped: &mut Vec<(String, Value, Provenance)>,
 ) -> std::borrow::Cow<'a, Value> {
     let mut out = std::borrow::Cow::Borrowed(patch);
-    if !filled {
+    let Some(own) = own else {
         return out;
-    }
+    };
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
     for path in paths {
@@ -857,7 +857,9 @@ fn without_refused<'a>(
             "color.tag" => serde_json::from_value::<ColorTag>(value.clone()).is_ok_and(|t| {
                 !(Format::ALL.into_iter()).any(|f| pair_allowed(st, target, f, t, false))
             }),
-            p => p.starts_with("alpha.") && doc.pointer(&at) != Some(value),
+            // A value that is no header form stays, for the profile's own error.
+            "header" => serde_json::from_value::<HeaderForm>(value.clone()).is_ok(),
+            p => p.starts_with("alpha.") && own.pointer(&at) != Some(value),
         };
         if !refused {
             continue;
@@ -869,6 +871,30 @@ fn without_refused<'a>(
         dropped.push((path, value.clone(), source.clone()));
     }
     out
+}
+
+/// Note PP: takes back the `header` of each layer that [`without_refused`] set aside, lowest first, but a legacy one where
+/// the final format has no legacy header (BC7 has none, RGBA8 has one). Those stay in `dropped`.
+fn take_headers(
+    profile: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+    dropped: &mut Vec<(String, Value, Provenance)>,
+) {
+    let has_legacy = resolve_header(profile.format, profile.srgb_tag(), HeaderForm::Legacy)
+        == ResolvedHeader::Legacy;
+    dropped.retain(|(field, value, from)| {
+        if field != "header" {
+            return true;
+        }
+        match serde_json::from_value(value.clone()) {
+            Ok(form) if form != HeaderForm::Legacy || has_legacy => {
+                profile.header = form;
+                prov.insert(field.clone(), from.clone());
+                false
+            }
+            _ => true,
+        }
+    });
 }
 
 fn layered_profile_with(
@@ -885,7 +911,14 @@ fn layered_profile_with(
     let mut prov = BTreeMap::new();
     let mut sources = FormatSources::default();
     let mut dropped_inherited = Vec::new();
-    let filled = matches!(inherit, Inherit::Filled);
+    // The type's own settings are complete only with the sub-type tables, which lie above a user preset's `[defaults]`.
+    let own = matches!(inherit, Inherit::Filled).then(|| {
+        let builtin: Vec<_> = (chain.iter().copied())
+            .filter(|p| ctx.registry.is_builtin(&p.id))
+            .collect();
+        crate::presets::chain_doc(&builtin, &[], st)
+    });
+    let own = own.as_ref();
     // `layer_refs` returns every non-null `defaults` table of the chain first, then the `subtypes.<st>` tables.
     let generic = chain.iter().filter(|p| !p.defaults.is_null()).count();
     for (i, (source, patch)) in PresetRegistry::layer_refs(&chain, st)
@@ -895,12 +928,11 @@ fn layered_profile_with(
         let reach = if i < generic { GENERIC } else { SUBTYPE_TABLE };
         // Note NC5: a preset's own table, not the hidden base (`Builtin`).
         sources.preset_layer = matches!(source, Provenance::Preset(_));
-        let foreign =
-            filled && matches!(&source, Provenance::Preset(id) if !ctx.registry.is_builtin(id));
+        let foreign = own
+            .filter(|_| matches!(&source, Provenance::Preset(id) if !ctx.registry.is_builtin(id)));
         let patch = without_refused(
             foreign,
             (ctx.target, st),
-            &doc,
             patch,
             &source,
             &mut dropped_inherited,
@@ -915,9 +947,8 @@ fn layered_profile_with(
         if let Some(c) = cfg {
             for (reach, patch) in config_patches(c, st) {
                 let patch = without_refused(
-                    filled,
+                    own,
                     (ctx.target, st),
-                    &doc,
                     patch,
                     &source,
                     &mut dropped_inherited,
@@ -977,9 +1008,8 @@ fn layered_profile_with(
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
             let source = Provenance::Rule(format!("{src}#{i}"));
             let patch = without_refused(
-                filled,
+                own,
                 (ctx.target, st),
-                &doc,
                 &r.overrides,
                 &source,
                 &mut dropped_inherited,
@@ -1148,9 +1178,8 @@ fn layered_profile_with(
             }
             let (patch, source) = (to_patch(&o.field, &o.value), override_provenance(o));
             let patch = without_refused(
-                filled,
+                own,
                 (ctx.target, st),
-                &doc,
                 &patch,
                 &source,
                 &mut dropped_inherited,
@@ -1172,16 +1201,8 @@ fn layered_profile_with(
             dropped_inherited.push((FIELD.into(), json!(false), from));
         }
     }
-    // Note PP: RGBA8 has a legacy header and BC7 has none, so this waits for the format that was kept.
-    if filled
-        && profile.header == HeaderForm::Legacy
-        && resolve_header(profile.format, profile.srgb_tag(), HeaderForm::Legacy)
-            != ResolvedHeader::Legacy
-    {
-        profile.header = HeaderForm::Auto;
-        if let Some(from) = prov.insert("header".into(), Provenance::Builtin) {
-            dropped_inherited.push(("header".into(), json!(HeaderForm::Legacy), from));
-        }
+    if own.is_some() {
+        take_headers(&mut profile, &mut prov, &mut dropped_inherited);
     }
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
     // Note NC5: the one later writer of `format` outside `apply`: an analysis fact is no preset's choice.

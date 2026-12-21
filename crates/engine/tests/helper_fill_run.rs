@@ -2048,3 +2048,65 @@ fn broken_samples_are_replaced_before_the_packing() {
         }
     }
 }
+
+/// BC7 has no legacy header. Each layer that asks for one is left out with its own note, and the layer below stays, with
+/// its provenance.
+#[test]
+fn a_refused_header_leaves_the_layer_below_in_force() {
+    use engine::codes::Code::CfgInheritDropped;
+    let d = tempfile::tempdir().unwrap();
+    normal_png(d.path(), N);
+    flow_png(d.path(), N);
+    let base = "[defaults]\nheader = \"dx10\"\n";
+    let rule = "[[rules]]\nmatch = { suffix = \"n\" }\noverrides = { format = \"bc3\", header = \"legacy\" }\n";
+    let file = "[files.\"textures/a/x_n\"]\nformat = \"bc3\"\nheader = \"legacy\"\n";
+    let planned = |text: String| {
+        toml(d.path(), &text);
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        job(&p, "x_n.png").clone()
+    };
+    let below = planned(base.into());
+    for (text, layers) in [
+        (format!("{base}{file}"), 1),
+        (format!("{base}{rule}{file}"), 2),
+    ] {
+        let j = planned(text.clone());
+        assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+        assert_eq!(j.profile.header, HeaderForm::Dx10, "{text}");
+        assert_eq!(j.provenance.get("header"), below.provenance.get("header"));
+        assert_eq!(j.profile, below.profile, "{text}");
+        let notes = codes_of(&j, CfgInheritDropped);
+        let headers = notes.iter().filter(|w| w.data["field"] == "header");
+        assert_eq!(headers.count(), layers, "{text}: {notes:?}");
+    }
+}
+
+/// The type's own `alpha` values are its sub-type table's, not the generic ones a user preset's `[defaults]` sit on.
+#[test]
+fn a_user_presets_alpha_is_judged_against_the_packed_type() {
+    for (alpha, dropped) in [
+        ("policy = \"data\", exr_straight = true", &[][..]),
+        ("policy = \"remove\"", &["alpha.policy"][..]),
+        ("exr_straight = false", &["alpha.exr_straight"][..]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        let file = d.path().join("mine.toml");
+        let text = format!("schema_version = 1\nid = \"mine\"\nversion = \"1\"\nbase = \"cs-quality\"\n[defaults]\nalpha = {{ {alpha} }}\n");
+        std::fs::write(&file, text).unwrap();
+        let mut r = req(d.path(), Target::Cs, &[HAIR_FLOW]);
+        r.preset_files = vec![file];
+        r.preset = Some("mine".into());
+        let p = plan_of(r).0;
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
+        assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
+        assert!(j.profile.alpha.exr_straight);
+        let notes: Vec<&str> = codes_of(j, engine::codes::Code::CfgInheritDropped)
+            .iter()
+            .map(|w| w.data["field"].as_str().unwrap())
+            .collect();
+        assert_eq!(notes, dropped, "{alpha}");
+    }
+}
