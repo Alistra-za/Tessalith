@@ -1040,3 +1040,24 @@ fn a_case_only_rename_clears_the_flag() {
     assert_eq!(keys.len(), 1, "{keys:?}");
     assert!(keys[0].ends_with("wigs/X_n.json"), "{keys:?}");
 }
+
+/// A PBR set of a project opened inside `textures` writes under `textures/pbr`, outside the manifest's folder.
+#[test]
+fn a_packed_normal_outside_the_manifest_folder_gets_its_json() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod/textures/armor");
+    support::colour(&root.join("iron.png"), 90);
+    let packed = image::Rgba([128u8, 128, 255, 128]);
+    image::ImageBuffer::from_pixel(64, 64, packed)
+        .save(root.join("iron_n.png"))
+        .unwrap();
+    let toml = "[files.\"iron.png\"]\nsubtype = \"pbr_albedo\"\n\
+                [files.\"iron_n.png\"]\nsubtype = \"hair_normal_flow\"\nformat = \"rgba8\"\n";
+    let mut m = open(d.path(), &root, toml);
+    export(&mut m);
+    let job = m.item("iron_n.png").unwrap().job.as_ref().unwrap();
+    let rel = job.output.strip_prefix(m.output_root()).unwrap();
+    let rel = rel.to_str().unwrap().replace('\\', "/");
+    assert!(rel.starts_with("textures/pbr/"), "guard: {rel}");
+    check(&m, &rel, true, Some(PACKED));
+}

@@ -650,12 +650,19 @@ pub(crate) fn output_record<'a>(
 /// Note PP: the sub-type of the file at `output`, when it is the very file `entries` (the manifest under `root`)
 /// records writing there: its bytes hash to the recorded `output_sha256`. `None` for a missing, edited or unrecorded
 /// file, a record without a hash, and a sub-type this version does not know. `Err`: the file could not be read.
+/// An `output` outside `root` is looked up by its full path, as `record_path` stores it; which folders count is the
+/// caller's to check.
 pub fn written_subtype(
     entries: &BTreeMap<String, ManifestEntry>,
     root: &Path,
     output: &Path,
 ) -> io::Result<Option<Subtype>> {
+    let outside = || {
+        let spelling = output.to_str().filter(|s| !s.contains('\u{fffd}'))?;
+        (!output.starts_with(root)).then(|| entries.get(&normalize_spelling(spelling)))?
+    };
     let Some((st, sha)) = output_record(entries, root, output)
+        .or_else(outside)
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
     else {
         return Ok(None);
@@ -1426,6 +1433,31 @@ mod tests {
             let got = written_subtype(&entries, root, &root.join(output)).unwrap();
             assert_eq!(got, want, "{output}");
         }
+    }
+
+    /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there;
+    /// `output_record` still does not, so what a run does with such a file is as it was.
+    #[test]
+    fn written_subtype_finds_an_output_outside_the_manifest_root() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/armor");
+        let output = d.path().join("textures/pbr/Iron_n.dds");
+        std::fs::create_dir_all(output.parent().unwrap()).unwrap();
+        std::fs::write(&output, b"ours").unwrap();
+        let m = Manifest::at(&root);
+        let line = serde_json::json!({
+            "schema": MANIFEST_SCHEMA, "output": record_path(&root, &output), "spelling": "exact",
+            "profile": {"subtype": "normal"}, "output_sha256": crate::publish::sha256_hex(b"ours"),
+        });
+        write_manifest(&m, format!("{line}\n").as_bytes());
+        let entries = m.read().unwrap();
+        let got = written_subtype(&entries, &root, &output).unwrap();
+        assert_eq!(got, Some(Subtype::Normal));
+        let other = output.with_file_name("other_n.dds");
+        assert_eq!(written_subtype(&entries, &root, &other).unwrap(), None);
+        assert!(output_record(&entries, &root, &output).is_none());
+        std::fs::write(&output, b"edited").unwrap();
+        assert_eq!(written_subtype(&entries, &root, &output).unwrap(), None);
     }
 
     #[cfg(windows)]

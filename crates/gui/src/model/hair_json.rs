@@ -251,6 +251,18 @@ impl PendingHair {
             .collect()
     }
 
+    /// The sub-type Tessalith wrote at `p`, for a file below the main export folder.
+    fn on_disk(
+        &self,
+        entries: &BTreeMap<String, ManifestEntry>,
+        p: &Path,
+    ) -> std::io::Result<Option<Subtype>> {
+        if !below(&self.root, p) {
+            return Ok(None);
+        }
+        written_subtype(entries, &self.manifest_root, p)
+    }
+
     /// What row `r`'s JSON must say for the files on disk now, or `None` to leave it. `recorded`: the hash of the JSON
     /// Tessalith wrote there before.
     fn state(
@@ -260,7 +272,7 @@ impl PendingHair {
         recorded: Option<&str>,
         notes: &mut Vec<String>,
     ) -> std::io::Result<Option<HairState>> {
-        let on_disk = |p: &Path| written_subtype(entries, &self.manifest_root, p);
+        let on_disk = |p: &Path| self.on_disk(entries, p);
         match on_disk(&r.normal)? {
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(_) => {}
