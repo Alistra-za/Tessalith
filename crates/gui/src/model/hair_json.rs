@@ -147,6 +147,11 @@ fn set_rows(
     }
 }
 
+/// Whether the hash recorded for a JSON is that of `HairState::Packed`'s text.
+fn was_packed(recorded: Option<&str>) -> bool {
+    recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()))
+}
+
 /// Whether `json` holds the very text of `HairState::Packed`: one whose hash record timed out (Note LY13), or the user's.
 fn says_packed(json: &Path) -> bool {
     let text = sidecar_text(&HairState::Packed);
@@ -225,7 +230,15 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
         HashSet::new()
     };
     let root = m.output_root();
-    let rows = plan.iter().cloned().map(as_on_disk);
+    let partial = !m.reports_orphans();
+    let shas = normalized_records(&m.sets_doc.as_ref()?.hair_shas());
+    let rows = plan.iter().cloned().map(as_on_disk).map(|mut r| {
+        // A gone texture's deleted JSON comes back only when `state` would write it: Review must not promise it.
+        if r.item.is_none() && !r.json.exists() {
+            r.expected = r.normal.exists() && (!partial || was_packed(record_for(&shas, &r.json)));
+        }
+        r
+    });
     let rows = rows.filter(|r| match &r.item {
         Some(k) => m.item(k).is_some_and(|i| m.item_in_run(i)),
         None => true,
@@ -234,7 +247,7 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
         manifest_root: engine::discover::effective_output_root(opened, &root),
         rows: rows.collect(),
         left_out,
-        partial: !m.reports_orphans(),
+        partial,
         root,
     })
 }
@@ -322,10 +335,8 @@ impl PendingHair {
             }
         }
         // A partial run cannot tell whether a JSON of no texture still names its flow, but a "packed" one is wrong here.
-        let was_packed =
-            || recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()));
         let clears = match recorded {
-            Some(_) => r.item.is_some() || !self.partial || was_packed(),
+            Some(_) => r.item.is_some() || !self.partial || was_packed(recorded),
             // Never a claim to the file: `guarded_write` refuses it and lists it for Overwrite.
             None => says_packed(&r.json),
         };

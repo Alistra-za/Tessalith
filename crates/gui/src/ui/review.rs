@@ -291,7 +291,7 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
             format!("{path}: will be written to match the exported normal")
         }
         (DiskState::Ours, JsonKind::Hair) => {
-            format!("{path}: will be written to match the exported normal (replaces Tessalith's own)")
+            format!("{path}: written by Tessalith; replaced only if it no longer matches the exported normal")
         }
         (DiskState::Edited, JsonKind::Hair) => format!(
             "{path}: kept as you edited it; it may not match the exported normal until you choose Overwrite"
@@ -422,7 +422,7 @@ fn a_hair_json_line_says_it_follows_the_exported_normal() {
         (
             DiskState::Ours,
             false,
-            "x_n.json: will be written to match the exported normal (replaces Tessalith's own)",
+            "x_n.json: written by Tessalith; replaced only if it no longer matches the exported normal",
         ),
         (
             DiskState::Edited,

@@ -1195,3 +1195,30 @@ fn an_unrecorded_packed_json_is_listed_once_it_is_wrong() {
         assert!(m.export.not_written.is_empty(), "{}", notes(&m));
     }
 }
+
+/// The menu's Export set, up to its Review.
+fn scope_to(m: &mut AppModel, end: &str) {
+    let views = set_views(m);
+    let v = views.iter().find(|v| v.id.ends_with(end)).unwrap();
+    m.export_sets([v.key.clone()].into(), format!("Export set {end}"));
+    assert!(m.review.is_some(), "guard: Review is open");
+}
+
+/// The textures of `x` are gone and its JSON was deleted: an export of another set writes none, so its Review lists none.
+#[test]
+fn a_partial_review_promises_only_what_it_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    let hair = d.path().join("textures/hair");
+    textures(&hair, "keep", false);
+    m.replan();
+    export(&mut m);
+    std::fs::remove_file(out(&m, X_N).with_extension("json")).unwrap();
+    remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+    scope_to(&mut m, "keep");
+    let listed = lines(&m);
+    m.export_from_review();
+    idle_long(&mut m);
+    check(&m, X_N, false, None);
+    assert!(listed.is_empty(), "{listed:?}");
+}
