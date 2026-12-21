@@ -1027,6 +1027,12 @@ fn a_change_to_or_from_hair_flow_drops_the_target_list() {
         let what = format!("{key}, {entry}, {does}");
         assert_ne!(toml_text(&h), text, "{what}");
         assert_eq!(value(&h, key, "helper.fills"), kept, "{what}");
+        let role = match does {
+            "reset" => None,
+            "pick Hair flow" => Some(json!("hairflow")),
+            _ => Some(json!("glossiness")),
+        };
+        assert_eq!(value(&h, key, "helper.role"), role, "{what}");
         if does == "pick Hair flow" {
             assert_eq!(
                 type_of(h.state(), "x_n.png"),

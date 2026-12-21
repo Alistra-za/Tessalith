@@ -3205,11 +3205,24 @@ fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
 #[test]
 fn a_packed_normal_previews_with_blue_rebuilt() {
     const ROLE: &str = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
-    let [r, g, b, _] = WALL;
     let flow = |dir: &Path, px: [u8; 3]| {
         image::RgbImage::from_pixel(64, 64, image::Rgb(px))
             .save(dir.join("x_flow.png"))
             .unwrap();
+    };
+    let normal = |dir: &Path, case: &str, [r, g, b, _]: [u8; 4]| match case {
+        "by hand" => image::RgbaImage::from_pixel(64, 64, image::Rgba([r, g, 20, 200]))
+            .save(dir.join("x_n.png"))
+            .unwrap(),
+        "a DDS" => {
+            let px = [r, g, b, 255].map(|c| f32::from(c) / 255.0);
+            let level = engine::image::Rgba32F::new(64, 64, px);
+            let dds = uncompressed_dds(&[level], false, false).unwrap();
+            std::fs::write(dir.join("x_n.dds"), dds).unwrap();
+        }
+        _ => image::RgbImage::from_pixel(64, 64, image::Rgb([r, g, b]))
+            .save(dir.join("x_n.png"))
+            .unwrap(),
     };
     let mut wrong = vec![];
     for case in ["packed", "by hand", "a DDS", "borrowed"] {
@@ -3220,27 +3233,14 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
             flow(dir, [20, 200, 0]);
         }
         match case {
-            "by hand" => {
-                image::RgbaImage::from_pixel(64, 64, image::Rgba([r, g, 20, 200]))
-                    .save(dir.join(item))
-                    .unwrap();
-                toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n".into();
-            }
+            "by hand" => toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n".into(),
             "a DDS" => {
                 item = "x_n.dds";
-                let px = WALL.map(|c| f32::from(c) / 255.0);
-                let level = engine::image::Rgba32F::new(64, 64, px);
-                std::fs::write(
-                    dir.join(item),
-                    uncompressed_dds(&[level], false, false).unwrap(),
-                )
-                .unwrap();
                 toml.push_str("[files.\"x_n.dds\"]\nreencode = true\n");
             }
-            _ => image::RgbImage::from_pixel(64, 64, image::Rgb([r, g, b]))
-                .save(dir.join(item))
-                .unwrap(),
+            _ => {}
         }
+        normal(dir, case, WALL);
         let mut m = flat_fixture(dir, &["x.png", "y.png"], &toml);
         let id_of = |m: &AppModel, k: &str| {
             let views = sdc_gui::model::sets::views(m);
@@ -3268,6 +3268,12 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
                 wrong.push((case, mode, px[0]));
             }
         }
+        normal(dir, case, LEAF);
+        m.reload_changed();
+        idle_for(&mut m);
+        run(&mut s, &m);
+        let (_, px) = served_normal(&s);
+        assert!(near(&px, LEAF), "{case}: an edited normal, {:?}", px[0]);
         if case == "by hand" {
             continue;
         }
@@ -3282,4 +3288,46 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
         assert_ne!(sig(&s), was.1, "{case}: an edited flow");
     }
     assert!(wrong.is_empty(), "the flow is served as blue: {wrong:?}");
+}
+
+/// The bytes decide, not the slot that serves them: another set's JSON can name the packed normal in any slot.
+#[test]
+fn a_packed_normal_linked_into_another_slot_has_its_blue_rebuilt() {
+    const LEAF_N: &str = "arch/leaf_n.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = tilted_pair(d.path(), engine::config::Format::Bc7);
+    let [r, g, _, _] = LEAF;
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([r, g, 20, 200]))
+        .save(d.path().join("textures").join(LEAF_N))
+        .unwrap();
+    m.decide(
+        LEAF_N,
+        sdc_gui::model::Answer::Subtype(Subtype::HairNormalFlow),
+    );
+    m.reload_changed();
+    idle_for(&mut m);
+    let path = member_game_path(&m, LEAF_N).unwrap();
+    m.set_json_value("arch/wall", "slot4", Some(json!(path)));
+    idle_for(&mut m);
+    let job = m.item(LEAF_N).unwrap().job.as_ref().unwrap();
+    assert_eq!(job.profile.subtype, Subtype::HairNormalFlow, "premise");
+    select(&mut m, "arch/wall");
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    for mode in [PreviewMode::Encoded, PreviewMode::Source] {
+        s.set_mode(mode);
+        run(&mut s, &m);
+        let slot = &s.enc.members[&SlotKind::Height].slot;
+        assert_eq!(slot.item, LEAF_N, "premise");
+        assert!(!slot.paths.is_empty(), "premise");
+        let Some(Content::Builtin { textures, .. }) = s.v3.content() else {
+            panic!("{:?}", s.v3.content())
+        };
+        for p in &slot.paths {
+            let Some(FileSource::Memory { bytes, .. }) = textures.get(p) else {
+                panic!("{p}: {:?}", textures.get(p))
+            };
+            let px = texels(bytes);
+            assert!(near(&px, LEAF), "{mode:?}: {:?}", px[0]);
+        }
+    }
 }
