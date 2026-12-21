@@ -1113,7 +1113,17 @@ pub fn exr_straight_view(target: Target, job: &ResolvedJob) -> Option<FieldView>
     job.input
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
-        .then(|| views_of(&[EXR_STRAIGHT_FIELD], target, job).remove(0))
+        .then(|| {
+            let mut v = views_of(&[EXR_STRAIGHT_FIELD], target, job).remove(0);
+            // Note PP: the engine forces a hair flow's value, so only its notice tells that the file holds another.
+            v.edited |= v.lock == Some(FLOW_ALPHA_LOCK)
+                && job.warnings.iter().any(|w| {
+                    w.code == engine::codes::Code::CfgInheritDropped
+                        && w.data["field"] == EXR_STRAIGHT_FIELD.0
+                        && w.data["from"] == "project_file"
+                });
+            v
+        })
 }
 
 /// The mip filter's edge handling view.

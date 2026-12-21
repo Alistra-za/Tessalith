@@ -1586,3 +1586,41 @@ fn vanilla_gives_no_other_texture_the_packed_type() {
         .set_field("x_n.png", "subtype", json!("normal"));
     assert_eq!(value(&h, "x_n.png", "subtype"), Some(json!("normal")));
 }
+
+/// The engine forces Straight alpha on for the type, so only the reset can take a stale `false` out of the file.
+#[test]
+fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
+    let own = "[files.\"x_n.exr\"]\nalpha.exr_straight = false\n";
+    let by_hand = format!("{own}subtype = \"hair_normal_flow\"\n");
+    for (toml, arrow) in [(by_hand, true), (format!("{own}{FLOW_ROLE}"), false)] {
+        let d = tempfile::tempdir().unwrap();
+        let size = egui::vec2(1500.0, 1600.0);
+        let mut h = open(exr_hair(d.path(), &toml), "x_n.exr", size);
+        let kind = type_of(h.state(), "x_n.exr");
+        assert_eq!(kind, Some(Subtype::HairNormalFlow), "premise");
+        let row = |h: &H| {
+            h.get_by_role_and_label(Role::CheckBox, "Straight alpha")
+                .rect()
+                .center()
+                .y
+        };
+        let on_row = |h: &H, y: f32| {
+            h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+                .filter(|n| n.rect().y_range().contains(y))
+                .count()
+        };
+        let y = row(&h);
+        assert_eq!(on_row(&h, y), usize::from(arrow), "{toml}");
+        if !arrow {
+            continue;
+        }
+        h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+            .find(|n| n.rect().y_range().contains(y))
+            .unwrap()
+            .click();
+        settle(&mut h);
+        assert_eq!(value(&h, "x_n.exr", "alpha.exr_straight"), None);
+        let y = row(&h);
+        assert_eq!(on_row(&h, y), 0, "nothing left to reset");
+    }
+}
