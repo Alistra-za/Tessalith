@@ -383,6 +383,31 @@ fn pack_names_checked() {
     }
 }
 
+/// B3 (Note IY1): a name is the base Tessalith adds `.bsa`, ` - Textures.bsa` and `1.esp` to.
+#[test]
+fn pack_name_refuses_an_archive_extension_or_the_textures_suffix() {
+    for bad in [
+        "x.bsa",
+        "X.BSA",
+        "x.ba2",
+        "My Mod - Textures",
+        "my mod - textures",
+    ] {
+        assert!(check_pack_name(bad).is_err(), "{bad:?} accepted");
+    }
+    for good in ["Textures", "My Mod - Textures2", "x.bsax", "My Mod"] {
+        assert_eq!(check_pack_name(good), Ok(()), "{good:?} refused");
+    }
+    let e = check_pack_name("X.BSA").unwrap_err();
+    assert!(
+        e.contains(r#"ends in ".BSA": leave the extension out"#),
+        "{e}"
+    );
+    assert!(check_pack_name("a - Textures")
+        .unwrap_err()
+        .contains(r#"ends in " - Textures", which Tessalith adds"#));
+}
+
 /// B1: the name is quoted as typed; Debug quoting printed the backslash twice.
 #[test]
 fn a_name_error_prints_one_backslash() {
@@ -1048,6 +1073,59 @@ fn pack_with_no_textures_writes_nothing() {
         other => panic!("want NothingToPack, got {other:?}"),
     }
     assert!(listing(&fx.dest).is_empty());
+}
+
+/// B7 (Note IY2): a run with nothing to pack makes no destination on a fresh path.
+#[test]
+fn a_pack_with_nothing_to_pack_makes_no_destination() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(!fx.dest.exists());
+}
+
+#[test]
+fn a_pack_with_nothing_to_pack_makes_no_sdc_in_an_existing_destination() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    std::fs::write(fx.dest.join("keep.txt"), b"k").unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(fx.dest.join("keep.txt").is_file());
+    assert!(!fx.sdc().exists());
+}
+
+#[test]
+fn a_run_with_nothing_to_pack_keeps_an_earlier_sdc_folder() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(fx.sdc()).unwrap();
+    std::fs::write(fx.sdc().join("pack.lock"), b"L").unwrap();
+    std::fs::write(fx.sdc().join("note.txt"), b"n").unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert_eq!(std::fs::read(fx.sdc().join("pack.lock")).unwrap(), b"L");
+    assert_eq!(std::fs::read(fx.sdc().join("note.txt")).unwrap(), b"n");
+}
+
+#[test]
+fn a_run_with_nothing_to_pack_and_an_empty_sdc_behaves_as_today() {
+    let fx = Fx::new();
+    fx.add("a.dds", b"dds");
+    std::fs::create_dir_all(fx.sdc()).unwrap();
+    assert!(matches!(
+        run(&fx.opts(CAP3)),
+        Err(PackError::NothingToPack { .. })
+    ));
+    assert!(fx.sdc().join("pack.lock").is_file());
 }
 
 /// The length of an archive holding only `rel` (packed alone into a scratch folder).

@@ -773,6 +773,8 @@ fn archives_result(dir: &Path) -> Frame {
             }],
         }),
     );
+    // The display path does not exist, and the band's Open folder needs a folder (Note IY4).
+    a.dest_is_folder = true;
     let (mark, headline) = a.result_headline().expect("a result shows");
     assert_eq!(mark, Mark::Partial, "one file is not written");
     assert_eq!(
@@ -944,6 +946,7 @@ fn archives_created(_dir: &Path) -> Frame {
             },
         }),
     );
+    a.dest_is_folder = true;
     let (mark, headline) = a.result_headline().expect("a result shows");
     assert_eq!(mark, Mark::Done, "nothing is left out of the result");
     assert_eq!(headline, CREATED_HEADLINE);

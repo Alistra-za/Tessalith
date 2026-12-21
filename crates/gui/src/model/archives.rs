@@ -1835,6 +1835,8 @@ pub struct ArchivesModel {
     pub extract_dest: Option<PathBuf>,
     /// "Open folder when done": a finished extract asks the shell to open its destination. This session only.
     pub open_when_done: bool,
+    /// The shown result's destination was a folder when the result landed: Open folder is drawn only then (Note IY4).
+    pub dest_is_folder: bool,
     /// Moves on an open, a job start, `dismiss_result` and a tab switch, so an answer picked before any of them adds
     /// nothing.
     pick_generation: u64,
@@ -3824,6 +3826,7 @@ impl ArchivesModel {
         result: Result<ExtractReport, String>,
     ) {
         self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
+        self.dest_is_folder = request.dest.is_dir();
         if self.open_when_done && result.is_ok() && !cancelled {
             self.open_folder_request = Some(request.dest.clone());
         }
@@ -3896,6 +3899,7 @@ impl ArchivesModel {
             }
             _ => Vec::new(),
         };
+        self.dest_is_folder = options.dest.is_dir();
         self.band = Some(create_band(&options, &result));
         self.job = Job::Created { options, result };
     }

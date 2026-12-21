@@ -2809,6 +2809,90 @@ fn open_folder_asks_the_shell() {
     );
 }
 
+/// A result whose destination is not a folder has no Open folder: the shell would launch a file (Note IY4).
+#[test]
+fn open_folder_is_not_offered_when_the_destination_is_not_a_folder() {
+    let fx = Fx::new();
+    // An extract into a path that is a file fails.
+    let file = fx.put("not a folder", b"x");
+    let mut h = open_done(five(&fx));
+    h.state_mut().set_tab(PageTab::Browse);
+    h.state_mut().extract_dest = Some(file.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    assert!(matches!(
+        h.state().job,
+        Job::Extracted { result: Err(_), .. }
+    ));
+    assert_eq!(
+        h.state().result_headline().map(|(m, _)| m),
+        Some(Mark::Failed)
+    );
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Open folder")
+        .is_none());
+    // A create with nothing to pack into a destination that does not exist.
+    let bare = fx.dir.path().join("Bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::write(bare.join("readme.txt"), b"r").unwrap();
+    let (mut h, _) = create_tab(&fx, &bare);
+    let fresh = fx.dir.path().join("fresh");
+    h.state_mut().create.dest = Some(fresh.clone());
+    h.run();
+    run_create(&mut h);
+    assert!(matches!(
+        create_err(h.state()),
+        CreateFailure::NothingToPack { .. }
+    ));
+    assert!(!fresh.exists());
+    assert!(h
+        .query_by_role_and_label(Role::Button, "Open folder")
+        .is_none());
+}
+
+/// A request for a path that stopped being a folder opens nothing and says why, by the button and by the tick.
+#[test]
+fn an_open_folder_request_for_a_file_opens_nothing_and_says_why() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let mut h = app_on(&fx.dir.path().join("gui.toml"));
+    h.state_mut().shell_log = Some(vec![]);
+    h.state_mut().archives.set_tab(PageTab::Browse);
+    open_in(&mut h, &five(&fx));
+    h.state_mut().archives.extract_dest = Some(dest.clone());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    // The destination becomes a file after the result landed.
+    std::fs::remove_dir_all(&dest).unwrap();
+    std::fs::write(&dest, b"x").unwrap();
+    h.get_by_role_and_label(Role::Button, "Open folder").click();
+    h.run_steps(2);
+    let why = format!(
+        "{} is not a folder any more, so it was not opened.",
+        dest.display()
+    );
+    let warned = |h: &Ha| {
+        h.state()
+            .model
+            .messages
+            .entries()
+            .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning && e.text == why)
+            .count()
+    };
+    assert_eq!(h.state().shell_log, Some(vec![]), "nothing opened");
+    assert_eq!(warned(&h), 1);
+    // "Open folder when done" asks through the same request.
+    h.state_mut().archives.open_when_done = true;
+    h.state_mut().archives.open_folder_request = Some(dest.clone());
+    h.run_steps(2);
+    assert_eq!(h.state().shell_log, Some(vec![]), "nothing opened");
+    assert_eq!(warned(&h), 2);
+}
+
 /// The pA-I1 shape: a file `m\a` and a file `m\a\x.nif`, with `m\a` a folder at the destination. The name-only preview
 /// refuses `x.nif`; the run writes it and refuses `m\a`. The page shows the run's report.
 #[test]

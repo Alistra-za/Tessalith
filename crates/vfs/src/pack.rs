@@ -598,8 +598,8 @@ fn is_device_name(name: &str) -> bool {
         || numbered("LPT")
 }
 
-/// A name every archive and plugin name is built from (Note IK2): ASCII, a valid Windows file name, and never one
-/// that makes `<name>1.esp` a device name.
+/// A name every archive and plugin name is built from (Notes IK2, IY1): ASCII, a valid Windows file name, never one
+/// that makes `<name>1.esp` a device name, and not one ending in `.bsa`, `.ba2` or ` - Textures`.
 pub fn check_pack_name(name: &str) -> Result<(), String> {
     // A control character is escaped so a rejected name cannot split the message; a backslash stays as typed.
     // Built only on the error path: a valid name allocates nothing (the Pack dialog calls this each frame).
@@ -628,6 +628,18 @@ pub fn check_pack_name(name: &str) -> Result<(), String> {
     }
     if name.ends_with(['.', ' ']) {
         return err("must not end in a dot or a space");
+    }
+    // Tessalith adds `.bsa`, ` - Textures.bsa` and `1.esp` itself (Note IY1); the name is ASCII here, so slicing is safe.
+    let tail = |n: usize| name.len().checked_sub(n).map(|at| &name[at..]);
+    if let Some(ext) =
+        tail(4).filter(|t| t.eq_ignore_ascii_case(".bsa") || t.eq_ignore_ascii_case(".ba2"))
+    {
+        return err(&format!(
+            "ends in \"{ext}\": leave the extension out, Tessalith adds it"
+        ));
+    }
+    if tail(11).is_some_and(|t| t.eq_ignore_ascii_case(" - Textures")) {
+        return err("ends in \" - Textures\", which Tessalith adds to the textures archive's name");
     }
     if is_device_name(name) {
         return err("is a name Windows reserves for a device");
@@ -1355,6 +1367,15 @@ fn pack_impl(
         _ => {}
     }
     let sdc = dest.join(SDC);
+    // A fresh destination has no record, so a run with nothing to pack stops before it makes a folder, `_sdc` or lock
+    // (Note IY2). The result is dropped: the real walk below runs after the inventory, as ever.
+    // shortcut: a first run into a new destination walks its input twice; upgrade if the walk shows in Create timings.
+    if matches!(std::fs::symlink_metadata(&sdc), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        let early = walk(job, &input, input_is_textures, &dest, None, hooks.max_entry)?;
+        if early.files.is_empty() {
+            return Err(nothing_to_pack(job.recipe, input, early));
+        }
+    }
     refuse_links(&sdc)?;
     std::fs::create_dir_all(&sdc).map_err(io_at(&sdc))?;
     let dirs = Dirs::new(canon(&dest).map_err(io_at(&dest))?);
