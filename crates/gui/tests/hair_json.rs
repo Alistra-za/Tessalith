@@ -856,6 +856,84 @@ fn a_model_space_normal_writes_none() {
     check(&m, X_N, false, None);
 }
 
+/// Give `x_n.png` the sub-type `st` and a size that blocks it, so the file on disk keeps its old type.
+fn retype_and_block(m: &mut AppModel, dir: &Path, st: &str) {
+    m.set_field("hair/x_n.png", "subtype", serde_json::json!(st));
+    image::ImageBuffer::from_pixel(3, 3, image::Rgb([128u8, 128, 255]))
+        .save(dir.join("textures/hair/x_n.png"))
+        .unwrap();
+    m.replan();
+    idle_long(m);
+    let job = m.item("hair/x_n.png").unwrap().job.as_ref().unwrap();
+    let blocked = matches!(job.status, engine::policy::JobStatus::Blocked { .. });
+    assert!(blocked, "guard: {:?}", job.status);
+    assert_eq!(job.profile.subtype.id(), st, "guard");
+}
+
+/// The type on disk decides, not the planned one: a model-space normal gets no flow map, an ordinary one keeps its own.
+#[test]
+fn a_blocked_msn_gets_no_flow_map() {
+    blocked_retype("msn", "normal");
+}
+
+#[test]
+fn a_normal_whose_retype_to_msn_is_blocked_keeps_its_flow_map() {
+    blocked_retype("normal", "msn");
+}
+
+fn blocked_retype(first: &str, then: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", true);
+    let toml = format!("{}subtype = \"{first}\"\n", entries("hair/", "x", false));
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    let separate = x_flow_map();
+    let want = (first == "normal").then_some(&*separate);
+    check(&m, X_N, false, want);
+    retype_and_block(&mut m, d.path(), then);
+    export(&mut m);
+    check(&m, X_N, false, want);
+}
+
+/// `x_m` was a hair normal and is now a complex material with a JSON of its own at the same path.
+#[test]
+fn another_json_kinds_file_is_left_to_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    support::colour(&root.join("misc/x.png"), 90);
+    let packed = image::Rgba([128u8, 128, 255, 128]);
+    image::ImageBuffer::from_pixel(64, 64, packed)
+        .save(root.join("misc/x_m.png"))
+        .unwrap();
+    let toml = "[files.\"misc/x_m.png\"]\nsubtype = \"hair_normal_flow\"\n";
+    let mut m = open(d.path(), &root, toml);
+    export(&mut m);
+    let json = out(&m, "textures/misc/x_m.json");
+    assert_eq!(std::fs::read_to_string(&json).unwrap(), PACKED);
+    std::fs::remove_file(&json).unwrap();
+    m.set_field(
+        "misc/x_m.png",
+        "subtype",
+        serde_json::json!("complex_material"),
+    );
+    idle_long(&mut m);
+    let id = id_of(&m, "misc/x");
+    m.set_cm_value(&id, "glossiness", Some(serde_json::json!(80.0)));
+    m.set_cm_export(&id, true);
+    idle_long(&mut m);
+    let mut listed = vec![];
+    for _ in 0..2 {
+        listed.extend(lines(&m));
+        export(&mut m);
+        let text = std::fs::read_to_string(&json).unwrap();
+        assert!(text.contains("glossiness"), "{text}");
+        assert!(m.export.not_written.is_empty(), "{}", notes(&m));
+        assert!(!notes(&m).contains("hair JSON"), "{}", notes(&m));
+    }
+    assert!(listed.is_empty(), "{listed:?}");
+}
+
 #[test]
 fn the_record_survives_restart_and_undo() {
     let d = tempfile::tempdir().unwrap();

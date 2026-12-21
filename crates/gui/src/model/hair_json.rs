@@ -4,7 +4,7 @@
 use super::cs_skin_json::output_game_path;
 use super::helpers::is_hair;
 use super::history::{normalized_records, one_regular_file, record_for, under_root};
-use super::sets::{views, SlotKind};
+use super::sets::{slot_kind, views, SlotKind};
 use super::xpmf_json::data_rel;
 use super::AppModel;
 use engine::config::{Subtype, Target};
@@ -88,14 +88,21 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
             json,
             normal: writer.map_or(normal, |(_, j)| j.output.clone()),
             flow: None,
-            expected: true,
+            expected: writer.is_none_or(|(_, j)| takes_flow(j.profile.subtype)),
         });
     }
     rows
 }
 
+/// A normal that can hold or name a flow. A model-space normal has no room for one, and beside any other type (a complex
+/// material) the JSON is another kind's.
+fn takes_flow(st: Subtype) -> bool {
+    slot_kind(st) == Some(SlotKind::Normal) && st != Subtype::Msn
+}
+
 /// The rows of the sets on cs: each own `_n` of a Hair set that has a separate flow, and each output typed Hair normal +
-/// flow whatever its set's shader. A Hair normal with neither gets a JSON only for what an earlier export left, which
+/// flow whatever its set's shader. One planned as a type that takes no flow has a row too: a blocked file keeps the type
+/// it has on disk. A Hair normal with neither gets a JSON only for what an earlier export left, which
 /// `write` finds in the manifest and `build_plan` in the hash record.
 fn set_rows(
     m: &AppModel,
@@ -118,8 +125,6 @@ fn set_rows(
                 continue;
             };
             let packed = j.profile.subtype == Subtype::HairNormalFlow;
-            // A model-space normal takes no flow.
-            let flow = flow.filter(|_| j.profile.subtype != Subtype::Msn);
             if !packed && flow.is_none() {
                 continue;
             }
@@ -129,9 +134,10 @@ fn set_rows(
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
             rows.push(HairRow {
-                expected: packed
-                    || matches!(flow, Some((_, Ok(_))))
-                    || record_for(shas, &json).is_some(),
+                expected: takes_flow(j.profile.subtype)
+                    && (packed
+                        || matches!(flow, Some((_, Ok(_))))
+                        || record_for(shas, &json).is_some()),
                 json,
                 normal: j.output.clone(),
                 item: Some(key.clone()),
@@ -186,6 +192,7 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
         } else {
             r.normal = r.json.with_extension("dds");
             r.item = None;
+            r.expected = true;
         }
     }
     r
@@ -275,7 +282,8 @@ impl PendingHair {
         let on_disk = |p: &Path| self.on_disk(entries, p);
         match on_disk(&r.normal)? {
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
-            Some(_) => {}
+            Some(st) if takes_flow(st) => {}
+            Some(_) => return Ok(None),
             None => {
                 if r.item.is_some() && recorded.is_some() && r.json.exists() {
                     notes.push(format!(
