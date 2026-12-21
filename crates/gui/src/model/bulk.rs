@@ -4,9 +4,9 @@ use super::fields::{
     all_fields, bc3_pair, effort_field, effort_write, encoding_options, field_view,
     filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
     landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
-    views_of, weighting_option_lock, weighting_options, weighting_value, FieldView, BC1_WEIGHTING,
-    BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS,
-    FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS,
+    type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
+    BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS,
+    FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS,
     LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
@@ -644,6 +644,13 @@ fn skip_of(
             || (field == BC3_SEARCH && !BC3_CHOICES.iter().any(|c| v.as_str() == Some(c.0)));
         if bad {
             return Some(INVALID.into());
+        }
+        let no_type = (field == "subtype")
+            .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
+            .flatten()
+            .and_then(|st| type_lock(target, Some(job), st));
+        if let Some(why) = no_type {
+            return Some(why.into());
         }
         let barred = serde_json::from_value::<MipFilter>(v.clone())
             .ok()

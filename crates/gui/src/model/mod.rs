@@ -6650,12 +6650,20 @@ impl AppModel {
         job.is_some_and(|j| fields::packed_lock(j, field).is_some())
     }
 
+    fn type_refused(&self, item: &str, st: Subtype) -> bool {
+        let job = self.item(item).and_then(|i| i.job.as_ref());
+        fields::type_lock(self.target, job, st).is_some()
+    }
+
     pub fn set_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
         if self.packed_field(item_key, field) {
             return self.note_refused(item_key, field);
         }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
+                if self.type_refused(item_key, st) {
+                    return self.note_refused(item_key, field);
+                }
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
         }
@@ -6775,6 +6783,9 @@ impl AppModel {
     /// that follows shows the texture decided (it may ask something else next). R2: deciding the last row never exports.
     pub fn decide(&mut self, item_key: &str, answer: Answer) {
         if let Answer::Subtype(st) = answer {
+            if self.type_refused(item_key, st) {
+                return;
+            }
             return self.edit_subtype("Decide", item_key, Some(st));
         }
         let k = item_key.to_string();

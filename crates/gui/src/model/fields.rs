@@ -981,6 +981,14 @@ pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
         .then_some(FLOW_ALPHA_LOCK))
 }
 
+/// Why texture `job` cannot be given type `st`: the target does not have it. The type it already is stays.
+pub fn type_lock(target: Target, job: Option<&ResolvedJob>, st: Subtype) -> Option<&'static str> {
+    use engine::policy::{availability, Availability};
+    (job.is_none_or(|j| j.profile.subtype != st)
+        && availability(target, st) != Availability::Available)
+        .then_some("this target does not have the type")
+}
+
 /// The DDS header row's choices: (value, label).
 pub const HEADER_OPTIONS: [(&str, &str); 3] = [
     ("auto", "Auto"),

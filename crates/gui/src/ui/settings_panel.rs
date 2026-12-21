@@ -325,6 +325,17 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
     (ResizeMode::Eighth, "Eighth"),
 ];
 
+/// The types the target has, under their headings, and `current` whatever the target.
+fn type_options(target: Target, current: Option<Subtype>) -> Options {
+    subtype_groups(|s| Some(s) == current || offered(target, s))
+        .into_iter()
+        .flat_map(|(heading, members)| {
+            std::iter::once((Value::Null, heading.to_string()))
+                .chain(members.into_iter().map(|s| (json!(s), subtype_label(s))))
+        })
+        .collect()
+}
+
 /// Options for the fields that pick from a list; `None` for the checkboxes and the slider.
 pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Options> {
     picker_options(field, target, p).map(Cow::into_owned)
@@ -339,13 +350,7 @@ pub(super) fn picker_options(
         return Some(Cow::Borrowed(options));
     }
     Some(Cow::Owned(match field {
-        "subtype" => subtype_groups(|s| s == p.subtype || offered(target, s))
-            .into_iter()
-            .flat_map(|(heading, members)| {
-                std::iter::once((Value::Null, heading.to_string()))
-                    .chain(members.into_iter().map(|s| (json!(s), subtype_label(s))))
-            })
-            .collect(),
+        "subtype" => type_options(target, Some(p.subtype)),
         // Note IA2: named by the baker; the change it makes is in brackets.
         crate::model::fields::MSN_SOURCE => vec![
             opt(json!("skyrim"), "Skyrim MSN (no change)"),
@@ -1032,7 +1037,15 @@ pub(super) fn editor(
             (r.changed().then(|| json!(b)), r)
         }
         field => {
-            let options = picker_options(field, target, &job.profile).unwrap_or_default();
+            // The bulk panel's `job` is one of the selected textures: its type is listed only as the row's own value.
+            let options = if field == "subtype" {
+                Cow::Owned(type_options(
+                    target,
+                    serde_json::from_value(f.value.clone()).ok(),
+                ))
+            } else {
+                picker_options(field, target, &job.profile).unwrap_or_default()
+            };
             let format;
             let current = if field == "format" {
                 format = json!(requested_pair(&job.profile));
@@ -2405,9 +2418,13 @@ fn subtype_decision(
 ) {
     ui.label("What kind of texture is this?");
     // Only a click in the combo or on a likely type is a pick; without one the combo follows the suggestion, and a
-    // pick belongs to this folder's texture (Note NW12).
+    // pick belongs to this folder's texture (Note NW12) and lasts while the target has the type.
     let id = egui::Id::unique(("confirm-subtype", cx.epoch, cx.key));
-    let mut pick: Option<Subtype> = ui.data(|d| d.get_temp(id)).flatten();
+    let grass = engine::policy::grass_context(cx.job);
+    let mut pick: Option<Subtype> = ui
+        .data(|d| d.get_temp(id))
+        .flatten()
+        .filter(|st| engine::policy::offered_for(cx.target, *st, grass));
     let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
         (pick, chosen) = (Some(st), st);
@@ -2417,7 +2434,6 @@ fn subtype_decision(
         let r = egui::ComboBox::from_id_salt(id)
             .selected_text(subtype_label(chosen))
             .show_ui_036(ui, |ui| {
-                let grass = engine::policy::grass_context(cx.job);
                 for (heading, members) in offered_groups(cx.target, grass) {
                     ui.label(egui::RichText::new(heading).weak());
                     for st in members {

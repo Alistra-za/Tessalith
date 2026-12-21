@@ -1481,3 +1481,108 @@ fn a_role_change_drops_the_target_list_of_every_table_that_is_the_files_own() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `x_n` typed Hair normal + flow by hand beside a plain `y_n` and an undecided `a_bump`.
+fn hand_typed(dir: &Path) -> AppModel {
+    let toml = "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n";
+    let files = ["x.png", "x_n.png", "y.png", "y_n.png", "a_bump.png"];
+    support::flat_fixture(dir, &files, toml)
+}
+
+const FLOW_TYPE: &str = "Hair normal + flow";
+
+/// A pick that waits for Confirm does not outlive the target it was made under.
+#[test]
+fn a_waiting_type_pick_goes_with_its_target() {
+    let hair = json!("hair_normal_flow");
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app(hand_typed(d.path()), "a_bump.png");
+    h.get_by_label("Type for this texture").click();
+    h.run();
+    h.get_by_label(FLOW_TYPE).scroll_to_me();
+    h.run();
+    h.get_by_label(FLOW_TYPE).click();
+    h.run();
+    let shown = |h: &H| {
+        let n = h.get_by_role_and_label(Role::ComboBox, "Type for this texture");
+        n.accesskit_node().value().map(|v| v.to_string())
+    };
+    assert_eq!(shown(&h).as_deref(), Some(FLOW_TYPE), "premise: picked");
+    h.state_mut().set_target(engine::config::Target::Vanilla);
+    settle(&mut h);
+    assert_ne!(shown(&h).as_deref(), Some(FLOW_TYPE));
+    click(&mut h, "Confirm");
+    assert_ne!(value(&h, "a_bump.png", "subtype"), Some(hair));
+}
+
+/// The list is drawn from the active texture, whose own type the others cannot have.
+#[test]
+fn the_bulk_type_list_leaves_out_what_the_target_lacks() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hand_typed(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    m.select_item("y_n.png");
+    let mut h = app(m, "y_n.png");
+    h.state_mut().click_item("x_n.png", true, false);
+    h.run();
+    h.run();
+    let entries = |h: &H| {
+        h.query_all_by_role_and_label(Role::Button, FLOW_TYPE)
+            .count()
+    };
+    let closed = entries(&h);
+    let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre");
+    h.query_all_by_label("Texture type")
+        .find(|n| c.contains(n.rect().center()))
+        .expect("the row")
+        .click();
+    h.run();
+    assert!(h.query_all_by_label("Normal map").count() >= 1, "open");
+    assert_eq!(entries(&h), closed, "not in the list");
+}
+
+/// What is there already stays shown and can be corrected.
+#[test]
+fn vanilla_gives_no_other_texture_the_packed_type() {
+    use sdc_gui::model::bulk::BulkOp;
+    use sdc_gui::model::Answer;
+    let hair = || json!("hair_normal_flow");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hand_typed(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let y = || ["y_n.png".to_string()];
+    let own = |m: &AppModel| m.project.as_ref().unwrap().file_value("y_n.png", "subtype");
+    let before = own(&m);
+    let mut wrong = vec![];
+    for how in ["a field", "an answer", "bulk", "Copy settings"] {
+        match how {
+            "a field" => m.set_field("y_n.png", "subtype", hair()),
+            "an answer" => m.decide("y_n.png", Answer::Subtype(Subtype::HairNormalFlow)),
+            "bulk" => m.apply_bulk_edit(&y(), "subtype", BulkOp::Set(hair())),
+            _ => m.apply_copy_settings("x_n.png", &y(), &["subtype".to_string()]),
+        }
+        let why = "this target does not have the type";
+        let report = m.bulk.report.take();
+        if own(&m) != before {
+            wrong.push(how);
+            m.undo();
+            idle(&mut m);
+        } else if ["bulk", "Copy settings"].contains(&how) {
+            assert!(report.is_some_and(|r| r.contains(why)), "{how}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+
+    let mut h = app(m, "x_n.png");
+    let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre");
+    let row = h
+        .query_all_by_role_and_label(Role::ComboBox, "Texture type")
+        .find(|n| c.contains(n.rect().center()))
+        .expect("the row");
+    assert_eq!(row.accesskit_node().value().as_deref(), Some(FLOW_TYPE));
+    h.state_mut()
+        .set_field("x_n.png", "subtype", json!("normal"));
+    assert_eq!(value(&h, "x_n.png", "subtype"), Some(json!("normal")));
+}
