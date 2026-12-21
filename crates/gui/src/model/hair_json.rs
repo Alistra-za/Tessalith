@@ -88,14 +88,14 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
             json,
             normal: writer.map_or(normal, |(_, j)| j.output.clone()),
             flow: None,
-            expected: writer.is_none_or(|(_, j)| takes_flow(j.profile.subtype)),
+            expected: writer
+                .is_none_or(|(_, j)| slot_kind(j.profile.subtype) == Some(SlotKind::Normal)),
         });
     }
     rows
 }
 
-/// A normal that can hold or name a flow. A model-space normal has no room for one, and beside any other type (a complex
-/// material) the JSON is another kind's.
+/// A normal that can hold or name a flow; a model-space one has no room for it.
 fn takes_flow(st: Subtype) -> bool {
     slot_kind(st) == Some(SlotKind::Normal) && st != Subtype::Msn
 }
@@ -134,10 +134,9 @@ fn set_rows(
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
             rows.push(HairRow {
-                expected: takes_flow(j.profile.subtype)
-                    && (packed
-                        || matches!(flow, Some((_, Ok(_))))
-                        || record_for(shas, &json).is_some()),
+                expected: packed
+                    || record_for(shas, &json).is_some()
+                    || (takes_flow(j.profile.subtype) && matches!(flow, Some((_, Ok(_))))),
                 json,
                 normal: j.output.clone(),
                 item: Some(key.clone()),
@@ -312,6 +311,9 @@ impl PendingHair {
         match on_disk(&r.normal)? {
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(st) if takes_flow(st) => {}
+            // It takes no flow, so whatever Tessalith's JSON said before is wrong now.
+            Some(Subtype::Msn) => return Ok(recorded.map(|_| HairState::Cleared)),
+            // Beside any other type (a complex material) the JSON is another kind's.
             Some(_) => return Ok(None),
             None => {
                 if r.item.is_some() && recorded.is_some() && r.json.exists() {

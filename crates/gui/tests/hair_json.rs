@@ -884,6 +884,30 @@ fn a_model_space_normal_writes_none() {
     check(&m, X_N, false, None);
 }
 
+/// The normal became a model-space one on disk: a JSON recorded for the old layout is wrong whatever it says, and Review
+/// lists it.
+#[test]
+fn a_retype_to_model_space_clears_a_recorded_json() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), packed);
+        export(&mut m);
+        let separate = x_flow_map();
+        let first = if packed { PACKED } else { &separate };
+        check(&m, X_N, packed, Some(first));
+        // While the flow is packed, the pack decides the type.
+        pack(&mut m, X_FLOW, false);
+        m.set_field("hair/x_n.png", "subtype", serde_json::json!("msn"));
+        idle_long(&mut m);
+        let job = m.item("hair/x_n.png").unwrap().job.as_ref().unwrap();
+        assert_eq!(job.profile.subtype, Subtype::Msn, "guard");
+        let listed: Vec<_> = lines(&m).into_iter().map(|l| l.state).collect();
+        export(&mut m);
+        check(&m, X_N, false, Some(CLEARED));
+        assert_eq!(listed, [DiskState::Ours]);
+    }
+}
+
 /// Give `x_n.png` the sub-type `st` and a size that blocks it, so the file on disk keeps its old type.
 fn retype_and_block(m: &mut AppModel, dir: &Path, st: &str) {
     m.set_field("hair/x_n.png", "subtype", serde_json::json!(st));
