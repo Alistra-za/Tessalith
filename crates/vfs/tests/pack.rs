@@ -3067,7 +3067,7 @@ fn an_archive_from_3_6_is_replaced_and_an_edited_one_is_kept() {
     // Note PO: ownership is the recorded SHA-256 and size, so a 3.6 archive stays Pack's under the level 10 compressor.
     let input = copies(3000, 21);
     let old = hex::decode(PACK_3_6_ARCHIVE).unwrap();
-    for edited in [false, true] {
+    for (edited, changed_input) in [(false, false), (false, true), (true, false)] {
         let fx = Fx::new();
         fx.add(r"textures\a\a.dds", &input);
         run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
@@ -3103,9 +3103,14 @@ fn an_archive_from_3_6_is_replaced_and_an_edited_one_is_kept() {
             assert_eq!(listing(&fx.dest), before);
             assert_eq!(std::fs::read(fx.record_path()).unwrap(), rec);
         } else {
+            if changed_input {
+                fx.add(r"textures\a\a.dds", &copies(3000, 22));
+            }
             run(&fx.opts(DEFAULT_MAX_SIZE)).unwrap();
-            assert_eq!(fx.read(T0), new);
-            assert_eq!(accepted(&fx.record(), T0), [(sha(&new), new.len() as u64)]);
+            let now = fx.read(T0);
+            assert_eq!(now == new, !changed_input);
+            assert_eq!(contents(&fx.dest.join(T0)), input_files(&fx));
+            assert_eq!(accepted(&fx.record(), T0), [(sha(&now), now.len() as u64)]);
         }
     }
 }
