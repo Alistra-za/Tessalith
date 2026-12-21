@@ -4,8 +4,8 @@ use super::code_text::counted;
 use super::history::{normalized_records, put_record, record_for, recorded_keys};
 use super::meshes::export::GuardChoice;
 use super::{
-    bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, pbr_export, xpmf_json, AppModel,
-    Continue, ExportPress, ItemStatus,
+    bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, hair_json, pbr_export, xpmf_json,
+    AppModel, Continue, ExportPress, ItemStatus,
 };
 use engine::api::{CancelToken, PreviewVerdict};
 use std::borrow::Cow;
@@ -82,6 +82,8 @@ pub enum JsonKind {
     Xpmf,
     /// A CS Advanced skin material (`<diffuse>.csskin.json`).
     CsSkin,
+    /// Note PP: a hair normal's JSON for PGPatcher (`<normal>.json`).
+    Hair,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +341,7 @@ pub(super) struct Prepared {
     cm: Option<cm_json::PendingCm>,
     xpmf: Option<xpmf_json::PendingXpmf>,
     skin: Option<cs_skin_json::PendingCsSkin>,
+    hair: Option<hair_json::PendingHair>,
 }
 
 /// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
@@ -741,7 +744,7 @@ impl AppModel {
     /// inputs, and listed exactly. A write whose decision depends on what the run produces (a DDS it may write, the rows
     /// a JSON's text is built from) is listed and marked, with the record files its hash goes to; nothing stands in for
     /// the run's bytes. The finishers run in `finish_export`'s order (copies, the PGPatcher JSON, CS PBR, complex
-    /// material, XPMF, CS skin), each exact one against Review's copy of the hash records.
+    /// material, XPMF, CS skin, hair), each exact one against Review's copy of the hash records.
     fn build_review_writes(&self, prep: &Prepared) -> ReviewWrites {
         use super::history::renamed_twin;
         use super::json_finish::{self, plan_guarded, Guarded};
@@ -961,6 +964,7 @@ impl AppModel {
         g.run(prep.cm.as_ref());
         g.run(prep.xpmf.as_ref());
         g.run(prep.skin.as_ref());
+        g.run(prep.hair.as_ref());
         let mut writes = ReviewWrites::default();
         let mut outputs: Vec<Output> = written_items()
             .filter_map(|(item, job)| {
@@ -1253,6 +1257,7 @@ impl AppModel {
             cm: cm_json::prepare(self),
             xpmf: xpmf_json::prepare(self),
             skin: cs_skin_json::prepare(self),
+            hair: hair_json::prepare(self),
         });
         let approvals = self.review_approvals();
         let mut lines = vec![];
@@ -1296,6 +1301,15 @@ impl AppModel {
         if let (Some(p), Some(d)) = (&prep.skin, doc) {
             let rels = p.files.iter().map(|f| &f.rel).collect();
             files(JsonKind::CsSkin, &p.root, rels, d.cs_skin_shas());
+        }
+        if let (Some(p), Some(d)) = (&prep.hair, doc) {
+            let rels = p.expected();
+            files(
+                JsonKind::Hair,
+                &p.root,
+                rels.iter().collect(),
+                d.hair_shas(),
+            );
         }
         let lines = Arc::new(lines);
         *self.review_json_cache.borrow_mut() = Some((

@@ -1,0 +1,339 @@
+//! The JSON beside an exported hair normal that tells PGPatcher (PR 905) whether the normal holds the flow or which flow
+//! map to use (Note PP). It describes the `_n.dds` on disk, never the plan: the plan only names the files to look at.
+//! No egui types.
+use super::cs_skin_json::output_game_path;
+use super::helpers::is_hair;
+use super::history::{normalized_records, record_for, under_root};
+use super::sets::{views, SlotKind};
+use super::xpmf_json::data_rel;
+use super::AppModel;
+use engine::config::{Subtype, Target};
+use engine::manifest::{written_subtype, Manifest, ManifestEntry};
+use engine::policy::ResolvedJob;
+use engine::publish::{path_key, sha256_hex};
+use serde_json::json;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// What the normal on disk is to PGPatcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HairState {
+    /// Its blue and alpha hold the flow.
+    Packed,
+    /// An ordinary normal; `flow` is the game path of the separate flow map (`textures\...`, ASCII).
+    Separate { flow: String },
+    /// An ordinary normal with no flow map to name, where Tessalith wrote a JSON before.
+    Cleared,
+}
+
+/// The file's text. PR 905's key names are here and nowhere else: they may still change.
+pub fn sidecar_text(s: &HairState) -> String {
+    let doc = match s {
+        HairState::Packed => json!({ "normal_flow": true }),
+        HairState::Separate { flow } => json!({ "flow_map": flow }),
+        HairState::Cleared => json!({ "normal_flow": false }),
+    };
+    let mut s = serde_json::to_string_pretty(&doc).expect("JSON values serialise");
+    s.push('\n');
+    s
+}
+
+/// One normal whose JSON an export may write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HairRow {
+    json: PathBuf,
+    normal: PathBuf,
+    /// The item that writes `normal`; `None` when no texture of the project does (a recorded JSON of an earlier export).
+    item: Option<String>,
+    /// The separate flow's output and its game path, or why it has none.
+    flow: Option<(PathBuf, Result<String, String>)>,
+    /// Review lists it: the plan leads to a JSON, or one is recorded.
+    expected: bool,
+}
+
+fn build_plan(m: &AppModel) -> Vec<HairRow> {
+    let Some(doc) = m.sets_doc.as_ref() else {
+        return vec![];
+    };
+    let root = m.output_root();
+    let shas = normalized_records(&doc.hair_shas());
+    let mut rows = vec![];
+    let mut seen = HashSet::new();
+    if m.target == Target::Cs {
+        set_rows(m, &root, &shas, &mut rows, &mut seen);
+    }
+    if shas.is_empty() {
+        return rows;
+    }
+    let writers: HashMap<String, &str> = m
+        .items
+        .iter()
+        .filter_map(|i| Some((path_key(&i.job.as_ref()?.output), i.key.as_str())))
+        .collect();
+    let under = under_root(&root);
+    for json in shas.keys().filter_map(|k| under(k)) {
+        if !seen.insert(path_key(&json)) {
+            continue;
+        }
+        let normal = json.with_extension("dds");
+        rows.push(HairRow {
+            item: writers.get(&path_key(&normal)).map(|k| k.to_string()),
+            json,
+            normal,
+            flow: None,
+            expected: true,
+        });
+    }
+    rows
+}
+
+/// The rows of the sets on cs: each own `_n` of a Hair set that has a separate flow, and each output typed Hair normal +
+/// flow whatever its set's shader. A Hair normal with neither gets a JSON only for what an earlier export left, which
+/// `write` finds in the manifest and `build_plan` in the hash record.
+fn set_rows(
+    m: &AppModel,
+    root: &Path,
+    shas: &BTreeMap<String, String>,
+    rows: &mut Vec<HairRow>,
+    seen: &mut HashSet<String>,
+) {
+    let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
+    for v in views(m).iter() {
+        let flow = is_hair(v)
+            .then(|| {
+                let mut jobs = v.members.iter().filter_map(|k| job(k));
+                jobs.find(|j| j.profile.subtype == Subtype::Flow)
+            })
+            .flatten();
+        // `outputs` holds the set's own files, also one a borrow hides, and never a borrowed one.
+        for (kind, key, _) in &v.outputs {
+            let Some(j) = job(key).filter(|_| *kind == Some(SlotKind::Normal)) else {
+                continue;
+            };
+            let packed = j.profile.subtype == Subtype::HairNormalFlow;
+            // A model-space normal takes no flow.
+            let flow = flow.filter(|_| j.profile.subtype != Subtype::Msn);
+            if !packed && flow.is_none() {
+                continue;
+            }
+            let json = j.output.with_extension("json");
+            if !seen.insert(path_key(&json)) {
+                continue;
+            }
+            let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
+            rows.push(HairRow {
+                expected: packed
+                    || matches!(flow, Some((_, Ok(_))))
+                    || record_for(shas, &json).is_some(),
+                json,
+                normal: j.output.clone(),
+                item: Some(key.clone()),
+                flow,
+            });
+        }
+    }
+}
+
+fn flow_path(root: &Path, flow: &ResolvedJob) -> Result<String, String> {
+    output_game_path(root, flow).map(|g| g.replace('/', "\\"))
+}
+
+/// The normals whose JSON an export may write, cached with the set views.
+fn plan(m: &AppModel) -> Arc<Vec<HairRow>> {
+    super::cached(
+        m,
+        |c| c.hair_json.clone(),
+        |c, v| c.hair_json = Some(v),
+        || Arc::new(build_plan(m)),
+    )
+}
+
+/// What an export about to start looks at once it has ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingHair {
+    /// The main export folder: game paths and records are read under it.
+    pub root: PathBuf,
+    /// The folder of the run's manifest: below `root` for a project opened inside `textures`.
+    manifest_root: PathBuf,
+    rows: Vec<HairRow>,
+    /// `path_key` of the outputs of textures outside the run, whose JSON stays as it is.
+    left_out: HashSet<String>,
+    /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
+    partial: bool,
+}
+
+/// `None` when the export can neither write nor meet a hair normal's JSON.
+pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
+    let opened = m.root.as_ref()?;
+    m.sets_doc.as_ref()?;
+    let plan = plan(m);
+    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
+    if plan.is_empty() && m.target != Target::Cs {
+        return None;
+    }
+    let left_out = if m.leaves_sets_out() {
+        let out = m.items.iter().filter(|i| !m.item_in_run(i));
+        out.filter_map(|i| Some(path_key(&i.job.as_ref()?.output)))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let root = m.output_root();
+    let rows = plan.iter().filter(|r| match &r.item {
+        Some(k) => m.item(k).is_some_and(|i| m.item_in_run(i)),
+        None => true,
+    });
+    Some(PendingHair {
+        manifest_root: engine::discover::effective_output_root(opened, &root),
+        rows: rows.cloned().collect(),
+        left_out,
+        partial: !m.reports_orphans(),
+        root,
+    })
+}
+
+impl PendingHair {
+    /// The JSON files Review lists, relative to `root`.
+    pub(super) fn expected(&self) -> Vec<String> {
+        let rows = self.rows.iter().filter(|r| r.expected);
+        rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
+    }
+
+    /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
+    /// left beside a set that has no flow any more.
+    fn recorded_packed(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
+        let known: HashSet<String> = self.rows.iter().map(|r| path_key(&r.normal)).collect();
+        entries
+            .values()
+            .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
+            .map(|e| self.manifest_root.join(&e.output).components().collect())
+            .filter(|p: &PathBuf| {
+                let key = path_key(p);
+                p.starts_with(&self.root) && !known.contains(&key) && !self.left_out.contains(&key)
+            })
+            .map(|normal| HairRow {
+                json: normal.with_extension("json"),
+                normal,
+                item: None,
+                flow: None,
+                expected: false,
+            })
+            .collect()
+    }
+
+    /// What row `r`'s JSON must say for the files on disk now, or `None` to leave it. `recorded`: the hash of the JSON
+    /// Tessalith wrote there before.
+    fn state(
+        &self,
+        entries: &BTreeMap<String, ManifestEntry>,
+        r: &HairRow,
+        recorded: Option<&str>,
+        notes: &mut Vec<String>,
+    ) -> std::io::Result<Option<HairState>> {
+        let on_disk = |p: &Path| written_subtype(entries, &self.manifest_root, p);
+        match on_disk(&r.normal)? {
+            Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
+            Some(_) => {}
+            None => {
+                if r.item.is_some() && recorded.is_some() && r.json.exists() {
+                    notes.push(format!(
+                        "{}: hair JSON left as it is: {} is missing or not the file Tessalith recorded writing",
+                        r.json.display(),
+                        r.normal.display()
+                    ));
+                }
+                return Ok(None);
+            }
+        }
+        if let Some((output, game_path)) = &r.flow {
+            if on_disk(output)? == Some(Subtype::Flow) {
+                match game_path {
+                    Ok(flow) => return Ok(Some(HairState::Separate { flow: flow.clone() })),
+                    Err(why) => notes.push(format!(
+                        "{}: flow map not named in the hair JSON: {why}",
+                        output.display()
+                    )),
+                }
+            }
+        }
+        // A partial run cannot tell whether a JSON of no texture still names its flow, but a "packed" one is wrong here.
+        let was_packed =
+            || recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()));
+        let clears = match recorded {
+            Some(_) => r.item.is_some() || !self.partial || was_packed(),
+            None => false,
+        };
+        Ok(clears.then_some(HairState::Cleared))
+    }
+}
+
+impl super::json_finish::Guarded for PendingHair {
+    const NAME: &'static str = "Hair JSON";
+    const GATE: Option<engine::also::Phase> = None;
+    const AFTER_ANY_END: bool = true;
+    fn has_files(&self) -> bool {
+        !self.rows.is_empty()
+    }
+    // shortcut: each row's normal and flow are read and hashed on the UI thread, once per export; move it to the export
+    // worker when a project has hundreds of hair sets.
+    fn write(
+        &self,
+        recorded: &BTreeMap<String, String>,
+        approvals: &super::json_finish::Approvals,
+        notes: &mut Vec<String>,
+        refused: &mut Vec<super::export::NotWrittenRow>,
+        done: &mut Vec<PathBuf>,
+    ) -> BTreeMap<String, String> {
+        use super::json_finish::{approved_for, guarded_write};
+        let mut out = normalized_records(recorded);
+        let manifest = Manifest::at(&self.manifest_root);
+        let entries = match manifest.read() {
+            Ok(e) => e,
+            Err(e) => {
+                notes.push(format!(
+                    "Hair JSON not written: {}: {e}",
+                    manifest.path().display()
+                ));
+                return out;
+            }
+        };
+        let before = done.len();
+        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+            let last = record_for(&out, &r.json).map(str::to_owned);
+            let state = match self.state(&entries, r, last.as_deref(), notes) {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(e) => {
+                    notes.push(format!("{}: hair JSON not written: {e}", r.json.display()));
+                    continue;
+                }
+            };
+            let approved = approved_for(approvals, &r.json);
+            let kind = super::review::JsonKind::Hair;
+            let text = sidecar_text(&state);
+            if guarded_write(&r.json, &text, kind, approved, &mut out, notes, refused) {
+                done.push(r.json.clone());
+            }
+        }
+        let written = done.len() - before;
+        if written > 0 {
+            notes.push(format!(
+                "Hair JSON written: {written} file{} under {}",
+                if written == 1 { "" } else { "s" },
+                self.root.display()
+            ));
+        }
+        out
+    }
+    fn current(&self) -> Vec<PathBuf> {
+        vec![]
+    }
+    const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::Hair;
+    fn planned(&self, _: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
+        let files = self.rows.iter().filter(|r| r.expected);
+        // The run decides every text: it follows what the run leaves on disk.
+        let files = files.map(|r| (r.json.clone(), None)).collect();
+        vec![(self.root.clone(), files)]
+    }
+}

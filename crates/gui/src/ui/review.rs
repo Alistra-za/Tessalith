@@ -286,6 +286,16 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         return format!("{path}: edited outside Tessalith; will be overwritten, as you chose");
     }
     match (l.state, l.kind) {
+        // Note PP: what the file says is decided by the normal on disk after the export.
+        (DiskState::New, JsonKind::Hair) => {
+            format!("{path}: will be written to match the exported normal")
+        }
+        (DiskState::Ours, JsonKind::Hair) => {
+            format!("{path}: will be written to match the exported normal (replaces Tessalith's own)")
+        }
+        (DiskState::Edited, JsonKind::Hair) => format!(
+            "{path}: kept as you edited it; it may not match the exported normal until you choose Overwrite"
+        ),
         (DiskState::New, _) => format!("{path}: will be written"),
         (DiskState::Ours, _) => format!("{path}: will be replaced (written by Tessalith)"),
         (DiskState::Edited, JsonKind::PgPatcher) => format!("{path}: edited outside Tessalith"),
@@ -387,6 +397,45 @@ fn an_approved_edited_json_says_it_will_be_overwritten() {
             "x.json: edited outside Tessalith; will be overwritten, as you chose"
         );
         assert!(!json_line_text(&line(kind, false), None).contains("overwritten"));
+    }
+}
+
+/// Note PP: a hair JSON's row says what decides its content, and an edited one that the pair may not match.
+#[cfg(test)]
+#[test]
+fn a_hair_json_line_says_it_follows_the_exported_normal() {
+    let text = |state, approved| {
+        let line = JsonLine {
+            kind: JsonKind::Hair,
+            path: "x_n.json".into(),
+            state,
+            approved,
+        };
+        json_line_text(&line, None)
+    };
+    for (state, approved, want) in [
+        (
+            DiskState::New,
+            false,
+            "x_n.json: will be written to match the exported normal",
+        ),
+        (
+            DiskState::Ours,
+            false,
+            "x_n.json: will be written to match the exported normal (replaces Tessalith's own)",
+        ),
+        (
+            DiskState::Edited,
+            false,
+            "x_n.json: kept as you edited it; it may not match the exported normal until you choose Overwrite",
+        ),
+        (
+            DiskState::Edited,
+            true,
+            "x_n.json: edited outside Tessalith; will be overwritten, as you chose",
+        ),
+    ] {
+        assert_eq!(text(state, approved), want);
     }
 }
 

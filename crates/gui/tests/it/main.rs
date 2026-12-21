@@ -140,6 +140,8 @@ mod generated_sidecar;
 mod grey_format;
 #[path = "../gui_tweaks.rs"]
 mod gui_tweaks;
+#[path = "../hair_json.rs"]
+mod hair_json;
 #[path = "../header_layout.rs"]
 mod header_layout;
 #[path = "../heatmap_job.rs"]

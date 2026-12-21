@@ -549,6 +549,11 @@ impl ManifestEntry {
         self.schema > MANIFEST_SCHEMA
     }
 
+    /// The recorded `profile.subtype`; `None` when absent or not one this version knows.
+    pub fn subtype(&self) -> Option<Subtype> {
+        Subtype::from_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
+    }
+
     fn uses_legacy_spelling(&self) -> bool {
         // A spelling mode this reader does not understand must never grant a folded match.
         self.raw.get("spelling").is_none()
@@ -640,6 +645,26 @@ pub(crate) fn output_record<'a>(
             .get(&spelling.to_lowercase())
             .filter(|entry| entry.uses_legacy_spelling())
     })
+}
+
+/// Note PP: the sub-type of the file at `output`, when it is the very file `entries` (the manifest under `root`)
+/// records writing there: its bytes hash to the recorded `output_sha256`. `None` for a missing, edited or unrecorded
+/// file, a record without a hash, and a sub-type this version does not know. `Err`: the file could not be read.
+pub fn written_subtype(
+    entries: &BTreeMap<String, ManifestEntry>,
+    root: &Path,
+    output: &Path,
+) -> io::Result<Option<Subtype>> {
+    let Some((st, sha)) = output_record(entries, root, output)
+        .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
+    else {
+        return Ok(None);
+    };
+    match sha256_file(output) {
+        Ok(now) => Ok((now == sha).then_some(st)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Audit EC-5 (Note BJ): `load` compacts a manifest bigger than this whose record lines number over 3x its entries;
@@ -1345,6 +1370,62 @@ mod tests {
                 .raw,
             upgraded
         );
+    }
+
+    /// Note PP: only the very bytes recorded, under the output's exact spelling or a legacy lower-case one, give a type.
+    #[test]
+    fn written_subtype_needs_the_recorded_bytes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let sha = crate::publish::sha256_hex(b"ours");
+        let line = |output: &str, exact: bool, st: &str, sha: Option<&str>| {
+            let mut v = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": output, "profile": {"subtype": st}
+            });
+            if exact {
+                v["spelling"] = "exact".into();
+            }
+            if let Some(sha) = sha {
+                v["output_sha256"] = sha.into();
+            }
+            format!("{v}\n")
+        };
+        let (packed, flow) = ("hair_normal_flow", "flow");
+        let m = Manifest::at(root);
+        let text = [
+            line("Hair/Ours_n.dds", true, packed, Some(&sha)),
+            line("hair/legacy_flow.dds", false, flow, Some(&sha)),
+            line("hair/edited_n.dds", true, packed, Some(&sha)),
+            line("hair/gone_n.dds", true, packed, Some(&sha)),
+            line("hair/nohash_n.dds", true, packed, None),
+            line("hair/newer_n.dds", true, "not_a_type_yet", Some(&sha)),
+        ]
+        .concat();
+        write_manifest(&m, text.as_bytes());
+        std::fs::create_dir(root.join("Hair")).unwrap();
+        for (name, bytes) in [
+            ("Ours_n", "ours"),
+            ("Legacy_flow", "ours"),
+            ("edited_n", "edited"),
+            ("nohash_n", "ours"),
+            ("newer_n", "ours"),
+            ("unrecorded_n", "ours"),
+        ] {
+            std::fs::write(root.join(format!("Hair/{name}.dds")), bytes).unwrap();
+        }
+        let entries = m.read().unwrap();
+        for (output, want) in [
+            ("Hair/Ours_n.dds", Some(Subtype::HairNormalFlow)),
+            ("Hair/Legacy_flow.dds", Some(Subtype::Flow)),
+            ("hair/edited_n.dds", None),
+            ("hair/gone_n.dds", None),
+            ("hair/nohash_n.dds", None),
+            ("hair/newer_n.dds", None),
+            ("hair/unrecorded_n.dds", None),
+        ] {
+            let got = written_subtype(&entries, root, &root.join(output)).unwrap();
+            assert_eq!(got, want, "{output}");
+        }
     }
 
     #[cfg(windows)]

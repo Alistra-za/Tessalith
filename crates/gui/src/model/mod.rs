@@ -18,6 +18,7 @@ pub mod export;
 pub mod export_scope;
 pub mod fields;
 pub mod format_rule;
+pub mod hair_json;
 pub mod heatmap;
 pub mod helpers;
 pub mod history;
@@ -711,6 +712,8 @@ pub(crate) struct ViewCache {
     pub xpmf_card: Option<(String, Arc<xpmf_json::CardValues>)>,
     /// `cs_skin_json::skin_json_plan`'s plan.
     pub cs_skin: Option<Arc<cs_skin_json::Plan>>,
+    /// `hair_json::plan`.
+    pub hair_json: Option<Arc<Vec<hair_json::HairRow>>>,
     written_entries: Option<(u64, Arc<BTreeMap<String, pbr_export::WrittenEntry>>)>,
     borrowed_unused: Option<(u64, Arc<sets::WarningsBySet>)>,
 }
@@ -1432,6 +1435,8 @@ pub struct AppModel {
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
+    /// Note PP: the hair JSON files the running export writes or corrects afterwards.
+    pending_hair: Option<hair_json::PendingHair>,
     /// Note FC5: the NIF edits Review lists, as `app.rs` hands them over each frame (`MeshesModel::nif_review_rows`).
     pub(crate) nif_rows: Vec<meshes::NifReviewRow>,
     /// Note FC5: Review's Keep/Overwrite for a foreign NIF, for `app.rs` to pass to `MeshesModel::set_nif_answer`.
@@ -1794,6 +1799,7 @@ impl AppModel {
             pending_cm: None,
             pending_xpmf: None,
             pending_cs_skin: None,
+            pending_hair: None,
             nif_rows: vec![],
             nif_answer_request: None,
             nif_clear_answers_request: false,
@@ -1896,6 +1902,7 @@ impl AppModel {
         self.pending_cm = None;
         self.pending_xpmf = None;
         self.pending_cs_skin = None;
+        self.pending_hair = None;
         self.nif_export_queued = None;
         // Note LY: an export whose NIF edits are dropped here ends now.
         if std::mem::take(&mut self.export.finish_after_nif) {
@@ -3093,6 +3100,8 @@ impl AppModel {
         self.finish_xpmf(xpmf);
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
+        let hair = self.pending_hair.take();
+        self.finish_guarded(hair);
         // Final review I2: an Also export's walk of the folders runs now, on its worker, so it counts the JSON above as
         // this export's. The export stays running (Cancel reaches the walk); `also_walked` does the rest.
         let json = std::mem::take(&mut self.also_json);
@@ -4315,6 +4324,7 @@ impl AppModel {
         self.pending_cm = cm_json::prepare(self);
         self.pending_xpmf = xpmf_json::prepare(self);
         self.pending_cs_skin = cs_skin_json::prepare(self);
+        self.pending_hair = hair_json::prepare(self);
         // R4: the ticks are for this export only.
         self.review.take();
         self.invalidate_currency();
@@ -4660,7 +4670,7 @@ impl AppModel {
     fn save_hash_record(&mut self, was_dirty: bool) {
         if self.save_record(was_dirty) {
             const NOTE: &str = "hash recorded; written with the next Save";
-            // Up to three hash records per export (PGPatcher, CS PBR, complex material): one note.
+            // One hash record per JSON kind and export: one note.
             if !self.export.notes.iter().any(|n| n == NOTE) {
                 self.export.notes.push(NOTE.into());
             }

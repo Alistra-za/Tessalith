@@ -149,9 +149,9 @@ fn skin_only(st: Subtype) -> bool {
 /// above or inside `textures`; a renamed output or a project opened at `textures` still gets `textures/...`. The
 /// original input path is never used: an alias keeps it. `Err` unless it is `textures/...dds` in lower-case ASCII
 /// with `/`: CS ignores a whole file for one bad path.
-/// shortcut: an output moved to another depth than its game path's `rel` (none is, for skin outputs) would get a
+/// shortcut: an output moved to another depth than its game path's `rel` (none is, for skin and hair outputs) would get a
 /// wrong prefix; resolve such overrides first if one appears.
-fn output_game_path(out_root: &Path, job: &ResolvedJob) -> Result<String, String> {
+pub(super) fn output_game_path(out_root: &Path, job: &ResolvedJob) -> Result<String, String> {
     let comps = |p: &Path| -> Vec<String> {
         p.components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())

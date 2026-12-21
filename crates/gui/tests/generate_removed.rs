@@ -322,6 +322,7 @@ fn old_sidecar(d: &Path) -> SetsDoc {
             "copy_sha256":{"d.json":"copy"},
             "xpmf_sha256":{"e.json":"xpmf"},
             "cs_skin_sha256":{"f.json":"skin"},
+            "hair_json_sha256":{"g.json":"hair"},
             "last_json_sha256":"last"}"#,
     )
     .unwrap();
@@ -345,6 +346,7 @@ fn an_old_generated_key_keeps_the_hashes() {
     assert_eq!(side["copy_sha256"]["d.json"], "copy");
     assert_eq!(side["xpmf_sha256"]["e.json"], "xpmf");
     assert_eq!(side["cs_skin_sha256"]["f.json"], "skin");
+    assert_eq!(side["hair_json_sha256"]["g.json"], "hair");
     assert_eq!(side["last_json_sha256"], "last");
     assert_eq!(side["cm_json_sha256"]["c.json"], "new");
     assert_eq!(doc.pgp_json_shas()["a.json"], "keep");

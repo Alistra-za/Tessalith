@@ -24,6 +24,11 @@ pub fn packed_flow(job: &ResolvedJob) -> Option<&Path> {
     Some(&fill.source.path)
 }
 
+/// Whether the set's shader pick is Hair.
+pub(super) fn is_hair(v: &SetView) -> bool {
+    v.shader.as_ref().is_some_and(|p| p.shader == Shader::Hair)
+}
+
 /// The set's base name that a fill target with no output is filed under.
 pub fn set_base(h: &HelperReport) -> String {
     Path::new(&h.set_key)
@@ -164,8 +169,7 @@ impl AppModel {
             && super::sets::views(self)
                 .iter()
                 .find(|v| v.key == set_key)
-                .and_then(|v| v.shader.as_ref())
-                .is_some_and(|p| p.shader == Shader::Hair)
+                .is_some_and(is_hair)
     }
 
     /// Note DY18b: a helper's current list. A hand-set list is its `sdc.toml` `helper.fills`, so a target that did not

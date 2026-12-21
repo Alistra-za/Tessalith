@@ -1,0 +1,943 @@
+//! Note PP: the JSON beside an exported hair normal follows the `_n.dds` on disk, whatever the export did. Every export
+//! test checks the normal's layout (read from its pixels) and the JSON's text together.
+use crate::support;
+use engine::config::{Subtype, Target};
+use engine::presets::AlsoTarget;
+use engine::shader::Shader;
+use sdc_gui::model::hair_json::{sidecar_text, HairState};
+use sdc_gui::model::helpers::HAIR_FLOW;
+use sdc_gui::model::review::{DiskState, JsonKind, JsonLine};
+use sdc_gui::model::sets::{set_views, SlotFill, SlotKind};
+use sdc_gui::model::AppModel;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+use support::{export_through, idle_long, opened_as_the_app};
+
+const PACKED: &str = "{\n  \"normal_flow\": true\n}\n";
+const CLEARED: &str = "{\n  \"normal_flow\": false\n}\n";
+/// `helper.role` of `<stem>_flow.png` in `folder`, and an uncompressed `_n`, whose pixels say which layout it has.
+fn entries(folder: &str, stem: &str, packed: bool) -> String {
+    let role = if packed { "hairflow" } else { "none" };
+    format!(
+        "[files.\"{folder}{stem}_flow.png\"]\nhelper.role = \"{role}\"\n{}",
+        uncompressed(folder, stem)
+    )
+}
+
+fn uncompressed(folder: &str, stem: &str) -> String {
+    format!("[files.\"{folder}{stem}_n.png\"]\nformat = \"rgba8\"\n")
+}
+
+fn flow_map(path: &str) -> String {
+    format!(
+        "{{\n  \"flow_map\": \"{}\"\n}}\n",
+        path.replace('\\', "\\\\")
+    )
+}
+
+fn px(path: &Path, c: [u8; 3]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::ImageBuffer::from_pixel(64, 64, image::Rgb(c))
+        .save(path)
+        .unwrap();
+}
+
+/// `<stem>.png`, `<stem>_n.png` and, with `flow`, `<stem>_flow.png` in `folder`. The normal's blue and alpha are 255; the
+/// flow points along X, so a packed alpha is 128.
+fn textures(folder: &Path, stem: &str, flow: bool) {
+    support::colour(&folder.join(format!("{stem}.png")), 90);
+    px(&folder.join(format!("{stem}_n.png")), [128, 128, 255]);
+    if flow {
+        px(&folder.join(format!("{stem}_flow.png")), [255, 128, 0]);
+    }
+}
+
+/// `textures/hair/x` with its flow, opened at `textures`, exports to `export`.
+fn project(dir: &Path, packed: bool) -> AppModel {
+    let root = dir.join("textures");
+    textures(&root.join("hair"), "x", true);
+    open(dir, &root, &entries("hair/", "x", packed))
+}
+
+fn open(dir: &Path, root: &Path, toml: &str) -> AppModel {
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let m = opened_as_the_app(root.to_path_buf(), dir.join("export"));
+    assert_eq!(m.target, Target::Cs);
+    m
+}
+
+fn export(m: &mut AppModel) {
+    idle_long(m);
+    export_through(m);
+    assert!(
+        m.export.running.is_some(),
+        "{} {:?}",
+        m.status_line,
+        m.review_gate()
+    );
+    idle_long(m);
+}
+
+fn pack(m: &mut AppModel, key: &str, on: bool) {
+    let role = if on {
+        HAIR_FLOW
+    } else {
+        engine::helper::HelperRole::NotHelper
+    };
+    m.set_helper_role(key, Some(role));
+    idle_long(m);
+}
+
+const X_N: &str = "textures/hair/x_n.dds";
+const X_FLOW: &str = "hair/x_flow.png";
+
+fn out(m: &AppModel, rel: &str) -> PathBuf {
+    m.output_root().join(rel)
+}
+
+/// Whether the uncompressed normal at `rel` holds the flow in blue and alpha.
+fn holds_flow(m: &AppModel, rel: &str) -> bool {
+    let bytes = std::fs::read(out(m, rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    let f = engine::dds::read_dds(&bytes).unwrap();
+    let (w, h, r) = f.levels[0].clone();
+    let p = engine::decode::decode_level_rgba(f.format, w, h, &f.data[r]).unwrap()[0];
+    match p[3] {
+        a if a > 0.99 => false,
+        a if (a - 0.5).abs() < 0.02 => true,
+        _ => panic!("{rel}: {p:?}"),
+    }
+}
+
+fn json_at(m: &AppModel, rel: &str) -> Option<String> {
+    std::fs::read_to_string(out(m, rel).with_extension("json")).ok()
+}
+
+fn notes(m: &AppModel) -> String {
+    m.export.notes.join("\n")
+}
+
+/// The normal at `rel` and its JSON, together.
+#[track_caller]
+fn check(m: &AppModel, rel: &str, packed: bool, json: Option<&str>) {
+    assert_eq!(holds_flow(m, rel), packed, "layout of {rel}: {}", notes(m));
+    assert_eq!(
+        json_at(m, rel).as_deref(),
+        json,
+        "JSON of {rel}: {}",
+        notes(m)
+    );
+}
+
+fn x_flow_map() -> String {
+    flow_map(r"textures\hair\x_flow.dds")
+}
+
+fn lines(m: &AppModel) -> Vec<JsonLine> {
+    m.expire_review_json();
+    let mut l = m.review_json();
+    l.retain(|l| l.kind == JsonKind::Hair);
+    l
+}
+
+fn id_of(m: &AppModel, end: &str) -> String {
+    let views = set_views(m);
+    let v = views.iter().find(|v| v.id.ends_with(end));
+    v.unwrap_or_else(|| panic!("no set {end}")).id.clone()
+}
+
+#[test]
+fn the_text_matches_pgpatcher_pr_905() {
+    let separate = HairState::Separate {
+        flow: r"textures\hair\x_flow.dds".into(),
+    };
+    for (state, want) in [
+        (HairState::Packed, "{\n  \"normal_flow\": true\n}\n"),
+        (
+            separate,
+            "{\n  \"flow_map\": \"textures\\\\hair\\\\x_flow.dds\"\n}\n",
+        ),
+        (HairState::Cleared, "{\n  \"normal_flow\": false\n}\n"),
+    ] {
+        assert_eq!(sidecar_text(&state), want);
+    }
+}
+
+#[test]
+fn a_separate_flow_writes_flow_map() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    export(&mut m);
+    assert!(out(&m, "textures/hair/x_flow.dds").is_file());
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert!(
+        notes(&m).contains("Hair JSON written: 1 file"),
+        "{}",
+        notes(&m)
+    );
+}
+
+#[test]
+fn a_packed_flow_writes_normal_flow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    assert!(!out(&m, "textures/hair/x_flow.dds").exists());
+    check(&m, X_N, true, Some(PACKED));
+}
+
+/// Exports with Review open and checks that every file it changed was listed there.
+fn export_as_listed(m: &mut AppModel, dir: &Path) {
+    m.open_review();
+    idle_long(m);
+    let w = (*m.review_writes()).clone();
+    let pending = support::PendingRemovals::before_export(m);
+    let before = support::write_snapshot(dir, &w);
+    m.export_from_review();
+    idle_long(m);
+    assert!(pending.started(m), "{}", m.status_line);
+    let removals = pending.after_export(m);
+    let after = support::write_snapshot(dir, &w);
+    let seen = support::compare_listing(&w, &before, &after, None, &removals);
+    assert!(seen.violations.is_empty(), "{:#?}", seen.violations);
+}
+
+/// The leftover `x_flow.dds` stays: the engine deletes nothing, and the JSON says it is not used.
+#[test]
+fn switching_replaces_the_json_both_ways() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    export_as_listed(&mut m, d.path());
+    check(&m, X_N, false, Some(&x_flow_map()));
+    pack(&mut m, X_FLOW, true);
+    export_as_listed(&mut m, d.path());
+    check(&m, X_N, true, Some(PACKED));
+    assert!(
+        out(&m, "textures/hair/x_flow.dds").is_file(),
+        "the leftover"
+    );
+    pack(&mut m, X_FLOW, false);
+    export_as_listed(&mut m, d.path());
+    check(&m, X_N, false, Some(&x_flow_map()));
+}
+
+/// Without its flow the set is no Hair set any more: `wigs` is no hair folder and the shader was picked from the flow.
+#[test]
+fn a_removed_flow_clears_the_flag() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", packed));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let first = flow_map(r"textures\wigs\x_flow.dds");
+        check(&m, n, packed, Some(if packed { PACKED } else { &first }));
+        std::fs::remove_file(root.join("wigs/x_flow.png")).unwrap();
+        m.replan();
+        idle_long(&mut m);
+        let v = set_views(&m);
+        assert_ne!(v[0].shader.as_ref().unwrap().shader, Shader::Hair);
+        export(&mut m);
+        check(&m, n, false, Some(CLEARED));
+    }
+}
+
+#[test]
+fn another_shader_clears_the_flag() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), packed);
+        export(&mut m);
+        let id = id_of(&m, "x");
+        m.set_shader(&id, Some(Shader::Default));
+        idle_long(&mut m);
+        // A helper that packs nowhere exports nothing: the flow is a texture of its own again.
+        pack(&mut m, X_FLOW, false);
+        export(&mut m);
+        assert!(out(&m, "textures/hair/x_flow.dds").is_file());
+        check(&m, X_N, false, Some(CLEARED));
+    }
+}
+
+#[test]
+fn a_change_to_vanilla_clears_the_flag() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), packed);
+        export(&mut m);
+        m.set_target(Target::Vanilla);
+        idle_long(&mut m);
+        assert_eq!(m.target, Target::Vanilla);
+        export(&mut m);
+        check(&m, X_N, false, Some(CLEARED));
+    }
+}
+
+#[test]
+fn a_packed_normal_added_after_review_gets_its_json() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    support::colour(&root.join("hair/y.png"), 90);
+    let toml = "[[rules]]\nmatch = { glob = \"**/*_n.png\" }\nsubtype = \"hair_normal_flow\"\noverrides = { format = \"rgba8\" }\n";
+    let mut m = open(d.path(), &root, toml);
+    assert!(lines(&m).is_empty(), "nothing at Review");
+    m.before_export_worker = Some(|m| {
+        let n = m.root.as_ref().unwrap().join("hair/y_n.png");
+        let packed = image::Rgba([128u8, 128, 255, 128]);
+        image::ImageBuffer::from_pixel(16, 16, packed)
+            .save(n)
+            .unwrap();
+    });
+    export(&mut m);
+    check(&m, "textures/hair/y_n.dds", true, Some(PACKED));
+}
+
+/// The manifest append fails after the normal was replaced: what is on disk is no longer the recorded file.
+#[test]
+fn an_unrecorded_normal_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    pack(&mut m, X_FLOW, false);
+    let manifest = out(&m, "textures/_sdc/manifest.jsonl");
+    let read_only = |path: &Path, on: bool| {
+        let mut p = std::fs::metadata(path).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(path, p).unwrap();
+    };
+    let normal = m
+        .item("hair/x_n.png")
+        .and_then(|i| i.job.as_ref())
+        .unwrap()
+        .output
+        .clone();
+    let target = manifest.clone();
+    let hook = engine::publish::on_after_publish(&normal, move || read_only(&target, true));
+    export(&mut m);
+    drop(hook);
+    read_only(&manifest, false);
+    assert!(
+        m.export.summary.as_ref().unwrap().failed > 0,
+        "guard: the append failed"
+    );
+    check(&m, X_N, false, Some(PACKED));
+    let about = |n: &&String| n.contains("x_n.json");
+    let said: Vec<_> = m.export.notes.iter().filter(about).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("left as it is"), "{said:?}");
+}
+
+/// The manifest is below the export folder for a project opened inside `textures`.
+#[test]
+fn a_nested_project_root_finds_the_record() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/hair");
+        textures(&root, "x", true);
+        let mut m = open(d.path(), &root, &entries("", "x", packed));
+        export(&mut m);
+        assert!(
+            out(&m, "textures/hair/_sdc/manifest.jsonl").is_file(),
+            "guard: not at the export folder"
+        );
+        let separate = x_flow_map();
+        let want = if packed { PACKED } else { &separate };
+        check(&m, X_N, packed, Some(want));
+    }
+}
+
+/// Another set's texture fails, in both directions of the switch.
+#[test]
+fn a_failed_texture_elsewhere_changes_nothing() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), !packed);
+        export(&mut m);
+        pack(&mut m, X_FLOW, packed);
+        m.before_export_worker = Some(|m| {
+            let bad = m.root.as_ref().unwrap().join("hair/bad.png");
+            std::fs::write(bad, b"not an image").unwrap();
+        });
+        export(&mut m);
+        let s = m.export.summary.as_ref().unwrap();
+        assert!(s.failed > 0, "guard: {s:?}");
+        let separate = x_flow_map();
+        let want = if packed { PACKED } else { &separate };
+        check(&m, X_N, packed, Some(want));
+    }
+}
+
+/// The export is cancelled once the switched normal is on disk, with other textures still to come.
+#[test]
+fn a_cancel_after_the_normal_still_writes_it() {
+    // More textures than threads, so some have not started when the first ones are held.
+    let more = 4 * std::thread::available_parallelism().map_or(8, |n| n.get());
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("a"), "x", true);
+        for i in 0..more {
+            support::colour(&root.join(format!("z/t{i}.png")), i as u8);
+        }
+        let mut m = open(d.path(), &root, &entries("a/", "x", !packed));
+        export(&mut m);
+        pack(&mut m, "a/x_flow.png", packed);
+        m.set_reencode_all(true);
+        idle_long(&mut m);
+        let output = |key: &str| m.item(key).unwrap().job.as_ref().unwrap().output.clone();
+        let normal = output("a/x_n.png");
+        let (written, go) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let held = {
+            let go = go.clone();
+            move || {
+                let end = Instant::now() + Duration::from_secs(120);
+                while !go.load(Ordering::SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut hooks = vec![];
+        for i in 0..more {
+            let (written, held) = (written.clone(), held.clone());
+            let path = output(&format!("z/t{i}.png"));
+            hooks.push(engine::publish::on_after_publish(&path, move || {
+                if written.load(Ordering::SeqCst) {
+                    held();
+                }
+            }));
+        }
+        hooks.push(engine::publish::on_after_publish(&normal, move || {
+            written.store(true, Ordering::SeqCst);
+            let _ = tx.lock().unwrap().send(());
+            held();
+        }));
+        export_through(&mut m);
+        rx.recv_timeout(Duration::from_secs(120))
+            .expect("the normal is written");
+        m.cancel_export();
+        go.store(true, Ordering::SeqCst);
+        idle_long(&mut m);
+        drop(hooks);
+        let s = m.export.summary.as_ref().unwrap();
+        assert!(!s.cancelled.is_empty(), "guard: {s:?}");
+        let separate = flow_map(r"textures\a\x_flow.dds");
+        // The first export packed the flow, so its own file is there only if it was not among the cancelled ones.
+        let flow = out(&m, "textures/a/x_flow.dds").is_file();
+        let want = match packed {
+            true => PACKED,
+            false if flow => &separate,
+            false => CLEARED,
+        };
+        check(&m, "textures/a/x_n.dds", packed, Some(want));
+    }
+}
+
+/// The normal is blocked after the role is off, so the packed file and its JSON both stay.
+#[test]
+fn a_blocked_normal_keeps_its_old_pair() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    pack(&mut m, X_FLOW, false);
+    image::ImageBuffer::from_pixel(3, 3, image::Rgb([128u8, 128, 255]))
+        .save(d.path().join("textures/hair/x_n.png"))
+        .unwrap();
+    m.replan();
+    export(&mut m);
+    let job = m.item("hair/x_n.png").unwrap().job.as_ref().unwrap();
+    assert!(
+        matches!(job.status, engine::policy::JobStatus::Blocked { .. }),
+        "guard: {:?}",
+        job.status
+    );
+    check(&m, X_N, true, Some(PACKED));
+}
+
+#[test]
+fn a_missing_json_is_written_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    std::fs::remove_file(out(&m, X_N).with_extension("json")).unwrap();
+    export(&mut m);
+    assert_eq!(m.export.summary.as_ref().unwrap().converted, 0, "guard");
+    check(&m, X_N, true, Some(PACKED));
+}
+
+#[test]
+fn hair_without_a_flow_and_no_record_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", false);
+    let mut m = open(d.path(), &root, &uncompressed("hair/", "x"));
+    assert_eq!(
+        set_views(&m)[0].shader.as_ref().unwrap().shader,
+        Shader::Hair,
+        "guard"
+    );
+    assert!(lines(&m).is_empty());
+    export(&mut m);
+    check(&m, X_N, false, None);
+    assert!(!notes(&m).to_lowercase().contains("hair json"));
+}
+
+/// The user's Overwrite makes the normal Tessalith's, and the JSON comes with it.
+#[test]
+fn a_foreign_normal_writes_no_json() {
+    for packed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), packed);
+        let n = out(&m, X_N);
+        std::fs::create_dir_all(n.parent().unwrap()).unwrap();
+        std::fs::write(&n, b"foreign").unwrap();
+        export(&mut m);
+        assert_eq!(std::fs::read(&n).unwrap(), b"foreign");
+        assert_eq!(json_at(&m, X_N), None, "{}", notes(&m));
+        let rows = &mut m.export.not_written;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].entry.path, n);
+        rows[0].selected = true;
+        m.overwrite_not_written().unwrap();
+        idle_long(&mut m);
+        let separate = x_flow_map();
+        let want = if packed { PACKED } else { &separate };
+        check(&m, X_N, packed, Some(want));
+    }
+}
+
+#[test]
+fn a_foreign_flow_is_not_named() {
+    for recorded in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), false);
+        if recorded {
+            export(&mut m);
+            check(&m, X_N, false, Some(&x_flow_map()));
+        }
+        let flow = out(&m, "textures/hair/x_flow.dds");
+        std::fs::create_dir_all(flow.parent().unwrap()).unwrap();
+        std::fs::write(&flow, b"foreign").unwrap();
+        export(&mut m);
+        assert_eq!(std::fs::read(&flow).unwrap(), b"foreign");
+        check(&m, X_N, false, recorded.then_some(CLEARED));
+    }
+}
+
+/// Overwrite is bound to the hash the row showed, and writes the text that matches the normal then.
+#[test]
+fn an_edited_json_is_kept_and_listed() {
+    const EDITED: &str = "{ \"normal_flow\": true, \"strand_map\": \"mine\" }";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    let json = out(&m, X_N).with_extension("json");
+    std::fs::write(&json, EDITED).unwrap();
+    pack(&mut m, X_FLOW, false);
+    let l = lines(&m);
+    assert_eq!((l.len(), l[0].state), (1, DiskState::Edited), "{l:?}");
+    export(&mut m);
+    check(&m, X_N, false, Some(EDITED));
+    let rows = &mut m.export.not_written;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].entry.path, json);
+    rows[0].selected = true;
+    // Edited again after the list showed it: the approval is for other bytes.
+    std::fs::write(&json, "{}").unwrap();
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    check(&m, X_N, false, Some("{}"));
+    m.export.not_written[0].selected = true;
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert!(m.export.not_written.is_empty());
+}
+
+/// Two hair sets, the second using the first one's normal: one JSON, with the owner's flow. A normal the borrow hides is
+/// still exported, so it keeps a JSON of its own.
+#[test]
+fn a_borrowed_normal_writes_one_json() {
+    for own in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        for stem in ["a", "b"] {
+            textures(&root.join("hair"), stem, true);
+        }
+        if !own {
+            std::fs::remove_file(root.join("hair/b_n.png")).unwrap();
+        }
+        let toml = format!(
+            "{}{}",
+            entries("hair/", "a", false),
+            entries("hair/", "b", false)
+        );
+        let mut m = open(d.path(), &root, &toml);
+        let b = id_of(&m, "b");
+        let a = id_of(&m, "a");
+        m.edit_docs("Borrow", None, true, |_, s| {
+            s.set_borrow(&b, 2, Some(&a));
+        });
+        idle_long(&mut m);
+        let fill = &set_views(&m).into_iter().find(|v| v.id == b).unwrap().slots;
+        let normal = &fill[&SlotKind::Normal];
+        assert!(matches!(normal, SlotFill::Borrowed { .. }), "{normal:?}");
+        export(&mut m);
+        let a = flow_map(r"textures\hair\a_flow.dds");
+        check(&m, "textures/hair/a_n.dds", false, Some(&a));
+        let hidden = "textures/hair/b_n.dds";
+        assert_eq!(out(&m, hidden).exists(), own, "{}", notes(&m));
+        if own {
+            let b = flow_map(r"textures\hair\b_flow.dds");
+            check(&m, hidden, false, Some(&b));
+        } else {
+            assert_eq!(json_at(&m, hidden), None);
+        }
+    }
+}
+
+#[test]
+fn a_hand_typed_packed_normal_gets_its_json() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let packed = image::Rgba([128u8, 128, 255, 128]);
+    // A set of another shader, and a hair set with a separate flow too.
+    for (folder, flow) in [("misc", false), ("hair", true)] {
+        textures(&root.join(folder), "x", flow);
+        image::ImageBuffer::from_pixel(16, 16, packed)
+            .save(root.join(folder).join("x_n.png"))
+            .unwrap();
+    }
+    let typed = "subtype = \"hair_normal_flow\"\n";
+    let toml = format!(
+        "{}{typed}{}{typed}",
+        uncompressed("misc/", "x"),
+        uncompressed("hair/", "x")
+    );
+    let mut m = open(d.path(), &root, &toml);
+    let misc = id_of(&m, "misc/x");
+    m.set_shader(&misc, Some(Shader::Default));
+    export(&mut m);
+    assert!(out(&m, "textures/hair/x_flow.dds").is_file());
+    for n in ["textures/misc/x_n.dds", X_N] {
+        check(&m, n, true, Some(PACKED));
+    }
+}
+
+#[test]
+fn the_flow_path_is_a_game_path() {
+    // Opened above, at and inside `textures`.
+    for (root, folder) in [
+        ("", "textures/hair/"),
+        ("textures", "hair/"),
+        ("textures/hair", ""),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        textures(&d.path().join("textures/hair"), "x", true);
+        let root = d.path().join(root);
+        let mut m = open(d.path(), &root, &entries(folder, "x", false));
+        export(&mut m);
+        check(&m, X_N, false, Some(&x_flow_map()));
+    }
+    // Read as another name, in another folder.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    let id = id_of(&m, "x");
+    m.set_input_name(&id, "textures/hair/long/New").unwrap();
+    export(&mut m);
+    let want = flow_map(r"textures\hair\long\new_flow.dds");
+    check(&m, "textures/hair/long/New_n.dds", false, Some(&want));
+    // Written under another name.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    let id = id_of(&m, "x");
+    support::seed_output_name(&mut m, &id, "other");
+    export(&mut m);
+    let n = "textures/hair/other_n.dds";
+    let flow = m.item(X_FLOW).unwrap().job.as_ref().unwrap();
+    let rel = flow.output.strip_prefix(m.output_root()).unwrap();
+    let rel: Vec<_> = rel.iter().map(|c| c.to_str().unwrap()).collect();
+    assert_ne!(rel, ["textures", "hair", "x_flow.dds"], "guard: renamed");
+    check(&m, n, false, Some(&flow_map(&rel.join("\\"))));
+}
+
+#[test]
+fn a_non_ascii_flow_path_is_not_named() {
+    const N: &str = "textures/hår/x_n.dds";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hår"), "x", true);
+    let mut m = open(d.path(), &root, &entries("hår/", "x", false));
+    assert!(lines(&m).is_empty(), "Review promises no file");
+    export(&mut m);
+    check(&m, N, false, None);
+    let said = |m: &AppModel| {
+        let named = |n: &&String| n.contains("x_flow.dds") && n.contains("not named");
+        m.export.notes.iter().filter(named).count()
+    };
+    assert_eq!(said(&m), 1, "{}", notes(&m));
+    let flow = "hår/x_flow.png";
+    pack(&mut m, flow, true);
+    export(&mut m);
+    check(&m, N, true, Some(PACKED));
+    pack(&mut m, flow, false);
+    export(&mut m);
+    check(&m, N, false, Some(CLEARED));
+    assert_eq!(said(&m), 1, "{}", notes(&m));
+}
+
+/// Both sets are packed on disk and their JSON was deleted: a run of `a` alone, and one with `b`'s group left out, write
+/// `a`'s again and not `b`'s, though the manifest and the hash record name both.
+#[test]
+fn a_scoped_export_leaves_other_sets_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for stem in ["a", "b"] {
+        textures(&root.join("hair"), stem, true);
+    }
+    let toml = format!(
+        "{}{}",
+        entries("hair/", "a", true),
+        entries("hair/", "b", true)
+    );
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    let (a, b) = ("textures/hair/a_n.dds", "textures/hair/b_n.dds");
+    let gone = |m: &AppModel| {
+        for n in [a, b] {
+            let _ = std::fs::remove_file(out(m, n).with_extension("json"));
+        }
+    };
+    gone(&m);
+    let views = set_views(&m);
+    let key = |end: &str| {
+        let v = views.iter().find(|v| v.id.ends_with(end)).unwrap();
+        v.key.clone()
+    };
+    m.export_sets([key("a")].into(), "Export set a".into());
+    idle_long(&mut m);
+    if m.review.is_some() {
+        m.export_from_review();
+        idle_long(&mut m);
+    }
+    check(&m, a, true, Some(PACKED));
+    check(&m, b, true, None);
+    gone(&m);
+    let id = id_of(&m, "b");
+    let group = sdc_gui::model::set_groups::GroupTarget::New("Out".into());
+    m.move_to_group(&[id], group).unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    export(&mut m);
+    check(&m, a, true, Some(PACKED));
+    check(&m, b, true, None);
+    m.set_group_excluded("Out", false).unwrap();
+    export(&mut m);
+    check(&m, b, true, Some(PACKED));
+}
+
+/// A run that leaves sets out keeps the flow map named beside a normal no texture writes any more, and still corrects a
+/// "packed" JSON; a whole run clears both.
+#[test]
+fn a_partial_export_clears_only_a_wrong_flag_of_a_gone_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), false);
+    textures(&d.path().join("textures/hair"), "keep", false);
+    m.replan();
+    export(&mut m);
+    for f in ["x.png", "x_n.png", "x_flow.png"] {
+        std::fs::remove_file(d.path().join("textures/hair").join(f)).unwrap();
+    }
+    m.replan();
+    idle_long(&mut m);
+    let views = set_views(&m);
+    let keep = views.iter().find(|v| v.id.ends_with("keep")).unwrap();
+    m.export_sets([keep.key.clone()].into(), "Export set keep".into());
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle_long(&mut m);
+    assert!(m.export.summary.is_some());
+    check(&m, X_N, false, Some(&x_flow_map()));
+    export(&mut m);
+    check(&m, X_N, false, Some(CLEARED));
+}
+
+#[test]
+fn an_also_export_writes_it_only_in_the_main_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", true);
+    let arm = root.join("pbr/arm");
+    support::colour(&arm.join("steel.png"), 200);
+    support::flat(&arm.join("steel_n.png"));
+    support::colour(&arm.join("steel_rmaos.png"), 30);
+    let mut m = open(d.path(), &root, &entries("hair/", "x", true));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    export(&mut m);
+    let [main, vanilla, _] = m.also_folders();
+    assert_eq!(m.output_root(), main);
+    check(&m, X_N, true, Some(PACKED));
+    assert!(vanilla.join("textures/arm/steel.dds").is_file(), "guard");
+    let strays: Vec<_> = walkdir::WalkDir::new(d.path().join("export"))
+        .into_iter()
+        .map(|e| e.unwrap().into_path())
+        .filter(|p| p.file_name().unwrap() == "x_n.json" && !p.starts_with(&main))
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
+    // The walk of the folders names files the export did not write.
+    let named = |n: &&String| n.contains("x_n.json");
+    assert_eq!(m.export.notes.iter().find(named), None);
+}
+
+#[test]
+fn vanilla_and_non_hair_sets_write_none() {
+    for vanilla in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), false);
+        if vanilla {
+            m.set_target(Target::Vanilla);
+        } else {
+            let id = id_of(&m, "x");
+            m.set_shader(&id, Some(Shader::Default));
+        }
+        idle_long(&mut m);
+        assert!(lines(&m).is_empty());
+        export(&mut m);
+        assert_eq!(
+            out(&m, "textures/hair/x_flow.dds").is_file(),
+            !vanilla,
+            "{vanilla} {}",
+            notes(&m)
+        );
+        check(&m, X_N, false, None);
+    }
+}
+
+/// The file under the old name stays on disk, packed, and so does its JSON; the new name gets a pair of its own.
+#[test]
+fn a_renamed_output_leaves_the_old_pair_matching() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    let id = id_of(&m, "x");
+    support::seed_output_name(&mut m, &id, "other");
+    pack(&mut m, X_FLOW, false);
+    export(&mut m);
+    check(&m, X_N, true, Some(PACKED));
+    let new = "textures/hair/other_n.dds";
+    assert!(!holds_flow(&m, new));
+    let flow = &m.item(X_FLOW).unwrap().job.as_ref().unwrap().output;
+    let flow = flow.file_name().unwrap().to_str().unwrap();
+    let want = flow_map(&format!(r"textures\hair\{flow}"));
+    assert_eq!(json_at(&m, new), Some(want), "a JSON of its own");
+}
+
+/// A model-space normal holds no flow and has no blue to spare, so its JSON would name nothing PGPatcher can use.
+#[test]
+fn a_model_space_normal_writes_none() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", true);
+    let toml = format!("{}subtype = \"msn\"\n", entries("hair/", "x", false));
+    let mut m = open(d.path(), &root, &toml);
+    let job = m.item("hair/x_n.png").unwrap().job.as_ref().unwrap();
+    assert_eq!(job.profile.subtype, Subtype::Msn, "guard");
+    assert!(lines(&m).is_empty());
+    export(&mut m);
+    assert!(out(&m, "textures/hair/x_flow.dds").is_file(), "guard");
+    check(&m, X_N, false, None);
+}
+
+#[test]
+fn the_record_survives_restart_and_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    let id = id_of(&m, "x");
+    m.set_shader(&id, Some(Shader::Hair));
+    export(&mut m);
+    m.undo();
+    idle_long(&mut m);
+    m.save().unwrap();
+    let toml = std::fs::read_to_string(m.sets_doc.as_ref().unwrap().path()).unwrap();
+    assert!(toml.contains("hair_json_sha256"), "{toml}");
+    let before = m.sets_doc.as_ref().unwrap().hair_shas();
+    assert_eq!(before.len(), 1);
+    let root = m.root.clone().unwrap();
+    drop(m);
+    // From the sidecar, and from the document's own copy when the sidecar is gone.
+    for keep_sidecar in [true, false] {
+        let side = sdc_gui::sets_doc::SetsDoc::open(&root).sidecar_path();
+        if !keep_sidecar {
+            std::fs::remove_file(side).unwrap();
+        }
+        let mut m = opened_as_the_app(root.clone(), d.path().join("export"));
+        assert_eq!(m.sets_doc.as_ref().unwrap().hair_shas(), before);
+        assert_eq!(lines(&m)[0].state, DiskState::Ours);
+        let packed = !holds_flow(&m, X_N);
+        pack(&mut m, X_FLOW, packed);
+        export(&mut m);
+        let separate = x_flow_map();
+        let want = if packed { PACKED } else { &separate };
+        check(&m, X_N, packed, Some(want));
+        // Back to the first text, so both passes start alike.
+        pack(&mut m, X_FLOW, !packed);
+        export(&mut m);
+    }
+}
+
+#[test]
+fn review_lists_the_hair_json() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    let json: PathBuf = out(&m, X_N).with_extension("json");
+    for state in [DiskState::New, DiskState::Ours] {
+        let l = lines(&m);
+        assert_eq!(l.len(), 1, "{l:?}");
+        assert_eq!((&l[0].path, l[0].state), (&json, state));
+        // Whether it changes is the run's to decide.
+        let w = m.review_writes();
+        let listed = w.outputs.iter().find(|o| o.path == json);
+        assert!(listed.is_some_and(|o| o.marked), "{:?}", w.outputs);
+        export(&mut m);
+    }
+}
+
+/// The cached plan follows the partial plan on its own, then the full plan.
+#[test]
+fn the_plan_follows_either_plan_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", false);
+    for partial_first in [true, false] {
+        let mut m = open(d.path(), &root, &uncompressed("hair/", "x"));
+        assert!(lines(&m).is_empty());
+        let (partial, full) = support::held_edit(&mut m, |m| {
+            m.set_field(
+                "hair/x_n.png",
+                "subtype",
+                serde_json::json!("hair_normal_flow"),
+            )
+        });
+        m.hold_plan_results = false;
+        let (first, rest) = match partial_first {
+            true => (partial, Some(full)),
+            false => (full, None),
+        };
+        m.handle_held(first);
+        let landed = m.item("hair/x_n.png").unwrap().job.as_ref().unwrap();
+        assert_eq!(landed.profile.subtype, Subtype::HairNormalFlow, "guard");
+        assert_eq!(lines(&m).len(), 1, "partial first: {partial_first}");
+        if let Some(rest) = rest {
+            m.handle_held(rest);
+        }
+        idle_long(&mut m);
+        assert_eq!(lines(&m).len(), 1, "settled");
+    }
+}

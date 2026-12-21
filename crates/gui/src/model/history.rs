@@ -454,26 +454,35 @@ pub fn orphans<'a>(
     this_run: impl Iterator<Item = &'a String>,
 ) -> Vec<std::path::PathBuf> {
     use engine::publish::fold_key;
-    let prefix = fold_key(&format!("{}/", record_key(root)));
-    // The fold maps one char to one char, so the prefix has as many chars in a key as folded.
-    let skip = prefix.chars().count();
+    let under = under_root(root);
     let mine: Vec<std::path::PathBuf> = this_run.map(|r| root.join(r)).collect();
     let folds: std::collections::BTreeSet<String> =
         mine.iter().map(|p| fold_key(&record_key(p))).collect();
     shas.keys()
         .filter_map(|k| {
-            let folded = fold_key(k);
-            if !folded.starts_with(&prefix) {
-                return None;
-            }
-            let disk = disk_spelling(&root.join(k.chars().skip(skip).collect::<String>()))?;
-            let written = folds.contains(&folded)
+            let disk = disk_spelling(&under(k)?)?;
+            let written = folds.contains(&fold_key(k))
                 && mine
                     .iter()
                     .any(|m| *m == disk || one_regular_file(m, &disk).unwrap_or(false));
             (!written).then_some(disk)
         })
         .collect()
+}
+
+/// The file a record key names when it is under `root`, compared folded and spelled as `root` is; `None` for another key.
+pub(super) fn under_root(
+    root: &std::path::Path,
+) -> impl Fn(&str) -> Option<std::path::PathBuf> + '_ {
+    use engine::publish::fold_key;
+    let prefix = fold_key(&format!("{}/", record_key(root)));
+    // The fold maps one char to one char, so the prefix has as many chars in a key as folded.
+    let skip = prefix.chars().count();
+    move |k| {
+        fold_key(k)
+            .starts_with(&prefix)
+            .then(|| root.join(k.chars().skip(skip).collect::<String>()))
+    }
 }
 
 /// The file `p` names, spelled as on disk: `p` itself when its folder lists that exact name, else its case twin

@@ -1,4 +1,4 @@
-//! The four guarded JSON finishers (CS PBR, complex material, CS skin, XPMF) as one (Note FW). Each kind says how it
+//! The five guarded JSON finishers (CS PBR, complex material, CS skin, XPMF, hair) as one (Note FW). Each kind says how it
 //! reads and writes its files and which Also phase gates it; the gate, the guarded write, the hash record and the Also
 //! walk's file list are here once.
 use super::export::{NotWrittenRow, RowKind};
@@ -181,6 +181,9 @@ pub(super) trait Guarded {
     /// The Also phase whose own summary must have `failed == 0` (Note FW1). `None`: only a cancel or an error holds
     /// the write back.
     const GATE: Option<Phase>;
+    /// Note PP: the files are written whatever ended the export (a cancel, an error, a failed texture), because `write`
+    /// reads what is on disk. `GATE` is then not asked.
+    const AFTER_ANY_END: bool = false;
     fn has_files(&self) -> bool;
     /// Write what may be written, each file under its approval in `approvals`; returns the new hash record. A file not
     /// written because it is not Tessalith's adds its row to `refused`. `done` gets each file whose publish step wrote
@@ -193,7 +196,8 @@ pub(super) trait Guarded {
         refused: &mut Vec<NotWrittenRow>,
         done: &mut Vec<PathBuf>,
     ) -> BTreeMap<String, String>;
-    /// Files of this export that now hold their text (for the Also walk).
+    /// Files of this export that now hold their text (for the Also walk). An `AFTER_ANY_END` kind knows them only from
+    /// its run, so the walk gets `write`'s `done` instead.
     fn current(&self) -> Vec<PathBuf>;
     /// The table `write`'s record goes to.
     const TABLE: crate::sets_doc::HashTable;
@@ -208,14 +212,23 @@ impl AppModel {
     #[cfg(feature = "test-hooks")]
     pub fn guarded_json_phase_passed(&self, kind: super::review::JsonKind) -> bool {
         use super::review::JsonKind;
-        let gate = match kind {
-            JsonKind::CsPbr => super::cs_pbr_export::PendingCs::GATE,
-            JsonKind::ComplexMaterial => super::cm_json::PendingCm::GATE,
-            JsonKind::Xpmf => super::xpmf_json::PendingXpmf::GATE,
-            JsonKind::CsSkin => super::cs_skin_json::PendingCsSkin::GATE,
+        match kind {
+            JsonKind::CsPbr => self.kind_gate::<super::cs_pbr_export::PendingCs>(),
+            JsonKind::ComplexMaterial => self.kind_gate::<super::cm_json::PendingCm>(),
+            JsonKind::Xpmf => self.kind_gate::<super::xpmf_json::PendingXpmf>(),
+            JsonKind::CsSkin => self.kind_gate::<super::cs_skin_json::PendingCsSkin>(),
+            JsonKind::Hair => self.kind_gate::<super::hair_json::PendingHair>(),
             JsonKind::PgPatcher => return false,
-        };
-        self.json_gate(gate).is_ok()
+        }
+        .is_ok()
+    }
+
+    /// Why this export writes no JSON of kind `P`, or `Ok`.
+    fn kind_gate<P: Guarded>(&self) -> Result<(), String> {
+        if P::AFTER_ANY_END {
+            return Ok(());
+        }
+        self.json_gate(P::GATE)
     }
 
     /// Why the JSON of a kind gated on `gate` is not written, or `Ok`. A cancel or an error always holds it back. After
@@ -248,14 +261,14 @@ impl AppModel {
         }
     }
 
-    /// The export ended: after a clean one (see `json_gate`) write the files of `p` under the export's approvals and
+    /// The export ended: after a clean one (see `kind_gate`) write the files of `p` under the export's approvals and
     /// record their hashes (saved, like the PGPatcher JSON's), and add each file kept as a not-written row; otherwise
     /// only a note.
     pub(super) fn finish_guarded<P: Guarded>(&mut self, p: Option<P>) {
         let Some(p) = p else {
             return;
         };
-        if let Err(why) = self.json_gate(P::GATE) {
+        if let Err(why) = self.kind_gate::<P>() {
             if p.has_files() {
                 self.export
                     .notes
@@ -280,7 +293,8 @@ impl AppModel {
         // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
         // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
         let touched = super::history::recorded_keys(&shas, &done);
-        self.also_json.extend(p.current());
+        self.also_json
+            .extend(if P::AFTER_ANY_END { done } else { p.current() });
         let changed = shas != recorded;
         if !changed && touched.is_empty() {
             return;

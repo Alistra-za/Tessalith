@@ -31,7 +31,7 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - Save and crash recovery: `src/model/mod.rs` `save`, `recovery_snapshot`, `apply_recovery`.
 - Export button, queueing and finish: `src/model/mod.rs` `export_clicked`, `export_press`, `finish_export`; scope in `src/model/export_scope.rs`; report rows in `src/model/export.rs`.
 - Pre-export gate (Review tab): `src/model/review.rs`; UI in `src/ui/review.rs` `tab`.
-- JSON written after export: `src/model/json_finish.rs` plus `cs_pbr_export.rs`, `cm_json.rs`, `cs_skin_json.rs`, `xpmf_json.rs` (all under `src/model/`).
+- JSON written after export: `src/model/json_finish.rs` plus `cs_pbr_export.rs`, `cm_json.rs`, `cs_skin_json.rs`, `xpmf_json.rs`, `hair_json.rs` (all under `src/model/`).
 - Texture status and decisions: `src/model/items.rs`, `decide` in `src/model/mod.rs`; likely types: `src/model/likely.rs`.
 - Toasts and Messages log: `src/model/messages.rs`; code sentences: `src/model/code_text.rs`.
 - Keyboard navigation and command palette: `src/model/nav.rs`; UI in `src/ui/actions.rs` (`actions`, `keys`, `draw`).
@@ -109,7 +109,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - Planning and re-plan: `replan`, `finish_plan` (the settled-plan step that runs the auto-record, encoding-follow, normal-follow and new-set-note passes), `poll`, `poll_until_stale_drop`, `plan_wait`, `plan_behind`, `edit_busy`, `plan_marks`, `items_rev`, `view_key`, `pick_waits`, `plan_bar_text`, `makes_a_row`, `counts_toward_badge`.
 - Edits and undo: private `edit(label, FnOnce(&mut ProjectDoc))` (the one funnel for every sdc.toml change: one undo step, then re-plan), `undo`, `redo`, `undo_label`, `redo_label`, `remove_unmatched_keys`, `remove_preset_aliases`.
 - Recovery (crash and autosave): `recovery_snapshot`, `recovery_changed`, `apply_recovery`, `undo_crash_restore`, `crash_restore_on_top`; fields `recovery_key`, `crash_restore`, `held_recovery`, `recovery_unread`.
-- Export: `export_clicked`, `export_queued`, `export_press`, `export_summary`, `export_root`, `export_rel`, `export_key`, `export_folder_chosen`, `export_without_review`, `finish_export`, `export_finished_text`; the pending JSON finishers (`pending_json`, `pending_cs`, `pending_cm`, `pending_xpmf`, `pending_cs_skin`), the Also-export fields (`also_*`), `export_scope`, NIF export queue (`nif_export_queued`, `nif_export_due`, `nif_approvals`). Tests drive it through `run_export`.
+- Export: `export_clicked`, `export_queued`, `export_press`, `export_summary`, `export_root`, `export_rel`, `export_key`, `export_folder_chosen`, `export_without_review`, `finish_export`, `export_finished_text`; the pending JSON finishers (`pending_json`, `pending_cs`, `pending_cm`, `pending_xpmf`, `pending_cs_skin`, `pending_hair`), the Also-export fields (`also_*`), `export_scope`, NIF export queue (`nif_export_queued`, `nif_export_due`, `nif_approvals`). Tests drive it through `run_export`.
 - Status and notes: `status_line_counts`, `edit_docs`, `undo_note_left`.
 
 - `src/model/also.rs` - "Also export as" Vanilla and Complex Material ticks and runs (`[export]` in sdc.toml); `also_config`, `also_ticks`, `also_summary`, `also_runs`, `set_also_tick`, `is_pbr_set`.
@@ -131,6 +131,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/export_scope.rs` - export scope (Export set, group, N sets), `write_only`, untouched-file check, orphan reports; `ExportScope`, `export_scope`, `export_sets`, `export_group`.
 - `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `texture_encodings`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
 - `src/model/format_rule.rs` - the hard rule for grey maps (BC4 or R8) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.
+- `src/model/hair_json.rs` - the JSON beside a hair normal for PGPatcher, written from what is on disk; `sidecar_text`, `HairState`, `HairRow`, `PendingHair`.
 - `src/model/heatmap.rs` - error heatmap job off the UI thread; `HeatImage`, `HeatKey`, `HeatJob`, `heatmap_frame`, `heatmap_image`.
 - `src/model/helpers.rs` - helper panel edits writing `helper.*` selectors of `[files]` entries; `set_base`, `fill_slot`, `fill_channel`, `helper_tails`, `current_fills`.
 - `src/model/history.rs` - undo and redo over text snapshots of sdc.toml and sdc-project.toml; `History`, `Command`, `Snapshot`, `Follow`, `push`, `apply_auto`.
@@ -303,7 +304,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - Bulk, copy, rename: bulk_apply, bulk_plan, bulk_selection, bulk_sets, bulk_ui, rename, rename_outputs_scope, rename_scale, rename_slots, output_names, input_name_edit, backlog_b4_input_name, auto_accept, auto_flags, fast_replan, plan_progress, open_cancel, open_in_textures, model.
 - Archives: archives_view (Browse page on vfs fixtures), pack_dialog (Pack dialog and job), plus ui_proof/archives.rs.
 - Meshes and NIF: meshes_view, meshes_header, meshes_skin_preview, meshes_txst_preview, viewport3d, nif_edit (crafted BSA path must not escape the edit mod), heel_height, used_by_meshes, known_paths_txst, mo2_button, view_menu.
-- PGPatcher and shaders (JSON, CS, XPMF): pgp, pgp_drag, pgp_lock, json_errors, json_pending, match_mode_undo, alpha_prop, cm_json, complex_grass, cs_pbr, cs_pbr_ui, cs_skin_json, skin_card, coat_card, truepbr_cards, on_defaults, pbr_landscape, landscape_slots, fuzz_follow, xpmf_card, xpmf_json, detail_tails, generate_removed.
+- PGPatcher and shaders (JSON, CS, XPMF): pgp, pgp_drag, pgp_lock, json_errors, json_pending, match_mode_undo, alpha_prop, cm_json, complex_grass, cs_pbr, cs_pbr_ui, cs_skin_json, hair_json, skin_card, coat_card, truepbr_cards, on_defaults, pbr_landscape, landscape_slots, fuzz_follow, xpmf_card, xpmf_json, detail_tails, generate_removed.
 - Presets: presets_branches, presets_creator, presets_window, inspector_section, centre_tabs (Presets and JSON editor as tabs).
 - Problems, checks, text rules: problems, problems_accept, problems_notes, problems_rows, by_hand_rows, checks, checks_corpus (owner data), ack_offer, no_codes, vocabulary, labels, messages, shown_text, audit_gui_data, no_rnm_ui, tessalith.
 - Preview and rendering: render (shader compile on a real adapter, skips without), preview_model, preview_readout, overlay, view (zoom/pan state), heatmap_job, backlog_b4_preview.

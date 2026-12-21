@@ -918,6 +918,7 @@ impl PendingRemovals {
                 (JsonKind::ComplexMaterial, doc.cm_json_shas()),
                 (JsonKind::Xpmf, doc.xpmf_shas()),
                 (JsonKind::CsSkin, doc.cs_skin_shas()),
+                (JsonKind::Hair, doc.hair_shas()),
             ] {
                 // As each finisher reads them: a legacy relative record names no file (FS-C38).
                 let records = normalized_records(&records);

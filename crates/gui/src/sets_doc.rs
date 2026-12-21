@@ -232,6 +232,7 @@ pub enum HashTable {
     ComplexMaterial,
     Xpmf,
     CsSkin,
+    Hair,
 }
 
 impl HashTable {
@@ -244,6 +245,7 @@ impl HashTable {
             HashTable::ComplexMaterial => CM_SHA,
             HashTable::Xpmf => XPMF_SHA,
             HashTable::CsSkin => CS_SKIN_SHA,
+            HashTable::Hair => HAIR_SHA,
         }
     }
 }
@@ -426,7 +428,10 @@ const XPMF_SHA: &str = "xpmf_sha256";
 /// Advanced skin materials: `[project] cs_skin_sha256` (and the sidecar table), path under the export root → hash of
 /// the `.csskin.json` sdc last wrote there.
 const CS_SKIN_SHA: &str = "cs_skin_sha256";
-const HASH_KEYS: [&str; 7] = [
+/// Note PP: `[project] hair_json_sha256` (and the sidecar table), absolute path as written (`history::record_key`) →
+/// hash of the `<normal>.json` sdc last wrote there.
+const HAIR_SHA: &str = "hair_json_sha256";
+const HASH_KEYS: [&str; 8] = [
     COPY_SHA,
     LAST_SHA,
     PGP_SHA,
@@ -434,6 +439,7 @@ const HASH_KEYS: [&str; 7] = [
     CM_SHA,
     XPMF_SHA,
     CS_SKIN_SHA,
+    HAIR_SHA,
 ];
 /// Keys of a `[[sets]]` table that are not JSON settings.
 const RESERVED: [&str; 17] = [
@@ -1027,7 +1033,15 @@ impl SetsDoc {
             let v = Value::from(s);
             self.set_project(LAST_SHA, Some(v));
         }
-        for k in [PGP_SHA, CS_SHA, CM_SHA, COPY_SHA, XPMF_SHA, CS_SKIN_SHA] {
+        for k in [
+            PGP_SHA,
+            CS_SHA,
+            CM_SHA,
+            COPY_SHA,
+            XPMF_SHA,
+            CS_SKIN_SHA,
+            HAIR_SHA,
+        ] {
             if self.side.contains_key(k) {
                 let m = self.shas(k);
                 self.set_shas(k, &m);
@@ -1383,6 +1397,7 @@ impl SetsDoc {
         let copies = self.doc_shas(COPY_SHA);
         let xpmf = self.doc_shas(XPMF_SHA);
         let skin = self.doc_shas(CS_SKIN_SHA);
+        let hair = self.doc_shas(HAIR_SHA);
         let folder = self.export_folder();
         let review = self.export_without_review();
         let target = self.target_mod();
@@ -1398,6 +1413,7 @@ impl SetsDoc {
             (COPY_SHA, &copies),
             (XPMF_SHA, &xpmf),
             (CS_SKIN_SHA, &skin),
+            (HAIR_SHA, &hair),
         ] {
             if self.doc_shas(k) != *m {
                 self.set_shas(k, m);
@@ -1626,6 +1642,10 @@ impl SetsDoc {
 
     pub fn cs_skin_shas(&self) -> BTreeMap<String, String> {
         self.shas(CS_SKIN_SHA)
+    }
+
+    pub fn hair_shas(&self) -> BTreeMap<String, String> {
+        self.shas(HAIR_SHA)
     }
 
     pub fn copy_shas(&self) -> BTreeMap<String, String> {
