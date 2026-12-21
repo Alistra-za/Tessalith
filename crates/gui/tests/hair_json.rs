@@ -1227,6 +1227,50 @@ fn a_case_only_rename_clears_the_flag() {
     assert!(keys[0].ends_with("wigs/X_n.json"), "{keys:?}");
 }
 
+/// Two projects export one normal to one folder: `X_n.dds` as a packed one, then `x_n.dds` as an ordinary one with the same
+/// bytes. The manifest keeps both spellings. Catches the old one read as a packed normal found after Review.
+#[cfg(windows)]
+#[test]
+fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
+    let d = tempfile::tempdir().unwrap();
+    let project = |folder: &str, name: &str, st: &str| {
+        let root = d.path().join(folder).join("textures");
+        std::fs::create_dir_all(root.join("misc")).unwrap();
+        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
+            .save(root.join(format!("misc/{name}.png")))
+            .unwrap();
+        let toml = format!(
+            "[files.\"misc/{name}.png\"]\nsubtype = \"{st}\"\nformat = \"rgba8\"\nalpha.policy = \"data\"\nmips.levels = \"none\"\n"
+        );
+        open(d.path(), &root, &toml)
+    };
+    let mut m = project("one", "X_n", "hair_normal_flow");
+    export(&mut m);
+    let n = "textures/misc/x_n.dds";
+    check(&m, n, true, Some(PACKED));
+    // Deleted by hand; the manifest keeps its record.
+    for gone in ["X_n.json", "X_n.dds"] {
+        std::fs::remove_file(out(&m, "textures/misc").join(gone)).unwrap();
+    }
+    let mut m = project("two", "x_n", "normal");
+    export(&mut m);
+    let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
+    let e = read.unwrap();
+    let (old, new) = (&e["misc/X_n.dds"], &e["misc/x_n.dds"]);
+    let types = [old, new].map(|e| e.subtype());
+    assert_eq!(
+        types,
+        [Some(Subtype::HairNormalFlow), Some(Subtype::Normal)],
+        "guard"
+    );
+    assert!(old.output_sha256.is_some(), "guard");
+    assert_eq!(
+        old.output_sha256, new.output_sha256,
+        "guard: the same bytes"
+    );
+    assert_eq!(json_at(&m, n), None, "{}", notes(&m));
+}
+
 /// A PBR set of a project opened inside `textures` writes under `textures/pbr`, outside the manifest's folder.
 #[test]
 fn a_packed_normal_outside_the_manifest_folder_gets_its_json() {

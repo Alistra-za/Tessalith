@@ -254,16 +254,26 @@ impl PendingHair {
     }
 
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
-    /// left beside a set that has no flow any more.
+    /// left beside a set that has no flow any more. Not one that another record of the same file (a name that differs only
+    /// in case) calls another type with the same bytes: the hash cannot tell which of the two was written last.
+    // shortcut: two folders whose names only the fold joins count as one file; compare by `one_regular_file` when a
+    // packed normal there lacks its JSON.
     fn recorded_packed(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
         let known: HashSet<String> = self.rows.iter().map(|r| path_key(&r.normal)).collect();
+        let path = |e: &ManifestEntry| self.manifest_root.join(&e.output);
+        let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
         entries
             .values()
-            .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
-            .map(|e| self.manifest_root.join(&e.output).components().collect())
-            .filter(|p: &PathBuf| {
-                let key = path_key(p);
-                below(&self.root, p) && !known.contains(&key) && !self.left_out.contains(&key)
+            .filter(|e| packed(e))
+            .filter_map(|e| {
+                let p: PathBuf = path(e).components().collect();
+                let key = path_key(&p);
+                let looked_at =
+                    below(&self.root, &p) && !known.contains(&key) && !self.left_out.contains(&key);
+                let other = |o: &ManifestEntry| {
+                    o.output_sha256 == e.output_sha256 && !packed(o) && path_key(&path(o)) == key
+                };
+                (looked_at && !entries.values().any(other)).then_some(p)
             })
             .map(|normal| HairRow {
                 json: normal.with_extension("json"),
