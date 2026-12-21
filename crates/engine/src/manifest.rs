@@ -1039,8 +1039,8 @@ mod tests {
         }
     }
 
-    /// Notes PB2 and PO: versions 3.6 and 3.7 move no mark, so every sub-type stays on 3.5.0 and no output reads as an
-    /// older encode.
+    /// Notes PB2 and PO: versions 3.6 and 3.7 move no mark, so every sub-type stays on 3.5.0 and the version alone makes
+    /// no output an older encode. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is one.
     #[test]
     fn every_subtype_is_marked_3_5_0() {
         for st in Subtype::ALL {

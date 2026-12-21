@@ -2859,11 +2859,13 @@ fn ev_property_rdo_reencodes_only_rdo_outputs() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
+    // The RDO ID of the released 3.6.0: moving `RDO_ENCODE_ID` back to it fails this test (Note PO).
+    const RDO_3_6: &str = "lz4n-u64k-r64k-s2048-t5";
     let mark_old_rdo = |name: &str| {
         let mut records = read();
         for record in &mut records {
             if record["output"] == name {
-                record["rdo"] = "older-rdo".into();
+                record["rdo"] = RDO_3_6.into();
             }
         }
         let lines: Vec<_> = records.iter().map(Value::to_string).collect();
@@ -2871,6 +2873,14 @@ fn ev_property_rdo_reencodes_only_rdo_outputs() {
     };
     let initial = read();
     mark_old_rdo("textures/a/a.dds");
+    let o = fx.convert(&args);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    assert_eq!(counts(&o), (0, 2));
+    assert_eq!(
+        coded(&o, "OUT-KEPT-OLDER-ENCODE").len(),
+        1,
+        "the 3.6 RDO output is kept as an older encode"
+    );
     older_encode(&fx, &["b.dds"]);
     let scoped = with(&args, &["--ev", "--property", "rdo"]);
     let o = fx.convert(&scoped);
