@@ -4326,7 +4326,7 @@ impl AppModel {
         self.pending_cm = cm_json::prepare(self);
         self.pending_xpmf = xpmf_json::prepare(self);
         self.pending_cs_skin = cs_skin_json::prepare(self);
-        self.pending_hair = hair_json::prepare(self);
+        self.pending_hair = hair_json::prepare(self, true);
         // R4: the ticks are for this export only.
         self.review.take();
         self.invalidate_currency();

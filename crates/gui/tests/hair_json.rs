@@ -1319,6 +1319,23 @@ fn a_partial_review_promises_only_what_it_writes() {
     assert!(listed.is_empty(), "{listed:?}");
 }
 
+/// Review asks again each second. Catches the outputs of the whole project keyed for it, which only an export's look at
+/// the manifest needs, with a hair normal in the project and without one.
+#[test]
+fn review_keys_no_outputs_of_the_whole_project() {
+    use sdc_gui::model::item_scans;
+    for flow in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("hair"), "x", flow);
+        let m = open(d.path(), &root, &entries("hair/", "x", flow));
+        let before = item_scans();
+        let listed = lines(&m).len();
+        assert_eq!(item_scans() - before, 0, "Review, flow {flow}");
+        assert_eq!(listed, usize::from(flow));
+    }
+}
+
 /// Two normals of one hair set share its flow map: three files, each read once.
 #[test]
 fn a_shared_flow_is_hashed_once() {

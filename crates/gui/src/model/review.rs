@@ -1257,7 +1257,7 @@ impl AppModel {
             cm: cm_json::prepare(self),
             xpmf: xpmf_json::prepare(self),
             skin: cs_skin_json::prepare(self),
-            hair: hair_json::prepare(self),
+            hair: hair_json::prepare(self, false),
         });
         let approvals = self.review_approvals();
         let mut lines = vec![];

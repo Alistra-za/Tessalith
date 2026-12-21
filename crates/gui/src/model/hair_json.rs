@@ -6,7 +6,7 @@ use super::helpers::is_hair;
 use super::history::{normalized_records, one_regular_file, record_for, under_root};
 use super::sets::{slot_kind, views, SlotKind};
 use super::xpmf_json::data_rel;
-use super::AppModel;
+use super::{AppModel, TextureItem};
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
 use engine::policy::ResolvedJob;
@@ -44,6 +44,8 @@ pub fn sidecar_text(s: &HairState) -> String {
 pub struct HairRow {
     json: PathBuf,
     normal: PathBuf,
+    /// The key of the texture whose output has `normal`'s name, up to its case.
+    writer: Option<String>,
     /// No texture of the project writes `normal` (a recorded JSON of an earlier export).
     gone: bool,
     /// The separate flow's output and its game path, or why it has none.
@@ -66,11 +68,11 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
     if shas.is_empty() {
         return rows;
     }
-    let writers: HashMap<String, &PathBuf> = m
+    let writers: HashMap<String, (&String, &PathBuf)> = m
         .items
         .iter()
-        .filter_map(|i| Some(&i.job.as_ref()?.output))
-        .map(|o| (path_key(o), o))
+        .filter_map(|i| Some((&i.key, &i.job.as_ref()?.output)))
+        .map(|(k, o)| (path_key(o), (k, o)))
         .collect();
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
@@ -84,7 +86,8 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
         rows.push(HairRow {
             gone: writer.is_none(),
             json,
-            normal: writer.map_or(normal, |o| o.to_path_buf()),
+            normal: writer.map_or(normal, |(_, o)| o.to_path_buf()),
+            writer: writer.map(|(k, _)| k.to_string()),
             flow: None,
             expected: true,
         });
@@ -136,6 +139,7 @@ fn set_rows(
                     || (takes_flow(j.profile.subtype) && matches!(flow, Some((_, Ok(_))))),
                 json,
                 normal: j.output.clone(),
+                writer: Some(key.clone()),
                 gone: false,
                 flow,
             });
@@ -183,8 +187,8 @@ pub struct PendingHair {
     /// The folder of the run's manifest: below `root` for a project opened inside `textures`.
     manifest_root: PathBuf,
     rows: Vec<HairRow>,
-    /// `path_key` of the outputs whose JSON stays as it is: those of textures outside the run, and those planned as
-    /// another type than a normal, where the JSON is another kind's (a complex material's).
+    /// `path_key` of the outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds
+    /// in the manifest have no texture to ask.
     left_out: HashSet<String>,
     /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
     partial: bool,
@@ -206,25 +210,30 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
     r
 }
 
-/// `None` when the export can neither write nor meet a hair normal's JSON.
-pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
+/// `None` when the export can neither write nor meet a hair normal's JSON, and for Review (`for_export` false), which asks
+/// each second, when it has none to list.
+pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     let opened = m.root.as_ref()?;
     m.sets_doc.as_ref()?;
     let plan = plan(m);
     // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
-    if plan.is_empty() && m.target != Target::Cs {
+    if plan.is_empty() && !(for_export && m.target == Target::Cs) {
         return None;
     }
     let all = !m.leaves_sets_out();
-    let left_out: HashSet<String> = m
-        .items
-        .iter()
-        .filter_map(|i| Some((i, i.job.as_ref()?)))
-        .filter(|(i, j)| {
-            slot_kind(j.profile.subtype) != Some(SlotKind::Normal) || !(all || m.item_in_run(i))
-        })
-        .map(|(_, j)| path_key(&j.output))
-        .collect();
+    // A texture outside the run, or one planned as another type than a normal, where the JSON is another kind's (a complex
+    // material's).
+    let leaves_json = |i: &TextureItem, j: &ResolvedJob| {
+        slot_kind(j.profile.subtype) != Some(SlotKind::Normal) || !(all || m.item_in_run(i))
+    };
+    let mut left_out = HashSet::new();
+    if for_export {
+        #[cfg(feature = "test-hooks")]
+        super::count_item_scans(m.items.len());
+        let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
+        let kept = jobs.filter(|(i, j)| leaves_json(i, j));
+        left_out.extend(kept.map(|(_, j)| path_key(&j.output)));
+    }
     let root = m.output_root();
     let partial = !m.reports_orphans();
     let shas = normalized_records(&m.sets_doc.as_ref()?.hair_shas());
@@ -238,7 +247,10 @@ pub(super) fn prepare(m: &AppModel) -> Option<PendingHair> {
     Some(PendingHair {
         manifest_root: engine::discover::effective_output_root(opened, &root),
         rows: rows
-            .filter(|r| !left_out.contains(&path_key(&r.normal)))
+            .filter(|r| {
+                let writer = r.writer.as_deref().and_then(|k| m.item(k));
+                !writer.is_some_and(|i| i.job.as_ref().is_some_and(|j| leaves_json(i, j)))
+            })
             .collect(),
         left_out,
         partial,
@@ -278,6 +290,7 @@ impl PendingHair {
             .map(|normal| HairRow {
                 json: normal.with_extension("json"),
                 normal,
+                writer: None,
                 gone: true,
                 flow: None,
                 expected: false,
