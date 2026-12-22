@@ -1235,24 +1235,65 @@ fn a_packed_hair_normal_is_checked_as_its_source() {
     assert_eq!(codes(&inward, BY_HAND), []);
 }
 
-/// Note PQ5: a landed plain normal retyped to hair in the panel loses its green checks once the plan lands. The checks
-/// are worked out only when a full plan lands (`plans_applied`), so the fast re-plan has no case of its own.
+/// Note PQ5: the checks are worked out when a full plan lands, so the fast re-plan of a retype to hand-picked hair still
+/// holds the normal's green results. None of them may show or offer its fix on hair: Treat as OpenGL would flip hair's
+/// green. After the full plan they are gone for good.
 #[test]
-fn a_normal_retyped_to_hair_loses_its_green_checks() {
+fn a_retype_to_hair_offers_no_green_fix_from_the_fast_re_plan_on() {
+    use sdc_gui::worker::WorkerMsg;
     let d = tempfile::tempdir().unwrap();
-    ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 0]))
-        .save(d.path().join("x_n.png"))
-        .unwrap();
+    // Slopes of the height sin(x / 4) * sin(y / 4), with green the wrong way round, and the blue pointing inward.
+    ImageBuffer::from_fn(64, 64, |x, y| {
+        let (x, y) = (f64::from(x) / 4.0, f64::from(y) / 4.0);
+        let (p, q) = (x.cos() * y.sin() * 0.5, x.sin() * y.cos() * 0.5);
+        let l = (p * p + q * q + 1.0).sqrt();
+        let [r, g, _] = [-p / l, q / l, 1.0 / l].map(|v| ((v * 0.5 + 0.5) * 255.0).round() as u8);
+        Rgba([r, g, 0, 255])
+    })
+    .save(d.path().join("x_n.png"))
+    .unwrap();
     let mut m = support::flat_fixture(d.path(), &["x.png"], "");
-    let codes = |m: &AppModel| -> Vec<Code> {
-        m.check_warnings("x_n.png").iter().map(|w| w.code).collect()
+    let green = |m: &AppModel| -> (Vec<Code>, bool) {
+        let ws = m.item_messages("x_n.png");
+        let codes = ws
+            .iter()
+            .map(|w| w.code)
+            .filter(|c| check_of(*c).is_some())
+            .collect();
+        let fix = Some(bottom::Fix::TreatAsOpenGl("x_n.png".into()));
+        (codes, bottom::problems(m).iter().any(|p| p.fix == fix))
     };
-    assert_eq!(codes(&m), [Code::ChkZSign], "premise: a plain normal");
+    assert_eq!(
+        green(&m),
+        (vec![Code::ChkZSign, Code::ChkGreenGuess], true),
+        "premise: a plain normal"
+    );
+    m.hold_plan_results = true;
     m.set_field("x_n.png", "subtype", json!("hair_normal_flow"));
-    support::idle(&mut m);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while m.plan_wait() {
+        assert!(std::time::Instant::now() < end, "no partial plan");
+        m.poll();
+        for x in m.take_held() {
+            if matches!(x, WorkerMsg::Partial { .. }) {
+                m.handle_held(x);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    m.poll();
     let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
-    assert_eq!(job.profile.subtype, Subtype::HairNormalFlow);
-    assert_eq!(codes(&m), []);
+    assert_eq!(
+        job.profile.subtype,
+        Subtype::HairNormalFlow,
+        "the partial landed"
+    );
+    assert_eq!(green(&m), (vec![], false), "after the fast re-plan");
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    support::idle(&mut m);
+    assert_eq!(green(&m), (vec![], false), "after the full plan");
 }
 
 /// The source normal's analysis belongs to the file it was read from. A file dated before 1970 has no stamp and is never

@@ -19,7 +19,8 @@ pub enum RdoClass {
     Bc7ColourAlpha,
     /// BC7 maps scored by colour PSNR: `rmaos` and the other packed or generic data (Note NS).
     Bc7Data,
-    /// Every BC7 normal sub-type, scored by pooled angle (Note NS).
+    /// Every BC7 single-vector normal sub-type, scored by pooled angle (Note NS); a dual-vector normal is unmeasured
+    /// (Note PQ3).
     Bc7Normal,
     Bc1Colour,
     Bc3ColourAlpha,
@@ -730,8 +731,8 @@ mod tests {
         }
     }
 
-    /// Note NS: every BC7 data sub-type takes the PSNR row and every BC7 normal the angle row; Light and Balanced are
-    /// the shipped bits for both.
+    /// Note NS: every BC7 data sub-type takes the PSNR row and every BC7 single-vector normal the angle row; Light and
+    /// Balanced are the shipped bits for both.
     #[test]
     fn bc7_data_and_normal_take_their_own_lambdas() {
         let mut p = profile(Subtype::Diffuse);

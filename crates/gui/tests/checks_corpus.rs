@@ -54,7 +54,15 @@ fn checks_counts_on_textures_10k() {
     let (mut normals, mut vanilla_n) = (0usize, 0usize);
     let (mut curl_ratio, mut steep) = (vec![], vec![]);
     for job in &plan.jobs {
-        let Some(a) = c.analysis(job) else { continue };
+        // As `items.rs` reads it: a normal with a packed flow is checked by its own file's analysis (Note PP), and its
+        // sub-type keeps it out of the normal statistics below.
+        let packed = job.fill.as_ref().is_some_and(|f| f.two_channel());
+        let a = if packed {
+            job.source.and_then(|s| c.analysis_of(&job.input, s))
+        } else {
+            c.analysis(job)
+        };
+        let Some(a) = a else { continue };
         let Some(s) = &a.checks else { continue };
         let st = job.profile.subtype;
         // The green check's population (Note PQ5): no dual-vector normal.

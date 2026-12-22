@@ -5,7 +5,7 @@ use engine::config::Format;
 use engine::image::Rgba32F;
 use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
-use sdc_gui::model::preview::{EncodedState, PreviewOut};
+use sdc_gui::model::preview::{EncodedState, PreviewOut, SourceState};
 use sdc_gui::model::readout::*;
 use sdc_gui::model::view::*;
 use sdc_gui::model::AppModel;
@@ -247,43 +247,89 @@ fn the_model_reads_the_texel_at_the_shown_mip_from_the_result() {
     assert_eq!((r.source, r.encoded), (None, None));
 }
 
-/// Note PQ5: the expanded texture's type decides the normal readout; a hair map's blue is flow X, not Z.
+/// `x_n.png` as RGBA (hand-picked hair needs four channels): a flat normal with its flow pointing left, so a hair
+/// read as one normal points into the surface. `hair` types it `hair_normal_flow`; it is expanded, Live encode off.
+fn rgba_normal(dir: &std::path::Path, hair: bool) -> AppModel {
+    image::ImageBuffer::from_fn(8, 8, |_, _| image::Rgba([128u8, 128, 0, 128]))
+        .save(dir.join("x_n.png"))
+        .unwrap();
+    let toml = if hair {
+        "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n"
+    } else {
+        ""
+    };
+    let mut m = support::flat_fixture(dir, &["x.png"], toml);
+    assert!(!m.preview.live);
+    is_ready_as(&m, hair);
+    m.expand("x_n.png");
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    m
+}
+
+fn is_ready_as(m: &AppModel, hair: bool) {
+    let i = m.item("x_n.png").unwrap();
+    let st = i.job.as_ref().unwrap().profile.subtype;
+    assert_eq!(
+        st == engine::config::Subtype::HairNormalFlow,
+        hair,
+        "{st:?}"
+    );
+    assert!(
+        !matches!(i.status, sdc_gui::model::items::ItemStatus::Error(_)),
+        "{:?}",
+        i.warnings
+    );
+}
+
+fn retype(m: &mut AppModel, hair: bool) {
+    let st = if hair { "hair_normal_flow" } else { "normal" };
+    m.set_field("x_n.png", "subtype", serde_json::json!(st));
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    is_ready_as(m, hair);
+}
+
+fn normal_line(m: &AppModel) -> bool {
+    m.preview_texel(0, (0, 0)).normal.is_some()
+}
+
+/// Note PQ5: the result on show decides the normal readout, so a stale one keeps the mode it was made in after a retype
+/// either way: a hair result's blue is flow X, not Z.
 #[test]
-fn a_hair_normal_gets_no_normal_readout() {
-    for (toml, hair) in [
-        ("", false),
-        (
-            "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n",
-            true,
-        ),
-    ] {
+fn a_stale_preview_keeps_the_readout_of_the_type_it_was_made_as() {
+    // Per direction (made as hair, then as a normal): the normal line fresh, then stale after the retype.
+    let read = |hair: bool| {
         let d = tempfile::tempdir().unwrap();
-        let mut m = support::flat_fixture(d.path(), &["x.png", "x_n.png"], toml);
-        let st = m
-            .item("x_n.png")
-            .unwrap()
-            .job
-            .as_ref()
-            .unwrap()
-            .profile
-            .subtype;
-        assert_eq!(
-            st == engine::config::Subtype::HairNormalFlow,
-            hair,
-            "{st:?}"
+        let mut m = rgba_normal(d.path(), hair);
+        m.encode_now();
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        assert!(matches!(m.preview.encoded, EncodedState::Done(_)), "{hair}");
+        let fresh = normal_line(&m);
+        retype(&mut m, !hair);
+        assert!(
+            matches!(m.preview.encoded, EncodedState::Stale(_)),
+            "{hair}"
         );
-        let px = vec![[0.5, 0.75, 0.25, 0.6]];
-        let o = out(
-            0,
-            vec![(1, 1)],
-            vec![img(1, 1, px.clone())],
-            vec![px],
-            Format::Bc7,
-        );
-        m.preview.encoded = EncodedState::Done(Arc::new(o));
-        m.expanded = Some("x_n.png".into());
-        assert_eq!(m.preview_texel(0, (0, 0)).normal.is_some(), !hair, "{st:?}");
-    }
+        (fresh, normal_line(&m))
+    };
+    assert_eq!([read(true), read(false)], [(false, false), (true, true)]);
+}
+
+/// Note PQ5: before any encode, the source read on show decides: until the source is read again under the new type,
+/// the readout keeps the type it was read for.
+#[test]
+fn a_source_read_keeps_the_readout_of_the_type_it_was_read_as() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rgba_normal(d.path(), true);
+    assert!(matches!(m.preview.source, SourceState::Ready(_)));
+    assert!(m.preview.encoded.shown().is_none());
+    assert!(!normal_line(&m));
+    retype(&mut m, false);
+    assert!(!normal_line(&m), "the hair read is still on show");
+    let t0 = std::time::Instant::now();
+    m.tick(t0);
+    m.tick(t0 + sdc_gui::model::preview::DEBOUNCE + std::time::Duration::from_millis(1));
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    assert!(normal_line(&m), "read again as a normal");
 }
 
 #[test]

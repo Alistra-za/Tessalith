@@ -266,7 +266,7 @@ The green-direction test is weak on straight ridges: look at the map. A **Hair n
 
 ### Low detail
 
-With **Low detail** on, Export measures each texture it writes and writes it at its planned size; a texture that adds little detail gets the warning in Problems. Nothing is asked and nothing is held back. To write it at half size, set the texture's **Resize** (Size group) to *Half* ([`resize`](Project-Config-Fields.md#format-and-size)). Only textures that *Half* would shrink, with no resize set yet, are measured. <!-- D:FM29 -->
+With **Low detail** on, Export measures each texture it writes and writes it at its planned size; a texture that adds little detail gets the warning in Problems. Nothing is asked and nothing is held back. To write it at half size, set the texture's **Resize** (Size group) to *Half* ([`resize`](Project-Config-Fields.md#format-and-size)). Only textures that *Half* would shrink, with no resize set yet, are measured. <!-- D:FM29 --> A `hair_normal_flow` is never measured. <!-- D:PQ3 -->
 
 ## Height maps
 

@@ -99,6 +99,12 @@ fn packs_flow(job: &ResolvedJob) -> bool {
     super::helpers::packed_flow(job).is_some()
 }
 
+/// Note PQ5: whether the green checks read `job`. A dual-vector normal's blue is not Z; a normal with a packed flow is
+/// judged by its source normal's stats.
+fn green_checked(job: &ResolvedJob) -> bool {
+    job.profile.subtype.normal_group() == Some(NormalGroup::Single) || packs_flow(job)
+}
+
 /// Checks 4 and 5 of one texture, from its cached stats: `a` is of the job's image, or of the source normal's where
 /// [`packs_flow`]. Empty without stats.
 pub fn texture_checks(
@@ -112,8 +118,7 @@ pub fn texture_checks(
     };
     let st = job.profile.subtype;
     let mut out = vec![];
-    // Note PQ5: a dual-vector normal's blue is not Z; a packed one is judged by its source normal's stats.
-    if on.green && (st.normal_group() == Some(NormalGroup::Single) || packs_flow(job)) {
+    if on.green && green_checked(job) {
         // Review E10: Rebuild Z (`reconstruct_z`) writes a blue that points out of the surface, so the check is done.
         if st != Subtype::Msn
             && !s.two_channel
@@ -264,10 +269,18 @@ fn filled(slots: &std::collections::BTreeMap<SlotKind, SlotFill>, k: SlotKind) -
 impl AppModel {
     /// The check results of item `item_key`, Info included.
     pub fn check_warnings(&self, item_key: &str) -> &[Warning] {
-        self.check_state
-            .items
-            .get(item_key)
-            .map_or(&[], Vec::as_slice)
+        let found = (self.check_state.items.get(item_key)).map_or(&[][..], Vec::as_slice);
+        // Note PQ5: results wait for the full plan, but a fast re-plan's retype to a type the green checks skip must not
+        // keep offering their fixes (Treat as OpenGL would flip hair's green). A list with a green result is a normal's,
+        // which has no other check result, so the whole list goes.
+        let stale = found.iter().any(|w| check_of(w.code) == Some(Check::Green))
+            && (self.item(item_key).and_then(|i| i.job.as_ref()))
+                .is_some_and(|j| !green_checked(j));
+        if stale {
+            &[]
+        } else {
+            found
+        }
     }
 
     /// The set-level check results of engine set `set_key` (CHK-PARALLAX-SCALE).

@@ -125,6 +125,9 @@ pub struct PreviewModel {
     profile_sig: Option<String>,
     /// The stamp of the DDS input the preview was made from; a plan that finds another one reads the file again.
     dds_stamp: Option<SourceStamp>,
+    /// Note PQ5: whether the source read in flight, and the one on show, were asked for a single-vector normal.
+    source_normal_asked: bool,
+    source_normal: bool,
     /// The error heatmap job and the heatmap on show (dropped with the texture).
     pub(crate) heat: crate::model::heatmap::HeatJob,
 }
@@ -148,8 +151,21 @@ impl PreviewModel {
             next_token: 0,
             profile_sig: None,
             dds_stamp: None,
+            source_normal_asked: false,
+            source_normal: false,
             heat: Default::default(),
         }
+    }
+
+    /// Note PQ5: whether the readout reads what is on show as a single-vector normal. A job's encode says so by its
+    /// normal lengths (none for any other type), a source read by the type it was asked for, so a stale one keeps the
+    /// mode it was made in. `None` for a DDS input, which has no encode of its own.
+    pub(crate) fn shows_single_normal(&self) -> Option<bool> {
+        self.profile_sig.as_ref()?;
+        Some(match self.encoded.shown() {
+            Some(o) => !o.result.normal_len.is_empty(),
+            None => self.source_normal,
+        })
     }
 
     fn refresh_notice(&mut self) {
@@ -844,6 +860,8 @@ impl AppModel {
         self.preview.cancel_source();
         let (token, cancel) = self.preview.fresh_token();
         self.preview.inflight_source = Some((token, cancel.clone()));
+        self.preview.source_normal_asked =
+            job.profile.subtype.normal_group() == Some(engine::config::NormalGroup::Single);
         let max = cube_cross::source_cap(&job, max);
         spawn_source(
             self.tx.clone(),
@@ -894,6 +912,7 @@ impl AppModel {
         self.preview.inflight_source = None;
         if let Ok(s) = &result {
             self.note_gpu_limit(&s.dims, s.first_level);
+            self.preview.source_normal = self.preview.source_normal_asked;
         }
         self.preview.source = match result {
             Ok(s) => SourceState::Ready(s),

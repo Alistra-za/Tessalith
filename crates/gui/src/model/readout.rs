@@ -242,10 +242,12 @@ impl AppModel {
             .as_deref()
             .and_then(|k| self.item(k))
             .and_then(|i| i.job.as_ref());
-        // Note PQ5: a dual-vector normal's blue is not Z.
-        let normal = job
-            .filter(|j| j.profile.subtype.normal_group() == Some(NormalGroup::Single))
-            .map(|_| matches!(format, Some(Format::Bc5 | Format::Rg8)));
+        // Note PQ5: a dual-vector normal's blue is not Z; what is on show decides, as a stale result can be of another
+        // type than the landed job.
+        let single = self.preview.shows_single_normal().unwrap_or_else(|| {
+            job.is_some_and(|j| j.profile.subtype.normal_group() == Some(NormalGroup::Single))
+        });
+        let normal = single.then_some(matches!(format, Some(Format::Bc5 | Format::Rg8)));
         // The mode of the response read: the result on show (its source side included), else the source read.
         let display = match (shown, &self.preview.source) {
             (Some(o), _) => o.result.display,
