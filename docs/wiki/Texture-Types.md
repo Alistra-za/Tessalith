@@ -262,7 +262,7 @@ Three checks read the numbers Tessalith already measures while it plans, and war
 | **Green direction** | A normal that curls like OpenGL when read as DirectX (an Info hint; it never flips by itself, and **Treat as OpenGL (flip green)** is one undo step). A blue channel that points the wrong way. | `CHK-GREEN-GUESS`, `CHK-Z-SIGN` |
 | **Parallax** | A height map or complex `_m` alpha that uses too little range, clips, is mostly white, or is steep enough to tear. Landscape sets whose `displacementScale` differs by more than 2×. | `CHK-PARALLAX`, `CHK-PARALLAX-SCALE` |
 
-The green-direction test is weak on straight ridges: look at the map.
+The green-direction test is weak on straight ridges: look at the map. A **Hair normal + flow** you picked by hand gets no green-direction check, because its blue is the flow. One packed from a `_flow` is checked as its own `_n`. <!-- D:PQ5 -->
 
 ### Low detail
 

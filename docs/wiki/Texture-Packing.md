@@ -57,7 +57,7 @@ One `foo_n.dds` can hold a hair normal in red and green and its flow in blue and
 1. Open a `cs` project with `foo_n.png` and `foo_flow.png` in one set. The set's shader must be **Hair**; the `_flow` usually [picks it](Set-Shaders.md#how-the-shader-is-picked).
 2. Select the `_flow`, tick **Helper** and pick the role **Hair flow**. It reads "fills N blue + alpha", and the `_n`'s **Texture type** reads **Hair normal + flow**.
 3. Export from the GUI. You get `foo_n.dds` and `foo_n.json`, and the `_flow` gets no DDS of its own. <!-- D:PP1 -->
-4. Delete the `foo_flow.dds` of an earlier export. Tessalith leaves it, and a PGPatcher without the PR finds it by name.
+4. Delete the `foo_flow.dds` of an earlier export. Tessalith leaves it, and PGPatcher finds it by name when it doesn't have the PR or can't apply the JSON's marker.
 5. Install both files and run PGPatcher again.
 
 To go back, untick **Helper** on the `_flow` and export. Install the normal, its JSON and the new `foo_flow.dds`, then run PGPatcher again.
@@ -75,7 +75,7 @@ It describes the `foo_n.dds` on disk after the export, also when you cancelled o
 | Ordinary, without a flow, where Tessalith wrote a JSON before | `{"normal_flow": false}` |
 
 - **Tessalith must have exported the DDS files, and nothing may have changed them since.** A normal it didn't write gets no JSON. A `foo_flow.dds` you kept or replaced isn't named: the normal is then treated as one without a flow.
-- **`flow_map` replaces the mesh's slot 7 texture** and turns on Back Lighting, so hair with a back light map there loses it.
+- **Both keys change slot 7 and Back Lighting.** `flow_map` replaces the mesh's slot 7 texture and turns on Back Lighting, so hair with a back light map there loses it. `normal_flow: true` takes a `_flow` map out of slot 7 and turns Back Lighting off. A mesh whose author already marked it gets no flow map at all. If PGPatcher can't apply `normal_flow`, it uses `flow_map` and the `_flow` name match instead. <!-- D:PP11 -->
 - **The flow's path must be plain ASCII.** Otherwise the JSON doesn't name it, and **Export details** says so.
 - **You removed the flow?** Delete the old `foo_flow.dds` too: with `false`, PGPatcher still matches it by name. <!-- D:PP11 -->
 - **You moved or renamed the export folder?** Delete the old `foo_n.json` before you export without the flow. Tessalith recorded the file under the old folder, so it leaves the JSON as it is and `true` can stay beside an ordinary normal. <!-- D:PP10 -->

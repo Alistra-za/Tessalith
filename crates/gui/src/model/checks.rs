@@ -8,7 +8,7 @@ use crate::settings::ChecksSettings;
 use engine::analyse::{Analysis, ChannelStats};
 use engine::checks::{BandCounts, CheckStats};
 use engine::codes::{Code, Warning};
-use engine::config::{Category, Subtype};
+use engine::config::{NormalGroup, Subtype};
 use engine::policy::ResolvedJob;
 use engine::presets::AlphaContent;
 use engine::shader::Shader;
@@ -112,7 +112,8 @@ pub fn texture_checks(
     };
     let st = job.profile.subtype;
     let mut out = vec![];
-    if on.green && (st.category() == Category::Normal || packs_flow(job)) {
+    // Note PQ5: a dual-vector normal's blue is not Z; a packed one is judged by its source normal's stats.
+    if on.green && (st.normal_group() == Some(NormalGroup::Single) || packs_flow(job)) {
         // Review E10: Rebuild Z (`reconstruct_z`) writes a blue that points out of the surface, so the check is done.
         if st != Subtype::Msn
             && !s.two_channel

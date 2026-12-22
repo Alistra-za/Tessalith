@@ -1218,6 +1218,21 @@ fn the_type_sits_right_after_normal() {
     assert_eq!(*heading, "Normal maps");
     let at = types.iter().position(|s| *s == Subtype::Normal).unwrap();
     assert_eq!(types[at + 1], Subtype::HairNormalFlow);
+    // Note PQ5: one entry, in the Normal class it now belongs to, while `Subtype::ALL` keeps it last.
+    let all = subtype_groups(|_| true);
+    let normal = all.iter().find(|g| g.0 == "Normal maps").unwrap();
+    assert_eq!(
+        normal.1,
+        [
+            Subtype::Normal,
+            Subtype::HairNormalFlow,
+            Subtype::LandscapeNormal,
+            Subtype::Msn,
+            Subtype::DetailNormal
+        ]
+    );
+    let hair = all.iter().flat_map(|g| &g.1);
+    assert_eq!(hair.filter(|s| **s == Subtype::HairNormalFlow).count(), 1);
     let preset_row = sdc_gui::model::presets::group_of(Subtype::HairNormalFlow);
     assert_eq!(preset_row, "Normal");
 }

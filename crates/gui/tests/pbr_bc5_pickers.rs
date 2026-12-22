@@ -408,19 +408,28 @@ fn a_two_channel_pick_waits_after_a_failed_plan() {
 }
 
 /// A document that already says `pbr_normal` over a landed plain `normal`: the base that type would have is not judged
-/// yet, so one texture takes no two-channel format until the plan lands. Other formats are written as before.
+/// yet, so one texture takes no two-channel format until the plan lands. Other formats are written as before. A landed
+/// `hair_normal_flow` is a normal too (Note PQ5).
 #[test]
 fn a_two_channel_write_waits_for_the_plan_of_a_new_type() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = with_fields(d.path(), &[("mips.normal_base", "keep")]);
-    m.hold_plan_results = true;
-    m.set_field(N, "subtype", json!("pbr_normal"));
-    assert!(m.plan_wait());
-    m.set_format(N, Format::Rg8, ColorTag::Unorm);
-    m.set_field(N, "format", json!("bc5"));
-    assert_eq!(file(&m, N, "format"), None);
-    m.set_format(N, Format::Bc7, ColorTag::Unorm);
-    assert_eq!(file(&m, N, "format"), Some(json!("bc7")));
+    for landed in [Subtype::Normal, Subtype::HairNormalFlow] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = with_fields(d.path(), &[("mips.normal_base", "keep")]);
+        if landed != Subtype::Normal {
+            m.set_field(N, "subtype", json!(landed));
+            idle_long(&mut m);
+        }
+        let st = m.item(N).unwrap().job.as_ref().unwrap().profile.subtype;
+        assert_eq!(st, landed, "premise");
+        m.hold_plan_results = true;
+        m.set_field(N, "subtype", json!("pbr_normal"));
+        assert!(m.plan_wait());
+        m.set_format(N, Format::Rg8, ColorTag::Unorm);
+        m.set_field(N, "format", json!("bc5"));
+        assert_eq!(file(&m, N, "format"), None, "{landed:?}");
+        m.set_format(N, Format::Bc7, ColorTag::Unorm);
+        assert_eq!(file(&m, N, "format"), Some(json!("bc7")), "{landed:?}");
+    }
 }
 
 /// Note NZ2: an alpha that a swizzle fills from red is written, so the uncompressed pick is the format that keeps it.

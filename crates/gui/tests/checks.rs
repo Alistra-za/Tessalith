@@ -141,6 +141,27 @@ fn green_guess_is_info_and_only_when_the_file_does_not_flip() {
     assert!(guess(&j, &a).is_empty());
 }
 
+/// Note PQ5: hair's blue is flow X and its RG may hold any slopes, so the stats that raise both green checks on a
+/// plain normal raise neither on a hand-picked `hair_normal_flow`.
+#[test]
+fn neither_green_check_reads_a_hand_picked_hair_map() {
+    let d = tempfile::tempdir().unwrap();
+    let (j, mut a) = planned(d.path(), "wall_n.png", rgb(8, 8, |_, _| [128, 128, 0]));
+    a.checks.as_mut().unwrap().curl = Some(Curl {
+        as_stored: 1.0,
+        flipped: 0.1,
+    });
+    let codes = |st: Subtype| -> Vec<Code> {
+        let j = as_subtype(j.clone(), st);
+        let ws = texture_checks(&j, &a, HeightNeutral::Half, &all_on());
+        ws.iter().map(|w| w.code).collect()
+    };
+    assert_eq!(
+        (codes(Subtype::Normal), codes(Subtype::HairNormalFlow)),
+        (vec![Code::ChkZSign, Code::ChkGreenGuess], vec![])
+    );
+}
+
 fn parallax(ws: &[Warning]) -> Vec<String> {
     ws.iter()
         .filter(|w| w.code == Code::ChkParallax)
@@ -1209,7 +1230,29 @@ fn a_packed_hair_normal_is_checked_as_its_source() {
         assert!(codes(&bumps, &format!("{flow}{FLIP}")).is_empty());
         assert!(codes(&|_, _| [128, 128, 255], flow).is_empty(), "{flow}");
     }
-    assert!(codes(&inward, BY_HAND).is_empty());
+    // Note PQ5: a hand-picked hair map is a dual-vector normal. Its plan measures no curl, so the green guess is
+    // pinned on stats in `neither_green_check_reads_a_hand_picked_hair_map`.
+    assert_eq!(codes(&inward, BY_HAND), []);
+}
+
+/// Note PQ5: a landed plain normal retyped to hair in the panel loses its green checks once the plan lands. The checks
+/// are worked out only when a full plan lands (`plans_applied`), so the fast re-plan has no case of its own.
+#[test]
+fn a_normal_retyped_to_hair_loses_its_green_checks() {
+    let d = tempfile::tempdir().unwrap();
+    ImageBuffer::from_fn(64, 64, |_, _| Rgb([128u8, 128, 0]))
+        .save(d.path().join("x_n.png"))
+        .unwrap();
+    let mut m = support::flat_fixture(d.path(), &["x.png"], "");
+    let codes = |m: &AppModel| -> Vec<Code> {
+        m.check_warnings("x_n.png").iter().map(|w| w.code).collect()
+    };
+    assert_eq!(codes(&m), [Code::ChkZSign], "premise: a plain normal");
+    m.set_field("x_n.png", "subtype", json!("hair_normal_flow"));
+    support::idle(&mut m);
+    let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+    assert_eq!(job.profile.subtype, Subtype::HairNormalFlow);
+    assert_eq!(codes(&m), []);
 }
 
 /// The source normal's analysis belongs to the file it was read from. A file dated before 1970 has no stamp and is never

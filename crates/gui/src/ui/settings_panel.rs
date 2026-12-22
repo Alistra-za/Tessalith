@@ -133,8 +133,8 @@ pub const OTHER_HEADING: &str = "Other";
 
 /// The sub-types `keep` accepts, grouped for a dropdown: the PBR ones first (every `pbr_*`, `rmaos` and
 /// `coat_normal`) under `PBR_HEADING`, then the Advanced skin ones (skin_albedo, skin_rfaos, skin_sk, skin_wet, skin_detail) under `SKIN_HEADING`, then the
-/// rest by category (`hair_normal_flow` right after the plain normal), and `ui_sky` last under `OTHER_HEADING`. Empty
-/// groups are left out.
+/// rest by category (`hair_normal_flow`, a Normal, right after the plain normal), and `ui_sky` and `cubemap` last under
+/// `OTHER_HEADING`. Empty groups are left out.
 pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<Subtype>)> {
     use engine::config::Category;
     let is_pbr = |s: Subtype| {
@@ -169,11 +169,12 @@ pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<
         (Category::MixedPacked, "Packed and data"),
         (Category::Hdr, "HDR maps"),
     ] {
-        let packed_hair = Subtype::HairNormalFlow;
-        let mut types = pick(&|s| !claimed(s) && s != packed_hair && s.category() == cat);
-        if cat == Category::Normal && keep(packed_hair) {
+        let mut types = pick(&|s| !claimed(s) && s.category() == cat);
+        // `Subtype::ALL` has hair last; the picker shows it beside the plain normal.
+        if let Some(hair) = types.iter().position(|s| *s == Subtype::HairNormalFlow) {
+            types.remove(hair);
             let after = types.iter().position(|s| *s == Subtype::Normal);
-            types.insert(after.map_or(0, |i| i + 1), packed_hair);
+            types.insert(after.map_or(0, |i| i + 1), Subtype::HairNormalFlow);
         }
         groups.push((name, types));
     }

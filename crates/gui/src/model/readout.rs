@@ -3,7 +3,7 @@
 use crate::model::preview::{PreviewOut, SourceState};
 use crate::model::view::{channel_error, Channel};
 use crate::model::AppModel;
-use engine::config::{Category, Format};
+use engine::config::{Format, NormalGroup};
 use engine::ops::HdrDisplay;
 
 /// One side's image at the shown mip.
@@ -242,8 +242,9 @@ impl AppModel {
             .as_deref()
             .and_then(|k| self.item(k))
             .and_then(|i| i.job.as_ref());
+        // Note PQ5: a dual-vector normal's blue is not Z.
         let normal = job
-            .filter(|j| j.profile.subtype.category() == Category::Normal)
+            .filter(|j| j.profile.subtype.normal_group() == Some(NormalGroup::Single))
             .map(|_| matches!(format, Some(Format::Bc5 | Format::Rg8)));
         // The mode of the response read: the result on show (its source side included), else the source read.
         let display = match (shown, &self.preview.source) {

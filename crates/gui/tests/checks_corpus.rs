@@ -2,7 +2,7 @@
 //! against warning spam). Owner data: `#[ignore]`, gated on `SDC_TEXTURES_10K`. Run with
 //! `cargo test -p sdc-gui --release --test it checks_corpus:: -- --ignored --nocapture`.
 use engine::api::*;
-use engine::config::{Category, Subtype, Target};
+use engine::config::{NormalGroup, Subtype, Target};
 use engine::events::*;
 use engine::session::AnalysisCache;
 use sdc_gui::model::checks::{texture_checks, HeightNeutral};
@@ -57,7 +57,8 @@ fn checks_counts_on_textures_10k() {
         let Some(a) = c.analysis(job) else { continue };
         let Some(s) = &a.checks else { continue };
         let st = job.profile.subtype;
-        if st.category() == Category::Normal {
+        // The green check's population (Note PQ5): no dual-vector normal.
+        if st.normal_group() == Some(NormalGroup::Single) {
             normals += 1;
             if let Some(k) = s.curl.filter(|k| k.as_stored > 0.0) {
                 curl_ratio.push(k.flipped / k.as_stored);

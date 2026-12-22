@@ -247,6 +247,45 @@ fn the_model_reads_the_texel_at_the_shown_mip_from_the_result() {
     assert_eq!((r.source, r.encoded), (None, None));
 }
 
+/// Note PQ5: the expanded texture's type decides the normal readout; a hair map's blue is flow X, not Z.
+#[test]
+fn a_hair_normal_gets_no_normal_readout() {
+    for (toml, hair) in [
+        ("", false),
+        (
+            "[files.\"x_n.png\"]\nsubtype = \"hair_normal_flow\"\n",
+            true,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::flat_fixture(d.path(), &["x.png", "x_n.png"], toml);
+        let st = m
+            .item("x_n.png")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .subtype;
+        assert_eq!(
+            st == engine::config::Subtype::HairNormalFlow,
+            hair,
+            "{st:?}"
+        );
+        let px = vec![[0.5, 0.75, 0.25, 0.6]];
+        let o = out(
+            0,
+            vec![(1, 1)],
+            vec![img(1, 1, px.clone())],
+            vec![px],
+            Format::Bc7,
+        );
+        m.preview.encoded = EncodedState::Done(Arc::new(o));
+        m.expanded = Some("x_n.png".into());
+        assert_eq!(m.preview_texel(0, (0, 0)).normal.is_some(), !hair, "{st:?}");
+    }
+}
+
 #[test]
 fn the_normal_readout_gives_the_vector_its_length_and_the_angle_error() {
     let a = 10f32.to_radians();
