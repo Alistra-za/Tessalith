@@ -20,7 +20,7 @@ pub(crate) const BC3_STORAGE_LABEL: &str = "BC1 (from BC3)";
 
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
-pub const FIELDS: [(&str, &str); 22] = [
+pub const FIELDS: [(&str, &str); 23] = [
     ("subtype", "Texture type"),
     // Note IA2: shown only for `msn` (`hidden_reason`).
     (MSN_SOURCE, "Baked in"),
@@ -32,6 +32,8 @@ pub const FIELDS: [(&str, &str); 22] = [
     ("encoder.bc1_alpha", "1-bit alpha"),
     ("alpha.parallax", "Enable parallax"),
     ("mips.normal", "Normal handling"),
+    // Note PS4: shown only for a type a bake can write (`hidden_reason`).
+    (BAKE_LIMIT, "Bake limit"),
     ("mips.normal_base", "Normal base level"),
     ("format", "Format"),
     // Note LQ2: the colour rows sit in Compression; this is their place in the `FIELDS` order.
@@ -70,6 +72,9 @@ pub(crate) const RDO_HELP: &str = "Makes textures pack smaller in a BSA for a sm
 
 /// The model-space normal's baker row (Note IA2), in the Normal map group.
 pub const MSN_SOURCE: &str = "channels.msn_source";
+
+/// The limit on what the normal-variance bake adds (Note PS4), on the texture whose roughness or gloss it writes.
+pub const BAKE_LIMIT: &str = "mips.bake_clamp";
 
 /// Hover text of the BC1/BC3 weighting row's Perceptual entry (FM42, Note NF4) and of the preset editor's BC7
 /// Perceptual tick.
@@ -825,6 +830,9 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
         "mips.coverage" if !is_cutout(p) => Some("used only by cutout and cutout + blend"),
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
+        BAKE_LIMIT if !p.subtype.receives_variance() => {
+            Some("roughness, coat and complex material textures only")
+        }
         // Note CP: the weights reach bc7e only; the engine warns ENC-WEIGHTS-IGNORED anywhere else.
         WEIGHTING if !weighting_applies(WEIGHTING, p.format) => Some("BC7 only"),
         // Note NF4: channel weights reach plain BC1 and BC3's colour half; elsewhere ENC-BC1-WEIGHTS-IGNORED.
@@ -923,6 +931,32 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
             Some("no effect while Resize is None")
         }
         _ => None,
+    }
+}
+
+/// Why the Bake limit changes nothing now, shown in place of its provenance (Note PS4): the row stays, so a value out of
+/// range, which itself stops the bake, can still be fixed. A `_cnr` bakes its own normal and so has no `BakeJob`.
+// shortcut: a 1x1 `_cnr` with a full chain has no smaller mip either and gets no reason; read the output size here if
+// the panel's context ever holds it.
+pub fn bake_limit_idle(job: &ResolvedJob, field: &str) -> Option<&'static str> {
+    if field != BAKE_LIMIT {
+        return None;
+    }
+    let p = &job.profile;
+    if p.subtype != Subtype::CoatNormal {
+        return job
+            .bake
+            .is_none()
+            .then_some("no effect: no normal map bakes into this texture");
+    }
+    if p.mips.normal != NormalMips::RenormalizeBake {
+        Some("no effect while Normal handling is Renormalise")
+    } else if p.alpha.policy != AlphaPolicy::Data {
+        Some("no effect: the alpha is not kept as data")
+    } else if engine::mips::level_count(2, 2, &p.mips.levels) == 1 {
+        Some("no effect: the texture has no smaller mipmaps")
+    } else {
+        None
     }
 }
 
@@ -1068,7 +1102,8 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
         "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Tent, Mitchell and Kaiser are for sRGB colour. BC6H and RGBA16F colour takes Tent, or Kaiser for an image whose values stay within 0 to 1 (Tent otherwise). With see-through alpha, sRGB colour takes Box, Tent or Kaiser, and RGBA16F takes Box only. Kaiser is always kept within the source's range; Mitchell never is.",
         "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
-        "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness stored in the same texture, or into a complex material's gloss.",
+        "mips.normal" => "How normal-map mipmaps are built. The bake option puts the detail each mipmap loses into the roughness of the same texture or of the set's roughness texture, or into a complex material's gloss.",
+        BAKE_LIMIT => "How strongly the normal bake can raise roughness in the smaller mipmaps. Lower keeps bumpy areas shinier, higher lets strong bumps get rougher. 0.25 is the default, 1 is no limit.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",
         "format" => "The block format of the DDS. The DDS tag row below sets its tag.",
         "encoder.effort" => "How long the encoder searches. Slower gives better quality at the same file size.",

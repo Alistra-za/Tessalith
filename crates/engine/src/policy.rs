@@ -2761,8 +2761,8 @@ fn check_profile_with(
             ),
         );
     }
-    // Spec §6.2 clamp t (DECISIONS Note E, R2): read where a bake writes, a packed roughness or a `_cnr` (Note PR4).
-    if (st.packs_roughness() || st == Subtype::CoatNormal)
+    // Spec §6.2 clamp t (DECISIONS Note E, R2): read where a bake can write (Note PS4).
+    if st.receives_variance()
         && (p.mips.bake_clamp.is_nan() || p.mips.bake_clamp <= 0.0 || p.mips.bake_clamp > 1.0)
     {
         add(
@@ -4420,7 +4420,7 @@ mod tests {
                 p.mips.bake_clamp = clamp;
                 assert_eq!(
                     says(&p, Code::CfgInvalid, "mips.bake_clamp"),
-                    matches!(st, Rmaos | SkinRfaos | CoatNormal),
+                    matches!(st, Rmaos | SkinRfaos | CoatNormal | ComplexMaterial),
                     "bake_clamp {clamp} {st:?}"
                 );
             }

@@ -284,6 +284,8 @@ pub struct BatchArgs {
     /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
     /// `--set encoder.bc1_search=default` (fast, default),
     /// `--set encoder.bc45_search_radius=max` (fast, default, max).
+    /// `--set subtype:rmaos.mips.bake_clamp=0.4` sets how strongly the normal bake can raise roughness (above 0, up to
+    /// 1; default 0.25).
     #[arg(long = "set")]
     pub set: Vec<String>,
     #[arg(long, value_enum, default_value = "none")]

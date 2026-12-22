@@ -13,6 +13,8 @@
   - A PBR coat normal (`_cnr`) averages coat roughness (alpha) the way `_rmaos` roughness is averaged, so areas that mix rough and smooth stay rougher at a distance.
   - Complex material gloss (`_m` green) keeps mixes of shiny and rough areas rougher in smaller mips. The smallest mip is unchanged, so Community Shaders still reads the same maps as complex.
   - Existing files that are otherwise up to date are kept. To encode them again, take the `sdc convert` command you normally use (same folders, `--recursive`, `--output` and settings). Use `--on-existing if-changed` in it once, in place of any `--on-existing` it already has, and add `--ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`. This covers every older file of these four types that has more than one mip or no recorded mip count, also where its bytes stay the same.
+- The limit on the roughness that bumpy normal maps add (`mips.bake_clamp`) is now a row in the GUI: **Bake limit**, under **Normal map**, for one texture or in a bulk edit. It shows on the texture that gets the roughness (`_rmaos`, `_rfaos`, `_cnr` and complex material `_m`), and says so when nothing bakes into it. `sdc convert --help` names it too: `--set subtype:rmaos.mips.bake_clamp=0.4`.
+- A complex material `_m` with a `mips.bake_clamp` of 0 or less, or above 1, now fails with `CFG-INVALID`, as `_rmaos`, `_rfaos` and `_cnr` already did.
 - The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
 
 ## 3.6.0

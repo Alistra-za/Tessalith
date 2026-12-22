@@ -1396,6 +1396,21 @@ fn convert_help_lists_canonical_effort_values() {
     }
 }
 
+/// Note PS4: no flag of its own, so `--set`'s help is where the limit is found.
+#[test]
+fn convert_help_names_the_bake_limit() {
+    let o = Fx::new()
+        .sdc()
+        .args(["convert", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0);
+    let help = text(&o.stdout);
+    for part in ["mips.bake_clamp=0.4", "default 0.25"] {
+        assert!(help.contains(part), "{part}: {help}");
+    }
+}
+
 #[test]
 fn effort_spellings_resolve_and_encode_through_convert() {
     let fx = Fx::new();

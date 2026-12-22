@@ -38,6 +38,8 @@ mod auto_flags;
 mod backlog_b4_input_name;
 #[path = "../backlog_b4_preview.rs"]
 mod backlog_b4_preview;
+#[path = "../bake_limit.rs"]
+mod bake_limit;
 #[path = "../bc1_weighting.rs"]
 mod bc1_weighting;
 #[path = "../bc3_as_bc1.rs"]

@@ -922,6 +922,22 @@ impl Subtype {
         matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
     }
 
+    /// A normal's variance bake can write into one of its channels ([`ChannelKind::bake`]): `rmaos`, `skin_rfaos`,
+    /// `coat_normal` and `complex_material`, the types `mips.bake_clamp` acts on (Note PS4).
+    pub const fn receives_variance(self) -> bool {
+        let layout = self.channel_layout();
+        let mut c = 0;
+        while c < 4 {
+            if let Some(k) = layout[c] {
+                if k.bake().is_some() {
+                    return true;
+                }
+            }
+            c += 1;
+        }
+        false
+    }
+
     /// The first channel that holds `kind`.
     pub const fn channel_of(self, kind: ChannelKind) -> Option<usize> {
         let layout = self.channel_layout();
@@ -1725,6 +1741,8 @@ mod tests {
         for st in Subtype::ALL {
             let packed = matches!(st, Subtype::Rmaos | Subtype::SkinRfaos);
             assert_eq!(st.packs_roughness(), packed, "{st:?}");
+            let baked = packed || matches!(st, Subtype::CoatNormal | Subtype::ComplexMaterial);
+            assert_eq!(st.receives_variance(), baked, "{st:?}");
             assert_eq!(
                 st.squared_roughness_channel(),
                 packed.then_some(0),

@@ -707,6 +707,59 @@ fn a_settled_bulk_selection_frame_stays_within_its_allocation_budget() {
 // Measured 2026-12-20, 5 frames: 6716 calls in each. 6716 * 1.10 = 7388, rounded up to two significant figures.
 const BULK_FRAME_CALLS: u64 = 7_400;
 
+/// Note PS4: settled frames with the Normal map group open and its Bake limit row on screen, within the panels' own
+/// budgets: the texture panel on an `_rmaos` its `_n` bakes into, then the bulk panel over two `_rmaos` that differ.
+#[test]
+fn settled_frames_with_the_bake_limit_row_stay_within_their_allocation_budgets() {
+    use sdc_gui::model::panel_groups::{set_open, PanelGroup};
+    use std::fmt::Write as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let dir = tmp.path().join("textures/pbr");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut toml = String::new();
+    for (name, st, limit) in [
+        ("iron_n", "pbr_normal", 0.25),
+        ("iron_rmaos", "rmaos", 0.3),
+        ("steel_rmaos", "rmaos", 0.5),
+    ] {
+        image::RgbImage::from_pixel(16, 16, image::Rgb([128, 128, 255]))
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+        writeln!(
+            toml,
+            "[files.\"pbr/{name}.png\"]\nsubtype = \"{st}\"\nmips = {{ bake_clamp = {limit} }}"
+        )
+        .unwrap();
+    }
+    std::fs::write(tmp.path().join("textures/sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(tmp.path().join("textures"), tmp.path().join("export"));
+    set_open(&mut m.settings, PanelGroup::NormalMap, true);
+    m.select_item("pbr/iron_rmaos.png");
+    let mut h = app_harness::harness(m);
+    for (panel, text, budget) in [
+        ("texture", "0.3", PANEL_FRAME_CALLS),
+        ("bulk", "— mixed", BULK_FRAME_CALLS),
+    ] {
+        if panel == "bulk" {
+            h.state_mut()
+                .model
+                .click_item("pbr/steel_rmaos.png", true, false);
+        }
+        app_harness::quiet(&mut h);
+        let calls = five_frames(&mut h);
+        let largest = *calls.iter().max().unwrap();
+        eprintln!("settled {panel} panel with the Bake limit: calls {calls:?}, largest {largest}");
+        let limit = h.query_by_role_and_label(Role::SpinButton, "Bake limit");
+        let limit = limit.and_then(|n| n.accesskit_node().value());
+        assert_eq!(limit.as_deref(), Some(text), "the row is not on screen");
+        assert!(
+            largest <= budget,
+            "a settled {panel} panel frame made {largest} allocation calls, budget {budget}"
+        );
+    }
+}
+
 /// `n` PBR landscape sets, each a diffuse, a normal and a roughness map decided in `sdc.toml`, with `extra` appended
 /// to it, opened as the app opens a folder.
 fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::model::AppModel {

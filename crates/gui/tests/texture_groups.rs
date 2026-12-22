@@ -52,7 +52,7 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 37] = [
+    let table: [(&str, Option<PanelGroup>); 38] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
@@ -67,6 +67,7 @@ fn the_whole_field_to_group_table_is_pinned() {
         ("mips.filter", Some(Mipmaps)),
         ("mips.edge", Some(Mipmaps)),
         ("mips.normal", Some(NormalMap)),
+        ("mips.bake_clamp", Some(NormalMap)),
         ("mips.normal_base", Some(NormalMap)),
         ("channels.msn_source", Some(NormalMap)),
         ("resize", Some(Size)),
@@ -878,6 +879,39 @@ fn a_colour_texture_has_its_normal_map_group_not_used() {
         s.hover.as_deref(),
         Some("Every row here: normal maps only.")
     );
+}
+
+/// Note PS4: the limit is a used row of the types a bake writes, so their Normal map group reads it. Catches an empty
+/// summary on an `_rmaos`, whose two other rows are locked, and 1 shown as "1.0" beside a box that reads "1".
+#[test]
+fn a_baked_texture_s_normal_map_summary_reads_the_bake_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("textures/pbr");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["iron_rmaos.png", "iron_cnr.png"] {
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba([128, 128, 255, (x * 8) as u8]))
+            .save(dir.join(f))
+            .unwrap();
+    }
+    std::fs::write(
+        d.path().join("textures/sdc.toml"),
+        "[files.\"pbr/iron_rmaos.png\"]\nsubtype = \"rmaos\"\n[files.\"pbr/iron_cnr.png\"]\nsubtype = \"coat_normal\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    let text = |m: &AppModel, k: &str| {
+        let j = job(m, k);
+        let views = panel_views(m.target, j);
+        summary(PanelGroup::NormalMap, &views, m.target, &j.profile, &E).text
+    };
+    assert_eq!(text(&m, "pbr/iron_rmaos.png"), "Bake limit 0.25");
+    assert_eq!(
+        text(&m, "pbr/iron_cnr.png"),
+        "Bake normal detail into roughness or gloss, Bake limit 0.25"
+    );
+    m.set_field("pbr/iron_rmaos.png", "mips.bake_clamp", json!(1.0));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(text(&m, "pbr/iron_rmaos.png"), "Bake limit 1");
 }
 
 #[test]

@@ -5,9 +5,9 @@ use super::fields::{
     filter_option_lock, format_name, format_option_lock, hidden_reason, is_weighting,
     landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock, requested_pair,
     type_lock, views_of, weighting_option_lock, weighting_options, weighting_value, FieldView,
-    BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS,
-    FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS,
-    LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
+    BAKE_LIMIT, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD,
+    EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS, GUARD_A_ALIAS, GUARD_FIELDS,
+    HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH, WEIGHTING,
 };
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
@@ -1181,6 +1181,14 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         if row.field == BC3_SEARCH && row.value.as_ref().is_some_and(|v| v[0] == BC3_CUSTOM) {
             row.value = Some(Value::from(BC3_CUSTOM));
         }
+    }
+    // Note PS4: no Bake limit row over textures no bake can write; a receiver in a locked slot keeps it.
+    let receives = |k: &String| {
+        let job = m.item(k).and_then(|i| i.job.as_ref());
+        job.is_some_and(|j| j.profile.subtype.receives_variance())
+    };
+    if !keys.iter().any(receives) {
+        rows.retain(|r| r.field != BAKE_LIMIT);
     }
     rows
 }

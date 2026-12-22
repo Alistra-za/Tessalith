@@ -5,9 +5,9 @@ use super::bulk::BulkField;
 use super::code_text::{row_class, RowClass};
 use super::fields::{
     cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
-    mips_on, no_effect_reason, FieldView, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD, CUBE_FIELDS,
-    EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD, FLOW_ALPHA_LOCK,
-    GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS, WEIGHTING,
+    mips_on, no_effect_reason, FieldView, BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD,
+    CUBE_FIELDS, EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD,
+    FLOW_ALPHA_LOCK, GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -104,7 +104,7 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
         return None;
     }
     match field {
-        MSN_SOURCE | "mips.normal" | "mips.normal_base" => Some(PanelGroup::NormalMap),
+        MSN_SOURCE | "mips.normal" | "mips.normal_base" | BAKE_LIMIT => Some(PanelGroup::NormalMap),
         "alpha.policy" | "alpha.threshold" | "alpha.compare" | "mips.coverage"
         | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
@@ -285,6 +285,11 @@ fn summary_text(
         PanelGroup::NormalMap => join(vec![
             named("mips.normal"),
             named(MSN_SOURCE).map(|b| format!("baked in {b}")),
+            row(BAKE_LIMIT).map(|v| match v.value.as_f64() {
+                // Rust's `{}`, as the row's box writes it: a stored 1 is "1", not JSON's "1.0".
+                Some(x) if !v.mixed => format!("{} {x}", v.title),
+                _ => label(v),
+            }),
         ]),
         PanelGroup::Size => match size_no_effect {
             Some(why) => why.to_string(),

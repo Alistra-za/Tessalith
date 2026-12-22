@@ -13,7 +13,7 @@ use crate::model::fields::{
     filter_option_note, flow_lock, format_choices, format_option_lock, guard_channel_lock,
     guard_on, is_weighting, landscape_bc1_lock, mips_on, packed_header_lock, packed_hover,
     provenance_text, requested_pair, texture_format_choices, weighting_option_lock,
-    weighting_options, FieldView, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
+    weighting_options, FieldView, BAKE_LIMIT, BC1_ALPHA_HOVER, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
     GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS, HELPER_HELP,
     LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER,
@@ -821,6 +821,50 @@ fn threshold(
     (out.map(|v| json!(v)), r)
 }
 
+/// The Bake limit's number box (Note PS4). It has no egui range and writes its number in full: on blur egui parses the
+/// box's own text again and clamps it to the range, so either a range or a rounded text would rewrite a value nobody
+/// edited. An edit is brought into the engine's (0, 1] here instead.
+fn bake_limit(
+    ui: &mut egui::Ui,
+    busy: bool,
+    id: egui::Id,
+    f: &FieldView,
+    mixed: bool,
+) -> (Option<Value>, egui::Response) {
+    // No edit gives 0, so over a mixed row every typed value differs from it and is written.
+    let current = f.value.as_f64().filter(|_| !mixed);
+    let unset = if mixed { "— mixed" } else { "— not set" };
+    let shown = current.unwrap_or(0.0);
+    let (out, r) = super::number_input::held(ui, id, shown, busy, true, |ui, v| {
+        let came_in = *v;
+        let r = ui.add(
+            egui::DragValue::new(v)
+                .speed(0.005)
+                .update_while_editing(false)
+                .custom_formatter(move |x, _| {
+                    if x == 0.0 && current.is_none() {
+                        unset.to_string()
+                    } else {
+                        x.to_string()
+                    }
+                }),
+        );
+        if r.changed() {
+            *v = if !v.is_finite() {
+                came_in
+            } else if *v > 1.0 {
+                1.0
+            } else if *v <= 0.0 {
+                0.001
+            } else {
+                *v
+            };
+        }
+        r
+    });
+    (out.map(|v| json!(v)), r)
+}
+
 /// The threshold slider's own name: it says more than its row's "Threshold" label.
 const THRESHOLD_NAME: &str = "Alpha threshold";
 
@@ -1017,6 +1061,7 @@ pub(super) fn editor(
             ) as u8;
             threshold(ui, busy, key, cur, mixed)
         }
+        BAKE_LIMIT => bake_limit(ui, busy, egui::Id::unique((key, f.field)), f, mixed),
         field @ "encoder.rdo" => combo_for(
             field,
             ui,
@@ -1452,6 +1497,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, reason);
         } else if let Some(reason) =
             crate::model::fields::no_effect_reason(&cx.job.profile, f.field)
+                .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field))
         {
             hint_label(ui, reason);
         } else if cx.alpha_asked && f.field == "alpha.policy" {
