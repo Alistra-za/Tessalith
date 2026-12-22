@@ -219,10 +219,20 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The other commands keep their texts as they were (Note PT).
+    let hints = matches!(cli.cmd, Command::Convert(_) | Command::Inspect(_));
     // An internal error (panic) is a fatal exit 3, not Rust's 101 (spec §8).
     match std::panic::catch_unwind(|| run(cli)) {
         Ok(Ok(code)) => ExitCode::from(code as u8),
-        Ok(Err(e)) => fail(json, e.exit_code(), &errors::explain(&e.to_string())),
+        Ok(Err(e)) => {
+            let message = e.to_string();
+            let message = if hints {
+                errors::explain(&message)
+            } else {
+                message
+            };
+            fail(json, e.exit_code(), &message)
+        }
         Err(_) => fail(json, 3, "internal error"),
     }
 }

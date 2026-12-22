@@ -4,6 +4,7 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
+use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line};
 use engine::api::{CancelToken, Engine, EngineError};
 use engine::codes::{Code, Warning};
@@ -703,8 +704,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         .subtype
         .as_ref()
         .map(|id| {
-            serde_json::from_value(Value::String(id.clone()))
-                .map_err(|_| EngineError::Usage(format!("--subtype {id}: unknown type")))
+            serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
         })
         .transpose()?;
     if let Some(st) =
@@ -925,7 +925,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                 .unwrap_or(Target::Cs);
             let subtypes: Vec<Subtype> = match subtype {
                 Some(s) => vec![serde_json::from_value(Value::String(s.clone()))
-                    .map_err(|_| EngineError::Usage(format!("--subtype {s}: unknown type")))?],
+                    .map_err(|_| unknown_subtype(&s))?],
                 None => Subtype::ALL.to_vec(),
             };
             if let Some(a) = alias_list(&preset.suffix_aliases) {

@@ -15,7 +15,6 @@ fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
 
-/// `sdc <args>` run in `dir`.
 fn run_in(dir: &Path, args: &[&str]) -> Output {
     sdc().current_dir(dir).args(args).output().unwrap()
 }
@@ -23,27 +22,90 @@ fn run_in(dir: &Path, args: &[&str]) -> Output {
 /// Spec 2: every bad `--set` and `--allow` in one error, each with the nearest valid name.
 #[test]
 fn every_bad_set_is_listed_with_the_nearest_name() {
+    let sets = [
+        (
+            "mips.bake_clmp=0.3",
+            "unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?",
+        ),
+        ("format=bc9", "unknown variant `bc9`, expected one of `bc1`"),
+        ("mips.bake_clamp=abc", "invalid type: string \"abc\""),
+        (
+            "subtype=nrmal",
+            "unknown type 'nrmal'; did you mean 'normal'?",
+        ),
+        (
+            "subtype=\"nrmal\"",
+            "unknown type '\"nrmal\"'; did you mean 'normal'?",
+        ),
+        (
+            "file:**/x.png.mips.bake_clmp=0.2",
+            "expected file:<glob>.<field>; did you mean 'mips.bake_clamp'?",
+        ),
+        (
+            "file:**/x.png.format=bc9",
+            "unknown variant `bc9`, expected one of `bc1`",
+        ),
+        (
+            "subtype:normal.mips.bake_clamp=abc",
+            "invalid type: string \"abc\"",
+        ),
+    ];
+    let allows = [
+        ("DIM-SMAL", "unknown code; did you mean 'DIM-SMALL'?"),
+        ("NOPE", "unknown code"),
+    ];
     let o = sdc()
-        .args(["convert", "in", "--set", "mips.bake_clmp=0.3"])
-        .args(["--set", "format=bc9"])
-        .args(["--set", "mips.bake_clamp=abc", "--set", "subtype=nrmal"])
-        .args(["--set", "file:**/x.png.mips.bake_clmp=0.2"])
-        .args(["--allow", "DIM-SMAL"])
+        .args(["convert", "in"])
+        .args(sets.iter().flat_map(|(s, _)| ["--set", s]))
+        .args(allows.iter().flat_map(|(a, _)| ["--allow", a]))
         .output()
         .unwrap();
     assert_eq!(code(&o), 2);
+    let want: Vec<String> = sets
+        .iter()
+        .map(|(s, m)| format!("--set '{s}': {m}"))
+        .chain(allows.iter().map(|(a, m)| format!("--allow {a}: {m}")))
+        .collect();
     let e = text(&o.stderr);
-    for want in [
-        "'mips.bake_clmp=0.3': unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?",
-        "'format=bc9': unknown variant `bc9`, expected one of `bc1`",
-        "'mips.bake_clamp=abc': invalid type",
-        "'subtype=nrmal': unknown type 'nrmal'; did you mean 'normal'?",
-        "expected file:<glob>.<field>; did you mean 'mips.bake_clamp'?",
-        "--allow DIM-SMAL: unknown code; did you mean 'DIM-SMALL'?",
-    ] {
-        assert!(e.contains(want), "{want}\n{e}");
+    let lines: Vec<&str> = e.strip_prefix("sdc: ").unwrap().lines().collect();
+    assert_eq!(lines.len(), want.len(), "{e}");
+    for (line, want) in lines.iter().zip(&want) {
+        assert!(line.starts_with(want.as_str()), "{want}\n{e}");
     }
-    assert_eq!(e.lines().count(), 6, "{e}");
+}
+
+/// Only `convert` and `inspect` get every hint. The other commands print what they printed before, but for the hint
+/// after an unknown `--subtype`.
+#[test]
+fn other_commands_hint_only_an_unknown_subtype() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("bad.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1\"\ntarget = \"vanila\"\n",
+    )
+    .unwrap();
+    let said =
+        "preset parse error: bad.toml: unknown variant `vanila`, expected `cs` or `vanilla`\nin `target`\n";
+    let list = ["presets", "list", "--preset-file", "bad.toml"];
+    let o = run_in(d.path(), &list);
+    assert_eq!(code(&o), 2);
+    assert_eq!(text(&o.stderr), format!("sdc: {said}\n"));
+    let o = run_in(d.path(), &[&list[..], &["--json"]].concat());
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["kind"], "error", "{v}");
+    assert_eq!(v["message"], said, "{v}");
+    for args in [
+        &["validate", "x.dds", "--subtype", "nrmal"][..],
+        &["presets", "show", "cs-quality", "--subtype", "nrmal"],
+    ] {
+        let o = run_in(d.path(), args);
+        assert_eq!(code(&o), 2, "{args:?}");
+        assert_eq!(
+            text(&o.stderr),
+            "sdc: --subtype nrmal: unknown type; did you mean 'normal'?\n",
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
@@ -110,7 +172,14 @@ fn a_fatal_error_with_json_ends_stdout_with_the_object() {
     let o = run_in(d.path(), &["convert", "in", "--json", "-o", "outfile"]);
     assert_eq!(code(&o), 3, "{}", text(&o.stderr));
     let out = text(&o.stdout);
-    let v: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["kind"], "batch_started", "{out}");
+    let errors = lines.iter().filter(|v| v["kind"] == "error").count();
+    assert_eq!(errors, 1, "{out}");
+    let v = lines.last().unwrap();
     assert_eq!(v["kind"], "error", "{out}");
     assert_eq!(v["exit_code"], 3, "{out}");
     assert!(

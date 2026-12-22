@@ -459,7 +459,6 @@ pub fn parse_bytes(s: &str) -> Result<u64, String> {
     }
 }
 
-/// The profile document [`check_value`] tries a `--set` value on.
 fn sample_doc() -> Result<Value, PresetError> {
     let presets = PresetRegistry::builtin()?;
     Ok(chain_doc(
