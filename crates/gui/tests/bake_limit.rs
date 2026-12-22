@@ -341,6 +341,34 @@ fn the_fast_replan_and_the_full_plan_agree_after_a_normal_edit() {
     }
 }
 
+/// Catches a level count kept from before the edit while only the partial plan has landed.
+#[test]
+fn a_coat_normals_hint_follows_the_mip_levels_through_a_partial_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), &[CNR], &[(CNR, "mips = { levels = \"full\" }")]);
+    m.select_item(CNR);
+    let mut h = harness(m);
+    let bakes = hint(&h);
+    assert!(
+        !bakes.is_empty() && !bakes.starts_with("no effect"),
+        "premise: it bakes: {bakes}"
+    );
+    let no_levels = "no effect: the texture has no smaller mipmaps";
+    for (levels, want) in [(json!(1), no_levels), (json!("full"), bakes.as_str())] {
+        let (partial, full) = held_edit(h.state_mut(), |m| {
+            m.set_field(CNR, "mips.levels", levels.clone());
+        });
+        h.state_mut().handle_held(partial);
+        h.run();
+        assert_eq!(hint(&h), want, "{levels}: after the partial plan");
+        h.state_mut().handle_held(full);
+        h.state_mut().hold_plan_results = false;
+        idle(h.state_mut());
+        h.run();
+        assert_eq!(hint(&h), want, "{levels}: after the full plan");
+    }
+}
+
 /// Catches one text for every case, a `_cnr` that asks for a `BakeJob` (it bakes its own normal), and a `mips.levels` of
 /// 1 read as mipmaps.
 #[test]
