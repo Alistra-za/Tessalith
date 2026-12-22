@@ -67,14 +67,16 @@ pub(crate) fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32
 }
 
 fn reference_level(base: &Rgba32F, to: (u32, u32), kind: RefKind) -> Vec<[f64; 4]> {
-    area_means(base, to, kind, true)
+    area_means(base, to, kind, true, false)
 }
 
+/// `squared_alpha`: alpha is a coat roughness, averaged as r² (Note PR7).
 fn area_means(
     base: &Rgba32F,
     to: (u32, u32),
     kind: RefKind,
     flat_on_cancel: bool,
+    squared_alpha: bool,
 ) -> Vec<[f64; 4]> {
     if to == (base.width, base.height) {
         return base.px.iter().map(|p| p.map(f64::from)).collect();
@@ -91,6 +93,9 @@ fn area_means(
                 for (cx, wx) in overlaps(x, base.width, w) {
                     let weight = wy * wx;
                     let mut p = base.at(cx, cy).map(f64::from);
+                    if squared_alpha {
+                        p[3] *= p[3];
+                    }
                     match kind {
                         RefKind::LinearLight { weighted: true } => {
                             for c in 0..3 {
@@ -107,6 +112,9 @@ fn area_means(
                 }
             }
             let mut p = sum.map(|v| v / area);
+            if squared_alpha {
+                p[3] = p[3].sqrt();
+            }
             match kind {
                 RefKind::LinearLight { weighted: true } if sum[3] > 0. => {
                     for c in 0..3 {
@@ -176,13 +184,10 @@ fn stored_reference(
     to: (u32, u32),
     kind: RefKind,
     domain: Domain,
+    squared_alpha: bool,
 ) -> Vec<[f64; 4]> {
     // Tangent space has a flat +Z. A cancelling model-space footprint has no preferred axis.
-    let level = if domain == Domain::Msn {
-        area_means(base, to, kind, false)
-    } else {
-        reference_level(base, to, kind)
-    };
+    let level = area_means(base, to, kind, domain != Domain::Msn, squared_alpha);
     stored_from_reference(&level, kind)
 }
 
@@ -515,18 +520,13 @@ fn score_level(
     let p = &job.profile;
     let kind = rules.kind;
     let (w, h, range) = &dds.levels[i];
-    let mut r = stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain);
-    // An unbaked coat roughness (Note PR7): the vector kinds average alpha plainly.
-    if i > 0 && rules.coat_roughness && !rules.coat_baked {
-        let mut squared = prep.chain[0].clone();
-        for px in &mut squared.px {
-            px[3] *= px[3];
-        }
-        let means = reference_level(&squared, (*w, *h), RefKind::SignedRg);
-        for (r, m) in r.iter_mut().zip(means) {
-            r[3] = m[3].sqrt();
-        }
-    }
+    let r = stored_reference(
+        &prep.chain[0],
+        (*w, *h),
+        kind,
+        prep.domain,
+        rules.coat_roughness,
+    );
     let e = engine_stored(&prep.chain[i], prep.domain);
     let raw_q = ldr(&prep.inputs[i]);
     let raw_d = decode_codes(dds.format, *w, *h, &dds.data[range.clone()])?;
@@ -953,6 +953,7 @@ fn linear_light_box_reference_matches_the_stored_engine_chain() {
             (level.width, level.height),
             RefKind::LinearLight { weighted: false },
             work.domain,
+            false,
         );
         let e = engine_stored(level, work.domain);
         assert_eq!(r.len(), e.len());
@@ -2108,18 +2109,10 @@ fn code_errors(got: &[f64], want: &[f64]) -> (f64, f64) {
     ((sum / got.len().max(1) as f64).sqrt(), max)
 }
 
-fn hash_f32(values: impl Iterator<Item = f32>) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    for v in values {
-        h.update(v.to_bits().to_le_bytes());
-    }
-    hex::encode(h.finalize())
-}
-
 /// Per-level rows of one case: its roughness channel at the float (`e`), quantised (`q`) and decoded (`d`) stages
 /// against the f64 direct-area reference (α the mean of r²), with the independently computed variance add where the
-/// case bakes; and hashes of the other channels at `e` and `q`.
+/// case bakes; and the largest error of the other three channels at `e` and `q` against [`stored_reference`], which
+/// averages them without the roughness rule. An `Err` is a level whose rebuild is not the written one.
 fn rough_rows(
     job: &ResolvedJob,
     prep: &Prepared,
@@ -2171,6 +2164,9 @@ fn rough_rows(
             }
         }
         let (lw, lh, range) = &dds.levels[i];
+        if encoded(prep, i, &job.profile, crate::encode::route(job))? != dds.data[range.clone()] {
+            return Err(("rebuild mismatch", format!("level {i}")));
+        }
         let decoded = decode_codes(dds.format, *lw, *lh, &dds.data[range.clone()])?;
         let q = ldr(&prep.inputs[i]);
         let e: Vec<f64> = prep.chain[i].px.iter().map(|p| f64::from(p[c])).collect();
@@ -2181,12 +2177,20 @@ fn rough_rows(
             let (rmse, max) = code_errors(v, &reference);
             json!({"rmse":rmse,"max":max,"mean":mean(v)})
         };
-        let others = (0..4).filter(|&o| o != c);
+        let kind = ref_kind(prep, &job.profile);
+        let plain = stored_reference(base, (w, h), kind, prep.domain, false);
+        let others = |v: &[[f64; 4]]| {
+            let of = |v: &[[f64; 4]]| -> Vec<f64> {
+                v.iter()
+                    .flat_map(|p| (0..4).filter(|&o| o != c).map(|o| p[o]))
+                    .collect()
+            };
+            code_errors(&of(v), &of(&plain)).1
+        };
         rows.push(json!({"level":i,"texels":n,"add_texels":add_texels,
             "ref_mean":mean(&reference),
             "e":stage(&e),"q":stage(&q_c),"d":stage(&d_c),
-            "others":{"e":hash_f32(prep.chain[i].px.iter().flat_map(|p| others.clone().map(|o| p[o]))),
-                "q":hash_f32(q.iter().flat_map(|p| others.clone().map(|o| f32::from(p[o]))))}}));
+            "others":{"e":others(&engine_stored(&prep.chain[i], prep.domain)),"q":others(&codes(q))}}));
     }
     Ok(
         json!({"case":case.name,"channel":c,"variance":format!("{:?}", case.variance),"levels":rows}),
@@ -2249,10 +2253,14 @@ fn roughness_channels_follow_the_alpha_reference() {
         assert!(score.row.get("why").is_none(), "{}", score.row);
         // The corpus scorer's own alpha reference: r² for an unbaked coat, unscored for a baked one.
         if case.channel == 3 {
-            let alpha = score.row["per_level"][1]["mse"]["e_alpha"].as_f64();
-            match case.variance {
-                RoughVariance::Off => assert!(alpha.unwrap() < 1e-4, "{}: {alpha:?}", case.name),
-                _ => assert_eq!(alpha, None, "{}", case.name),
+            for level in &score.row["per_level"].as_array().unwrap()[1..] {
+                let alpha = level["mse"]["e_alpha"].as_f64();
+                match case.variance {
+                    RoughVariance::Off => {
+                        assert!(alpha.unwrap() < 1e-4, "{}: {alpha:?}", case.name)
+                    }
+                    _ => assert_eq!(alpha, None, "{}", case.name),
+                }
             }
         }
         results.push(score.row["roughness"].clone());
@@ -2280,13 +2288,30 @@ fn roughness_channels_follow_the_alpha_reference() {
             );
         }
         for l in levels {
-            let err = l["e"]["max"].as_f64().unwrap();
-            assert!(
-                err < 0.01,
-                "{} mip {}: {err} codes from the alpha reference",
-                case.name,
-                l["level"]
-            );
+            let at = format!("{} mip {}", case.name, l["level"]);
+            // JSON holds no NaN or infinity: a score that is not finite reads as a missing number.
+            let score = |stage: &str, key: &str| {
+                l[stage][key]
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{at}: no finite {stage} {key}"))
+            };
+            for stage in ["e", "q", "d"] {
+                for key in ["rmse", "max", "mean"] {
+                    score(stage, key);
+                }
+            }
+            // A code is at most half a step from its float value; what BC7 adds (`d`) has no fixed bound.
+            for (stage, limit) in [("e", 0.01), ("q", 0.51)] {
+                let (rough, others) = (score(stage, "max"), score("others", stage));
+                assert!(
+                    rough < limit,
+                    "{at}: {stage} {rough} codes from the alpha reference"
+                );
+                assert!(
+                    others < limit,
+                    "{at}: {stage} other channels {others} codes off"
+                );
+            }
         }
     }
 }
@@ -2300,11 +2325,11 @@ fn a_cancelling_model_space_normal_has_no_flat_direction() {
     };
     let kind = RefKind::Vector { normalise: true };
     assert_eq!(
-        stored_reference(&base, (1, 1), kind, Domain::Normal),
+        stored_reference(&base, (1, 1), kind, Domain::Normal, false),
         [[0.5, 0.5, 1., 1.]]
     );
     assert_eq!(
-        stored_reference(&base, (1, 1), kind, Domain::Msn),
+        stored_reference(&base, (1, 1), kind, Domain::Msn, false),
         [[0.5, 0.5, 0.5, 1.]]
     );
 }

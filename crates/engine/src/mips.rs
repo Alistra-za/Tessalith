@@ -52,11 +52,28 @@ fn pair_footprint(d: u32, src: u32) -> std::ops::Range<u32> {
 }
 
 /// One box step. Even and size-1 axes take the 2x2 pair path; any axis with an odd size > 1 uses
-/// [`downsample_area`]. Power-of-two images only ever run the pair path.
+/// [`area_resample`]. Power-of-two images only ever run the pair path.
 pub(crate) fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
+    downsample_read(prev, weighted, |k| k)
+}
+
+/// [`downsample`] of mip 0 with roughness channel `square`, if any, squared as each texel is read (α = r²): packed and
+/// coat roughness share it, so both round alike (Note PR7).
+fn downsample_base(base: &Rgba32F, weighted: bool, square: Option<usize>) -> Rgba32F {
+    match square {
+        Some(c) => downsample_read(base, weighted, |mut k| {
+            k[c] *= k[c];
+            k
+        }),
+        None => downsample(base, weighted),
+    }
+}
+
+fn downsample_read(prev: &Rgba32F, weighted: bool, read: impl Fn([f32; 4]) -> [f32; 4]) -> Rgba32F {
     let odd = |n: u32| n > 1 && n % 2 == 1;
     if odd(prev.width) || odd(prev.height) {
-        return downsample_area(prev, weighted);
+        let size = ((prev.width / 2).max(1), (prev.height / 2).max(1));
+        return area_resample_read(prev, size, weighted, read);
     }
     let (w, h) = ((prev.width / 2).max(1), (prev.height / 2).max(1));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
@@ -69,7 +86,7 @@ pub(crate) fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
             let mut sum_weighted = [0.0f32; 3];
             for cy in ys.clone() {
                 for cx in xs.clone() {
-                    let k = prev.at(cx, cy);
+                    let k = read(prev.at(cx, cy));
                     for c in 0..4 {
                         sum[c] += k[c];
                     }
@@ -117,18 +134,18 @@ fn axis_weights(n: u32, m: u32) -> Vec<Vec<(u32, f64)>> {
     (0..m).map(|i| axis_footprint(i, n, m).collect()).collect()
 }
 
-/// Area-exact box step for any size (odd sizes included).
-fn downsample_area(prev: &Rgba32F, weighted: bool) -> Rgba32F {
-    area_resample(
-        prev,
-        ((prev.width / 2).max(1), (prev.height / 2).max(1)),
-        weighted,
-    )
-}
-
 /// Area-exact box resample of `prev` to `w`×`h` (any size, enlarging an axis included: `axis_weights`), accumulated in f64. Weighted RGB uses
 /// area x alpha as the weight.
-pub(crate) fn area_resample(prev: &Rgba32F, (w, h): (u32, u32), weighted: bool) -> Rgba32F {
+pub(crate) fn area_resample(prev: &Rgba32F, to: (u32, u32), weighted: bool) -> Rgba32F {
+    area_resample_read(prev, to, weighted, |k| k)
+}
+
+fn area_resample_read(
+    prev: &Rgba32F,
+    (w, h): (u32, u32),
+    weighted: bool,
+    read: impl Fn([f32; 4]) -> [f32; 4],
+) -> Rgba32F {
     let (wx, wy) = (axis_weights(prev.width, w), axis_weights(prev.height, h));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
     for (y, ys) in wy.iter().enumerate() {
@@ -137,7 +154,7 @@ pub(crate) fn area_resample(prev: &Rgba32F, (w, h): (u32, u32), weighted: bool) 
             let mut sum_weighted = [0.0f64; 3];
             for &(cy, vy) in ys {
                 for &(cx, vx) in xs {
-                    let k = prev.at(cx, cy);
+                    let k = read(prev.at(cx, cy));
                     let area = vx * vy;
                     for c in 0..4 {
                         sum[c] += area * f64::from(k[c]);
@@ -521,20 +538,6 @@ pub(crate) fn averages_coat_roughness(p: &Profile, alpha_present: bool) -> bool 
         && p.alpha.policy == AlphaPolicy::Data
 }
 
-/// Turns the alpha of `level`, the first reduction of `base`, into the footprint mean of r², which every further
-/// reduction then averages. Done here so the base is not copied to hold its squares.
-fn seed_coat_roughness(level: &mut Rgba32F, base: &Rgba32F) {
-    let size = (level.width, level.height);
-    for y in 0..size.1 {
-        for x in 0..size.0 {
-            level.at_mut(x, y)[3] = footprint_mean(base, size, x, y, |i| {
-                let r = f64::from(base.px[i][3]);
-                r * r
-            }) as f32;
-        }
-    }
-}
-
 fn kept_normal_chain(
     base: &Rgba32F,
     levels: u32,
@@ -555,10 +558,10 @@ fn kept_normal_chain(
     let mut half_lengths: Vec<f32> = Vec::new();
     for _ in 1..levels {
         let prev = acc.as_ref().unwrap_or(base);
-        let mut next = box_down(prev);
-        if coat_roughness && acc.is_none() {
-            seed_coat_roughness(&mut next, base);
-        }
+        let mut next = match &acc {
+            Some(prev) => box_down(prev),
+            None => downsample_base(base, false, coat_roughness.then_some(3)),
+        };
         let size = (next.width, next.height);
         let mut next_lengths = Vec::with_capacity(next.px.len());
         let mut stored = next.clone();
@@ -631,30 +634,21 @@ pub(crate) fn build_chain_for_output(
     out.push(base_level(work, p, output));
     // The polyphase edges, resolved once per output from mip 0 (Note LX5); box reads none.
     let edges = (filt != MipFilter::Box).then(|| resolve_edges(&out[0], p));
-    // `acc` is the unnormalised accumulation level; the first step reads the base directly unless roughness needs
-    // squaring, so the base is not cloned a second time.
+    let square = work.squared_roughness.or(coat_roughness.then_some(3));
+    // `acc` is the unnormalised accumulation level; the first step reads the base directly, so the base is not cloned
+    // a second time.
     let mut acc: Option<Rgba32F> = None;
     // The gloss bake's own chain of α = (1 − g)² (Note NU1); stays `None` without the bake.
     let mut gacc: Option<Rgba32F> = None;
     for level in 1..n as usize {
-        let mut next = match (&acc, work.squared_roughness) {
-            (Some(prev), _) => downsample(prev, weighted),
-            (None, Some(c)) => {
-                let mut squared = work.img.clone();
-                for px in &mut squared.px {
-                    px[c] *= px[c];
-                }
-                downsample(&squared, weighted)
-            }
+        let next = match &acc {
+            Some(prev) => downsample(prev, weighted),
             // A vector chain accumulates from mip 0 as written (unit length unless `normal_base = keep`).
-            (None, None) if matches!(work.domain, Domain::Normal | Domain::Msn) => {
-                downsample(&out[0], weighted)
+            None if matches!(work.domain, Domain::Normal | Domain::Msn) => {
+                downsample_base(&out[0], weighted, square)
             }
-            (None, None) => downsample(&work.img, weighted),
+            None => downsample_base(&work.img, weighted, square),
         };
-        if coat_roughness && acc.is_none() {
-            seed_coat_roughness(&mut next, &work.img);
-        }
         let mut fin = finalize(&next, work);
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
@@ -948,6 +942,71 @@ pub(crate) mod tests {
             assert_eq!(c.len(), 3);
             for px in c[1..].iter().flat_map(|l| &l.px) {
                 assert!((px[3] - 0.2f32.sqrt()).abs() < 1e-6, "{base:?}: {px:?}");
+            }
+        }
+    }
+
+    /// Note PR7: the 11 -> 5 -> 2 case of `odd_kept_normals_use_recursive_footprints_at_mip_two` for coat roughness: r = 1
+    /// in texel 4 alone has weight 3/11 in mip 1's middle cell, which has weight 1/5 in the right cell of mip 2. Direct
+    /// reduction from mip 0 gives 0 there.
+    #[test]
+    fn odd_coat_roughness_reduces_the_level_above() {
+        let mut img = Rgba32F::new(11, 1, [0.0, 0.0, 1.0, 0.0]);
+        img.px[4][3] = 1.0;
+        for base in [NormalBase::Renormalize, NormalBase::Keep] {
+            let mut p = profile(Subtype::CoatNormal);
+            p.mips.normal_base = base;
+            let c = build_chain(&work(img.clone(), Domain::Normal, true), &p);
+            assert_eq!((c[1].width, c[2].width), (5, 2));
+            let got = c[2].px[1][3];
+            assert!(
+                (got - (3.0f32 / 55.0).sqrt()).abs() < 1e-6,
+                "{base:?}: {got}"
+            );
+        }
+    }
+
+    /// Note PR7: coat roughness and `_rmaos` R are the same arithmetic, bit for bit, on even and odd sizes under both base
+    /// modes. Codes 3, 20, 86, 94 have an RMS of exactly 64.5 codes, so squares summed in f64 write 64 where the packed
+    /// channel writes 65.
+    #[test]
+    fn coat_roughness_matches_packed_roughness_bit_for_bit() {
+        let boundary = vec![3u8, 20, 86, 94];
+        let noise = |n: u32| {
+            (0..n)
+                .map(|i| (i * 97 + i * i * 13) as u8)
+                .collect::<Vec<_>>()
+        };
+        for (w, h, codes) in [(2, 2, boundary), (16, 8, noise(128)), (11, 5, noise(55))] {
+            let image = |texel: fn(f32) -> [f32; 4]| Rgba32F {
+                width: w,
+                height: h,
+                px: codes.iter().map(|&c| texel(f32::from(c) / 255.0)).collect(),
+            };
+            let p = profile(Subtype::Rmaos);
+            // Not through `preprocess`, which resizes an odd size to a power of two and averages coat alpha plainly there.
+            let mut rmaos = work(image(|r| [r, 0.5, 0.5, 1.0]), Domain::Stored, false);
+            rmaos.squared_roughness = p.subtype.squared_roughness_channel();
+            let packed = build_chain(&rmaos, &p);
+            for base in [NormalBase::Renormalize, NormalBase::Keep] {
+                let cnr = work(image(|r| [0.0, 0.0, 1.0, r]), Domain::Normal, true);
+                let mut p = profile(Subtype::CoatNormal);
+                p.mips.normal_base = base;
+                p.mips.normal = NormalMips::Renormalize;
+                let chain = build_chain(&cnr, &p);
+                assert_eq!(chain.len(), packed.len());
+                for (level, (a, b)) in chain.iter().zip(&packed).enumerate() {
+                    for (x, y) in a.px.iter().zip(&b.px) {
+                        assert_eq!(
+                            x[3].to_bits(),
+                            y[0].to_bits(),
+                            "{w}x{h} {base:?} mip {level}"
+                        );
+                    }
+                }
+                if w == 2 {
+                    assert_eq!(crate::quantize::unorm8(chain[1].px[0][3]), 65, "{base:?}");
+                }
             }
         }
     }
@@ -1655,7 +1714,7 @@ pub(crate) mod tests {
                 *p = [rnd(), rnd(), rnd(), if rnd() < 0.3 { 0.0 } else { rnd() }];
             }
             for weighted in [false, true] {
-                let a = downsample_area(&img, weighted);
+                let a = area_resample(&img, ((w / 2).max(1), (h / 2).max(1)), weighted);
                 let b = downsample(&img, weighted);
                 assert_eq!((a.width, a.height), (b.width, b.height));
                 for (pa, pb) in a.px.iter().zip(&b.px) {
