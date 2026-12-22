@@ -649,14 +649,20 @@ fn a_loose_roughness_overrides_the_orm_green() {
 /// Note AL3: the complex `_m` takes metallic (R env mask and B) from the ORM's B and glossiness from 1 − its G.
 #[test]
 fn complex_m_takes_metallic_from_the_orm_blue() {
+    // A metallic ramp independent of 255 - roughness, so a copy of the wrong channel shows in the pixels.
+    let metal = |x: u32, _: u32| (32 + 2 * x) as u8;
     let d = tempfile::tempdir().unwrap();
-    put_orm(d.path(), "iron_orm.png");
+    let p = d.path().join("in/textures/a/iron_orm.png");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    ImageBuffer::from_fn(W, W, |x, y| Rgb([ao(x, y), r(x, y), metal(x, y)]))
+        .save(p)
+        .unwrap();
     let o = convert(d.path(), Target::Vanilla, &[CM]);
     assert_eq!(o.summary.converted, 1, "{:?}", warnings(&o));
     let px = &levels(&dds(d.path(), "iron_m.dds"))[0];
-    assert_channel(px, 0, 4, m);
+    assert_channel(px, 0, 4, metal);
     assert_channel(px, 1, 4, |x, y| 255 - r(x, y));
-    assert_channel(px, 2, 4, m);
+    assert_channel(px, 2, 4, metal);
     // Note PR4: the ORM's G (roughness) is the inverted source; its B (metallic) is not.
     let job = planned(&o, "iron_orm.png");
     assert_eq!(job["provenance"]["pack.r"], "source:iron_orm.png:B");

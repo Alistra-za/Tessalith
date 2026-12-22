@@ -475,15 +475,39 @@ pub(crate) fn decode_codes(
     Ok(px)
 }
 
+/// What every level of one output is scored against, resolved once per output: the reference kind, and the channels a
+/// normal-variance bake rewrites below mip 0 (the r² roughness and the glossiness channel), dropped from scoring.
+#[derive(Clone, Copy)]
+struct LevelRules {
+    kind: RefKind,
+    baked: [Option<usize>; 2],
+}
+
+fn level_rules(job: &ResolvedJob, prep: &Prepared) -> LevelRules {
+    let st = job.profile.subtype;
+    LevelRules {
+        kind: ref_kind(prep, &job.profile),
+        baked: if job.bake.is_some() {
+            [
+                st.squared_roughness_channel(),
+                st.channel_of(crate::config::ChannelKind::Glossiness),
+            ]
+        } else {
+            [None; 2]
+        },
+    }
+}
+
 fn score_level(
     job: &ResolvedJob,
     prep: &Prepared,
     i: usize,
     dds: &DdsFile,
     baseline: Option<f64>,
+    rules: LevelRules,
 ) -> ScoreResult<Value> {
     let p = &job.profile;
-    let kind = ref_kind(prep, p);
+    let kind = rules.kind;
     let (w, h, range) = &dds.levels[i];
     let r = stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain);
     let e = engine_stored(&prep.chain[i], prep.domain);
@@ -492,12 +516,8 @@ fn score_level(
     let q = codes(raw_q);
     let d = codes(&raw_d);
     let mut scoring = scored_channels(p, prep.alpha_present, kind);
-    if i > 0 && job.bake.is_some() {
-        let baked = [
-            p.subtype.squared_roughness_channel(),
-            p.subtype.channel_of(crate::config::ChannelKind::Glossiness),
-        ];
-        scoring.rgb.retain(|&c| !baked.contains(&Some(c)));
+    if i > 0 {
+        scoring.rgb.retain(|&c| !rules.baked.contains(&Some(c)));
     }
     if i > 0 && crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some() {
         scoring.alpha = AlphaScore::None;
@@ -620,8 +640,9 @@ fn score_prepared(
         return Ok(());
     }
     let baseline = coverage_baseline(prep, p);
+    let rules = level_rules(job, prep);
     score.row["per_level"] = (0..dds.levels.len())
-        .map(|i| score_level(job, prep, i, dds, baseline))
+        .map(|i| score_level(job, prep, i, dds, baseline, rules))
         .collect::<ScoreResult<Value>>()?;
     Ok(())
 }
@@ -1043,7 +1064,7 @@ fn model_space_keep_does_not_enable_kept_length_scoring() {
     let prep = prepared(&job);
     assert_eq!(prep.domain, Domain::Msn);
     let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
-    let row = score_level(&job, &prep, 0, &dds, None).unwrap();
+    let row = score_level(&job, &prep, 0, &dds, None, level_rules(&job, &prep)).unwrap();
     assert_eq!(row["normal"]["length_target_mean"], 1.);
 }
 
@@ -1588,7 +1609,15 @@ fn attribution_measures_direct_steps_even_when_errors_cancel() {
         }
     }
     let expected = sums.map(|s| s / d.len() as f64);
-    let row = score_level(job, &prep, i, &dds, coverage_baseline(&prep, &job.profile)).unwrap();
+    let row = score_level(
+        job,
+        &prep,
+        i,
+        &dds,
+        coverage_baseline(&prep, &job.profile),
+        level_rules(job, &prep),
+    )
+    .unwrap();
     let close = |v: &Value, x: f64| assert!((v.as_f64().unwrap() - x).abs() < 1e-9, "{v} vs {x}");
     for (name, value) in [
         "e_alpha",

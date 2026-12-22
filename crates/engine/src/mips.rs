@@ -590,8 +590,7 @@ pub(crate) fn build_chain_for_output(
         return kept_normal_chain(&work.img, n, coat);
     }
     let weighted = weighted_rgb(work, p);
-    let rough = work.squared_roughness.zip(bake);
-    let gloss = p.subtype.channel_of(ChannelKind::Glossiness).zip(bake);
+    let baked = bake.and_then(|b| bake_target(work, p).map(|(c, rule)| (c, rule, b)));
     let filt = effective_filter(work, p);
     let ringing = anti_ringing(filt);
     let mut out = Vec::with_capacity(n as usize);
@@ -640,10 +639,10 @@ pub(crate) fn build_chain_for_output(
                 }
             }
         }
-        if let Some((c, b)) = rough {
+        if let Some((c, BakeRule::Roughness, b)) = baked {
             bake_roughness(&mut fin, level, b, c, |i| next.px[i][c]);
         }
-        if let Some((c, b)) = gloss {
+        if let Some((c, BakeRule::Gloss, b)) = baked {
             let mean = match gacc.take() {
                 Some(prev) => downsample(&prev, false),
                 None => {
@@ -667,6 +666,15 @@ pub(crate) fn build_chain_for_output(
         acc = Some(next);
     }
     out
+}
+
+/// The channel a job's normal-variance bake writes and the rule its kind names (Note PR4): the roughness channel the
+/// chain filters in r² space, else the glossiness channel. `coat_normal` A bakes by its own path ([`coat_self_bake`]).
+fn bake_target(work: &Work, p: &Profile) -> Option<(usize, BakeRule)> {
+    let c = work
+        .squared_roughness
+        .or_else(|| p.subtype.channel_of(ChannelKind::Glossiness))?;
+    Some((c, p.subtype.channel_layout()[c]?.bake()?))
 }
 
 /// Spec §6.2 step 4 on the roughness channel `c` ([`BakeRule::Roughness`]): a texel whose `_n` footprint adds variance

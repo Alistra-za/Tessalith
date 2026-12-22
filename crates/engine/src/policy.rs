@@ -4401,7 +4401,10 @@ mod tests {
             );
             assert_eq!(
                 removes,
-                st.alpha_from_mesh() || packed.contains(&st),
+                matches!(
+                    st,
+                    Diffuse | PbrAlbedo | UiSky | SkinAlbedo | ComplexGrass | Rmaos | SkinRfaos
+                ),
                 "constant-255 alpha {st:?}"
             );
             let base = registry.base_profile(Target::Cs, st);

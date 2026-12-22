@@ -2535,50 +2535,97 @@ fn derive_sets_applies_a_cavity_maps_helper_invert() {
     ));
 }
 
-/// Note PR4: Also reads a pre-packed `_rmaos` by physical channel (R roughness, G metallic, B AO, none inverted) and
-/// a packed one through its recipe's sources, where a glossiness sits inverted in R and a metallic plain in G.
+/// Note PR4: the CM export reads a pre-packed `_rmaos` by physical channel (R roughness, G metallic, B AO, none
+/// inverted) and a packed one through its recipe's sources (a glossiness inverted into roughness, metallic and AO
+/// plain). Checks the serialised derived job's sources and the written complex `_m`: G = 1 − roughness, B = metallic,
+/// R = gloss × metallic.
 #[test]
 fn derive_sets_read_the_rmaos_slots_by_physical_channel() {
-    use engine::config::RawMap;
-    use engine::pack::ChannelSource::Source;
-    let derived = |m: &Path, loc: &Path| {
-        let p = Engine::new()
-            .unwrap()
-            .plan(
-                request(m, &loc.join("Mod PBR")),
-                &Reporter::new(Arc::new(NullSink), "t"),
-                &CancelToken::default(),
-            )
-            .unwrap();
-        let set = derive_sets(&p, &BTreeSet::new()).0.remove(0);
-        [set.rough, set.metal, set.ao]
+    let cm_m = |build: &dyn Fn(&Path)| {
+        let (_d, m, loc) = project(build);
+        let (s, ev) = also(request(&m, &loc), &spec(&loc, &[AlsoTarget::Cm]));
+        assert_eq!(s.unwrap().exit_code(), 0);
+        let job = ev
+            .iter()
+            .find_map(|e| match &e.kind {
+                EventKind::FilePlanned { job }
+                    if job.derive.is_some() && job.output.ends_with("textures/arm/steel_m.dds") =>
+                {
+                    Some(serde_json::to_value(&**job).unwrap())
+                }
+                _ => None,
+            })
+            .expect("a planned derived steel_m");
+        let f = engine::dds::read_dds(
+            &std::fs::read(loc.join("Mod CM/textures/arm/steel_m.dds")).unwrap(),
+        )
+        .unwrap();
+        let (w, h, r) = f.levels[0].clone();
+        let engine::decode::Decoded::Ldr(px) =
+            engine::decode::decode_level(f.format, w, h, &f.data[r]).unwrap()
+        else {
+            panic!("steel_m: not LDR");
+        };
+        (job["derive"].clone(), px)
     };
-    let (_d, m, loc) = project(steel);
-    for (c, src) in derived(&m, &loc).iter().enumerate() {
+    let near = |px: &[[u8; 4]], want: [u8; 3]| {
+        for q in px {
+            for c in 0..3 {
+                assert!(q[c].abs_diff(want[c]) <= 2, "{q:?} vs {want:?}");
+            }
+        }
+    };
+    let source = |v: &serde_json::Value, file: &str, role: &str, invert: bool, ch: Option<u8>| {
         assert!(
-            matches!(src, Source { path, role: RawMap::Rmaos, invert: false, channel: Some(ch) }
-                if path.ends_with("steel_rmaos.png") && usize::from(*ch) == c),
-            "channel {c}: {src:?}"
+            v["path"].as_str().unwrap().ends_with(file),
+            "{v}: not {file}"
         );
+        assert_eq!(
+            (
+                &v["role"],
+                &v["invert"],
+                v.get("channel").and_then(|c| c.as_u64())
+            ),
+            (&role.into(), &invert.into(), ch.map(u64::from)),
+            "{v}"
+        );
+    };
+    // Pre-packed R 100, G 180, B 150: G = 255 - 100, B = 180, R = 155 x 180 / 255.
+    let (derive, px) = cm_m(&|m: &Path| {
+        let d = m.join("textures/pbr/arm");
+        png(&d.join("steel.png"), 16, 16, [200, 200, 200, 255]);
+        png(&d.join("steel_n.png"), 16, 16, [128, 128, 255, 255]);
+        png(&d.join("steel_rmaos.png"), 16, 16, [100, 180, 150, 255]);
+    });
+    for (slot, ch) in [("rough", 0), ("metal", 1), ("ao", 2)] {
+        source(&derive[slot], "steel_rmaos.png", "rmaos", false, Some(ch));
     }
-    let (_d, m, loc) = project(|m| {
+    near(&px, [109, 155, 180]);
+    // Packed from gloss 60, metallic 230 and AO 150: G = 60, B = 230, R = 60 x 230 / 255.
+    let (derive, px) = cm_m(&|m: &Path| {
         let d = m.join("textures/pbr/arm");
         png(&d.join("steel.png"), 16, 16, [200, 200, 200, 255]);
         png(&d.join("steel_n.png"), 16, 16, [128, 128, 255, 255]);
         png(&d.join("steel_glossiness.png"), 16, 16, [60, 60, 60, 255]);
         png(&d.join("steel_metallic.png"), 16, 16, [230, 230, 230, 255]);
+        png(&d.join("steel_ao.png"), 16, 16, [150, 150, 150, 255]);
     });
-    let [rough, metal, _] = derived(&m, &loc);
-    assert!(
-        matches!(&rough, Source { path, role: RawMap::Glossiness, invert: true, .. }
-            if path.ends_with("steel_glossiness.png")),
-        "{rough:?}"
+    source(
+        &derive["rough"],
+        "steel_glossiness.png",
+        "glossiness",
+        true,
+        None,
     );
-    assert!(
-        matches!(&metal, Source { path, role: RawMap::Metallic, invert: false, .. }
-            if path.ends_with("steel_metallic.png")),
-        "{metal:?}"
+    source(
+        &derive["metal"],
+        "steel_metallic.png",
+        "metallic",
+        false,
+        None,
     );
+    source(&derive["ao"], "steel_ao.png", "ao", false, None);
+    near(&px, [54, 60, 230]);
 }
 
 // ---- Note FM: no zip, no sums file, no report; files the run did not write are noted ----

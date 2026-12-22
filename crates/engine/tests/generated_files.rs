@@ -1098,22 +1098,56 @@ fn a_generated_ao_fills_the_flat_b_of_a_prepacked_rfaos() {
         "{:?}",
         pk.channels[1]
     );
-    // Note PR4: the image's own G (its fuzz) is copied by physical channel, not inverted, and recorded as G.
-    let asm = engine::pack::assemble::assemble(pk, pk.gray).unwrap();
-    for (i, px) in asm.image.px.iter().enumerate() {
-        let x = i as u32 % 16;
-        let q = px.map(|v| (v * 255.0).round() as u8);
-        assert_eq!((q[0], q[1]), (120, x as u8 * 10), "texel {i}");
-    }
-    assert_eq!(
-        j.provenance["pack.g"],
-        Provenance::Source("rock_rfaos.png:G".into())
-    );
     assert!(j.warnings.iter().any(|w| w.code == Code::GenAo));
+    // Note PR4: the written image's G is the pre-packed G (its fuzz) by physical channel, not inverted, and the
+    // serialised plan records it as G.
+    let (px, planned) = exported_rgba8(d.path(), "rock_rfaos.dds");
+    for (i, q) in px.iter().enumerate() {
+        let (x, y) = (i as u32 % 16, i as u32 / 16);
+        assert_eq!(
+            (q[0], q[1], q[2]),
+            (120, x as u8 * 10, (x * 8 + y * 4) as u8),
+            "texel {i}"
+        );
+    }
+    let prov = &planned["provenance"];
+    assert_eq!(prov["pack.r"], "source:rock_rfaos.png:R");
+    assert_eq!(prov["pack.g"], "source:rock_rfaos.png:G");
+    assert_eq!(prov["pack.b"], "source:rock_ao_generated.png:R");
     assert!(!p
         .jobs
         .iter()
         .any(|j| j.input.ends_with("rock_rfaos.png") && j.pack.is_none()));
+}
+
+/// Converts the folder on cs with every output RGBA8: mip 0 of `out` (under `out/textures/a`) decoded, and the
+/// serialised planned job that writes it.
+fn exported_rgba8(dir: &Path, out: &str) -> (Vec<[u8; 4]>, serde_json::Value) {
+    use engine::decode::{decode_level, Decoded};
+    let mut req = request(dir, Target::Cs, &["format=rgba8"]);
+    req.on_existing = OnExisting::Overwrite;
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "generated-files");
+    let e = Engine::new().unwrap();
+    let p = e.plan(req, &rep, &CancelToken::default()).unwrap();
+    e.run(p, &rep, &CancelToken::default()).unwrap();
+    let planned = sink
+        .take()
+        .iter()
+        .find_map(|ev| match &ev.kind {
+            EventKind::FilePlanned { job } if job.output.ends_with(out) => {
+                Some(serde_json::to_value(&**job).unwrap())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no file_planned for {out}"));
+    let f = engine::dds::read_dds(&std::fs::read(dir.join("out/textures/a").join(out)).unwrap())
+        .unwrap();
+    let (w, h, r) = f.levels[0].clone();
+    let Decoded::Ldr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
+        panic!("{out}: not LDR");
+    };
+    (px, planned)
 }
 
 #[test]

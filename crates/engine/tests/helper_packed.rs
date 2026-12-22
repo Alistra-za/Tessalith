@@ -314,7 +314,11 @@ fn hand_fill_inversion_follows_role_and_slot() {
             0,
         ),
     ];
-    let mut inverted = vec![];
+    let automatic = [
+        (Glossiness, "rmaos.r"),
+        (Glossiness, "rfaos.r"),
+        (Roughness, "m.g"),
+    ];
     for (target, recipe, complex, id, kind, ch) in targets {
         for role in RawMap::ALL {
             for helper_invert in [false, true] {
@@ -334,21 +338,14 @@ fn hand_fill_inversion_follows_role_and_slot() {
                     panic!("{at}: {:?}", r.channels[ch]);
                 };
                 assert_eq!(path, Path::new("x_h.png"), "{at}");
-                if invert ^ helper_invert {
-                    inverted.push((role, id));
-                }
+                assert_eq!(
+                    *invert,
+                    automatic.contains(&(role, id)) ^ helper_invert,
+                    "{at}"
+                );
             }
         }
     }
-    inverted.dedup();
-    assert_eq!(
-        inverted,
-        [
-            (Glossiness, "rmaos.r"),
-            (Glossiness, "rfaos.r"),
-            (Roughness, "m.g")
-        ]
-    );
 }
 
 #[test]
@@ -685,8 +682,8 @@ fn if_changed_sees_an_invert_toggle_on_a_mixed_source() {
     assert_eq!(run(false), (1, 0), "and back");
 }
 
-/// Note PR4: a hand-set glossiness is assembled inverted into `_rmaos` R and as it is into A, and only R's provenance
-/// carries `1-`.
+/// Note PR4: a hand-set glossiness is written (RGBA8) inverted into `_rmaos` R and as it is into A, and only R's
+/// serialised provenance carries `1-`.
 #[test]
 fn hand_filled_glossiness_is_written_inverted_only_into_roughness() {
     let d = tempfile::tempdir().unwrap();
@@ -696,21 +693,37 @@ fn hand_filled_glossiness_is_written_inverted_only_into_roughness() {
         "[files.\"x_glossiness\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.a\"]\n",
     )
     .unwrap();
-    let p = plan(d.path(), Target::Cs);
-    let j = packed(&p, "x_rmaos.dds");
-    use engine::presets::Provenance;
-    assert_eq!(
-        (&j.provenance["pack.r"], &j.provenance["pack.a"]),
-        (
-            &Provenance::Source("1-x_glossiness.png:R".into()),
-            &Provenance::Source("x_glossiness.png:R".into())
-        )
-    );
-    let pk = j.pack.as_ref().unwrap();
-    let asm = engine::pack::assemble::assemble(pk, pk.gray).unwrap();
-    for (i, px) in asm.image.px.iter().enumerate() {
+    let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    r.recursive = true;
+    r.overrides = vec![engine::overrides::parse_set("format=rgba8").unwrap()];
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "helper-packed");
+    let e = Engine::new().unwrap();
+    let p = e.plan(r, &rep, &CancelToken::default()).unwrap();
+    e.run(p, &rep, &CancelToken::default()).unwrap();
+    let planned = sink
+        .take()
+        .iter()
+        .find_map(|ev| match &ev.kind {
+            EventKind::FilePlanned { job } if job.output.ends_with("x_rmaos.dds") => {
+                Some(serde_json::to_value(&**job).unwrap())
+            }
+            _ => None,
+        })
+        .expect("x_rmaos.dds is planned");
+    let prov = &planned["provenance"];
+    assert_eq!(prov["pack.r"], "source:1-x_glossiness.png:R");
+    assert_eq!(prov["pack.a"], "source:x_glossiness.png:R");
+    let f =
+        engine::dds::read_dds(&std::fs::read(d.path().join("out/x_rmaos.dds")).unwrap()).unwrap();
+    let (w, h, range) = f.levels[0].clone();
+    let engine::decode::Decoded::Ldr(px) =
+        engine::decode::decode_level(f.format, w, h, &f.data[range]).unwrap()
+    else {
+        panic!("x_rmaos.dds: not LDR");
+    };
+    for (i, q) in px.iter().enumerate() {
         let g = ((i as u32 % 64) * 3) as u8;
-        let q = px.map(|v| (v * 255.0).round() as u8);
         assert_eq!((q[0], q[3]), (255 - g, g), "texel {i}");
     }
 }
