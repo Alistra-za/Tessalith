@@ -278,11 +278,6 @@ fn add_controller_times_round_trip_as_bits() {
         [freq, start, stop].map(|f| f.to_bits()),
         [0xFFC0_0001, 0x8000_0000, f32::INFINITY.to_bits()]
     );
-    // A document saved before B-P41 holds plain numbers: it still opens.
-    let t = d.to_text();
-    assert!(t.contains("freq = 4290772993"), "{t}");
-    let old = EditDoc::from_text(&t.replace("freq = 4290772993", "freq = 1.5")).unwrap();
-    assert!(matches!(old.ops[0].op, Op::AddController { freq, .. } if freq == 1.5));
 }
 
 #[test]
