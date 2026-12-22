@@ -1220,29 +1220,29 @@ impl Store {
     /// `open` without the unreadable-file recovery. An absent database is created and built under the scan lock.
     /// `locked`: the caller holds that lock, so it is not taken again.
     fn open_store(path: &Path, locked: bool) -> Result<Store, ScanError> {
-        empty_beside_frames(path)?;
+        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let absent = !present(path);
         let mut lock = None;
-        if !present(path) {
-            if !locked {
-                lock = Some(ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?);
-            }
-            if !present(path) {
-                let (left, frames) = leftovers(path);
-                if frames {
-                    return Err(ScanError::Interrupted(left));
-                }
-                if !left.is_empty() {
-                    // No committed frames: what a read-only close leaves (`sdc uv`), kept under a new bad-set name.
-                    move_set_aside(path).map_err(|e| cannot_move_leftovers(&left, &e))?;
-                }
-            }
+        if absent && !locked {
+            lock = Some(ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?);
         }
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        // After the wait: another open may have left a zero-byte file beside a WAL meanwhile.
+        empty_beside_frames(path)?;
+        if absent && !present(path) {
+            let (left, frames) = leftovers(path);
+            if frames {
+                return Err(ScanError::Interrupted(left));
+            }
+            if !left.is_empty() {
+                // No committed frames: what a read-only close leaves (`sdc uv`), kept under a new bad-set name.
+                move_set_aside(path).map_err(|e| cannot_move_leftovers(&left, &e))?;
+            }
+            // Only here, under the lock: a file that vanishes after the look above is an error, not a new store.
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        } else {
+            lock = None;
+        }
+        let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         Self::init(conn, locked || lock.is_some())
     }
@@ -1255,8 +1255,10 @@ impl Store {
         let mut _lock = None;
         if v != SCHEMA_VERSION && !locked {
             // A running scan owns the schema: wait for it (Busy after a while) and look again under the lock.
-            _lock = Some(ScanLock::take(conn.path(), OPEN_LOCK_WAIT)?);
+            let lock = ScanLock::take(conn.path(), OPEN_LOCK_WAIT)?;
             v = version()?;
+            // Another open built it meanwhile: let go at once, its scan takes the lock without waiting.
+            _lock = (v != SCHEMA_VERSION).then_some(lock);
         }
         let _: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;

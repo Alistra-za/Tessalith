@@ -16,7 +16,7 @@
 - The limit on the roughness that bumpy normal maps add (`mips.bake_clamp`) is now a row in the GUI: **Bake limit**, under **Normal map**, for one texture or in a bulk edit. It shows on the texture that gets the roughness (`_rmaos`, `_rfaos`, `_cnr` and complex material `_m`), and says so when nothing bakes into it. `sdc convert --help` names it too: `--set subtype:rmaos.mips.bake_clamp=0.4`.
 - A complex material `_m` with a `mips.bake_clamp` of 0 or less, or above 1, now fails with `CFG-INVALID`, as `_rmaos`, `_rfaos` and `_cnr` already did.
 - The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
-- A `scan.db` that is empty, or that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
+- An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
 
 ## 3.6.0
 

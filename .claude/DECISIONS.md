@@ -26,7 +26,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY
-- modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA
+- modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, NR, IX, IY, KA
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
@@ -3697,7 +3697,7 @@ The owner's rule is no transition code. Asked whether another program was likely
   - An absent or zero-byte `scan.db` beside a `-wal` that may hold committed frames (anything but an empty file) is `ScanError::Interrupted` naming the sidecars, with nothing moved, opened or created. `open_read_only` gives the same for a zero-byte file. SQLite deletes the WAL of a database with no pages on its first read.
   - An absent `scan.db` beside an empty `-wal` or a lone `-shm` (what a read-only close such as `sdc uv` leaves) has them moved to a new bad set, then a store is built. A folder named `scan.db-shm` is moved the same way, with its contents.
   - A file SQLite cannot read is moved with its `-wal` and `-shm` (those first) to the first free `scan.db.bad-<unix seconds>-<n>` set, never deleted. The open decides again under `scan.lock` before it moves anything, so a store another open built meanwhile is opened, not moved.
-  - Creating, moving and rebuilding run under `scan.lock`, and the version is read again under it. Opening a current store takes no lock.
+  - Creating, moving and rebuilding run under `scan.lock`, and the version is read again under it. SQLite may create the file only there. Opening a current store takes no lock. Known limit: `open_read_only` (`sdc uv`) in the moment a store is being built reads version 0 and says to scan again.
   - The owner-data census tests in `nif_write_corpus.rs` keep their store in a `tempfile` folder and their reports in a new folder whose path they print.
   - Tests: `store_open::*`, `store::outdated_schema_rebuild_waits_for_the_scan_lock`.
 - **KA2 NIF edit documents hold op floats as bit patterns only.** `nif::keys::f32_bits` no longer reads a plain number. Only builds before 1.0.0 wrote one (bits since de09c4595, 2026-10-21); a document with one no longer loads.

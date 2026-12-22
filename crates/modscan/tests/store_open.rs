@@ -154,26 +154,28 @@ fn a_tessalith_database_of_another_version_is_rebuilt() {
     assert!(!tables(c).contains(&"tex_ref".to_string()));
 }
 
-/// A scan database 2.0 to 3.2.0 wrote: the current schema, without the application id 3.3.0 to 3.6.0 set.
+/// A scan database 2.0 to 3.6.0 wrote: the current schema, without an application id (to 3.2.0) or with "SDCS".
 #[test]
-fn a_current_database_without_an_application_id_keeps_its_rows() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path().join("scan.db");
-    drop(Store::open(&p).unwrap());
-    {
-        let c = Connection::open(&p).unwrap();
-        c.execute_batch(
-            "PRAGMA application_id = 0;
-             INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1);",
-        )
-        .unwrap();
+fn a_current_database_keeps_its_rows_with_or_without_an_application_id() {
+    for id in [0, 0x5344_4353] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("scan.db");
+        drop(Store::open(&p).unwrap());
+        {
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "application_id", id).unwrap();
+            c.execute_batch(
+                "INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'A', 'C:/mods/A', 1, 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let origins: i64 = s
+            .conn()
+            .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(origins, 1, "application id {id}");
     }
-    let s = Store::open(&p).unwrap();
-    let origins: i64 = s
-        .conn()
-        .query_row("SELECT count(*) FROM origin", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(origins, 1);
 }
 
 /// No table list has to match: the version alone decides (Note KA).
@@ -403,4 +405,33 @@ fn an_absent_database_is_created() {
     let p = d.path().join("sub").join("scan.db");
     let s = Store::open(&p).unwrap();
     assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
+}
+
+/// Opens at the same moment, of an absent, a zero-byte and an outdated database, all end with the one built store.
+#[test]
+fn opens_at_the_same_moment_share_one_store() {
+    for round in 0..6 {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("scan.db");
+        match round % 3 {
+            0 => {}
+            1 => std::fs::write(&p, b"").unwrap(),
+            _ => Connection::open(&p)
+                .unwrap()
+                .execute_batch("CREATE TABLE path (a INTEGER); PRAGMA user_version = 8;")
+                .unwrap(),
+        }
+        let go = std::sync::Barrier::new(6);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    go.wait();
+                    let s = Store::open(&p).unwrap_or_else(|e| panic!("round {round}: {e}"));
+                    assert_eq!(pragma(s.conn(), "user_version"), SCHEMA_VERSION);
+                    assert!(tables(s.conn()).contains(&"nif_copy".to_string()));
+                });
+            }
+        });
+        assert_eq!(names(d.path(), "scan.db.bad-"), Vec::<String>::new());
+    }
 }

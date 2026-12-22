@@ -278,6 +278,10 @@ fn add_controller_times_round_trip_as_bits() {
         [freq, start, stop].map(|f| f.to_bits()),
         [0xFFC0_0001, 0x8000_0000, f32::INFINITY.to_bits()]
     );
+    // Note KA2: a plain number (builds before 1.0.0) is not read.
+    let t = d.to_text();
+    assert!(t.contains("freq = 4290772993"), "{t}");
+    assert!(EditDoc::from_text(&t.replace("freq = 4290772993", "freq = 1.5")).is_err());
 }
 
 #[test]
