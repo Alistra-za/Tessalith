@@ -38,7 +38,7 @@ Engines store the dielectric reflectance F0 in two ways:
 
 Every Skyrim and Community Shaders path we read that uses a value as specular multiplies by it: `_n` alpha, the red of a model-space `_s`, `_rmaos` A and the alpha of the skin shader's extra map (read at Community Shaders commit 51e9f49). The vanilla shader variable is called glossiness, but it scales the highlight. The highlight's width comes from the mesh.
 
-**What Tessalith does:** a plain average of the stored value. Decoding with 0.16 × s² first would push mixed mips up by as much as 53 codes (ours).
+**What Tessalith does:** a plain average of the stored value. Decoding with 0.16 × s² first would push mixed mips up by as much as 64 codes, where a quarter of the texels hold 1 and the rest 0; an equal mix of the two goes up by 53 (ours).
 
 Two limits:
 - **The same alpha can mean something else.** Skin shading without the extra map turns `_n` alpha into roughness through per-material constants, which a texture converter can't see.
@@ -65,7 +65,7 @@ Three candidates, always in this order from glossiest to roughest: the mean of r
 | Peak height | 0.238 | none: every rule is too rough, the mean of r least |
 | Shading under a point light, squared error | 0.258 | none, the same way |
 
-Energy reflected head on splits too: over five mixtures α² is closer in three, α in one and r in one, with worst errors of 24 % for α² and 10 % for α.
+Energy reflected head on splits too: over five mixtures α² is closer in three, α in one and r in one, with worst errors of 24 % for α² and 10 % for α (ours).
 
 **Engines average the stored value.** We found no engine that averages α², and none that averages α. The [Filament prefilter tool](https://raw.githubusercontent.com/google/filament/main/tools/roughness-prefilter/src/main.cpp) and [Godot](https://raw.githubusercontent.com/godotengine/godot/master/core/io/image.cpp) use ordinary mips of the roughness map, and [Valve](https://media.steampowered.com/apps/valve/2015/Alex_Vlachos_Advanced_VR_Rendering_GDC2015.pdf) box-filters gloss. [Call of Duty: WWII](https://advances.realtimerendering.com/s2018/MaterialAdvancesInWWII-course_notes.pdf) averages normals whose length encodes gloss, which its notes show equals averaging the lobes themselves. So Tessalith's rule rests on the GGX statistics above, not on common practice.
 

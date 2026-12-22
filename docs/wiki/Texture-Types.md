@@ -189,8 +189,8 @@ What a channel holds decides how the smaller mips average it ([why](../research/
 
 | The channel holds | Where | Smaller mips |
 |---|---|---|
-| Roughness | `_rmaos` and `_rfaos` R, `_cnr` A when alpha is `data` | The average of roughness squared, so a mix of smooth and rough stays rougher than a plain average. <!-- D:PR7 --> |
-| Glossiness | complex `_m` G | Plain average, unless you turn on the [gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
+| Roughness | `_rmaos` and `_rfaos` R, `_cnr` A when alpha is `data` | The square root of the average of roughness squared, so mixes stay rougher than a plain mean. <!-- D:PR7 --> |
+| Glossiness | complex `_m` G | Plain average; opt-in [gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
 | Opacity | a colour texture's alpha | Set by the [alpha policy](#alpha). |
 | Metallic, height, AO, specular, masks, weights, noise | every other grey channel | Plain average. |
 
@@ -260,16 +260,16 @@ The three detail spellings all mean the set's detail normal. What the file becom
 | Policy | Meaning | Mips |
 |---|---|---|
 | `remove` | No alpha; stored opaque. | |
-| `cutout` | Alpha test against `alpha.threshold` with `alpha.compare`. | Coverage preserved per mip (unless `mips.coverage = "off"`), so foliage doesn't thin out at a distance. |
+| `cutout` | Alpha test against `alpha.threshold` with `alpha.compare`. | Coverage preserved per mip (unless `mips.coverage = "off"`), so distant foliage doesn't thin out. |
 | `blend` | Alpha blending. | Box-averaged opacity. |
 | `cutout_blend` | Both. | Coverage preserved. |
-| `data` | Alpha is data (specular, height, a mask). | A plain channel. |
+| `data` | Data (specular, height, mask). | Plain average; [`_cnr` differs](#how-grey-channels-shrink). |
 
 Throwing away varying alpha by accident is blocked (`LOSS-ALPHA-DATA`), unless you chose `remove` yourself or the file is a `pbr_normal` (a BC5 or RG8 `pbr_normal` set to **Data** with varying alpha is blocked: [`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)).
 
 ### BC1 and 1-bit alpha
 
-- BC1 is opaque unless you turn on `encoder.bc1_alpha` (GUI: **1-bit alpha**); nothing turns it on for you. Without it, BC1 with alpha is `FMT-BC1-ALPHA` (blocking), and so is `data` alpha, unless that alpha is empty (no channel, or 255 everywhere). A `complex_material` stays refused: its empty alpha is written as 0, which BC1 can't hold with colour. <!-- D:FM20,FM39 -->
+- BC1 is opaque unless you turn on `encoder.bc1_alpha` (GUI: **1-bit alpha**); nothing turns it on for you. Without it, BC1 with alpha is `FMT-BC1-ALPHA` (blocking), and so is `data` alpha, unless that alpha is empty (no channel, or 255 everywhere). A `complex_material` stays refused: its empty alpha becomes 0, which BC1 can't hold with colour. <!-- D:FM20,FM39 -->
 - With it on, a `cutout`, `blend` or `cutout_blend` texture keeps 1-bit alpha: texels below the cutoff become transparent black, the rest opaque. The cutoff is `alpha.threshold` + 1 with `gt` and `alpha.threshold` with `ge` (128 by default). `ALPHA-BC1-ONE-BIT` warns when more than 1 % of the source texels have alpha between 1 and 254.
 
 ## Artist checks
