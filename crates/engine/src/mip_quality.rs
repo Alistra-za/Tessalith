@@ -475,26 +475,32 @@ pub(crate) fn decode_codes(
     Ok(px)
 }
 
-/// What every level of one output is scored against, resolved once per output: the reference kind, and the channels a
-/// normal-variance bake rewrites below mip 0 (the r² roughness and the glossiness channel), dropped from scoring.
+/// What every level of one output is scored against, resolved once per output: the reference kind, the channels a
+/// normal-variance bake rewrites below mip 0 (the r² roughness and the glossiness channel), dropped from scoring, and
+/// whether a coat's alpha is self-baked (dropped too) or averages r² (Note PR7).
 #[derive(Clone, Copy)]
 struct LevelRules {
     kind: RefKind,
     baked: [Option<usize>; 2],
+    coat_baked: bool,
+    coat_roughness: bool,
 }
 
 fn level_rules(job: &ResolvedJob, prep: &Prepared) -> LevelRules {
-    let st = job.profile.subtype;
+    let p = &job.profile;
+    let kind = ref_kind(prep, p);
     LevelRules {
-        kind: ref_kind(prep, &job.profile),
+        kind,
         baked: if job.bake.is_some() {
             [
-                st.squared_roughness_channel(),
-                st.channel_of(crate::config::ChannelKind::Glossiness),
+                matches!(kind, RefKind::Stored { roughness_r: true }).then_some(0),
+                p.subtype.channel_of(ChannelKind::Glossiness),
             ]
         } else {
             [None; 2]
         },
+        coat_baked: crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some(),
+        coat_roughness: crate::mips::averages_coat_roughness(p, prep.alpha_present),
     }
 }
 
@@ -511,7 +517,7 @@ fn score_level(
     let (w, h, range) = &dds.levels[i];
     let mut r = stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain);
     // An unbaked coat roughness (Note PR7): the vector kinds average alpha plainly.
-    if i > 0 && crate::mips::averages_coat_roughness(p, prep.alpha_present) {
+    if i > 0 && rules.coat_roughness && !rules.coat_baked {
         let mut squared = prep.chain[0].clone();
         for px in &mut squared.px {
             px[3] *= px[3];
@@ -530,7 +536,7 @@ fn score_level(
     if i > 0 {
         scoring.rgb.retain(|&c| !rules.baked.contains(&Some(c)));
     }
-    if i > 0 && crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some() {
+    if i > 0 && rules.coat_baked {
         scoring.alpha = AlphaScore::None;
     }
     let mask = (scoring.alpha == AlphaScore::Coverage)
@@ -2241,6 +2247,14 @@ fn roughness_channels_follow_the_alpha_reference() {
         });
         assert!(!score.isa_skipped, "{}: rebuild skipped", case.name);
         assert!(score.row.get("why").is_none(), "{}", score.row);
+        // The corpus scorer's own alpha reference: r² for an unbaked coat, unscored for a baked one.
+        if case.channel == 3 {
+            let alpha = score.row["per_level"][1]["mse"]["e_alpha"].as_f64();
+            match case.variance {
+                RoughVariance::Off => assert!(alpha.unwrap() < 1e-4, "{}: {alpha:?}", case.name),
+                _ => assert_eq!(alpha, None, "{}", case.name),
+            }
+        }
         results.push(score.row["roughness"].clone());
     }
     let commit = crate::manifest::engine_commit();

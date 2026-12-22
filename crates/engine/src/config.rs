@@ -113,7 +113,7 @@ pub enum TangentGroup {
     XyzA(ChannelKind),
 }
 
-/// What a stored channel holds: a scalar, or one component of a vector (Notes PR1, PR4, PR6). Unserialised.
+/// What a channel holds: a scalar, or one component of a vector (Notes PR1, PR4, PR6). Unserialised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelKind {
     /// A tangent-space normal's X, Y or Z, DirectX convention, stored code = v * 0.5 + 0.5. A vector's channels are
@@ -201,8 +201,8 @@ impl ChannelKind {
         matches!(self, ChannelKind::Metallic)
     }
 
-    /// The kind's own rule; [`Subtype::mip_rules`] holds the output that does not follow it. A vector component has
-    /// none of its own: the `Plain` it gets here is never read, as its family's domain filters the vector whole.
+    /// The kind's own rule; [`Subtype::mip_rules`] holds the output that does not follow it. A vector's channels are
+    /// filtered together by its family's domain, so `Plain` on a vector component means "no scalar rule".
     pub const fn mip_rule(self) -> MipRule {
         match self {
             ChannelKind::Roughness => MipRule::SquaredRoughness,
@@ -832,9 +832,10 @@ impl Subtype {
         )
     }
 
-    /// What each stored channel holds, R, G, B, A (Notes PR4, PR6); `None` for colour, model-space and dual-vector
-    /// normals, and unused or mirrored channels. A tangent normal names X, Y, Z in R, G, B. A colour alpha stays
-    /// policy-driven (`alpha_from_mesh`, coverage), not a kind; `complex_grass` stores two halves, so it has none.
+    /// The sub-type's declared mapping of channels to kinds, R, G, B, A (Notes PR4, PR6), not what a file stores: a BC5
+    /// normal declares X, Y and Z and stores X and Y ([`Profile::stored_layout`]). `None` for colour, model-space and
+    /// dual-vector normals, and unused or mirrored channels. A tangent normal names X, Y, Z in R, G, B. A colour alpha
+    /// stays policy-driven (`alpha_from_mesh`, coverage), not a kind; `complex_grass` stores two halves, so it has none.
     pub const fn channel_layout(self) -> [Option<ChannelKind>; 4] {
         use ChannelKind::*;
         const fn r(k: ChannelKind) -> [Option<ChannelKind>; 4] {
@@ -901,9 +902,7 @@ impl Subtype {
         let mut c = 0;
         while c < 4 {
             if let Some(k) = layout[c] {
-                if !matches!(k.group(), ChannelGroup::VectorComponent) {
-                    rules[c] = k.mip_rule();
-                }
+                rules[c] = k.mip_rule();
             }
             c += 1;
         }
