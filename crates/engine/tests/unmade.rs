@@ -2,7 +2,7 @@
 //! made, once, and nothing that was made.
 mod also_support;
 use also_support::{also, png, project, spec, BOTH};
-use engine::also::Phase;
+use engine::also::{Phase, SetNote};
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::Target;
@@ -807,6 +807,72 @@ fn a_wholly_broken_pbr_set_owes_no_vanilla_recipe() {
         [failed.clone(), row(Recipe, "-", "iron_rmaos.dds")]
     );
     assert_eq!(list(1), [failed]);
+}
+
+/// Overwrites `file` when the `at`-th folder is done (its `batch_done`), so a later folder is the first to fail on it.
+struct BreakAfter {
+    file: PathBuf,
+    at: usize,
+    done: std::sync::atomic::AtomicUsize,
+}
+
+impl EventSink for BreakAfter {
+    fn emit(&self, ev: &EngineEvent) {
+        let done = &self.done;
+        if matches!(ev.kind, EventKind::BatchDone { .. })
+            && done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 == self.at
+        {
+            std::fs::write(&self.file, b"no image").unwrap();
+        }
+    }
+}
+
+/// A map that breaks after the PBR folder is done keeps its set out of the later folders. Their lists name the map; the
+/// note names the set whose files they lack.
+#[test]
+fn a_set_lost_in_a_later_folder_has_a_note() {
+    // The map, the folder after which it breaks, the set, and the exports the note names.
+    let cases: [(&str, usize, &str, &[&str]); 3] = [
+        ("steel_rmaos.png", 1, "steel", &["Vanilla", "CM"]),
+        ("steel_rmaos.png", 2, "steel", &["CM"]),
+        // The set's only file: nothing else of it is in the folder's plan.
+        ("lone.png", 1, "lone", &["Vanilla", "CM"]),
+    ];
+    for (file, at, set, exports) in cases {
+        for in_run in [true, false] {
+            let (_d, m, loc) = project(|m| {
+                steel_and_cup(m);
+                png(&m.join("textures/pbr/arm/lone.png"), 16, 16, GREY);
+            });
+            let mut req = also_support::request(&m, &loc);
+            if !in_run {
+                let cup = engine::sets::set_key(&loc, "textures/clutter/cup");
+                req.write_only = Some([cup].into_iter().collect());
+            }
+            let sink = BreakAfter {
+                file: m.join("textures/pbr/arm").join(file),
+                at,
+                done: Default::default(),
+            };
+            let s = also_support::also_with(
+                req,
+                &spec(&loc, BOTH),
+                Arc::new(sink),
+                &CancelToken::default(),
+            )
+            .unwrap();
+            let note = |export: &&str| SetNote {
+                id: format!("textures/pbr/arm/{set}"),
+                why: format!("not derived: 1 map failed in the {export} export"),
+            };
+            // Note HF9: nothing is said of a set outside the run.
+            let want: Vec<_> = exports.iter().filter(|_| in_run).map(note).collect();
+            assert_eq!(s.sets, want, "{file} after {at}");
+            let failed = names(&s.combined().unmade);
+            let row = row(Failed, file, &file.replace(".png", ".dds"));
+            assert_eq!(failed, vec![row; want.len()], "{file} after {at}");
+        }
+    }
 }
 
 /// `--on-existing skip` keeps the copied vanilla files too, each named once.

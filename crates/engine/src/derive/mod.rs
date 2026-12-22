@@ -52,7 +52,8 @@ pub struct DeriveSet {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeftOut {
     /// The ids of all of them: a set whose every file failed has no member to know it by.
-    pub ids: Vec<String>,
+    /// Shared: every request and plan of the export holds a copy.
+    pub ids: std::sync::Arc<[String]>,
     /// Empty when no entry is unmatched so far.
     pub sets: Vec<LeftOutSet>,
     /// The export has a CM folder, which would hold the sets' `_m`.

@@ -554,6 +554,7 @@ fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) 
         notices: vec![],
         unmatched_keys: vec![],
         unmade: vec![],
+        lost_sets: vec![],
     }
 }
 

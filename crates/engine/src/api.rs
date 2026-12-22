@@ -658,6 +658,8 @@ pub struct Plan {
     /// Note PT: what the plan knows is not made and no other field of it holds: the entries discovery could not read,
     /// the outputs of recipes a source stopped, and the other sources of a recipe refused for its sizes or its path.
     pub unmade: Vec<Unmade>,
+    /// Note PT: the sets of the run this plan does not derive because a file they read failed. The Also export takes them.
+    pub lost_sets: Vec<crate::also::SetNote>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -4173,6 +4175,7 @@ impl Engine {
         // shader (TA29). Without `derive` nothing below runs (C6).
         let mut derive_own = BTreeSet::new();
         let mut left_out: Vec<InputFile> = vec![];
+        let mut lost_sets = vec![];
         let derived = req.derive.as_ref().map(|d| {
             crate::derive::plan::plan_derived(
                 &ctx,
@@ -4188,6 +4191,7 @@ impl Engine {
             // The derived jobs resolve under their derived pick.
             picks.extend(dp.picks);
             left_out = dp.left_out;
+            lost_sets = dp.lost;
             let ctx = ResolveCtx {
                 shaders: &picks,
                 ..base_ctx
@@ -4821,7 +4825,7 @@ impl Engine {
         // the run are left out here too, and so are the PBR sets of an Also export, derived or not: what they would pack
         // on their own is not due.
         if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
-            let ids = d.sets.iter().map(|s| &s.id).chain(&d.left_out.ids);
+            let ids = d.sets.iter().map(|s| &s.id).chain(d.left_out.ids.iter());
             let ids: BTreeSet<&str> = ids.map(String::as_str).collect();
             packed.failed_recipes.retain(|r| {
                 !ids.contains(crate::sets::set_id(&req.output_root, &r.set_key).as_str())
@@ -4834,6 +4838,7 @@ impl Engine {
         let listed =
             |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
         packed.failed_recipes.retain(|r| written(&r.set_key));
+        lost_sets.retain(|n| written(&crate::sets::set_key(&req.output_root, &n.id)));
         let unmade = crate::unmade::of_recipes(
             &packed.failed_recipes,
             jobs.iter().filter(|j| written(&j.set_key)),
@@ -4862,6 +4867,7 @@ impl Engine {
             notices,
             unmatched_keys,
             unmade,
+            lost_sets,
         };
         Ok((plan, pbr_sets, f_sets))
     }

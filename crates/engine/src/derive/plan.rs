@@ -6,6 +6,7 @@ use super::{
     vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode, DeriveRequest, DeriveSet,
     DeriveSource,
 };
+use crate::also::SetNote;
 use crate::analyse::Analysis;
 use crate::api::{FailedFile, SkippedFile};
 use crate::codes::{Code, Warning};
@@ -57,6 +58,8 @@ pub struct DerivePlan {
     pub member_sets: BTreeMap<PathBuf, String>,
     /// Note PT: the `_m` names of the sets left out, for the `[files]` keys that name them.
     pub left_out: Vec<InputFile>,
+    /// The sets not derived because a file they read failed.
+    pub lost: Vec<SetNote>,
 }
 
 fn source_path(c: &ChannelSource) -> Option<&Path> {
@@ -284,7 +287,26 @@ pub fn plan_derived(
             });
             continue;
         }
-        let Some(key) = key else { continue };
+        let unread = reads(set).filter(|p| failed.contains(p));
+        let lost = match unread.collect::<BTreeSet<_>>().len() {
+            0 => None,
+            n => Some(SetNote {
+                id: set.id.clone(),
+                why: format!(
+                    "not derived: {n} map{} failed in the {} export",
+                    if n == 1 { "" } else { "s" },
+                    match d.mode {
+                        DeriveMode::Vanilla => "Vanilla",
+                        DeriveMode::Cm => "CM",
+                    }
+                ),
+            }),
+        };
+        // No other file of the set is in this plan: they all failed or are gone.
+        let Some(key) = key else {
+            out.lost.extend(lost);
+            continue;
+        };
         let colour = |p: &Option<PathBuf>| p.as_deref().and_then(|p| by_path.get(p).copied());
         let (albedo, normal) = (colour(&set.albedo), colour(&set.normal));
         let Some(anchor) = albedo.or(normal) else {
@@ -300,7 +322,8 @@ pub fn plan_derived(
             });
             continue;
         };
-        if reads(set).any(|p| failed.contains(p)) {
+        if lost.is_some() {
+            out.lost.extend(lost);
             continue;
         }
 

@@ -274,10 +274,11 @@ pub fn derive_sets(
     derive_sets_naming(pbr, skip, None)
 }
 
-/// A set's jobs without its packed outputs, each with the role it fills in the PBR shader.
+/// A set's jobs without its packed outputs, and the role each fills in the PBR shader, in the same order.
 struct SetRoles<'a> {
     shader: Shader,
-    plain: Vec<(&'a ResolvedJob, Option<&'static MapRole>)>,
+    plain: Vec<&'a ResolvedJob>,
+    roles: Vec<Option<&'static MapRole>>,
 }
 
 impl<'a> SetRoles<'a> {
@@ -299,13 +300,21 @@ impl<'a> SetRoles<'a> {
         let roles = assign(shader.spec_for(Target::Cs), &maps);
         SetRoles {
             shader,
-            plain: plain.into_iter().zip(roles).collect(),
+            plain,
+            roles,
         }
     }
 
+    fn all<'s>(&'s self, label: &'s str) -> impl Iterator<Item = &'a ResolvedJob> + 's {
+        self.plain
+            .iter()
+            .zip(&self.roles)
+            .filter(move |(_, r)| r.is_some_and(|r| r.label == label))
+            .map(|(j, _)| *j)
+    }
+
     fn role(&self, label: &str) -> Option<&'a ResolvedJob> {
-        let has = |r: &Option<&MapRole>| r.is_some_and(|r| r.label == label);
-        self.plain.iter().find(|(_, r)| has(r)).map(|(j, _)| *j)
+        self.all(label).next()
     }
 
     /// Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the `pbr_normal`, then
@@ -321,12 +330,7 @@ impl<'a> SetRoles<'a> {
             Subtype::LandscapeNormal,
         ]
         .into_iter()
-        .find_map(|st| {
-            self.plain
-                .iter()
-                .find(|(j, r)| r.is_some_and(|r| r.label == "_n") && j.profile.subtype == st)
-                .map(|(j, _)| *j)
-        })
+        .find_map(|st| self.all("_n").find(|j| j.profile.subtype == st))
     }
 }
 
@@ -517,7 +521,7 @@ fn derive_sets_naming(
         };
         // Final review I1: `_curves` and cavity are raw maps, planned as packing inputs (CN3).
         let raw = |want: RawMap| {
-            roles.plain.iter().find_map(|(j, _)| match j.status {
+            roles.plain.iter().find_map(|j| match j.status {
                 JobStatus::PackingInput { role } if role == want => {
                     // Backlog T27: the hand-set `helper.invert` / `helper.read`, as the pack loop applies them.
                     let h = pbr.helpers.iter().find(|h| h.path == j.input);
@@ -1262,7 +1266,7 @@ fn run_phases(
     }
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
     let mut left_out = LeftOut {
-        ids: vec![],
+        ids: Default::default(),
         sets: vec![],
         cm: want_cm,
     };
@@ -1328,6 +1332,7 @@ fn run_phases(
         }
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
+    s.sets.append(&mut vplan.lost_sets);
     // Discovery's entries are the PBR plan's too, and listed there.
     vplan.unmade.retain(|u| u.why != Why::Unreadable);
     drop_used(&mut s.phases, &vplan);
@@ -1493,6 +1498,7 @@ fn run_phases(
             return Ok(s);
         }
     };
+    s.sets.append(&mut cplan.lost_sets);
     unmatched.keep(&cplan);
     unmatched.report(&mut s);
     let members: BTreeSet<&Path> = sets

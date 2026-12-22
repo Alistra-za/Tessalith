@@ -118,6 +118,7 @@ fn plan_with(
         notices: vec![],
         unmatched_keys: vec![],
         unmade: vec![],
+        lost_sets: vec![],
     }
 }
 
