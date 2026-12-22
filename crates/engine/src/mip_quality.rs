@@ -96,16 +96,18 @@ pub(crate) fn overlaps(i: u32, src: u32, dest: u32) -> impl Iterator<Item = (u32
 }
 
 fn reference_level(base: &Rgba32F, to: (u32, u32), kind: RefKind) -> Vec<[f64; 4]> {
-    area_means(base, to, kind, true, false)
+    area_means(base, to, kind, true, false, None)
 }
 
-/// `squared_alpha`: alpha is a coat roughness, averaged as r² (Note PR7).
+/// `squared_alpha`: alpha is a coat roughness, averaged as r² (Note PR7). `weights`: the alpha that weights RGB where it
+/// is not `base`'s own ([`Prepared::weight_alpha`]).
 fn area_means(
     base: &Rgba32F,
     to: (u32, u32),
     kind: RefKind,
     flat_on_cancel: bool,
     squared_alpha: bool,
+    weights: Option<&[f32]>,
 ) -> Vec<[f64; 4]> {
     if to == (base.width, base.height) {
         return base.px.iter().map(|p| p.map(f64::from)).collect();
@@ -117,6 +119,7 @@ fn area_means(
         for x in 0..w {
             let mut sum = [0.; 4];
             let mut weighted = [0.; 3];
+            let mut weight_sum = 0.;
             let mut radii = 0.;
             for (cy, wy) in overlaps(y, base.height, h) {
                 for (cx, wx) in overlaps(x, base.width, w) {
@@ -128,8 +131,11 @@ fn area_means(
                     match kind {
                         RefKind::LinearLight { weighted: true }
                         | RefKind::Stored { weighted: true, .. } => {
+                            let at = cy as usize * base.width as usize + cx as usize;
+                            let a = weight * weights.map_or(p[3], |w| f64::from(w[at]));
+                            weight_sum += a;
                             for c in 0..3 {
-                                weighted[c] += weight * p[c] * p[3];
+                                weighted[c] += p[c] * a;
                             }
                         }
                         RefKind::KeptNormal => radii += weight * length([p[0], p[1], p[2]]),
@@ -153,9 +159,9 @@ fn area_means(
                 p[3] = p[3].sqrt();
             }
             match kind {
-                RefKind::LinearLight { weighted: true } if sum[3] > 0. => {
+                RefKind::LinearLight { weighted: true } if weight_sum > 0. => {
                     for c in 0..3 {
-                        p[c] = weighted[c] / sum[3];
+                        p[c] = weighted[c] / weight_sum;
                     }
                 }
                 RefKind::Stored {
@@ -166,9 +172,9 @@ fn area_means(
                         let r = p[c].sqrt();
                         (c, if gloss { 1. - r } else { r })
                     });
-                    if by_alpha && sum[3] > 0. {
+                    if by_alpha && weight_sum > 0. {
                         for c in 0..3 {
-                            p[c] = weighted[c] / sum[3];
+                            p[c] = weighted[c] / weight_sum;
                         }
                     }
                     if let Some((c, v)) = squared {
@@ -238,9 +244,17 @@ fn stored_reference(
     kind: RefKind,
     domain: Domain,
     squared_alpha: bool,
+    weights: Option<&[f32]>,
 ) -> Vec<[f64; 4]> {
     // Tangent space has a flat +Z. A cancelling model-space footprint has no preferred axis.
-    let level = area_means(base, to, kind, domain != Domain::Msn, squared_alpha);
+    let level = area_means(
+        base,
+        to,
+        kind,
+        domain != Domain::Msn,
+        squared_alpha,
+        weights,
+    );
     stored_from_reference(&level, kind)
 }
 
@@ -534,20 +548,47 @@ pub(crate) fn decode_codes(
 }
 
 /// What every level of one output is scored against, resolved once per output: the reference kind, the channel a
-/// normal-variance bake rewrites below mip 0 (the r² roughness or the glossiness channel), dropped from scoring, and
-/// whether a coat's alpha is self-baked (dropped too) or averages r² (Note PR7).
-#[derive(Clone, Copy)]
+/// normal-variance bake rewrites below mip 0 (the r² roughness or the glossiness channel), dropped from scoring, the
+/// add of each texel of a baked gloss's smallest level, which is scored (Note PS3), and whether a coat's alpha is
+/// self-baked (dropped too) or averages r² (Note PR7).
 struct LevelRules {
     kind: RefKind,
     baked: Option<usize>,
+    smallest_gloss_add: Option<Vec<f64>>,
     coat_baked: bool,
     coat_roughness: bool,
 }
 
-fn level_rules(job: &ResolvedJob, prep: &Prepared) -> LevelRules {
+fn level_rules(job: &ResolvedJob, prep: &Prepared) -> ScoreResult<LevelRules> {
     let p = &job.profile;
     let kind = ref_kind(prep, p);
-    LevelRules {
+    let last = prep.dims.len() - 1;
+    let smallest_gloss_add = match (&job.bake, kind) {
+        (
+            Some(b),
+            RefKind::Stored {
+                rough: Some((_, true)),
+                ..
+            },
+        ) if last > 0 => {
+            let lengths = b.load_lengths().map_err(|e| ("bake load failed", e))?;
+            // A footprint of at most one `_n` texel has no level: it adds nothing.
+            let spread = usize::try_from(last as i64 + i64::from(b.shift))
+                .ok()
+                .and_then(|m| lengths.level(m));
+            let (w, h) = prep.dims[last];
+            Some(match spread {
+                Some(l) => l
+                    .len
+                    .iter()
+                    .map(|&l| reference_add(0.5, f64::from(l), p.mips.bake_clamp))
+                    .collect(),
+                None => vec![0.; w as usize * h as usize],
+            })
+        }
+        _ => None,
+    };
+    Ok(LevelRules {
         kind,
         baked: match kind {
             RefKind::Stored {
@@ -556,9 +597,10 @@ fn level_rules(job: &ResolvedJob, prep: &Prepared) -> LevelRules {
             } if job.bake.is_some() => Some(c),
             _ => None,
         },
+        smallest_gloss_add,
         coat_baked: crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some(),
         coat_roughness: crate::mips::averages_coat_roughness(p, prep.alpha_present),
-    }
+    })
 }
 
 fn score_level(
@@ -567,25 +609,37 @@ fn score_level(
     i: usize,
     dds: &DdsFile,
     baseline: Option<f64>,
-    rules: LevelRules,
+    rules: &LevelRules,
 ) -> ScoreResult<Value> {
     let p = &job.profile;
     let kind = rules.kind.at_level(i, dds.levels.len());
     let (w, h, range) = &dds.levels[i];
-    let r = stored_reference(
-        &prep.chain[0],
-        (*w, *h),
-        kind,
-        prep.domain,
-        rules.coat_roughness,
-    );
+    let reference = |kind| {
+        let weights = prep.weight_alpha.as_deref();
+        let coat = rules.coat_roughness;
+        stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain, coat, weights)
+    };
+    let mut r = reference(kind);
+    // The smallest level of a baked gloss: the plain mean above, and where the bake adds, from the mean of (1 - g)².
+    let smallest_gloss = match (&rules.smallest_gloss_add, rules.baked) {
+        (Some(add), Some(c)) if i > 0 && i + 1 == dds.levels.len() => Some((add, c)),
+        _ => None,
+    };
+    if let Some((add, c)) = smallest_gloss {
+        for ((r, averaged), &add) in r.iter_mut().zip(reference(rules.kind)).zip(add) {
+            if add > 0. {
+                let alpha = (1. - averaged[c]).powi(2);
+                r[c] = 1. - (alpha * alpha + add).min(1.).powf(0.25);
+            }
+        }
+    }
     let e = engine_stored(&prep.chain[i], prep.domain);
     let raw_q = ldr(&prep.inputs[i]);
     let raw_d = decode_codes(dds.format, *w, *h, &dds.data[range.clone()])?;
     let q = codes(raw_q);
     let d = codes(&raw_d);
     let mut scoring = scored_channels(p, prep.alpha_present, kind);
-    if i > 0 {
+    if i > 0 && smallest_gloss.is_none() {
         scoring.rgb.retain(|&c| rules.baked != Some(c));
     }
     if i > 0 && rules.coat_baked {
@@ -709,9 +763,9 @@ fn score_prepared(
         return Ok(());
     }
     let baseline = coverage_baseline(prep, p);
-    let rules = level_rules(job, prep);
+    let rules = level_rules(job, prep)?;
     score.row["per_level"] = (0..dds.levels.len())
-        .map(|i| score_level(job, prep, i, dds, baseline, rules))
+        .map(|i| score_level(job, prep, i, dds, baseline, &rules))
         .collect::<ScoreResult<Value>>()?;
     Ok(())
 }
@@ -1009,6 +1063,7 @@ fn linear_light_box_reference_matches_the_stored_engine_chain() {
             RefKind::LinearLight { weighted: false },
             work.domain,
             false,
+            None,
         );
         let e = engine_stored(level, work.domain);
         assert_eq!(r.len(), e.len());
@@ -1137,7 +1192,15 @@ fn model_space_keep_does_not_enable_kept_length_scoring() {
     let prep = prepared(&job);
     assert_eq!(prep.domain, Domain::Msn);
     let dds = read_dds(&fs::read(&job.output).unwrap()).unwrap();
-    let row = score_level(&job, &prep, 0, &dds, None, level_rules(&job, &prep)).unwrap();
+    let row = score_level(
+        &job,
+        &prep,
+        0,
+        &dds,
+        None,
+        &level_rules(&job, &prep).unwrap(),
+    )
+    .unwrap();
     assert_eq!(row["normal"]["length_target_mean"], 1.);
 }
 
@@ -1692,7 +1755,7 @@ fn attribution_measures_direct_steps_even_when_errors_cancel() {
         i,
         &dds,
         coverage_baseline(&prep, &job.profile),
-        level_rules(job, &prep),
+        &level_rules(job, &prep).unwrap(),
     )
     .unwrap();
     let close = |v: &Value, x: f64| assert!((v.as_f64().unwrap() - x).abs() < 1e-9, "{v} vs {x}");
@@ -2242,7 +2305,14 @@ fn rough_rows(
     for (i, &(w, h)) in prep.dims.iter().enumerate() {
         let n = w as usize * h as usize;
         let kind = whole.at_level(i, prep.dims.len());
-        let plain = stored_reference(base, (w, h), kind, prep.domain, false);
+        let plain = stored_reference(
+            base,
+            (w, h),
+            kind,
+            prep.domain,
+            false,
+            prep.weight_alpha.as_deref(),
+        );
         let smallest_gloss = gloss && i > 0 && i + 1 == prep.dims.len();
         let numerator = if smallest_gloss { 0.5 } else { 1. };
         let mut reference = Vec::with_capacity(n);
@@ -2404,6 +2474,24 @@ fn roughness_channels_follow_the_alpha_reference() {
                 }
             }
         }
+        // Its gloss reference: every level follows it, and the smallest level of a bake, which has a reference of its
+        // own (Note PS3), keeps G among the scored channels. There R is exact and B's mean, 94.5 codes, is half a code
+        // from both neighbours, so three channels give (G² + 0.25) / 3, and R and B alone 0.125.
+        if case.channel == 1 {
+            let levels = &score.row["per_level"].as_array().unwrap()[1..];
+            for level in levels {
+                let rgb = level["mse"]["e_rgb"].as_f64().unwrap();
+                assert!(rgb < 1e-4, "{} mip {}: {rgb}", case.name, level["level"]);
+            }
+            if case.name == "gm_m" {
+                let g = score.row["roughness"]["levels"][6]["q"]["rmse"]
+                    .as_f64()
+                    .unwrap();
+                let got = levels[5]["mse"]["q_rgb"].as_f64().unwrap();
+                let want = (g * g + 0.25) / 3.;
+                assert!((got - want).abs() < 1e-4, "gm_m mip 6: {got} vs {want}");
+            }
+        }
         results.push(score.row["roughness"].clone());
     }
     let commit = crate::manifest::engine_commit();
@@ -2454,6 +2542,45 @@ fn roughness_channels_follow_the_alpha_reference() {
                 );
             }
         }
+    }
+}
+
+/// A resized cutout is weighted by its alpha as resized, and the coverage fit then rewrites mip 0's alpha too (Note
+/// HR6). Halves (G, A) of (0, 127) and (255, 128) give a smallest G of 128 codes; the fitted alphas, about 125.5 and
+/// 129.5, would weight it to 129.5.
+#[test]
+fn a_resized_cutout_is_scored_with_its_alpha_before_the_coverage_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let halves = |x, _| {
+        if x < 32 {
+            [64, 0, 90, 127]
+        } else {
+            [64, 255, 90, 128]
+        }
+    };
+    put_png(dir.path(), "textures/g/cut_m.png", rgba64(halves));
+    let out = dir.path().join("out");
+    let sets = "subtype=complex_material;resize=half;resize_floor=1;alpha.policy=cutout;alpha.parallax=true;\
+        alpha.threshold=128;alpha.compare=ge;mips.coverage_rank=box";
+    let plan = plan(&dir.path().join("in"), &out, sets);
+    let job = plan.jobs[0].clone();
+    let summary = Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    assert_eq!(summary.converted, 1);
+    let prep = prepared(&job);
+    assert!(prep.weighted && prep.dims[0] == (32, 32));
+    let fitted = prep.chain[0].px[0][3] * 255.;
+    assert!(
+        (fitted - 127.).abs() > 1.,
+        "mip 0 alpha not fitted: {fitted}"
+    );
+    let score = score_job(&job, &out);
+    assert!(score.row.get("why").is_none(), "{}", score.row);
+    for level in score.row["per_level"].as_array().unwrap() {
+        let rgb = level["mse"]["e_rgb"].as_f64().unwrap();
+        assert!(rgb < 1e-4, "mip {}: {rgb}", level["level"]);
     }
 }
 
@@ -2865,11 +2992,11 @@ fn a_cancelling_model_space_normal_has_no_flat_direction() {
     };
     let kind = RefKind::Vector { normalise: true };
     assert_eq!(
-        stored_reference(&base, (1, 1), kind, Domain::Normal, false),
+        stored_reference(&base, (1, 1), kind, Domain::Normal, false, None),
         [[0.5, 0.5, 1., 1.]]
     );
     assert_eq!(
-        stored_reference(&base, (1, 1), kind, Domain::Msn, false),
+        stored_reference(&base, (1, 1), kind, Domain::Msn, false, None),
         [[0.5, 0.5, 0.5, 1.]]
     );
 }

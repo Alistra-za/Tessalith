@@ -150,6 +150,8 @@ pub(crate) fn prepare(
         alpha_present: false,
         #[cfg(test)]
         weighted: false,
+        #[cfg(test)]
+        weight_alpha: None,
         first_level: 0,
         dims: vec![],
         chain: vec![],

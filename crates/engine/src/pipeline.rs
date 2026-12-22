@@ -267,6 +267,9 @@ pub(crate) struct Prepared {
     pub alpha_present: bool,
     #[cfg(test)]
     pub weighted: bool,
+    /// Mip 0's alpha before the coverage fit, which weighted the RGB mips, where the fit rewrites it (a resized cutout).
+    #[cfg(test)]
+    pub weight_alpha: Option<Vec<f32>>,
     pub first_level: usize,
     pub dims: Vec<(u32, u32)>,
     pub chain: Vec<Rgba32F>,
@@ -470,6 +473,11 @@ fn prepare_then<T>(
         }
     };
     drop(bake);
+    #[cfg(test)]
+    let weighted = crate::mips::weighted_rgb(&work, p);
+    #[cfg(test)]
+    let weight_alpha = (weighted && work.source_coverage.is_some())
+        .then(|| chain[0].px.iter().map(|t| t[3]).collect());
     // Audit 21: mip 0 is in `chain` now; nothing below reads `work.img` (`to_encoder_input` reads only
     // `alpha_present` and `domain`), so free the source-sized copy before quantise, the peak.
     work.img = Rgba32F::new(0, 0, [0.0; 4]);
@@ -518,8 +526,6 @@ fn prepare_then<T>(
         _ => chain.split_off(first_level),
     };
     let domain = work.domain;
-    #[cfg(test)]
-    let weighted = crate::mips::weighted_rgb(&work, p);
     drop(work);
     stop()?;
     Ok((
@@ -528,6 +534,8 @@ fn prepare_then<T>(
             alpha_present,
             #[cfg(test)]
             weighted,
+            #[cfg(test)]
+            weight_alpha,
             first_level,
             dims,
             chain,

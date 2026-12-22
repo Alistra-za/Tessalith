@@ -6734,6 +6734,12 @@ mod tests {
             let got = charge(&job(st, levels, bakes));
             assert_eq!(got, want, "{st:?} {levels:?} bake {bakes}");
         }
+        // The bake's own estimate, the same on both sides above, is charged too: 23 B a texel of the 8x8 fit, the `_n`
+        // being unreadable.
+        assert_eq!(
+            job_bytes(&job(m, full, true)) - job_bytes(&job(m, full, false)),
+            1472
+        );
         // The charge is on the written size, not the source's.
         let mut half = job(m, full, false);
         half.profile.resize = crate::config::ResizeMode::Half;

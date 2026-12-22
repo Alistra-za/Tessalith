@@ -23,7 +23,8 @@
 //! formats that drop Z start at unit length even under Keep. Kept XYZ base and coat normals carry mean authored
 //! length separately from the vector mean (DECISIONS R1, LA). A `_cnr`'s data alpha accumulates as r² (Note PR7). A
 //! complex `_m`'s gloss takes its levels from an unweighted r² chain of its own (r = 1 − g), except the smallest
-//! written one, which keeps the plain chain's value (Note PS3).
+//! written one: that keeps the plain chain's value, or where a bake finds variance, the bake with half the constant
+//! (Notes PS1, PS3).
 //! A `_cnr` with `mips.normal = renormalize_bake` (the default) widens its own coat roughness (alpha) from its own
 //! mean unit directions (DECISIONS R2, LA3); `mips.normal` is inert on every other sub-type here: the `_n` -> `_rmaos` bake
 //! and the opt-in `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
