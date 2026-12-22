@@ -9,6 +9,7 @@
 - A GUI export writes `foo_n.json` beside the `foo_n.dds` of a Hair set that has a flow, for a PGPatcher version with PR 905. A packed normal gets `normal_flow: true`. A separate flow gets `flow_map` with its path, if Tessalith exported both DDS files and neither has changed since. That makes that PGPatcher replace the mesh's slot 7 texture and turn on Back Lighting.
 - A texture type that the target lacks is refused by single edits, bulk edits and **Copy settings**. The last two report the reason.
 - The smaller mips of a PBR coat normal (`_cnr`) now average coat roughness (alpha) the way `_rmaos` roughness is averaged, so areas that mix rough and smooth stay rougher at a distance. Mip 0 is unchanged. Existing outputs are kept; to write them again run `sdc convert … --on-existing if-changed --ev --property coat_normal,mips`.
+- The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
 
 ## 3.6.0
 

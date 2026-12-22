@@ -97,8 +97,6 @@ Names that texturing tools commonly export are understood too:
 | `_curves`, `_curvature` | Raw curvature (0.5 is flat) | read only by [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) |
 | `_cavity` | Raw cavity | read only by Also export |
 
-Which way a normal's green points is under [Green direction](#green-direction).
-
 Your own suffixes go in a preset's `suffix_aliases`: see [Suffix aliases](Presets-and-Targets.md#suffix-aliases).
 
 <a id="sub-types-what-each-file-becomes"></a>
@@ -121,7 +119,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `skin_albedo` | Skin albedo | Color | BC7 | UNORM | remove | no | Advanced skin. UNORM because the CS skin shader reads it that way. |
 | `cubemap` | Cubemap | Color | BC7 (BC1 for `vanilla_metal` and `room`) | UNORM | remove | yes | See [Cubemaps](Cubemaps.md). BC1, BC3, BC7, RGBA8 or RGB8 only. |
 | `normal` | Normal map | Normal | BC7 | UNORM | data | yes | Alpha often holds specular. See [Variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
-| `hair_normal_flow` | Hair normal + flow | Normal | BC7 | UNORM | data | no | `cs` only. BC7 or RGBA8. A normal map with two vectors (normal in RG, flow in BA). <!-- D:PQ1 --> [Pack a `_flow`](Texture-Packing.md#pack-a-hair-flow-into-its-normal) into it, or pick the type for an image that is already packed (Tessalith never suggests it). An EXR is read as stored. <!-- D:PP2 --> |
+| `hair_normal_flow` | Hair normal + flow | Normal | BC7 | UNORM | data | no | `cs` only. BC7 or RGBA8. Two vectors in one map. <!-- D:PQ1 --> [Pack a `_flow`](Texture-Packing.md#pack-a-hair-flow-into-its-normal) into it, or pick the type for an image that is already packed (Tessalith never suggests it). An EXR is read as stored. <!-- D:PP2 --> |
 | `landscape_normal` | Landscape normal | Normal | BC7 | UNORM | data | yes | |
 | `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it; with BC5 or RG8 it is blocked when the source alpha varies ([`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)). For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
 | `detail_normal` | Detail normal | Normal | BC7 | UNORM | data | yes | A landscape set's detail normal ([Detail names](#detail-names)). |
@@ -146,7 +144,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 
 - **Default alpha is a start.** Analysis decides: no alpha channel resolves to `remove`; alpha is opaque when its minimum is 251 or more, or when fewer than 0.1 % of texels are below 251 and no connected group of them is larger than 16 texels (stray noise from a re-encode). <!-- D:FM34 --> A colour map whose alpha really varies is undecided unless scanned meshes answer.
 - **Guard A** (`alpha.exact_opaque`, the **A** tick of [Channel guard](GUI-Texture-Panel.md#channel-guard)) keeps BC7 alpha at exactly 255 on fully opaque blocks and exactly 0 on blocks whose alpha is 0 throughout ([details](Project-Config-Fields.md#alpha)). PGPatcher and ENB read the alpha of `_m`, so it is on for those, and turning it off on a BC7 `_m` is blocked (`ALPHA-EXACT-OFF-M`). A complex `_m` whose alpha is 0 throughout is encoded with A whatever the setting. <!-- D:LR18 -->
-- **HDR formats** (BC6H, RGBA16F) exist only under `cs`. An emissive picks BC6H on its own only from a float source above 1.0; any other colour type except the cubemap can take BC6H by choice, from a source that passes the rule in [When to use BC6H for colour](#when-to-use-bc6h-for-colour).
+- **HDR formats** (BC6H, RGBA16F) exist only under `cs`: see [When to use BC6H for colour](#when-to-use-bc6h-for-colour).
 
 ### sRGB or UNORM
 
@@ -185,9 +183,31 @@ Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base`
 
 `pbr_subsurface` and `pbr_fuzz` turn on guard A instead: their alpha is a weight, so in BC7 a block whose alpha is 0 or 255 throughout keeps it exactly. <!-- D:NC7 -->
 
+### How grey channels shrink
+
+What a channel holds decides how the smaller mips average it ([why](../research/pbr-channel-mips.md)):
+
+| The channel holds | Where | Smaller mips |
+|---|---|---|
+| Roughness | `_rmaos` and `_rfaos` R, `_cnr` A when alpha is `data` | The average of roughness squared, so a mix of smooth and rough stays rougher than a plain average. <!-- D:PR7 --> |
+| Glossiness | complex `_m` G | Plain average, unless you turn on the [gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
+| Opacity | a colour texture's alpha | Set by the [alpha policy](#alpha). |
+| Metallic, height, AO, specular, masks, weights, noise | every other grey channel | Plain average. |
+
 ## Normal maps
 
-Everything Tessalith does with a normal map: which way its green points, model-space normals, detail normals, formats and mips. Each normal type (`normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`, `hair_normal_flow`) has its row in [the type table](#types-what-each-file-becomes).
+What each normal type stores. Formats and default alpha are in [the type table](#types-what-each-file-becomes). <!-- D:PR1 -->
+
+| Family and RGB | Type | Alpha |
+|---|---|---|
+| Tangent-space: X, Y, Z | `normal`, `landscape_normal` | specular |
+| | `pbr_normal` | nothing, or specular if you keep it |
+| | `coat_normal` | coat roughness |
+| | `skin_wet` | wetness mask |
+| | `skin_detail` | detail strength |
+| | `detail_normal` | data |
+| [Model-space](#model-space-normals-msn): X, Z, Y | `msn` | nothing |
+| Two vectors: normal X and Y, flow X | `hair_normal_flow` | flow Y |
 
 ### Green direction
 
@@ -205,9 +225,9 @@ An `_msn` stores each normal in the model's own frame instead of relative to the
 
 - **Axis layout.** Skyrim reads R as X, G as Z and B as Y. A bake from another tool needs a swap or an invert to match, which the next section covers.
 - **Naming.** `_msn` is typed `msn` and wins over `_n`. The Eye shader re-types an eye's `_n` to `msn`. It goes in texture-set slot 2 (normal).
-- **The `_s` companion.** An `_s` in a set with `_msn` is `msn_specular`: BC4, red only, in slot 8. The game reads its red as glossiness. An `_msn` without an `_s` gives `SET-MISSING-COMPANION` (info), except under Eye.
-- **The NIF flag.** The mesh needs the `Model_Space_Normals` flag (except for eye envmap), or the game reads the map as tangent space. The [NIF editor](GUI-NIF-Edit.md) names slot 8 "Model-space specular" when it's set.
-- **Encoding.** BC7, alpha removed, no green flip, no Z rebuild: Tessalith keeps the vectors as you baked them.
+- **The `_s` companion.** An `_s` in a set with `_msn` is `msn_specular`: BC4, red only, in slot 8. The game multiplies the highlight by it: a specular mask, not a gloss map. <!-- D:PR8 --> An `_msn` without an `_s` gives `SET-MISSING-COMPANION` (info), except under Eye.
+- **The NIF flag.** The mesh needs the `Model_Space_Normals` flag (except for eye envmap), or the game reads the map as tangent space.
+- **Encoding.** No green flip and no Z rebuild: Tessalith keeps the vectors as you baked them.
 
 #### Baking an MSN for Skyrim
 
@@ -300,7 +320,4 @@ A file named `<base>_<role>_generated.png` is read as an ordinary source. Make t
 
 ## Where next
 
-- Raw maps and helper textures: [Texture packing](Texture-Packing.md).
-- Shaders and the Vanilla/CM export: [Set shaders](Set-Shaders.md).
-- Targets, presets and your own suffixes: [Presets and targets](Presets-and-Targets.md).
-- Which encoder each format uses: [Research](Research.md).
+Pack raw maps and helper textures: [Texture packing](Texture-Packing.md).

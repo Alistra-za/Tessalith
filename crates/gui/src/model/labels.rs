@@ -39,7 +39,7 @@ pub fn type_info(st: Subtype) -> TypeInfo {
         Envmask => ("Environment mask", "A grey mask that sets where the cubemap shines.", "_m, _em, _envmask"),
         Height => ("Height (parallax)", "A grey height map for parallax. White is raised.", "_p"),
         ProjectedNoise => ("Projected noise", "A grey noise map for a landscape profile's projected detail.", "_noise"),
-        MsnSpecular => ("Model-space specular", "The grey glossiness beside a model-space normal.", "_s, beside an _msn"),
+        MsnSpecular => ("Model-space specular", "The grey specular mask beside a model-space normal.", "_s, beside an _msn"),
         SkinSk => ("Skin subsurface mask", "A greyscale thickness (density) map for the subsurface of an Advanced skin set.", "_sk, in an Advanced skin set"),
         Gray => ("Grey map", "A plain grey map you pick by hand.", "none (picked by hand)"),
         ComplexMaterial => ("Complex material", "An _m that packs four maps for complex material: env mask in red, glossiness in green, metallic in blue and parallax height in alpha.", "_m with a varying alpha"),

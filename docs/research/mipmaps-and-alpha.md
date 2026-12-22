@@ -53,7 +53,7 @@ A texture that tiles should be filtered with wrap at the edges; atlases, UI and 
 
 ## Result 3: normal maps need renormalising and a roughness bake
 
-Averaging unit normals gives a shorter vector whenever the normals differ, and the lost length measures exactly the detail the mip throws away. Without help, that detail comes back as sparkling specular highlights. Unity HDRP, The Order: 1886 and Call of Duty: WWII all handle it the same way:
+Averaging unit normals gives a shorter vector whenever the normals differ, and the lost length measures exactly the detail the mip throws away. Without help, that detail comes back as sparkling specular highlights. Unity HDRP and The Order: 1886 handle it this way ([other engines and constants](pbr-channel-mips.md)):
 
 1. Average the full-resolution normals over each mip's footprint.
 2. Turn the average length L into variance and add it to the GGX roughness.
@@ -75,7 +75,7 @@ Other points:
 
 - A height map used as a value (parallax, displacement) wants an averaged chain: box, linear, never sharpened.
 - Data maps are independent linear values. Filter each channel without sRGB, without premultiplying and without alpha weighting.
-- Roughness combines with normal variance in α = r² space, so the bake works there.
+- Roughness is averaged as α = r², and normal variance is added to α² ([why, per channel](pbr-channel-mips.md)).
 - Metalness should be averaged, not point-sampled. AO should never be sharpened (clipped overshoot brightens it).
 - IDs and indices must never be interpolated.
 
@@ -148,7 +148,7 @@ The mip chain is in [`crates/engine/src/mips.rs`](../../crates/engine/src/mips.r
 - **Colour is filtered in linear light**, decoded with the exact sRGB curve (not a 2.2 power) in float32 ([`crates/engine/src/ops.rs`](../../crates/engine/src/ops.rs)). This depends on the content, not the DDS tag: a vanilla diffuse is filtered in linear light and still written UNORM.
 - **Edge mode defaults to wrap.** Only the non-box kernels read it.
 - **Every normal mip is renormalised.** In a TruePBR set, the `_n`'s variance goes into the `_rmaos` (or `_rfaos`) roughness with the vMF formula above, clamped at t = 0.25. A coat normal `_cnr` bakes into its own alpha. A footprint whose average length is 0.999 or more (about a 2° tilt) adds no variance, so quantisation noise adds no roughness ([DECISIONS](../../.claude/DECISIONS.md) #6, Note E, M4 rulings R1 to R14 and M4-final-2). Vanilla `_n`, landscape `_n` and `_msn` are renormalised but never baked.
-- **Data maps use plain per-channel box mips.** Normals, `_msn`, `_flow` and roughness chains are never alpha-weighted (R11).
+- **Data maps use plain per-channel box mips, except roughness, which averages r²** (`_rmaos` and `_rfaos` R, and a `_cnr`'s data alpha; Note PR7). Normals, `_msn`, `_flow` and roughness chains are never alpha-weighted (R11).
 - **Colour under alpha 0 is filled with a push-pull dilation before any filtering.** Colour with cutout or blend alpha uses an alpha-weighted box, or an alpha-weighted tent or Kaiser when `mips.filter` asks for it. Tessalith never writes premultiplied DDS files, because Skyrim blends straight alpha.
 - **Coverage preservation is on by default for `cutout` and `cutout_blend`**, with a per-texture threshold (default 127) and `>` as the test ([DECISIONS](../../.claude/DECISIONS.md) Notes E and R13; [`presets/sdc-base.toml`](../../presets/sdc-base.toml)). Tessalith's solver differs from Castaño's uniform scale in three ways:
   - it has no ×4 cap;
