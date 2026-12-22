@@ -86,6 +86,25 @@ pub fn skip_line(code: Option<Code>, reason: &str) -> String {
     )
 }
 
+/// Whether the text log prints a file's or the run's warning: every one from `warning` up, and the Info codes that
+/// change what the user gets (ignored filters, an ignored key, textures RDO leaves alone, BC3-to-BC1 storage; Notes
+/// LZ2, NH, NQ9, NR2) or say that an entry names nothing (Note PT).
+pub fn shown(w: &Warning) -> bool {
+    w.severity >= Severity::Warning
+        || matches!(
+            w.code,
+            Code::CfgFilterIgnored
+                | Code::CfgInheritDropped
+                | Code::CfgFilterRange
+                | Code::CfgKeyIgnored
+                | Code::RdoNoLevel
+                | Code::FmtBc3AsBc1
+                | Code::CfgFileUnmatched
+                | Code::SetEditStale
+                | Code::InAliasStale
+        )
+}
+
 impl EventSink for HumanSink {
     fn emit(&self, ev: &EngineEvent) {
         let path = ev.path.as_deref().unwrap_or_default();
@@ -124,20 +143,8 @@ impl EventSink for HumanSink {
                 Some(output) => format!("FAIL  {path} -> {output} at {stage:?}: {error}"),
                 None => format!("FAIL  {path} at {stage:?}: {error}"),
             }),
-            // Ignored filters, an ignored key, textures RDO leaves alone and BC3-to-BC1 storage affect what the user gets
-            // (Notes LZ2, NH, NQ9, NR2); the run-level notes have no path label.
-            EventKind::Warning(w)
-                if w.severity >= Severity::Warning
-                    || matches!(
-                        w.code,
-                        Code::CfgFilterIgnored
-                            | Code::CfgInheritDropped
-                            | Code::CfgFilterRange
-                            | Code::CfgKeyIgnored
-                            | Code::RdoNoLevel
-                            | Code::FmtBc3AsBc1
-                    ) =>
-            {
+            // The run-level notes have no path label.
+            EventKind::Warning(w) if shown(w) => {
                 Some(warning_line((!path.is_empty()).then_some(path), w))
             }
             // A set's SHADER-* warnings, as `inspect` lists them; the set takes the file's place.

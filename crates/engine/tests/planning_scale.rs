@@ -551,6 +551,7 @@ fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) 
         no_set_sets: BTreeSet::new(),
         carried_not_written: vec![],
         kept_twins: KeptTwins::default(),
+        notices: vec![],
     }
 }
 

@@ -12,7 +12,8 @@ use engine::dds::{check_header, read_dds, DdsFile, DdsPixelFormat};
 use engine::decode::{decode_level, Decoded};
 use engine::discover::{discover, game_path, InputKind};
 use engine::events::{
-    new_batch_id, EngineEvent, EventKind, EventSink, JsonLinesSink, Reporter, SkipKind, VecSink,
+    new_batch_id, EngineEvent, EventKind, EventSink, JsonLinesSink, NullSink, Reporter, SkipKind,
+    VecSink,
 };
 use engine::group::split_suffix_with;
 use engine::manifest::output_key;
@@ -372,6 +373,13 @@ fn inspect_inner(
     }
 }
 
+/// `Plan::notices`, on stderr: stdout holds the report.
+fn print_notices(notices: &[String]) {
+    for n in notices {
+        err!("{n}");
+    }
+}
+
 /// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. Exit 0 unless the
 /// command line or a config is invalid (2), or an input could not be read (1, spec §8).
 pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
@@ -391,10 +399,14 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     // Codex-CLI 2: the shared batch options and every config are checked before any output, even when only DDS
     // files (or nothing) are found and no plan runs.
     let mut req = build_request(&a.batch, root.path().to_path_buf()).map_err(EngineError::Usage)?;
-    // A DDS is reported once, by its header below, never also as a re-encode job (DECISIONS S6): drop every
-    // command-line `reencode`; the unscoped `false` then outranks any `[files]` opt-in.
-    req.overrides
-        .retain(|o| o.field != engine::overrides::REENCODE_FIELD);
+    // A DDS is reported once, by its header below, never also as a re-encode job (DECISIONS S6): every command-line
+    // `reencode` is off, and the unscoped `false` outranks any `[files]` opt-in. They stay in the list, so the plan
+    // still tells which globs match nothing (Note PT).
+    for o in &mut req.overrides {
+        if o.field == engine::overrides::REENCODE_FIELD {
+            o.value = false.into();
+        }
+    }
     req.overrides.push(engine::overrides::SetOverride {
         scope: engine::overrides::Scope::All,
         field: engine::overrides::REENCODE_FIELD.into(),
@@ -417,7 +429,12 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         }
     }
     if !found.iter().any(|f| f.kind == InputKind::Image) {
-        // No plan runs here, so report the skipped user presets ourselves (a plan reports them itself).
+        // This plan is for its notices alone (Note PT): a failure in it is no failure of the DDS report.
+        let quiet = Reporter::new(Arc::new(NullSink), new_batch_id());
+        if let Ok(plan) = engine.plan(req, &quiet, &CancelToken::default()) {
+            print_notices(&plan.notices);
+        }
+        // Its events are dropped, so report the skipped user presets ourselves (a plan reports them itself).
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
         let rep = if json {
@@ -447,6 +464,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
     };
     let rep = Reporter::new(Arc::new(sink), new_batch_id());
     let plan = engine.plan(req, &rep, &CancelToken::default())?;
+    print_notices(&plan.notices);
     // What `run` would report for the files `plan` set aside. DDS files are inspected above, not skipped.
     for sk in plan
         .skipped

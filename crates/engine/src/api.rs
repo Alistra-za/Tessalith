@@ -21,7 +21,7 @@ use crate::manifest::{
     recorded_sources, sha256_file, slash, tag_name, Bc6hMaxNames, EncoderVersions, Manifest,
     ManifestEntry, PresetRef, RecordedRoute, BC1_ENCODE_ID,
 };
-use crate::overrides::{project_rel, to_patch, FileScopes, KeyForms, Scope, SetOverride};
+use crate::overrides::{project_rel, to_patch, FileScopes, GlobHits, KeyForms, Scope, SetOverride};
 use crate::pack;
 use crate::pipeline::{check_in_place, process_file, FileError, FileResult, FileTracker};
 use crate::policy::*;
@@ -637,6 +637,10 @@ pub struct Plan {
     pub carried_not_written: Vec<NotWritten>,
     /// Note NS20: the kept PBR twins of this Vanilla plan's outputs. The Also export fills it; `plan` leaves it empty.
     pub kept_twins: KeptTwins,
+    /// Note PT: finished lines for the CLI's stderr: each `--set file:` glob that matches no input, in command order,
+    /// then each `[files]` key that is a pattern and matches no file. Never an event, so the `--json` stream does not
+    /// have them. Empty on a partial re-plan.
+    pub notices: Vec<String>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -2905,9 +2909,14 @@ impl Engine {
             overrides: file_overrides,
             allow: file_allow,
             skin_pinned,
+            globs: GlobHits::of(&req.overrides),
             ..FileScopes::default()
         };
         file_scopes.index(&files);
+        // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
+        for f in &files {
+            file_scopes.note_globs(f);
+        }
         // Fuzz-5, Fuzz-22: the skin evidence a set with a fuzz map reads (`set_is_advanced_skin`), from a ctx of its
         // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
         // neither field).
@@ -4502,8 +4511,25 @@ impl Engine {
                 std::iter::once(full).chain(stem)
             })
             .collect();
+        // Note PT: lines for stderr, never events, so the event stream stays as it is.
+        let mut notices: Vec<String> = match &file_scopes.globs {
+            Some(globs) if scope.is_none() => globs
+                .unmatched()
+                .map(|g| {
+                    format!(
+                        "warning: --set \"file:{g}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
+                    )
+                })
+                .collect(),
+            _ => vec![],
+        };
         for key in keys {
             if !matched.contains(&key.to_lowercase()) {
+                if key.contains(['*', '?', '[', '{']) {
+                    notices.push(format!(
+                        "warning: [files] \"{key}\" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob)."
+                    ));
+                }
                 rep.emit(
                     None,
                     None,
@@ -4716,6 +4742,7 @@ impl Engine {
             no_set_sets,
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
+            notices,
         };
         Ok((plan, pbr_sets, f_sets))
     }

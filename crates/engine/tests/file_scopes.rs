@@ -45,3 +45,64 @@ fn a_per_file_allow_acknowledges_one_file_only() {
         JobStatus::Blocked { codes } if codes.contains(&Code::DimSmall)
     ));
 }
+
+/// Note PT: a `--set file:` glob that names nothing is on the plan, never an event.
+#[test]
+fn a_set_glob_that_matches_nothing_is_on_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    for f in [
+        "iron.png",
+        "iron_n.png",
+        "iron_roughness.png",
+        "iron_metallic.png",
+        "iron_ao.png",
+    ] {
+        png(&root, &format!("textures/pbr/a/{f}"), 8);
+    }
+    for f in ["posx", "negx", "posy", "negy", "posz", "negz"] {
+        png(&root, &format!("textures/cubemaps/sky_{f}.png"), 8);
+    }
+    std::fs::write(root.join("textures/pbr/a/old.dds"), b"x").unwrap();
+    let mut req = BatchRequest::new(vec![root], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.overrides = [
+        "file:**/sky_*.png.subtype=cubemap",
+        "file:**/nope*.png.format=bc7",
+        "file:**/nope*.png.resize=half",
+        // Drops the very job it names.
+        "file:**/iron_rmaos.png.packing.enabled=false",
+        "file:OLD.dds.format=bc7",
+        // The second wins; both match.
+        "file:iron_n.png.format=bc7",
+        "file:**/iron_n.png.format=bc5",
+        // Neither a path from the input folder nor one from textures/.
+        "file:a/iron.png.format=bc7",
+        // The merged cube's name: no face has it, so the setting reaches nothing.
+        "file:**/sky.png.format=bc7",
+    ]
+    .map(|s| parse_set(s).unwrap())
+    .to_vec();
+    let sink = std::sync::Arc::new(engine::events::VecSink::default());
+    let rep = engine::events::Reporter::new(sink.clone(), "b");
+    let p = Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap();
+    assert!(
+        p.jobs.iter().any(|j| j.cube.is_some()),
+        "the faces must merge, or `sky.png` proves nothing"
+    );
+    let globs: Vec<&str> = p
+        .notices
+        .iter()
+        .map(|n| n.split('"').nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        globs,
+        ["file:**/nope*.png", "file:a/iron.png", "file:**/sky.png"]
+    );
+    assert!(!serde_json::to_string(&sink.take())
+        .unwrap()
+        .contains("nope"));
+}

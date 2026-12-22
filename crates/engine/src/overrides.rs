@@ -8,6 +8,7 @@ use crate::shader::Shader;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,6 +154,53 @@ pub struct FileScopes {
     /// `allow` change through `index` or `set_entry`: staleness is detected by their lengths only, so any other
     /// in-place key change needs `index` again.
     pub(crate) keys: Option<ScopeIndex>,
+    /// Note PT: which `--set file:` globs matched a name; `None` without one, so `note_globs` costs one test.
+    pub(crate) globs: Option<Arc<GlobHits>>,
+}
+
+/// Note PT: the distinct globs of a request's `Scope::File` overrides, in command order, each with whether some file's
+/// name has matched it.
+#[derive(Debug)]
+pub(crate) struct GlobHits(Vec<(String, AtomicBool)>);
+
+/// The globs only: the hits are a record of the plan, not a part of the settings.
+impl PartialEq for GlobHits {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.iter().map(|g| &g.0).eq(other.0.iter().map(|g| &g.0))
+    }
+}
+
+impl GlobHits {
+    pub(crate) fn of(overrides: &[SetOverride]) -> Option<Arc<GlobHits>> {
+        let mut globs: Vec<(String, AtomicBool)> = vec![];
+        for o in overrides {
+            if let Scope::File(g) = &o.scope {
+                if !globs.iter().any(|(have, _)| have == g) {
+                    globs.push((g.clone(), AtomicBool::new(false)));
+                }
+            }
+        }
+        (!globs.is_empty()).then(|| Arc::new(GlobHits(globs)))
+    }
+
+    /// The globs no name has matched, in command order.
+    pub(crate) fn unmatched(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|(_, hit)| !hit.load(Ordering::Relaxed))
+            .map(|(g, _)| g.as_str())
+    }
+}
+
+/// Test hook (`test-hooks` feature only): `FileScopes::note_globs` over the globs of `overrides`.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn glob_noter(overrides: &[SetOverride]) -> impl Fn(&InputFile) {
+    let scopes = FileScopes {
+        globs: GlobHits::of(overrides),
+        ..FileScopes::NONE
+    };
+    move |input| scopes.note_globs(input)
 }
 
 /// The `[files]` layer by lower-cased key, so a file's lookup costs two map hits, not a scan of every entry.
@@ -176,7 +224,21 @@ impl FileScopes {
         skin_typed: BTreeSet::new(),
         hand_fuzz: BTreeSet::new(),
         keys: None,
+        globs: None,
     };
+
+    /// Records which `--set file:` globs match `input`'s name. It runs for every file and every settings resolution,
+    /// so a glob that has matched once is not tried again.
+    pub(crate) fn note_globs(&self, input: &InputFile) {
+        let Some(globs) = &self.globs else {
+            return;
+        };
+        for (glob, hit) in &globs.0 {
+            if !hit.load(Ordering::Relaxed) && crate::policy::glob_match_input(glob, input) {
+                hit.store(true, Ordering::Relaxed);
+            }
+        }
+    }
 
     /// The key index, when built and not stale.
     fn fresh_keys(&self) -> Option<&ScopeIndex> {

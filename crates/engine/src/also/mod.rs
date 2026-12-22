@@ -61,7 +61,8 @@ pub struct AlsoSummary {
     pub sets: Vec<SetNote>,
     pub folders: [PathBuf; 3],
     pub notes: Vec<String>,
-    /// The PBR plan's `helper::report::skipped_lines`, for the CLI; `notes` also show in the GUI.
+    /// The PBR plan's `helper::report::skipped_lines`, then the `Plan::notices` every folder's plan has (Note PT; none
+    /// when the export stops before its last plan). For the CLI; `notes` also show in the GUI.
     pub helper_lines: Vec<String>,
     /// A cancel stopped the export after this phase.
     pub cancelled_after: Option<Phase>,
@@ -1150,6 +1151,8 @@ fn run_phases(
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
     let pbr_plan = engine.plan_cached(pbr_req.clone(), rep, cancel, cache)?;
     s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
+    // Note PT: a glob or key may name a file of one folder only, so a notice stands only when every plan has it.
+    let mut notices = pbr_plan.notices.clone();
     if pbr_plan.target != Target::Cs {
         return Err(EngineError::Usage(
             "Also export needs the cs mode: the PBR folder is the cs export".into(),
@@ -1185,6 +1188,7 @@ fn run_phases(
         s.notes.push(CM_NEEDS_VANILLA.into());
     }
     if !want_vanilla {
+        s.helper_lines.append(&mut notices);
         return Ok(s);
     }
     if cancel.is_cancelled() {
@@ -1213,6 +1217,10 @@ fn run_phases(
         }
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
+    notices.retain(|n| vplan.notices.contains(n));
+    if !want_cm || sets.is_empty() {
+        s.helper_lines.append(&mut notices);
+    }
     let pbr_root = &folders[0];
     // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
     // `textures` puts below the phase's folder.
@@ -1369,6 +1377,8 @@ fn run_phases(
             return Ok(s);
         }
     };
+    notices.retain(|n| cplan.notices.contains(n));
+    s.helper_lines.append(&mut notices);
     let members: BTreeSet<&Path> = sets
         .iter()
         .flat_map(|d| &d.members)

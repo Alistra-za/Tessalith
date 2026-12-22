@@ -178,3 +178,237 @@ fn an_event_keeps_the_engine_text() {
         "{message}"
     );
 }
+
+/// An 8 px image at `dir/rel`.
+fn png(dir: &Path, rel: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    image::RgbImage::from_fn(8, 8, |x, y| image::Rgb([x as u8 * 30, y as u8 * 30, 90]))
+        .save(p)
+        .unwrap();
+}
+
+/// The stderr lines about entries that match nothing. The engine's own lines have no colon after `warning`.
+fn notices(o: &Output) -> Vec<String> {
+    text(&o.stderr)
+        .lines()
+        .filter(|l| l.starts_with("warning: "))
+        .map(str::to_string)
+        .collect()
+}
+
+fn glob_line(glob: &str) -> String {
+    format!(
+        "warning: --set \"file:{glob}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
+    )
+}
+
+fn key_line(key: &str) -> String {
+    format!(
+        "warning: [files] \"{key}\" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob)."
+    )
+}
+
+#[test]
+fn entries_that_match_nothing_are_on_stderr() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "plain/textures/a/wall.png");
+    let entry = |k: &str| format!("[files.\"{k}\"]\nformat = \"bc7\"\n");
+    for (dir, keys, pattern) in [
+        ("first", &["*_n.png", "gone.png"][..], "*_n.png"),
+        (
+            "last",
+            &["a.png", "b.png", "gone.png", "wall_?.png"],
+            "wall_?.png",
+        ),
+    ] {
+        png(d.path(), &format!("{dir}/textures/a/wall.png"));
+        let toml: String = keys.iter().map(|k| entry(k)).collect();
+        std::fs::write(d.path().join(dir).join("sdc.toml"), toml).unwrap();
+        for cmd in [&["convert", "--dry-run", "-o", "out"][..], &["inspect"]] {
+            for json in [&[][..], &["--json"]] {
+                let args = [cmd, json, &["--recursive"]].concat();
+                let bare = run_in(d.path(), &[&args[..], &["plain"]].concat());
+                assert_eq!(notices(&bare), [""; 0], "{args:?}");
+                let set = ["--set", "file:**/nope*.png.format=bc7", dir];
+                let o = run_in(d.path(), &[&args[..], &set].concat());
+                assert_eq!(
+                    notices(&o),
+                    [glob_line("**/nope*.png"), key_line(pattern)],
+                    "{args:?}: {}",
+                    text(&o.stderr)
+                );
+                assert!(
+                    !text(&o.stdout).contains("matches no input"),
+                    "{args:?}: {}",
+                    text(&o.stdout)
+                );
+                assert_eq!(code(&o), code(&bare), "{args:?}");
+            }
+        }
+    }
+}
+
+/// `convert`'s text names the entries that reach nothing, as `inspect`'s does.
+#[test]
+fn convert_prints_the_info_lines_of_unused_entries() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "in/textures/a/wall.png");
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.\"gone.png\"]\nformat = \"bc7\"\n[inputs.\"lost.png\"]\nas = \"found.png\"\n",
+    )
+    .unwrap();
+    let args = ["convert", "in", "--recursive", "--dry-run", "-o", "out"];
+    let o = run_in(
+        d.path(),
+        &[&args[..], &["--set", "set:nope.shader=pbr"]].concat(),
+    );
+    let e = text(&o.stderr);
+    for want in [
+        "info CFG-FILE-UNMATCHED [files] entry 'gone.png' matches no file",
+        "info IN-ALIAS-STALE [inputs.\"lost.png\"] matches no file",
+        "info SET-EDIT-STALE ",
+    ] {
+        let n = e.lines().filter(|l| l.starts_with(want)).count();
+        assert_eq!(n, 1, "{want}\n{e}");
+    }
+}
+
+#[test]
+fn an_inputs_alias_matches_under_its_new_name() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "in/textures/a/x.png");
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[inputs.\"textures/a/x.png\"]\nas = \"textures/a/y.png\"\n",
+    )
+    .unwrap();
+    let sets = [
+        "--set",
+        "file:**/y.png.format=bc7",
+        "--set",
+        "file:**/x.png.format=bc7",
+    ];
+    let o = run_in(
+        d.path(),
+        &[&["inspect", "in", "--recursive"][..], &sets].concat(),
+    );
+    assert_eq!(notices(&o), [glob_line("**/x.png")], "{}", text(&o.stderr));
+}
+
+/// `inspect` turns every `reencode` off and plans nothing without an image; neither hides a glob.
+#[test]
+fn inspect_reports_a_glob_without_a_plan() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("empty")).unwrap();
+    std::fs::create_dir_all(d.path().join("one/textures")).unwrap();
+    std::fs::write(d.path().join("one/textures/x.dds"), b"no dds").unwrap();
+    png(d.path(), "both/textures/wall.png");
+    std::fs::write(d.path().join("both/textures/x.dds"), b"no dds").unwrap();
+    for (dir, glob, reported) in [
+        ("one", "**/nope.dds", true),
+        ("one", "**/x.dds", false),
+        ("empty", "**/nope.dds", true),
+        ("both", "**/nope.dds", true),
+        ("both", "**/x.dds", false),
+    ] {
+        for json in [&[][..], &["--json"]] {
+            let set = format!("file:{glob}.reencode=true");
+            let args = [&["inspect", dir, "--recursive"][..], json].concat();
+            let bare = run_in(d.path(), &args);
+            let o = run_in(d.path(), &[&args[..], &["--set", &set]].concat());
+            let want: Vec<String> = reported.then(|| glob_line(glob)).into_iter().collect();
+            assert_eq!(notices(&o), want, "{dir} {glob} {json:?}");
+            assert_eq!(code(&o), code(&bare), "{dir} {glob} {json:?}");
+            // The DDS is reported by its header alone, never as a job.
+            assert_eq!(
+                text(&o.stdout).lines().count(),
+                text(&bare.stdout).lines().count(),
+                "{dir} {glob} {json:?}"
+            );
+        }
+    }
+}
+
+/// A glob may name a file of one folder only (here CM's `_m`), so only what no folder has is reported.
+#[test]
+fn also_export_reports_what_no_folder_has() {
+    let d = tempfile::tempdir().unwrap();
+    let also = "[export]\nalso = [\"cm\"]\n";
+    let raw = &["", "_n", "_roughness", "_metallic", "_ao"][..];
+    let pbr = |dir: &str, maps: &[&str]| {
+        for f in maps {
+            png(d.path(), &format!("{dir}/textures/pbr/a/iron{f}.png"));
+        }
+    };
+    let fills = |dir: &str| -> String {
+        (0..21)
+            .map(|i| {
+                png(d.path(), &format!("{dir}/textures/b/p{i:02}.png"));
+                png(d.path(), &format!("{dir}/textures/b/p{i:02}_mask.png"));
+                format!(
+                    "[files.\"textures/b/p{i:02}_mask\"]\nhelper.role = \"opacity\"\nhelper.fills = [\"diffuse.a\", \"n.a\"]\n"
+                )
+            })
+            .collect()
+    };
+    let run = |dir: &str, toml: &str, sets: &[&str]| {
+        std::fs::write(d.path().join(dir).join("sdc.toml"), toml).unwrap();
+        let out = format!("{dir}-out");
+        let mut args = vec!["convert", dir, "--recursive", "-o", &out];
+        args.extend(["--accept-suggestions", "high"]);
+        args.extend(sets.iter().flat_map(|s| ["--set", s]));
+        run_in(d.path(), &args)
+    };
+    let m = "file:textures/pbr/a/iron_m.png.format=bc3";
+    let nope = "file:**/nope.png.format=bc7";
+    let fill_sets = [
+        "file:**/p??.png.subtype=diffuse",
+        "file:**/p??.png.alpha.policy=blend",
+    ];
+
+    // Without the CM folder nothing has that name.
+    pbr("plain", raw);
+    let o = run("plain", "", &[m, nope]);
+    assert_eq!(
+        notices(&o),
+        [
+            glob_line("textures/pbr/a/iron_m.png"),
+            glob_line("**/nope.png")
+        ]
+    );
+
+    // The vanilla plan of the raw maps names an `_m`, and is the last plan here.
+    pbr("vanilla", raw);
+    let o = run("vanilla", "[export]\nalso = [\"vanilla\"]\n", &[m, nope]);
+    assert_eq!(notices(&o), [glob_line("**/nope.png")]);
+
+    // Of a packed `_rmaos` only the CM plan makes one.
+    pbr("sets", &["", "_n", "_rmaos"]);
+    let toml = format!("{also}{}", fills("sets"));
+    let o = run("sets", &toml, &[m, nope, fill_sets[0], fill_sets[1]]);
+    let e = text(&o.stderr);
+    assert!(
+        d.path()
+            .join("sets-out/sets CM/textures/a/iron_m.dds")
+            .exists(),
+        "{e}"
+    );
+    assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
+    assert_eq!(
+        e.lines().filter(|l| l.contains(" not filled: ")).count(),
+        21,
+        "{e}"
+    );
+
+    // No PBR set: the Vanilla plan is the last one.
+    let toml = format!("{also}{}", fills("none"));
+    let o = run("none", &toml, &[nope, fill_sets[0], fill_sets[1]]);
+    assert_eq!(
+        notices(&o),
+        [glob_line("**/nope.png")],
+        "{}",
+        text(&o.stderr)
+    );
+}

@@ -167,6 +167,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
         }
+        for n in &plan.notices {
+            err!("{n}");
+        }
         engine.run(plan, &rep, &cancel)
     });
     if let Some((dir, rec)) = &profile {

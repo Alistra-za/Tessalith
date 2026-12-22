@@ -153,7 +153,7 @@ pub fn takes_green(st: Subtype) -> bool {
 /// Case-insensitive glob (Unicode simple lower-casing of the pattern and both paths) over the game path or the
 /// input-relative path. A glob without '/' also matches the file name alone, so `file:*.png` and
 /// `file:wood01.png` work in any folder.
-fn glob_match_input(glob: &str, input: &InputFile) -> bool {
+pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
     // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
     #[cfg(feature = "test-hooks")]
     type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
@@ -908,6 +908,9 @@ fn layered_profile_with(
     ignore_alpha_rules: bool,
     inherit: Inherit,
 ) -> Result<Layered, PresetError> {
+    // Note PT: every packed or derived output meets the overrides here, under its own name, before `packing.*` can
+    // drop its job.
+    ctx.files.note_globs(f.input);
     // The alias preset's chain for an aliased file (spec §3.7), else the batch preset's.
     let chain = preset_chain(ctx, f)?;
     let forms = LazyForms::new();
