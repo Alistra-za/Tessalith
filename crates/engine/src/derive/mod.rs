@@ -48,9 +48,12 @@ pub struct DeriveSet {
 }
 
 /// Note PT: the PBR sets the export leaves out on purpose or by rule. An entry for an output one of them would have had
-/// is right, so the plan must know those names. Empty when no entry is unmatched so far.
+/// is right, so the plan must know those names.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LeftOut {
+    /// The ids of all of them: a set whose every file failed has no member to know it by.
+    pub ids: Vec<String>,
+    /// Empty when no entry is unmatched so far.
     pub sets: Vec<LeftOutSet>,
     /// The export has a CM folder, which would hold the sets' `_m`.
     pub cm: bool,

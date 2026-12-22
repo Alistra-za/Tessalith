@@ -2,7 +2,7 @@
 //! a failed recipe, the other maps of a refused one, an unreadable folder entry and the ready files of a run that stops
 //! have none of their own.
 use crate::api::{unresolved_code, FailedFile, Plan, SkippedFile};
-use crate::codes::Code;
+use crate::codes::{Code, Warning};
 use crate::events::{SkipKind, Stage};
 use crate::manifest::{output_record, Manifest};
 use crate::pack::{file_name, RecipeKind};
@@ -69,7 +69,7 @@ impl Unmade {
         }
     }
 
-    /// The input of an entry that says no output uses it, which a whole Also export can tell but one folder can't.
+    /// The input of an entry that says no output uses it.
     pub(crate) fn unused_input(&self) -> Option<&Path> {
         let unused = self.why == Why::LeftOut && self.output.is_none();
         self.input.as_deref().filter(|_| unused)
@@ -91,8 +91,7 @@ pub struct FailedRecipe {
     pub set_key: String,
     pub kind: RecipeKind,
     pub sources: Vec<PathBuf>,
-    /// The packed output and the report's reason, when no job, skip or failure names that output. `None`: one does, and
-    /// it names one source only.
+    /// The packed output and the report's reason, when no job, skip or failure names that output.
     pub unnamed: Option<(PathBuf, String)>,
 }
 
@@ -117,12 +116,12 @@ pub(crate) fn files_of(j: &ResolvedJob) -> impl Iterator<Item = &Path> {
 }
 
 /// The entries of `recipes`, judged once every job, skip and failure of the plan is known: a source that any of them
-/// names gets none.
+/// names gets none. All of them are the ones in the run: a file only another set's output reads is not made here.
 pub(crate) fn of_recipes<'a>(
     recipes: &'a [FailedRecipe],
     jobs: impl Iterator<Item = &'a ResolvedJob>,
-    skipped: &'a [SkippedFile],
-    failed: &'a [FailedFile],
+    skipped: impl Iterator<Item = &'a SkippedFile>,
+    failed: impl Iterator<Item = &'a FailedFile>,
     cancelled: &'a [PathBuf],
 ) -> Vec<Unmade> {
     let mut out = vec![];
@@ -131,8 +130,8 @@ pub(crate) fn of_recipes<'a>(
     }
     let mut ended: BTreeSet<&Path> = jobs
         .flat_map(files_of)
-        .chain(skipped.iter().map(|s| s.path.as_path()))
-        .chain(failed.iter().map(|f| f.path.as_path()))
+        .chain(skipped.map(|s| s.path.as_path()))
+        .chain(failed.map(|f| f.path.as_path()))
         .chain(cancelled.iter().map(PathBuf::as_path))
         .collect();
     for r in recipes {
@@ -144,7 +143,6 @@ pub(crate) fn of_recipes<'a>(
                 code: None,
                 reason: reason.clone(),
             });
-            continue;
         }
         for p in &r.sources {
             if ended.insert(p) {
@@ -205,6 +203,21 @@ pub(crate) fn outcome(job: &ResolvedJob) -> (Option<Code>, String) {
     }
 }
 
+/// Where a refused job was to write. A path conflict's job is keyed apart from the job that keeps the path, so its own
+/// `output` is not it; its warning says it, with `/` separators.
+fn due_output(job: &ResolvedJob) -> PathBuf {
+    let conflict = |w: &&Warning| w.code == Code::DerivePathConflict;
+    match job
+        .warnings
+        .iter()
+        .find(conflict)
+        .map(|w| &w.data["output"])
+    {
+        Some(serde_json::Value::String(due)) => Path::new(due).components().collect(),
+        _ => job.output.clone(),
+    }
+}
+
 impl Plan {
     /// Note HF9: whether a skip or failure of `set` is in the run; one with no set is a project-wide fact.
     fn lists(&self, set: Option<&String>) -> bool {
@@ -237,25 +250,28 @@ impl Plan {
 
     /// Everything this plan already knows is not made, `skips` being its [`Plan::reported_skips`]. Files cancelled while
     /// planning are not in it.
+    ///
+    /// The Vanilla and CM plans of an Also export list outputs only. Every input goes to the PBR folder first, whose
+    /// run made something of it or lists it, so an input these two leave out is made or listed already.
     pub(crate) fn not_made(&self, skips: &[&SkippedFile]) -> Vec<Unmade> {
-        let mut out = self.unmade.clone();
-        // A source of a failed recipe, or a member of a derived set, can also be the input of a job or a failure (a
-        // pre-packed file with a job of its own, the first source of a refused derived output). Those say what became of
-        // it, so its skip would list it twice, or list a file that is made.
+        let inputs = self.request.derive.is_none();
+        let mut out: Vec<Unmade> = (self.unmade.iter())
+            .filter(|u| inputs || u.unused_input().is_none())
+            .cloned()
+            .collect();
+        // A source of a failed recipe can have a job of its own (a pre-packed file), which says what became of it; its
+        // skip would list a file that is made.
         let not_converted = |s: &SkippedFile| s.code == Some(Code::DeriveNotConverted);
-        let named: BTreeSet<&Path> = if skips.iter().any(|s| not_converted(s)) {
-            self.scoped_jobs()
-                .flat_map(files_of)
-                .chain(self.failed.iter().map(|f| f.path.as_path()))
-                .collect()
+        let named: BTreeSet<&Path> = if inputs && skips.iter().any(|s| not_converted(s)) {
+            self.scoped_jobs().flat_map(files_of).collect()
         } else {
             BTreeSet::new()
         };
         for s in skips {
-            if not_converted(s) && named.contains(s.path.as_path()) {
+            let waits = s.kind() == SkipKind::Duplicate;
+            if !(waits || inputs) || (not_converted(s) && named.contains(s.path.as_path())) {
                 continue;
             }
-            let waits = s.kind() == SkipKind::Duplicate;
             out.push(Unmade {
                 why: if waits {
                     Why::NotConverted
@@ -278,12 +294,13 @@ impl Plan {
                     let error = outcome(job).1;
                     out.push(Unmade::failed(
                         &job.input,
-                        &job.output,
+                        &due_output(job),
                         Stage::Resolve,
                         &error,
                     ));
                     continue;
                 }
+                JobStatus::PackingInput { .. } if !inputs => continue,
                 JobStatus::PackingInput { .. } => Why::LeftOut,
                 JobStatus::Unresolved { .. } | JobStatus::Blocked { .. } => Why::NotConverted,
             };

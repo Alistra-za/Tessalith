@@ -8,8 +8,9 @@ use engine::codes::Code;
 use engine::config::Target;
 use engine::events::{EngineEvent, EventKind, EventSink, NullSink, Reporter};
 use engine::overrides::parse_set;
-use engine::policy::AcceptSuggestions;
-use engine::sets::OutputKey;
+use engine::policy::{AcceptSuggestions, JobStatus};
+use engine::presets::AlsoTarget;
+use engine::sets::{OutputKey, SetEdit};
 use engine::unmade::{Unmade, Why};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -236,7 +237,12 @@ fn unreadable_entries_are_listed() {
     let gone = d.path().join("gone");
     std::fs::create_dir_all(&gone).unwrap();
     let links: Vec<PathBuf> = (0..4)
-        .map(|i| d.path().join("in").join(format!("link{i}")))
+        .map(|i| {
+            d.path()
+                .join("in")
+                .join("textures")
+                .join(format!("link{i}"))
+        })
         .collect();
     for l in &links {
         #[cfg(windows)]
@@ -254,12 +260,17 @@ fn unreadable_entries_are_listed() {
         }
     }
     std::fs::remove_dir(&gone).unwrap();
-    let s = run(request(d.path()));
-    assert_eq!(names(&s.unmade), vec![row(Unreadable, "-", "-"); 4]);
-    for l in &links {
-        let want = format!("{}: ", l.display());
-        let hits = s.unmade.iter().filter(|u| u.reason.starts_with(&want));
-        assert_eq!(hits.count(), 1, "{want} {:#?}", s.unmade);
+    // The second request walks the links twice, the second time under a root spelled with the other separator.
+    let mut overlap = request(d.path());
+    overlap.inputs.push(d.path().join("in/textures"));
+    for req in [request(d.path()), overlap] {
+        let s = run(req);
+        assert_eq!(names(&s.unmade), vec![row(Unreadable, "-", "-"); 4]);
+        for l in &links {
+            let want = format!("{}: ", l.display());
+            let hits = s.unmade.iter().filter(|u| u.reason.starts_with(&want));
+            assert_eq!(hits.count(), 1, "{want} {:#?}", s.unmade);
+        }
     }
 }
 
@@ -268,14 +279,13 @@ fn unreadable_entries_are_listed() {
 fn a_mixed_run_lists_each_file_once() {
     let d = tempfile::tempdir().unwrap();
     let a = d.path().join("in/textures/a");
-    for f in [
-        "good", "kept", "blocked", "folder", "foreign", "odd_bump", "bad",
-    ] {
+    for f in ["good", "kept", "folder", "foreign", "odd_bump", "bad"] {
         png(&a.join(format!("{f}.png")), 16, 16, GREY);
     }
     png(&a.join("twin.png"), 16, 16, GREY);
     png(&a.join("twin.tga"), 16, 16, GREY);
     png(&a.join("lone_ao.png"), 16, 16, GREY);
+    png(&a.join("blocked.png"), 3, 3, GREY);
     std::fs::write(a.join("old.dds"), b"no dds").unwrap();
     let out = d.path().join("out/textures/a");
     std::fs::create_dir_all(&out).unwrap();
@@ -284,29 +294,93 @@ fn a_mixed_run_lists_each_file_once() {
     std::fs::write(out.join("foreign.dds"), b"mine").unwrap();
     let mut req = request(d.path());
     req.overrides = [
-        "file:**/blocked.png.format=bc5",
         "file:**/bad.png.alpha.threshold=0",
-        "file:**/lone_ao.png.packing.enabled=false",
+        "file:**/lone_rmaos.png.packing.enabled=false",
     ]
     .map(|s| parse_set(s).unwrap())
     .to_vec();
+    let p = plan(req.clone());
+    let status = |n: &str| &p.jobs.iter().find(|j| j.input.ends_with(n)).unwrap().status;
+    assert!(matches!(
+        status("lone_ao.png"),
+        JobStatus::PackingInput { .. }
+    ));
+    assert!(matches!(status("blocked.png"), JobStatus::Blocked { .. }));
     let s = run(req.clone());
-    let left = names(&s.unmade);
-    let listed = |n: &str| left.iter().filter(|r| r.1 == n).count();
-    for n in ["good.png", "kept.png", "foreign.png"] {
-        assert_eq!(listed(n), 0, "{n} {left:#?}");
+    let of = |n: &str| -> Vec<&Unmade> {
+        let named = |u: &&Unmade| u.input.as_ref().is_some_and(|p| p.ends_with(n));
+        s.unmade.iter().filter(named).collect()
+    };
+    let twin = "two inputs map to one output; exclude one";
+    // The input, the kind, the output, the code and the start of the reason.
+    type Row = (
+        &'static str,
+        Why,
+        Option<&'static str>,
+        Option<Code>,
+        &'static str,
+    );
+    let want: [Row; 8] = [
+        ("folder.png", Failed, Some("folder.dds"), None, "Write: "),
+        (
+            "bad.png",
+            Failed,
+            Some("bad.dds"),
+            None,
+            "Resolve: resolve error: CFG-INVALID",
+        ),
+        (
+            "blocked.png",
+            NotConverted,
+            Some("blocked.dds"),
+            Some(Code::DimSmall),
+            "blocked by DIM-SMALL",
+        ),
+        (
+            "odd_bump.png",
+            NotConverted,
+            Some("odd_bump.dds"),
+            Some(Code::SugLowConfidence),
+            "unknown suffix: ",
+        ),
+        (
+            "twin.png",
+            NotConverted,
+            Some("twin.dds"),
+            Some(Code::InDuplicate),
+            twin,
+        ),
+        (
+            "twin.tga",
+            NotConverted,
+            Some("twin.dds"),
+            Some(Code::InDuplicate),
+            twin,
+        ),
+        (
+            "old.dds",
+            LeftOut,
+            None,
+            Some(Code::InDdsSkipped),
+            "DDS inputs are not re-encoded by default",
+        ),
+        (
+            "lone_ao.png",
+            LeftOut,
+            None,
+            Some(Code::InPackingInput),
+            "lone_ao.png: packing is off for lone_rmaos.dds",
+        ),
+    ];
+    for (input, why, output, code, reason) in want {
+        let rows = of(input);
+        assert_eq!(rows.len(), 1, "{input} {rows:#?}");
+        let u = rows[0];
+        assert_eq!((u.why, u.code), (why, code), "{u:?}");
+        assert_eq!(u.output, output.map(|o| out.join(o)), "{u:?}");
+        assert!(u.reason.starts_with(reason), "{u:?}");
     }
-    for want in [
-        row(Failed, "folder.png", "folder.dds"),
-        row(Failed, "bad.png", "bad.dds"),
-        row(NotConverted, "odd_bump.png", "odd_bump.dds"),
-        row(NotConverted, "twin.png", "twin.dds"),
-        row(NotConverted, "twin.tga", "twin.dds"),
-        row(LeftOut, "old.dds", "-"),
-    ] {
-        assert_eq!(left.iter().filter(|r| **r == want).count(), 1, "{want:?}");
-        assert_eq!(listed(&want.1), 1, "{want:?} {left:#?}");
-    }
+    assert_eq!(s.unmade.len(), want.len(), "{:#?}", s.unmade);
     assert_eq!(s.not_written.len(), 1);
 
     req.on_existing = OnExisting::Skip;
@@ -380,17 +454,111 @@ fn a_partial_run_lists_its_own_sets() {
     );
 }
 
+/// Note HH1: the other maps of a failed recipe are judged by the jobs of this run. `rock` reads its own AO, or fails too
+/// and ends it, but is not exported.
+#[test]
+fn a_shared_map_of_a_failed_recipe_is_listed_when_its_owner_is_not_exported() {
+    // What is wrong: only the exported set's map, the owner's too, the size of the exported set's map, or the packing.
+    for case in ["broken", "both broken", "size", "pack"] {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("in/textures");
+        for f in ["a/rock.png", "b/boomstone.png"] {
+            png(&t.join(f), 16, 16, [120, 90, 60, 255]);
+        }
+        for f in ["a/rock_ao.png", "a/rock_roughness.png"] {
+            png(&t.join(f), 16, 16, GREY);
+        }
+        let h = if case == "size" { 8 } else { 16 };
+        png(&t.join("b/boomstone_roughness.png"), 16, h, GREY);
+        if case.ends_with("broken") {
+            std::fs::write(t.join("b/boomstone_roughness.png"), b"no image").unwrap();
+        }
+        if case == "both broken" {
+            std::fs::write(t.join("a/rock_roughness.png"), b"no image").unwrap();
+        }
+        let mut req = request(d.path());
+        req.set_edits = vec![SetEdit::Share {
+            file: "textures/a/rock_ao.png".into(),
+            to: "textures/b/boomstone".into(),
+        }];
+        let boomstone = engine::sets::set_key(&d.path().join("out"), "textures/b/boomstone");
+        req.write_only = Some([boomstone].into_iter().collect());
+        let _hook = (case == "pack")
+            .then(|| Hook::set("SDC_TEST_PANIC_ON_PLAN", "boomstone_rmaos.dds@load"));
+        let s = run(req);
+        assert_eq!(s.converted, 1);
+        let mut want = if case.ends_with("broken") {
+            vec![
+                row(Failed, "boomstone_roughness.png", "boomstone_roughness.dds"),
+                row(Recipe, "-", "boomstone_rmaos.dds"),
+            ]
+        } else {
+            vec![row(
+                Failed,
+                "boomstone_roughness.png",
+                "boomstone_rmaos.dds",
+            )]
+        };
+        want.push(row(LeftOut, "rock_ao.png", "-"));
+        assert_eq!(names(&s.unmade), want, "{case}");
+    }
+}
+
+/// Sets an environment variable a test hook reads, until it is dropped.
+struct Hook(&'static str);
+impl Hook {
+    fn set(var: &'static str, value: &str) -> Hook {
+        std::env::set_var(var, value);
+        Hook(var)
+    }
+}
+impl Drop for Hook {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+/// An output that is current but was never checked is checked in place: a check that cannot finish is a failure, one
+/// that finds a fault is a file that was made.
+#[test]
+fn a_check_in_place_that_fails_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("in/textures/a/checkme.png"), 16, 16, GREY);
+    let mut req = request(d.path());
+    req.validate = false;
+    assert_eq!(run(req.clone()).converted, 1);
+    req.validate = true;
+    let out = d.path().join("out");
+    let manifest = engine::manifest::Manifest::at(&out).path().to_path_buf();
+    let readonly = |on: bool| {
+        let mut p = std::fs::metadata(&manifest).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&manifest, p).unwrap();
+    };
+    readonly(true);
+    let s = run(req.clone());
+    readonly(false);
+    let dds = out.join("textures/a/checkme.dds");
+    assert!(dds.exists());
+    assert_eq!(s.unmade.len(), 1, "{:#?}", s.unmade);
+    let u = &s.unmade[0];
+    assert_eq!((u.why, u.output.as_ref()), (Failed, Some(&dds)));
+    assert!(u.reason.starts_with("Validate: manifest "), "{u:?}");
+
+    let _hook = Hook::set("SDC_TEST_FAIL_VALIDATION", "checkme");
+    let s = run(req.clone());
+    assert_eq!((s.checked, s.checked_failed), (1, 1));
+    assert_eq!(s.unmade, []);
+    req.on_existing = OnExisting::Overwrite;
+    let s = run(req);
+    assert_eq!((s.converted, s.validation_failed), (1, 1));
+    assert_eq!(s.unmade, []);
+}
+
 /// A cancel while the files load: the packed output is listed, and each map is either in `cancelled` or in the list.
 #[test]
 fn a_cancelled_plan_lists_the_recipe() {
-    struct Hook;
-    impl Drop for Hook {
-        fn drop(&mut self) {
-            std::env::remove_var("SDC_TEST_CANCEL_ON");
-        }
-    }
-    let _hook = Hook;
-    std::env::set_var("SDC_TEST_CANCEL_ON", "stopme_roughness.png");
+    let _hook = Hook::set("SDC_TEST_CANCEL_ON", "stopme_roughness.png");
     let d = tempfile::tempdir().unwrap();
     pbr_set(&d.path().join(A), "stopme");
     let s = run_listed(plan(request(d.path()))).unwrap();
@@ -504,7 +672,7 @@ fn a_stopped_phase_lists_its_files() {
     }
 }
 
-/// Each phase lists the outputs its own folder lacks; an input that nothing uses is named once in the whole export.
+/// Each phase lists the outputs it was to write and did not; an input that no folder uses is named once, by the first.
 #[test]
 fn an_also_export_lists_each_file_once() {
     let broken = |m: &Path| {
@@ -521,8 +689,6 @@ fn an_also_export_lists_each_file_once() {
         png(&a.join("lead.png"), 16, 8, GREY);
         png(&a.join("lead_n.png"), 16, 16, [128, 128, 255, 255]);
         png(&a.join("lead_rmaos.png"), 16, 16, [128, 255, 200, 255]);
-        // No vanilla or complex map uses a glow map.
-        png(&a.join("steel_g.png"), 16, 16, GREY);
         std::fs::write(m.join("textures/clutter/old.dds"), b"no dds").unwrap();
     };
     let (_d, m, loc) = project(broken);
@@ -554,34 +720,93 @@ fn an_also_export_lists_each_file_once() {
             row(Failed, "plate_height.png", "plate_height.dds"),
             // No `iron_m.dds`: a PBR set never packs an environment mask here.
             row(Recipe, "-", "plate_m.dds"),
-            row(LeftOut, "iron.png", "-"),
-            row(LeftOut, "iron_n.png", "-"),
-            row(LeftOut, "steel_g.png", "-"),
-            row(LeftOut, "zinc.png", "-"),
-            row(LeftOut, "zinc_n.png", "-"),
         ]
     );
     assert_eq!(list(Phase::Cm), [row(Failed, "lead.png", "lead_m.dds")]);
 }
 
-/// A map that one folder leaves out and another uses is made: Vanilla's diffuse reads the curves, CM's `_m` the height.
+/// A map that one folder leaves out and another uses is made: the PBR folder packs the height and holds the glow map,
+/// Vanilla's diffuse reads the curves. The same when every output is up to date.
 #[test]
 fn a_clean_also_export_lists_nothing() {
-    let (_d, m, loc) = project(|m| {
-        steel_and_cup(m);
-        let a = m.join("textures/pbr/arm");
-        pbr_set(&a, "iron");
-        png(&a.join("iron_height.png"), 16, 16, GREY);
-        png(&a.join("iron_curves.png"), 16, 16, GREY);
-    });
-    for _ in 0..2 {
-        let s = also(also_support::request(&m, &loc), &spec(&loc, BOTH))
-            .0
-            .unwrap();
-        assert_eq!((s.phases.len(), s.exit_code()), (3, 0));
-        assert!(s.combined().skipped > 0, "a member some folder leaves out");
-        assert_eq!(names(&s.combined().unmade), []);
+    for targets in [&[AlsoTarget::Vanilla][..], BOTH] {
+        for curves in [false, true] {
+            let (_d, m, loc) = project(|m| {
+                steel_and_cup(m);
+                let a = m.join("textures/pbr/arm");
+                pbr_set(&a, "iron");
+                png(&a.join("iron_height.png"), 16, 16, GREY);
+                png(&a.join("steel_g.png"), 16, 16, GREY);
+                if curves {
+                    png(&a.join("iron_curves.png"), 16, 16, GREY);
+                }
+            });
+            for rerun in [false, true] {
+                let s = also(also_support::request(&m, &loc), &spec(&loc, targets))
+                    .0
+                    .unwrap();
+                assert_eq!((s.phases.len(), s.exit_code()), (1 + targets.len(), 0));
+                assert_eq!(s.combined().converted == 0, rerun);
+                assert!(s.combined().skipped > 0, "a member some folder leaves out");
+                assert_eq!(names(&s.combined().unmade), [], "{targets:?} {curves}");
+                // The curves are the one map the PBR folder cannot tell is used later, so only they cost a row.
+                for (phase, sum) in &s.phases {
+                    let row = curves && *phase == Phase::Pbr;
+                    assert_eq!(sum.unmade.capacity() > 0, row, "{phase:?}");
+                }
+            }
+        }
     }
+}
+
+/// Final review TA12: the refused output's event is keyed by its member's own path; the list says where it was to go.
+#[test]
+fn a_path_conflict_names_the_real_destination() {
+    let (_d, m, loc) = project(|m| {
+        let t = m.join("textures");
+        png(&t.join("pbr/a.png"), 16, 16, [200, 200, 200, 255]);
+        png(&t.join("pbr/a_n.png"), 16, 16, [128, 128, 255, 255]);
+        png(&t.join("pbr/a_rmaos.png"), 16, 16, [128, 0, 255, 255]);
+        png(&t.join("a.png"), 16, 16, [50, 60, 70, 255]);
+    });
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let (s, events) = also(also_support::request(&m, &loc), &sp);
+    let list = s.unwrap().combined().unmade;
+    assert_eq!(list.len(), 1, "{list:#?}");
+    let due = loc.join("Mod Vanilla").join("textures").join("a.dds");
+    assert_eq!(list[0].why, Failed);
+    assert_eq!(list[0].input, Some(m.join("textures/pbr/a.png")));
+    // As text too: the event's data has the other separator.
+    assert_eq!(
+        list[0].output.as_ref().unwrap().as_os_str(),
+        due.as_os_str()
+    );
+    let keys: Vec<_> = (events.iter())
+        .filter(|e| matches!(e.kind, EventKind::FileFailed { .. }))
+        .map(|e| e.job.as_deref().unwrap())
+        .collect();
+    assert_eq!(keys, ["Mod Vanilla/textures/pbr/a.dds"]);
+}
+
+/// A PBR set with no file left has no member to know it by, and still packs nothing in the Vanilla folder.
+#[test]
+fn a_wholly_broken_pbr_set_owes_no_vanilla_recipe() {
+    let (_d, m, loc) = project(|m| {
+        also_support::cup(m);
+        let a = m.join("textures/pbr/arm");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("iron_metallic.png"), b"no image").unwrap();
+    });
+    let s = also(also_support::request(&m, &loc), &spec(&loc, BOTH))
+        .0
+        .unwrap();
+    let failed = row(Failed, "iron_metallic.png", "iron_metallic.dds");
+    let list = |i: usize| names(&s.phases[i].1.unmade);
+    assert_eq!(
+        list(0),
+        [failed.clone(), row(Recipe, "-", "iron_rmaos.dds")]
+    );
+    assert_eq!(list(1), [failed]);
 }
 
 /// `--on-existing skip` keeps the copied vanilla files too, each named once.
@@ -589,7 +814,7 @@ fn a_clean_also_export_lists_nothing() {
 fn a_kept_vanilla_copy_is_listed() {
     let (_d, m, loc) = project(also_support::cup);
     let mut req = also_support::request(&m, &loc);
-    let sp = spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     assert_eq!(also(req.clone(), &sp).0.unwrap().copied, 2);
     req.on_existing = OnExisting::Skip;
     let s = also(req, &sp).0.unwrap();

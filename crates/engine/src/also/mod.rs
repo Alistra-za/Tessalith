@@ -1158,8 +1158,8 @@ impl Unmatched {
     }
 }
 
-/// Note PT: an input no output of one folder uses is unmade only when no later folder uses it either (the curve map
-/// Vanilla's diffuse reads, the height CM's `_m` reads). Drops the finished phases' entries for the inputs `next` reads.
+/// Note PT: the PBR run lists each input no PBR output uses. Drops the ones `next`, a later folder's plan, reads (the
+/// curve map Vanilla's diffuse takes). The later folders list no such input themselves (`Plan::not_made`).
 fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
     let mut entries = phases.iter().flat_map(|(_, p)| &p.unmade);
     if !entries.any(|u| u.unused_input().is_some()) {
@@ -1170,19 +1170,6 @@ fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
         p.unmade
             .retain(|u| !u.unused_input().is_some_and(|i| used.contains(i)));
     }
-}
-
-/// Note PT: an unused input that a finished phase names already is not listed again in `list`.
-fn drop_named(list: &mut Vec<Unmade>, phases: &[(Phase, BatchSummary)]) {
-    if !list.iter().any(|u| u.unused_input().is_some()) {
-        return;
-    }
-    let named: BTreeSet<&Path> = phases
-        .iter()
-        .flat_map(|(_, p)| &p.unmade)
-        .filter_map(|u| u.input.as_deref())
-        .collect();
-    list.retain(|u| !u.unused_input().is_some_and(|i| named.contains(i)));
 }
 
 /// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4).
@@ -1275,12 +1262,14 @@ fn run_phases(
     }
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
     let mut left_out = LeftOut {
+        ids: vec![],
         sets: vec![],
         cm: want_cm,
     };
     let entries = !unmatched.keys.is_empty() || !unmatched.notices.is_empty();
     let (sets, drop, set_notes) =
         derive_sets_naming(&pbr_plan, &skip, entries.then_some(&mut left_out.sets));
+    left_out.ids = set_notes.iter().map(|n| n.id.clone()).collect();
     s.sets = set_notes;
     let pbr_jobs = pbr_plan.jobs.clone();
     // Review M1: a phase's error keeps its phase and exit code, and is reported as an event, which goes out unprefixed
@@ -1374,7 +1363,6 @@ fn run_phases(
         Err(e) => {
             failed(&mut s, Phase::Vanilla, e, &[]);
             s.unmade = vplan.not_run();
-            drop_named(&mut s.unmade, &s.phases);
             return Ok(s);
         }
     };
@@ -1466,12 +1454,10 @@ fn run_phases(
     if let Err(e) = run {
         failed(&mut s, Phase::Vanilla, e.error, &carried);
         s.unmade = e.unmade;
-        drop_named(&mut s.unmade, &s.phases);
         vsum.not_written = carried;
         s.phases.push((Phase::Vanilla, vsum));
         return Ok(s);
     }
-    drop_named(&mut vsum.unmade, &s.phases);
     s.phases.push((Phase::Vanilla, vsum));
     if !want_cm {
         return Ok(s);
@@ -1541,15 +1527,9 @@ fn run_phases(
         (None, Some(k)) => set_keys.contains(k.as_str()),
         (None, None) => true,
     });
-    // The Vanilla phase ended every member of the same sets, so a member CM does not use is made or listed there.
-    let made_elsewhere = |list: &mut Vec<Unmade>| list.retain(|u| u.unused_input().is_none());
     match engine.run_listed(cplan, &crep, cancel) {
-        Ok(mut c) => {
-            made_elsewhere(&mut c.unmade);
-            s.phases.push((Phase::Cm, c));
-        }
-        Err(mut e) => {
-            made_elsewhere(&mut e.unmade);
+        Ok(c) => s.phases.push((Phase::Cm, c)),
+        Err(e) => {
             failed(&mut s, Phase::Cm, e.error, &[]);
             s.unmade = e.unmade;
         }

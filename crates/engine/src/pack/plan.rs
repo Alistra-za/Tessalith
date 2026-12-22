@@ -250,8 +250,8 @@ pub struct PackPlan {
     pub gen_replaced: Vec<PathBuf>,
     /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
     pub lost: Vec<(String, RecipeKind, PathBuf)>,
-    /// Note PT: the recipes that failed or were refused without a word on some file: `Plan::unmade`'s, never an event's.
-    /// Pass 2 adds the cancelled ones (one that fails there names its output itself).
+    /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
+    /// its own.
     pub failed_recipes: Vec<FailedRecipe>,
 }
 

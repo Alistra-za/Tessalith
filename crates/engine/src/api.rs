@@ -2801,9 +2801,11 @@ impl Engine {
         let _span = profile::span(Timing::Plan);
         let mut p = self.prepare(req, rep, cancel)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
-        let unreadable = std::mem::take(&mut p.unreadable);
-        plan.unmade
-            .extend(unreadable.into_iter().map(Unmade::unreadable));
+        // Overlapping inputs walk an entry twice. Compared as paths: the two roots can be spelled with other separators.
+        let mut seen = BTreeSet::new();
+        let unreadable = std::mem::take(&mut p.unreadable).into_iter();
+        let once = unreadable.filter(|u| seen.insert(PathBuf::from(u)));
+        plan.unmade.extend(once.map(Unmade::unreadable));
         if let Some(t) = &mut timing {
             t.limit = budget_limit(req);
             t.peak = plan.peak_admitted_bytes;
@@ -3930,6 +3932,12 @@ impl Engine {
                             .iter()
                             .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                     );
+                    packed.failed_recipes.push(FailedRecipe {
+                        set_key: c.set_key.clone(),
+                        kind: c.kind,
+                        sources: c.job.sources.iter().map(|s| s.path.clone()).collect(),
+                        unnamed: None,
+                    });
                     failed.push(FailedFile {
                         path,
                         output,
@@ -4804,33 +4812,35 @@ impl Engine {
                 .take()
                 .or_else(|| set_of.get(f.path.as_path()).map(|k| k.to_string()));
         }
-        // Note PT: judged last, when every job, skip and failure is known. The sets are known only here, so those outside
-        // the run are left out here too, and so are the ones the derive step replaced: it ends their members, and what
-        // they would pack on their own is not due.
-        let written = |set: &String| {
-            !no_set_sets.contains(set) && req.write_only.as_ref().is_none_or(|w| w.contains(set))
-        };
-        if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
-            let members = d.sets.iter().flat_map(|s| &s.members).chain(&d.drop);
-            let members: BTreeSet<&PathBuf> = members.collect();
-            packed.failed_recipes.retain(|r| {
-                !set_by_key(&sets, &r.set_key)
-                    .is_some_and(|s| s.members.iter().any(|&i| members.contains(&files[i].path)))
-            });
-        }
-        packed.failed_recipes.retain(|r| written(&r.set_key));
-        let unmade = crate::unmade::of_recipes(
-            &packed.failed_recipes,
-            jobs.iter().filter(|j| written(&j.set_key)),
-            &skipped,
-            &failed,
-            &cancelled,
-        );
         // Note HF9: a file cancelled while planning is listed only when its set is in the run (`run` filters the
         // rest; a cancelled path keeps no set, so it is done here, where the sets are known).
         if let Some(only) = &req.write_only {
             cancelled.retain(|p| set_of.get(p.as_path()).is_none_or(|k| only.contains(*k)));
         }
+        // Note PT: judged last, when every job, skip and failure is known. The sets are known only here, so those outside
+        // the run are left out here too, and so are the PBR sets of an Also export, derived or not: what they would pack
+        // on their own is not due.
+        if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
+            let ids = d.sets.iter().map(|s| &s.id).chain(&d.left_out.ids);
+            let ids: BTreeSet<&str> = ids.map(String::as_str).collect();
+            packed.failed_recipes.retain(|r| {
+                !ids.contains(crate::sets::set_id(&req.output_root, &r.set_key).as_str())
+            });
+        }
+        let only = req.write_only.as_ref();
+        let written =
+            |set: &String| !no_set_sets.contains(set) && only.is_none_or(|w| w.contains(set));
+        // As `run` filters the skips and failures.
+        let listed =
+            |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
+        packed.failed_recipes.retain(|r| written(&r.set_key));
+        let unmade = crate::unmade::of_recipes(
+            &packed.failed_recipes,
+            jobs.iter().filter(|j| written(&j.set_key)),
+            skipped.iter().filter(|s| listed(&s.set)),
+            failed.iter().filter(|f| listed(&f.set)),
+            &cancelled,
+        );
         let plan = Plan {
             request: req.clone(),
             registry: PresetRegistry::clone(registry),
