@@ -38,7 +38,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `CHAN-NOT-GRAY` | warning | A grayscale type's or raw map's R, G and B differ by more than 4/255 under the default `r` or `luma`; only the channel `channels.grayscale_source` picks is kept. A `g`, `b` or `a` pick is yours, so it's reported only when that channel holds one value (an `a` pick on a source with no alpha reads 255). The message names the pick and, when the picked channel is flat while another varies, suggests the first varying one. | Pick the channel or the type. |
-| `CHAN-NORMAL-LENGTH` | warning | A normal source is far from unit length, or has no Z. A `hair_normal_flow` never gets it: its blue is flow, and both vectors are made unit length. <!-- D:PQ3 --> | **Rebuild Z** on its Problems row (sets `channels.reconstruct_z`), or check the type. On a file already exported, the row then waits as a queued note until you export again ([Problems](GUI-Problems.md#rows-and-their-fixes)). |
+| `CHAN-NORMAL-LENGTH` | warning | A normal source is far from unit length, or has no Z. A `hair_normal_flow` picked by hand never gets it: its blue is flow, and both vectors are made unit length. One packed from a `_flow` keeps its source normal's warning. <!-- D:PQ3,PP6 --> | **Rebuild Z** on its Problems row (sets `channels.reconstruct_z`), or check the type. On a file already exported, the row then waits as a queued note until you export again ([Problems](GUI-Problems.md#rows-and-their-fixes)). |
 
 ## Format and tag
 

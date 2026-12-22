@@ -356,7 +356,7 @@ fn pack_flow(
         px[2..].copy_from_slice(&crate::dual_vector::working_flow(x, y));
     }
     let edges = crate::mips::resolve_edges(img, p);
-    // `p` is the plain normal's profile (a `Single` group), so the packed type's vectors are named here.
+    // Planning can pass the plain normal's profile (a `Single` group), so the packed type's vectors are named here.
     let hair = crate::config::HAIR_DUAL_VECTOR;
     for i in [&mut *img, &mut flow] {
         if (i.width, i.height) != to {

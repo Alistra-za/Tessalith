@@ -347,6 +347,10 @@ fn settings_the_type_refuses_are_errors() {
             !Subtype::HairNormalFlow.always_unit_base(format),
             "{format:?}"
         );
+        assert!(
+            !Subtype::HairNormalFlow.needs_unit_base(format),
+            "{format:?}"
+        );
     }
     for set in ["mips.filter=kaiser", RGBA8] {
         let j = job(set);

@@ -38,8 +38,9 @@ pub enum Domain {
     /// `_flow`: signed RG vector, never normalised.
     SignedRg,
     /// A dual-vector normal (Note PQ2): the first vector's X/Y in RG and the second's in BA, all four stored codes in
-    /// [0, 1] ([`crate::dual_vector`]). A `Flat` half without direction is [0.5, 0.5]; only an emitted mip holds
-    /// [0.5, 1.0] for it.
+    /// [0, 1] ([`crate::dual_vector`]). A `Flat` half without direction may keep its stored codes here until
+    /// `dual_vector`'s decode turns it to zero; the working images that module writes hold [0.5, 0.5] for it, and only
+    /// an emitted mip holds [0.5, 1.0].
     DualVector(DualVector),
     /// Linear float for BC6H and RGBA16F, stored as is.
     Hdr,

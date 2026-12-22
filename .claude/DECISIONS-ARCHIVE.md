@@ -3345,3 +3345,4 @@ ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
 
 ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
 - **PP3 The two halves are averaged apart (`normal_flow.rs`, `Domain::NormalFlow`).** Working pixels stay stored codes, clamped to [0, 1]. In every mip and every resize the normal is averaged as X, Y and Z with Z rebuilt from RG, the flow as X and Y, and each is scaled to unit length, mip 0 included. A 2D renormalise of RG would push every lower mip to a grazing normal. Mips are always box.
+  - **No direction.** A flow vector shorter than 0.02 is the zero vector, code (0.5, 0.5), in every working image, so it adds nothing to an average. Only an emitted mip writes the neutral of the CS proposal for it, codes (128, 255). That code decodes to a direction, so an emitted mip is never averaged again: each level comes from the unnormalised one above it.
