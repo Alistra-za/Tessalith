@@ -113,9 +113,16 @@ pub enum TangentGroup {
     XyzA(ChannelKind),
 }
 
-/// What a scalar channel holds (Notes PR1, PR4). Unserialised.
+/// What a stored channel holds: a scalar, or one component of a vector (Notes PR1, PR4, PR6). Unserialised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelKind {
+    /// A tangent-space normal's X, Y or Z, DirectX convention, stored code = v * 0.5 + 0.5. A vector's channels are
+    /// filtered together by the normal family's domain, never one by one, so these have no mip or bake rule of their
+    /// own.
+    // shortcut: components are only read where the family already puts them (RGB); a mixed pack that places them elsewhere (issue #14's G and A) needs a renormalise-by-layout path; build it with the first such type.
+    TangentX,
+    TangentY,
+    TangentZ,
     Roughness,
     Glossiness,
     Metallic,
@@ -138,11 +145,13 @@ pub enum ChannelKind {
     Data,
 }
 
-/// The two grayscale groups (Note PR4): kinds with a treatment of their own, and plain data averaged as stored.
+/// The kind groups (Notes PR4, PR6): scalars with a treatment of their own, scalar plain data averaged as stored,
+/// and vector components, which a caller treating channels as scalars skips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrayGroup {
+pub enum ChannelGroup {
     Treated,
     PlainData,
+    VectorComponent,
 }
 
 /// How a kind's lower mips average it (Note PR4).
@@ -166,13 +175,14 @@ pub enum BakeRule {
 }
 
 impl ChannelKind {
-    pub const fn group(self) -> GrayGroup {
+    pub const fn group(self) -> ChannelGroup {
         use ChannelKind::*;
         match self {
-            Roughness | Glossiness | Metallic | Opacity | Height => GrayGroup::Treated,
+            TangentX | TangentY | TangentZ => ChannelGroup::VectorComponent,
+            Roughness | Glossiness | Metallic | Opacity | Height => ChannelGroup::Treated,
             Ao | Cavity | Curvature | Specular | EnvMask | FuzzMask | FuzzWeight
             | SubsurfaceMask | SubsurfaceWeight | WetMask | DetailStrength | Noise | Gray
-            | Data => GrayGroup::PlainData,
+            | Data => ChannelGroup::PlainData,
         }
     }
 
@@ -191,7 +201,8 @@ impl ChannelKind {
         matches!(self, ChannelKind::Metallic)
     }
 
-    /// The kind's own rule; [`Subtype::mip_rules`] holds the outputs that do not follow it yet.
+    /// The kind's own rule; [`Subtype::mip_rules`] holds the outputs that do not follow it yet. A vector component has
+    /// none of its own: the `Plain` it gets here is never read, as its family's domain filters the vector whole.
     pub const fn mip_rule(self) -> MipRule {
         match self {
             ChannelKind::Roughness => MipRule::SquaredRoughness,
@@ -200,6 +211,7 @@ impl ChannelKind {
         }
     }
 
+    /// `None` for a vector component: the bake reads the normal, it never writes one.
     pub const fn bake(self) -> Option<BakeRule> {
         match self {
             ChannelKind::Roughness => Some(BakeRule::Roughness),
@@ -820,9 +832,9 @@ impl Subtype {
         )
     }
 
-    /// What each stored channel holds, R, G, B, A (Note PR4); `None` for colour, vector components and unused or
-    /// mirrored channels. A colour alpha stays policy-driven (`alpha_from_mesh`, coverage), not a kind;
-    /// `complex_grass` stores two halves, so it has none.
+    /// What each stored channel holds, R, G, B, A (Notes PR4, PR6); `None` for colour, model-space and dual-vector
+    /// normals, and unused or mirrored channels. A tangent normal names X, Y, Z in R, G, B. A colour alpha stays
+    /// policy-driven (`alpha_from_mesh`, coverage), not a kind; `complex_grass` stores two halves, so it has none.
     pub const fn channel_layout(self) -> [Option<ChannelKind>; 4] {
         use ChannelKind::*;
         const fn r(k: ChannelKind) -> [Option<ChannelKind>; 4] {
@@ -830,6 +842,9 @@ impl Subtype {
         }
         const fn a(k: ChannelKind) -> [Option<ChannelKind>; 4] {
             [None, None, None, Some(k)]
+        }
+        const fn xyz(k: ChannelKind) -> [Option<ChannelKind>; 4] {
+            [Some(TangentX), Some(TangentY), Some(TangentZ), Some(k)]
         }
         match self {
             Self::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
@@ -841,11 +856,12 @@ impl Subtype {
                 Some(Height),
             ],
             // `pbr_normal` declares no alpha; a data alpha it keeps is the shared vanilla specular (JS8).
-            Self::Normal | Self::LandscapeNormal | Self::PbrNormal => a(Specular),
-            Self::DetailNormal | Self::LandscapeDiffuse => a(Data),
-            Self::CoatNormal => a(Roughness),
-            Self::SkinWet => a(WetMask),
-            Self::SkinDetail => a(DetailStrength),
+            Self::Normal | Self::LandscapeNormal | Self::PbrNormal => xyz(Specular),
+            Self::DetailNormal => xyz(Data),
+            Self::LandscapeDiffuse => a(Data),
+            Self::CoatNormal => xyz(Roughness),
+            Self::SkinWet => xyz(WetMask),
+            Self::SkinDetail => xyz(DetailStrength),
             Self::PbrFuzz => a(FuzzWeight),
             // A `_coat` output is a `pbr_subsurface` with coat strength in A (Note PR4).
             Self::PbrSubsurface => a(SubsurfaceWeight),
@@ -885,7 +901,9 @@ impl Subtype {
         let mut c = 0;
         while c < 4 {
             if let Some(k) = layout[c] {
-                rules[c] = k.mip_rule();
+                if !matches!(k.group(), ChannelGroup::VectorComponent) {
+                    rules[c] = k.mip_rule();
+                }
             }
             c += 1;
         }
@@ -1548,6 +1566,7 @@ mod tests {
         let n = None;
         let r = |k| [Some(k), n, n, n];
         let a = |k| [n, n, n, Some(k)];
+        let xyz = |k| [Some(TangentX), Some(TangentY), Some(TangentZ), Some(k)];
         let table: [(Subtype, [Option<ChannelKind>; 4]); 35] = [
             (
                 S::Rmaos,
@@ -1566,13 +1585,13 @@ mod tests {
                     Some(Height),
                 ],
             ),
-            (S::Normal, a(Specular)),
-            (S::LandscapeNormal, a(Specular)),
-            (S::PbrNormal, a(Specular)),
-            (S::DetailNormal, a(Data)),
-            (S::CoatNormal, a(Roughness)),
-            (S::SkinWet, a(WetMask)),
-            (S::SkinDetail, a(DetailStrength)),
+            (S::Normal, xyz(Specular)),
+            (S::LandscapeNormal, xyz(Specular)),
+            (S::PbrNormal, xyz(Specular)),
+            (S::DetailNormal, xyz(Data)),
+            (S::CoatNormal, xyz(Roughness)),
+            (S::SkinWet, xyz(WetMask)),
+            (S::SkinDetail, xyz(DetailStrength)),
             (S::Envmask, r(EnvMask)),
             (S::MsnSpecular, r(Specular)),
             (S::Height, r(Height)),
@@ -1613,6 +1632,46 @@ mod tests {
         }
     }
 
+    /// Note PR6: every tangent-family sub-type names X, Y, Z in R, G, B, no other channel or sub-type holds a vector
+    /// component, and no scalar rule reaches one. Catches a tangent type left unmapped, `msn` or hair given tangent
+    /// components, components swapped (Y in R), one put in A, and a vector channel given r² filtering or a bake.
+    #[test]
+    fn tangent_normals_name_their_components_and_scalar_rules_skip_them() {
+        use ChannelKind::*;
+        let mut vector_channels = 0;
+        for st in Subtype::ALL {
+            let layout = st.channel_layout();
+            let tangent = matches!(st.normal_family(), Some(NormalFamily::Tangent(_)));
+            if tangent {
+                assert_eq!(
+                    layout[..3],
+                    [Some(TangentX), Some(TangentY), Some(TangentZ)],
+                    "{st:?}"
+                );
+            }
+            for (c, k) in layout.into_iter().enumerate() {
+                let Some(k) = k.filter(|k| k.group() == ChannelGroup::VectorComponent) else {
+                    continue;
+                };
+                vector_channels += 1;
+                assert!(tangent && c < 3, "{st:?} channel {c} holds {k:?}");
+                assert_eq!(st.mip_rules()[c], MipRule::Plain, "{st:?} {c}");
+                assert_ne!(st.squared_roughness_channel(), Some(c), "{st:?}");
+                assert_eq!(
+                    (k.bake(), k.inverse(), k.keeps_extremes()),
+                    (None, None, false),
+                    "{k:?}"
+                );
+            }
+            assert_eq!(st.channel_of(TangentX).is_some(), tangent, "{st:?}");
+        }
+        assert_eq!(
+            vector_channels,
+            7 * 3,
+            "seven tangent sub-types, three each"
+        );
+    }
+
     /// Note PR4: the kind properties and the separate roughness predicates. Catches coat A or complex G given r²
     /// filtering in this task, a Roughness-anywhere predicate standing in for packed roughness, and a group, inverse
     /// or guard property moved to the wrong kind.
@@ -1639,10 +1698,17 @@ mod tests {
             Noise,
             Gray,
             Data,
+            TangentX,
+            TangentY,
+            TangentZ,
         ];
         for k in all {
-            let treated = matches!(k, Roughness | Glossiness | Metallic | Opacity | Height);
-            assert_eq!(k.group() == GrayGroup::Treated, treated, "{k:?}");
+            let group = match k {
+                Roughness | Glossiness | Metallic | Opacity | Height => ChannelGroup::Treated,
+                TangentX | TangentY | TangentZ => ChannelGroup::VectorComponent,
+                _ => ChannelGroup::PlainData,
+            };
+            assert_eq!(k.group(), group, "{k:?}");
             assert_eq!(k.keeps_extremes(), k == Metallic, "{k:?}");
             let (inverse, rule, bake) = match k {
                 Roughness => (
