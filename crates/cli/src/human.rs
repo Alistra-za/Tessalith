@@ -12,6 +12,9 @@ pub struct HumanSink {
     kept: Mutex<(u64, u64)>,
     /// Whether the run validates (`sdc convert --validate`); the done line names the validation count accordingly.
     validated: bool,
+    /// An Also export: a `[files]` key the first folder's plan does not have may name a file of a later one, so
+    /// `AlsoSummary::helper_lines` has the `CFG-FILE-UNMATCHED` lines (Note PT).
+    also: bool,
 }
 
 impl HumanSink {
@@ -20,12 +23,19 @@ impl HumanSink {
             err: Mutex::new(std::io::stderr()),
             kept: Mutex::new((0, 0)),
             validated: false,
+            also: false,
         }
     }
 
     /// Sets whether the run validates its outputs (`new()` means not validating).
     pub fn validating(mut self, on: bool) -> Self {
         self.validated = on;
+        self
+    }
+
+    /// Sets whether the run is an Also export (`new()` means a plain one).
+    pub fn also(mut self, on: bool) -> Self {
+        self.also = on;
         self
     }
 }
@@ -143,6 +153,7 @@ impl EventSink for HumanSink {
                 Some(output) => format!("FAIL  {path} -> {output} at {stage:?}: {error}"),
                 None => format!("FAIL  {path} at {stage:?}: {error}"),
             }),
+            EventKind::Warning(w) if self.also && w.code == Code::CfgFileUnmatched => None,
             // The run-level notes have no path label.
             EventKind::Warning(w) if shown(w) => {
                 Some(warning_line((!path.is_empty()).then_some(path), w))

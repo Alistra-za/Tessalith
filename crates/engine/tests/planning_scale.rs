@@ -552,6 +552,7 @@ fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) 
         carried_not_written: vec![],
         kept_twins: KeptTwins::default(),
         notices: vec![],
+        unmatched_keys: vec![],
     }
 }
 

@@ -383,6 +383,8 @@ pub fn plan_derived(
             input.output = vanilla_rel(&input.output, &input.game_path);
             input.game_path = vanilla_game_path(&input.game_path);
             input.path.clone_from(&job.sources[0].path);
+            // Note PT: here, not only where the candidate is resolved, which one refused below never is.
+            ctx.files.note_globs(&input);
             let st = kind.subtype(job.landscape);
             let paths: Vec<PathBuf> = job.sources.iter().map(|s| s.path.clone()).collect();
             // P6 (TA22): sources of different aspect ratios fail at plan time, as a packing recipe does; smaller

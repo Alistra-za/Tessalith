@@ -106,3 +106,30 @@ fn a_set_glob_that_matches_nothing_is_on_the_plan() {
         .unwrap()
         .contains("nope"));
 }
+
+/// Note PT: a failed recipe has no job, so whether a key names its output is not known, and the plan does not say.
+#[test]
+fn a_key_is_not_called_a_pattern_when_a_recipe_failed() {
+    for (rough_is_bad, key, want) in [
+        (false, "iron[1]_rmaos", 0),
+        (false, "iron[2]_rmaos", 1),
+        (true, "iron[1]_rmaos", 0),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        for f in ["", "_roughness", "_metallic", "_ao"] {
+            png(&root, &format!("textures/pbr/a/iron[1]{f}.png"), 8);
+        }
+        if rough_is_bad {
+            std::fs::write(root.join("textures/pbr/a/iron[1]_roughness.png"), b"x").unwrap();
+        }
+        let toml = format!("[files.\"textures/pbr/a/{key}\"]\nformat = \"bc7\"\n");
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut req = BatchRequest::new(vec![root], d.path().join("out"), Target::Cs);
+        req.recursive = true;
+        let p = plan(req);
+        assert_eq!(p.failed.is_empty(), !rough_is_bad);
+        assert_eq!(p.notices.len(), want, "{key}: {:?}", p.notices);
+        assert_eq!(p.unmatched_keys.len(), want, "{key}");
+    }
+}

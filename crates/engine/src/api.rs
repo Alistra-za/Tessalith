@@ -594,6 +594,14 @@ fn load_code(e: &LoadError) -> Code {
     }
 }
 
+/// What a caller of [`Engine::preflight`] that does not go on to `plan` needs.
+pub struct Preflight {
+    /// The CFG-PRESET-SKIPPED warnings, for the caller to report.
+    pub preset_skips: Vec<Warning>,
+    /// The project config has `[files]` entries.
+    pub file_entries: bool,
+}
+
 pub struct Plan {
     pub request: BatchRequest,
     pub registry: PresetRegistry,
@@ -639,8 +647,12 @@ pub struct Plan {
     pub kept_twins: KeptTwins,
     /// Note PT: finished lines for the CLI's stderr: each `--set file:` glob that matches no input, in command order,
     /// then each `[files]` key that is a pattern and matches no file. Never an event, so the `--json` stream does not
-    /// have them. Empty on a partial re-plan.
+    /// have them. Empty on a partial re-plan. An entry is left out when this plan can't know that it matches nothing: all
+    /// of them after a cancel or when a map of a set to derive failed, a key also when an output has no job.
     pub notices: Vec<String>,
+    /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. An Also export
+    /// words its text from the keys every folder's plan has.
+    pub unmatched_keys: Vec<String>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -2647,9 +2659,11 @@ impl Engine {
     /// config, `--config` or the first input folder's `sdc.toml`), resolve the target and preset, and build every
     /// profile with each rule and `--set` value. An invalid one is an error (exit 2). `plan` runs the same checks
     /// first; `inspect` calls this on its own so a DDS-only or empty input is held to them too (Codex-CLI 2).
-    /// Returns the CFG-PRESET-SKIPPED warnings for the caller to report when it does not go on to `plan`.
-    pub fn preflight(&self, req: &BatchRequest) -> Result<Vec<Warning>, EngineError> {
-        self.setup(req).map(|s| s.preset_skips)
+    pub fn preflight(&self, req: &BatchRequest) -> Result<Preflight, EngineError> {
+        self.setup(req).map(|s| Preflight {
+            preset_skips: s.preset_skips,
+            file_entries: s.project_config.is_some_and(|c| !c.files.is_empty()),
+        })
     }
 
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
@@ -2914,8 +2928,10 @@ impl Engine {
         };
         file_scopes.index(&files);
         // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
-        for f in &files {
-            file_scopes.note_globs(f);
+        if file_scopes.globs.is_some() {
+            for f in &files {
+                file_scopes.note_globs(f);
+            }
         }
         // Fuzz-5, Fuzz-22: the skin evidence a set with a fuzz map reads (`set_is_advanced_skin`), from a ctx of its
         // own that is dropped before the sets are stored. Each image's hand-set role is read here once (it reads
@@ -4143,6 +4159,11 @@ impl Engine {
                     .entry("target".into())
                     .or_insert_with(|| target_src.clone());
             }
+            // Test hook: `SDC_TEST_CANCEL_ON=<derived output name>` cancels the batch as the derive step starts.
+            #[cfg(feature = "test-hooks")]
+            for c in &dp.candidates {
+                cancel_on_load_for_test(&c.input.output, cancel);
+            }
             // shortcut: P25: a derived image's analysis is not cached (never under its albedo's path, which would
             // replace the albedo's own), so each plan assembles it again; key it on `identity_sha256` if
             // re-planning an Also export gets slow.
@@ -4511,9 +4532,40 @@ impl Engine {
                 std::iter::once(full).chain(stem)
             })
             .collect();
-        // Note PT: lines for stderr, never events, so the event stream stays as it is.
+        let mut unmatched_keys: Vec<String> = vec![];
+        for key in keys {
+            if !matched.contains(&key.to_lowercase()) {
+                unmatched_keys.push(key.clone());
+                rep.emit(
+                    None,
+                    None,
+                    EventKind::Warning(
+                        Warning::new(Code::CfgFileUnmatched, unmatched_key(key))
+                            .with_data(serde_json::json!({ "key": key })),
+                    ),
+                );
+            }
+        }
+        // Note PT: an output that was not planned has no name here, so nothing is said to match nothing.
+        let unsure = cancel.is_cancelled()
+            || req.derive.as_ref().is_some_and(|d| {
+                (failed.iter()).any(|f| d.sets.iter().any(|s| s.members.contains(&f.path)))
+            });
+        // A key is matched by the jobs, and a recipe that failed has none, or one without its output's name.
+        let refused = |j: &ResolvedJob| {
+            matches!(j.status, JobStatus::Error { .. })
+                && j.pack.is_none()
+                && j.derive.is_none()
+                && matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_)))
+        };
+        if !unmatched_keys.is_empty()
+            && (unsure || !packed.lost.is_empty() || jobs.iter().any(refused))
+        {
+            unmatched_keys.clear();
+        }
+        // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {
-            Some(globs) if scope.is_none() => globs
+            Some(globs) if scope.is_none() && !unsure => globs
                 .unmatched()
                 .map(|g| {
                     format!(
@@ -4523,26 +4575,11 @@ impl Engine {
                 .collect(),
             _ => vec![],
         };
-        for key in keys {
-            if !matched.contains(&key.to_lowercase()) {
-                if key.contains(['*', '?', '[', '{']) {
-                    notices.push(format!(
-                        "warning: [files] \"{key}\" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob)."
-                    ));
-                }
-                rep.emit(
-                    None,
-                    None,
-                    EventKind::Warning(
-                        Warning::new(
-                            Code::CfgFileUnmatched,
-                            format!("[files] entry '{key}' matches no file"),
-                        )
-                        .with_data(serde_json::json!({ "key": key })),
-                    ),
-                );
-            }
-        }
+        notices.extend((unmatched_keys.iter()).filter(|k| k.contains(['*', '?', '[', '{'])).map(|k| {
+            format!(
+                "warning: [files] \"{k}\" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob)."
+            )
+        }));
         // Note NQ9: one run-level note for an ignored key, naming the layers that set it. A partial keeps the full plan's.
         if scope.is_none() {
             let from: BTreeSet<String> = jobs
@@ -4743,6 +4780,7 @@ impl Engine {
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
             notices,
+            unmatched_keys,
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -5885,6 +5923,11 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "panic".into())
+}
+
+/// The `CFG-FILE-UNMATCHED` message.
+pub(crate) fn unmatched_key(key: &str) -> String {
+    format!("[files] entry '{key}' matches no file")
 }
 
 #[cfg(feature = "test-hooks")]

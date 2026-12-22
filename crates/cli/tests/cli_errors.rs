@@ -272,6 +272,14 @@ fn glob_line(glob: &str) -> String {
     )
 }
 
+/// Neither notice is on stdout; the `CFG-FILE-UNMATCHED` event may be.
+fn assert_no_notice_on_stdout(o: &Output) {
+    let out = text(&o.stdout);
+    for said in ["matches no input", "keys are exact paths"] {
+        assert!(!out.contains(said), "{said}\n{out}");
+    }
+}
+
 fn key_line(key: &str) -> String {
     format!(
         "warning: [files] \"{key}\" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob)."
@@ -307,11 +315,7 @@ fn entries_that_match_nothing_are_on_stderr() {
                     "{args:?}: {}",
                     text(&o.stderr)
                 );
-                assert!(
-                    !text(&o.stdout).contains("matches no input"),
-                    "{args:?}: {}",
-                    text(&o.stdout)
-                );
+                assert_no_notice_on_stdout(&o);
                 assert_eq!(code(&o), code(&bare), "{args:?}");
             }
         }
@@ -366,15 +370,23 @@ fn an_inputs_alias_matches_under_its_new_name() {
     assert_eq!(notices(&o), [glob_line("**/x.png")], "{}", text(&o.stderr));
 }
 
-/// `inspect` turns every `reencode` off and plans nothing without an image; neither hides a glob.
+/// A DDS gets its header report only, whatever `reencode` says; the entries that match nothing are still reported, with
+/// or without an image beside it.
 #[test]
-fn inspect_reports_a_glob_without_a_plan() {
+fn inspect_reports_unmatched_entries_beside_the_dds_report() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("empty")).unwrap();
     std::fs::create_dir_all(d.path().join("one/textures")).unwrap();
     std::fs::write(d.path().join("one/textures/x.dds"), b"no dds").unwrap();
     png(d.path(), "both/textures/wall.png");
     std::fs::write(d.path().join("both/textures/x.dds"), b"no dds").unwrap();
+    for dir in ["one", "empty", "both"] {
+        std::fs::write(
+            d.path().join(dir).join("sdc.toml"),
+            "[files.\"*_n.dds\"]\nformat = \"bc7\"\n",
+        )
+        .unwrap();
+    }
     for (dir, glob, reported) in [
         ("one", "**/nope.dds", true),
         ("one", "**/x.dds", false),
@@ -387,8 +399,15 @@ fn inspect_reports_a_glob_without_a_plan() {
             let args = [&["inspect", dir, "--recursive"][..], json].concat();
             let bare = run_in(d.path(), &args);
             let o = run_in(d.path(), &[&args[..], &["--set", &set]].concat());
-            let want: Vec<String> = reported.then(|| glob_line(glob)).into_iter().collect();
+            let key = key_line("*_n.dds");
+            assert_eq!(notices(&bare), std::slice::from_ref(&key), "{dir} {json:?}");
+            let want: Vec<String> = reported
+                .then(|| glob_line(glob))
+                .into_iter()
+                .chain([key])
+                .collect();
             assert_eq!(notices(&o), want, "{dir} {glob} {json:?}");
+            assert_no_notice_on_stdout(&o);
             assert_eq!(code(&o), code(&bare), "{dir} {glob} {json:?}");
             // The DDS is reported by its header alone, never as a job.
             assert_eq!(
@@ -480,4 +499,110 @@ fn also_export_reports_what_no_folder_has() {
         "{}",
         text(&o.stderr)
     );
+}
+
+/// The keys `convert`'s text says match no file.
+fn unmatched_keys(o: &Output) -> Vec<String> {
+    text(&o.stderr)
+        .lines()
+        .filter_map(|l| l.strip_prefix("info CFG-FILE-UNMATCHED [files] entry '"))
+        .map(|l| l.strip_suffix("' matches no file").unwrap().to_string())
+        .collect()
+}
+
+/// An Also export of the set `iron` (a packed `_rmaos`, so only the CM plan makes an `_m`), with a key and a glob for the
+/// `_m` and a misspelled one of each. The albedo is `width` x 8.
+fn also_cm(dir: &Path, width: u32) -> std::process::Command {
+    for f in ["_n", "_rmaos"] {
+        png(dir, &format!("in/textures/pbr/a/iron{f}.png"));
+    }
+    image::RgbImage::from_pixel(width, 8, image::Rgb([120, 90, 60]))
+        .save(dir.join("in/textures/pbr/a/iron.png"))
+        .unwrap();
+    std::fs::write(
+        dir.join("in/sdc.toml"),
+        "[export]\nalso = [\"cm\"]\n[files.\"textures/pbr/a/iron_m\"]\nalpha.threshold = 150\n[files.\"gone.png\"]\nformat = \"bc7\"\n",
+    )
+    .unwrap();
+    let mut c = sdc();
+    c.current_dir(dir)
+        .args(["convert", "in", "--recursive", "-o", "out"])
+        .args(["--accept-suggestions", "high"])
+        .args(["--set", "file:textures/pbr/a/iron_m.png.format=bc3"])
+        .args(["--set", "file:**/nope.png.format=bc7"]);
+    c
+}
+
+/// A `[files]` key may name a file of one folder only, so the text waits for every plan. The events do not change.
+#[test]
+fn also_export_names_a_key_only_when_no_folder_has_it() {
+    let d = tempfile::tempdir().unwrap();
+    let o = also_cm(d.path(), 8).arg("--json").output().unwrap();
+    let e = text(&o.stderr);
+    assert_eq!(code(&o), 0, "{e}");
+    assert!(d.path().join("out/in CM/textures/a/iron_m.dds").exists());
+    assert_eq!(unmatched_keys(&o), ["gone.png"], "{e}");
+    assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
+    let keys: Vec<Value> = text(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| v["code"] == "CFG-FILE-UNMATCHED")
+        .map(|v| v["data"]["key"].clone())
+        .collect();
+    assert_eq!(keys, ["gone.png", "textures/pbr/a/iron_m"]);
+}
+
+/// Note PT: "matches nothing" is never said when the run can't know, because a name it would have made was not planned.
+#[test]
+fn also_export_is_silent_about_what_it_cannot_know() {
+    // The `_m` is refused, but its name is known: the misspelled glob is still reported. A key is matched by a job.
+    let d = tempfile::tempdir().unwrap();
+    let o = also_cm(d.path(), 16).output().unwrap();
+    let e = text(&o.stderr);
+    assert!(
+        e.contains("PACK-SIZE-MISMATCH sources of iron_m.dds"),
+        "{e}"
+    );
+    assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
+    assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
+
+    // The set is not derived.
+    let d = tempfile::tempdir().unwrap();
+    let mut c = also_cm(d.path(), 8);
+    std::fs::write(d.path().join("in/textures/pbr/a/iron_rmaos.png"), b"x").unwrap();
+    let o = c.output().unwrap();
+    let e = text(&o.stderr);
+    assert!(e.contains("not derived: 1 map failed"), "{e}");
+    assert_eq!(notices(&o), [""; 0], "{e}");
+    assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
+
+    // The CM plan fails on the set.
+    let d = tempfile::tempdir().unwrap();
+    let o = also_cm(d.path(), 8)
+        .env("SDC_TEST_PANIC_ON_PLAN", "iron_m.dds@resolve")
+        .output()
+        .unwrap();
+    let e = text(&o.stderr);
+    assert_eq!(code(&o), 1, "{e}");
+    assert_eq!(notices(&o), [""; 0], "{e}");
+    assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
+
+    // Ctrl-C while the CM folder is planned.
+    let d = tempfile::tempdir().unwrap();
+    let o = also_cm(d.path(), 8)
+        .env("SDC_TEST_CANCEL_ON", "iron_m.dds")
+        .output()
+        .unwrap();
+    let e = text(&o.stderr);
+    assert!(
+        d.path().join("out/in Vanilla/textures/a/iron.dds").exists(),
+        "{e}"
+    );
+    assert!(
+        !d.path().join("out/in CM/textures/a/iron_m.dds").exists(),
+        "{e}"
+    );
+    assert_eq!(code(&o), 1, "{e}");
+    assert_eq!(notices(&o), [""; 0], "{e}");
+    assert_eq!(unmatched_keys(&o), [""; 0], "{e}");
 }

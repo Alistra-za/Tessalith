@@ -2,8 +2,8 @@
 //! plain cs export, byte for byte), `<name> Vanilla` and `<name> CM` side by side, as three engine runs in sequence.
 use crate::api::{
     claim_spec, cleanup_after_failure, currency, ev_covers, kept_note, not_written_events,
-    older_encode_tags, report_not_written, scoped, BatchRequest, BatchSummary, CancelToken,
-    Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
+    older_encode_tags, report_not_written, scoped, unmatched_key, BatchRequest, BatchSummary,
+    CancelToken, Currency, Engine, EngineError, LowDetailMode, OnExisting, Plan, Presence,
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
@@ -61,8 +61,9 @@ pub struct AlsoSummary {
     pub sets: Vec<SetNote>,
     pub folders: [PathBuf; 3],
     pub notes: Vec<String>,
-    /// The PBR plan's `helper::report::skipped_lines`, then the `Plan::notices` every folder's plan has (Note PT; none
-    /// when the export stops before its last plan). For the CLI; `notes` also show in the GUI.
+    /// The PBR plan's `helper::report::skipped_lines`, then the entries that match nothing in any folder's plan (Note PT):
+    /// a `CFG-FILE-UNMATCHED` line per key, then the `Plan::notices`. None of those when the export stops before its last
+    /// plan or left a PBR set out. For the CLI; `notes` also show in the GUI.
     pub helper_lines: Vec<String>,
     /// A cancel stopped the export after this phase.
     pub cancelled_after: Option<Phase>,
@@ -1081,6 +1082,31 @@ fn rebase_write_only(r: &mut BatchRequest, from: &Path) {
     }
 }
 
+/// Note PT: the entries that match nothing in the plans made so far. A glob or key may name a file of one folder only.
+struct Unmatched {
+    keys: Vec<String>,
+    notices: Vec<String>,
+}
+
+impl Unmatched {
+    fn keep(&mut self, plan: &Plan) {
+        self.keys.retain(|k| plan.unmatched_keys.contains(k));
+        self.notices.retain(|n| plan.notices.contains(n));
+    }
+
+    /// Adds the lines to `s` once the last plan is made. The outputs of a set left out were never named, so then none.
+    fn report(&mut self, s: &mut AlsoSummary) {
+        if !s.sets.is_empty() {
+            return;
+        }
+        let code = Code::CfgFileUnmatched.as_str();
+        let keys = self.keys.drain(..);
+        s.helper_lines
+            .extend(keys.map(|k| format!("info {code} {}", unmatched_key(&k))));
+        s.helper_lines.append(&mut self.notices);
+    }
+}
+
 /// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4).
 #[allow(
     clippy::too_many_arguments,
@@ -1151,8 +1177,10 @@ fn run_phases(
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
     let pbr_plan = engine.plan_cached(pbr_req.clone(), rep, cancel, cache)?;
     s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
-    // Note PT: a glob or key may name a file of one folder only, so a notice stands only when every plan has it.
-    let mut notices = pbr_plan.notices.clone();
+    let mut unmatched = Unmatched {
+        keys: pbr_plan.unmatched_keys.clone(),
+        notices: pbr_plan.notices.clone(),
+    };
     if pbr_plan.target != Target::Cs {
         return Err(EngineError::Usage(
             "Also export needs the cs mode: the PBR folder is the cs export".into(),
@@ -1188,7 +1216,7 @@ fn run_phases(
         s.notes.push(CM_NEEDS_VANILLA.into());
     }
     if !want_vanilla {
-        s.helper_lines.append(&mut notices);
+        unmatched.report(&mut s);
         return Ok(s);
     }
     if cancel.is_cancelled() {
@@ -1217,9 +1245,9 @@ fn run_phases(
         }
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
-    notices.retain(|n| vplan.notices.contains(n));
+    unmatched.keep(&vplan);
     if !want_cm || sets.is_empty() {
-        s.helper_lines.append(&mut notices);
+        unmatched.report(&mut s);
     }
     let pbr_root = &folders[0];
     // Note HQ1: a phase's manifest and its records lie under its request's output root, which a project opened inside
@@ -1377,8 +1405,8 @@ fn run_phases(
             return Ok(s);
         }
     };
-    notices.retain(|n| cplan.notices.contains(n));
-    s.helper_lines.append(&mut notices);
+    unmatched.keep(&cplan);
+    unmatched.report(&mut s);
     let members: BTreeSet<&Path> = sets
         .iter()
         .flat_map(|d| &d.members)

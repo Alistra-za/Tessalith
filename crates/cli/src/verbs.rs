@@ -6,7 +6,7 @@
 use crate::args::*;
 use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line};
-use engine::api::{CancelToken, Engine, EngineError};
+use engine::api::{BatchRequest, CancelToken, Engine, EngineError};
 use engine::codes::{Code, Warning};
 use engine::config::*;
 use engine::dds::{check_header, read_dds, DdsFile, DdsPixelFormat};
@@ -381,6 +381,21 @@ fn print_notices(notices: &[String]) {
     }
 }
 
+/// The notices of a request without an image, from a plan whose events nobody sees; no plan when no entry could match
+/// nothing (`file_entries`: `Preflight`'s). A failure in it is no failure of the DDS report.
+fn quiet_notices(engine: &Engine, req: BatchRequest, file_entries: bool) -> Vec<String> {
+    let globs =
+        (req.overrides.iter()).any(|o| matches!(o.scope, engine::overrides::Scope::File(_)));
+    if !globs && !file_entries {
+        return vec![];
+    }
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    engine
+        .plan(req, &rep, &CancelToken::default())
+        .map(|plan| plan.notices)
+        .unwrap_or_default()
+}
+
 /// `sdc inspect`: DDS headers and mip alpha for `.dds` inputs; a dry-run plan for images. Exit 0 unless the
 /// command line or a config is invalid (2), or an input could not be read (1, spec §8).
 pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
@@ -398,7 +413,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         .tempdir()
         .map_err(|e| EngineError::Fatal(format!("temp folder: {e}")))?;
     // Codex-CLI 2: the shared batch options and every config are checked before any output, even when only DDS
-    // files (or nothing) are found and no plan runs.
+    // files (or nothing) are found.
     let mut req = build_request(&a.batch, root.path().to_path_buf()).map_err(EngineError::Usage)?;
     // A DDS is reported once, by its header below, never also as a re-encode job (DECISIONS S6): every command-line
     // `reencode` is off, and the unscoped `false` outranks any `[files]` opt-in. They stay in the list, so the plan
@@ -414,7 +429,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         value: false.into(),
     });
     let engine = Engine::new()?;
-    let preset_skips = engine.preflight(&req)?;
+    let checked = engine.preflight(&req)?;
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let found = discover(&a.batch.inputs, root.path(), a.batch.recursive)
@@ -430,12 +445,8 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         }
     }
     if !found.iter().any(|f| f.kind == InputKind::Image) {
-        // This plan is for its notices alone (Note PT): a failure in it is no failure of the DDS report.
-        let quiet = Reporter::new(Arc::new(NullSink), new_batch_id());
-        if let Ok(plan) = engine.plan(req, &quiet, &CancelToken::default()) {
-            print_notices(&plan.notices);
-        }
-        // Its events are dropped, so report the skipped user presets ourselves (a plan reports them itself).
+        print_notices(&quiet_notices(&engine, req, checked.file_entries));
+        // No plan reports the skipped user presets here, so we do.
         // One reporter, so every skip shares one batch id.
         let sink = Arc::new(VecSink::default());
         let rep = if json {
@@ -446,7 +457,7 @@ pub fn inspect(a: InspectArgs) -> Result<i32, EngineError> {
         } else {
             Reporter::new(sink.clone(), new_batch_id())
         };
-        for w in preset_skips {
+        for w in checked.preset_skips {
             rep.emit(None, None, EventKind::Warning(w));
         }
         sink.take().iter().for_each(print_event);
@@ -1025,6 +1036,38 @@ pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plan of a DDS-only folder costs as much as the report, so it runs only when it can have a notice. Counted by the
+    /// override lists a plan ranks for each file, on this thread.
+    #[test]
+    fn a_dds_only_folder_is_planned_only_for_entries_that_can_match_nothing() {
+        use engine::visits::{get, Row};
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("x.dds"), b"no dds").unwrap();
+        let engine = Engine::new().unwrap();
+        let run = |sets: &[&str], toml: Option<&str>| {
+            if let Some(toml) = toml {
+                std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+            }
+            let out = d.path().join("out");
+            let mut req = BatchRequest::new(vec![d.path().to_path_buf()], out, Target::Cs);
+            req.overrides = (sets.iter())
+                .map(|s| engine::overrides::parse_set(s).unwrap())
+                .collect();
+            let entries = engine.preflight(&req).unwrap().file_entries;
+            let before = get(Row::RankedLists);
+            let n = quiet_notices(&engine, req, entries).len();
+            (n, get(Row::RankedLists) > before)
+        };
+        assert_eq!(run(&["format=bc7"], None), (0, false));
+        assert_eq!(
+            run(&["format=bc7"], Some("[defaults]\nformat = \"bc7\"\n")),
+            (0, false)
+        );
+        assert_eq!(run(&["file:nope.dds.format=bc7"], None), (1, true));
+        let key = "[files.\"*_n.dds\"]\nformat = \"bc7\"\n";
+        assert_eq!(run(&["format=bc7"], Some(key)), (1, true));
+    }
 
     #[test]
     fn format_name_splits_the_srgb_tag() {
