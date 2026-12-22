@@ -317,14 +317,14 @@
   "fam/textures/f/coat_bake.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "43f9adfbfb18207ae60fdfdec2d573f26749ab0ad49089fb1cb444f9d993d24a",
+    "payload_sha256@avx2": "c72337a25dfefb8478f09bda9352cdbde6b829303d18ea1af71a5edabefac494",
     "subtype": "coat_normal",
     "width": 64
   },
   "fam/textures/f/coat_keep.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "a62db8449a95da35082aa65e41e43dddb1b607930387e6abc1150c312415b4a9",
+    "payload_sha256@avx2": "263b6ebc84c096d8bc9833ecc3f7b2a1ee34e241d8aa22a5034bbba677acb119",
     "subtype": "coat_normal",
     "width": 64
   },
@@ -422,7 +422,7 @@
   "textures/h/coat_n.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "1f118414db2b499e8d09f90b529f82d773990ae768b926354886149a0b2e448e",
+    "payload_sha256@avx2": "4078b5fac075f3bd2e723a6ae22056329f7a82276e1706c16ac1f00669134499",
     "subtype": "coat_normal",
     "width": 64
   },

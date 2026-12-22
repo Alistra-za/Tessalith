@@ -1927,8 +1927,8 @@ fn renormalize_bake_on_a_non_pbr_normal_is_inert() {
     assert_eq!(plain, set);
 }
 
-/// Owner 2026-10-11 (DECISIONS R2), roadmap exit: a `_cnr` widens its own coat roughness (alpha) by the formula, 1:1;
-/// a flat `_cnr` keeps its alpha bit for bit, as with the self-bake off.
+/// Owner 2026-10-11 (DECISIONS R2), roadmap exit: a `_cnr` widens its own coat roughness (alpha) by the formula, 1:1,
+/// on the footprint's mean r² (Note PR7); a flat `_cnr`'s chain is the one with the self-bake off, bit for bit.
 #[test]
 fn cnr_self_bake_matches_the_reference_and_a_flat_coat_keeps_its_alpha() {
     let session = Session::new().unwrap();
@@ -1955,13 +1955,13 @@ fn cnr_self_bake_matches_the_reference_and_a_flat_coat_keeps_its_alpha() {
         let f = 1u32 << level;
         for y in 0..l.height {
             for x in 0..l.width {
-                let mut r = 0.0;
+                let mut alpha = 0.0;
                 for j in 0..f {
                     for i in 0..f {
-                        r += f64::from(coat_alpha(x * f + i, y * f + j)) / 255.0;
+                        alpha += (f64::from(coat_alpha(x * f + i, y * f + j)) / 255.0).powi(2);
                     }
                 }
-                r /= f64::from(f * f);
+                alpha /= f64::from(f * f);
                 let add = if level == 0 {
                     0.0
                 } else {
@@ -1970,17 +1970,13 @@ fn cnr_self_bake_matches_the_reference_and_a_flat_coat_keeps_its_alpha() {
                             .map(|k| decoded_normal(bumpy.get_pixel(x * f + k % f, y * f + k / f))),
                     )
                 };
-                let want = if add == 0.0 {
-                    r
-                } else {
-                    (r.powi(4) + add).min(1.0).powf(0.25)
-                };
+                let want = (alpha * alpha + add).min(1.0).powf(0.25);
                 let got = f64::from(l.at(x, y)[3]);
                 assert!(
                     (got - want).abs() <= 1.0 / 255.0,
                     "mip {level} ({x},{y}): {got} vs {want}"
                 );
-                if want > r + 1.0 / 255.0 {
+                if want > alpha.sqrt() + 1.0 / 255.0 {
                     widened += 1;
                 }
             }

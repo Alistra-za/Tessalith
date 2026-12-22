@@ -21,7 +21,7 @@
 //! level is a *finalised* copy (√ back from squared roughness, renormalised vectors, clamps). Mip 0 is the base as
 //! authored except where `base_level` normalises its vectors. Advanced Skin detail and tangent normal outputs in
 //! formats that drop Z start at unit length even under Keep. Kept XYZ base and coat normals carry mean authored
-//! length separately from the vector mean (DECISIONS R1, LA).
+//! length separately from the vector mean (DECISIONS R1, LA). A `_cnr`'s data alpha accumulates as r² (Note PR7).
 //! A `_cnr` with `mips.normal = renormalize_bake` (the default) widens its own coat roughness (alpha) from its own
 //! mean unit directions (DECISIONS R2, LA3); `mips.normal` is inert on every other sub-type here: the `_n` -> `_rmaos` bake
 //! and the opt-in `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
@@ -513,7 +513,34 @@ fn footprint_mean(
     mean
 }
 
-fn kept_normal_chain(base: &Rgba32F, levels: u32, coat: Option<f64>) -> Vec<Rgba32F> {
+/// Whether an output's alpha is a coat roughness, whose levels below mip 0 average α = r² (Note PR7): a `coat_normal`
+/// that keeps a data alpha. Resolved once per output.
+pub(crate) fn averages_coat_roughness(p: &Profile, alpha_present: bool) -> bool {
+    p.subtype.mip_rules()[3] == MipRule::SquaredRoughness
+        && alpha_present
+        && p.alpha.policy == AlphaPolicy::Data
+}
+
+/// Turns the alpha of `level`, the first reduction of `base`, into the footprint mean of r², which every further
+/// reduction then averages. Done here so the base is not copied to hold its squares.
+fn seed_coat_roughness(level: &mut Rgba32F, base: &Rgba32F) {
+    let size = (level.width, level.height);
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            level.at_mut(x, y)[3] = footprint_mean(base, size, x, y, |i| {
+                let r = f64::from(base.px[i][3]);
+                r * r
+            }) as f32;
+        }
+    }
+}
+
+fn kept_normal_chain(
+    base: &Rgba32F,
+    levels: u32,
+    coat: Option<f64>,
+    coat_roughness: bool,
+) -> Vec<Rgba32F> {
     let mut out = Vec::with_capacity(levels as usize);
     out.push(base.clone());
     let mut coat_directions = coat.map(|clamp| {
@@ -529,6 +556,9 @@ fn kept_normal_chain(base: &Rgba32F, levels: u32, coat: Option<f64>) -> Vec<Rgba
     for _ in 1..levels {
         let prev = acc.as_ref().unwrap_or(base);
         let mut next = box_down(prev);
+        if coat_roughness && acc.is_none() {
+            seed_coat_roughness(&mut next, base);
+        }
         let size = (next.width, next.height);
         let mut next_lengths = Vec::with_capacity(next.px.len());
         let mut stored = next.clone();
@@ -564,9 +594,11 @@ fn kept_normal_chain(base: &Rgba32F, levels: u32, coat: Option<f64>) -> Vec<Rgba
             }
         }
         half_lengths = next_lengths;
-        if let Some((clamp, directions)) = &mut coat_directions {
+        if let Some((_, directions)) = &mut coat_directions {
             *directions = box_down(directions);
-            bake_coat(&mut stored, directions, *clamp);
+        }
+        if coat_roughness {
+            finalize_coat(&mut stored, coat_directions.as_ref().map(|(t, d)| (d, *t)));
         }
         out.push(stored);
         acc = Some(next);
@@ -586,8 +618,9 @@ pub(crate) fn build_chain_for_output(
         return crate::dual_vector::chain(&work.img, n, dv);
     }
     let coat = coat_self_bake(p, work.domain, work.alpha_present);
+    let coat_roughness = averages_coat_roughness(p, work.alpha_present);
     if keeps_normal_lengths(p, output, work.domain, n) {
-        return kept_normal_chain(&work.img, n, coat);
+        return kept_normal_chain(&work.img, n, coat, coat_roughness);
     }
     let weighted = weighted_rgb(work, p);
     let baked = bake.and_then(|b| bake_target(work, p).map(|(c, rule)| (c, rule, b)));
@@ -604,7 +637,7 @@ pub(crate) fn build_chain_for_output(
     // The gloss bake's own chain of α = (1 − g)² (Note NU1); stays `None` without the bake.
     let mut gacc: Option<Rgba32F> = None;
     for level in 1..n as usize {
-        let next = match (&acc, work.squared_roughness) {
+        let mut next = match (&acc, work.squared_roughness) {
             (Some(prev), _) => downsample(prev, weighted),
             (None, Some(c)) => {
                 let mut squared = work.img.clone();
@@ -619,6 +652,9 @@ pub(crate) fn build_chain_for_output(
             }
             (None, None) => downsample(&work.img, weighted),
         };
+        if coat_roughness && acc.is_none() {
+            seed_coat_roughness(&mut next, &work.img);
+        }
         let mut fin = finalize(&next, work);
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
@@ -659,8 +695,8 @@ pub(crate) fn build_chain_for_output(
             bake_gloss(&mut fin, level, b, c, |i| mean.px[i][c]);
             gacc = Some(mean);
         }
-        if let Some(t) = coat {
-            bake_coat(&mut fin, &next, t);
+        if coat_roughness {
+            finalize_coat(&mut fin, coat.map(|t| (&next, t)));
         }
         out.push(fin);
         acc = Some(next);
@@ -730,16 +766,13 @@ pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -
         .then_some(p.mips.bake_clamp)
 }
 
-/// The coat roughness of one level: where the level's own footprint length (`acc`, before renormalising) adds
-/// variance, A = (min(r̄⁴ + add, 1))^¼ with r̄ the plain box mean the level already holds; elsewhere A is unchanged,
-/// so a flat coat normal keeps its alpha bit for bit.
-fn bake_coat(level: &mut Rgba32F, acc: &Rgba32F, clamp_t: f64) {
-    for (px, a) in level.px.iter_mut().zip(&acc.px) {
-        let len = vector_length(a);
-        let add = variance_add(len, clamp_t);
-        if add > 0.0 {
-            px[3] = baked_roughness(px[3] * px[3], add);
-        }
+/// The coat roughness of one level, whose alpha arrives as the footprint mean of r² (Note PR7): r = [`baked_roughness`],
+/// widened where the level's own footprint length adds variance. `bake` is the mean unit directions before
+/// renormalising and the clamp `t`, `None` without the self-bake.
+fn finalize_coat(level: &mut Rgba32F, bake: Option<(&Rgba32F, f64)>) {
+    for (i, px) in level.px.iter_mut().enumerate() {
+        let add = bake.map_or(0.0, |(d, t)| variance_add(vector_length(&d.px[i]), t));
+        px[3] = baked_roughness(px[3], add);
     }
 }
 
@@ -795,13 +828,14 @@ pub(crate) mod tests {
         img.px[1] = [0.2, 0.5, 0.9, 0.2];
         let (w, p) = coat(img);
         let c = build_chain(&w, &p);
-        let r = (0.4f64 + 0.2) / 2.0;
+        // Note PR7: α is the mean of r², not the plain mean squared.
+        let alpha = (0.4f64.powi(2) + 0.2f64.powi(2)) / 2.0;
         let l = 0.8f64;
         let add = (0.5 * (1.0 - l * l) / (3.0 * l - l * l * l)).min(0.0625);
-        let want = (r.powi(4) + add).min(1.0).powf(0.25);
+        let want = (alpha * alpha + add).min(1.0).powf(0.25);
         let got = f64::from(c[1].px[0][3]);
         assert!((got - want).abs() < 1e-5, "{got} vs {want}");
-        assert!(got > r + 0.01);
+        assert!(got > alpha.sqrt() + 0.01);
         assert_eq!(c[0].px[0][3], 0.4); // mip 0 keeps the source coat roughness
     }
 
@@ -820,24 +854,25 @@ pub(crate) mod tests {
         let plain = build_chain(&w, &p);
         assert_eq!(plain[0], w.img);
         assert_eq!(baked[0], w.img);
+        // Note PR7: α is the footprint's mean r²: 0.2² | (0.3² + 0.5²) / 2 | (2 × 0.2² + 0.3² + 0.5²) / 4.
         for level in 1..=2 {
             for y in 0..plain[level].height {
                 for x in 0..plain[level].width {
                     let (radius, alpha, add): (f32, f64, f64) = match (level, x) {
-                        (1, 0) => (0.9, 0.2, 0.0),
-                        (1, _) => (0.5, 0.4, 0.019647),
-                        _ => (0.7, 0.3, 0.009906),
+                        (1, 0) => (0.9, 0.04, 0.0),
+                        (1, _) => (0.5, 0.17, 0.019647),
+                        _ => (0.7, 0.105, 0.009906),
                     };
                     let a = plain[level].at(x, y);
                     let b = baked[level].at(x, y);
                     assert!((a[2] - radius).abs() < 1e-6, "mip {level} x{x}: {a:?}");
                     assert_eq!(&a[..2], &[0.0, 0.0]);
                     assert_eq!(&a[..3], &b[..3]);
-                    assert!((f64::from(a[3]) - alpha).abs() < 1e-6);
+                    assert!((f64::from(a[3]) - alpha.sqrt()).abs() < 1e-6);
                     if add == 0.0 {
                         assert_eq!(a[3], b[3]);
                     } else {
-                        assert!((f64::from(b[3]) - (alpha.powi(4) + add).powf(0.25)).abs() < 1e-5);
+                        assert!((f64::from(b[3]) - (alpha * alpha + add).powf(0.25)).abs() < 1e-5);
                     }
                 }
             }
@@ -876,7 +911,68 @@ pub(crate) mod tests {
         let (w, mut p) = coat(img);
         p.mips.normal = NormalMips::Renormalize;
         let c = build_chain(&w, &p);
-        assert!((c[1].px[0][3] - 0.3).abs() < 1e-6, "{}", c[1].px[0][3]);
+        // Note PR7: no add, so √(mean r²) = √0.1, not the plain mean 0.3.
+        assert!(
+            (c[1].px[0][3] - 0.316_228).abs() < 1e-6,
+            "{}",
+            c[1].px[0][3]
+        );
+    }
+
+    /// Note PR7: only a data alpha is coat roughness; a coat alpha under another policy keeps the plain mean, under
+    /// renormalise and Keep. Catches the r² rule keyed on the sub-type alone.
+    #[test]
+    fn a_coat_alpha_that_is_not_data_keeps_the_plain_mean() {
+        let mut img = Rgba32F::new(2, 1, [0.8, 0.5, 0.9, 0.4]);
+        img.px[1] = [0.2, 0.5, 0.9, 0.2];
+        for base in [NormalBase::Renormalize, NormalBase::Keep] {
+            let (w, mut p) = coat(img.clone());
+            p.mips.normal_base = base;
+            p.alpha.policy = AlphaPolicy::Blend;
+            let a = build_chain(&w, &p)[1].px[0][3];
+            assert!((a - 0.3).abs() < 1e-6, "{base:?}: {a}");
+        }
+    }
+
+    /// Note PR7: an odd axis weights r² by overlap and each level reduces the one above: 5 -> 2 -> 1 with r = 1 in the
+    /// middle texel alone gives α 0.2 at both levels, stored as √0.2 (whole texels would give 1/3), under
+    /// renormalise and Keep.
+    #[test]
+    fn odd_sizes_weight_squared_coat_roughness_by_overlap() {
+        let mut img = Rgba32F::new(5, 1, [0.0, 0.0, 1.0, 0.0]);
+        img.px[2][3] = 1.0;
+        for base in [NormalBase::Renormalize, NormalBase::Keep] {
+            let mut p = profile(Subtype::CoatNormal);
+            p.mips.normal_base = base;
+            let c = build_chain(&work(img.clone(), Domain::Normal, true), &p);
+            assert_eq!(c.len(), 3);
+            for px in c[1..].iter().flat_map(|l| &l.px) {
+                assert!((px[3] - 0.2f32.sqrt()).abs() < 1e-6, "{base:?}: {px:?}");
+            }
+        }
+    }
+
+    /// Note PR7: the rule is the mips' alone. A resized coat alpha keeps the plain mean in mip 0 (0.3 for 0.2 and
+    /// 0.4), where `rmaos` R averages r² (0.3162). Catches coat alpha reaching resize as an r² channel.
+    #[test]
+    fn a_resize_still_averages_coat_roughness_plainly() {
+        for (st, c, want) in [
+            (Subtype::CoatNormal, 3, 0.3),
+            (Subtype::Rmaos, 0, 0.316_228),
+        ] {
+            let mut p = profile(st);
+            p.resize = ResizeMode::Half;
+            p.resize_floor = 1;
+            let mut img = Rgba32F::new(4, 4, [0.4; 4]);
+            for px in img.px.iter_mut().step_by(2) {
+                *px = [0.2; 4];
+            }
+            let w = preprocess(img, &p);
+            assert_eq!((w.img.width, w.img.height), (2, 2), "{st:?}");
+            for px in &build_chain(&w, &p)[0].px {
+                assert!((px[c] - want).abs() < 1e-5, "{st:?}: {px:?}");
+            }
+        }
     }
 
     #[test]
@@ -1151,11 +1247,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// Note PR4: only R of `rmaos` and `skin_rfaos` is filtered in r² space; `coat_normal` A and `complex_material` G
-    /// keep a plain mean. 0.2 and 0.4 average to 0.3 plainly and to 0.3162 in r² space, so a kind read that squares
-    /// every Roughness or Glossiness channel fails here.
+    /// Note PR7: R of `rmaos` and `skin_rfaos` and `coat_normal` data A average α = r²; every other channel keeps a plain
+    /// mean, `complex_material` G included. 0.2 and 0.4 average to 0.3 plainly and to 0.3162 in α space.
     #[test]
-    fn only_packed_roughness_r_is_filtered_in_squared_space() {
+    fn only_roughness_channels_are_averaged_in_alpha_space() {
         let mut checked = vec![];
         for st in Subtype::ALL {
             let mut p = profile(st);
@@ -1176,11 +1271,12 @@ pub(crate) mod tests {
                 if (ch == 3 && !w.alpha_present) || a == b {
                     continue;
                 }
-                let squared = matches!(st, Subtype::Rmaos | Subtype::SkinRfaos) && ch == 0;
-                let want = if squared {
-                    ((a * a + b * b) / 2.0).sqrt()
-                } else {
-                    (a + b) / 2.0
+                let rms = |a: f32, b: f32| ((a * a + b * b) / 2.0).sqrt();
+                let want = match (st, ch) {
+                    (Subtype::Rmaos | Subtype::SkinRfaos, 0) | (Subtype::CoatNormal, 3) => {
+                        rms(a, b)
+                    }
+                    _ => (a + b) / 2.0,
                 };
                 let got = c[1].px[0][ch];
                 assert!(

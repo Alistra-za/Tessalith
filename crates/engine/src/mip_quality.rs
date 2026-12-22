@@ -509,7 +509,18 @@ fn score_level(
     let p = &job.profile;
     let kind = rules.kind;
     let (w, h, range) = &dds.levels[i];
-    let r = stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain);
+    let mut r = stored_reference(&prep.chain[0], (*w, *h), kind, prep.domain);
+    // An unbaked coat roughness (Note PR7): the vector kinds average alpha plainly.
+    if i > 0 && crate::mips::averages_coat_roughness(p, prep.alpha_present) {
+        let mut squared = prep.chain[0].clone();
+        for px in &mut squared.px {
+            px[3] *= px[3];
+        }
+        let means = reference_level(&squared, (*w, *h), RefKind::SignedRg);
+        for (r, m) in r.iter_mut().zip(means) {
+            r[3] = m[3].sqrt();
+        }
+    }
     let e = engine_stored(&prep.chain[i], prep.domain);
     let raw_q = ldr(&prep.inputs[i]);
     let raw_d = decode_codes(dds.format, *w, *h, &dds.data[range.clone()])?;
@@ -1921,6 +1932,349 @@ fn normal_statistics_use_degrees_and_nearest_rank_percentiles() {
     decoded[98] = [0., 1., 0.];
     decoded[99] = [0., 0., -1.];
     assert_eq!(angle_stats(&decoded, &reference), (2.7, 90.));
+}
+
+/// Where a roughness case's variance add comes from (spec §6.2): none, its own RGB (`_cnr`), or a `_n` beside it.
+#[derive(Clone, Copy, Debug)]
+enum RoughVariance {
+    Off,
+    Own,
+    Normal(&'static str),
+}
+
+/// One output of [`rough_project`] measured on its roughness channel (Note PR7).
+#[derive(Clone, Copy, Debug)]
+struct RoughCase {
+    name: &'static str,
+    channel: usize,
+    variance: RoughVariance,
+}
+
+/// Mixed rough/smooth footprints at every level: blocks of alternating 0 and 255 between varying ramps.
+fn t4_rough(x: u32, y: u32) -> u8 {
+    if (x / 8 + y / 8).is_multiple_of(3) {
+        if (x + y).is_multiple_of(2) {
+            0
+        } else {
+            255
+        }
+    } else {
+        (40 + (x * 5 + y * 3) % 180) as u8
+    }
+}
+
+/// A bump left of x = 32 and flat +Z right of it, scaled to length `len`: flat, bumpy and (in the small mips) mixed
+/// footprints.
+fn t4_normal(x: u32, y: u32, len: f64) -> [u8; 3] {
+    let (nx, ny) = if x >= 32 {
+        (0., 0.)
+    } else {
+        (
+            0.6 * (f64::from(x) * 1.3 + f64::from(y) * 0.7).sin(),
+            0.6 * (f64::from(x) * 0.9 - f64::from(y) * 1.1).cos(),
+        )
+    };
+    let nz = (1. - nx * nx - ny * ny).sqrt();
+    [nx, ny, nz].map(|c| (127.5 + 127.5 * c * len).round() as u8)
+}
+
+fn put_png(dir: &Path, rel: &str, img: image::DynamicImage) {
+    let p = dir.join("in").join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    img.save(p).unwrap();
+}
+
+fn rgb64(f: impl Fn(u32, u32) -> [u8; 3]) -> image::DynamicImage {
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(64, 64, |x, y| image::Rgb(f(x, y))))
+}
+
+fn rgba64(f: impl Fn(u32, u32) -> [u8; 4]) -> image::DynamicImage {
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba(f(x, y))
+    }))
+}
+
+/// The roughness-rule fixture under `in/textures/t4/`: packed roughness with and without a `_n` bake, `_rfaos`, and
+/// the coat under renormalise and Keep with and without its self-bake. Returns the `[files]` overrides and the cases.
+fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
+    use RoughVariance::*;
+    let t4 = |n: &str| format!("textures/t4/{n}.png");
+    let rough = |x, y| [t4_rough(x, y), 128, 200];
+    put_png(
+        dir,
+        &t4("mix_rmaos"),
+        rgb64(|x, y| [if (x + y).is_multiple_of(2) { 0 } else { 255 }, 128, 200]),
+    );
+    for set in ["var", "off"] {
+        put_png(dir, &t4(&format!("{set}_rmaos")), rgb64(rough));
+        put_png(
+            dir,
+            &t4(&format!("{set}_n")),
+            rgb64(|x, y| t4_normal(x, y, 1.)),
+        );
+    }
+    put_png(
+        dir,
+        &t4("skin_rfaos"),
+        rgb64(|x, y| [t4_rough(x, y), 60, 200]),
+    );
+    for name in ["coat_r", "coat_r0", "coat_k", "coat_k0"] {
+        let len = if name.starts_with("coat_k") { 0.7 } else { 1. };
+        put_png(
+            dir,
+            &t4(name),
+            rgba64(|x, y| {
+                let [r, g, b] = t4_normal(x, y, len);
+                [r, g, b, t4_rough(x, y)]
+            }),
+        );
+    }
+    let sets = [
+        "mix_rmaos.png.subtype=rmaos",
+        "var_rmaos.png.subtype=rmaos",
+        "off_rmaos.png.subtype=rmaos",
+        "off_n.png.mips.normal=renormalize",
+        "skin_rfaos.png.subtype=skin_rfaos",
+        "coat_r.png.subtype=coat_normal",
+        "coat_r0.png.subtype=coat_normal",
+        "coat_r0.png.mips.normal=renormalize",
+        "coat_k.png.subtype=coat_normal",
+        "coat_k.png.mips.normal_base=keep",
+        "coat_k0.png.subtype=coat_normal",
+        "coat_k0.png.mips.normal_base=keep",
+        "coat_k0.png.mips.normal=renormalize",
+    ]
+    .iter()
+    .map(|s| format!("file:**/t4/{s}"))
+    .collect();
+    let case = |name, channel, variance| RoughCase {
+        name,
+        channel,
+        variance,
+    };
+    let cases = vec![
+        case("mix_rmaos", 0, Off),
+        case("var_rmaos", 0, Normal("var_n")),
+        case("off_rmaos", 0, Off),
+        case("skin_rfaos", 0, Off),
+        case("coat_r", 3, Own),
+        case("coat_r0", 3, Off),
+        case("coat_k", 3, Own),
+        case("coat_k0", 3, Off),
+    ];
+    (sets, cases)
+}
+
+/// `min(2v, t²)` of spec §6.2 for a footprint mean of unit directions of length `l`, in f64, with the 8-bit noise
+/// floor at 0.999: the reference's own copy of the bake's variance.
+fn reference_add(l: f64, t: f64) -> f64 {
+    if l >= 0.999 {
+        0.
+    } else if l <= 0. {
+        t * t
+    } else {
+        let kappa = (3. * l - l * l * l) / (1. - l * l);
+        (0.5 / kappa).min(t * t)
+    }
+}
+
+/// Unit directions of a normal image's RGB (Note LA3: the bake reads directions, not authored lengths).
+fn unit_directions(px: impl Iterator<Item = [f64; 3]>) -> Vec<[f64; 3]> {
+    px.map(|v| {
+        let l = length(v);
+        if l > 1e-12 {
+            v.map(|c| c / l)
+        } else {
+            [0., 0., 1.]
+        }
+    })
+    .collect()
+}
+
+/// RMSE and max absolute error in codes of `got` against `want`.
+fn code_errors(got: &[f64], want: &[f64]) -> (f64, f64) {
+    let (mut sum, mut max) = (0., 0f64);
+    for (g, w) in got.iter().zip(want) {
+        let e = (g - w) * 255.;
+        sum += e * e;
+        max = max.max(e.abs());
+    }
+    ((sum / got.len().max(1) as f64).sqrt(), max)
+}
+
+fn hash_f32(values: impl Iterator<Item = f32>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for v in values {
+        h.update(v.to_bits().to_le_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+/// Per-level rows of one case: its roughness channel at the float (`e`), quantised (`q`) and decoded (`d`) stages
+/// against the f64 direct-area reference (α the mean of r²), with the independently computed variance add where the
+/// case bakes; and hashes of the other channels at `e` and `q`.
+fn rough_rows(
+    job: &ResolvedJob,
+    prep: &Prepared,
+    dds: &DdsFile,
+    case: RoughCase,
+    normal: Option<&[[f64; 3]]>,
+) -> ScoreResult<Value> {
+    let base = &prep.chain[0];
+    let (bw, bh) = (base.width, base.height);
+    let c = case.channel;
+    let t = job.profile.mips.bake_clamp;
+    let own;
+    let dirs = match case.variance {
+        RoughVariance::Off => None,
+        RoughVariance::Own => {
+            own = unit_directions(base.px.iter().map(|p| [p[0], p[1], p[2]].map(f64::from)));
+            Some(own.as_slice())
+        }
+        RoughVariance::Normal(_) => normal,
+    };
+    let mut rows = vec![];
+    for (i, &(w, h)) in prep.dims.iter().enumerate() {
+        let n = w as usize * h as usize;
+        let mut reference = Vec::with_capacity(n);
+        let mut add_texels = 0usize;
+        let area = f64::from(bw) * f64::from(bh);
+        for y in 0..h {
+            for x in 0..w {
+                let (mut m2, mut dir) = (0., [0.; 3]);
+                for (cy, wy) in overlaps(y, bh, h) {
+                    for (cx, wx) in overlaps(x, bw, w) {
+                        let k = cy as usize * bw as usize + cx as usize;
+                        let (weight, r) = (wy * wx, f64::from(base.px[k][c]));
+                        m2 += weight * r * r;
+                        if let Some(d) = dirs {
+                            for a in 0..3 {
+                                dir[a] += weight * d[k][a];
+                            }
+                        }
+                    }
+                }
+                let m2 = m2 / area;
+                let add = match dirs {
+                    Some(_) if i > 0 => reference_add(length(dir.map(|v| v / area)), t),
+                    _ => 0.,
+                };
+                add_texels += usize::from(add > 0.);
+                reference.push((m2 * m2 + add).min(1.).powf(0.25));
+            }
+        }
+        let (lw, lh, range) = &dds.levels[i];
+        let decoded = decode_codes(dds.format, *lw, *lh, &dds.data[range.clone()])?;
+        let q = ldr(&prep.inputs[i]);
+        let e: Vec<f64> = prep.chain[i].px.iter().map(|p| f64::from(p[c])).collect();
+        let q_c: Vec<f64> = q.iter().map(|p| f64::from(p[c]) / 255.).collect();
+        let d_c: Vec<f64> = decoded.iter().map(|p| f64::from(p[c]) / 255.).collect();
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let stage = |v: &[f64]| {
+            let (rmse, max) = code_errors(v, &reference);
+            json!({"rmse":rmse,"max":max,"mean":mean(v)})
+        };
+        let others = (0..4).filter(|&o| o != c);
+        rows.push(json!({"level":i,"texels":n,"add_texels":add_texels,
+            "ref_mean":mean(&reference),
+            "e":stage(&e),"q":stage(&q_c),"d":stage(&d_c),
+            "others":{"e":hash_f32(prep.chain[i].px.iter().flat_map(|p| others.clone().map(|o| p[o]))),
+                "q":hash_f32(q.iter().flat_map(|p| others.clone().map(|o| f32::from(p[o]))))}}));
+    }
+    Ok(
+        json!({"case":case.name,"channel":c,"variance":format!("{:?}", case.variance),"levels":rows}),
+    )
+}
+
+/// Note PR7: every roughness channel that averages α = r² (`_rmaos` and `_rfaos` R, `_cnr` A) is scored per level and
+/// stage against the α-space direct-area reference, on outputs whose same-ISA rebuild matched. With `SDC_T4_REPORT` set
+/// the rows are written there, for a before/after comparison.
+#[test]
+fn roughness_channels_follow_the_alpha_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sets, cases) = rough_project(dir.path());
+    let out = dir.path().join("out");
+    let plan = plan(&dir.path().join("in"), &out, &sets.join(";"));
+    let jobs = plan.jobs.clone();
+    let summary = Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    assert_eq!((summary.failed, summary.skipped), (0, 0));
+    let records = Manifest::at(&out).read().unwrap();
+    let mut results = vec![];
+    for case in &cases {
+        let job = named(&jobs, &format!("t4/{}.dds", case.name));
+        let self_bake =
+            crate::mips::coat_self_bake(&job.profile, crate::ops::domain_for(&job.profile), true);
+        // Each case reaches the path it names.
+        match case.variance {
+            RoughVariance::Off => {
+                assert!(job.bake.is_none() && self_bake.is_none(), "{}", case.name)
+            }
+            RoughVariance::Own => assert!(self_bake.is_some(), "{}", case.name),
+            RoughVariance::Normal(n) => assert!(
+                job.bake
+                    .as_ref()
+                    .is_some_and(|b| b.normal.ends_with(format!("{n}.png"))),
+                "{}",
+                case.name
+            ),
+        }
+        let normal = match case.variance {
+            RoughVariance::Normal(n) => {
+                let png = image::open(dir.path().join(format!("in/textures/t4/{n}.png")))
+                    .unwrap()
+                    .to_rgb8();
+                Some(unit_directions(
+                    png.pixels().map(|p| p.0.map(|c| f64::from(c) / 127.5 - 1.)),
+                ))
+            }
+            _ => None,
+        };
+        let key = output_key(&out, &job.output);
+        let record = output_record(&records, &out, &job.output).unwrap();
+        let score = score_record_with(job, &key, &record.raw, prepare_job, |prep, dds, score| {
+            score.row["roughness"] = rough_rows(job, prep, dds, *case, normal.as_deref())?;
+            Ok(())
+        });
+        assert!(!score.isa_skipped, "{}: rebuild skipped", case.name);
+        assert!(score.row.get("why").is_none(), "{}", score.row);
+        results.push(score.row["roughness"].clone());
+    }
+    let commit = crate::manifest::engine_commit();
+    if let Some(path) = std::env::var_os("SDC_T4_REPORT") {
+        let report = json!({"commit":commit,"isa":dispatched_isa(),"cases":results});
+        fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+    }
+    assert_eq!(results.len(), cases.len());
+    for (case, row) in cases.iter().zip(&results) {
+        let levels = row["levels"].as_array().unwrap();
+        assert_eq!(levels.len(), 7, "{}", case.name);
+        let adds: Vec<u64> = levels
+            .iter()
+            .map(|l| l["add_texels"].as_u64().unwrap())
+            .collect();
+        if !matches!(case.variance, RoughVariance::Off) {
+            // Some footprint adds variance and some (the flat half) adds none.
+            assert!(adds.iter().any(|&a| a > 0), "{}: no variance", case.name);
+            assert!(
+                levels[1]["add_texels"].as_u64() < levels[1]["texels"].as_u64(),
+                "{}: no flat footprint",
+                case.name
+            );
+        }
+        for l in levels {
+            let err = l["e"]["max"].as_f64().unwrap();
+            assert!(
+                err < 0.01,
+                "{} mip {}: {err} codes from the alpha reference",
+                case.name,
+                l["level"]
+            );
+        }
+    }
 }
 
 #[test]

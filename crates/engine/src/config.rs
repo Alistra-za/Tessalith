@@ -201,7 +201,7 @@ impl ChannelKind {
         matches!(self, ChannelKind::Metallic)
     }
 
-    /// The kind's own rule; [`Subtype::mip_rules`] holds the outputs that do not follow it yet. A vector component has
+    /// The kind's own rule; [`Subtype::mip_rules`] holds the output that does not follow it. A vector component has
     /// none of its own: the `Plain` it gets here is never read, as its family's domain filters the vector whole.
     pub const fn mip_rule(self) -> MipRule {
         match self {
@@ -890,12 +890,12 @@ impl Subtype {
         }
     }
 
-    /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`], except `coat_normal` A
-    /// and `complex_material` G, which keep a plain mean (Notes PR4, R2, NU1).
+    /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`], except
+    /// `complex_material` G, which keeps a plain mean (Notes PR7, NU1).
     pub const fn mip_rules(self) -> [MipRule; 4] {
         let layout = self.channel_layout();
         let mut rules = [MipRule::Plain; 4];
-        if matches!(self, Self::CoatNormal | Self::ComplexMaterial) {
+        if matches!(self, Self::ComplexMaterial) {
             return rules;
         }
         let mut c = 0;
@@ -910,17 +910,14 @@ impl Subtype {
         rules
     }
 
-    /// The channel this output's mips and resize filter in r² space: R of `rmaos` and `skin_rfaos`.
+    /// The channel mips and resize both filter in r² space: R of `rmaos` and `skin_rfaos`. A `coat_normal`'s mips
+    /// average r² too (`mips::averages_coat_roughness`), but its resize averages alpha plainly (Note PR7).
     pub const fn squared_roughness_channel(self) -> Option<usize> {
-        let rules = self.mip_rules();
-        let mut c = 0;
-        while c < 4 {
-            if matches!(rules[c], MipRule::SquaredRoughness) {
-                return Some(c);
-            }
-            c += 1;
+        if self.packs_roughness() {
+            Some(0)
+        } else {
+            None
         }
-        None
     }
 
     /// R holds packed roughness (`rmaos`, `skin_rfaos`): the `_n`'s bake companion, constant-255 alpha removal and
@@ -1672,9 +1669,9 @@ mod tests {
         );
     }
 
-    /// Note PR4: the kind properties and the separate roughness predicates. Catches coat A or complex G given r²
-    /// filtering in this task, a Roughness-anywhere predicate standing in for packed roughness, and a group, inverse
-    /// or guard property moved to the wrong kind.
+    /// Notes PR4, PR7: the kind properties and the separate roughness predicates. Catches coat A left on the plain mean
+    /// or given to resize as an r² channel, complex G given the r² rule, a Roughness-anywhere predicate standing in for
+    /// packed roughness, and a group, inverse or guard property moved to the wrong kind.
     #[test]
     fn kinds_carry_their_rules() {
         use ChannelKind::*;
@@ -1737,12 +1734,11 @@ mod tests {
                 packed.then_some(0),
                 "{st:?}"
             );
-            let want = std::array::from_fn(|c| {
-                if packed && c == 0 {
+            let want = std::array::from_fn(|c| match (st, c) {
+                (Subtype::Rmaos | Subtype::SkinRfaos, 0) | (Subtype::CoatNormal, 3) => {
                     MipRule::SquaredRoughness
-                } else {
-                    MipRule::Plain
                 }
+                _ => MipRule::Plain,
             });
             assert_eq!(st.mip_rules(), want, "{st:?}");
         }

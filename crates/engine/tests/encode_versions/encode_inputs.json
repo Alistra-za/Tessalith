@@ -12,7 +12,7 @@
     "subtype": "backlight_tint"
   },
   "textures/h/coat_n.dds": {
-    "sha256": "477189c724da58159114a6f8a1906a2f086fd4951fbe93ddd27046815d0035b1",
+    "sha256": "e971b6c24891fddd97975a0ff27a4fb1ecf11933d4fcc2926f31603ca6897ad1",
     "subtype": "coat_normal"
   },
   "textures/h/complex_grass.dds": {
