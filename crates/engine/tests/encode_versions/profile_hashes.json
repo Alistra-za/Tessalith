@@ -52,7 +52,7 @@
     "subtype": "gray"
   },
   "cs-compact/cs/hair_normal_flow": {
-    "sha256": "0e2b96733c7010fa97c4df0c03d8a0986514f8356df2a5af85d36da63c8bf8c9",
+    "sha256": "64da7332f86289fbcbd396e987ec74c51470289ec789cadb43544c3fa486bb93",
     "subtype": "hair_normal_flow"
   },
   "cs-compact/cs/hdr_sky": {
@@ -192,7 +192,7 @@
     "subtype": "gray"
   },
   "cs-compact/vanilla/hair_normal_flow": {
-    "sha256": "5b5d6897ac0e61e584a2d910339a6e263622535498ca0f8ba2d4f3506c141ae8",
+    "sha256": "298aaf5e0c0cd137f00f8add960a70333e9f867ca8c8d23d484fcc346fc7dd4b",
     "subtype": "hair_normal_flow"
   },
   "cs-compact/vanilla/hdr_sky": {
@@ -332,7 +332,7 @@
     "subtype": "gray"
   },
   "cs-max/cs/hair_normal_flow": {
-    "sha256": "41e2e5cf1f74687b672c4a29beebb56ba0d677ee9935d83cb10e6b5a2aba7c16",
+    "sha256": "7b04898024f41bf1d27e134a487d4d8c68deb6a0c02d0b3469f25ae874284b67",
     "subtype": "hair_normal_flow"
   },
   "cs-max/cs/hdr_sky": {
@@ -472,7 +472,7 @@
     "subtype": "gray"
   },
   "cs-max/vanilla/hair_normal_flow": {
-    "sha256": "e15de9f711565fe9b6946d09692a9db833e7150d361aaa1f08c798351f1db7bf",
+    "sha256": "20a341d0bc82af72961887ef06197e379b77786be3d9181c331f52ae21a23155",
     "subtype": "hair_normal_flow"
   },
   "cs-max/vanilla/hdr_sky": {
@@ -612,7 +612,7 @@
     "subtype": "gray"
   },
   "cs-quality/cs/hair_normal_flow": {
-    "sha256": "c524f38e1334d98fdf97307f3165621b625cb4d0e82dbe63c0e15113c5309201",
+    "sha256": "b61bc67281260befa904e8c0b9c3bc46d1f9dc15f981b4d791164b3acf970808",
     "subtype": "hair_normal_flow"
   },
   "cs-quality/cs/hdr_sky": {
@@ -752,7 +752,7 @@
     "subtype": "gray"
   },
   "cs-quality/vanilla/hair_normal_flow": {
-    "sha256": "f078e6f17f49f75e0057a63b8e3e68b8e53d928b59698ceff7fc233c9e82a2d7",
+    "sha256": "b6633cabd4bb718b0e4698d7ac64d38386aff1024cc2b82194777ea5855b4812",
     "subtype": "hair_normal_flow"
   },
   "cs-quality/vanilla/hdr_sky": {
@@ -892,7 +892,7 @@
     "subtype": "gray"
   },
   "cs-standard/cs/hair_normal_flow": {
-    "sha256": "c524f38e1334d98fdf97307f3165621b625cb4d0e82dbe63c0e15113c5309201",
+    "sha256": "b61bc67281260befa904e8c0b9c3bc46d1f9dc15f981b4d791164b3acf970808",
     "subtype": "hair_normal_flow"
   },
   "cs-standard/cs/hdr_sky": {
@@ -1032,7 +1032,7 @@
     "subtype": "gray"
   },
   "cs-standard/vanilla/hair_normal_flow": {
-    "sha256": "f078e6f17f49f75e0057a63b8e3e68b8e53d928b59698ceff7fc233c9e82a2d7",
+    "sha256": "b6633cabd4bb718b0e4698d7ac64d38386aff1024cc2b82194777ea5855b4812",
     "subtype": "hair_normal_flow"
   },
   "cs-standard/vanilla/hdr_sky": {
@@ -1172,7 +1172,7 @@
     "subtype": "gray"
   },
   "fast-preview/cs/hair_normal_flow": {
-    "sha256": "55d59cb04a17e34a524158f18c939f0de372479e1b341b5decca83d0b594cca4",
+    "sha256": "259ee492ead081822c33afa7387d4145fee4a0c888e58cc168e51dc141e13741",
     "subtype": "hair_normal_flow"
   },
   "fast-preview/cs/hdr_sky": {
@@ -1312,7 +1312,7 @@
     "subtype": "gray"
   },
   "fast-preview/vanilla/hair_normal_flow": {
-    "sha256": "9884bbc06363b05b095fe93c11e33f66d6072cfc20981b620ce6f40216625c8b",
+    "sha256": "cb10f9184f98eb3402dbd6f7b97a12f2918c642868decf3004e21a43ca5c42fb",
     "subtype": "hair_normal_flow"
   },
   "fast-preview/vanilla/hdr_sky": {
@@ -1452,7 +1452,7 @@
     "subtype": "gray"
   },
   "sdc-base/cs/hair_normal_flow": {
-    "sha256": "c524f38e1334d98fdf97307f3165621b625cb4d0e82dbe63c0e15113c5309201",
+    "sha256": "b61bc67281260befa904e8c0b9c3bc46d1f9dc15f981b4d791164b3acf970808",
     "subtype": "hair_normal_flow"
   },
   "sdc-base/cs/hdr_sky": {
@@ -1592,7 +1592,7 @@
     "subtype": "gray"
   },
   "sdc-base/vanilla/hair_normal_flow": {
-    "sha256": "f078e6f17f49f75e0057a63b8e3e68b8e53d928b59698ceff7fc233c9e82a2d7",
+    "sha256": "b6633cabd4bb718b0e4698d7ac64d38386aff1024cc2b82194777ea5855b4812",
     "subtype": "hair_normal_flow"
   },
   "sdc-base/vanilla/hdr_sky": {
@@ -1732,7 +1732,7 @@
     "subtype": "gray"
   },
   "vanilla-compact/cs/hair_normal_flow": {
-    "sha256": "0e2b96733c7010fa97c4df0c03d8a0986514f8356df2a5af85d36da63c8bf8c9",
+    "sha256": "64da7332f86289fbcbd396e987ec74c51470289ec789cadb43544c3fa486bb93",
     "subtype": "hair_normal_flow"
   },
   "vanilla-compact/cs/hdr_sky": {
@@ -1872,7 +1872,7 @@
     "subtype": "gray"
   },
   "vanilla-compact/vanilla/hair_normal_flow": {
-    "sha256": "5b5d6897ac0e61e584a2d910339a6e263622535498ca0f8ba2d4f3506c141ae8",
+    "sha256": "298aaf5e0c0cd137f00f8add960a70333e9f867ca8c8d23d484fcc346fc7dd4b",
     "subtype": "hair_normal_flow"
   },
   "vanilla-compact/vanilla/hdr_sky": {
@@ -2012,7 +2012,7 @@
     "subtype": "gray"
   },
   "vanilla-quality/cs/hair_normal_flow": {
-    "sha256": "c524f38e1334d98fdf97307f3165621b625cb4d0e82dbe63c0e15113c5309201",
+    "sha256": "b61bc67281260befa904e8c0b9c3bc46d1f9dc15f981b4d791164b3acf970808",
     "subtype": "hair_normal_flow"
   },
   "vanilla-quality/cs/hdr_sky": {
@@ -2152,7 +2152,7 @@
     "subtype": "gray"
   },
   "vanilla-quality/vanilla/hair_normal_flow": {
-    "sha256": "f078e6f17f49f75e0057a63b8e3e68b8e53d928b59698ceff7fc233c9e82a2d7",
+    "sha256": "b6633cabd4bb718b0e4698d7ac64d38386aff1024cc2b82194777ea5855b4812",
     "subtype": "hair_normal_flow"
   },
   "vanilla-quality/vanilla/hdr_sky": {

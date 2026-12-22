@@ -1202,8 +1202,8 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         } else {
             0
         };
-        // Note PP: the two vector images `normal_flow` decodes the map into, for the resize or the chain.
-        let vectors = if domain == crate::ops::Domain::NormalFlow {
+        // Note PP: the two vector images `dual_vector` decodes the map into, for the resize or the chain.
+        let vectors = if matches!(domain, crate::ops::Domain::DualVector(_)) {
             32 * texels.max(u64::from(to.0) * u64::from(to.1))
         } else {
             0

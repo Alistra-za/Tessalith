@@ -44,9 +44,9 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
         }
         Domain::Normal | Domain::Msn => RefKind::Vector { normalise: true },
         Domain::SignedRg => RefKind::SignedRg,
-        Domain::Hdr | Domain::HdrSrgb | Domain::NormalFlow => {
+        Domain::Hdr | Domain::HdrSrgb | Domain::DualVector(_) => {
             unreachable!(
-                "HDR and packed hair normals have no per-level score here (`score_prepared` returns first)"
+                "HDR and dual-vector normals have no per-level score here (`score_prepared` returns first)"
             )
         }
     }
@@ -615,8 +615,8 @@ fn score_prepared(
         }
         return Ok(());
     }
-    // Note PP: scoring it needs two vectors read from RG and BA; `normal_flow`'s own tests check its levels.
-    if prep.domain == Domain::NormalFlow {
+    // Note PP: scoring it needs two vectors read from RG and BA; `dual_vector`'s own tests check its levels.
+    if matches!(prep.domain, Domain::DualVector(_)) {
         score.row["why"] = json!("normal and flow in one map");
         return Ok(());
     }

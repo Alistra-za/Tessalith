@@ -5,8 +5,8 @@
 //! Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
 //! Kaiser. A Kaiser down path clamps RGB to each texel's footprint in the grown image before the domain clamp, a
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
-//! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A packed hair normal
-//! (`Domain::NormalFlow`) takes its own path, [`crate::normal_flow::resize`].
+//! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A dual-vector normal
+//! (`Domain::DualVector`) takes its own path, [`crate::dual_vector::resize`].
 use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
 use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
@@ -241,9 +241,9 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     if to == (w, h) {
         return;
     }
-    if work.domain == Domain::NormalFlow {
+    if let Domain::DualVector(dv) = work.domain {
         let edges = mips::resolve_edges(&work.img, p);
-        work.img = crate::normal_flow::resize(&work.img, to, edges);
+        work.img = crate::dual_vector::resize(&work.img, to, edges, dv);
         return;
     }
     let weighted = mips::weighted_rgb(work, p);

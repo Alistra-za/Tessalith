@@ -37,9 +37,10 @@ pub enum Domain {
     Msn,
     /// `_flow`: signed RG vector, never normalised.
     SignedRg,
-    /// `hair_normal_flow` (Note PP): normal X/Y in RG and flow X/Y in BA, all four stored codes in [0, 1]
-    /// ([`crate::normal_flow`]). A flow without direction is [0.5, 0.5]; only an emitted mip holds [0.5, 1.0] for it.
-    NormalFlow,
+    /// A dual-vector normal (Note PQ2): the first vector's X/Y in RG and the second's in BA, all four stored codes in
+    /// [0, 1] ([`crate::dual_vector`]). A `Flat` half without direction is [0.5, 0.5]; only an emitted mip holds
+    /// [0.5, 1.0] for it.
+    DualVector(DualVector),
     /// Linear float for BC6H and RGBA16F, stored as is.
     Hdr,
     /// Linear float for BC6H and RGBA16F, stored sRGB-encoded as halves (Note NC3): non-PBR colour with `srgb`
@@ -83,8 +84,8 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::Hdr
     } else if p.subtype == Subtype::Msn {
         Domain::Msn
-    } else if p.subtype == Subtype::HairNormalFlow {
-        Domain::NormalFlow
+    } else if let Some(dv) = p.subtype.dual_vector() {
+        Domain::DualVector(dv)
     } else if p.category == Category::Normal {
         Domain::Normal
     } else if p.subtype == Subtype::Flow {
@@ -291,7 +292,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
                 }
             }
             // The codes stay stored; a float source's values outside [0, 1] are no vector.
-            Domain::NormalFlow => {
+            Domain::DualVector(_) => {
                 *px = px.map(|c| c.clamp(0.0, 1.0));
                 if p.channels.flip_green {
                     px[1] = 1.0 - px[1];
@@ -445,7 +446,10 @@ pub(crate) mod tests {
         // The type decides, not the content: sRGB content must not decode vectors.
         let mut p = profile(Subtype::HairNormalFlow);
         p.color.content = ColorContent::Srgb;
-        assert_eq!(domain_for(&p), Domain::NormalFlow);
+        assert_eq!(
+            domain_for(&p),
+            Domain::DualVector(crate::config::HAIR_DUAL_VECTOR)
+        );
         assert!(
             preprocess(Rgba32F::new(1, 1, [0.5; 4]), &profile(Subtype::SkinRfaos))
                 .roughness_r_squared

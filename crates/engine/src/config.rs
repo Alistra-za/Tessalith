@@ -90,6 +90,37 @@ Subtype {
     HairNormalFlow = "hair_normal_flow",
 });
 
+/// How a `Category::Normal` sub-type stores its vectors (Note PQ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalGroup {
+    /// One normal in RGB (or RG with Z rebuilt).
+    Single,
+    /// Two vectors of two stored channels each.
+    Dual(DualVector),
+}
+
+/// Two vectors in one map (Note PQ): `first` stored in RG, `second` in BA, each as codes `v * 0.5 + 0.5`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DualVector {
+    pub first: Renorm,
+    pub second: Renorm,
+}
+
+/// How one half of a [`DualVector`] is filtered and renormalised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renorm {
+    /// A 3D unit vector whose Z is rebuilt from X and Y and never stored.
+    RebuiltZ,
+    /// A 2D unit vector; one shorter than the cut-off has no direction.
+    Flat,
+}
+
+/// `hair_normal_flow`: the normal in RG, the flow in BA (Note PP).
+pub const HAIR_DUAL_VECTOR: DualVector = DualVector {
+    first: Renorm::RebuiltZ,
+    second: Renorm::Flat,
+};
+
 cfg_enum!(ColorContent, "lowercase" { Srgb, Linear });
 cfg_enum!(ColorTag, "lowercase" { Srgb, Unorm, NotApplicable = "n/a" });
 cfg_enum!(AlphaPolicy, "snake_case" { Remove, Cutout, Blend, CutoutBlend, Data });
@@ -517,10 +548,13 @@ pub enum MipLevels {
 }
 
 impl Subtype {
-    /// Whether this normal output uses unit directions at mip 0 even under Keep.
+    /// Whether this normal output uses unit directions at mip 0 even under Keep. A dual-vector normal is renormalised
+    /// by its own path (Note PQ3).
     pub fn always_unit_base(self, format: Format) -> bool {
         self == Self::SkinDetail
-            || (self.category() == Category::Normal && self != Self::Msn && !stores_xyz(format))
+            || (self.normal_group() == Some(NormalGroup::Single)
+                && self != Self::Msn
+                && !stores_xyz(format))
     }
 
     /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3).
@@ -537,11 +571,27 @@ impl Subtype {
                 Category::Color
             }
             Normal | LandscapeNormal | PbrNormal | Msn | CoatNormal | SkinWet | SkinDetail
-            | DetailNormal => Category::Normal,
+            | DetailNormal | HairNormalFlow => Category::Normal,
             Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray => Category::Grayscale,
             ComplexMaterial | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData
-            | ComplexGrass | HairNormalFlow => Category::MixedPacked,
+            | ComplexGrass => Category::MixedPacked,
             HdrSky => Category::Hdr,
+        }
+    }
+
+    /// The group of a `Category::Normal` sub-type (Note PQ1); `None` outside that class.
+    pub fn normal_group(self) -> Option<NormalGroup> {
+        match self {
+            Self::HairNormalFlow => Some(NormalGroup::Dual(HAIR_DUAL_VECTOR)),
+            _ => (self.category() == Category::Normal).then_some(NormalGroup::Single),
+        }
+    }
+
+    /// The two vectors of a dual-vector normal; `None` for every other sub-type.
+    pub fn dual_vector(self) -> Option<DualVector> {
+        match self.normal_group() {
+            Some(NormalGroup::Dual(dv)) => Some(dv),
+            _ => None,
         }
     }
 
@@ -1149,6 +1199,7 @@ mod tests {
     fn subtypes_map_to_the_categories_of_section_4_1() {
         assert_eq!(Subtype::ComplexGrass.id(), "complex_grass");
         assert_eq!(Subtype::ComplexGrass.category(), Category::MixedPacked);
+        assert_eq!(Subtype::HairNormalFlow.category(), Category::Normal);
         assert_eq!(Subtype::PbrEmissive.category(), Category::Color);
         assert_eq!(Subtype::Msn.category(), Category::Normal);
         assert_eq!(Subtype::Envmask.category(), Category::Grayscale);
@@ -1158,6 +1209,28 @@ mod tests {
         assert!(Subtype::PbrFuzz.is_pbr_color());
         assert!(!Subtype::Glow.is_pbr_color());
         assert_eq!(Subtype::ComplexMaterial.id(), "complex_material");
+    }
+
+    /// Note PQ1: the group is defined exactly on the Normal class, and hair is its one dual member.
+    #[test]
+    fn normal_groups() {
+        assert_eq!(
+            Subtype::HairNormalFlow.normal_group(),
+            Some(NormalGroup::Dual(DualVector {
+                first: Renorm::RebuiltZ,
+                second: Renorm::Flat
+            }))
+        );
+        assert_eq!(Subtype::Normal.normal_group(), Some(NormalGroup::Single));
+        assert_eq!(Subtype::Flow.normal_group(), None);
+        for st in Subtype::ALL {
+            assert_eq!(
+                st.normal_group().is_some(),
+                st.category() == Category::Normal,
+                "{st:?}"
+            );
+            assert_eq!(st.dual_vector().is_some(), st == Subtype::HairNormalFlow);
+        }
     }
 
     #[test]

@@ -2262,6 +2262,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PA, 2026-12-15)
 
 ## Note HH — Sets share a helper (main team, 2026-11-09)
 
+ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
+- **HH8 A borrowed slot answers the shader's "needs" warning (controller as the owner's delegate, 2026-11-17; owner's bug report "borrowed normals don't fill the set").** In the GUI a slot that a resolved `borrow.slotN` fills (`SlotFill::Borrowed` after `entry_view`) answers `SHADER-MISSING-MAP` for that slot's map (`map_slot`), as an HG7 fill does: `entry_view` drops it from `SetView::set_warnings`, so the Problems row, the card badge and readiness follow, and Clear brings it back. A borrow that does not resolve (the lender set is gone, or has nothing in that slot) keeps the warning. **The kind rule (B1-5, controller; B1-6, owner, 2026-11-17: "a cnr, or vanilla normal, has everything a pbr normal would need").** The borrowed file answers when its sub-type fits the role the set's shader needs for that map by the engine's `MapRole::matches` on `spec_for(target)` (sub-type only, so a role matched by suffix, such as `_i`, is never answered by a borrow), or when that role takes a tangent-space normal (`normal` or `pbr_normal`) and the file is any tangent-space normal (a normal-category sub-type that is not `msn`; `sets::tangent_space_normal`, the twin of the engine's `policy::takes_green`), since the borrower only names the lender's exported file. So a vanilla `normal` borrowed into a `pbr` set answers "needs _n"; an `msn` there, or an `_rfaos` for an `_rmaos`, keeps the warning. The engine, its `set_resolved` warnings and the output are unchanged. `shortcut:` `sdc convert` still warns, because it never reads `sdc-project.toml` (DV2); upgrade when the borrows are written where the CLI reads them. Tests `a_borrowed_normal_answers_the_missing_map_warning`, `a_borrowed_packed_rmaos_answers_the_missing_map_warning`, `a_borrowed_vanilla_normal_answers_the_pbr_missing_normal`, `a_borrowed_model_space_normal_keeps_the_missing_normal`, `a_borrowed_rfaos_keeps_the_missing_rmaos` and `a_borrow_from_a_set_without_that_slot_keeps_the_missing_map_warning` in `sets_model.rs`.
+
 ARCHIVED (wording before the edit; superseded in part by Note JW5, 2026-11-20)
 - **HH5 Dropping a helper on a set shares it (owner's rulings; agent ruling for the code, 2026-11-09).** A shareable helper is an `ItemKind::Helper` with a `HelperRole::Raw` role. `drop_choice(Share)` on one writes `share = ["<key>"]` in the target's `sdc-project.toml` entry (`SetsDoc::add_share`, one undo step "Share <name> with <set>", no file, no `occupant` check) and refuses a target with no member with "<set> has no texture of its own; move one in first"; on its own set it does nothing, and neither does a no-set helper on the set its name puts it in (`dir/base`, where **Back to its automatic set** returns it). A no-set helper dropped on a set asks (`AskChoice { from: "no set" }`, owner), and its dialog leaves Duplicate out; every other no-set texture still moves (HF1). The dialog's Share reads "Share (use this file here too, no copy)" for a helper, and a finished texture still borrows (`borrow.slotN`). The Textures column's helper row is a drag source (`Sense::click_and_drag`, payload `DragItem`), so a no-set helper can reach a card; a click still selects. `engine_inputs` emits `SetEdit::Share` after the `NoSet` edits. Test `crates/gui/tests/helper_share.rs`.
 
@@ -2955,6 +2958,30 @@ LE is provisional. At merge the controller rechecks the next free main-team lett
 
 ## Note LP - RDO as one global setting (owner, 2026-11-22)
 
+ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
+- **LP5 Engine RDO.** BC7 separates opaque colour, colour with alpha and data, BC1 covers opaque colour (`Bc1Colour`), perceptual opaque colour (`Bc1Perceptual`) and an opaque `rmaos` (`Bc1Data`; NR2), and BC3
+  covers colour with alpha, with a PSNR class for BC7 data maps (`Bc7Data`: `rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data`) and a normal-angle class for BC7 normal maps (`Bc7Normal`: every `Category::Normal` sub-type; NS22), and exclusions
+  for unmeasured format and alpha-policy pairs, formats outside BC1/3/7 (BC5 missed the saving rule, and BC6H and
+  RGBA16F are excluded up front), complex material's exact-zero alpha and margin check, complex grass's corner
+  guard, cubemap faces, grayscale and HDR sub-types, BC1's one-bit mask, perceptual BC7 and BC3 encodes, and
+  non-linear BC7 weights. `tools/rdo-table.py` records the Task 1 base `b5d02196`,
+  the six input CSV hashes and their combined SHA-256, and the knee rule
+  (0.01 dB grid, 3 dB cap, 0.10 prominence). `predicted` uses Task 1e's guarded BC7 data measurements and
+  Task 10's measured record saving S (23.26%) for BC1 Strong, with its Task 1d loss prediction (1.915 dB)
+  (RDO-C-R30). See LP9 for measurement evidence. `set_below_project` follows planning's
+  preset selection and the layers below the project. The shared encode loop and `Keep::Preview` use the full export's layout.
+  BC7 guards the selected RGB extremes and exact opaque A (zeroing the mask fails `channel_guard_holds_end_to_end`).
+  Cutout and cutout-blend policies guard the cut even with coverage off. With `alpha.policy = data`,
+  `Bc7ColourAlpha`, `Bc7Data` and `Bc7Normal` keep decoded alpha and `Bc3ColourAlpha` keeps the alpha half
+  (RDO-C-R27, RDO-C-R30). Remove-alpha BC7 data encodes use the regular channel guards. A changed mip keeps
+  the candidate only if `compress_entry` gives it a strictly smaller frame on that mip alone (owner Q-R2, whole-entry gap
+  measured separately), with `Bc1Colour`'s Strong filtering once per
+  mip for encode and scoring and using that filtered encode as the baseline or as the output of a tiny mip that
+  skips the search. `preview_without_rdo` bypasses the filter and pass and flags the skip when a
+  lambda applies. Cancellation is checked before each BC1 Strong filter row, between the two prices and
+  after the guard (RDO-C-R27). Cancellation maps to `FileError::Cancelled` and LZ4 failures map to Compress.
+  Test hooks provide a replacement table and capture each pre-guard candidate and decision.
+
 ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
 - **LP5 Engine RDO.** BC7 separates opaque colour, colour with alpha and data, BC1 covers opaque colour, and BC3
   covers colour with alpha, with one pooled normal-angle budget shared by all BC7 data sub-types and exclusions
@@ -3094,6 +3121,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **NR5 Direct BC1 on `landscape_diffuse` when its alpha is removed (Q5, owner: "inferred").** Any resolved `remove` counts, explicit or inferred, and so does a `data` policy over a source with no alpha or alpha exactly 255 everywhere (FM39's `empty_data_alpha`). `FMT-LANDSCAPE-BC1` stays for a request that keeps alpha. The encode writes four-colour blocks only (`Profile::bc1_four_colour_only`: there is no alpha left to store, so the transparent entry of a three-colour block is never used). An Also-derived landscape diffuse still drops an inherited BC1 request (IP2, NR8). The GUI lock (`landscape_bc1_alpha_ok`) is stricter than validation for a `data` policy with exact-255 alpha (backlog); the engine side is exact.
 
 ## Note NS — 3.5 resize and RDO fixes, UX and contradiction fixes (main team, 2026-12-13 and 2026-12-15)
+
+ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
+- **NS22 BC7 Strong is re-levelled and BC7 data and normal maps are two classes (owner, 2026-12-13: Strong costs about 2.5 to 3 dB per class).** `RdoClass::Bc7Data` (`rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data`) is scored in PSNR and `Bc7Normal` (every BC7 `Category::Normal` sub-type: `normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`) in mean angle. Which jobs get a level is unchanged: same guards, same exact-alpha guard for both classes. Light and Balanced keep their shipped bits for both; Strong is `0x3ecccccd` (lambda 0.4) for `Bc7Data` and `0x3f316b0c` (lambda 0.693) for `Bc7Normal`.
 
 ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
   - **Arms.** Every sub-type but `Cubemap` is on `ENGINE_VERSION`: 16 arms moved (`generic_data`, `envmask`, `flow`, `height`, `msn_specular`, `generic_two_channel`, `skin_sk`, `projected_noise`, `gray` from 2.0.0; `msn`, `skin_wet`, `detail_normal`, `skin_detail`, `landscape_normal`, `skin_rfaos`, `complex_material` from 3.2.0) and 4 had moved already (`normal`, `pbr_normal`, `coat_normal`, `rmaos`, NR11). The mirror test `encode_version` holds all but the cubemap on the current version. A mesh edge hint under `auto` needs no arm, because it changes the profile hash (NR9).
@@ -3307,3 +3337,11 @@ ARCHIVED (wording before the edit; superseded in part by Note PP, 2026-12-21)
 
 ARCHIVED (wording before the edit; superseded in part by Note PP, 2026-12-21)
 - **PO4 Pins.** `encode_versions/rdo.json`: `rdo_encode_id` moved from `...-t5` to `...-t6`, written by `rdo_outputs_are_pinned_or_the_rdo_id_moved` on an AMD CPU with the ISPC path capped at AVX2 (HZ3); its 16 output hashes, the lambda bits, table and weight hashes, `liblz4_version` 11101 and `independent_above` 262,144 are unchanged, so no fixture's guard decision changed. `pack_bytes_are_pinned` and `pack_bytes_are_pinned_for_mixed_sizes` did not move: their inputs are noise, which liblz4 stores raw, and a 1000-byte noise run repeated, which both settings compress alike. `every_subtype_is_marked_3_5_0` checks `ENGINE_VERSION` 3.7.0. The engine tests that compare with `compress_entry` at run time (`rdo.rs`, `rdo_probe.rs`, `a1.rs`, `rdo/mod.rs`) follow the guard and kept their fixtures: the tie (60 and 60 bytes), the growth (55 to 69 bytes) and the shrinking mips they need still occur at level 10.
+
+## Note PP - Hair normal + flow (owner and main team, 2026-12-20)
+
+ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
+- **PP2 The type `hair_normal_flow`.** "Hair normal + flow" is cs only, `MixedPacked`, TXST slot 2, BC7 or RGBA8 UNORM. Vanilla refuses it with no fallback, because an ordinary normal would read the flow in blue as Z. A user picks it by hand for an image that is already packed; no name, suggestion or likely type proposes it. It fills the `_n` role of cs Hair only.
+
+ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
+- **PP3 The two halves are averaged apart (`normal_flow.rs`, `Domain::NormalFlow`).** Working pixels stay stored codes, clamped to [0, 1]. In every mip and every resize the normal is averaged as X, Y and Z with Z rebuilt from RG, the flow as X and Y, and each is scaled to unit length, mip 0 included. A 2D renormalise of RG would push every lower mip to a grazing normal. Mips are always box.

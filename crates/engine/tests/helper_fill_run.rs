@@ -2286,22 +2286,41 @@ fn a_standalone_preset_packs_a_flow() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Rulings 11 and 12: what the plain `_n` says about its own pixels is still said once a flow is packed into it.
+/// Rulings 11 and 12: what the plain `_n` says about its own pixels is still said once a flow is packed into it, and
+/// only that (Note PQ3): a flat normal packed with a +Y flow is grey (128, 128, 128) and far from unit length as RGB.
 #[test]
 fn the_source_normals_warnings_stay() {
     use engine::codes::Code::{ChanNormalLength, SugContradiction};
     let bad_blue = [0.3, 0.4, -1.0].map(vcode);
-    for (px, rebuild, codes) in [
-        ([128, 128, 255], false, &[][..]),
-        ([160; 3], false, &[SugContradiction, ChanNormalLength][..]),
-        (bad_blue, false, &[ChanNormalLength][..]),
-        (bad_blue, true, &[][..]),
+    let up = Some([128u8, 255, 0]);
+    for (px, rebuild, codes, flow) in [
+        ([128, 128, 255], false, &[][..], None),
+        ([128, 128, 255], false, &[][..], up),
+        (
+            [160; 3],
+            false,
+            &[SugContradiction, ChanNormalLength][..],
+            up,
+        ),
+        (
+            [160; 3],
+            false,
+            &[SugContradiction, ChanNormalLength][..],
+            None,
+        ),
+        (bad_blue, false, &[ChanNormalLength][..], None),
+        (bad_blue, true, &[][..], None),
     ] {
         let d = tempfile::tempdir().unwrap();
         ImageBuffer::from_pixel(N, N, Rgb(px))
             .save(at(d.path(), "x_n.png"))
             .unwrap();
-        flow_png(d.path(), N);
+        match flow {
+            Some(f) => ImageBuffer::from_pixel(N, N, Rgb(f))
+                .save(at(d.path(), "x_flow.png"))
+                .unwrap(),
+            None => flow_png(d.path(), N),
+        }
         for role in [&[][..], &[HAIR_FLOW][..]] {
             let mut sets = role.to_vec();
             sets.extend(rebuild.then_some(REBUILD_Z));
@@ -2311,7 +2330,7 @@ fn the_source_normals_warnings_stay() {
             assert_eq!(j.status, JobStatus::Ready, "{:#?}", j.warnings);
             for c in [SugContradiction, ChanNormalLength] {
                 let want = usize::from(codes.contains(&c));
-                assert_eq!(codes_of(j, c).len(), want, "{px:?} {sets:?} {c:?}");
+                assert_eq!(codes_of(j, c).len(), want, "{px:?} {flow:?} {sets:?} {c:?}");
             }
         }
     }

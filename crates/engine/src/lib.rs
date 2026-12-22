@@ -24,6 +24,7 @@ pub use texcore::decode;
 pub mod derive;
 pub mod dilate;
 pub mod discover;
+mod dual_vector;
 pub mod edge_evidence;
 pub mod encode;
 pub mod ev_scope;
@@ -45,7 +46,6 @@ mod mip_quality;
 #[cfg(test)]
 mod mip_render;
 pub mod mips;
-mod normal_flow;
 pub mod ops;
 pub mod overrides;
 pub mod pack;

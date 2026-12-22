@@ -313,8 +313,14 @@ fn settings_the_type_refuses_are_errors() {
     put(d.path(), "textures/a/x_n.png", packed(64, 64).into());
     let job = |set: &str| plan_jobs(request(d.path(), Target::Cs, &[TYPE, set])).remove(0);
     let formats = "hair_normal_flow is written as BC7 or RGBA8";
+    let packed_map = "hair_normal_flow is a packed map";
     let taken: Vec<&str> = [
         ("file:**/x_n.png.format=bc5", formats),
+        ("file:**/x_n.png.format=bc4", formats),
+        ("file:**/x_n.png.format=r8", formats),
+        ("file:**/x_n.png.format=rg8", formats),
+        ("file:**/x_n.png.format=rgba16f", packed_map),
+        ("file:**/x_n.png.format=bc6h_uf16", packed_map),
         ("file:**/x_n.png.format=bc3", formats),
         ("file:**/x_n.png.format=rgb8", formats),
         ("file:**/x_n.png.color.tag=srgb", formats),
@@ -332,6 +338,16 @@ fn settings_the_type_refuses_are_errors() {
     .map(|(set, _)| set)
     .collect();
     assert!(taken.is_empty(), "accepted: {taken:?}");
+    // Note PQ3: blue is flow X, so the two-channel normal rule says nothing true here; the refusal above is the one.
+    for format in [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8] {
+        let j = job(&format!("file:**/x_n.png.format={}", format.id()));
+        let bc5 = (j.warnings.iter()).filter(|w| w.code == Code::FmtBc5Normal);
+        assert_eq!(bc5.count(), 0, "{format:?}: {:?}", j.warnings);
+        assert!(
+            !Subtype::HairNormalFlow.always_unit_base(format),
+            "{format:?}"
+        );
+    }
     for set in ["mips.filter=kaiser", RGBA8] {
         let j = job(set);
         assert_eq!(j.status, JobStatus::Ready, "{set}: {:?}", j.warnings);
@@ -496,4 +512,75 @@ fn resizing_keeps_both_halves() {
     let (dds, _) = converted("x_n.png", src.clone().into(), &half);
     let resized = Reference::of_png(&src).resized(32, 32).unit();
     resized.check(&dds);
+}
+
+/// Warnings of `code` on `x_n.png` filled with `px`, as a plain normal and as hair.
+fn source_warnings(px: [u8; 4], code: Code) -> [usize; 2] {
+    let d = tempfile::tempdir().unwrap();
+    put(
+        d.path(),
+        "textures/a/x_n.png",
+        DynamicImage::ImageRgba8(ImageBuffer::from_pixel(64, 64, Rgba(px))),
+    );
+    [&[][..], &[TYPE][..]].map(|sets| {
+        let j = plan_jobs(request(d.path(), Target::Cs, sets)).remove(0);
+        let want = if sets.is_empty() {
+            Subtype::Normal
+        } else {
+            Subtype::HairNormalFlow
+        };
+        assert_eq!(j.profile.subtype, want, "premise");
+        (j.warnings.iter()).filter(|w| w.code == code).count()
+    })
+}
+
+/// Note PQ3: RGB (191, 128, 128) reads as a normal of length 0.5 (mean |length-1| = 0.5), but hair's blue is flow X and
+/// both vectors are renormalised at export.
+#[test]
+fn a_source_far_from_unit_gets_no_length_warning() {
+    assert_eq!(
+        source_warnings([191, 128, 128, 255], Code::ChanNormalLength),
+        [1, 0]
+    );
+}
+
+/// Note PQ3: a flat normal with a +Y flow is (128, 128, 128), which reads as a grey source.
+#[test]
+fn a_grey_source_gets_no_grayscale_contradiction() {
+    assert_eq!(
+        source_warnings([128, 128, 128, 255], Code::SugContradiction),
+        [1, 0]
+    );
+}
+
+/// Note PQ3: the low-detail check reads RGB as colour or one normal. The control is the same profile as a plain normal.
+#[test]
+fn hair_is_never_measured_for_low_detail() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/x_n.png", packed(64, 64).into());
+    let hair = plan_jobs(request(d.path(), Target::Cs, &[TYPE]))
+        .remove(0)
+        .profile;
+    assert!(!engine::checks::low_detail_profile_eligible(&hair));
+    let mut normal = hair.clone();
+    (normal.subtype, normal.category) = (Subtype::Normal, Category::Normal);
+    assert!(engine::checks::low_detail_profile_eligible(&normal));
+}
+
+/// Note PQ3: the preview's normal lengths would read flow X as Z.
+#[test]
+fn a_hair_preview_has_no_normal_lengths() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/x_n.png", packed(64, 64).into());
+    let s = engine::session::Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "hair-normal-flow");
+    let cancel = CancelToken::default();
+    let plan = s
+        .plan(request(d.path(), Target::Cs, &[TYPE]), &rep, &cancel)
+        .unwrap();
+    let job = &plan.jobs[0];
+    assert_eq!(job.profile.subtype, Subtype::HairNormalFlow, "premise");
+    let p = s.preview(job, 4096, &cancel).unwrap();
+    assert!(!p.levels.is_empty());
+    assert!(p.normal_len.is_empty(), "{:?}", p.normal_len);
 }

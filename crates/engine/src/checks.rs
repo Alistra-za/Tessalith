@@ -237,9 +237,9 @@ pub fn detail_ratio(chain: &[Rgba32F]) -> Option<f64> {
     (e12 >= 1e-6).then(|| up_error(m0, m1) / e12)
 }
 
-/// Whether check 3 measures a texture of `dims` under `p`: colour or normal (never complex grass), no resize yet, at
-/// least 3 mips, and `resize = "half"` would halve its power-of-two size above `resize_floor`, so a texture that
-/// could not be halved is never flagged.
+/// Whether check 3 measures a texture of `dims` under `p`: colour or a single normal (never complex grass, and never a
+/// dual-vector normal, Note PQ3), no resize yet, at least 3 mips, and `resize = "half"` would halve its power-of-two
+/// size above `resize_floor`, so a texture that could not be halved is never flagged.
 pub fn low_detail_eligible(p: &Profile, dims: (u32, u32)) -> bool {
     use crate::resize::{pot_dims, shrink};
     let pot = pot_dims(dims);
@@ -252,6 +252,7 @@ pub fn low_detail_eligible(p: &Profile, dims: (u32, u32)) -> bool {
 pub fn low_detail_profile_eligible(p: &Profile) -> bool {
     p.resize == ResizeMode::None
         && matches!(p.category, Category::Color | Category::Normal)
+        && p.subtype.dual_vector().is_none()
         && !matches!(p.subtype, Subtype::ComplexGrass | Subtype::Cubemap)
         && !matches!(
             p.mips.levels,

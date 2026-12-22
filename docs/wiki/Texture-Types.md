@@ -121,7 +121,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `skin_albedo` | Skin albedo | Color | BC7 | UNORM | remove | no | Advanced skin. UNORM because the CS skin shader reads it that way. |
 | `cubemap` | Cubemap | Color | BC7 (BC1 for `vanilla_metal` and `room`) | UNORM | remove | yes | See [Cubemaps](Cubemaps.md). BC1, BC3, BC7, RGBA8 or RGB8 only. |
 | `normal` | Normal map | Normal | BC7 | UNORM | data | yes | Alpha often holds specular. See [Variance and gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
-| `hair_normal_flow` | Hair normal + flow | MixedPacked | BC7 | UNORM | data | no | `cs` only. BC7 or RGBA8. A hair `_n` with the flow in blue and alpha: [pack a `_flow`](Texture-Packing.md#pack-a-hair-flow-into-its-normal), or pick the type for an image that is already packed (Tessalith never suggests it). An EXR is read as stored. <!-- D:PP2 --> |
+| `hair_normal_flow` | Hair normal + flow | Normal | BC7 | UNORM | data | no | `cs` only. BC7 or RGBA8. A normal map with two vectors (normal in RG, flow in BA). <!-- D:PQ1 --> [Pack a `_flow`](Texture-Packing.md#pack-a-hair-flow-into-its-normal) into it, or pick the type for an image that is already packed (Tessalith never suggests it). An EXR is read as stored. <!-- D:PP2 --> |
 | `landscape_normal` | Landscape normal | Normal | BC7 | UNORM | data | yes | |
 | `pbr_normal` | PBR normal | Normal | BC7 | UNORM | remove | `normal` | `cs` only. The default drops specular alpha silently. Pick **Data** on the Alpha row to keep it; with BC5 or RG8 it is blocked when the source alpha varies ([`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)). For shared normals, see [Sharing specular alpha](GUI-Sets-Column.md#sharing-specular-alpha). <!-- D:JS8 --> |
 | `detail_normal` | Detail normal | Normal | BC7 | UNORM | data | yes | A landscape set's detail normal ([Detail names](#detail-names)). |
@@ -180,14 +180,14 @@ A source that fails the second test greys BC6H in the picker and blocks it with 
 
 Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base` sets two encoder keys for them ([what each does](Project-Config-Fields.md#encoder)): <!-- D:LR8 -->
 - `rmaos`, `skin_rfaos` and `complex_material` guard G, their metal or mask channel, and take `encoder.bc7_flat_tolerance = "data"`.
-- Every [normal type](#normal-maps) and `hair_normal_flow` take `data` alone.
+- Every [normal type](#normal-maps) takes `data` alone.
 - Every other type sets neither, and other formats ignore both.
 
 `pbr_subsurface` and `pbr_fuzz` turn on guard A instead: their alpha is a weight, so in BC7 a block whose alpha is 0 or 255 throughout keeps it exactly. <!-- D:NC7 -->
 
 ## Normal maps
 
-Everything Tessalith does with a normal map: which way its green points, model-space normals, detail normals, formats and mips. Each normal type (`normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`) has its row in [the type table](#types-what-each-file-becomes).
+Everything Tessalith does with a normal map: which way its green points, model-space normals, detail normals, formats and mips. Each normal type (`normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`, `hair_normal_flow`) has its row in [the type table](#types-what-each-file-becomes).
 
 ### Green direction
 

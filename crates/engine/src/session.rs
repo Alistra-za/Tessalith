@@ -5,7 +5,7 @@ use crate::analyse::{code8, AnalyseHints, Analysis};
 use crate::analysis_store::AnalysisStore;
 use crate::api::{lock, BatchRequest, BatchSummary, CancelToken, Engine, EngineError, Plan};
 use crate::codes::Warning;
-use crate::config::{Category, Format, Profile, RawMap};
+use crate::config::{Category, Format, NormalGroup, Profile, RawMap};
 use crate::dds::{dds_bytes, read_dds};
 use crate::decode::{decode_level, Decoded};
 use crate::events::{NullSink, Reporter, Stage};
@@ -747,7 +747,8 @@ impl Session {
             source_peak: prep.source_peak,
             expected_levels: Some(per_face),
         });
-        let normal_len = if p.subtype.category() == Category::Normal {
+        // A dual-vector normal's blue is its second vector, not Z (Note PQ3).
+        let normal_len = if p.subtype.normal_group() == Some(NormalGroup::Single) {
             normal_lengths(&bytes, levels.len())
         } else {
             vec![]

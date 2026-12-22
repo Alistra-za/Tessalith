@@ -316,11 +316,12 @@ pub fn apply_fill(
     Ok(0)
 }
 
-/// Note PP: `img` becomes a working image of `Domain::NormalFlow` at size `to`: the X and Y of its normal in RG, `flow`'s
-/// R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an image
-/// without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y, clamped to [0, 1]. Each is enlarged as the
-/// vector it is, with the edges the normal's X and Y resolve. Returns the count of broken samples it replaced, among those
-/// it reads: they are replaced as Preprocess does, but before the arithmetic here.
+/// Note PP: `img` becomes a working image of hair's `Domain::DualVector` at size `to`: the X and Y of its normal in RG,
+/// `flow`'s R and G in BA. With `has_blue` the normal is scaled to unit length first, since blue is stored no more; an
+/// image without blue, or with one the user has rebuilt (`channels.reconstruct_z`), keeps its X and Y, clamped to
+/// [0, 1]. Each is enlarged as the vector it is, with the edges the normal's X and Y resolve. Returns the count of
+/// broken samples it replaced, among those it reads: they are replaced as Preprocess does, but before the arithmetic
+/// here.
 fn pack_flow(
     img: &mut crate::image::Rgba32F,
     mut flow: crate::image::Rgba32F,
@@ -352,12 +353,14 @@ fn pack_flow(
     replaced += crate::ops::sanitize_non_finite(&mut flow, false, true);
     for px in &mut flow.px {
         let [x, y] = [px[2], px[3]].map(|c| c.clamp(0.0, 1.0));
-        px[2..].copy_from_slice(&crate::normal_flow::working_flow(x, y));
+        px[2..].copy_from_slice(&crate::dual_vector::working_flow(x, y));
     }
     let edges = crate::mips::resolve_edges(img, p);
+    // `p` is the plain normal's profile (a `Single` group), so the packed type's vectors are named here.
+    let hair = crate::config::HAIR_DUAL_VECTOR;
     for i in [&mut *img, &mut flow] {
         if (i.width, i.height) != to {
-            *i = crate::normal_flow::enlarge(i, to, edges);
+            *i = crate::dual_vector::enlarge(i, to, edges, hair);
         }
     }
     for (o, q) in img.px.iter_mut().zip(&flow.px) {

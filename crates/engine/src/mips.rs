@@ -202,7 +202,7 @@ pub(crate) fn weighted_rgb(work: &Work, p: &Profile) -> bool {
         && !work.roughness_r_squared
         && !matches!(
             work.domain,
-            Domain::Normal | Domain::Msn | Domain::SignedRg | Domain::NormalFlow
+            Domain::Normal | Domain::Msn | Domain::SignedRg | Domain::DualVector(_)
         )
 }
 
@@ -329,7 +329,7 @@ pub(crate) fn clamp_rgb(px: &mut [f32; 4], domain: Domain) {
                 *c = c.max(0.0);
             }
         }
-        Domain::LinearLight | Domain::Stored | Domain::NormalFlow => {
+        Domain::LinearLight | Domain::Stored | Domain::DualVector(_) => {
             for c in &mut px[..3] {
                 *c = c.clamp(0.0, 1.0);
             }
@@ -580,8 +580,8 @@ pub(crate) fn build_chain_for_output(
     output: Subtype,
 ) -> Vec<Rgba32F> {
     let n = level_count(work.img.width, work.img.height, &p.mips.levels);
-    if work.domain == Domain::NormalFlow {
-        return crate::normal_flow::chain(&work.img, n);
+    if let Domain::DualVector(dv) = work.domain {
+        return crate::dual_vector::chain(&work.img, n, dv);
     }
     let coat = coat_self_bake(p, work.domain, work.alpha_present);
     if keeps_normal_lengths(p, output, work.domain, n) {

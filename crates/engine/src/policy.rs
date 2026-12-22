@@ -141,10 +141,10 @@ pub fn vocab_for(f: &FileFacts) -> Option<&'static Vocab> {
     )
 }
 
-/// Sub-types that read `channels.green_convention` (spec §3.2): every Normal sub-type except `msn`, and
-/// `hair_normal_flow`, whose G alone is flipped (Note PP).
+/// Sub-types that read `channels.green_convention` (spec §3.2): every Normal sub-type except `msn`. A dual-vector
+/// normal flips its first vector's G alone (Note PP).
 pub fn takes_green(st: Subtype) -> bool {
-    (st.category() == Category::Normal && st != Subtype::Msn) || st == Subtype::HairNormalFlow
+    st.category() == Category::Normal && st != Subtype::Msn
 }
 
 /// Case-insensitive glob (Unicode simple lower-casing of the pattern and both paths) over the game path or the
@@ -2116,8 +2116,9 @@ fn contradictions(p: &Profile, f: &FileFacts) -> Vec<String> {
     let a = f.analysis;
     let st = p.subtype;
     let mut v = vec![];
-    // Not-unit normals are CHAN-NORMAL-LENGTH's alone (Note DP4).
-    if p.category == Category::Normal && a.grayscale {
+    // Not-unit normals are CHAN-NORMAL-LENGTH's alone (Note DP4). A dual-vector normal's blue is its second vector, so
+    // a flat normal with a +Y flow reads grey (Note PQ3).
+    if p.category == Category::Normal && st.dual_vector().is_none() && a.grayscale {
         v.push(format!("{} source is grayscale (R = G = B)", st.id()));
     }
     // DECISIONS AH1/AH2: only a written solid 255 reads as a plain envmask; a 0 fill keeps complex material on.
@@ -2396,8 +2397,8 @@ fn encoding_warnings(
     }
     // Owner, 2026-10-11: a packed map and an HDR format are mutually exclusive (packed channels are 8-bit data,
     // often with alpha). Owner, 2026-10-13: so are a normal and a grayscale map; RGBA16F and non-emissive PBR colour
-    // are too (Note NC2).
-    if hdr && category == Category::MixedPacked {
+    // are too (Note NC2). A dual-vector normal is packed the same way (Note PQ3).
+    if hdr && (category == Category::MixedPacked || st.dual_vector().is_some()) {
         add(
             CfgInvalid,
             format!(
@@ -2446,8 +2447,13 @@ fn encoding_warnings(
     // rebuilds a TruePBR normal's Z when the sampled blue is 0, so a `pbr_normal` may be BC5 or RG8 (Note NZ1). It does
     // not cover coat, projected-material or model-space normals; `resolve_decided_inheriting` keeps the pair blocked
     // where the set's shader does not rebuild Z (`Shader::rebuilds_bc5_normal_z`, Note IR).
+    // A dual-vector normal stores no Z; its own CFG-INVALID refuses these formats (Note PQ3).
     let rebuilt = st == Subtype::PbrNormal && stores_two_channels(format) && target == Target::Cs;
-    if category == Category::Normal && st != Subtype::SkinDetail && !stores_xyz(format) && !rebuilt
+    if category == Category::Normal
+        && st.dual_vector().is_none()
+        && st != Subtype::SkinDetail
+        && !stores_xyz(format)
+        && !rebuilt
     {
         add(
             FmtBc5Normal,
@@ -3040,7 +3046,10 @@ fn check_profile_with(
             add(ChanNotGray, why);
         }
     }
+    // A dual-vector normal's blue is its second vector, and both vectors are renormalised at export, the reason
+    // `reconstruct_z` skips it too (Note PQ3).
     if p.category == Category::Normal
+        && st.dual_vector().is_none()
         && st != Subtype::Msn
         && a.normal_len_err > NORMAL_LEN_TOL
         && !p.channels.reconstruct_z
