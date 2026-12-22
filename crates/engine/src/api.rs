@@ -1102,7 +1102,7 @@ fn bc6h_scratch_bytes(p: &Profile, (w, h): (u32, u32), workers: usize) -> u64 {
 /// plus, for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
 /// plus, for Kaiser on alpha-weighted colour, the guarded resample's two extra images (Note NQ7),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
-/// plus, for a complex `_m` with a gloss bake, the α chain's seed, 16 B a target texel (Note NU1),
+/// plus, for a complex `_m`, the r² chain of its gloss, 24 B a texel of mip 1 (Note PS3),
 /// plus the RDO search scratch and the Max BC6H refine's ([`bc6h_scratch_bytes`]) for eligible encodes. Checks pass
 /// zero search workers.
 fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
@@ -1196,9 +1196,14 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             0
         };
         let rdo = crate::rdo::search_scratch_bytes(p, to, search_workers);
-        // Note NU1: the complex `_m` gloss bake keeps a second float copy of mip 0 (its α chain's seed) beside the chain.
-        let gloss = if job.bake.is_some() && p.subtype == Subtype::ComplexMaterial {
-            u64::from(to.0) * u64::from(to.1) * 16
+        // Note PS3: two rolling float levels, 16 + 8 B a texel of mip 1 when one axis is already 1. The smallest level
+        // reads them only for a bake.
+        let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
+        let gloss = if p.subtype == Subtype::ComplexMaterial
+            && domain == crate::ops::Domain::Stored
+            && (levels > 2 || (levels == 2 && job.bake.is_some()))
+        {
+            (u64::from(to.0) / 2).max(1) * (u64::from(to.1) / 2).max(1) * 24
         } else {
             0
         };
@@ -6691,33 +6696,52 @@ mod tests {
         assert!((1.3..=1.5).contains(&ratio), "{ratio}");
     }
 
-    /// Note NU1: a complex `_m`'s gloss bake keeps a second float copy of mip 0 beside the chain (16 B a texel); the
-    /// roughness bakes of `rmaos` hold none.
+    /// Note PS3: a complex `_m` holds two rolling levels of its r² means beside the chain, 24 B a texel of the written
+    /// mip 1, when some level reads them: none with two levels and no bake, none for sRGB gloss. Packed roughness squares
+    /// inside the colour chain and holds none, baked or not. The type without gloss under the same profile is the zero.
     #[test]
-    fn a_gloss_baked_m_is_charged_its_alpha_chain() {
+    fn a_complex_m_is_charged_its_alpha_chain() {
+        use crate::config::{ColorContent, MipKeyword, MipLevels};
         let d = tempfile::tempdir().unwrap();
-        let with_bake = |j: &mut ResolvedJob| {
-            let before = job_bytes(j);
-            j.bake = Some(crate::bake::BakeJob {
+        let charge = |j: &ResolvedJob| {
+            let mut plain = j.clone();
+            plain.profile.subtype = Subtype::GenericData;
+            job_bytes(j) - job_bytes(&plain)
+        };
+        let job = |st, levels, bakes: bool| {
+            let mut j = png_job(d.path(), "m.png", (1024, 1024), st);
+            j.profile.mips.levels = levels;
+            j.bake = bakes.then(|| crate::bake::BakeJob {
                 normal: d.path().join("missing_n.png"),
                 normal_profile: j.profile.clone(),
                 shift: 0,
                 stamp: None,
                 fit: Some((8, 8)),
             });
-            let estimated = j.bake.as_ref().unwrap().estimated_bytes();
-            assert!(estimated > 0);
-            job_bytes(j) - before - estimated
+            j
         };
-        let mut m = png_job(d.path(), "m.png", (1024, 1024), Subtype::ComplexMaterial);
-        assert_eq!(with_bake(&mut m), 16 * 1024 * 1024);
-        let mut r = png_job(d.path(), "r.png", (1024, 1024), Subtype::Rmaos);
-        assert_eq!(with_bake(&mut r), 0);
-        // The charge is on the target size, not the source's.
-        let mut s = png_job(d.path(), "s.png", (1024, 1024), Subtype::ComplexMaterial);
-        s.profile.resize = crate::config::ResizeMode::Half;
-        s.profile.resize_floor = 1;
-        assert_eq!(with_bake(&mut s), 16 * 512 * 512);
+        let full = MipLevels::Keyword(MipKeyword::Full);
+        let m = Subtype::ComplexMaterial;
+        for (st, levels, bakes, want) in [
+            (m, full, false, 6_291_456),
+            (m, full, true, 6_291_456),
+            (m, MipLevels::Count(2), false, 0),
+            (m, MipLevels::Count(2), true, 6_291_456),
+            (m, MipLevels::Keyword(MipKeyword::None), false, 0),
+            (Subtype::Rmaos, full, false, 0),
+            (Subtype::Rmaos, full, true, 0),
+        ] {
+            let got = charge(&job(st, levels, bakes));
+            assert_eq!(got, want, "{st:?} {levels:?} bake {bakes}");
+        }
+        // The charge is on the written size, not the source's.
+        let mut half = job(m, full, false);
+        half.profile.resize = crate::config::ResizeMode::Half;
+        half.profile.resize_floor = 1;
+        assert_eq!(charge(&half), 1_572_864);
+        let mut srgb = job(m, full, false);
+        srgb.profile.color.content = ColorContent::Srgb;
+        assert_eq!(charge(&srgb), 0);
     }
 
     /// Note PP: a packed hair normal is decoded into two float images (32 B a texel), at the larger of the two sizes when

@@ -17,11 +17,35 @@ use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
 #[derive(Clone, Copy)]
 enum RefKind {
-    LinearLight { weighted: bool },
-    Stored { roughness_r: bool },
-    Vector { normalise: bool },
+    LinearLight {
+        weighted: bool,
+    },
+    /// `rough`: the channel averaged as r², never weighted by alpha, and whether it holds gloss, r = 1 - g.
+    Stored {
+        rough: Option<(usize, bool)>,
+        weighted: bool,
+    },
+    Vector {
+        normalise: bool,
+    },
     KeptNormal,
     SignedRg,
+}
+
+impl RefKind {
+    /// The kind of level `i` of `n`: the smallest gloss level keeps the plain mean (Note PS3).
+    fn at_level(self, i: usize, n: usize) -> RefKind {
+        match self {
+            RefKind::Stored {
+                rough: Some((_, true)),
+                weighted,
+            } if i > 0 && i + 1 == n => RefKind::Stored {
+                rough: None,
+                weighted,
+            },
+            kind => kind,
+        }
+    }
 }
 
 fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
@@ -29,8 +53,13 @@ fn ref_kind(prep: &Prepared, p: &Profile) -> RefKind {
         Domain::LinearLight => RefKind::LinearLight {
             weighted: prep.weighted,
         },
+        // From the kinds, not `Subtype::mip_rules`: the reference must not follow production's switch.
         Domain::Stored => RefKind::Stored {
-            roughness_r: p.subtype.squared_roughness_channel() == Some(0),
+            rough: (0..3).find_map(|c| {
+                let rule = p.subtype.channel_layout()[c]?.mip_rule();
+                (rule != MipRule::Plain).then_some((c, rule == MipRule::InverseSquaredRoughness))
+            }),
+            weighted: prep.weighted,
         },
         Domain::Normal
             if crate::mips::keeps_normal_lengths(
@@ -97,14 +126,22 @@ fn area_means(
                         p[3] *= p[3];
                     }
                     match kind {
-                        RefKind::LinearLight { weighted: true } => {
+                        RefKind::LinearLight { weighted: true }
+                        | RefKind::Stored { weighted: true, .. } => {
                             for c in 0..3 {
                                 weighted[c] += weight * p[c] * p[3];
                             }
                         }
-                        RefKind::Stored { roughness_r: true } => p[0] *= p[0],
                         RefKind::KeptNormal => radii += weight * length([p[0], p[1], p[2]]),
                         _ => {}
+                    }
+                    if let RefKind::Stored {
+                        rough: Some((c, gloss)),
+                        ..
+                    } = kind
+                    {
+                        let r = if gloss { 1. - p[c].clamp(0., 1.) } else { p[c] };
+                        p[c] = r * r;
                     }
                     for c in 0..4 {
                         sum[c] += weight * p[c];
@@ -121,7 +158,23 @@ fn area_means(
                         p[c] = weighted[c] / sum[3];
                     }
                 }
-                RefKind::Stored { roughness_r: true } => p[0] = p[0].sqrt(),
+                RefKind::Stored {
+                    rough,
+                    weighted: by_alpha,
+                } => {
+                    let squared = rough.map(|(c, gloss)| {
+                        let r = p[c].sqrt();
+                        (c, if gloss { 1. - r } else { r })
+                    });
+                    if by_alpha && sum[3] > 0. {
+                        for c in 0..3 {
+                            p[c] = weighted[c] / sum[3];
+                        }
+                    }
+                    if let Some((c, v)) = squared {
+                        p[c] = v;
+                    }
+                }
                 RefKind::KeptNormal | RefKind::Vector { normalise: true } => {
                     let len = length([p[0], p[1], p[2]]);
                     let radius = if matches!(kind, RefKind::KeptNormal) {
@@ -480,13 +533,13 @@ pub(crate) fn decode_codes(
     Ok(px)
 }
 
-/// What every level of one output is scored against, resolved once per output: the reference kind, the channels a
-/// normal-variance bake rewrites below mip 0 (the r² roughness and the glossiness channel), dropped from scoring, and
+/// What every level of one output is scored against, resolved once per output: the reference kind, the channel a
+/// normal-variance bake rewrites below mip 0 (the r² roughness or the glossiness channel), dropped from scoring, and
 /// whether a coat's alpha is self-baked (dropped too) or averages r² (Note PR7).
 #[derive(Clone, Copy)]
 struct LevelRules {
     kind: RefKind,
-    baked: [Option<usize>; 2],
+    baked: Option<usize>,
     coat_baked: bool,
     coat_roughness: bool,
 }
@@ -496,13 +549,12 @@ fn level_rules(job: &ResolvedJob, prep: &Prepared) -> LevelRules {
     let kind = ref_kind(prep, p);
     LevelRules {
         kind,
-        baked: if job.bake.is_some() {
-            [
-                matches!(kind, RefKind::Stored { roughness_r: true }).then_some(0),
-                p.subtype.channel_of(ChannelKind::Glossiness),
-            ]
-        } else {
-            [None; 2]
+        baked: match kind {
+            RefKind::Stored {
+                rough: Some((c, _)),
+                ..
+            } if job.bake.is_some() => Some(c),
+            _ => None,
         },
         coat_baked: crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some(),
         coat_roughness: crate::mips::averages_coat_roughness(p, prep.alpha_present),
@@ -518,7 +570,7 @@ fn score_level(
     rules: LevelRules,
 ) -> ScoreResult<Value> {
     let p = &job.profile;
-    let kind = rules.kind;
+    let kind = rules.kind.at_level(i, dds.levels.len());
     let (w, h, range) = &dds.levels[i];
     let r = stored_reference(
         &prep.chain[0],
@@ -534,7 +586,7 @@ fn score_level(
     let d = codes(&raw_d);
     let mut scoring = scored_channels(p, prep.alpha_present, kind);
     if i > 0 {
-        scoring.rgb.retain(|&c| !rules.baked.contains(&Some(c)));
+        scoring.rgb.retain(|&c| rules.baked != Some(c));
     }
     if i > 0 && rules.coat_baked {
         scoring.alpha = AlphaScore::None;
@@ -913,7 +965,10 @@ fn box_reference_equals_the_engine_chain_on_a_power_of_two_stored_map() {
         let r = reference_level(
             &chain[0],
             (level.width, level.height),
-            RefKind::Stored { roughness_r: true },
+            RefKind::Stored {
+                rough: Some((0, false)),
+                weighted: false,
+            },
         );
         assert_eq!(r.len(), level.px.len());
         for (a, b) in level.px.iter().flatten().zip(r.iter().flatten()) {
@@ -1597,7 +1652,11 @@ fn coverage_counts_the_threshold_by_its_compare() {
 fn odd_footprints_take_their_area_directly_from_mip_zero() {
     let mut base = Rgba32F::new(5, 1, [0.; 4]);
     base.px[2] = [1.; 4];
-    let r = reference_level(&base, (2, 1), RefKind::Stored { roughness_r: false });
+    let plain = RefKind::Stored {
+        rough: None,
+        weighted: false,
+    };
+    let r = reference_level(&base, (2, 1), plain);
     assert_eq!(r, [[0.2; 4]; 2]);
     let r = reference_level(&base, (1, 1), RefKind::SignedRg);
     assert_eq!(
@@ -2001,9 +2060,23 @@ fn rgba64(f: impl Fn(u32, u32) -> [u8; 4]) -> image::DynamicImage {
     }))
 }
 
+/// A complex `_m` with [`t4_rough`]'s roughness as gloss in G and a ramp in B; `alpha` adds a varying A.
+fn gloss_m(alpha: bool) -> image::DynamicImage {
+    let rgb = |x, y| [64, 255 - t4_rough(x, y), (x * 3) as u8];
+    if alpha {
+        rgba64(|x, y| {
+            let [r, g, b] = rgb(x, y);
+            [r, g, b, (50 + (x * 3 + y * 2) % 200) as u8]
+        })
+    } else {
+        rgb64(rgb)
+    }
+}
+
 /// The roughness-rule fixture under `in/textures/t4/`: packed roughness with and without a `_n` bake, `_rfaos`, the
-/// coat under renormalise and Keep with and without its self-bake, and two bakes (`open_*`) whose clamp of 1 limits
-/// nothing. Returns the `[files]` overrides and the cases.
+/// coat under renormalise and Keep with and without its self-bake, two bakes (`open_*`) whose clamp of 1 limits
+/// nothing, and complex `_m` gloss with the opt-in bake, beside a `_n` without it, and under blend. Returns the
+/// `[files]` overrides and the cases.
 fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
     use RoughVariance::*;
     let t4 = |n: &str| format!("textures/t4/{n}.png");
@@ -2037,6 +2110,14 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
             }),
         );
     }
+    for set in ["gm", "gp"] {
+        let diffuse = rgb64(|x, y| [(x * 4) as u8, (y * 4) as u8, 90]);
+        put_png(dir, &t4(set), diffuse);
+        let normal = rgb64(|x, y| t4_normal(x, y, 1.));
+        put_png(dir, &t4(&format!("{set}_n")), normal);
+        put_png(dir, &t4(&format!("{set}_m")), gloss_m(false));
+    }
+    put_png(dir, &t4("gb_m"), gloss_m(true));
     let sets = [
         "mix_rmaos.png.subtype=rmaos",
         "var_rmaos.png.subtype=rmaos",
@@ -2055,6 +2136,11 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         "open_rmaos.png.mips.bake_clamp=1.0",
         "open_coat.png.subtype=coat_normal",
         "open_coat.png.mips.bake_clamp=1.0",
+        "gm_m.png.subtype=complex_material",
+        "gm_n.png.mips.normal=renormalize_bake",
+        "gp_m.png.subtype=complex_material",
+        "gb_m.png.subtype=complex_material",
+        "gb_m.png.alpha.policy=blend",
     ]
     .iter()
     .map(|s| format!("file:**/t4/{s}"))
@@ -2075,20 +2161,23 @@ fn rough_project(dir: &Path) -> (Vec<String>, Vec<RoughCase>) {
         case("coat_k0", 3, Off),
         case("open_rmaos", 0, Normal("open_n")),
         case("open_coat", 3, Own),
+        case("gm_m", 1, Normal("gm_n")),
+        case("gp_m", 1, Off),
+        case("gb_m", 1, Off),
     ];
     (sets, cases)
 }
 
-/// `min(1/κ, t²)` (spec §6.2, Note PS1) for a footprint mean of unit directions of length `l`, in f64, with the 8-bit noise
-/// floor at 0.999: the reference's own copy of the bake's variance.
-fn reference_add(l: f64, t: f64) -> f64 {
+/// `min(numerator/κ, t²)` (spec §6.2, Note PS1) for a footprint mean of unit directions of length `l`, in f64, with the
+/// 8-bit noise floor at 0.999: the reference's own copy of the bake's variance.
+fn reference_add(numerator: f64, l: f64, t: f64) -> f64 {
     if l >= 0.999 {
         0.
     } else if l <= 0. {
         t * t
     } else {
         let kappa = (3. * l - l * l * l) / (1. - l * l);
-        (1. / kappa).min(t * t)
+        (numerator / kappa).min(t * t)
     }
 }
 
@@ -2117,9 +2206,10 @@ fn code_errors(got: &[f64], want: &[f64]) -> (f64, f64) {
 }
 
 /// Per-level rows of one case: its roughness channel at the float (`e`), quantised (`q`) and decoded (`d`) stages
-/// against the f64 direct-area reference (α the mean of r²), with the independently computed variance add where the
-/// case bakes; and the largest error of the other three channels at `e` and `q` against [`stored_reference`], which
-/// averages them without the roughness rule. An `Err` is a level whose rebuild is not the written one.
+/// against the f64 direct-area reference (α the mean of r², r = 1 - g for gloss), with the independently computed
+/// variance add where the case bakes; and the largest error of the other three channels at `e` and `q` against [`stored_reference`], which
+/// averages them without the roughness rule. The smallest gloss level is scored by its own rule (Notes PS1, PS3): half
+/// the constant where a bake adds, the plain mean elsewhere. An `Err` is a level whose rebuild is not the written one.
 fn rough_rows(
     job: &ResolvedJob,
     prep: &Prepared,
@@ -2140,10 +2230,21 @@ fn rough_rows(
         }
         RoughVariance::Normal(_) => normal,
     };
-    let kind = ref_kind(prep, &job.profile);
+    let whole = ref_kind(prep, &job.profile);
+    let gloss = matches!(
+        whole,
+        RefKind::Stored {
+            rough: Some((_, true)),
+            ..
+        }
+    );
     let mut rows = vec![];
     for (i, &(w, h)) in prep.dims.iter().enumerate() {
         let n = w as usize * h as usize;
+        let kind = whole.at_level(i, prep.dims.len());
+        let plain = stored_reference(base, (w, h), kind, prep.domain, false);
+        let smallest_gloss = gloss && i > 0 && i + 1 == prep.dims.len();
+        let numerator = if smallest_gloss { 0.5 } else { 1. };
         let mut reference = Vec::with_capacity(n);
         let mut add_texels = 0usize;
         let area = f64::from(bw) * f64::from(bh);
@@ -2153,7 +2254,8 @@ fn rough_rows(
                 for (cy, wy) in overlaps(y, bh, h) {
                     for (cx, wx) in overlaps(x, bw, w) {
                         let k = cy as usize * bw as usize + cx as usize;
-                        let (weight, r) = (wy * wx, f64::from(base.px[k][c]));
+                        let (weight, v) = (wy * wx, f64::from(base.px[k][c]));
+                        let r = if gloss { 1. - v.clamp(0., 1.) } else { v };
                         m2 += weight * r * r;
                         if let Some(d) = dirs {
                             for a in 0..3 {
@@ -2164,11 +2266,18 @@ fn rough_rows(
                 }
                 let m2 = m2 / area;
                 let add = match dirs {
-                    Some(_) if i > 0 => reference_add(length(dir.map(|v| v / area)), t),
+                    Some(_) if i > 0 => reference_add(numerator, length(dir.map(|v| v / area)), t),
                     _ => 0.,
                 };
                 add_texels += usize::from(add > 0.);
-                reference.push((m2 * m2 + add).min(1.).powf(0.25));
+                let r = (m2 * m2 + add).min(1.).powf(0.25);
+                reference.push(if smallest_gloss && add == 0. {
+                    plain[(y * w + x) as usize][c]
+                } else if gloss {
+                    1. - r
+                } else {
+                    r
+                });
             }
         }
         let (lw, lh, range) = &dds.levels[i];
@@ -2185,7 +2294,6 @@ fn rough_rows(
             let (rmse, max) = code_errors(v, &reference);
             json!({"rmse":rmse,"max":max,"mean":mean(v)})
         };
-        let plain = stored_reference(base, (w, h), kind, prep.domain, false);
         let others = |v: &[[f64; 4]]| {
             let of = |v: &[[f64; 4]]| -> Vec<f64> {
                 v.iter()
@@ -2204,8 +2312,8 @@ fn rough_rows(
     )
 }
 
-/// Note PR7: every roughness channel that averages α = r² (`_rmaos` and `_rfaos` R, `_cnr` A) is scored per level and
-/// stage against the α-space direct-area reference, on outputs whose same-ISA rebuild matched. With `SDC_T4_REPORT` set
+/// Notes PR7, PS3: every channel that averages α = r² (`_rmaos` and `_rfaos` R, `_cnr` A, complex `_m` G as 1 - g) is
+/// scored per level and stage against the α-space direct-area reference, on outputs whose same-ISA rebuild matched. With `SDC_T4_REPORT` set
 /// the rows are written there, for a before/after comparison.
 #[test]
 fn roughness_channels_follow_the_alpha_reference() {
@@ -2464,6 +2572,38 @@ fn gate_row(job: &ResolvedJob) -> Value {
         "complex_input":gate(input),"complex_decoded":gate(&decoded)})
 }
 
+/// Notes PS1, PS3: the contrived `_m` near CS's rules keep the decision of the plain mean, on encoder input and on decoded
+/// output, although the level above the smallest averages gloss as roughness: `rv_m` mip 1 G is 1 - √0.34 = 106 codes,
+/// not the plain 128, so the rule ran. An r² mean in the smallest level turns all four around.
+#[test]
+fn contrived_complex_m_keep_their_cs_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = contrived_m();
+    let mut sets = vec![];
+    for (name, img, extra, _) in &cases {
+        put_png(dir.path(), &format!("textures/g/{name}.png"), img.clone());
+        sets.push(format!("file:**/g/{name}.png.subtype=complex_material"));
+        sets.extend(extra.iter().map(|e| format!("file:**/g/{name}.png.{e}")));
+    }
+    let out = dir.path().join("out");
+    let plan = plan(&dir.path().join("in"), &out, &sets.join(";"));
+    let jobs = plan.jobs.clone();
+    let summary = Engine::new()
+        .unwrap()
+        .run(plan, &reporter(), &CancelToken::default())
+        .unwrap();
+    assert_eq!(summary.converted as usize, cases.len());
+    for (name, _, _, complex) in &cases {
+        let row = gate_row(named(&jobs, &format!("g/{name}.dds")));
+        assert_eq!(row["complex_input"], *complex, "{name}: {row}");
+        assert_eq!(row["complex_decoded"], *complex, "{name}: {row}");
+    }
+    let prep = prepared(named(&jobs, "g/rv_m.dds"));
+    for px in ldr(&prep.inputs[1]) {
+        assert!(px[1].abs_diff(106) <= 1, "rv_m mip 1 G {}", px[1]);
+    }
+}
+
 /// Note PS1 gate census: the smallest mip of complex `_m` outputs, all Community Shaders' complex-material decision
 /// reads, one [`gate_row`] each: the contrived maps, the pinned complex fixtures' sources, 200 generated `_m`, some of
 /// them again with a gloss bake or limited mips, two packed `_m` and four derived by an Also export. Writes them to
@@ -2522,17 +2662,9 @@ fn complex_m_gate_census() {
     for k in 0..200 {
         complex(&format!("gen{k:03}_m"), generated_m(k), &[]);
     }
-    let gloss = |x, y| [64, 255 - t4_rough(x, y), (x * 3) as u8];
-    complex("gm_m", rgb64(gloss), &[]);
-    complex("gp_m", rgb64(gloss), &[]);
-    complex(
-        "gb_m",
-        rgba64(|x, y| {
-            let [r, g, b] = gloss(x, y);
-            [r, g, b, (50 + (x * 3 + y * 2) % 200) as u8]
-        }),
-        &["alpha.policy=blend"],
-    );
+    complex("gm_m", gloss_m(false), &[]);
+    complex("gp_m", gloss_m(false), &[]);
+    complex("gb_m", gloss_m(true), &["alpha.policy=blend"]);
     for k in 0..8 {
         complex(&format!("bake{k:03}_m"), generated_m(k), &[]);
     }

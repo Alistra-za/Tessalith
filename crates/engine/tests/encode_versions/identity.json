@@ -114,14 +114,14 @@
   "cov/textures/c/max_complex.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "0e4b40971d36cc1c12545f6207d6b5de6d370ac8cf9f600df483af810bbdfe63",
+    "payload_sha256@avx2": "0655e1ca27254a74d7c8515a3d56c80b4ae2e64f84e45fb5cb9109408b9434bf",
     "subtype": "complex_material",
     "width": 64
   },
   "cov/textures/c/max_complex_data.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "7a9ed903a334a83fd34b6be2e2e2cf665c195fb01543fbab31e048e8c3af01f1",
+    "payload_sha256@avx2": "f27c1f89acbb2a64dad7e78f00d6f06a0b3e81ea7cc86235c143604ba9bf094e",
     "subtype": "complex_material",
     "width": 64
   },
@@ -352,7 +352,7 @@
   "fam/textures/f/gloss_m.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "552dae93994f92537fadddb5a3e95ba72e4e5b8d08b7a496c1daa3d278bfc420",
+    "payload_sha256@avx2": "06ade17ea367fd1e1fdd77c0e733b1dc56e565feedb318a5c54491e7ae61a5af",
     "subtype": "complex_material",
     "width": 64
   },
@@ -380,7 +380,7 @@
   "fam/textures/f/plain_m.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "7097a5afb5d020c87947d0072a442adfc9518930c6f1a5c19cf2687a3f791cbb",
+    "payload_sha256@avx2": "e522fd77f16db5b75f0e79d57fd61bd9dbe5d84e8ffa1aa66f86b74146690851",
     "subtype": "complex_material",
     "width": 64
   },
@@ -436,7 +436,7 @@
   "textures/h/complex_material.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "bb65e92d87ae32210c1caa4dce5e47f17250fe1ad861ac91f5defe8549878718",
+    "payload_sha256@avx2": "4f0e5e735b280c346b12f25efa5154c14e293bc9d07c5149aa1d2be06172fe32",
     "subtype": "complex_material",
     "width": 64
   },
@@ -723,7 +723,7 @@
   "vanilla/textures/h/complex_material.dds": {
     "format": "Bc7 { srgb: false }",
     "height": 64,
-    "payload_sha256@avx2": "bb65e92d87ae32210c1caa4dce5e47f17250fe1ad861ac91f5defe8549878718",
+    "payload_sha256@avx2": "4f0e5e735b280c346b12f25efa5154c14e293bc9d07c5149aa1d2be06172fe32",
     "subtype": "complex_material",
     "width": 64
   },

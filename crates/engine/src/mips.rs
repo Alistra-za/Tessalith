@@ -21,7 +21,9 @@
 //! level is a *finalised* copy (√ back from squared roughness, renormalised vectors, clamps). Mip 0 is the base as
 //! authored except where `base_level` normalises its vectors. Advanced Skin detail and tangent normal outputs in
 //! formats that drop Z start at unit length even under Keep. Kept XYZ base and coat normals carry mean authored
-//! length separately from the vector mean (DECISIONS R1, LA). A `_cnr`'s data alpha accumulates as r² (Note PR7).
+//! length separately from the vector mean (DECISIONS R1, LA). A `_cnr`'s data alpha accumulates as r² (Note PR7). A
+//! complex `_m`'s gloss takes its levels from an unweighted r² chain of its own (r = 1 − g), except the smallest
+//! written one, which keeps the plain chain's value (Note PS3).
 //! A `_cnr` with `mips.normal = renormalize_bake` (the default) widens its own coat roughness (alpha) from its own
 //! mean unit directions (DECISIONS R2, LA3); `mips.normal` is inert on every other sub-type here: the `_n` -> `_rmaos` bake
 //! and the opt-in `normal` -> complex `_m` gloss bake (Note CL40) arrive through [`build_chain_with`].
@@ -474,7 +476,7 @@ pub fn build_chain(work: &Work, p: &Profile) -> Vec<Rgba32F> {
 
 /// [`build_chain`] with a packed roughness's variance bake (spec §6.2): where `bake` adds variance, R is stored as
 /// `(min(α² + add, 1))^¼`, α the footprint mean of r²; every other value is bit-identical to [`build_chain`].
-/// A glossiness channel (`complex_material` G) bakes instead (Note CL40, [`bake_gloss`]); `bake` is ignored on
+/// A glossiness channel (`complex_material` G) bakes the same on r = 1 − g (Notes CL40, PS3); `bake` is ignored on
 /// anything else.
 pub fn build_chain_with(work: &Work, p: &Profile, bake: Option<&NormalVariance>) -> Vec<Rgba32F> {
     build_chain_for_output(work, p, bake, p.subtype)
@@ -536,6 +538,18 @@ pub(crate) fn averages_coat_roughness(p: &Profile, alpha_present: bool) -> bool 
     p.subtype.mip_rules()[3] == MipRule::SquaredRoughness
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data
+}
+
+/// The glossiness channel whose levels average α = (1 − g)² (Note PS3): `complex_material` G in the stored domain; an
+/// `_m` stored as sRGB is filtered in linear light, where 1 − g is no roughness. Resolved once per output.
+pub(crate) fn gloss_alpha_channel(work: &Work, p: &Profile) -> Option<usize> {
+    if work.domain != Domain::Stored {
+        return None;
+    }
+    p.subtype
+        .mip_rules()
+        .iter()
+        .position(|r| *r == MipRule::InverseSquaredRoughness)
 }
 
 fn kept_normal_chain(
@@ -627,6 +641,11 @@ pub(crate) fn build_chain_for_output(
     }
     let weighted = weighted_rgb(work, p);
     let baked = bake.and_then(|b| bake_target(work, p).map(|(c, rule)| (c, rule, b)));
+    let gloss = gloss_alpha_channel(work, p);
+    let gloss_bake = match baked {
+        Some((_, BakeRule::Gloss, b)) => Some(b),
+        _ => None,
+    };
     let filt = effective_filter(work, p);
     let ringing = anti_ringing(filt);
     let mut out = Vec::with_capacity(n as usize);
@@ -638,7 +657,7 @@ pub(crate) fn build_chain_for_output(
     // `acc` is the unnormalised accumulation level; the first step reads the base directly, so the base is not cloned
     // a second time.
     let mut acc: Option<Rgba32F> = None;
-    // The gloss bake's own chain of α = (1 − g)² (Note NU1); stays `None` without the bake.
+    // The gloss channel's own chain of α = (1 − g)², never baked.
     let mut gacc: Option<Rgba32F> = None;
     for level in 1..n as usize {
         let next = match &acc {
@@ -675,28 +694,25 @@ pub(crate) fn build_chain_for_output(
         if let Some((c, BakeRule::Roughness, b)) = baked {
             bake_roughness(&mut fin, level, b, c, |i| next.px[i][c]);
         }
-        if let Some((c, BakeRule::Gloss, b)) = baked {
+        // Community Shaders decides "complex" from the smallest written level alone, so that level keeps the plain
+        // chain's gloss and the smaller add (Notes PS1, PS3).
+        let smallest = level + 1 == n as usize;
+        if let Some(c) = gloss.filter(|_| !smallest || gloss_bake.is_some()) {
+            // Unweighted: alpha weights the colour chain by parallax height, not the gloss mean.
             let mean = match gacc.take() {
                 Some(prev) => downsample(&prev, false),
-                None => {
-                    // A float source can hold gloss outside [0, 1], so the seed clamps it per mip-0 texel.
-                    let mut seed = work.img.clone();
-                    for px in &mut seed.px {
-                        let r = 1.0 - px[c].clamp(0.0, 1.0);
-                        px[c] = r * r;
-                    }
-                    // Unweighted: alpha weights the colour chain by parallax height, not the gloss mean.
-                    downsample(&seed, false)
-                }
+                // A float source can hold gloss outside [0, 1].
+                None => downsample_read(&work.img, false, |mut k| {
+                    let r = 1.0 - k[c].clamp(0.0, 1.0);
+                    k[c] = r * r;
+                    k
+                }),
             };
             let alpha = |i: usize| mean.px[i][c];
-            // Community Shaders decides "complex" from the smallest written level alone (Note PS1).
-            if level + 1 == n as usize {
-                bake_gloss(&mut fin, c, alpha, |x, y| {
-                    b.smallest_gloss_add_at(level, x, y)
-                });
-            } else {
-                bake_gloss(&mut fin, c, alpha, |x, y| b.add_at(level, x, y));
+            match gloss_bake {
+                Some(b) if smallest => bake_smallest_gloss(&mut fin, level, b, c, alpha),
+                Some(b) => write_gloss(&mut fin, c, alpha, |x, y| b.add_at(level, x, y)),
+                None => write_gloss(&mut fin, c, alpha, |_, _| 0.0),
             }
             gacc = Some(mean);
         }
@@ -737,11 +753,9 @@ fn bake_roughness(
     }
 }
 
-/// The opt-in complex `_m` gloss bake on the glossiness channel `c` ([`BakeRule::Gloss`], DECISIONS Note CL40): where
-/// the `_n` footprint adds variance (`add(x, y)`), gloss is stored as `1 − baked_roughness(alpha(i), add)`; the rest
-/// keep the plain chain's value bit for bit. `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0
-/// texel (Note NU1).
-fn bake_gloss(
+/// Gloss channel `c` of a level that is not the smallest (Note PS3): `1 − baked_roughness(alpha(i), add(x, y))`.
+/// `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0 texel; `add` is 0 without a bake.
+fn write_gloss(
     level: &mut Rgba32F,
     c: usize,
     alpha: impl Fn(usize) -> f32,
@@ -749,7 +763,22 @@ fn bake_gloss(
 ) {
     let w = level.width;
     for (i, px) in level.px.iter_mut().enumerate() {
-        let add = add(i as u32 % w, i as u32 / w);
+        px[c] = 1.0 - baked_roughness(alpha(i), add(i as u32 % w, i as u32 / w));
+    }
+}
+
+/// The opt-in gloss bake ([`BakeRule::Gloss`], Note CL40) of the smallest written level: `alpha` as in
+/// [`write_gloss`], and a texel whose `_n` footprint adds no variance keeps the plain chain's value bit for bit.
+fn bake_smallest_gloss(
+    level: &mut Rgba32F,
+    index: usize,
+    b: &NormalVariance,
+    c: usize,
+    alpha: impl Fn(usize) -> f32,
+) {
+    let w = level.width;
+    for (i, px) in level.px.iter_mut().enumerate() {
+        let add = b.smallest_gloss_add_at(index, i as u32 % w, i as u32 / w);
         if add > 0.0 {
             px[c] = 1.0 - baked_roughness(alpha(i), add);
         }
@@ -1380,8 +1409,9 @@ pub(crate) mod tests {
         );
     }
 
-    /// Note PR7: R of `rmaos` and `skin_rfaos` and `coat_normal` data A average α = r²; every other channel keeps a plain
-    /// mean, `complex_material` G included. 0.2 and 0.4 average to 0.3 plainly and to 0.3162 in α space.
+    /// Notes PR7, PS3: R of `rmaos` and `skin_rfaos`, `coat_normal` data A and `complex_material` G (r = 1 - g) average
+    /// α = r²; every other channel keeps a plain mean. 0.2 and 0.4 average to 0.3 plainly and to 0.3162 in α space, as
+    /// gloss to 0.2929. Mip 1 is not the smallest level, which gloss leaves plain.
     #[test]
     fn only_roughness_channels_are_averaged_in_alpha_space() {
         let mut checked = vec![];
@@ -1390,7 +1420,7 @@ pub(crate) mod tests {
             p.mips.filter = MipFilter::Box;
             p.resize = crate::config::ResizeMode::None;
             p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
-            let mut img = Rgba32F::new(2, 1, [0.2; 4]);
+            let mut img = Rgba32F::new(4, 1, [0.2; 4]);
             img.px[1] = [0.4; 4];
             let w = preprocess(img, &p);
             let channels: &[usize] = match w.domain {
@@ -1409,6 +1439,7 @@ pub(crate) mod tests {
                     (Subtype::Rmaos | Subtype::SkinRfaos, 0) | (Subtype::CoatNormal, 3) => {
                         rms(a, b)
                     }
+                    (Subtype::ComplexMaterial, 1) => 1.0 - rms(1.0 - a, 1.0 - b),
                     _ => (a + b) / 2.0,
                 };
                 let got = c[1].px[0][ch];
@@ -2367,9 +2398,9 @@ pub(crate) mod tests {
     #[test]
     fn complex_material_gloss_bake_ignores_the_alpha_weighting() {
         use crate::bake::LengthPyramid;
-        let mut normals = Rgba32F::new(4, 4, [0.0; 4]);
-        for y in 0..4 {
-            for x in 0..4 {
+        let mut normals = Rgba32F::new(8, 8, [0.0; 4]);
+        for y in 0..8 {
+            for x in 0..8 {
                 let nx = if (x + y) % 2 == 0 { 0.8f32 } else { -0.8 };
                 *normals.at_mut(x, y) = [nx * 0.5 + 0.5, 0.5, 0.6 * 0.5 + 0.5, 1.0];
             }
@@ -2381,11 +2412,14 @@ pub(crate) mod tests {
         }
         let mut p = profile(Subtype::ComplexMaterial);
         p.alpha.policy = AlphaPolicy::Blend;
-        let mut img = Rgba32F::new(2, 2, [0.25, 1.0, 0.5, 0.75]);
-        *img.at_mut(0, 0) = [0.25, 0.0, 0.5, 0.25];
+        // 4x4, so that mip 1 is not the smallest level.
+        let mut img = Rgba32F::new(4, 4, [0.25, 1.0, 0.5, 0.75]);
+        for (x, y) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+            *img.at_mut(x, y) = [0.25, 0.0, 0.5, 0.25];
+        }
         let wk = work(img, Domain::Stored, true);
         assert!(weighted_rgb(&wk, &p));
-        let nv = NormalVariance::new(LengthPyramid::build(&written), (2, 2), 0.25).unwrap();
+        let nv = NormalVariance::new(LengthPyramid::build(&written), (4, 4), 0.25).unwrap();
         assert_eq!(nv.shift(), 1);
         assert!(
             (nv.add_at(1, 0, 0) - 0.0625).abs() < 1e-9,
@@ -2401,7 +2435,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Without variance anywhere the baked chain is the plain chain, bit for bit (the alpha chain is never read).
+    /// Without variance anywhere the baked chain is the unbaked chain, bit for bit.
     #[test]
     fn complex_material_gloss_without_variance_is_the_plain_chain() {
         use crate::bake::LengthPyramid;
@@ -2420,8 +2454,9 @@ pub(crate) mod tests {
     }
 
     /// Note NU1: with a `_n` twice the `_m`'s size (shift 1), every level's G from mip 1 on (mip 0 stays as authored,
-    /// Note HD1) is `1 − (ᾱ² + add)^¼` where add > 0, ᾱ the f64 mean of (1 − clamp(g, 0, 1))² over the level's mip-0
-    /// footprint; the add restated in f64 from the written `_n`'s footprint (the `_m` level + 1). R, B and A are untouched.
+    /// Note HD1) is `1 − (ᾱ² + add)^¼`, ᾱ the f64 mean of (1 − clamp(g, 0, 1))² over the level's mip-0 footprint; the
+    /// add restated in f64 from the written `_n`'s footprint (the `_m` level + 1). Where it is 0 the smallest level keeps
+    /// the unbaked chain's value and the others give `1 − √ᾱ` (Note PS3). R, B and A are untouched.
     #[test]
     fn complex_material_gloss_bakes_the_mean_alpha_with_a_larger_normal() {
         use crate::bake::LengthPyramid;
@@ -2467,7 +2502,7 @@ pub(crate) mod tests {
                     let (a, b) = (u.at(x, y), v.at(x, y));
                     assert_eq!((a[0], a[2], a[3]), (b[0], b[2], b[3]));
                     let add = add_ref(level as u32, x, y);
-                    let want = if add > 0.0 {
+                    let want = if add > 0.0 || (1..3).contains(&level) {
                         let f = 1u32 << level;
                         let mut mean = 0.0f64;
                         for j in 0..f {
@@ -2708,6 +2743,120 @@ pub(crate) mod tests {
             }
         }
         assert!(adds.iter().all(|&n| n > 0), "{adds:?}");
+    }
+
+    /// Note PS3: a complex `_m`'s gloss averages (1 - g)² in every level but the smallest written one, which keeps the
+    /// plain mean, also under a level count. Hand values for G 0.2, 0.6, 0.6, 0.6. Catches the r² rule in the last level
+    /// (0.470850), an exemption keyed on the 1x1 level (0.367544 with two levels) and a mean of finished levels (0.483772).
+    #[test]
+    fn gloss_averages_alpha_in_every_level_but_the_smallest() {
+        let mut img = Rgba32F::new(4, 1, [0.25, 0.6, 0.5, 1.0]);
+        img.px[0][1] = 0.2;
+        let wk = work(img, Domain::Stored, false);
+        let mut p = profile(Subtype::ComplexMaterial);
+        for (levels, want) in [
+            (
+                MipLevels::Keyword(MipKeyword::Full),
+                &[0.2f32, 0.367_544, 0.5][..],
+            ),
+            (MipLevels::Count(2), &[0.2, 0.4]),
+            (MipLevels::Keyword(MipKeyword::None), &[0.2]),
+        ] {
+            p.mips.levels = levels;
+            let c = build_chain(&wk, &p);
+            assert_eq!(c.len(), want.len(), "{levels:?}");
+            for (level, want) in want.iter().enumerate() {
+                let got = c[level].px[0][1];
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{levels:?} mip {level}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    /// Note PS3: beside a type without a gloss channel under the same profile, a complex `_m` differs in G alone and
+    /// never in the smallest written level, bit for bit, on even, long, odd and limited chains, with weighted colour too.
+    /// Catches gloss reached through the colour chain (it turns the alpha weights off) and any other last level.
+    #[test]
+    fn the_smallest_gloss_level_is_the_plain_chain_bit_for_bit() {
+        let full = MipLevels::Keyword(MipKeyword::Full);
+        for (w, h, levels) in [
+            (16, 16, full),
+            (16, 4, full),
+            (11, 5, full),
+            (16, 8, MipLevels::Count(3)),
+        ] {
+            for policy in [AlphaPolicy::Data, AlphaPolicy::Blend] {
+                let mut p = profile(Subtype::ComplexMaterial);
+                p.mips.filter = MipFilter::Box;
+                p.mips.levels = levels;
+                p.alpha.policy = policy;
+                let wk = work(rnd_image(w, h, w * 31 + h), Domain::Stored, true);
+                assert_eq!(weighted_rgb(&wk, &p), policy == AlphaPolicy::Blend);
+                let got = build_chain(&wk, &p);
+                p.subtype = Subtype::GenericData;
+                let plain = build_chain(&wk, &p);
+                assert_eq!(got.len(), plain.len());
+                let last = got.len() - 1;
+                for (level, (a, b)) in got.iter().zip(&plain).enumerate() {
+                    let same = |c: usize| {
+                        a.px.iter()
+                            .zip(&b.px)
+                            .all(|(a, b)| a[c].to_bits() == b[c].to_bits())
+                    };
+                    let tag = format!("{w}x{h} {policy:?} mip {level}");
+                    assert!(same(0) && same(2) && same(3), "{tag}: R, B or A moved");
+                    assert_eq!(same(1), level == 0 || level == last, "{tag}: G");
+                }
+            }
+        }
+    }
+
+    /// Note PS3: a blend `_m` weights R and B by alpha, never its gloss mean: G 0, 0.9, 0.9, 0.9 with A 0.25 and 0.75
+    /// gives 1 - √((1 + 3 x 0.01) / 4), not the weighted 0.6699.
+    #[test]
+    fn a_blend_complex_m_averages_gloss_unweighted() {
+        let mut p = profile(Subtype::ComplexMaterial);
+        p.alpha.policy = AlphaPolicy::Blend;
+        let mut img = Rgba32F::new(4, 4, [0.6, 0.9, 0.2, 0.75]);
+        *img.at_mut(0, 0) = [0.1, 0.0, 0.8, 0.25];
+        let wk = work(img, Domain::Stored, true);
+        assert!(weighted_rgb(&wk, &p));
+        let got = build_chain(&wk, &p)[1].px[0];
+        assert!((got[1] - 0.492_556).abs() < 1e-5, "{}", got[1]);
+        assert!((got[0] - 0.55).abs() < 1e-6, "weighted R {}", got[0]);
+    }
+
+    /// Note PS3: a constant gloss goes through 1 - √((1 - g)²) and keeps its code, for all 256.
+    #[test]
+    fn uniform_gloss_keeps_every_code() {
+        let p = profile(Subtype::ComplexMaterial);
+        for k in 0..=255u8 {
+            let img = Rgba32F::new(8, 8, [0.25, f32::from(k) / 255.0, 0.5, 1.0]);
+            for (level, l) in build_chain(&work(img, Domain::Stored, false), &p)
+                .iter()
+                .enumerate()
+            {
+                for px in &l.px {
+                    assert_eq!(crate::quantize::unorm8(px[1]), k, "mip {level}: {}", px[1]);
+                }
+            }
+        }
+    }
+
+    /// Note PS3: G of an `_m` stored as sRGB is filtered in linear light, where 1 - g is no roughness, so it keeps the
+    /// plain mean. Catches the rule keyed on the sub-type alone.
+    #[test]
+    fn an_srgb_complex_m_keeps_the_plain_mean() {
+        let mut p = profile(Subtype::ComplexMaterial);
+        p.mips.filter = MipFilter::Box;
+        p.color.content = ColorContent::Srgb;
+        let wk = preprocess(rnd_image(16, 16, 7), &p);
+        assert_eq!(wk.domain, Domain::LinearLight);
+        let got = build_chain(&wk, &p);
+        p.subtype = Subtype::GenericData;
+        assert_eq!(got, build_chain(&wk, &p));
     }
 
     /// Pin of existing behaviour (Note LX4, the keyless guard): every non-box level's RGB is the frozen resample of

@@ -1082,7 +1082,7 @@ fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
         "rmaos mip 1 roughness unbaked"
     );
     // The gloss bake lowers G on the bumpy half and leaves the flat half bit for bit; without the opt-in the `_m`
-    // has no bake and its mip 1 G is the box mean.
+    // has no bake and its mip 1 G is 1 - √(mean (1 - g)²) (Note PS3).
     let j = job(&on, "gloss_m");
     assert!(j.bake.as_ref().unwrap().normal.ends_with("gloss_n.png"));
     let (baked, plain) = (chain(&j), chain(&job(&off, "gloss_m")));
@@ -1103,12 +1103,12 @@ fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
     assert!(j.bake.is_none());
     let c = chain(&j);
     let src = complex_m().to_rgb8();
-    let g = |x: u32, y: u32| f32::from(src.get_pixel(x, y)[1]) / 255.0;
-    // A footprint across the G wrap (206, 61, 209, 64): its box mean is 135 codes, an RMS of roughness about 115.
-    let mean = (g(28, 2) + g(29, 2) + g(28, 3) + g(29, 3)) / 4.0;
+    let r2 = |x: u32, y: u32| (1.0 - f64::from(src.get_pixel(x, y)[1]) / 255.0).powi(2);
+    // A footprint across the G wrap (206, 61, 209, 64): its box mean is 135 codes, its r² mean about 115.
+    let want = 1.0 - ((r2(28, 2) + r2(29, 2) + r2(28, 3) + r2(29, 3)) / 4.0).sqrt();
     assert!(
-        (c[1].at(14, 1)[1] - mean).abs() < 1e-4,
-        "plain gloss mip 1 {} vs box mean {mean}",
+        (f64::from(c[1].at(14, 1)[1]) - want).abs() < 1e-4,
+        "plain gloss mip 1 {} vs the r² mean {want}",
         c[1].at(14, 1)[1]
     );
 }

@@ -20,7 +20,7 @@
     "subtype": "complex_grass"
   },
   "textures/h/complex_material.dds": {
-    "sha256": "83f1bb5165d240a3a75bfe1168b30cea612c04d0586e11a671cabe69cf0bdfce",
+    "sha256": "521b4b95a7b3457b64589df8980011c5918a302d6227f3964758cb1cc0009bfe",
     "subtype": "complex_material"
   },
   "textures/h/cubemap.dds": {
@@ -184,7 +184,7 @@
     "subtype": "complex_grass"
   },
   "vanilla/textures/h/complex_material.dds": {
-    "sha256": "80a7942dc14733cacc5c7ef59e8b9b862c313ab824c221858025bf809cfc10ad",
+    "sha256": "58b99a57d1bb643c796eced7e8f624e8754404201401fd0b3e5e2f7dbdb85add",
     "subtype": "complex_material"
   },
   "vanilla/textures/h/cubemap.dds": {

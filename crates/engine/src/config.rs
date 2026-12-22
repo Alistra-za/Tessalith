@@ -201,8 +201,7 @@ impl ChannelKind {
         matches!(self, ChannelKind::Metallic)
     }
 
-    /// The kind's own rule; [`Subtype::mip_rules`] holds the output that does not follow it. A vector's channels are
-    /// filtered together by its family's domain, so `Plain` on a vector component means "no scalar rule".
+    /// How this kind's lower mips average it. A vector's channels are filtered together by its family's domain, so `Plain` on a vector component means "no scalar rule".
     pub const fn mip_rule(self) -> MipRule {
         match self {
             ChannelKind::Roughness => MipRule::SquaredRoughness,
@@ -891,14 +890,11 @@ impl Subtype {
         }
     }
 
-    /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`], except
-    /// `complex_material` G, which keeps a plain mean (Notes PR7, NU1).
+    /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`]. `complex_material` G takes
+    /// it in every level but the smallest written one, in the stored domain (`mips::gloss_alpha_channel`, Note PS3).
     pub const fn mip_rules(self) -> [MipRule; 4] {
         let layout = self.channel_layout();
         let mut rules = [MipRule::Plain; 4];
-        if matches!(self, Self::ComplexMaterial) {
-            return rules;
-        }
         let mut c = 0;
         while c < 4 {
             if let Some(k) = layout[c] {
@@ -910,7 +906,8 @@ impl Subtype {
     }
 
     /// The channel mips and resize both filter in r² space: R of `rmaos` and `skin_rfaos`. A `coat_normal`'s mips
-    /// average r² too (`mips::averages_coat_roughness`), but its resize averages alpha plainly (Note PR7).
+    /// average r² too (`mips::averages_coat_roughness`), as do a complex `_m`'s for G (`mips::gloss_alpha_channel`), but
+    /// their resize averages the stored value (Notes PR7, PS3).
     pub const fn squared_roughness_channel(self) -> Option<usize> {
         if self.packs_roughness() {
             Some(0)
@@ -1737,6 +1734,7 @@ mod tests {
                 (Subtype::Rmaos | Subtype::SkinRfaos, 0) | (Subtype::CoatNormal, 3) => {
                     MipRule::SquaredRoughness
                 }
+                (Subtype::ComplexMaterial, 1) => MipRule::InverseSquaredRoughness,
                 _ => MipRule::Plain,
             });
             assert_eq!(st.mip_rules(), want, "{st:?}");
