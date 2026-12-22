@@ -335,7 +335,7 @@ fn convert_prints_the_info_lines_of_unused_entries() {
     let args = ["convert", "in", "--recursive", "--dry-run", "-o", "out"];
     let o = run_in(
         d.path(),
-        &[&args[..], &["--set", "set:nope.shader=pbr"]].concat(),
+        &[&args[..], &["--verbose", "--set", "set:nope.shader=pbr"]].concat(),
     );
     let e = text(&o.stderr);
     for want in [
@@ -562,7 +562,7 @@ fn also_export_names_a_key_only_when_no_folder_has_it() {
 fn also_export_is_silent_about_what_it_cannot_know() {
     // The `_m` is refused, but its name is known: the misspelled entries are still reported.
     let d = tempfile::tempdir().unwrap();
-    let o = also_cm(d.path(), 16).output().unwrap();
+    let o = also_cm(d.path(), 16).arg("--verbose").output().unwrap();
     let e = text(&o.stderr);
     assert!(
         e.contains("PACK-SIZE-MISMATCH sources of iron_m.dds"),

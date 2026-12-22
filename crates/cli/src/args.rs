@@ -280,7 +280,7 @@ pub struct BatchArgs {
     #[arg(long)]
     pub config: Option<PathBuf>,
     /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
-    /// picks a set's shader (ids as `inspect` prints them after `set`).
+    /// picks a set's shader (an id is the set's path below the input folder, such as textures/armor/iron).
     ///
     /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
     /// `--set encoder.bc1_search=default` (fast, default),
@@ -296,9 +296,13 @@ pub struct BatchArgs {
     pub allow: Vec<String>,
     #[arg(long)]
     pub recursive: bool,
-    /// Write JSON Lines events to stdout (human output stays on stderr).
+    /// Write every event to stdout as JSON Lines: about 4 KB per file, meant for scripts. Read stderr too: it has
+    /// convert's summary, and says when a --set glob or a [files] pattern matches nothing.
     #[arg(long)]
     pub json: bool,
+    /// Print a line per file, and all details, instead of the summary.
+    #[arg(long)]
+    pub verbose: bool,
 }
 
 #[derive(Args)]

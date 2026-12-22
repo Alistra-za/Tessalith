@@ -764,6 +764,7 @@ fn unscoped_kaiser_prints_a_colour_only_line() {
     fx.rgb("wall.png");
     fx.normal("wall_n.png");
     let o = fx.convert(&[
+        "--verbose",
         "--set",
         "mips.filter=kaiser",
         "--set",
@@ -792,7 +793,7 @@ fn a_dropped_inherited_format_prints_one_info_line() {
     fx.project_config(&format!(
         "{ALSO_ALL}\n[files.\"textures/pbr/arm/steel_n.png\"]\nformat = \"bc5\"\n"
     ));
-    let o = fx.convert(&HI);
+    let o = fx.convert(&[HI[0], HI[1], "--verbose"]);
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
     let err = text(&o.stderr);
     let lines: Vec<&str> = err
@@ -817,6 +818,7 @@ fn an_ignored_key_prints_one_info_line() {
         .args(["convert", "--recursive", "--set", "subtype=diffuse", "-o"])
         .arg(fx.p("out"))
         .arg(fx.p("in"))
+        .arg("--verbose")
         .output()
         .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stderr));
@@ -844,6 +846,7 @@ fn rdo_on_a_perceptual_albedo_prints_one_info_line() {
     fx.rgb("floor.png");
     let run = |extra: &[&str]| {
         let mut args = vec![
+            "--verbose",
             "--set",
             "subtype=diffuse",
             "--set",
@@ -952,6 +955,7 @@ fn hdr_kaiser_above_one_prints_a_range_line() {
     .save(fx.p("in/textures/a/lamp.hdr"))
     .unwrap();
     let o = fx.convert(&[
+        "--verbose",
         "--set",
         "subtype=glow",
         "--set",
@@ -1613,6 +1617,7 @@ impl Fx {
             .args([
                 "convert",
                 "--json",
+                "--verbose",
                 "--recursive",
                 "--set",
                 "subtype=diffuse",
@@ -3125,7 +3130,7 @@ fn forced_bc3_with_remove_prints_one_storage_info() {
     ];
     let human = fx
         .sdc()
-        .args(["convert", "--recursive"])
+        .args(["convert", "--recursive", "--verbose"])
         .args(settings)
         .arg("-o")
         .arg(fx.p("human"))

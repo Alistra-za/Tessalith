@@ -205,6 +205,7 @@ fn json_mode_puts_only_json_lines_on_stdout() {
         .args([
             "convert",
             "--json",
+            "--verbose",
             "--recursive",
             "--accept-suggestions",
             "high",

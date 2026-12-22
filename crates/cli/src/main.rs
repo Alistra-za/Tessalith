@@ -9,6 +9,14 @@ macro_rules! err {
     }};
 }
 
+/// [`err!`] without the newline.
+macro_rules! err_raw {
+    ($($t:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stderr().lock(), $($t)*);
+    }};
+}
+
 /// `println!` to stdout that ignores write errors: a reader that closes the pipe early (`| head -n1`) is not a
 /// crash (audit REPORT #1, Note BC).
 macro_rules! out {
@@ -34,30 +42,28 @@ mod errors;
 mod human;
 mod not_written;
 mod pack;
+mod summary;
 mod uv;
 mod verbs;
 
 use args::*;
 use clap::Parser;
 use engine::also::{run_also, AlsoSpec};
-use engine::api::{CancelToken, Engine, EngineError, EvScope, OverwriteScope};
+use engine::api::{BatchSummary, CancelToken, Engine, EngineError, EvScope, OverwriteScope};
 use engine::events::{new_batch_id, EventSink, JsonLinesSink, Reporter};
 use engine::session::AnalysisCache;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use summary::{capped, Outcome, Summary, LIST_MAX};
 
-/// Human output on stderr, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
-fn tee_sink(json: bool, validated: bool) -> Arc<dyn EventSink> {
-    let mut sinks: Vec<Arc<dyn EventSink>> =
-        vec![Arc::new(human::HumanSink::new().validating(validated))];
+/// `text`, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
+fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
+    let mut sinks = vec![text];
     if json {
         sinks.push(Arc::new(JsonLinesSink::new(std::io::stdout())));
     }
     Arc::new(human::TeeSink(sinks))
-}
-
-fn reporter(json: bool, validated: bool) -> Reporter {
-    Reporter::new(tee_sink(json, validated), new_batch_id())
 }
 
 /// `SDC_PROFILE`'s folder: `None` when unset or empty; a missing folder is created. A path that is not a folder, or
@@ -124,6 +130,31 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         );
     }
     let engine = Engine::new()?;
+    let summary =
+        (!a.batch.verbose).then(|| Arc::new(Summary::new(&a.batch.inputs, a.batch.recursive)));
+    let sink = tee_sink(
+        a.batch.json,
+        match &summary {
+            Some(s) => s.clone(),
+            None => Arc::new(human::HumanSink::new().validating(a.validate)),
+        },
+    );
+    // The text that ends the run.
+    let finish = |sum: &BatchSummary, roots: &[PathBuf]| match &summary {
+        Some(s) => {
+            let end = Outcome {
+                sum: Some(sum),
+                unmade: &sum.unmade,
+                out: &out,
+                roots,
+                dry_run: a.dry_run,
+                validated: a.validate,
+            };
+            let kept = not_written::section(&sum.not_written, hint, LIST_MAX);
+            err_raw!("{}{kept}", s.render(&end));
+        }
+        None => not_written::print(&sum.not_written, hint),
+    };
     // Track A (Note CN): `[export] also` in the project `sdc.toml` writes the three folders under `-o`. A bad
     // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `export_config` does not.
     let cfg = engine.export_config(&req)?;
@@ -131,17 +162,18 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         let spec = AlsoSpec {
             cfg,
             // The export folder itself, not the request's output root below it (Note HQ1).
-            location: out,
+            location: out.clone(),
             // The CLI reads no scan (TA13, TA18), so no env `_m` is written.
             scanned: false,
         };
+        let mut folder_req = req.clone();
         // `run_also` returns Ok even when the PBR phase failed (CN56), so the exit code is the summary's.
         let sum = run_also(
             &engine,
             &AnalysisCache::default(),
             req,
             &spec,
-            tee_sink(a.batch.json, a.validate),
+            sink,
             &cancel,
         );
         if let Some((dir, rec)) = &profile {
@@ -149,20 +181,32 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         }
         let sum = sum?;
         // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and the sets left out.
-        for n in &sum.notes {
+        let notes = sum.notes.iter().cloned();
+        let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
+        let lines: Vec<String> = if a.batch.verbose {
+            notes.chain(sets).collect()
+        } else {
+            [capped(notes), capped(sets)].concat()
+        };
+        for n in &lines {
             err!("{n}");
-        }
-        for n in &sum.sets {
-            err!("{}: {}", n.id, n.why);
         }
         for n in &sum.helper_lines {
             err!("{n}");
         }
+        let roots = sum.folders.clone().map(|folder| {
+            folder_req.set_export(folder);
+            folder_req.output_root.clone()
+        });
+        let mut all = sum.combined();
+        // What a folder that an engine error stopped did not make is in no phase's summary.
+        all.unmade.extend(sum.unmade.iter().cloned());
         // After the last phase: the list is final (spec C7).
-        not_written::print(&sum.combined().not_written, hint);
+        finish(&all, &roots);
         return Ok(sum.exit_code());
     }
-    let rep = reporter(a.batch.json, a.validate);
+    let rep = Reporter::new(sink, new_batch_id());
+    let root = req.output_root.clone();
     let result = engine.plan(req, &rep, &cancel).and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
@@ -178,9 +222,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     if let Some((dir, rec)) = &profile {
         rec.write_and_note(dir, &rep.batch, true);
     }
-    let summary = result?;
-    not_written::print(&summary.not_written, hint);
-    Ok(summary.exit_code())
+    let sum = result?;
+    finish(&sum, &[root]);
+    Ok(sum.exit_code())
 }
 
 fn run(cli: Cli) -> Result<i32, EngineError> {

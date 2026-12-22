@@ -1073,6 +1073,17 @@ function Invoke-SelfTest {
     Case 'prune: the reference and the other refused attempts still hold every .dds' {
         ((& $ddsLeft 'ref') -eq 2) -and ((& $ddsLeft 'att-keep') -eq 2) -and ((& $ddsLeft 'att-diff') -eq 2) -and ((& $ddsLeft 'att-extra') -eq 3)
     }
+    Case 'a dry attempt runs nothing, not even the exe''s --help' {
+        $dr = Join-Path $t 'dry-exe'; New-NewDir $dr
+        $marker = Join-Path $dr 'ran.txt'
+        $cmd = Join-Path $dr 'sdc.cmd'
+        Write-NewFile $cmd "@echo --verbose> `"$marker`"`r`n@echo --verbose`r`n"
+        $said = @(Invoke-Attempt @{ Exe = $cmd; Corpus = $dr; Label = 'dry'; Cohort = 'warmup'; Build = 'release'; RunRoot = $dr; Set = @(); CopyFrom = $null; StaleEdge = 'wrap'; Samply = $null; Calibrate = $true; Validate = $false; ExpectedBytes = 1 } $true 6>&1)
+        $quiet = -not (Test-Path -LiteralPath $marker)
+        # the marker works: a real attempt's question would leave it
+        $help = & $cmd convert --help | Out-String
+        $quiet -and (Test-Path -LiteralPath $marker) -and $help.Contains('--verbose') -and (($said -join "`n").Contains('(+ --verbose when the exe has it)'))
+    }
     Case 'a pruned warm-fresh is refused as a -CopyFrom source' { (Get-CopyFromProblem $pr 'att' $corpus $sha) -like '*pruned*' }
     Case 'the free-space figure of a pruned attempt adds back the pruned bytes' {
         $fr = Join-Path $t 'prune-figure'; New-NewDir $fr
@@ -1346,7 +1357,7 @@ function Get-ExpectedExitProblem([int]$exitCode, $done) {
     $null
 }
 
-# A real attempt's human log (stderr: the command has no --json): the done lines (the human form of batch_done),
+# A real attempt's human log (stderr: the command has --verbose where the exe knows it, and no --json): the done lines (the human form of batch_done),
 # the skip lines (relative input paths) and the FAIL lines. Up-to-date and kept outputs log a skip line with no
 # code ("up to date...", "kept: ..."); they are written outputs, not skips, and are left out. A raw map packed
 # into a recipe logs no line at all. A done line that does not parse is a problem, never a pass.
@@ -1965,6 +1976,8 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
     $vp = Get-ValidateProblem ([bool]$A.Validate) $cohort $A.CopyFrom
     if ($vp) { $problems += $vp }
     $extra = Get-ExtraArgs $cohort $A.StaleEdge ([bool]$A.Validate)
+    # ConvertFrom-HumanLog reads the line per file, which an exe without the flag always prints
+    if (-not $dry -and ((& $A.Exe convert --help | Out-String) -cmatch '--verbose')) { $extra += '--verbose' }
     $name = Get-AttemptName $A.Label $cohort (Get-NextK $A.RunRoot $A.Label $cohort)
     $attempt = Join-Path $A.RunRoot $name
     $out = Join-Path $attempt 'out'
@@ -1981,7 +1994,7 @@ function Invoke-Attempt([hashtable]$A, [bool]$dry) {
         Say "attempt folder: $attempt"
         Say "out folder:     $out"
         Say "APPDATA:        $(Join-Path $attempt 'appdata')   SDC_PROFILE: $(if ($useProfile) { $profileDir } else { '(unset)' })"
-        Say "command:        $exeToRun $($fullArgs -join ' ')"
+        Say "command:        $exeToRun $($fullArgs -join ' ') (+ --verbose when the exe has it)"
         if ($copies) { Say "copy:           robocopy <$($A.RunRoot)\$($A.CopyFrom)\out> $out /E /COPY:DAT /DCOPY:T" }
         $q = Test-Quiet $A.RunRoot $needed
         Say ('quiet check: {0}; CPU {1} %; free {2:N1} GB, needed {3:N1} GB{4}' -f $(if ($q.Ok) { 'PASS' } else { 'FAIL' }), $q.CpuAvgPct, ($q.FreeBytes / 1GB), ($q.NeededBytes / 1GB), $(if ($q.Reasons) { '; ' + ($q.Reasons -join '; ') } else { '' }))

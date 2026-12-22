@@ -175,6 +175,7 @@ fn partial_outranks_validation_failed_and_fatal_outranks_partial() {
     let o = sdc()
         .args([
             "convert",
+            "--verbose",
             "--recursive",
             "--set",
             "file:**/a.png.subtype=diffuse",
@@ -414,7 +415,9 @@ fn non_ascii_paths_round_trip() {
         );
     }
     // The record lookup finds them again: nothing is converted twice.
-    let o = convert(&d.path().join("in"), &out, &[]).output().unwrap();
+    let o = convert(&d.path().join("in"), &out, &["--verbose"])
+        .output()
+        .unwrap();
     assert_eq!(code(&o), 0, "{}", stderr(&o));
     let done = batch_done(&o);
     assert_eq!(

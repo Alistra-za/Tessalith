@@ -1,0 +1,856 @@
+//! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
+//! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
+use crate::human::{done_line, shown, skip_line};
+use engine::api::{BatchSummary, CHECKED_IN_PLACE_FAILED};
+use engine::codes::{Code, Severity, Warning};
+use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
+use engine::policy::JobStatus;
+use engine::sets::set_id;
+use engine::unmade::{Unmade, Why};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// The most files one list shows.
+pub const LIST_MAX: usize = 20;
+/// The most names one problem shows.
+const EXAMPLES: usize = 3;
+
+/// How a run ended.
+pub struct Outcome<'a> {
+    /// `None`: an engine error stopped the run, so there is no totals line.
+    pub sum: Option<&'a BatchSummary>,
+    pub unmade: &'a [Unmade],
+    /// `-o`: outputs are shown below it.
+    pub out: &'a Path,
+    /// The request's `output_root`, one per Also folder: set ids are cut below it.
+    pub roots: &'a [PathBuf],
+    pub dry_run: bool,
+    pub validated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Label {
+    File,
+    Set,
+    /// The problem names neither: its message stands in.
+    Message,
+}
+
+struct Example {
+    label: Label,
+    /// Whole, as the event has it.
+    name: String,
+    message: Option<String>,
+}
+
+#[derive(Default)]
+struct Problem {
+    count: usize,
+    examples: Vec<Example>,
+}
+
+#[derive(Default)]
+struct Counts {
+    /// The first batch and its files. An Also export's later folders are batches of their own, over the same sets.
+    batch: Option<(String, usize)>,
+    shaders: BTreeMap<&'static str, usize>,
+    problems: BTreeMap<(Severity, Code), Problem>,
+    ready: usize,
+    /// Input and job key of each output whose validation failed.
+    invalid: Vec<(String, String)>,
+}
+
+impl Counts {
+    fn problem(&mut self, ev: &EngineEvent, w: &Warning) {
+        let p = self.problems.entry((w.severity, w.code)).or_default();
+        p.count += 1;
+        if p.examples.len() == EXAMPLES {
+            return;
+        }
+        let named = |s: &'_ Option<String>| s.as_deref().is_some_and(|s| !s.is_empty());
+        let (label, name) = if named(&ev.path) {
+            (Label::File, ev.path.as_deref().unwrap_or_default())
+        } else if named(&ev.set) {
+            (Label::Set, ev.set.as_deref().unwrap_or_default())
+        } else {
+            (Label::Message, w.message.as_str())
+        };
+        if (p.examples.iter()).any(|e| e.label == label && e.name == name) {
+            return;
+        }
+        let says =
+            label != Label::Message && (p.examples.is_empty() || w.severity == Severity::Error);
+        p.examples.push(Example {
+            label,
+            name: name.to_string(),
+            message: says.then(|| w.message.clone()),
+        });
+    }
+
+    fn invalid(&mut self, ev: &EngineEvent) {
+        self.invalid.push((
+            ev.path.clone().unwrap_or_default(),
+            ev.job.clone().unwrap_or_default(),
+        ));
+    }
+}
+
+pub struct Summary {
+    inputs: Vec<PathBuf>,
+    recursive: bool,
+    counts: Mutex<Counts>,
+}
+
+/// Runs under the lock every worker waits on (`Reporter::emit_job`), several times per file: it counts, and builds text
+/// only for what it keeps.
+impl EventSink for Summary {
+    fn emit(&self, ev: &EngineEvent) {
+        match &ev.kind {
+            EventKind::BatchStarted { inputs, .. } => {
+                let mut c = self.counts();
+                if c.batch.is_none() {
+                    c.batch = Some((ev.batch.clone(), *inputs));
+                }
+            }
+            // `convert` prints these from `Plan::unmatched_keys`: the event also names the key of an output that failed
+            // to plan.
+            EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => {}
+            EventKind::Warning(w) if shown(w) => self.counts().problem(ev, w),
+            EventKind::SetResolved {
+                shader, warnings, ..
+            } => {
+                let mut c = self.counts();
+                if c.batch.as_ref().is_some_and(|(id, _)| *id == ev.batch) {
+                    let id = shader.as_ref().map_or("no shader", |p| p.shader.id());
+                    *c.shaders.entry(id).or_default() += 1;
+                }
+                for w in warnings.iter().filter(|w| w.severity >= Severity::Warning) {
+                    c.problem(ev, w);
+                }
+            }
+            // The job's own warnings are not counted here: each comes again as a `Warning`.
+            EventKind::FilePlanned { job } if matches!(job.status, JobStatus::Ready) => {
+                self.counts().ready += 1;
+            }
+            EventKind::FileDone { validation, .. } if !validation.passed => {
+                self.counts().invalid(ev);
+            }
+            EventKind::FileSkipped {
+                kind: SkipKind::UpToDate,
+                reason,
+                ..
+            } if reason.ends_with(CHECKED_IN_PLACE_FAILED) => self.counts().invalid(ev),
+            _ => {}
+        }
+    }
+}
+
+impl Summary {
+    pub fn new(inputs: &[PathBuf], recursive: bool) -> Summary {
+        Summary {
+            inputs: inputs.to_vec(),
+            recursive,
+            counts: Mutex::default(),
+        }
+    }
+
+    fn counts(&self) -> MutexGuard<'_, Counts> {
+        self.counts.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A file below the input folder when there is one, the form `[files]` keys and `file:` globs take.
+    fn file(&self, p: &Path) -> String {
+        match self.inputs.as_slice() {
+            [one] => below(one, p),
+            _ => slashed(p),
+        }
+    }
+
+    pub fn render(&self, end: &Outcome) -> String {
+        let c = self.counts();
+        let lists = self.lists(&c, end);
+        if end.sum.is_none() && lists.is_empty() {
+            return String::new();
+        }
+        let mut t = self.first_line(&c, end.unmade);
+        t.push_str("\n\n");
+        let problems = self.problems(&c, end.roots);
+        if !problems.is_empty() {
+            t.push_str(&problems);
+            t.push('\n');
+        }
+        t.push_str(&lists);
+        let Some(s) = end.sum else {
+            return t;
+        };
+        let idle = s.converted + s.checked_failed + s.kept_older_encode + s.kept_lower_target == 0;
+        if !end.dry_run && s.up_to_date > 0 && idle && lists.is_empty() && s.not_written.is_empty()
+        {
+            t.push_str("Nothing to do: every output is up to date.\n");
+        }
+        if end.dry_run {
+            let _ = writeln!(
+                t,
+                "plan: {} ready, {} skipped ({} on purpose), {} failed, {} cancelled",
+                c.ready,
+                s.skipped,
+                s.skipped_intentional,
+                s.failed,
+                s.cancelled.len()
+            );
+        } else {
+            let _ = writeln!(t, "{}", done_line(end.validated, s));
+        }
+        t.push_str("Add --verbose for a line per file, or --json for every event.\n");
+        t
+    }
+
+    fn first_line(&self, c: &Counts, unmade: &[Unmade]) -> String {
+        let input = match self.inputs.as_slice() {
+            [one] => one.display().to_string(),
+            many => format!("{} inputs", many.len()),
+        };
+        let files = c.batch.as_ref().map_or(0, |(_, n)| *n);
+        if files == 0 {
+            if unmade.iter().any(|u| u.why == Why::Unreadable) {
+                return format!("{input}: 0 files");
+            }
+            let hint = if self.recursive {
+                ""
+            } else {
+                " Add --recursive to read its subfolders."
+            };
+            return format!("Nothing to convert: no images or DDS files in {input}.{hint}");
+        }
+        let mut shaders: Vec<(&str, usize)> = c.shaders.iter().map(|(s, n)| (*s, *n)).collect();
+        // Stable, so shaders of one count stay by name.
+        shaders.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let sets = shaders.iter().map(|(_, n)| n).sum();
+        let each: Vec<String> = shaders.iter().map(|(s, n)| format!("{n} {s}")).collect();
+        let each = if each.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", each.join(", "))
+        };
+        let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+        format!(
+            "{input}: {}, {}{each}",
+            plural(files, "file"),
+            plural(sets, "set")
+        )
+    }
+
+    fn problems(&self, c: &Counts, roots: &[PathBuf]) -> String {
+        let mut groups: Vec<_> = c.problems.iter().collect();
+        groups.sort_by_key(|((severity, code), p)| {
+            (
+                std::cmp::Reverse(*severity),
+                std::cmp::Reverse(p.count),
+                code.as_str(),
+            )
+        });
+        let mut t = String::new();
+        for ((severity, code), p) in groups {
+            let _ = writeln!(
+                t,
+                "{} {} ({}): {}",
+                severity_id(*severity),
+                code.as_str(),
+                p.count,
+                fix_sentence(*code)
+            );
+            let mut names: Vec<String> = vec![];
+            for e in &p.examples {
+                let name = match e.label {
+                    Label::File => self.file(Path::new(&e.name)),
+                    Label::Set => roots
+                        .iter()
+                        .map(|r| set_id(r, &e.name))
+                        .find(|id| *id != e.name)
+                        .unwrap_or_else(|| e.name.clone()),
+                    Label::Message => e.name.clone(),
+                };
+                // Two Also folders can hold one set id.
+                if names.contains(&name) {
+                    continue;
+                }
+                let _ = match &e.message {
+                    Some(m) => writeln!(t, "  {name}: {m}"),
+                    None => writeln!(t, "  {name}"),
+                };
+                names.push(name);
+            }
+        }
+        t
+    }
+
+    /// Every list, each with an empty line after it.
+    fn lists(&self, c: &Counts, end: &Outcome) -> String {
+        let mut t = String::new();
+        for (why, title) in [
+            (Why::Unreadable, "Could not be read"),
+            (Why::Failed, "Failed"),
+            (Why::Recipe, "Packed maps not made"),
+            (Why::NotConverted, "Not converted"),
+            (Why::LeftOut, "Left out"),
+            (Why::NotRun, "Not run"),
+        ] {
+            let of = end.unmade.iter().filter(|u| u.why == why);
+            match why {
+                Why::Unreadable => {
+                    plain_list(&mut t, title, of.map(|u| u.reason.clone()).collect())
+                }
+                Why::NotRun => {
+                    plain_list(&mut t, title, of.map(|u| self.entry(u, end.out)).collect());
+                }
+                _ => self.reasons_list(&mut t, title, of, end.out),
+            }
+        }
+        let invalid =
+            |(input, key): &(String, String)| format!("{} -> {key}", self.file(Path::new(input)));
+        let invalid = c.invalid.iter().map(invalid).collect();
+        plain_list(&mut t, "Failed validation", invalid);
+        let cancelled = end.sum.map_or(&[][..], |s| &s.cancelled);
+        let cancelled = cancelled.iter().map(|p| self.file(p)).collect();
+        plain_list(&mut t, "Cancelled", cancelled);
+        t
+    }
+
+    fn entry(&self, u: &Unmade, out: &Path) -> String {
+        let input = u.input.as_deref();
+        // The default name of an output that waits for a decision adds nothing.
+        let output = u.output.as_deref().filter(|o| {
+            u.why != Why::NotConverted || input.is_none_or(|i| i.file_stem() != o.file_stem())
+        });
+        match (input, output) {
+            (Some(i), Some(o)) => format!("{} -> {}", self.file(i), below(out, o)),
+            (Some(i), None) => self.file(i),
+            (None, Some(o)) => below(out, o),
+            (None, None) => u.reason.clone(),
+        }
+    }
+
+    fn reasons_list<'a>(
+        &self,
+        t: &mut String,
+        title: &str,
+        of: impl Iterator<Item = &'a Unmade>,
+        out: &Path,
+    ) {
+        let mut at: HashMap<(Option<Code>, &str), usize> = HashMap::new();
+        let mut reasons: Vec<(String, Vec<String>)> = vec![];
+        for u in of {
+            let i = *at.entry((u.code, &u.reason)).or_insert_with(|| {
+                reasons.push((skip_line(u.code, &u.reason), vec![]));
+                reasons.len() - 1
+            });
+            reasons[i].1.push(self.entry(u, out));
+        }
+        let sizes: Vec<usize> = reasons.iter().map(|(_, files)| files.len()).collect();
+        let total: usize = sizes.iter().sum();
+        if total == 0 {
+            return;
+        }
+        let _ = writeln!(t, "{title} ({total}):");
+        let mut dealt: Vec<_> = reasons.iter_mut().zip(deal(&sizes)).collect();
+        for ((_, files), _) in &mut dealt {
+            files.sort();
+        }
+        dealt.sort_by(|((_, a), _), ((_, b), _)| a.first().cmp(&b.first()));
+        for ((reason, files), shown) in dealt {
+            if let [file] = files.as_slice() {
+                let _ = writeln!(t, "  {file}: {reason}");
+                continue;
+            }
+            let _ = writeln!(t, "  {reason}");
+            for file in &files[..shown] {
+                let _ = writeln!(t, "    {file}");
+            }
+            if files.len() > shown {
+                let _ = writeln!(t, "    and {} more", files.len() - shown);
+            }
+        }
+        let past: usize = sizes.iter().skip(LIST_MAX).sum();
+        if past > 0 {
+            let _ = writeln!(t, "  and {past} more");
+        }
+        t.push('\n');
+    }
+}
+
+/// How many files each of the first [`LIST_MAX`] reasons shows: dealt out one at a time, so none hides another.
+fn deal(sizes: &[usize]) -> Vec<usize> {
+    let mut shown = vec![0; sizes.len().min(LIST_MAX)];
+    let mut left = LIST_MAX.min(sizes.iter().sum());
+    while left > 0 {
+        for (n, size) in shown.iter_mut().zip(sizes) {
+            if left > 0 && *n < *size {
+                *n += 1;
+                left -= 1;
+            }
+        }
+    }
+    shown
+}
+
+fn plain_list(t: &mut String, title: &str, mut names: Vec<String>) {
+    if names.is_empty() {
+        return;
+    }
+    names.sort();
+    let _ = writeln!(t, "{title} ({}):", names.len());
+    for line in capped(names.into_iter()) {
+        let _ = writeln!(t, "  {line}");
+    }
+    t.push('\n');
+}
+
+/// `lines`, at most [`LIST_MAX`], then `and N more`.
+pub fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = lines.by_ref().take(LIST_MAX).collect();
+    if lines.len() > 0 {
+        v.push(format!("and {} more", lines.len()));
+    }
+    v
+}
+
+fn slashed(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// `p` below `root`, or whole when it is `root` or not under it.
+fn below(root: &Path, p: &Path) -> String {
+    match p.strip_prefix(root) {
+        Ok(rest) if !rest.as_os_str().is_empty() => slashed(rest),
+        _ => slashed(p),
+    }
+}
+
+fn severity_id(s: Severity) -> &'static str {
+    match s {
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Blocking => "blocking",
+        Severity::Error => "error",
+    }
+}
+
+/// What to do about `code`, for someone at a command line: `Code::sentence`, but for the ones that name a control of the
+/// GUI and the Info codes it has none for.
+pub fn fix_sentence(code: Code) -> Cow<'static, str> {
+    use Code::*;
+    Cow::Borrowed(match code {
+        SugLowConfidence => "The type or alpha is not decided - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+        CfgInvalid => "A setting has a value that isn't allowed - fix it in sdc.toml or --set",
+        CfgFileUnmatched => "A [files] entry matches no file - fix its path or remove it",
+        SetEditStale => "A set id matches no set - use the set's path below the input folder, such as textures/armor/iron",
+        InAliasStale => "An [inputs] entry matches no file - fix its path or remove it",
+        InAliasInvalid => "An [inputs] alias was refused - fix its \"as\" path",
+        OutUnknownExisting => "A file Tessalith has no record of writing was kept - see \"Not written\" below",
+        OutChangedExisting => "Tessalith could not confirm the existing file was unchanged - see \"Not written\" below",
+        ChanNormalLength => "This normal map's blue (Z) channel doesn't match its red and green - set channels.reconstruct_z = true for it, or replace the file",
+        FmtLandscapeBc1 => "Landscape BC1 can't keep the alpha - set alpha.policy = \"remove\", or use BC7 or BC3",
+        DimFlowSmall => "This flow map is small - use a bigger image, or leave it",
+        PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha - remove helper.role from the flow to keep the mask, or leave it",
+        AlsoPhaseFailed => "An extra export step stopped with an error - fix the cause named here and run again",
+        FmtBc3AsBc1 => "BC3 with its alpha removed is stored as BC1 - nothing to do",
+        CfgFilterIgnored => "mips.filter was set for every file and this texture can't use it, so it uses box - nothing to do",
+        CfgFilterRange => "Kaiser can't be used on values above 1, so this texture uses tent - nothing to do",
+        CfgInheritDropped => "A setting of the source file doesn't fit this output's type and was left out - set it on the output's own path if you need it",
+        CfgKeyIgnored => "This key has no effect - delete it",
+        RdoNoLevel => "encoder.rdo has no effect on some textures - nothing to do",
+        c if c.sentence().contains('\u{2014}') => {
+            return Cow::Owned(c.sentence().replace('\u{2014}', "-"))
+        }
+        c => c.sentence(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::events::Stage;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Counts this thread's allocation calls, as `engine/tests/alloc_budget.rs` does.
+    struct Counting;
+    /// `try_with`: a thread that is starting or ending has no counter, and the allocator must not panic there.
+    fn add() {
+        let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+    }
+    // SAFETY: forwards every call to the system allocator; only adds to a per-thread counter.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            add();
+            // SAFETY: the caller's layout contract passes straight through to `System`.
+            unsafe { System.alloc(l) }
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            // SAFETY: `p` and `l` come from this allocator, which only forwards to `System`.
+            unsafe { System.dealloc(p, l) }
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            add();
+            // SAFETY: `p`, `l` and `n` come from this allocator's caller and pass straight through to `System`.
+            unsafe { System.realloc(p, l, n) }
+        }
+    }
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    fn new() -> Summary {
+        Summary::new(&["in".into()], true)
+    }
+
+    fn event(path: Option<&str>, set: Option<&str>, kind: EventKind) -> EngineEvent {
+        EngineEvent {
+            schema: 2,
+            seq: 0,
+            ts: String::new(),
+            batch: "b".into(),
+            set: set.map(str::to_string),
+            path: path.map(str::to_string),
+            job: None,
+            kind,
+        }
+    }
+
+    fn started() -> EngineEvent {
+        let kind = EventKind::BatchStarted {
+            target: engine::config::Target::Cs,
+            preset: "cs-quality".into(),
+            inputs: 9,
+        };
+        event(None, None, kind)
+    }
+
+    fn warning(code: Code, message: &str) -> EventKind {
+        EventKind::Warning(Warning::new(code, message))
+    }
+
+    fn unmade(why: Why, input: &str, output: &str, reason: &str) -> Unmade {
+        Unmade {
+            why,
+            input: Some(format!("in/{input}").into()),
+            output: Some(format!("out/{output}").into()),
+            code: None,
+            reason: reason.into(),
+        }
+    }
+
+    fn failed(name: &str, reason: &str) -> Unmade {
+        let (input, output) = (format!("{name}.png"), format!("{name}.dds"));
+        unmade(Why::Failed, &input, &output, reason)
+    }
+
+    /// The text of a run that ended with `sum` and `unmade`.
+    fn text(s: &Summary, sum: &BatchSummary, unmade: &[Unmade]) -> String {
+        s.render(&Outcome {
+            sum: Some(sum),
+            unmade,
+            out: Path::new("out"),
+            roots: &["out".into()],
+            dry_run: false,
+            validated: false,
+        })
+    }
+
+    fn list(unmade: &[Unmade]) -> String {
+        text(&new(), &BatchSummary::default(), unmade)
+    }
+
+    /// The files of a list by its own count: its rows and every `and N more`.
+    fn accounted(t: &str, title: &str) -> usize {
+        let body = t.split_once(&format!("{title} (")).unwrap().1;
+        let body = body.split_once("\n\n").unwrap().0;
+        let rows = body.lines().skip(1).map(str::trim);
+        rows.map(
+            |l| match l.strip_prefix("and ").and_then(|l| l.strip_suffix(" more")) {
+                Some(n) => n.parse().unwrap(),
+                None => usize::from(l.contains(" -> ")),
+            },
+        )
+        .sum()
+    }
+
+    /// Two hundred files of one reason must not hide one of another, and no slot stays empty.
+    #[test]
+    fn twenty_lines_are_shared_by_the_reasons() {
+        let mut u: Vec<Unmade> = (0..200)
+            .rev()
+            .map(|i| failed(&format!("a{i:03}"), "Write: first"))
+            .collect();
+        u.push(failed("b", "Write: second"));
+        let t = list(&u);
+        assert!(
+            t.contains("Failed (201):\n  Write: first\n    a000.png -> a000.dds\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains(
+                "    a018.png -> a018.dds\n    and 181 more\n  b.png -> b.dds: Write: second\n"
+            ),
+            "{t}"
+        );
+        assert_eq!(accounted(&t, "Failed"), 201, "{t}");
+    }
+
+    #[test]
+    fn twenty_five_different_reasons_leave_none_uncounted() {
+        let one: Vec<Unmade> = (0..25)
+            .map(|i| failed(&format!("a{i:02}"), &format!("Write: error {i}")))
+            .collect();
+        let t = list(&one);
+        assert!(
+            t.contains("  a19.png -> a19.dds: Write: error 19\n  and 5 more\n\n"),
+            "{t}"
+        );
+        assert_eq!(accounted(&t, "Failed"), 25, "{t}");
+        // Two files each: one is shown of each of the first twenty, and the last five reasons are ten files.
+        let more = (0..25).map(|i| failed(&format!("b{i:02}"), &format!("Write: error {i}")));
+        let two: Vec<Unmade> = one.iter().cloned().chain(more).collect();
+        let t = list(&two);
+        assert!(
+            t.contains(
+                "  Write: error 19\n    a19.png -> a19.dds\n    and 1 more\n  and 10 more\n\n"
+            ),
+            "{t}"
+        );
+        assert_eq!(accounted(&t, "Failed"), 50, "{t}");
+        // A list without reasons is capped too.
+        let ready: Vec<Unmade> = (0..23)
+            .map(|i| {
+                unmade(
+                    Why::NotRun,
+                    &format!("{i:02}.png"),
+                    &format!("{i:02}.dds"),
+                    "",
+                )
+            })
+            .collect();
+        let t = list(&ready);
+        assert!(t.contains("  19.png -> 19.dds\n  and 3 more\n\n"), "{t}");
+        assert_eq!(accounted(&t, "Not run"), 23, "{t}");
+    }
+
+    #[test]
+    fn one_input_with_two_failed_outputs_is_listed_twice() {
+        let u = ["a.dds", "a_m.dds"].map(|o| unmade(Why::Failed, "a.png", o, "Write: no"));
+        let t = list(&u);
+        assert!(
+            t.contains("Failed (2):\n  Write: no\n    a.png -> a.dds\n    a.png -> a_m.dds\n"),
+            "{t}"
+        );
+        // An output that waits is named only when its name is not the input's.
+        let u = ["a.dds", "a_m.dds"].map(|o| unmade(Why::NotConverted, "a.png", o, "no type"));
+        let t = list(&u);
+        assert!(
+            t.contains("Not converted (2):\n  no type\n    a.png\n    a.png -> a_m.dds\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn one_code_at_two_severities_is_two_groups() {
+        let s = new();
+        for severity in [Severity::Warning, Severity::Blocking, Severity::Warning] {
+            let w = Warning {
+                severity,
+                ..Warning::new(Code::CfgUnavailable, "no")
+            };
+            s.emit(&event(Some("in/a.png"), None, EventKind::Warning(w)));
+        }
+        let t = text(&s, &BatchSummary::default(), &[]);
+        let at = |line: &str| t.find(line).unwrap_or_else(|| panic!("{line}\n{t}"));
+        assert!(
+            at("blocking CFG-UNAVAILABLE (1): ") < at("warning CFG-UNAVAILABLE (2): "),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn nothing_to_do_means_nothing() {
+        let clean = BatchSummary {
+            up_to_date: 3,
+            ..Default::default()
+        };
+        let says = |s: &Summary, sum: &BatchSummary, u: &[Unmade]| {
+            text(s, sum, u).contains("Nothing to do")
+        };
+        assert!(says(&new(), &clean, &[]));
+        type Change = fn(&mut BatchSummary);
+        let changes: [Change; 7] = [
+            |s| s.up_to_date = 0,
+            |s| s.converted = 1,
+            |s| s.checked_failed = 1,
+            |s| s.kept_older_encode = 1,
+            |s| s.kept_lower_target = 1,
+            |s| s.cancelled = vec!["in/a.png".into()],
+            |s| s.not_written = vec![crate::not_written::existing(Path::new("out/a.dds"))],
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut sum = clean.clone();
+            change(&mut sum);
+            assert!(!says(&new(), &sum, &[]), "change {i}");
+        }
+        for why in [
+            Why::Unreadable,
+            Why::Failed,
+            Why::Recipe,
+            Why::NotConverted,
+            Why::LeftOut,
+            Why::NotRun,
+        ] {
+            let u = unmade(why, "a.png", "a.dds", "no");
+            assert!(!says(&new(), &clean, &[u]), "{why:?}");
+        }
+        let s = new();
+        s.counts().invalid.push(("in/a.png".into(), "a.dds".into()));
+        assert!(!says(&s, &clean, &[]));
+    }
+
+    /// Once a code has its three names, a further event costs no allocation.
+    #[test]
+    fn a_full_summary_allocates_nothing() {
+        let s = new();
+        let of = |i: usize| {
+            let (file, set) = (format!("in/{i}.png"), format!("out/{i}"));
+            [
+                event(Some(&file), Some(&set), warning(Code::PackDefaulted, "m")),
+                event(Some(&file), Some(&set), warning(Code::CfgInvalid, "m")),
+                event(None, Some(&set), warning(Code::ShaderMissingMap, "m")),
+                event(None, None, warning(Code::CfgKeyIgnored, &file)),
+                event(
+                    Some(&file),
+                    Some(&set),
+                    EventKind::Progress {
+                        stage: Stage::Mipmaps,
+                        done: 1,
+                        total: 9,
+                    },
+                ),
+            ]
+        };
+        for i in 0..3 {
+            of(i).iter().for_each(|e| s.emit(e));
+        }
+        let more: Vec<EngineEvent> = (3..1003).flat_map(of).collect();
+        let before = CALLS.with(Cell::get);
+        drop(std::hint::black_box(Box::new(0u8)));
+        assert_eq!(CALLS.with(Cell::get) - before, 1, "the counter counts");
+        let before = CALLS.with(Cell::get);
+        more.iter().for_each(|e| s.emit(e));
+        assert_eq!(CALLS.with(Cell::get) - before, 0);
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(t.contains("warning PACK-DEFAULTED (1003): "), "{t}");
+    }
+
+    #[test]
+    fn an_error_shows_the_message_of_each_example() {
+        let s = new();
+        for code in [Code::CfgInvalid, Code::PackDefaulted] {
+            for i in 0..4 {
+                let (file, m) = (format!("in/{i}.png"), format!("message {i}"));
+                s.emit(&event(Some(&file), None, warning(code, &m)));
+            }
+        }
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(
+            t.contains("\n  0.png: message 0\n  1.png: message 1\n  2.png: message 2\nwarning PACK-DEFAULTED (4): "),
+            "{t}"
+        );
+        assert!(
+            t.contains("\n  0.png: message 0\n  1.png\n  2.png\n\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_problem_without_a_file_shows_its_message() {
+        let s = new();
+        s.emit(&event(
+            None,
+            None,
+            warning(Code::CfgKeyIgnored, "x is ignored"),
+        ));
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(
+            t.contains(
+                "info CFG-KEY-IGNORED (1): This key has no effect - delete it\n  x is ignored\n\n"
+            ),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn one_set_named_twice_counts_twice_and_shows_once() {
+        let s = new();
+        s.emit(&started());
+        let lacks = |m: &str| Warning::new(Code::ShaderMissingMap, m);
+        let kind = EventKind::SetResolved {
+            members: vec![],
+            pbr: false,
+            bake: false,
+            recipes: vec![],
+            shader: None,
+            warnings: vec![lacks("no normal"), lacks("no diffuse")],
+        };
+        s.emit(&event(None, Some("out/a/iron"), kind.clone()));
+        // A later Also folder: its problems count, its sets do not.
+        let later = EngineEvent {
+            batch: "c".into(),
+            ..event(None, Some("out2/a/iron"), kind)
+        };
+        s.emit(&later);
+        let t = s.render(&Outcome {
+            sum: Some(&BatchSummary::default()),
+            unmade: &[],
+            out: Path::new("."),
+            roots: &["out".into(), "out2".into()],
+            dry_run: false,
+            validated: false,
+        });
+        assert!(t.starts_with("in: 9 files, 1 set (1 no shader)\n\n"), "{t}");
+        assert!(t.contains("warning SHADER-MISSING-MAP (4): "), "{t}");
+        assert!(t.contains("\n  a/iron: no normal\n\n"), "{t}");
+    }
+
+    #[test]
+    fn every_shown_code_has_a_fix_sentence_for_the_command_line() {
+        for &c in Code::ALL {
+            if !shown(&Warning::new(c, "")) || c.as_str().starts_with("CHK-") {
+                continue;
+            }
+            let f = fix_sentence(c);
+            assert!(!f.is_empty() && f.is_ascii(), "{}: {f}", c.as_str());
+            for gui in ["Rebuild Z", "Messages", "hover", "untick", "mark it"] {
+                assert!(!f.contains(gui), "{}: {f}", c.as_str());
+            }
+        }
+    }
+
+    #[test]
+    fn a_stopped_run_has_its_lists_and_no_totals() {
+        let end = |unmade: &[Unmade]| {
+            new().render(&Outcome {
+                sum: None,
+                unmade,
+                out: Path::new("out"),
+                roots: &[],
+                dry_run: false,
+                validated: false,
+            })
+        };
+        assert_eq!(end(&[]), "");
+        let t = end(&[unmade(Why::NotRun, "a.png", "a.dds", "not started")]);
+        assert!(t.ends_with("\n\nNot run (1):\n  a.png -> a.dds\n\n"), "{t}");
+    }
+}

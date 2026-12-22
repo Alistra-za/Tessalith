@@ -1277,6 +1277,7 @@ fn convert_logs_the_set_shader_warnings() {
     let o = sdc()
         .args(["convert", "--accept-suggestions", "high", "--recursive"])
         .args(["--target", "vanilla", "--set", "set:wall.shader=glow"])
+        .arg("--verbose")
         .arg("-o")
         .arg(d.path().join("out"))
         .arg(d.path().join("in"))
@@ -1309,7 +1310,7 @@ fn a_plain_normal_in_a_pbr_set_is_silent_in_convert_and_inspect() {
     ];
     let o = sdc()
         .args(["convert", "--accept-suggestions", "high", "--recursive"])
-        .args(["--target", "cs"])
+        .args(["--target", "cs", "--verbose"])
         .args(sets)
         .arg("-o")
         .arg(d.path().join("out"))

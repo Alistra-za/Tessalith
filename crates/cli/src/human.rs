@@ -1,15 +1,17 @@
-//! Concise human log on stderr (spec §8: human output on stderr; `--json` keeps stdout for JSON Lines only).
+//! `--verbose`'s line per file on stderr (spec §8: human output on stderr; `--json` keeps stdout for JSON Lines only).
+use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::events::{EngineEvent, EventKind, EventSink, SkipKind};
 use std::fmt::Write as _;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct HumanSink {
     err: Mutex<std::io::Stderr>,
     /// Note JA6: the counts of the run-level `OUT-KEPT-OLDER-ENCODE` and `OUT-KEPT-LOWER-TARGET` events, which come
     /// before `batch_done` (it carries no kept counts); the done line reads and clears them, once per phase.
-    kept: Mutex<(u64, u64)>,
+    kept: Mutex<(u32, u32)>,
     /// Whether the run validates (`sdc convert --validate`); the done line names the validation count accordingly.
     validated: bool,
 }
@@ -44,7 +46,7 @@ fn validation_clause(validated: bool, failed: u32) -> String {
 
 /// `, {k} kept from an older encode version (--ev re-encodes), {t} kept at a higher target`, naming only the counts
 /// above 0 (nothing when both are 0).
-fn kept_clause((older, lower): (u64, u64)) -> String {
+fn kept_clause(older: u32, lower: u32) -> String {
     let mut s = String::new();
     if older > 0 {
         let _ = write!(
@@ -56,6 +58,29 @@ fn kept_clause((older, lower): (u64, u64)) -> String {
         let _ = write!(s, ", {lower} kept at a higher target");
     }
     s
+}
+
+/// The totals of a real run.
+pub fn done_line(validated: bool, s: &BatchSummary) -> String {
+    let checked = if s.checked > 0 {
+        format!(
+            ", {} checked in place ({} failed)",
+            s.checked, s.checked_failed
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "done: {} converted, {} up to date, {} skipped ({} on purpose), {} failed, {}{checked}, {} cancelled{}",
+        s.converted,
+        s.up_to_date,
+        s.skipped,
+        s.skipped_intentional,
+        s.failed,
+        validation_clause(validated, s.validation_failed),
+        s.cancelled.len(),
+        kept_clause(s.kept_older_encode, s.kept_lower_target)
+    )
 }
 
 impl Default for HumanSink {
@@ -113,7 +138,7 @@ impl EventSink for HumanSink {
             EventKind::Warning(w)
                 if matches!(w.code, Code::OutKeptOlderEncode | Code::OutKeptLowerTarget) =>
             {
-                let n = w.data["count"].as_u64().unwrap_or(0);
+                let n = w.data["count"].as_u64().unwrap_or(0) as u32;
                 let mut k = kept();
                 if w.code == Code::OutKeptOlderEncode {
                     k.0 += n;
@@ -171,13 +196,24 @@ impl EventSink for HumanSink {
                 checked_failed,
                 cancelled,
                 ..
-            } => Some(format!(
-                "done: {converted} converted, {up_to_date} up to date, {skipped} skipped ({skipped_intentional} on purpose), {failed} failed, {}{}, {} cancelled{}",
-                validation_clause(self.validated, *validation_failed),
-                if *checked > 0 { format!(", {checked} checked in place ({checked_failed} failed)") } else { String::new() },
-                cancelled.len(),
-                kept_clause(std::mem::take(&mut *kept()))
-            )),
+            } => {
+                let (kept_older_encode, kept_lower_target) = std::mem::take(&mut *kept());
+                let sum = BatchSummary {
+                    converted: *converted,
+                    up_to_date: *up_to_date,
+                    checked: *checked,
+                    checked_failed: *checked_failed,
+                    kept_older_encode,
+                    kept_lower_target,
+                    skipped: *skipped,
+                    skipped_intentional: *skipped_intentional,
+                    failed: *failed,
+                    validation_failed: *validation_failed,
+                    cancelled: cancelled.iter().map(PathBuf::from).collect(),
+                    ..Default::default()
+                };
+                Some(done_line(self.validated, &sum))
+            }
             _ => None,
         };
         if let Some(l) = line {
