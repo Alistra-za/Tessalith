@@ -818,6 +818,301 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
     sets
 }
 
+/// A tangent vector of length 0.5 to 0.8 whose direction and length change from texel to texel, as codes, so a path
+/// that keeps the authored length and one that renormalizes write different values.
+fn short_vector(x: u32, y: u32) -> [u8; 3] {
+    let nx = 0.6 * (f64::from(x) * 0.7 + f64::from(y) * 0.3).sin();
+    let ny = 0.6 * (f64::from(x) * 0.4 - f64::from(y) * 0.9).cos();
+    let nz = (1.0 - nx * nx - ny * ny).sqrt();
+    let len = 0.5 + 0.3 * f64::from((x + 3 * y) % 8) / 7.0;
+    [nx, ny, nz].map(|c| (127.5 + 127.5 * c * len).round() as u8)
+}
+
+fn short_normal() -> DynamicImage {
+    DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| Rgb(short_vector(x, y))))
+}
+
+/// A unit bump left of x = 32 and flat +Z right of it, so the 2x2 footprints of mip 1 hold both zero and non-zero
+/// variance.
+fn half_bump() -> DynamicImage {
+    DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
+        if x >= 32 {
+            return Rgb([128, 128, 255]);
+        }
+        let nx = 0.6 * (f64::from(x) * 1.3 + f64::from(y) * 0.7).sin();
+        let ny = 0.6 * (f64::from(x) * 0.9 - f64::from(y) * 1.1).cos();
+        let nz = (1.0 - nx * nx - ny * ny).sqrt();
+        Rgb([nx, ny, nz].map(|c| (127.5 + 127.5 * c).round() as u8))
+    }))
+}
+
+/// A complex material `_m`: metal 64, gloss varying per texel, B a ramp (its smallest mip stays coloured).
+fn complex_m() -> DynamicImage {
+    DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
+        Rgb([64, (60 + (x * 5 + y * 3) % 150) as u8, (x * 3) as u8])
+    }))
+}
+
+/// The coat roughness (A) of the coat fixtures.
+fn coat_alpha(x: u32, y: u32) -> u8 {
+    (30 + (x * 7 + y * 5) % 200) as u8
+}
+
+/// Byte-identity pins for the normal and channel paths the sub-type and coverage fixtures leave unpinned, under
+/// `textures/f/`: tangent `normal`, `coat_normal`, `detail_normal` and `skin_wet` with `mips.normal_base = keep`, a
+/// coat self-bake, a BC5 `pbr_normal` with a real `_rmaos` bake, an opaque `skin_detail` (BC5), and a complex `_m`
+/// with and without the opt-in gloss bake.
+fn family_fixture(dir: &Path) {
+    let p = |n: &str| format!("textures/f/{n}.png");
+    for name in ["keep_n", "detail_keep", "wet_keep", "detail_opaque"] {
+        put(dir, &p(name), short_normal());
+    }
+    for name in ["coat_keep", "coat_bake"] {
+        put(
+            dir,
+            &p(name),
+            DynamicImage::ImageRgba8(ImageBuffer::from_fn(64, 64, |x, y| {
+                let [r, g, b] = short_vector(x, y);
+                Rgba([r, g, b, coat_alpha(x, y)])
+            })),
+        );
+    }
+    put(dir, &p("bumpy_n"), short_normal());
+    put(
+        dir,
+        &p("bumpy_rmaos"),
+        DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
+            Rgb([(40 + x * 2 + y) as u8, 0, 200])
+        })),
+    );
+    for set in ["gloss", "plain"] {
+        put(dir, &p(set), rgb(64));
+        put(dir, &p(&format!("{set}_n")), half_bump());
+        put(dir, &p(&format!("{set}_m")), complex_m());
+    }
+}
+
+/// The `[files]` overrides of `family_fixture`; with `bake` false its three bakes are switched off (the control plan).
+fn family_sets(bake: bool) -> Vec<String> {
+    let mut sets: Vec<String> = [
+        "keep_n.png.mips.normal_base=keep",
+        "coat_keep.png.subtype=coat_normal",
+        "coat_keep.png.mips.normal_base=keep",
+        "coat_bake.png.subtype=coat_normal",
+        "detail_keep.png.subtype=detail_normal",
+        "detail_keep.png.mips.normal_base=keep",
+        "wet_keep.png.subtype=skin_wet",
+        "wet_keep.png.mips.normal_base=keep",
+        "detail_opaque.png.subtype=skin_detail",
+        "bumpy_n.png.format=bc5",
+        "gloss_m.png.subtype=complex_material",
+        "plain_m.png.subtype=complex_material",
+    ]
+    .iter()
+    .map(|s| format!("file:**/f/{s}"))
+    .collect();
+    // The `_rmaos` bake is the built-in default; only an explicit `renormalize` on its `_n` stops it (R6).
+    let mips: &[&str] = if bake {
+        &[
+            "gloss_n.png.mips.normal=renormalize_bake",
+            "coat_bake.png.mips.normal=renormalize_bake",
+        ]
+    } else {
+        &[
+            "coat_keep.png.mips.normal=renormalize",
+            "coat_bake.png.mips.normal=renormalize",
+            "bumpy_n.png.mips.normal=renormalize",
+        ]
+    };
+    sets.extend(mips.iter().map(|s| format!("file:**/f/{s}")));
+    sets
+}
+
+/// The premises of the `family_fixture` pins: each output's written format, resolved sub-type and bake attachment,
+/// and a decoded or prepared value that only its intended path gives.
+fn check_family_fixtures(d: &Path, identity: &BTreeMap<String, Value>) {
+    use engine::config::{NormalBase, NormalMips};
+    use engine::dds::DdsPixelFormat;
+    let plan = |bake| {
+        Engine::new()
+            .unwrap()
+            .plan(
+                fixture_request(d, &family_sets(bake), Target::Cs, "fam-plan/"),
+                &Reporter::new(Arc::new(NullSink), "family"),
+                &CancelToken::default(),
+            )
+            .unwrap()
+    };
+    let (on, off) = (plan(true), plan(false));
+    let job = |p: &'_ Plan, name: &str| -> ResolvedJob {
+        p.jobs
+            .iter()
+            .find(|j| j.input.ends_with(format!("{name}.png")))
+            .unwrap_or_else(|| panic!("no job for {name}"))
+            .clone()
+    };
+    let session = engine::session::Session::new().unwrap();
+    let chain = |j: &ResolvedJob| {
+        let c = session
+            .preview_source(j, 16384, &CancelToken::default())
+            .unwrap();
+        assert_eq!(c.first_level, 0);
+        c.levels
+    };
+    let bc7 = format!("{:?}", DdsPixelFormat::Bc7 { srgb: false });
+    let bc5 = format!("{:?}", Format::Bc5.pixel_format(false));
+    for (name, subtype, format) in [
+        ("keep_n", Subtype::Normal, &bc7),
+        ("coat_keep", Subtype::CoatNormal, &bc7),
+        ("coat_bake", Subtype::CoatNormal, &bc7),
+        ("detail_keep", Subtype::DetailNormal, &bc7),
+        ("wet_keep", Subtype::SkinWet, &bc7),
+        ("detail_opaque", Subtype::SkinDetail, &bc5),
+        ("bumpy_n", Subtype::PbrNormal, &bc5),
+        ("bumpy_rmaos", Subtype::Rmaos, &bc7),
+        ("gloss_m", Subtype::ComplexMaterial, &bc7),
+        ("plain_m", Subtype::ComplexMaterial, &bc7),
+    ] {
+        let pin = &identity[&format!("fam/textures/f/{name}.dds")];
+        assert_eq!(
+            (pin["subtype"].as_str(), pin["format"].as_str()),
+            (Some(subtype.id()), Some(format.as_str())),
+            "{name}"
+        );
+        assert_eq!(job(&on, name).profile.subtype, subtype, "{name}");
+    }
+    let len = |p: [f32; 4]| p[..3].iter().map(|c| c * c).sum::<f32>().sqrt();
+    let authored = |x: u32, y: u32| {
+        let v = short_vector(x, y).map(|c| f32::from(c) / 127.5 - 1.0);
+        (v, v.iter().map(|c| c * c).sum::<f32>().sqrt())
+    };
+    // Keep: mip 0 holds the authored length. Tangent and coat carry the mean length into mip 1; detail and wet
+    // renormalize it.
+    for (name, lower_kept) in [
+        ("keep_n", true),
+        ("coat_keep", true),
+        ("detail_keep", false),
+        ("wet_keep", false),
+    ] {
+        let j = job(&on, name);
+        assert_eq!(j.profile.mips.normal_base, NormalBase::Keep, "{name}");
+        assert!(j.bake.is_none(), "{name}");
+        let c = chain(&j);
+        for y in 0..64 {
+            for x in 0..64 {
+                let got = len(c[0].at(x, y));
+                assert!(
+                    (got - authored(x, y).1).abs() < 0.01,
+                    "{name} mip 0 ({x},{y}): length {got}"
+                );
+            }
+        }
+        let shortest = c[1].px.iter().map(|&p| len(p)).fold(f32::MAX, f32::min);
+        assert_eq!(
+            shortest < 0.9,
+            lower_kept,
+            "{name} mip 1 shortest {shortest}"
+        );
+    }
+    // The coat self-bake (the built-in default under keep, explicit on `coat_bake`) raises the coat roughness (A) of
+    // some mip 1 texel over the unbaked chain.
+    for name in ["coat_keep", "coat_bake"] {
+        let j = job(&on, name);
+        assert_eq!(j.profile.mips.normal, NormalMips::RenormalizeBake, "{name}");
+        assert!(j.bake.is_none(), "{name}");
+        let (baked, plain) = (chain(&j), chain(&job(&off, name)));
+        assert!(baked[0].px == plain[0].px, "{name} mip 0 bakes nothing");
+        assert!(
+            baked[1]
+                .px
+                .iter()
+                .zip(&plain[1].px)
+                .any(|(b, p)| b[3] > p[3] + 2.0 / 255.0),
+            "{name} mip 1 alpha unbaked"
+        );
+    }
+    // BC5 rebuilds Z, so the written X and Y are the unit direction's, not the authored codes.
+    for name in ["detail_opaque", "bumpy_n"] {
+        let dds = engine::dds::read_dds(
+            &std::fs::read(out_dir(d, "fam/").join(format!("textures/f/{name}.dds"))).unwrap(),
+        )
+        .unwrap();
+        let (w, h, r) = dds.levels[0].clone();
+        let engine::decode::Decoded::Ldr(px) =
+            engine::decode::decode_level(dds.format, w, h, &dds.data[r]).unwrap()
+        else {
+            panic!("{name}: LDR expected")
+        };
+        let (mut unit, mut kept) = (0.0, 0.0);
+        for (i, t) in px.iter().enumerate() {
+            let (x, y) = (i as u32 % 64, i as u32 / 64);
+            let (v, l) = authored(x, y);
+            for c in 0..2 {
+                unit += (f32::from(t[c]) - (v[c] / l + 1.0) * 127.5).abs();
+                kept += (f32::from(t[c]) - (v[c] + 1.0) * 127.5).abs();
+            }
+        }
+        let n = (px.len() * 2) as f32;
+        assert!(
+            unit / n <= 5.0 && kept / n >= 12.0,
+            "{name}: mean error to unit {}, to authored {}",
+            unit / n,
+            kept / n
+        );
+    }
+    assert!(
+        on.shaders
+            .values()
+            .any(|s| s.shader == engine::shader::Shader::Pbr),
+        "{:?}",
+        on.shaders
+    );
+    // The `_rmaos` bakes the BC5 `_n`'s variance: some mip 1 roughness is above the unbaked chain's.
+    let j = job(&on, "bumpy_rmaos");
+    assert!(j.bake.as_ref().unwrap().normal.ends_with("bumpy_n.png"));
+    let unbaked = job(&off, "bumpy_rmaos");
+    assert!(unbaked.bake.is_none());
+    let (baked, plain) = (chain(&j), chain(&unbaked));
+    assert!(
+        baked[1]
+            .px
+            .iter()
+            .zip(&plain[1].px)
+            .any(|(b, p)| b[0] > p[0] + 2.0 / 255.0),
+        "rmaos mip 1 roughness unbaked"
+    );
+    // The gloss bake lowers G on the bumpy half and leaves the flat half bit for bit; without the opt-in the `_m`
+    // has no bake and its mip 1 G is the box mean.
+    let j = job(&on, "gloss_m");
+    assert!(j.bake.as_ref().unwrap().normal.ends_with("gloss_n.png"));
+    let (baked, plain) = (chain(&j), chain(&job(&off, "gloss_m")));
+    let (b, u) = (&baked[1], &plain[1]);
+    let mut lowered = 0;
+    for y in 0..32 {
+        for x in 0..32 {
+            let (bg, ug) = (b.at(x, y)[1], u.at(x, y)[1]);
+            if x >= 16 {
+                assert_eq!(bg, ug, "flat gloss at ({x},{y})");
+            } else {
+                lowered += u32::from(bg < ug - 2.0 / 255.0);
+            }
+        }
+    }
+    assert!(lowered > 0, "gloss mip 1 unbaked");
+    let j = job(&on, "plain_m");
+    assert!(j.bake.is_none());
+    let c = chain(&j);
+    let src = complex_m().to_rgb8();
+    let g = |x: u32, y: u32| f32::from(src.get_pixel(x, y)[1]) / 255.0;
+    // A footprint across the G wrap (206, 61, 209, 64): its box mean is 135 codes, an RMS of roughness about 115.
+    let mean = (g(28, 2) + g(29, 2) + g(28, 3) + g(29, 3)) / 4.0;
+    assert!(
+        (c[1].at(14, 1)[1] - mean).abs() < 1e-4,
+        "plain gloss mip 1 {} vs box mean {mean}",
+        c[1].at(14, 1)[1]
+    );
+}
+
 /// Sub-types vanilla refuses (CFG-UNAVAILABLE: cs-only, Note DM2), so the vanilla run cannot pin them; the cs run
 /// does.
 const CS_ONLY: &[Subtype] = &[
@@ -838,6 +1133,19 @@ const CS_ONLY: &[Subtype] = &[
     Subtype::HairNormalFlow,
 ];
 
+fn fixture_request(d: &Path, sets: &[String], target: Target, prefix: &str) -> BatchRequest {
+    let mut req = BatchRequest::new(vec![d.join("in")], out_dir(d, prefix), target);
+    req.validate = true;
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.on_existing = OnExisting::Overwrite;
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    req
+}
+
 /// Runs the fixture in `d/in` under `target` into `d/out-<prefix>` and returns the summary, the skip and fail
 /// events, and the encode-input hashes keyed `<prefix><output key>`.
 fn run_target(
@@ -851,15 +1159,7 @@ fn run_target(
     BTreeMap<String, (Subtype, String)>,
 ) {
     let hooks = tempfile::tempdir().unwrap();
-    let mut req = BatchRequest::new(vec![d.join("in")], out_dir(d, prefix), target);
-    req.validate = true;
-    req.recursive = true;
-    req.accept = AcceptSuggestions::High;
-    req.on_existing = OnExisting::Overwrite;
-    req.overrides = sets
-        .iter()
-        .map(|s| engine::overrides::parse_set(s).unwrap())
-        .collect();
+    let req = fixture_request(d, sets, target, prefix);
     let _encode = FIXTURE_ENCODE.lock().unwrap();
     std::env::set_var("SDC_TEST_ENCODE_INPUT_DIR", hooks.path());
     let sink = Arc::new(VecSink::default());
@@ -1265,6 +1565,18 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
     ] {
         assert!(covered(name), "identity pins miss the {name} fixture");
     }
+    // Identity only, like the coverage run: the encode inputs of these fixtures are not pinned.
+    let f = tempfile::tempdir().unwrap();
+    family_fixture(f.path());
+    let (summary, events, fam) = run_target(f.path(), &family_sets(true), Target::Cs, "fam/");
+    assert_eq!(
+        (summary.failed, summary.skipped, summary.validation_failed),
+        (0, 0, 0),
+        "{events:#?}"
+    );
+    let fam = identity_entries(f.path(), "fam/", &fam);
+    check_family_fixtures(f.path(), &fam);
+    identity.extend(fam);
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/encode_versions");
     let failures = check_pins(
