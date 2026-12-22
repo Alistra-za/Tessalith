@@ -31,6 +31,7 @@ use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
 use crate::suggest::{is_pbr_set, SuggestContext};
+use crate::unmade::{outcome, FailedRecipe, Unmade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::Cell;
@@ -654,6 +655,9 @@ pub struct Plan {
     /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. The text output
     /// names these; an Also export those that every folder's plan has.
     pub unmatched_keys: Vec<String>,
+    /// Note PT: what the plan knows is not made and no other field of it holds: the entries discovery could not read,
+    /// the outputs of recipes a source stopped, and the other sources of a recipe refused for its sizes or its path.
+    pub unmade: Vec<Unmade>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -685,7 +689,7 @@ impl Plan {
             .map_or((e, job), |(twin, as_twin)| (twin, as_twin))
     }
 
-    fn scoped_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
+    pub(crate) fn scoped_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
         self.jobs.iter().filter(|job| {
             !self.no_set_sets.contains(&job.set_key)
                 && self
@@ -696,7 +700,7 @@ impl Plan {
         })
     }
 
-    fn ready_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
+    pub(crate) fn ready_jobs(&self) -> impl Iterator<Item = &ResolvedJob> {
         self.scoped_jobs()
             .filter(|job| matches!(job.status, JobStatus::Ready))
     }
@@ -737,6 +741,18 @@ pub struct BatchSummary {
     /// made it holds. Sorted by path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_written: Vec<NotWritten>,
+    /// Note PT: every other input and output the run did not make, once each: `not_written` and `cancelled` hold
+    /// theirs. An output whose validation failed was made. For the CLI's text, never part of a stream.
+    #[serde(skip)]
+    pub unmade: Vec<Unmade>,
+}
+
+/// An engine error that stopped a run before its first file.
+#[derive(Debug)]
+pub struct Stopped {
+    pub error: EngineError,
+    /// What the run did not make: its ready outputs and the inputs cancelled while planning (`Why::NotRun`) too.
+    pub unmade: Vec<Unmade>,
 }
 
 impl BatchSummary {
@@ -1366,7 +1382,7 @@ fn resolve_target(
 }
 
 /// The skip code of an unresolved job: its `SUG-LOW-CONFIDENCE` warning.
-fn unresolved_code(job: &ResolvedJob) -> Code {
+pub(crate) fn unresolved_code(job: &ResolvedJob) -> Code {
     job.warnings
         .iter()
         .map(|w| w.code)
@@ -2323,6 +2339,8 @@ pub(crate) struct Prepared {
     pub(crate) dup_idx: Arc<BTreeSet<usize>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
+    /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
+    unreadable: Vec<String>,
 }
 
 impl Prepared {
@@ -2781,8 +2799,11 @@ impl Engine {
         let mut timing = ProfileCall::begin(req, profile::CallKind::Plan);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Plan);
-        let p = self.prepare(req, rep, cancel)?;
-        let (plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
+        let mut p = self.prepare(req, rep, cancel)?;
+        let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
+        let unreadable = std::mem::take(&mut p.unreadable);
+        plan.unmade
+            .extend(unreadable.into_iter().map(Unmade::unreadable));
         if let Some(t) = &mut timing {
             t.limit = budget_limit(req);
             t.peak = plan.peak_admitted_bytes;
@@ -2861,7 +2882,7 @@ impl Engine {
         for w in preset_skips.into_iter().chain(read_as_warnings) {
             rep.emit(None, None, EventKind::Warning(w));
         }
-        for u in unreadable {
+        for u in &unreadable {
             rep.emit(
                 None,
                 None,
@@ -3125,6 +3146,7 @@ impl Engine {
             dup_idx: Arc::new(dup_idx),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
+            unreadable,
         })
     }
 
@@ -3884,6 +3906,12 @@ impl Engine {
                         .iter()
                         .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
                 );
+                packed.failed_recipes.push(FailedRecipe {
+                    set_key: c.set_key.clone(),
+                    kind: c.kind,
+                    sources: c.job.sources.iter().map(|s| s.path.clone()).collect(),
+                    unnamed: Some((output, "cancelled".into())),
+                });
                 cancelled.push(path);
                 continue;
             };
@@ -4772,6 +4800,28 @@ impl Engine {
                 .take()
                 .or_else(|| set_of.get(f.path.as_path()).map(|k| k.to_string()));
         }
+        // Note PT: judged last, when every job, skip and failure is known. The sets are known only here, so those outside
+        // the run are left out here too, and so are the ones the derive step replaced: it ends their members, and what
+        // they would pack on their own is not due.
+        let written = |set: &String| {
+            !no_set_sets.contains(set) && req.write_only.as_ref().is_none_or(|w| w.contains(set))
+        };
+        if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
+            let members = d.sets.iter().flat_map(|s| &s.members).chain(&d.drop);
+            let members: BTreeSet<&PathBuf> = members.collect();
+            packed.failed_recipes.retain(|r| {
+                !set_by_key(&sets, &r.set_key)
+                    .is_some_and(|s| s.members.iter().any(|&i| members.contains(&files[i].path)))
+            });
+        }
+        packed.failed_recipes.retain(|r| written(&r.set_key));
+        let unmade = crate::unmade::of_recipes(
+            &packed.failed_recipes,
+            jobs.iter().filter(|j| written(&j.set_key)),
+            &skipped,
+            &failed,
+            &cancelled,
+        );
         // Note HF9: a file cancelled while planning is listed only when its set is in the run (`run` filters the
         // rest; a cancelled path keeps no set, so it is done here, where the sets are known).
         if let Some(only) = &req.write_only {
@@ -4797,6 +4847,7 @@ impl Engine {
             kept_twins: KeptTwins::default(),
             notices,
             unmatched_keys,
+            unmade,
         };
         Ok((plan, pbr_sets, f_sets))
     }
@@ -4851,10 +4902,20 @@ impl Engine {
     /// have listed and one that would have been up to date or kept by `--on-existing`.
     pub fn run(
         &self,
-        mut plan: Plan,
+        plan: Plan,
         rep: &Reporter,
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
+        self.run_listed(plan, rep, cancel).map_err(|s| s.error)
+    }
+
+    /// [`Engine::run`] that also gives what a stopped run did not make.
+    pub fn run_listed(
+        &self,
+        mut plan: Plan,
+        rep: &Reporter,
+        cancel: &CancelToken,
+    ) -> Result<BatchSummary, Stopped> {
         let mut timing = ProfileCall::begin(&plan.request, profile::CallKind::Run);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Run);
@@ -4892,28 +4953,9 @@ impl Engine {
             );
             s.skipped += 1;
         };
-        // Note BC2 (review M3): an in-place re-run finds its own earlier outputs as DDS inputs. One whose manifest
-        // record still matches the file on disk is counted into one line instead of a skip per file. The manifest is
-        // read leniently here; `run` reads it again below and fails there if it is unreadable.
-        let recorded = if plan
-            .skipped
-            .iter()
-            .any(|s| s.code == Some(Code::InDdsSkipped))
-        {
-            Manifest::at(&req.output_root).read().unwrap_or_default()
-        } else {
-            Default::default()
-        };
-        let mut earlier = 0usize;
-        for s in &plan.skipped {
-            if s.code == Some(Code::InDdsSkipped)
-                && output_record(&recorded, &req.output_root, &s.path).is_some_and(|e| {
-                    e.output_stamp.is_some() && e.output_stamp == SourceStamp::of(&s.path)
-                })
-            {
-                earlier += 1;
-                continue;
-            }
+        let skips = plan.reported_skips();
+        let earlier = plan.skipped.len() - skips.len();
+        for s in &skips {
             skip(
                 &s.output,
                 s.set.as_deref(),
@@ -5025,76 +5067,38 @@ impl Engine {
                     },
                 );
             }
-            match &job.status {
-                JobStatus::Ready => {}
-                JobStatus::Unresolved { reasons, .. } => skip(
-                    &job.output,
-                    set,
-                    &job.input,
-                    SkipKind::Unresolved,
-                    Some(unresolved_code(job)),
-                    reasons.join("; "),
-                    &mut summary,
-                ),
-                // Spec §4.4/§6.4 (DECISIONS Note M4): a raw map that is not packed is reported, with its
-                // IN-PACKING-INPUT or PACK-UNUSED-INPUT warning, but does not make the batch partial.
-                JobStatus::PackingInput { role } => {
-                    let w = job
-                        .warnings
-                        .iter()
-                        .find(|w| matches!(w.code, Code::InPackingInput | Code::PackUnusedInput));
-                    rep.emit_job(
-                        Some(&key(&job.output)),
-                        set,
-                        path,
-                        EventKind::FileSkipped {
-                            kind: SkipKind::PackingInput,
-                            code: Some(w.map_or(Code::InPackingInput, |w| w.code)),
-                            reason: w.map_or_else(
-                                || format!("raw {} map, not converted on its own", role.id()),
-                                |w| w.message.clone(),
-                            ),
-                        },
-                    )
+            let (code, reason) = outcome(job);
+            let kind = match &job.status {
+                JobStatus::Ready => continue,
+                JobStatus::Unresolved { .. } => SkipKind::Unresolved,
+                JobStatus::Blocked { .. } => SkipKind::Blocked,
+                // Spec §4.4/§6.4 (DECISIONS Note M4): it does not make the batch partial.
+                JobStatus::PackingInput { .. } => {
+                    let kind = SkipKind::PackingInput;
+                    let ended = EventKind::FileSkipped { kind, code, reason };
+                    rep.emit_job(Some(&key(&job.output)), set, path, ended);
+                    continue;
                 }
-                JobStatus::Blocked { codes } => skip(
-                    &job.output,
-                    set,
-                    &job.input,
-                    SkipKind::Blocked,
-                    codes.first().copied(),
-                    format!(
-                        "blocked by {}; acknowledge with --allow <code> or change the setting",
-                        codes
-                            .iter()
-                            .map(|c| c.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                    &mut summary,
-                ),
                 // Spec §10: an error-severity code fails the file.
-                JobStatus::Error { codes } => {
+                JobStatus::Error { .. } => {
                     summary.failed += 1;
-                    rep.emit_job(
-                        Some(&key(&job.output)),
-                        set,
-                        path,
-                        EventKind::FileFailed {
-                            stage: Stage::Resolve,
-                            error: format!(
-                                "resolve error: {}",
-                                codes
-                                    .iter()
-                                    .map(|c| c.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        },
-                    );
+                    let (stage, error) = (Stage::Resolve, reason);
+                    let ended = EventKind::FileFailed { stage, error };
+                    rep.emit_job(Some(&key(&job.output)), set, path, ended);
+                    continue;
                 }
-            }
+            };
+            skip(
+                &job.output,
+                set,
+                &job.input,
+                kind,
+                code,
+                reason,
+                &mut summary,
+            );
         }
+        summary.unmade = plan.not_made(&skips);
         if req.dry_run {
             if cancel.is_cancelled() {
                 summary
@@ -5108,14 +5112,24 @@ impl Engine {
 
         // Carry 8: the encoders' tables (bc7e, the BC6H profiles) are global state; set them once before any encode.
         encoders_sys::init();
-        std::fs::create_dir_all(&req.output_root).map_err(|e| {
-            EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
-        })?;
         let manifest = Manifest::at(&req.output_root);
-        let existing = manifest.load().map_err(|e| {
-            EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
-        })?;
-        let pool = thread_pool(req.jobs)?;
+        let start = || {
+            std::fs::create_dir_all(&req.output_root).map_err(|e| {
+                EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
+            })?;
+            let existing = manifest.load().map_err(|e| {
+                EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
+            })?;
+            Ok((existing, thread_pool(req.jobs)?))
+        };
+        let (existing, pool) = match start() {
+            Ok(ready) => ready,
+            Err(error) => {
+                let mut unmade = std::mem::take(&mut summary.unmade);
+                plan.add_not_run(&mut unmade);
+                return Err(Stopped { error, unmade });
+            }
+        };
         // Note JA: the outputs kept for an older encode version, per format and per sub-type, for the run's one line.
         let mut older_by_format: BTreeMap<Format, u32> = BTreeMap::new();
         let mut older_by_subtype: BTreeMap<Subtype, u32> = BTreeMap::new();
@@ -5146,13 +5160,15 @@ impl Engine {
             );
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
+                    let reason = "output exists (--on-existing skip)";
+                    summary.unmade.push(Unmade::kept(job, reason));
                     skip(
                         &job.output,
                         Some(&job.set_key),
                         &job.input,
                         SkipKind::OnExistingSkip,
                         None,
-                        "output exists (--on-existing skip)".into(),
+                        reason.into(),
                         &mut summary,
                     );
                     summary.skipped_intentional += 1;
@@ -5268,14 +5284,18 @@ impl Engine {
                 }
                 None => {
                     summary.failed += 1;
+                    let stage = Stage::Resolve;
+                    let error = "internal error: the resolving preset is not in the registry";
+                    summary
+                        .unmade
+                        .push(Unmade::failed(&job.input, &job.output, stage, error));
                     rep.emit_job(
                         Some(&key(&job.output)),
                         Some(&job.set_key),
                         Some(&job.input),
                         EventKind::FileFailed {
-                            stage: Stage::Resolve,
-                            error: "internal error: the resolving preset is not in the registry"
-                                .into(),
+                            stage,
+                            error: error.into(),
                         },
                     );
                 }
@@ -5284,6 +5304,7 @@ impl Engine {
 
         let workers = pool.current_num_threads();
         let budget = Budget::new(budget_limit(req), workers);
+        let listed = summary.unmade.len();
         let state = Mutex::new(summary);
         // Admission runs on the calling thread (outside the pool) and only spawns admitted files, so no pool thread
         // ever blocks on the budget. A pool thread blocked in `acquire` while its nested band-parallel encode stole
@@ -5343,6 +5364,8 @@ impl Engine {
         }
         let mut summary = state.into_inner().unwrap_or_else(|e| e.into_inner());
         summary.cancelled.sort();
+        // The workers list their failures in any order.
+        summary.unmade[listed..].sort_by(|a, b| (&a.input, &a.output).cmp(&(&b.input, &b.output)));
         summary.not_written.sort_by(|a, b| a.path.cmp(&b.path));
         for w in kept_warnings(&summary, &req.ev, &older_by_format, &older_by_subtype) {
             rep.emit(None, None, EventKind::Warning(w));
@@ -5551,8 +5574,16 @@ fn check_one(
             format!("internal error: {}", panic_message(&*panic)),
         ),
     };
-    lock(state).failed += 1;
+    fail(state, job, stage, &error);
     emit(EventKind::FileFailed { stage, error });
+}
+
+/// Count and list one file that failed in the run.
+fn fail(state: &Mutex<BatchSummary>, job: &ResolvedJob, stage: Stage, error: &str) {
+    let entry = Unmade::failed(&job.input, &job.output, stage, error);
+    let mut s = lock(state);
+    s.failed += 1;
+    s.unmade.push(entry);
 }
 
 /// Convert one admitted file under `catch_unwind` and report its outcome. Its claim is finished first, from what its
@@ -5654,11 +5685,9 @@ fn run_one(
         written.map(|(kind, _)| *kind),
         cleanup_after_failure(&job.output, written),
     );
-    lock(state).failed += 1;
-    emit(EventKind::FileFailed {
-        stage,
-        error: error + &kept,
-    });
+    let error = error + &kept;
+    fail(state, job, stage, &error);
+    emit(EventKind::FileFailed { stage, error });
 }
 
 /// The end of a failure message after `cleanup_after_failure`: what was kept, and where (review r2 C2, r3 I1).

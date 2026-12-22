@@ -23,6 +23,7 @@ use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
 use crate::shader::{assign, MemberMap, Shader};
+use crate::unmade::{files_of, Unmade, Why};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -70,9 +71,11 @@ pub struct AlsoSummary {
     /// The phase an engine error stopped (the PBR run, CN56; the Vanilla or CM plan or run), its message and its exit
     /// code (`EngineError::exit_code`).
     pub error: Option<(Phase, String, i32)>,
+    /// Note PT: what that phase did not make, when it stopped after its plan; `phases` holds the lists of the others.
+    pub unmade: Vec<Unmade>,
 }
 
-/// `b`'s counts added to `a`, `cancelled` and `not_written` concatenated.
+/// `b`'s counts added to `a`, `cancelled`, `not_written` and `unmade` concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.converted += b.converted;
     a.up_to_date += b.up_to_date;
@@ -86,10 +89,11 @@ fn add(a: &mut BatchSummary, b: &BatchSummary) {
     a.validation_failed += b.validation_failed;
     a.cancelled.extend(b.cancelled.iter().cloned());
     a.not_written.extend(b.not_written.iter().cloned());
+    a.unmade.extend(b.unmade.iter().cloned());
 }
 
 impl AlsoSummary {
-    /// Every phase's counts summed, `cancelled` and `not_written` concatenated.
+    /// Every phase's counts summed, `cancelled`, `not_written` and `unmade` concatenated.
     pub fn combined(&self) -> BatchSummary {
         let mut s = BatchSummary::default();
         for (_, p) in &self.phases {
@@ -800,12 +804,9 @@ fn do_copies(
         if dest_stamp.is_some() {
             match req.on_existing {
                 OnExisting::Skip => {
-                    skipped(
-                        sum,
-                        SkipKind::OnExistingSkip,
-                        None,
-                        "output exists (--on-existing skip)".into(),
-                    );
+                    let reason = "output exists (--on-existing skip)";
+                    skipped(sum, SkipKind::OnExistingSkip, None, reason.into());
+                    sum.unmade.push(Unmade::kept(job, reason));
                     sum.skipped_intentional += 1;
                     continue;
                 }
@@ -833,6 +834,8 @@ fn do_copies(
             }
         }
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
+            sum.unmade
+                .push(Unmade::failed(&job.input, &job.output, stage, &error));
             emit(EventKind::FileFailed { stage, error });
             sum.failed += 1;
         };
@@ -1102,6 +1105,33 @@ impl Unmatched {
     }
 }
 
+/// Note PT: an input no output of one folder uses is unmade only when no later folder uses it either (the curve map
+/// Vanilla's diffuse reads, the height CM's `_m` reads). Drops the finished phases' entries for the inputs `next` reads.
+fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
+    let mut entries = phases.iter().flat_map(|(_, p)| &p.unmade);
+    if !entries.any(|u| u.unused_input().is_some()) {
+        return;
+    }
+    let used: BTreeSet<&Path> = next.ready_jobs().flat_map(files_of).collect();
+    for (_, p) in phases {
+        p.unmade
+            .retain(|u| !u.unused_input().is_some_and(|i| used.contains(i)));
+    }
+}
+
+/// Note PT: an unused input that a finished phase names already is not listed again in `list`.
+fn drop_named(list: &mut Vec<Unmade>, phases: &[(Phase, BatchSummary)]) {
+    if !list.iter().any(|u| u.unused_input().is_some()) {
+        return;
+    }
+    let named: BTreeSet<&Path> = phases
+        .iter()
+        .flat_map(|(_, p)| &p.unmade)
+        .filter_map(|u| u.input.as_deref())
+        .collect();
+    list.retain(|u| !u.unused_input().is_some_and(|i| named.contains(i)));
+}
+
 /// `run_also` without the walk; `rep` is the PBR phase's reporter, `recorder` wraps each later phase's sink (P4).
 #[allow(
     clippy::too_many_arguments,
@@ -1167,6 +1197,7 @@ fn run_phases(
         helper_lines: vec![],
         cancelled_after: None,
         error: None,
+        unmade: vec![],
     };
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
@@ -1200,10 +1231,11 @@ fn run_phases(
         rep.emit(None, None, EventKind::Warning(w));
         s.error = Some((phase, e.to_string(), e.exit_code()));
     };
-    match engine.run(pbr_plan, rep, cancel) {
+    match engine.run_listed(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
         Err(e) => {
-            failed(&mut s, Phase::Pbr, e, &[]);
+            failed(&mut s, Phase::Pbr, e.error, &[]);
+            s.unmade = e.unmade;
             return Ok(s);
         }
     }
@@ -1240,6 +1272,9 @@ fn run_phases(
         }
     };
     s.sets.extend(skipped_sets(&vplan, &sets));
+    // Discovery's entries are the PBR plan's too, and listed there.
+    vplan.unmade.retain(|u| u.why != Why::Unreadable);
+    drop_used(&mut s.phases, &vplan);
     unmatched.keep(&vplan);
     if !want_cm || sets.is_empty() {
         unmatched.report(&mut s);
@@ -1271,6 +1306,8 @@ fn run_phases(
         Ok(r) => r,
         Err(e) => {
             failed(&mut s, Phase::Vanilla, e, &[]);
+            s.unmade = vplan.not_run();
+            drop_named(&mut s.unmade, &s.phases);
             return Ok(s);
         }
     };
@@ -1354,17 +1391,20 @@ fn run_phases(
     // failure event lists them instead of a `batch_done`.
     let carried = std::mem::take(&mut vsum.not_written);
     vplan.carried_not_written.clone_from(&carried);
-    let run = engine.run(vplan, &vrep, cancel);
+    let run = engine.run_listed(vplan, &vrep, cancel);
     if let Ok(r) = &run {
         add(&mut vsum, r);
     }
     vsum.cancelled.sort();
     if let Err(e) = run {
-        failed(&mut s, Phase::Vanilla, e, &carried);
+        failed(&mut s, Phase::Vanilla, e.error, &carried);
+        s.unmade = e.unmade;
+        drop_named(&mut s.unmade, &s.phases);
         vsum.not_written = carried;
         s.phases.push((Phase::Vanilla, vsum));
         return Ok(s);
     }
+    drop_named(&mut vsum.unmade, &s.phases);
     s.phases.push((Phase::Vanilla, vsum));
     if !want_cm {
         return Ok(s);
@@ -1415,6 +1455,9 @@ fn run_phases(
     cplan.skipped.retain(|f| members.contains(f.path.as_path()));
     cplan.failed.retain(|f| members.contains(f.path.as_path()));
     cplan.cancelled.retain(|p| members.contains(p.as_path()));
+    // Discovery's entries and the packing recipes of the other sets, which the earlier phases list; a derived set has none.
+    cplan.unmade.clear();
+    drop_used(&mut s.phases, &cplan);
     let paths: BTreeSet<String> = members
         .iter()
         .map(|p| slash(p))
@@ -1431,9 +1474,18 @@ fn run_phases(
         (None, Some(k)) => set_keys.contains(k.as_str()),
         (None, None) => true,
     });
-    match engine.run(cplan, &crep, cancel) {
-        Ok(c) => s.phases.push((Phase::Cm, c)),
-        Err(e) => failed(&mut s, Phase::Cm, e, &[]),
+    // The Vanilla phase ended every member of the same sets, so a member CM does not use is made or listed there.
+    let made_elsewhere = |list: &mut Vec<Unmade>| list.retain(|u| u.unused_input().is_none());
+    match engine.run_listed(cplan, &crep, cancel) {
+        Ok(mut c) => {
+            made_elsewhere(&mut c.unmade);
+            s.phases.push((Phase::Cm, c));
+        }
+        Err(mut e) => {
+            made_elsewhere(&mut e.unmade);
+            failed(&mut s, Phase::Cm, e.error, &[]);
+            s.unmade = e.unmade;
+        }
     }
     Ok(s)
 }
@@ -1520,6 +1572,7 @@ mod tests {
             helper_lines: vec![],
             cancelled_after: None,
             error: None,
+            unmade: vec![],
         };
         super::note_unwritten_files(&mut s, &Default::default());
         s.notes

@@ -121,7 +121,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/bulk.rs` - multi-selection and bulk edit plan and commands; `MultiSelection`, `BulkState`, `BulkView`, `green_reach`, `selected_items`, `selected_sets`.
 - `src/model/checks.rs` - artist checks (`CHK-*` warnings) from engine check stats, gated by `[checks]`; `Check`, `CheckState`, `texture_checks`, `check_warnings`, `scale_outliers`.
 - `src/model/cm_json.rs` - PGPatcher complex material JSON (`[sets.cm]`): which members get `<texture>.json`, text, warnings; `CmBlock`, `cm_block`, `set_cm_value`, `CmKind`.
-- `src/model/code_text.rs` - UI sentences for warning codes (code text only on hover and Messages log); `code_sentence`, `note_sentence`, `row_class`, `RowClass`, `target_label`.
+- `src/model/code_text.rs` - UI sentences for warning codes (code text only on hover and Messages log; the table is `engine::codes::Code::sentence`); `code_sentence`, `note_sentence`, `row_class`, `RowClass`, `target_label`.
 - `src/model/cs_pbr.rs` - Community Shaders PBR texture sets and material objects: field tables, template library, per-set blocks, scan reads, EDID checks; `Field`, `FieldKind`, `Kind`, `field_label`.
 - `src/model/cs_pbr_export.rs` - writes CS runtime JSON (`PBRTextureSets` and `PBRMaterialObjects`) after a clean export; `PendingCs`, `prepare`, `finish_cs_pbr`, `edid_problem`, `refusals`.
 - `src/model/cs_skin_json.rs` - CS Advanced Skin `.csskin.json` plan and write; `skin_json_plan`, `SkinMaterial`, `material_text`, `PendingCsSkin`, `CsSkinFile`.

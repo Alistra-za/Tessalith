@@ -117,6 +117,7 @@ fn plan_with(
         kept_twins: Default::default(),
         notices: vec![],
         unmatched_keys: vec![],
+        unmade: vec![],
     }
 }
 

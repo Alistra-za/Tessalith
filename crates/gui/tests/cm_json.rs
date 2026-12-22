@@ -1234,6 +1234,7 @@ fn also_phases(m: &mut AppModel, phases: &[(engine::also::Phase, u32)]) {
         helper_lines: vec![],
         cancelled_after: None,
         error: None,
+        unmade: vec![],
     });
 }
 

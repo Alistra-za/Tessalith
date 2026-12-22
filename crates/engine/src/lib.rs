@@ -69,6 +69,7 @@ pub mod suggest;
 pub(crate) mod sysmem;
 #[cfg(test)]
 mod test_support;
+pub mod unmade;
 pub mod validate;
 #[doc(hidden)]
 pub mod visits;

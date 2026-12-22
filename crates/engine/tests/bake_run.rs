@@ -105,6 +105,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         kept_twins: Default::default(),
         notices: vec![],
         unmatched_keys: vec![],
+        unmade: vec![],
     }
 }
 

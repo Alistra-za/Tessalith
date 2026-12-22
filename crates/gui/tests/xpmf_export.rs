@@ -599,6 +599,7 @@ fn a_failed_pbr_phase_skips_the_profile_and_names_it() {
             helper_lines: vec![],
             cancelled_after: None,
             error,
+            unmade: vec![],
         });
         m.export.notes.clear();
         m.finish_xpmf(prepare(&m));

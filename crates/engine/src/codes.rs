@@ -63,6 +63,102 @@ impl Code {
         }
         Code::parse(s).ok_or_else(|| format!("--allow {s}: unknown code"))
     }
+
+    /// What to do about this code, in one sentence: for every code of severity Warning and above, and the two Info codes
+    /// the user acts on. Empty for the rest. The GUI shows it; the CLI's summary starts from it.
+    pub fn sentence(self) -> &'static str {
+        use Code::*;
+        match self {
+            LossAlphaData => {
+                "This alpha channel carries data the format would drop — choose what it means"
+            }
+            LossClampHdr => "Some values are brighter than this format can hold — pick an HDR format or accept the clipping",
+            LossReencode => "This DDS would be decoded and encoded again, losing quality — keep its format or use the original image",
+            ChanNotGray => "This map should be grey but has colour — replace the file or convert it to grey",
+            ChanNormalLength => "This normal map's blue (Z) channel doesn't match its red and green — use Rebuild Z or replace the file",
+            FmtBc5Normal => "This format can't store this normal map the way it is set up — choose another format",
+            FmtCsSkinLoader => "Community Shaders can't load this skin map in this format — choose BC7, BC3, BC1 or RGBA8 (BC5 for a detail map)",
+            SkinWetGrey => "Community Shaders no longer reads a grey wet map, so this file is not written — use a normal map with a mask in alpha",
+            FmtLandscapeBc1 => "Landscape BC1 needs Alpha set to Remove",
+            FmtBc1Alpha => "BC1 can't keep this texture's alpha — choose a format with alpha, remove the alpha, or for see-through alpha turn on 1-bit alpha",
+            FmtRgb8Alpha => "RGB8 can't keep this texture's alpha — choose a format with alpha or remove the alpha",
+            FmtBc6hSource => "BC6H needs a 16-bit or deeper source without alpha — choose BC7, or use a 16-bit source without alpha",
+            FmtPerceptualData => "Perceptual weighting is wrong for a data map — turn it off or change the format",
+            AlphaExactOffM => "This map needs exact alpha but it is switched off — turn it on",
+            AlphaBc1OneBit => "BC1 1-bit alpha turns this texture's soft alpha edges hard — choose BC7 or BC3 to keep them, or accept",
+            AlphaParallaxNoAlpha => "Parallax is on but the source has no alpha — add an alpha channel or turn parallax off",
+            TagSrgbVanilla => "This vanilla texture is tagged sRGB but the game reads it as linear — change the colour tag",
+            TagSrgbNonpbr => "sRGB is not valid for this texture type — change the colour tag",
+            TagUnormPbr => "Linear (UNORM) is not valid for this PBR texture — change the colour tag",
+            TagSrgbLod => "LOD textures can't be tagged sRGB — change the colour tag",
+            TagContentMismatch => "The colour tag doesn't match what the image holds — check the colour setting",
+            CfgUnavailable => "A setting needs something that isn't available here — change the setting",
+            CfgInvalid => "A setting has a value that isn't allowed — fix it in the settings",
+            CfgPresetSkipped => "A preset file could not be loaded and was skipped — fix or remove the file",
+            CfgGreenConflict => "The green-channel setting contradicts the normal-map convention — pick one of them",
+            DimNpot => "Keeps a size that isn't a power of two. That's fine: it has no mips.",
+            DimSmall => "This texture is too small for its format — use a bigger image",
+            DimFlowSmall => "This flow map is small — use a bigger image, or mark it as intended",
+            DimTooLarge => "This texture is larger than the format allows — resize it",
+            SetCompanionDds => "A companion file of this set is a DDS and can't be combined — use its original image",
+            SetSharedRoughnessNormal => "The sets sharing this roughness map need the same normal for the variance bake.",
+            SetBakeRatio => "The maps of this set differ a lot in size — use matching sizes",
+            SetSlotBorrowedUnused => "This set borrows a slot and still writes its own file for it.",
+            SugLowConfidence => "Tessalith isn't sure what this alpha means — choose what it means",
+            SugContradiction => "The file name and the contents point to different types. Set the right one.",
+            ValAlphaGuarantee => "The written alpha doesn't keep its guarantee — check the alpha settings",
+            ValCoverage => "Cutout coverage drifted across the mips — adjust the threshold or the coverage setting",
+            ValMComplexMargin => "The smallest mip's alpha is too low for complex material — change the alpha settings",
+            ValMGrayscale => "This metal map isn't grey — use a grey source",
+            ValMHeightClip => "Height values in this map are clipped — lower its contrast",
+            ValPgpatcher50 => "PGPatcher may read this file's alpha wrongly — check the alpha values",
+            ValBc6hPeak => "Bright peaks lose accuracy in BC6H — check the highlights",
+            ValHeader => "The written DDS header isn't valid — export again",
+            ValMipError => "A mip level strays from its source — check the filter or the source",
+            EncWeightsIgnored => "The BC7 weighting has no effect with this format, so it is ignored. The file is fine.",
+            EncBc1WeightsIgnored => "Channel weighted (the BC1/BC3 weighting) has no effect here, so it is ignored. The file is fine.",
+            InDuplicate => "Two files claim the same slot — remove or rename one",
+            InPackingInput => "A packing input is missing or unusable — check the files of this set",
+            InDecode => "This image could not be read — replace the file",
+            InNonfinite => "This image had broken pixel values that were replaced — re-export the source",
+            InUnreadable => "A file in the folder could not be read and was skipped — check it",
+            InAliasInvalid => "A name alias was refused — fix it in the preset",
+            OutUnknownExisting => "An existing output file isn't ours — move or remove it",
+            OutChangedExisting => "An output file is no longer the one Tessalith wrote, so it was kept — move or remove it",
+            FillColourUpscaled => "The colour map is enlarged to match its helper and goes soft — use a helper of the colour map's size",
+            PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha — untick Helper on the flow to keep the mask, or accept",
+            PackDefaulted => "A packed channel had no input and got a default — add the missing map",
+            PackSizeMismatch => "The packed maps have different aspect ratios — use maps of the same proportions",
+            PackConflict => "A packed file collides with another output — remove one of them",
+            PackUnusedInput => "A packing input isn't used by this set — remove it, or change the set's shader or the file's type",
+            PackRecipeConflict => "The two packed entries name different recipes — clear the recipe",
+            PackRecipeUnbuildable => "The written recipe can't be built from this set's maps — clear the recipe",
+            ShaderUnavailable => "The chosen shader isn't available — pick another shader",
+            ShaderExtraMap => "This set has a map its shader doesn't read — remove it or change the shader",
+            ShaderMissingMap => "This set lacks a map its shader needs — add it or change the shader",
+            GrassShape => "This grass texture has the wrong layout — use a grass atlas shape",
+            GrassTopOpaque => "The tips of this grass texture are fully opaque — check its alpha",
+            GrassNormals => "This grass texture's normals look wrong — check or regenerate them",
+            GrassDetectSource => "This grass source's corner normal isn't unit length — the written file is renormalised, so Community Shaders still reads it as grass",
+            ValGrassDetect => "The grass check failed on the output — check the grass settings",
+            PbrGrassDetect => "Community Shaders would read this grass albedo as complex grass — change its alpha or name",
+            ChkZSign => "This normal map's blue channel points the wrong way — use Rebuild Z",
+            ChkParallax => "The parallax height looks wrong for this map — check the height map",
+            ChkParallaxScale => "The parallax scale looks too strong or too weak for this set — adjust it",
+            ChkLowDetail => "This texture has little detail for its size — consider Resize: Half",
+            DeriveDdsSource => "A DDS source can't be converted to vanilla — use the original image",
+            DeriveNoAlbedo => "This set has no albedo so it can't be converted — add the albedo",
+            DerivePathConflict => "A converted file lands on another file's output — rename one of them",
+            AlsoPhaseFailed => "An extra export step stopped with an error — see Messages and export again",
+            CubeFaces => "A cubemap's faces are missing or differ in size — fix the six faces",
+            CubeNoMips => "A cubemap without mips sparkles on curved surfaces — turn mips on",
+            // Note FC3: the Info results that are rows, since the user acts on them.
+            DeriveNifSuggest => "This converted set needs NIF values set by hand — hover the row for them",
+            ChkGreenGuess => "This normal map's green channel looks flipped — treat it as OpenGL if its lighting looks inverted",
+            // The other Info results: no row, no sentence.
+            _ => "",
+        }
+    }
 }
 
 codes! {

@@ -20,6 +20,7 @@ use crate::policy::{
     SourceStamp, SubtypeDecision,
 };
 use crate::presets::Provenance;
+use crate::unmade::{recipe_failed, FailedRecipe};
 use serde_json::json;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -249,6 +250,9 @@ pub struct PackPlan {
     pub gen_replaced: Vec<PathBuf>,
     /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
     pub lost: Vec<(String, RecipeKind, PathBuf)>,
+    /// Note PT: the recipes that failed or were refused without a word on some file: `Plan::unmade`'s, never an event's.
+    /// Pass 2 adds the cancelled ones (one that fails there names its output itself).
+    pub failed_recipes: Vec<FailedRecipe>,
 }
 
 /// Marks the report of `c` `Failed` with `reason`: pass 2 could not plan it (a load or assembly failure, a panic, or
@@ -295,11 +299,7 @@ pub fn end_lost_sources(
             output: output.clone(),
             set: Some(set_key.clone()),
             code: Some(Code::DeriveNotConverted),
-            reason: format!(
-                "{} is not converted: its {} recipe failed",
-                name(path),
-                kind.suffix()
-            ),
+            reason: recipe_failed(path, *kind),
         });
     }
 }
@@ -963,6 +963,7 @@ pub fn plan_packing(
         reports: BTreeMap::new(),
         gen_replaced: vec![],
         lost: vec![],
+        failed_recipes: vec![],
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1273,6 +1274,12 @@ pub fn plan_packing(
                         ),
                     });
                     consumed.extend(sources.iter().cloned());
+                    out.failed_recipes.push(FailedRecipe {
+                        set_key: set.key.clone(),
+                        kind: recipe.kind,
+                        sources,
+                        unnamed: None,
+                    });
                     continue;
                 }
             }
@@ -1280,7 +1287,8 @@ pub fn plan_packing(
             // cancelled: the report must not claim `default:` channels for sources that exist.
             if let Some(bad) = sources.iter().find(|p| failed.contains(p)) {
                 report.status = RecipeStatus::Failed;
-                report.reason = Some(format!("source {} could not be read", name(bad)));
+                let reason = format!("source {} could not be read", name(bad));
+                report.reason = Some(reason.clone());
                 reports.push(report);
                 out.lost.extend(
                     sources
@@ -1288,6 +1296,12 @@ pub fn plan_packing(
                         .map(|p| (set.key.clone(), recipe.kind, p.clone())),
                 );
                 consumed.extend(sources.iter().cloned());
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: Some((vin.output, reason)),
+                });
                 continue;
             }
             if sources.iter().any(|p| cancelled.contains(p)) {
@@ -1300,6 +1314,12 @@ pub fn plan_packing(
                         .map(|p| (set.key.clone(), recipe.kind, p.clone())),
                 );
                 consumed.extend(sources.iter().cloned());
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: Some((vin.output, "cancelled".into())),
+                });
                 continue;
             }
             if !packing.enabled {
@@ -1409,6 +1429,12 @@ pub fn plan_packing(
                     recipe.kind.id(),
                     size_mismatch_warning(&vin.output, &found),
                 ));
+                out.failed_recipes.push(FailedRecipe {
+                    set_key: set.key.clone(),
+                    kind: recipe.kind,
+                    sources,
+                    unnamed: None,
+                });
                 continue;
             }
             reports.push(report);
