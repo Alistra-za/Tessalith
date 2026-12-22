@@ -721,3 +721,251 @@ fn file_names_are_cut_only_below_the_one_input_folder() {
         "{e}"
     );
 }
+
+const ALSO: &[u8] = b"[export]\nalso = [\"vanilla\", \"cm\"]\n";
+
+/// The lines of a `--json` run.
+fn json_lines(o: &Output) -> Vec<serde_json::Value> {
+    text(&o.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The rows of the list `title`, whose own count must be theirs.
+fn rows<'a>(e: &'a str, title: &str) -> Vec<&'a str> {
+    let list = e.split_once(&format!("\n\n{title} (")).expect(e).1;
+    let (n, list) = list.split_once("):\n").unwrap();
+    let rows: Vec<&str> = list.split_once("\n\n").unwrap().0.lines().collect();
+    assert_eq!(n, rows.len().to_string(), "{e}");
+    rows
+}
+
+#[test]
+fn also_export_prints_one_summary() {
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), "mod/textures/pbr/a/iron");
+    let mug = "mod/textures/terrain/clutter/mug_n.png";
+    png(d.path(), mug, [128, 128, 255]);
+    write(d.path(), "mod/sdc.toml", ALSO);
+    let e = said(d.path(), &CONVERT, 0);
+    let first = e.lines().find(|l| l.starts_with("mod: ")).unwrap();
+    assert!(first.contains("(1 default, 1 pbr)"), "{e}");
+    let json = [&CONVERT[..6], &["out-json", "--json"]].concat();
+    let events = json_lines(&run(d.path(), &json));
+    let each: Vec<u64> = events
+        .iter()
+        .filter(|v| v["kind"] == "batch_done")
+        .map(|v| v["converted"].as_u64().unwrap())
+        .collect();
+    assert_eq!(each.len(), 3, "{each:?}");
+    assert!(each.iter().all(|n| *n > 0), "{each:?}");
+    let done = format!(
+        "copied: 1 vanilla file from the PBR folder\ndone: {} converted, 0 up to date, ",
+        each.iter().sum::<u64>()
+    );
+    assert!(e.contains(&done), "{e}");
+    assert_eq!(e.matches("done: ").count(), 1, "{e}");
+    let e = said(d.path(), &[&CONVERT[..], &["--dry-run"]].concat(), 0);
+    assert!(
+        e.contains("\nwould copy: 1 vanilla file from the PBR folder\nplan: "),
+        "{e}"
+    );
+    assert!(!e.contains("copied: "), "{e}");
+    // Nothing is copied again.
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(e.contains("\nNothing to do: "), "{e}");
+    assert!(!e.contains("copied: "), "{e}");
+    // A copy is work, though no folder converts anything.
+    std::fs::remove_file(
+        d.path()
+            .join("out/mod Vanilla/textures/terrain/clutter/mug_n.dds"),
+    )
+    .unwrap();
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(
+        e.contains("\ncopied: 1 vanilla file from the PBR folder\ndone: 0 converted, "),
+        "{e}"
+    );
+    assert!(!e.contains("Nothing to do"), "{e}");
+}
+
+/// The Vanilla and CM folders can lack a set that no list of files names.
+#[test]
+fn an_also_export_names_the_sets_a_folder_lacks() {
+    let d = tempfile::tempdir().unwrap();
+    for set in ["a/iron", "a/steel", "a/gold"] {
+        pbr_set(d.path(), &format!("mod/textures/pbr/{set}"));
+    }
+    write(d.path(), "mod/textures/pbr/a/gold_ao.png", b"no image");
+    let skip = [ALSO, b"skip = [\"textures/pbr/a/steel\"]\n"].concat();
+    write(d.path(), "mod/sdc.toml", &skip);
+    let on_purpose = |e: &str| {
+        assert_eq!(
+            rows(e, "Sets left out of Vanilla and CM on purpose"),
+            ["  textures/pbr/a/steel: skipped (Skip vanilla/CM for this set)"],
+            "{e}"
+        );
+        // Not above the summary too.
+        assert_eq!(e.matches("skipped (Skip vanilla/CM").count(), 1, "{e}");
+    };
+    let e = said(d.path(), &CONVERT, 1);
+    on_purpose(&e);
+    assert_eq!(
+        rows(&e, "Sets not made for Vanilla or CM"),
+        ["  textures/pbr/a/gold: not derived: 1 map failed in the PBR export"],
+        "{e}"
+    );
+    // The set left out is the only thing this run has to say.
+    std::fs::remove_dir_all(d.path().join("mod/textures/pbr/a")).unwrap();
+    for set in ["a/iron", "a/steel"] {
+        pbr_set(d.path(), &format!("mod/textures/pbr/{set}"));
+    }
+    said(d.path(), &CONVERT, 0);
+    let e = said(d.path(), &CONVERT, 0);
+    assert!(e.contains("done: 0 converted, "), "{e}");
+    on_purpose(&e);
+    assert!(!e.contains("Sets not made"), "{e}");
+    assert!(!e.contains("Nothing to do"), "{e}");
+}
+
+#[test]
+fn an_export_stopped_by_an_error_ends_with_one_object() {
+    for (folder, phase, done) in [
+        ("PBR", "Pbr", "done: 0 converted"),
+        ("Vanilla", "Vanilla", "done: 3 converted"),
+    ] {
+        for verbose in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            pbr_set(d.path(), "mod/textures/pbr/a/iron");
+            write(d.path(), "mod/sdc.toml", ALSO);
+            write(d.path(), &format!("out/mod {folder}"), b"a file");
+            let extra: &[&str] = if verbose {
+                &["--json", "--verbose"]
+            } else {
+                &["--json"]
+            };
+            let o = run(d.path(), &[&CONVERT[..], extra].concat());
+            let e = text(&o.stderr);
+            assert_eq!(code(&o), 3, "{e}");
+            let lines = json_lines(&o);
+            let (last, events) = lines.split_last().unwrap();
+            assert_eq!(last["kind"], "error", "{last}");
+            assert_eq!(last["exit_code"], 3, "{last}");
+            assert!(events.iter().all(|v| v["kind"] != "error"), "{events:?}");
+            // The event's own text, and nothing after the event but the object.
+            let event = events.last().unwrap();
+            assert_eq!(event["code"], "ALSO-PHASE-FAILED", "{event}");
+            assert_eq!(last["message"], event["message"]);
+            let message = last["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(&format!("{phase} phase failed: output root ")),
+                "{message}"
+            );
+            assert!(!e.contains("\nsdc: "), "{e}");
+            let stopped = format!(
+                "\nStopped: an error ended the export in the {folder} folder. Totals are partial.\n{done}"
+            );
+            assert_eq!(e.contains(&stopped), !verbose, "{e}");
+            if verbose {
+                continue;
+            }
+            assert!(e.contains(message), "{e}");
+            let not_run = rows(&e, "Not run");
+            for file in ["iron.dds", "iron_n.dds"] {
+                let output = format!("-> mod {folder}/textures/");
+                assert!(
+                    not_run
+                        .iter()
+                        .any(|r| r.contains(&output) && r.ends_with(file)),
+                    "{file}\n{e}"
+                );
+            }
+            assert!(!e.contains("Nothing to do"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn a_vanilla_record_that_cannot_be_read_lists_the_folder() {
+    let d = tempfile::tempdir().unwrap();
+    pbr_set(d.path(), "mod/textures/pbr/a/iron");
+    let mug = "mod/textures/terrain/clutter/mug_n.png";
+    png(d.path(), mug, [128, 128, 255]);
+    write(d.path(), "mod/sdc.toml", ALSO);
+    let record = "out/mod Vanilla/_sdc/manifest.jsonl";
+    std::fs::create_dir_all(d.path().join(record)).unwrap();
+    // The second run finds the PBR folder up to date.
+    for totals in ["done: 4 converted, ", "done: 0 converted, 4 up to date, "] {
+        let e = said(d.path(), &CONVERT, 3);
+        let not_run = rows(&e, "Not run");
+        for file in ["a/iron.dds", "a/iron_n.dds", "terrain/clutter/mug_n.dds"] {
+            let output = format!("-> mod Vanilla/textures/{file}");
+            assert!(
+                not_run.iter().any(|r| r.ends_with(&output)),
+                "{output}\n{e}"
+            );
+        }
+        assert!(
+            e.contains(&format!(
+                "in the Vanilla folder. Totals are partial.\n{totals}"
+            )),
+            "{e}"
+        );
+        assert!(!e.contains("Nothing to do"), "{e}");
+    }
+}
+
+#[test]
+fn a_fatal_error_names_every_file() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "in/a.png", [90; 3]);
+    write(d.path(), "outfile", b"x");
+    let args = [
+        "convert",
+        "in",
+        "--recursive",
+        "--set",
+        "file:**/a.png.subtype=diffuse",
+        "-o",
+        "outfile",
+    ];
+    let not_run = "\n\nNot run (1):\n  a.png -> a.dds\n\nsdc: output root ";
+    let e = said(d.path(), &args, 3);
+    assert!(e.starts_with("in: 1 file, 1 set (1 default)\n\n"), "{e}");
+    assert!(e.contains(not_run), "{e}");
+    png(d.path(), "in/lonely_unknown.png", [90; 3]);
+    let e = said(d.path(), &args, 3);
+    assert_eq!(rows(&e, "Not converted").len(), 1, "{e}");
+    assert!(
+        rows(&e, "Not converted")[0].starts_with("  lonely_unknown.png: "),
+        "{e}"
+    );
+    assert!(e.contains(not_run), "{e}");
+    for no in ["done: ", "plan: ", "Stopped: ", "Nothing to do"] {
+        assert!(!e.contains(no), "{no}\n{e}");
+    }
+    let o = run(d.path(), &[&args[..], &["--json"]].concat());
+    let lines = json_lines(&o);
+    let errors = lines.iter().filter(|v| v["kind"] == "error");
+    assert_eq!(errors.count(), 1);
+    assert_eq!(lines.last().unwrap()["kind"], "error");
+    assert_eq!(text(&o.stderr), e);
+}
+
+#[test]
+fn a_run_with_failed_files_has_no_error_object() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/a/wall.png", [90; 3]);
+    write(d.path(), "mod/textures/a/bad.png", b"no image");
+    for also in [false, true] {
+        if also {
+            write(d.path(), "mod/sdc.toml", ALSO);
+        }
+        let o = run(d.path(), &[&CONVERT[..], &["--json"]].concat());
+        assert_eq!(code(&o), 1, "{}", text(&o.stderr));
+        let lines = json_lines(&o);
+        assert_eq!(lines.last().unwrap()["kind"], "batch_done");
+        assert!(lines.iter().all(|v| v["kind"] != "error"));
+    }
+}

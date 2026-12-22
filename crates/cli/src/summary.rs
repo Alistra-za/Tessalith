@@ -1,7 +1,7 @@
 //! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
 use crate::human::{done_line, shown, skip_line};
-use engine::also::NOT_WRITTEN;
+use engine::also::{SetNote, NOT_WRITTEN, SKIPPED_SET};
 use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::discover::{InputFile, InputKind};
@@ -33,6 +33,12 @@ pub struct Outcome<'a> {
     pub project: Option<&'a Path>,
     pub dry_run: bool,
     pub validated: bool,
+    /// The sets the Vanilla or CM folder of an Also export lacks, one note per folder.
+    pub sets: &'a [SetNote],
+    /// `AlsoSummary::copied`: in no `converted` count.
+    pub copied: u32,
+    /// Why an Also export ended before its last folder, as a sentence.
+    pub stopped: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -187,9 +193,20 @@ impl Summary {
             return t;
         };
         let idle = s.converted + s.checked_failed + s.kept_older_encode + s.kept_lower_target == 0;
-        if !end.dry_run && s.up_to_date > 0 && idle && lists.is_empty() && s.not_written.is_empty()
-        {
+        let whole = end.stopped.is_none() && lists.is_empty() && s.not_written.is_empty();
+        if !end.dry_run && s.up_to_date > 0 && idle && end.copied == 0 && whole {
             t.push_str("Nothing to do: every output is up to date.\n");
+        }
+        if end.copied > 0 {
+            let _ = writeln!(
+                t,
+                "{}: {} from the PBR folder",
+                if end.dry_run { "would copy" } else { "copied" },
+                plural(end.copied as usize, "vanilla file")
+            );
+        }
+        if let Some(why) = &end.stopped {
+            let _ = writeln!(t, "{why}");
         }
         if end.dry_run {
             let _ = writeln!(
@@ -235,7 +252,6 @@ impl Summary {
         } else {
             format!(" ({})", each.join(", "))
         };
-        let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         format!(
             "{input}: {}, {}{each}",
             plural(files, "file"),
@@ -323,6 +339,16 @@ impl Summary {
         let cancelled = sum.map_or(&[][..], |s| &s.cancelled);
         let cancelled = cancelled.iter().map(|p| self.file(p)).collect();
         plain_list(&mut t, "Cancelled", cancelled);
+        let (skipped, lost): (Vec<_>, Vec<_>) = end.sets.iter().partition(|n| n.why == SKIPPED_SET);
+        for (title, notes) in [
+            ("Sets not made for Vanilla or CM", lost),
+            ("Sets left out of Vanilla and CM on purpose", skipped),
+        ] {
+            let rows = notes
+                .iter()
+                .map(|n| format!("{}: {}", set_name(n.id.clone()), n.why));
+            plain_list(&mut t, title, rows.collect());
+        }
         t
     }
 
@@ -410,6 +436,10 @@ fn deal(sizes: &[usize]) -> Vec<usize> {
         }
     }
     shown
+}
+
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 fn plain_list(t: &mut String, title: &str, mut names: Vec<String>) {
@@ -610,6 +640,9 @@ mod tests {
             project: None,
             dry_run: false,
             validated: false,
+            sets: &[],
+            copied: 0,
+            stopped: None,
         })
     }
 
@@ -706,6 +739,41 @@ mod tests {
             t.contains("Not converted (2):\n  no type\n    a.png\n    a.png -> a_m.dds\n"),
             "{t}"
         );
+    }
+
+    /// A set lost in the Vanilla and in the CM folder has two notes of one id.
+    #[test]
+    fn every_set_note_is_shown_or_counted() {
+        let of = |id: usize, folder: &str| SetNote {
+            id: format!("a/{id:02}"),
+            why: format!("not derived: 1 map failed in the {folder} export"),
+        };
+        let mut sets: Vec<SetNote> = (0..12)
+            .flat_map(|i| [of(i, "Vanilla"), of(i, "CM")])
+            .collect();
+        sets.push(SetNote {
+            id: "iron".into(),
+            why: SKIPPED_SET.into(),
+        });
+        let t = new().render(&Outcome {
+            sum: Some(&BatchSummary::default()),
+            unmade: &[],
+            out: Path::new("out"),
+            roots: &[],
+            project: None,
+            dry_run: false,
+            validated: false,
+            sets: &sets,
+            copied: 0,
+            stopped: None,
+        });
+        assert!(
+            t.contains(
+                "Sets not made for Vanilla or CM (24):\n  a/00: not derived: 1 map failed in the CM export\n  a/00: not derived: 1 map failed in the Vanilla export\n"
+            ),
+            "{t}"
+        );
+        assert!(t.contains(" in the Vanilla export\n  and 4 more\n\nSets left out of Vanilla and CM on purpose (1):\n  /iron: "), "{t}");
     }
 
     #[test]
@@ -866,6 +934,9 @@ mod tests {
             project: None,
             dry_run: false,
             validated: false,
+            sets: &[],
+            copied: 0,
+            stopped: None,
         });
         assert!(t.starts_with("in: 9 files, 1 set (1 no shader)\n\n"), "{t}");
         assert!(t.contains("warning SHADER-MISSING-MAP (4): "), "{t}");
@@ -897,6 +968,9 @@ mod tests {
                 project: None,
                 dry_run: false,
                 validated: false,
+                sets: &[],
+                copied: 0,
+                stopped: None,
             })
         };
         assert_eq!(end(&[]), "");

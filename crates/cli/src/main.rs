@@ -48,14 +48,16 @@ mod verbs;
 
 use args::*;
 use clap::Parser;
-use engine::also::{run_also, AlsoSpec};
-use engine::api::{BatchSummary, CancelToken, Engine, EngineError, EvScope, OverwriteScope};
+use engine::also::{run_also, AlsoSpec, AlsoSummary, Phase};
+use engine::api::{
+    BatchSummary, CancelToken, Engine, EngineError, EvScope, OverwriteScope, Stopped,
+};
 use engine::events::{new_batch_id, EventSink, JsonLinesSink, Reporter};
 use engine::session::AnalysisCache;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use summary::{capped, set_name, unlisted, Outcome, Summary, LIST_MAX};
+use summary::{capped, unlisted, Outcome, Summary, LIST_MAX};
 
 /// `text`, plus JSON Lines on stdout with `--json`. `run_also` takes this and makes its own reporters.
 fn tee_sink(json: bool, text: Arc<dyn EventSink>) -> Arc<dyn EventSink> {
@@ -76,6 +78,60 @@ fn profile_dir(v: Option<std::ffi::OsString>) -> Result<Option<std::path::PathBu
     engine::profile::Recorder::ensure_dir(&path)
         .map_err(|e| format!("SDC_PROFILE must name a folder: {}: {e}", path.display()))?;
     Ok(Some(path))
+}
+
+/// Why an Also export ended before its last folder.
+fn also_stopped(s: &AlsoSummary) -> Option<String> {
+    let name = |p: Phase| match p {
+        Phase::Pbr => "PBR",
+        Phase::Vanilla => "Vanilla",
+        Phase::Cm => "CM",
+    };
+    if let Some((phase, ..)) = &s.error {
+        return Some(format!(
+            "Stopped: an error ended the export in the {} folder. Totals are partial.",
+            name(*phase)
+        ));
+    }
+    s.cancelled_after.map(|phase| {
+        format!(
+            "Stopped: cancelled in or after the {} folder. Later folders did not run.",
+            name(phase)
+        )
+    })
+}
+
+/// How the Also export `s` ended, `all` being its totals and lists; the rest is `plain`'s.
+fn also_outcome<'a>(
+    s: &'a AlsoSummary,
+    all: &'a BatchSummary,
+    roots: &'a [PathBuf],
+    plain: Outcome<'a>,
+) -> Outcome<'a> {
+    Outcome {
+        sum: Some(all),
+        unmade: &all.unmade,
+        roots,
+        sets: &s.sets,
+        copied: s.copied,
+        stopped: also_stopped(s),
+        ..plain
+    }
+}
+
+/// The totals and lists of every folder.
+fn also_totals(s: &AlsoSummary) -> BatchSummary {
+    let mut all = s.combined();
+    // What a folder that an engine error stopped did not make is in no phase's summary.
+    all.unmade.extend(s.unmade.iter().cloned());
+    all
+}
+
+/// The summary, then the files kept because they are not Tessalith's.
+fn closing_text(text: &Summary, end: &Outcome, hint: &str) -> String {
+    let kept = end.sum.map_or(&[][..], |s| &s.not_written);
+    let kept = not_written::section(kept, hint, LIST_MAX);
+    format!("{}{kept}", text.render(end))
 }
 
 fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
@@ -142,21 +198,22 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     // Without a config yet, the first input folder is where one would be read from.
     let project = engine::api::project_root(&req)
         .or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
-    let finish = |sum: &BatchSummary, roots: &[PathBuf]| match &summary {
-        Some(s) => {
-            let end = Outcome {
-                sum: Some(sum),
-                unmade: &sum.unmade,
-                out: &out,
-                roots,
-                project: project.as_deref(),
-                dry_run: a.dry_run,
-                validated: a.validate,
-            };
-            let kept = not_written::section(&sum.not_written, hint, LIST_MAX);
-            err_raw!("{}{kept}", s.render(&end));
-        }
-        None => not_written::print(&sum.not_written, hint),
+    let end = Outcome {
+        sum: None,
+        unmade: &[],
+        out: &out,
+        roots: &[],
+        project: project.as_deref(),
+        dry_run: a.dry_run,
+        validated: a.validate,
+        sets: &[],
+        copied: 0,
+        stopped: None,
+    };
+    let finish = |end: Outcome| match (&summary, end.sum) {
+        (Some(s), _) => err_raw!("{}", closing_text(s, &end, hint)),
+        (None, Some(sum)) => not_written::print(&sum.not_written, hint),
+        (None, None) => {}
     };
     // Track A (Note CN): `[export] also` in the project `sdc.toml` writes the three folders under `-o`. A bad
     // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `export_config` does not.
@@ -183,17 +240,14 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             rec.write_and_note(dir, &new_batch_id(), true);
         }
         let sum = sum?;
-        // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and the sets left out.
-        let mut all = sum.combined();
-        // What a folder that an engine error stopped did not make is in no phase's summary.
-        all.unmade.extend(sum.unmade.iter().cloned());
+        let all = also_totals(&sum);
+        // Plain lines on stderr (stdout carries the JSON lines): the files this export did not write, and with
+        // `--verbose` the sets left out, which the summary lists itself.
         let lines: Vec<String> = if a.batch.verbose {
             let sets = sum.sets.iter().map(|n| format!("{}: {}", n.id, n.why));
             sum.notes.iter().cloned().chain(sets).collect()
         } else {
-            let sets = (sum.sets.iter()).map(|n| format!("{}: {}", set_name(n.id.clone()), n.why));
-            let notes = unlisted(&sum.notes, &all, &out);
-            [capped(notes.into_iter()), capped(sets)].concat()
+            capped(unlisted(&sum.notes, &all, &out).into_iter())
         };
         for n in &lines {
             err!("{n}");
@@ -206,12 +260,20 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             folder_req.output_root.clone()
         });
         // After the last phase: the list is final (spec C7).
-        finish(&all, &roots);
+        finish(also_outcome(&sum, &all, &roots, end));
+        // `run_also` returns no `Err` for this one, so `main` can't add the object (Note PT).
+        if let (true, Some((phase, error, code))) = (a.batch.json, &sum.error) {
+            errors::object(*code, &format!("{phase:?} phase failed: {error}"));
+        }
         return Ok(sum.exit_code());
     }
     let rep = Reporter::new(sink, new_batch_id());
-    let root = req.output_root.clone();
-    let result = engine.plan(req, &rep, &cancel).and_then(|plan| {
+    let roots = [req.output_root.clone()];
+    let planned = engine.plan(req, &rep, &cancel).map_err(|error| Stopped {
+        error,
+        unmade: vec![],
+    });
+    let result = planned.and_then(|plan| {
         for n in engine::helper::report::skipped_lines(&plan.helpers) {
             err!("{n}");
         }
@@ -221,14 +283,30 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for n in &plan.notices {
             err!("{n}");
         }
-        engine.run(plan, &rep, &cancel)
+        engine.run_listed(plan, &rep, &cancel)
     });
     if let Some((dir, rec)) = &profile {
         rec.write_and_note(dir, &rep.batch, true);
     }
-    let sum = result?;
-    finish(&sum, &[root]);
-    Ok(sum.exit_code())
+    match result {
+        Ok(sum) => {
+            finish(Outcome {
+                sum: Some(&sum),
+                unmade: &sum.unmade,
+                roots: &roots,
+                ..end
+            });
+            Ok(sum.exit_code())
+        }
+        Err(s) => {
+            finish(Outcome {
+                unmade: &s.unmade,
+                roots: &roots,
+                ..end
+            });
+            Err(s.error)
+        }
+    }
 }
 
 fn run(cli: Cli) -> Result<i32, EngineError> {
@@ -285,5 +363,78 @@ fn main() -> ExitCode {
             fail(json, e.exit_code(), &message)
         }
         Err(_) => fail(json, 3, "internal error"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The text an Also export that ended as `s` prints.
+    fn text(s: &AlsoSummary) -> String {
+        let all = also_totals(s);
+        let plain = Outcome {
+            sum: None,
+            unmade: &[],
+            out: Path::new("out"),
+            roots: &[],
+            project: None,
+            dry_run: false,
+            validated: false,
+            sets: &[],
+            copied: 0,
+            stopped: None,
+        };
+        let end = also_outcome(s, &all, &s.folders, plain);
+        closing_text(&Summary::new(&["in".into()], true), &end, "the hint")
+    }
+
+    #[test]
+    fn a_cancel_between_folders_is_named() {
+        let clean = BatchSummary {
+            up_to_date: 3,
+            ..Default::default()
+        };
+        let mut s = AlsoSummary {
+            phases: vec![(Phase::Pbr, clean)],
+            copied: 0,
+            sets: vec![],
+            folders: Default::default(),
+            notes: vec![],
+            helper_lines: vec![],
+            cancelled_after: None,
+            error: None,
+            unmade: vec![],
+        };
+        assert!(text(&s).contains("Nothing to do"), "the control");
+        s.cancelled_after = Some(Phase::Pbr);
+        let t = text(&s);
+        assert!(
+            t.contains("\nStopped: cancelled in or after the PBR folder. Later folders did not run.\ndone: 0 converted, 3 up to date, "),
+            "{t}"
+        );
+        assert!(!t.contains("Nothing to do"), "{t}");
+
+        // The refusal of a copy, made before the Vanilla run failed.
+        s.cancelled_after = None;
+        s.error = Some((Phase::Vanilla, "manifest m: no".into(), 3));
+        let kept = not_written::existing(Path::new("out/in Vanilla/a.dds"));
+        let vanilla = BatchSummary {
+            skipped: 1,
+            not_written: vec![kept],
+            ..Default::default()
+        };
+        s.phases.push((Phase::Vanilla, vanilla));
+        let t = text(&s);
+        assert!(
+            t.contains("\nStopped: an error ended the export in the Vanilla folder. Totals are partial.\ndone: "),
+            "{t}"
+        );
+        assert!(
+            t.contains("Not written (1):\n  out/in Vanilla/a.dds: exists"),
+            "{t}"
+        );
+        assert!(!t.contains("Nothing to do"), "{t}");
     }
 }
