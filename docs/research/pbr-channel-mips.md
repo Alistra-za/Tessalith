@@ -1,6 +1,6 @@
 # Mips of PBR channels
 
-How each channel of a PBR or complex-material texture should be averaged into its smaller mips, what published sources and engine code say about it, and what Tessalith does. Sources read 2026-12-21 and 2026-12-22. The render test ran on 2026-12-22 against the variance bake of commit a14033d25; the averaging rules describe commit f6749379a.
+How each channel of a PBR or complex-material texture should be averaged into its smaller mips, what published sources and engine code say about it, and what Tessalith does. Sources read 2026-12-21 and 2026-12-22. The render test ran on 2026-12-22 on a port of the variance bake of commit a14033d25, with the constant varied. What Tessalith does is described as of commit c3701e567.
 
 Each claim carries its confidence:
 - **Consensus:** several independent sources agree.
@@ -71,7 +71,7 @@ Energy reflected head on splits too: over five mixtures α² is closer in three,
 
 **What Tessalith does:**
 - **`_rmaos` and `_rfaos` red, and `_cnr` alpha kept as data:** each smaller mip stores the square root of the mean r², with the normal variance of the next section added where the bake is on. Mip 0 keeps its value. When the texture is resized, the red is averaged the same way and the `_cnr` alpha plainly. ([DECISIONS](../../.claude/DECISIONS.md) Note PR7)
-- **Complex `_m` green (gloss):** a plain average. Averaging it as roughness changed Community Shaders' complex-material decision to plain on 3 of 200 generated maps, because their smallest mip came too close to grey (ours). The opt-in gloss bake uses the mean of (1 − g)², only in texels where the normal map adds variance.
+- **Complex `_m` green (gloss):** the same rule on r = 1 − g, in every mip except the smallest one written. That one keeps the plain average, weighted by alpha under `alpha.policy = blend`. Community Shaders decides from that mip alone whether the map is complex: with the rule there too, 3 of 200 generated maps changed to plain, because the mip came too close to grey (ours). The opt-in gloss bake adds the normal variance to the mean of (1 − g)² in every smaller mip, in the smallest only where the normal map has any. An `_m` with `color.content = srgb` keeps the plain average in every mip, and a resize averages the stored gloss. (Note PS3)
 
 A gloss map also has to name its convention. HDRP and Frostbite use 1 − r, as Tessalith does. Call of Duty: WWII stores an exponent, and averaging that as if it were 1 − r is wrong.
 
@@ -88,9 +88,11 @@ Averaged normals come out shorter where they point different ways. [The normal m
 | [Filament prefilter tool](https://raw.githubusercontent.com/google/filament/main/tools/roughness-prefilter/src/main.cpp) | 0.5 | the stored value squared: r² = α for a perceptual map (our reading) |
 | [Godot](https://raw.githubusercontent.com/godotengine/godot/master/core/io/image.cpp) | 0.75 | the same |
 | [Karis, Epic](https://graphicrants.blogspot.com/2018/05/normal-map-filtering-using-vmf-part-3.html) | 2 | α² |
-| **Tessalith** | **0.5** | **α²** |
+| **Tessalith** | **1** | **α²** |
 
-**Tessalith uses 1/(2κ).** Checked: our variance term is HDRP's. `variance_add` in [`bake/mod.rs`](../../crates/engine/src/bake/mod.rs) computes v = 0.25/κ and adds min(2v, t²) to α², where t is `mips.bake_clamp` (0.25 by default). The noise floor that skips nearly flat footprints is our own addition.
+**Tessalith uses 1/κ, twice HDRP's term** (Note PS1). `variance_add` in [`bake/mod.rs`](../../crates/engine/src/bake/mod.rs) adds min(1/κ, t²) to α², where t is `mips.bake_clamp` (0.25 by default). The clamp limits the added variance, not the roughness: at 0.25 a mirror-smooth texel can still reach r = 0.5, the fourth root of 0.0625. The noise floor that skips nearly flat footprints is our own addition. One level adds min(0.5/κ, t²): the smallest written mip of a complex `_m`, so that the bake doesn't move Community Shaders' decision.
+
+**1 is our choice; the render test below doesn't settle it.** With the clamp at 0.25, going from 0.5 to 1 lowers the error in linear light from 0.156 to 0.136 and raises the L* error from 5.11 to 5.37. Going on to 2 gains less in linear light (0.131) and costs more in L* (5.79).
 
 **The number of sources at 0.5 overstates the support.** They form one line: Frostbite, HDRP and the Filament tool all cite The Order, whose equation follows equation 21 of [Han et al. 2007](https://cs.columbia.edu/cg/pdfs/123-normalmap.pdf). Han's roughness isn't GGX α. Matching his lobe to a Beckmann one turns the same rule into c = 2, but that depends on which angle his source measures, and we couldn't check it (ours).
 
@@ -115,14 +117,14 @@ Views at 0 and 45 degrees; lower error is better, and a peak of 1 is right:
 | c = 0.5, no clamp | 0.155 | 5.09 | 0.94 |
 | c = 1, no clamp | 0.129 | 5.32 | 0.84 |
 | c = 2, no clamp | 0.120 | 5.79 | 0.74 |
-| **c = 0.5, clamp 0.25 (Tessalith's default)** | 0.156 | 5.11 | 0.95 |
-| c = 1, clamp 0.25 | 0.136 | 5.37 | 0.88 |
+| c = 0.5, clamp 0.25 | 0.156 | 5.11 | 0.95 |
+| **c = 1, clamp 0.25 (Tessalith's default)** | 0.136 | 5.37 | 0.88 |
 | c = 2, clamp 0.25 | 0.131 | 5.79 | 0.82 |
 
 - **Linear light prefers 2, tone-mapped light prefers 0.5.** GGX has a long tail: a lobe wide enough to match the highlight's core is too bright around it. A Beckmann lobe on the same kind of bumps wants 2 by both scores, as the theory says.
 - **Baking beats not baking** by a wide margin in linear light at every c. In L* a still image shows little difference, and c = 2 scores worse than no bake.
 - **The best c moves** with the light (a smooth environment wants about half of what the sun wants), base roughness and material, and hardly with bump strength. Picking c separately for every roughness, material and bump type gains 4.7 % in L2 and 13 % in L*.
-- **The clamp decides strong bumps, c decides mild ones.** At c = 0.5 the clamp hardly acts. It removes 63 to 75 % of the difference between constants at the strongest bumps (slope 0.6, all views) and none at slope 0.1.
+- **The clamp decides strong bumps, c decides mild ones.** At c = 0.5 the clamp hardly acts; at c = 1 it raises L2 from 0.129 to 0.136. It removes 63 to 75 % of the difference between constants at the strongest bumps (slope 0.6, all views) and none at slope 0.1.
 
 **Limits of the test:**
 - It says nothing about [what to average](#roughness-and-gloss-what-to-average): roughness was constant over each tile.
@@ -133,7 +135,7 @@ Views at 0 and 45 degrees; lower error is better, and a peak of 1 is right:
 - At 75 degrees the best c depends on how the reference treats texels facing away from the camera, so those rows decide nothing and are left out above.
 - Every case counts equally. Another mix of lights and materials would shift the averages.
 
-So the test doesn't prove 0.5 right. It shows that a larger constant trades one kind of error for another.
+So the test doesn't prove 1 right. It shows that a larger constant trades one kind of error for another.
 
 ## Coat, fuzz and sheen roughness
 
@@ -157,8 +159,8 @@ So the test doesn't prove 0.5 right. It shows that a larger constant trades one 
 
 | Channel | Use for | Smaller mips | Confidence |
 |---|---|---|---|
-| Roughness | `_rmaos` R, `_rfaos` R, `_cnr` A | mean r², stored as its root, plus normal variance at 1/(2κ) | Medium for the average; the constant is unsettled |
-| Gloss | complex `_m` G | plain; the opt-in bake works in r² | Kept for the complex-material check |
+| Roughness | `_rmaos` R, `_rfaos` R, `_cnr` A | mean r², stored as its root, plus normal variance at 1/κ up to the clamp | Medium for the average; the constant is unsettled |
+| Gloss | complex `_m` G | mean (1 − g)², stored as 1 minus its root, plus opt-in variance; plain in the smallest written mip | As roughness; the smallest mip is kept for the complex-material check |
 | Specular | `_n` A, `_s` R beside an `_msn`, `_rmaos` A, `_rfaos` A | plain | High: every shader path read is linear |
 | Metallic | `_rmaos` G, complex `_m` B | plain | Ours |
 | AO, masks, weights | `_rmaos` B, `_rfaos` G and B, `_f` A, `_s` A | plain | Ours |

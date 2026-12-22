@@ -153,6 +153,9 @@ sdc convert src --recursive --accept-suggestions high --set encoder.rdo=balanced
 # All diffuse maps as BC1 (a diffuse that keeps its alpha then raises FMT-BC1-ALPHA)
 sdc convert src --recursive --accept-suggestions high --set subtype:diffuse.format=bc1
 
+# Let bumpy normals roughen the smaller _rmaos mips more (the GUI's Bake limit)
+sdc convert src --recursive --accept-suggestions high --set subtype:rmaos.mips.bake_clamp=0.4
+
 # One file is a cutout at threshold 100
 sdc convert src --recursive --accept-suggestions high --set "file:**/fence01.png.alpha.policy=cutout" --set "file:**/fence01.png.alpha.threshold=100"
 

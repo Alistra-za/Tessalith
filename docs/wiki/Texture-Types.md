@@ -185,12 +185,12 @@ Packed data and normal maps hold flat values that BC7 should keep, so `sdc-base`
 
 ### How grey channels shrink
 
-What a channel holds decides how the smaller mips average it ([why](../research/pbr-channel-mips.md)):
+What a channel holds decides how the smaller mips average it, before any [variance or gloss bake](Texture-Packing.md#variance-and-gloss-bake) ([why](../research/pbr-channel-mips.md)):
 
 | The channel holds | Where | Smaller mips |
 |---|---|---|
 | Roughness | `_rmaos` and `_rfaos` R, `_cnr` A when alpha is `data` | The square root of the average of roughness squared, so mixes stay rougher than a plain mean. <!-- D:PR7 --> |
-| Glossiness | complex `_m` G | Plain average; opt-in [gloss bake](Texture-Packing.md#variance-and-gloss-bake). |
+| Glossiness | complex `_m` G | Like roughness (1 − gloss). The smallest mip takes the plain average, weighted by alpha under `blend`: Community Shaders tells a complex `_m` by that mip. <!-- D:PS3 --> |
 | Opacity | a colour texture's alpha | Set by the [alpha policy](#alpha). |
 | Metallic, height, AO, specular, masks, weights, noise | every other grey channel | Plain average. |
 
@@ -216,14 +216,14 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 ### Formats and mips
 
 - **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` BC5 and RG8 work for a `pbr_normal` in a PBR set (CS PR 3385) or an Advanced Skin set (PR 3404), in CS's `dev` build only; older CS renders them dark. The presets keep BC7. <!-- D:IP1,IR2,NZ1 -->
-- **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output). A set can bake the spread of normal directions into its [roughness mips](Texture-Packing.md#variance-and-gloss-bake).
+- **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
 - **A `hair_normal_flow` averages its two halves separately**, each back to unit length, with box mips only. Where the flow has no direction, a mip holds 128, 255 in blue and alpha. <!-- D:PP3 -->
 
 ### Model-space normals (MSN)
 
 An `_msn` stores each normal in the model's own frame instead of relative to the surface. Vanilla skin and eyes use it. It only fits the mesh and UVs it was baked for, and it handles deformation badly, so I'd pick a tangent-space `_n` for anything morphed (RaceMenu bodies and faces) and keep `_msn` for meshes that never deform.
 
-- **Axis layout.** Skyrim reads R as X, G as Z and B as Y. A bake from another tool needs a swap or an invert to match, which the next section covers.
+- **Axis layout.** Skyrim reads R as X, G as Z and B as Y. A bake from another tool [needs a swap or an invert](#baking-an-msn-for-skyrim).
 - **Naming.** `_msn` is typed `msn` and wins over `_n`. The Eye shader re-types an eye's `_n` to `msn`. It goes in texture-set slot 2 (normal).
 - **The `_s` companion.** An `_s` in a set with `_msn` is `msn_specular`: BC4, red only, in slot 8. The game multiplies the highlight by it: a specular mask, not a gloss map. <!-- D:PR8 --> An `_msn` without an `_s` gives `SET-MISSING-COMPANION` (info), except under Eye.
 - **The NIF flag.** The mesh needs the `Model_Space_Normals` flag (except for eye envmap), or the game reads the map as tangent space.
@@ -263,18 +263,18 @@ The three detail spellings all mean the set's detail normal. What the file becom
 | `cutout` | Alpha test against `alpha.threshold` with `alpha.compare`. | Coverage preserved per mip (unless `mips.coverage = "off"`), so distant foliage doesn't thin out. |
 | `blend` | Alpha blending. | Box-averaged opacity. |
 | `cutout_blend` | Both. | Coverage preserved. |
-| `data` | Data (specular, height, mask). | Plain average; [`_cnr` differs](#how-grey-channels-shrink). |
+| `data` | Data (specular, height, mask). | Plain average, except [`_cnr`](#how-grey-channels-shrink) and `hair_normal_flow`, whose blue and alpha are [a direction](#formats-and-mips). |
 
-Throwing away varying alpha by accident is blocked (`LOSS-ALPHA-DATA`), unless you chose `remove` yourself or the file is a `pbr_normal` (a BC5 or RG8 `pbr_normal` set to **Data** with varying alpha is blocked: [`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)).
+Throwing away varying alpha by accident is blocked ([`LOSS-ALPHA-DATA`](Diagnostic-Codes.md)), unless you chose `remove` yourself or the file is a `pbr_normal` (still blocked as BC5 or RG8 set to **Data**).
 
 ### BC1 and 1-bit alpha
 
-- BC1 is opaque unless you turn on `encoder.bc1_alpha` (GUI: **1-bit alpha**); nothing turns it on for you. Without it, BC1 with alpha is `FMT-BC1-ALPHA` (blocking), and so is `data` alpha, unless that alpha is empty (no channel, or 255 everywhere). A `complex_material` stays refused: its empty alpha becomes 0, which BC1 can't hold with colour. <!-- D:FM20,FM39 -->
+- BC1 is opaque unless you turn on `encoder.bc1_alpha` (GUI: **1-bit alpha**); nothing turns it on for you. Without it, BC1 with alpha is `FMT-BC1-ALPHA` (blocking), and so is `data` alpha, unless that alpha is empty (no channel, or 255 everywhere). A `complex_material` stays refused: its empty alpha becomes 0 by default, which BC1 can't hold with colour (`alpha.parallax = true` keeps an all-255 source). <!-- D:FM20,FM39 -->
 - With it on, a `cutout`, `blend` or `cutout_blend` texture keeps 1-bit alpha: texels below the cutoff become transparent black, the rest opaque. The cutoff is `alpha.threshold` + 1 with `gt` and `alpha.threshold` with `ge` (128 by default). `ALPHA-BC1-ONE-BIT` warns when more than 1 % of the source texels have alpha between 1 and 254.
 
 ## Artist checks
 
-Three checks read the numbers Tessalith already measures while it plans, and warn about maps that will probably look wrong in game. They only warn: none blocks an export, asks you anything or changes "ready", and none reaches Review or the Files rows. The Problems tab lists them with a grey **check** dot and a **Checks** pill ([Problems](GUI-Problems.md)). Each has a switch in the [Settings tab](GUI-Main-Window.md#settings-tab) under Checks (all on, saved in `gui.toml`); a switch hides its results at once, with no re-plan.
+Three checks warn about maps that will probably look wrong in game. None blocks an export, asks you anything, changes "ready" or reaches Review or the Files rows. [Problems](GUI-Problems.md) lists them with a grey **check** dot and a **Checks** pill. Each has a switch in the [Settings tab](GUI-Main-Window.md#settings-tab) under Checks (all on); a switch hides its results at once.
 
 | Check | What it flags | Code |
 |---|---|---|
