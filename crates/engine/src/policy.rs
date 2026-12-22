@@ -141,10 +141,13 @@ pub fn vocab_for(f: &FileFacts) -> Option<&'static Vocab> {
     )
 }
 
-/// Sub-types that read `channels.green_convention` (spec §3.2): every Normal sub-type except `msn`. A dual-vector
-/// normal flips its first vector's G alone (Note PP).
+/// Sub-types that read `channels.green_convention` (spec §3.2): the tangent and dual families, not model space. A
+/// dual-vector normal flips its first vector's G alone (Note PP).
 pub fn takes_green(st: Subtype) -> bool {
-    st.category() == Category::Normal && st != Subtype::Msn
+    matches!(
+        st.normal_family(),
+        Some(NormalFamily::Tangent(_) | NormalFamily::Dual(_))
+    )
 }
 
 /// Case-insensitive glob (Unicode simple lower-casing of the pattern and both paths) over the game path or the
@@ -2104,7 +2107,7 @@ impl SourceStamp {
 
 /// Whether the output stores alpha: BC3, BC7, RGBA8 and RGBA16F always; BC1 only as 1-bit alpha, with
 /// `encoder.bc1_alpha` and an alpha-tested or blended policy (Note FM).
-fn stores_alpha(p: &Profile) -> bool {
+pub(crate) fn stores_alpha(p: &Profile) -> bool {
     matches!(
         p.format,
         Format::Bc3 | Format::Bc7 | Format::Rgba8 | Format::Rgba16f
@@ -3049,8 +3052,7 @@ fn check_profile_with(
     // A dual-vector normal's blue is its second vector, and both vectors are renormalised at export, the reason
     // `reconstruct_z` skips it too (Note PQ3).
     if p.category == Category::Normal
-        && st.dual_vector().is_none()
-        && st != Subtype::Msn
+        && matches!(st.normal_family(), Some(NormalFamily::Tangent(_)))
         && a.normal_len_err > NORMAL_LEN_TOL
         && !p.channels.reconstruct_z
     {
@@ -4165,5 +4167,171 @@ mod tests {
         ] {
             assert_eq!(three_digits(v), want, "{v}");
         }
+    }
+
+    /// Note PR3: pin of the per-sub-type answers the normal families replaced, as literal sets over every sub-type.
+    /// Catches a family read that widens a list kept as an explicit exception (detail, coat or wet joining
+    /// `needs_unit_base`, detail or wet joining `keeps_normal_lengths`), msn joining the green or length rules, or hair
+    /// joining the grayscale contradiction, FMT-BC5-NORMAL, low-detail or the RDO normal class.
+    #[test]
+    fn normal_rules_keep_their_sub_type_memberships() {
+        use crate::config::{MipKeyword, MipLevels, NormalBase, ResizeMode};
+        use Subtype::*;
+        let registry = PresetRegistry::builtin().unwrap();
+        let input = InputFile {
+            path: "src/rock_n.png".into(),
+            rel: "rock_n.png".into(),
+            game_path: "textures/a/rock_n.png".into(),
+            output: "out/rock_n.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let set = TextureSet {
+            key: "k".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let info = SourceInfo {
+            bit_depth: 8,
+            channels: 4,
+            has_alpha: true,
+            is_float: false,
+            stored_half: false,
+        };
+        // Opaque mid-grey: grayscale, and a zero vector, so its length error is 1.
+        let a = crate::analyse::analyse(
+            &crate::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]),
+            &info,
+        );
+        let facts = FileFacts {
+            input: &input,
+            suffix: None,
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &info,
+        };
+        let base = |st: Subtype| {
+            let mut p = registry.base_profile(Target::Cs, st);
+            p.format = Format::Bc7;
+            p
+        };
+        let codes = |p: &Profile| -> Vec<Code> {
+            check_profile(p, &facts, false)
+                .iter()
+                .map(|w| w.code)
+                .collect()
+        };
+        let non_xyz = [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8];
+        let in_set = |s: &[Subtype], st: Subtype| s.contains(&st);
+        let trio = [Normal, LandscapeNormal, PbrNormal];
+        let tangent = [
+            Normal,
+            LandscapeNormal,
+            PbrNormal,
+            CoatNormal,
+            SkinWet,
+            SkinDetail,
+            DetailNormal,
+        ];
+        let single = [tangent.as_slice(), &[Msn]].concat();
+        let mut rows = 0;
+        for st in Subtype::ALL {
+            for f in Format::ALL {
+                assert_eq!(
+                    st.needs_unit_base(f),
+                    in_set(&trio, st) && non_xyz.contains(&f),
+                    "needs_unit_base {st:?} {f:?}"
+                );
+                assert_eq!(
+                    st.always_unit_base(f),
+                    st == SkinDetail || (in_set(&tangent, st) && non_xyz.contains(&f)),
+                    "always_unit_base {st:?} {f:?}"
+                );
+            }
+            let mut p = base(st);
+            p.mips.normal_base = NormalBase::Keep;
+            let domain = crate::ops::domain_for(&p);
+            assert_eq!(
+                crate::mips::keeps_normal_lengths(&p, st, domain, 5),
+                in_set(&[Normal, LandscapeNormal, PbrNormal, CoatNormal], st),
+                "keeps_normal_lengths {st:?}"
+            );
+            p.format = Format::Bc5;
+            assert!(!crate::mips::keeps_normal_lengths(&p, st, domain, 5));
+            assert_eq!(
+                takes_green(st),
+                st.category() == Category::Normal && st != Msn,
+                "takes_green {st:?}"
+            );
+            let want_domain = match st {
+                Msn => Some(crate::ops::Domain::Msn),
+                HairNormalFlow => Some(crate::ops::Domain::DualVector(
+                    crate::config::HAIR_DUAL_VECTOR,
+                )),
+                _ if in_set(&tangent, st) => Some(crate::ops::Domain::Normal),
+                _ => None,
+            };
+            match want_domain {
+                Some(d) => assert_eq!(domain, d, "domain_for {st:?}"),
+                None => assert!(
+                    !matches!(
+                        domain,
+                        crate::ops::Domain::Normal
+                            | crate::ops::Domain::Msn
+                            | crate::ops::Domain::DualVector(_)
+                    ),
+                    "domain_for {st:?}"
+                ),
+            }
+            let mut p = base(st);
+            p.resize = ResizeMode::None;
+            p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
+            assert_eq!(
+                crate::checks::low_detail_profile_eligible(&p),
+                (st.category() == Category::Color && st != Cubemap) || in_set(&single, st),
+                "low_detail_profile_eligible {st:?}"
+            );
+            p.encoder.perceptual = false;
+            p.encoder.bc7_weights = None;
+            let class = crate::rdo::class(&p);
+            if st.category() == Category::Normal {
+                assert_eq!(
+                    class,
+                    in_set(&single, st).then_some(crate::rdo::RdoClass::Bc7Normal),
+                    "rdo::class {st:?}"
+                );
+            } else {
+                assert_ne!(class, Some(crate::rdo::RdoClass::Bc7Normal), "{st:?}");
+            }
+
+            let c = codes(&base(st));
+            assert_eq!(
+                c.contains(&Code::ChanNormalLength),
+                in_set(&tangent, st),
+                "CHAN-NORMAL-LENGTH {st:?} {c:?}"
+            );
+            let grey = contradictions(&base(st), &facts)
+                .iter()
+                .any(|m| m.contains("source is grayscale"));
+            assert_eq!(grey, in_set(&single, st), "grayscale contradiction {st:?}");
+            for (f, exempt) in [
+                (Format::Bc5, &[SkinDetail, PbrNormal][..]),
+                (Format::Bc4, &[SkinDetail][..]),
+            ] {
+                let mut p = base(st);
+                p.format = f;
+                let c = codes(&p);
+                assert_eq!(
+                    c.contains(&Code::FmtBc5Normal),
+                    in_set(&single, st) && !exempt.contains(&st),
+                    "FMT-BC5-NORMAL {st:?} {f:?} {c:?}"
+                );
+            }
+            rows += 1;
+        }
+        assert_eq!(rows, 35);
     }
 }

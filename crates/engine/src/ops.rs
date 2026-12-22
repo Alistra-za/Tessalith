@@ -83,7 +83,7 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::HdrSrgb
     } else if p.format.is_hdr() {
         Domain::Hdr
-    } else if p.subtype == Subtype::Msn {
+    } else if p.subtype.normal_family() == Some(NormalFamily::ModelSpace) {
         Domain::Msn
     } else if let Some(dv) = p.subtype.dual_vector() {
         Domain::DualVector(dv)

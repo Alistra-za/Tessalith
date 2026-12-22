@@ -90,13 +90,46 @@ Subtype {
     HairNormalFlow = "hair_normal_flow",
 });
 
-/// How a `Category::Normal` sub-type stores its vectors (Note PQ).
+/// How a `Category::Normal` sub-type stores its vectors (Notes PQ, PR1). Unserialised: never in a profile or schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NormalGroup {
-    /// One normal in RGB (or RG with Z rebuilt).
-    Single,
+pub enum NormalFamily {
+    /// One tangent-space normal in RGB (or RG with Z rebuilt).
+    Tangent(TangentGroup),
+    /// One model-space normal in RGB (`msn`).
+    ModelSpace,
     /// Two vectors of two stored channels each.
     Dual(DualVector),
+}
+
+/// A tangent normal's declared layout: what its alpha means (Note PR1). What a file stores is
+/// [`Profile::stored_layout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TangentGroup {
+    /// Z never stored.
+    Xy,
+    /// Alpha carries nothing.
+    Xyz,
+    /// Alpha holds a scalar of this kind.
+    XyzA(ChannelKind),
+}
+
+/// What a scalar channel holds (Note PR1). Unserialised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelKind {
+    Specular,
+    Roughness,
+    WetMask,
+    DetailStrength,
+    /// Meaning not documented.
+    Data,
+}
+
+/// What a tangent normal's output stores, from its format and alpha policy (Note PR2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredLayout {
+    Xy,
+    Xyz,
+    XyzA,
 }
 
 /// Two vectors in one map (Note PQ): `first` stored in RG, `second` in BA, each as codes `v * 0.5 + 0.5`.
@@ -549,15 +582,15 @@ pub enum MipLevels {
 
 impl Subtype {
     /// Whether this normal output uses unit directions at mip 0 even under Keep. A dual-vector normal is renormalised
-    /// by its own path (Note PQ3).
+    /// by its own path (Note PQ3). `skin_detail` is a named exception on every format: CS normalises its RGB (HB4).
     pub fn always_unit_base(self, format: Format) -> bool {
         self == Self::SkinDetail
-            || (self.normal_group() == Some(NormalGroup::Single)
-                && self != Self::Msn
+            || (matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
                 && !stores_xyz(format))
     }
 
-    /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3).
+    /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3). An explicit
+    /// list, not the tangent family: the other tangent types are renormalised by `always_unit_base` instead (Note PR3).
     pub fn needs_unit_base(self, format: Format) -> bool {
         matches!(self, Self::Normal | Self::LandscapeNormal | Self::PbrNormal)
             && !stores_xyz(format)
@@ -579,18 +612,53 @@ impl Subtype {
         }
     }
 
-    /// The group of a `Category::Normal` sub-type (Note PQ1); `None` outside that class.
-    pub fn normal_group(self) -> Option<NormalGroup> {
+    /// The family of a `Category::Normal` sub-type (Notes PQ1, PR1); `None` outside that class.
+    pub const fn normal_family(self) -> Option<NormalFamily> {
+        use ChannelKind::*;
+        use NormalFamily::*;
+        use TangentGroup::*;
         match self {
-            Self::HairNormalFlow => Some(NormalGroup::Dual(HAIR_DUAL_VECTOR)),
-            _ => (self.category() == Category::Normal).then_some(NormalGroup::Single),
+            Self::PbrNormal => Some(Tangent(Xyz)),
+            Self::Normal | Self::LandscapeNormal => Some(Tangent(XyzA(Specular))),
+            Self::DetailNormal => Some(Tangent(XyzA(Data))),
+            Self::CoatNormal => Some(Tangent(XyzA(Roughness))),
+            Self::SkinWet => Some(Tangent(XyzA(WetMask))),
+            Self::SkinDetail => Some(Tangent(XyzA(DetailStrength))),
+            Self::Msn => Some(ModelSpace),
+            Self::HairNormalFlow => Some(Dual(HAIR_DUAL_VECTOR)),
+            Self::Diffuse
+            | Self::LandscapeDiffuse
+            | Self::PbrAlbedo
+            | Self::PbrEmissive
+            | Self::Glow
+            | Self::PbrSubsurface
+            | Self::PbrFuzz
+            | Self::SubsurfaceTint
+            | Self::BacklightTint
+            | Self::UiSky
+            | Self::SkinAlbedo
+            | Self::Cubemap
+            | Self::Envmask
+            | Self::Height
+            | Self::MsnSpecular
+            | Self::SkinSk
+            | Self::ProjectedNoise
+            | Self::Gray
+            | Self::ComplexMaterial
+            | Self::Rmaos
+            | Self::SkinRfaos
+            | Self::Flow
+            | Self::GenericTwoChannel
+            | Self::GenericData
+            | Self::ComplexGrass
+            | Self::HdrSky => None,
         }
     }
 
     /// The two vectors of a dual-vector normal; `None` for every other sub-type.
     pub fn dual_vector(self) -> Option<DualVector> {
-        match self.normal_group() {
-            Some(NormalGroup::Dual(dv)) => Some(dv),
+        match self.normal_family() {
+            Some(NormalFamily::Dual(dv)) => Some(dv),
             _ => None,
         }
     }
@@ -1039,6 +1107,22 @@ impl Profile {
             AlphaPolicy::Data | AlphaPolicy::Remove => false,
         }
     }
+    /// What a tangent normal's output stores (Note PR2): `Xy` on BC5/RG8; `XyzA` when the alpha policy is `data` and
+    /// the format keeps alpha (BC1 does not); else `Xyz`. `None` off the tangent family and on one-channel formats
+    /// (BC4, R8). Not the unit-base test: that stays `!stores_xyz`.
+    pub fn stored_layout(&self) -> Option<StoredLayout> {
+        if !matches!(self.subtype.normal_family(), Some(NormalFamily::Tangent(_)))
+            || matches!(self.format, Format::Bc4 | Format::R8)
+        {
+            None
+        } else if stores_two_channels(self.format) {
+            Some(StoredLayout::Xy)
+        } else if self.alpha.policy == AlphaPolicy::Data && crate::policy::stores_alpha(self) {
+            Some(StoredLayout::XyzA)
+        } else {
+            Some(StoredLayout::Xyz)
+        }
+    }
     /// BC1 output with `encoder.bc1_alpha` on: the alpha is cut to 0 or 255 before encoding (Note FM).
     pub fn bc1_one_bit_alpha(&self) -> bool {
         self.format == Format::Bc1 && self.encoder.bc1_alpha
@@ -1211,25 +1295,81 @@ mod tests {
         assert_eq!(Subtype::ComplexMaterial.id(), "complex_material");
     }
 
-    /// Note PQ1: the group is defined exactly on the Normal class, and hair is its one dual member.
+    /// Notes PQ1, PR1: the family is defined exactly on the Normal class, with the owner's placements; hair is the one
+    /// dual member and msn the one model-space member.
     #[test]
-    fn normal_groups() {
+    fn normal_families() {
+        use ChannelKind::*;
+        use NormalFamily::*;
+        use TangentGroup::*;
         assert_eq!(
-            Subtype::HairNormalFlow.normal_group(),
-            Some(NormalGroup::Dual(DualVector {
+            Subtype::HairNormalFlow.normal_family(),
+            Some(Dual(DualVector {
                 first: Renorm::RebuiltZ,
                 second: Renorm::Flat
             }))
         );
-        assert_eq!(Subtype::Normal.normal_group(), Some(NormalGroup::Single));
-        assert_eq!(Subtype::Flow.normal_group(), None);
+        for (st, want) in [
+            (Subtype::PbrNormal, Tangent(Xyz)),
+            (Subtype::Normal, Tangent(XyzA(Specular))),
+            (Subtype::LandscapeNormal, Tangent(XyzA(Specular))),
+            (Subtype::DetailNormal, Tangent(XyzA(Data))),
+            (Subtype::CoatNormal, Tangent(XyzA(Roughness))),
+            (Subtype::SkinWet, Tangent(XyzA(WetMask))),
+            (Subtype::SkinDetail, Tangent(XyzA(DetailStrength))),
+            (Subtype::Msn, ModelSpace),
+        ] {
+            assert_eq!(st.normal_family(), Some(want), "{st:?}");
+        }
+        assert_eq!(Subtype::Flow.normal_family(), None);
         for st in Subtype::ALL {
             assert_eq!(
-                st.normal_group().is_some(),
+                st.normal_family().is_some(),
                 st.category() == Category::Normal,
                 "{st:?}"
             );
             assert_eq!(st.dual_vector().is_some(), st == Subtype::HairNormalFlow);
+        }
+    }
+
+    /// Note PR2: the stored layout follows format and alpha policy, not the declared group. Catches BC1 counted as
+    /// keeping data alpha, `remove` or `blend` read as data, BC4/R8 called XYZ, and a non-tangent normal given a layout.
+    #[test]
+    fn stored_layout_reads_format_and_alpha_policy() {
+        use StoredLayout::*;
+        let reg = crate::presets::PresetRegistry::builtin().unwrap();
+        let layout = |st, format, policy| {
+            let mut p = reg.base_profile(Target::Cs, st);
+            p.format = format;
+            p.alpha.policy = policy;
+            p.stored_layout()
+        };
+        // pbr_normal is declared XYZ, yet stores its alpha when the policy is data (JS8).
+        for (format, policy, want) in [
+            (Format::Bc7, AlphaPolicy::Data, Some(XyzA)),
+            (Format::Rgba8, AlphaPolicy::Data, Some(XyzA)),
+            (Format::Bc3, AlphaPolicy::Data, Some(XyzA)),
+            (Format::Bc7, AlphaPolicy::Remove, Some(Xyz)),
+            (Format::Bc7, AlphaPolicy::Blend, Some(Xyz)),
+            (Format::Bc1, AlphaPolicy::Data, Some(Xyz)),
+            (Format::Rgb8, AlphaPolicy::Data, Some(Xyz)),
+            (Format::Bc5, AlphaPolicy::Data, Some(Xy)),
+            (Format::Rg8, AlphaPolicy::Remove, Some(Xy)),
+            (Format::Bc4, AlphaPolicy::Data, None),
+            (Format::R8, AlphaPolicy::Remove, None),
+        ] {
+            assert_eq!(
+                layout(Subtype::PbrNormal, format, policy),
+                want,
+                "{format:?} {policy:?}"
+            );
+        }
+        assert_eq!(
+            layout(Subtype::Normal, Format::Bc7, AlphaPolicy::Data),
+            Some(XyzA)
+        );
+        for st in [Subtype::Msn, Subtype::HairNormalFlow, Subtype::Diffuse] {
+            assert_eq!(layout(st, Format::Bc7, AlphaPolicy::Data), None, "{st:?}");
         }
     }
 

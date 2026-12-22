@@ -460,6 +460,32 @@ fn a_bc5_pbr_normal_passes_in_an_advanced_skin_set_as_in_a_pbr_set() {
     );
 }
 
+/// Note PR2: an opaque `skin_detail` stores XY on its automatic BC5, yet its declared group stays XYZ + A; an explicit
+/// format stores what that format keeps of its data alpha (BC7 keeps it, BC1 does not).
+#[test]
+fn opaque_skin_detail_stored_layout_follows_the_written_format() {
+    use engine::config::{StoredLayout, TangentGroup};
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "d.png", detail_rgba(|_, _| 255));
+    let layout = |sets: &[&str]| {
+        let p = plan(&d, Target::Cs, sets);
+        let j = job(&p, "d.png");
+        (j.profile.format, j.profile.stored_layout())
+    };
+    assert_eq!(layout(&[DETAIL]), (Format::Bc5, Some(StoredLayout::Xy)));
+    for (format, want) in [
+        ("bc7", (Format::Bc7, Some(StoredLayout::XyzA))),
+        ("bc1", (Format::Bc1, Some(StoredLayout::Xyz))),
+    ] {
+        let pick = format!("file:**/d.png.format={format}");
+        assert_eq!(layout(&[DETAIL, &pick]), want, "{format}");
+    }
+    assert!(matches!(
+        Subtype::SkinDetail.normal_family(),
+        Some(engine::config::NormalFamily::Tangent(TangentGroup::XyzA(_)))
+    ));
+}
+
 #[test]
 fn skin_detail_without_alpha_is_bc5() {
     let d = tempfile::tempdir().unwrap();

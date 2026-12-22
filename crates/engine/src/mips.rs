@@ -471,6 +471,7 @@ pub(crate) fn keeps_normal_lengths(
     p.mips.normal_base == NormalBase::Keep
         && levels > 1
         && domain == Domain::Normal
+        // An explicit list, not the tangent family: detail and wet normals renormalise per level (Note PR3).
         && matches!(
             output,
             Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal | Subtype::CoatNormal

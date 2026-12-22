@@ -5,7 +5,7 @@ use super::items::{ItemKind, ItemStatus, TextureItem};
 use super::AppModel;
 use crate::worker::{spawn_dds, spawn_encode, spawn_source};
 use engine::api::CancelToken;
-use engine::config::Format;
+use engine::config::{Format, NormalFamily};
 use engine::dds::DdsPixelFormat;
 use engine::decode::decode_level_rgba;
 use engine::manifest::sha256_json;
@@ -860,8 +860,10 @@ impl AppModel {
         self.preview.cancel_source();
         let (token, cancel) = self.preview.fresh_token();
         self.preview.inflight_source = Some((token, cancel.clone()));
-        self.preview.source_normal_asked =
-            job.profile.subtype.normal_group() == Some(engine::config::NormalGroup::Single);
+        self.preview.source_normal_asked = matches!(
+            job.profile.subtype.normal_family(),
+            Some(NormalFamily::Tangent(_) | NormalFamily::ModelSpace)
+        );
         let max = cube_cross::source_cap(&job, max);
         spawn_source(
             self.tx.clone(),

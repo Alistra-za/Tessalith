@@ -3356,3 +3356,8 @@ ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
 
 ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
 - **PP11 What PR 905 does with a leftover `x_flow.dds`.** With `normal_flow: true` it skips both `flow_map` and its match on the `_flow` name. The leftover counts for a PGPatcher without the PR, and after the flow is removed, when `false` lets the name match run. So the wiki tells the user to delete it both times.
+
+## Note PQ - Dual-vector normals (owner and main team, 2026-12-21)
+
+ARCHIVED (wording before the edit; superseded in part by Note PR, 2026-12-21)
+- **PQ1 A dual-vector group inside the Normal class (owner, 2026-12-21).** `hair_normal_flow` moves from `MixedPacked` to `Category::Normal`, as the first member of a dual-vector group, so a later two-vector type needs no special case of its own. `Subtype::normal_group` is `None` outside the Normal class, `Dual(HAIR_DUAL_VECTOR)` for hair and `Single` for every other normal. Neither type is serialised: the class reaches a profile only as `category`.

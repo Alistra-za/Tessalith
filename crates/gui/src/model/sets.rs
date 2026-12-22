@@ -1889,10 +1889,13 @@ pub(crate) fn missing_map_slot(w: &Warning) -> Option<u8> {
         .flatten()
 }
 
-/// A tangent-space normal (HH8's name for it): the engine's `policy::takes_green`, a normal-category sub-type that is
-/// not model-space. Not a packed hair normal, whose blue holds flow: only CS hair's own role reads one (Note PP).
+/// A tangent-space normal (HH8's name for it): the tangent family (Note PR1). Not a packed hair normal, whose blue
+/// holds flow: only CS hair's own role reads one (Note PP).
 fn tangent_space_normal(st: Subtype) -> bool {
-    st != Subtype::HairNormalFlow && engine::policy::takes_green(st)
+    matches!(
+        st.normal_family(),
+        Some(engine::config::NormalFamily::Tangent(_))
+    )
 }
 
 /// Note HH8: whether a resolved borrow fills the slot of the missing map `w` names with a file whose sub-type answers

@@ -8,7 +8,7 @@ use crate::settings::ChecksSettings;
 use engine::analyse::{Analysis, ChannelStats};
 use engine::checks::{BandCounts, CheckStats};
 use engine::codes::{Code, Warning};
-use engine::config::{NormalGroup, Subtype};
+use engine::config::{NormalFamily, Subtype};
 use engine::policy::ResolvedJob;
 use engine::presets::AlphaContent;
 use engine::shader::Shader;
@@ -102,7 +102,10 @@ fn packs_flow(job: &ResolvedJob) -> bool {
 /// Note PQ5: whether the green checks read `job`. A dual-vector normal's blue is not Z; a normal with a packed flow is
 /// judged by its source normal's stats.
 fn green_checked(job: &ResolvedJob) -> bool {
-    job.profile.subtype.normal_group() == Some(NormalGroup::Single) || packs_flow(job)
+    matches!(
+        job.profile.subtype.normal_family(),
+        Some(NormalFamily::Tangent(_) | NormalFamily::ModelSpace)
+    ) || packs_flow(job)
 }
 
 /// Checks 4 and 5 of one texture, from its cached stats: `a` is of the job's image, or of the source normal's where
