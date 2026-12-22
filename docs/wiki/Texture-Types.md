@@ -190,7 +190,7 @@ What a channel holds decides how the smaller mips average it, before any [varian
 | The channel holds | Where | Smaller mips |
 |---|---|---|
 | Roughness | `_rmaos` and `_rfaos` R, `_cnr` A when alpha is `data` | The square root of the average of roughness squared, so mixes stay rougher than a plain mean. <!-- D:PR7 --> |
-| Glossiness | complex `_m` G | Like roughness (1 − gloss). The smallest mip takes the plain average, weighted by alpha under `blend`: Community Shaders tells a complex `_m` by that mip. <!-- D:PS3 --> |
+| Glossiness | complex `_m` G (`linear` content) | Like roughness (1 − gloss), but the last mip is a plain average, weighted by any cutout or blend alpha: CS tells a complex `_m` by it. <!-- D:PS3 --> |
 | Opacity | a colour texture's alpha | Set by the [alpha policy](#alpha). |
 | Metallic, height, AO, specular, masks, weights, noise | every other grey channel | Plain average. |
 

@@ -71,7 +71,7 @@ Energy reflected head on splits too: over five mixtures α² is closer in three,
 
 **What Tessalith does:**
 - **`_rmaos` and `_rfaos` red, and `_cnr` alpha kept as data:** each smaller mip stores the square root of the mean r², with the normal variance of the next section added where the bake is on. Mip 0 keeps its value. When the texture is resized, the red is averaged the same way and the `_cnr` alpha plainly. ([DECISIONS](../../.claude/DECISIONS.md) Note PR7)
-- **Complex `_m` green (gloss):** the same rule on r = 1 − g, in every mip except the smallest one written. That one keeps the plain average, weighted by alpha when `alpha.policy` is `cutout`, `blend` or `cutout_blend`. Community Shaders decides from that mip alone whether the map is complex: with the rule there too, 3 of 200 generated maps changed to plain, because the mip came too close to grey (ours). The opt-in gloss bake works from the mean of (1 − g)², which is an α, and adds the normal variance of the next section to its square. In the smallest mip it changes only the texels where the normal map has variance. An `_m` with `color.content = srgb` keeps the plain average in every mip, and a resize averages the stored gloss. (Note PS3)
+- **Complex `_m` green (gloss):** the same rule on r = 1 − g, in every mip except the smallest one written. That one keeps the plain average, weighted by alpha when `alpha.policy` is `cutout`, `blend` or `cutout_blend`. Community Shaders decides from that mip alone whether the map is complex: with the rule there too, 3 of 200 generated maps changed to plain, because the mip came too close to grey (ours). The opt-in gloss bake works from the mean of (1 − g)², which is an α, and adds the normal variance of the next section to its square. In the smallest mip it changes only the texels where the normal map has variance. An `_m` with `color.content = srgb` is averaged in linear light in every mip, and never baked. A resize averages gloss in linear light there too, and as stored with linear content. (Note PS3)
 
 A gloss map also has to name its convention. HDRP and Frostbite use 1 − r, as Tessalith does. Call of Duty: WWII stores an exponent, and averaging that as if it were 1 − r is wrong.
 
@@ -90,7 +90,7 @@ Averaged normals come out shorter where they point different ways. [The normal m
 | [Karis, Epic](https://graphicrants.blogspot.com/2018/05/normal-map-filtering-using-vmf-part-3.html) | 2 | α² |
 | **Tessalith** | **1** | **α²** |
 
-**Tessalith uses 1/κ, twice HDRP's term** (Note PS1). `variance_add` in [`bake/mod.rs`](../../crates/engine/src/bake/mod.rs) adds min(1/κ, t²) to α², where t is `mips.bake_clamp` (0.25 by default). The clamp limits the added variance, not the roughness: at 0.25 a mirror-smooth texel can still reach r = 0.5, the fourth root of 0.0625. The noise floor that skips nearly flat footprints is our own addition. One level adds min(0.5/κ, t²): the smallest written mip of a complex `_m`, so that the bake doesn't move Community Shaders' decision.
+**Tessalith uses 1/κ, twice HDRP's term** (Note PS1). `variance_add` in [`bake/mod.rs`](../../crates/engine/src/bake/mod.rs) adds min(1/κ, t²) to α², where t is `mips.bake_clamp` (0.25 by default). The clamp limits the added variance, not the roughness: at 0.25 a mirror-smooth texel can still reach r = 0.5, the fourth root of 0.0625. The noise floor that skips nearly flat footprints is our own addition. One level adds min(0.5/κ, t²) instead: the smallest written mip of a baked complex `_m`, which Community Shaders reads to decide whether the map is complex. That mip is the same as if every level used 0.5/κ. Turning the bake on can still change it, and so the decision.
 
 **1 is our choice; the render test below doesn't settle it.** With the clamp at 0.25, going from 0.5 to 1 lowers the error in linear light from 0.156 to 0.136 and raises the L* error from 5.11 to 5.37. Going on to 2 gains less in linear light (0.131) and costs more in L* (5.79).
 
@@ -160,7 +160,7 @@ So the test doesn't prove 1 right. It shows that a larger constant trades one ki
 | Channel | Use for | Smaller mips | Confidence |
 |---|---|---|---|
 | Roughness | `_rmaos` R, `_rfaos` R, `_cnr` A | mean r², stored as its root, plus normal variance at 1/κ up to the clamp | Medium for the average; the constant is unsettled |
-| Gloss | complex `_m` G | mean (1 − g)², stored as 1 minus its root, plus opt-in variance; plain in the smallest written mip | As roughness; the smallest mip is kept for the complex-material check |
+| Gloss | complex `_m` G | mean (1 − g)², stored as 1 minus its root, plus opt-in variance. The smallest written mip keeps its plain average wherever the bake adds nothing | As roughness; the smallest mip is kept for the complex-material check |
 | Specular | `_n` A, `_s` R beside an `_msn`, `_rmaos` A, `_rfaos` A | plain | High: every shader path read is linear |
 | Metallic | `_rmaos` G, complex `_m` B | plain | Ours |
 | AO, masks, weights | `_rmaos` B, `_rfaos` G and B, `_f` A, `_s` A | plain | Ours |
