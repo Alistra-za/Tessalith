@@ -1103,6 +1103,7 @@ fn derive_replacing_the_target_ends_the_helper() {
         params: LegacyParams::default(),
         sets,
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let (p, plan_ev) = plan_of(r);

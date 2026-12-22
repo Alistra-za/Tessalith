@@ -86,6 +86,7 @@ fn cs_then(
         params: LegacyParams::default(),
         sets: derive_sets(&cs),
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     };
     let mut r = request(inputs, &out.join("vanilla"), Target::Vanilla);
@@ -312,6 +313,7 @@ fn a_dds_only_pbr_set_is_skipped_with_derive_dds_source() {
         params: LegacyParams::default(),
         sets: std::mem::take(&mut sets),
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let (p, _) = plan(r);
@@ -489,6 +491,7 @@ fn a_member_with_no_recipe_role_is_reported_not_written() {
         params: LegacyParams::default(),
         sets,
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let (p, _) = plan(r);
@@ -576,6 +579,7 @@ fn without_derive_the_vanilla_plan_is_unchanged() {
         params: LegacyParams::default(),
         sets: vec![],
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let (q, _) = plan(empty);
@@ -598,6 +602,7 @@ fn a_derived_job_has_no_cached_analysis() {
         params: LegacyParams::default(),
         sets: derive_sets(&cs),
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let c = AnalysisCache::default();
@@ -828,6 +833,7 @@ fn plan_and_run(
         params: LegacyParams::default(),
         sets: derive_sets(&cs),
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     };
     let mut r = request(inputs, &out.join("vanilla"), Target::Vanilla);

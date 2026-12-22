@@ -7,7 +7,9 @@ use crate::api::{
 };
 use crate::codes::{Code, Warning};
 use crate::config::{Format, GraySource, Profile, RawMap, Subtype, Target};
-use crate::derive::{vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet};
+use crate::derive::{
+    vanilla_rel, DeriveKind, DeriveMode, DeriveRequest, DeriveSet, LeftOut, LeftOutSet,
+};
 use crate::encode::route;
 use crate::ev_scope::EvScope;
 use crate::events::{
@@ -22,7 +24,7 @@ use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
-use crate::shader::{assign, MemberMap, Shader};
+use crate::shader::{assign, MapRole, MemberMap, Shader};
 use crate::unmade::{files_of, Unmade, Why};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -269,6 +271,98 @@ pub fn derive_sets(
     pbr: &Plan,
     skip: &BTreeSet<String>,
 ) -> (Vec<DeriveSet>, Vec<PathBuf>, Vec<SetNote>) {
+    derive_sets_naming(pbr, skip, None)
+}
+
+/// A set's jobs without its packed outputs, each with the role it fills in the PBR shader.
+struct SetRoles<'a> {
+    shader: Shader,
+    plain: Vec<(&'a ResolvedJob, Option<&'static MapRole>)>,
+}
+
+impl<'a> SetRoles<'a> {
+    fn of(shader: Shader, jobs: &[&'a ResolvedJob]) -> Self {
+        let plain: Vec<&ResolvedJob> = jobs.iter().copied().filter(|j| j.pack.is_none()).collect();
+        let maps: Vec<MemberMap> = plain
+            .iter()
+            .map(|j| MemberMap {
+                name: j
+                    .output
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                suffix: None,
+                subtype: Some(j.profile.subtype),
+            })
+            .collect();
+        let roles = assign(shader.spec_for(Target::Cs), &maps);
+        SetRoles {
+            shader,
+            plain: plain.into_iter().zip(roles).collect(),
+        }
+    }
+
+    fn role(&self, label: &str) -> Option<&'a ResolvedJob> {
+        let has = |r: &Option<&MapRole>| r.is_some_and(|r| r.label == label);
+        self.plain.iter().find(|(_, r)| has(r)).map(|(j, _)| *j)
+    }
+
+    /// Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the `pbr_normal`, then
+    /// `normal`, then `landscape_normal`, so a set that had a `pbr_normal` keeps its source. PBR Landscape keeps its
+    /// first-in-order `_n`, as before.
+    fn normal(&self) -> Option<&'a ResolvedJob> {
+        if !matches!(self.shader, Shader::Pbr | Shader::PbrGrass) {
+            return self.role("_n");
+        }
+        [
+            Subtype::PbrNormal,
+            Subtype::Normal,
+            Subtype::LandscapeNormal,
+        ]
+        .into_iter()
+        .find_map(|st| {
+            self.plain
+                .iter()
+                .find(|(j, r)| r.is_some_and(|r| r.label == "_n") && j.profile.subtype == st)
+                .map(|(j, _)| *j)
+        })
+    }
+}
+
+/// Note PT: the files the outputs of a left-out set would be named after: the ones a derived set takes. A DDS has
+/// no job and so no role: it is taken by its suffix where no job fills the role.
+fn left_out_set(
+    pbr: &Plan,
+    shader: Shader,
+    jobs: &[&ResolvedJob],
+    skipped: &[&crate::api::SkippedFile],
+) -> LeftOutSet {
+    let roles = SetRoles::of(shader, jobs);
+    let dds = |want: &[Option<&str>]| {
+        skipped
+            .iter()
+            .filter(|s| s.code == Some(Code::InDdsSkipped))
+            .map(|s| &s.path)
+            .find(|p| {
+                let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                let split = crate::group::split_suffix_with(&stem, pbr.registry.alias_table());
+                want.contains(&split.suffix.as_deref())
+            })
+            .cloned()
+    };
+    LeftOutSet {
+        albedo: (roles.role("albedo").map(|j| j.input.clone())).or_else(|| dds(&[None, Some("d")])),
+        normal: (roles.normal().map(|j| j.input.clone())).or_else(|| dds(&[Some("n")])),
+    }
+}
+
+/// [`derive_sets`]; with `left_out`, also what the sets left out would have been named after.
+fn derive_sets_naming(
+    pbr: &Plan,
+    skip: &BTreeSet<String>,
+    mut left_out: Option<&mut Vec<LeftOutSet>>,
+) -> (Vec<DeriveSet>, Vec<PathBuf>, Vec<SetNote>) {
     let root = &pbr.request.output_root;
     let skip: BTreeSet<String> = skip
         .iter()
@@ -312,6 +406,12 @@ pub fn derive_sets(
         }
         visit!(DerivedKeys, 1);
         let jobs: &[&ResolvedJob] = jobs_of.get(key.as_str()).map_or(&[], Vec::as_slice);
+        let set_skipped = skipped_of.get(key.as_str()).map_or(&[][..], Vec::as_slice);
+        let mut leave_out = || {
+            if let Some(l) = left_out.as_deref_mut() {
+                l.push(left_out_set(pbr, pick.shader, jobs, set_skipped));
+            }
+        };
         let mut members: Vec<PathBuf> = vec![];
         for j in jobs {
             match &j.pack {
@@ -330,17 +430,12 @@ pub fn derive_sets(
                 members.extend(found.filter_map(|s| s["path"].as_str()).map(PathBuf::from));
             }
         }
-        members.extend(
-            skipped_of
-                .get(key.as_str())
-                .into_iter()
-                .flatten()
-                .map(|s| s.path.clone()),
-        );
+        members.extend(set_skipped.iter().map(|s| s.path.clone()));
         members.sort();
         members.dedup();
         let id = crate::sets::set_id(root, key);
         if skip.contains(key) {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -355,6 +450,7 @@ pub fn derive_sets(
                 .filter(|j| matches!(j.status, JobStatus::Error { .. }))
                 .count();
         if n > 0 {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -378,6 +474,7 @@ pub fn derive_sets(
             })
             .count();
         if undecided > 0 {
+            leave_out();
             drop.extend(members);
             notes.push(SetNote {
                 id,
@@ -388,29 +485,10 @@ pub fn derive_sets(
             });
             continue;
         }
-        let plain: Vec<&&ResolvedJob> = jobs.iter().filter(|j| j.pack.is_none()).collect();
-        let maps: Vec<MemberMap> = plain
-            .iter()
-            .map(|j| MemberMap {
-                name: j
-                    .output
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                suffix: None,
-                subtype: Some(j.profile.subtype),
-            })
-            .collect();
-        let roles = assign(pick.shader.spec_for(Target::Cs), &maps);
-        let role = |label: &str| {
-            plain
-                .iter()
-                .zip(&roles)
-                .find(|(_, r)| r.is_some_and(|r| r.label == label))
-                .map(|(j, _)| **j)
-        };
+        let roles = SetRoles::of(pick.shader, jobs);
+        let role = |label: &str| roles.role(label);
         let albedo = role("albedo");
+        let normal = roles.normal();
         let rmaos_member = role("_rmaos");
         let packed = |k: RecipeKind| {
             jobs.iter()
@@ -439,7 +517,7 @@ pub fn derive_sets(
         };
         // Final review I1: `_curves` and cavity are raw maps, planned as packing inputs (CN3).
         let raw = |want: RawMap| {
-            plain.iter().find_map(|j| match j.status {
+            roles.plain.iter().find_map(|(j, _)| match j.status {
                 JobStatus::PackingInput { role } if role == want => {
                     // Backlog T27: the hand-set `helper.invert` / `helper.read`, as the pack loop applies them.
                     let h = pbr.helpers.iter().find(|h| h.path == j.input);
@@ -453,40 +531,23 @@ pub fn derive_sets(
                 _ => None,
             })
         };
+        let dds: Vec<PathBuf> = members
+            .iter()
+            .filter(|m| m.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")))
+            .cloned()
+            .collect();
+        if !dds.is_empty() {
+            leave_out();
+        }
         out.push(DeriveSet {
             id,
             shader: pick.shader,
-            dds: members
-                .iter()
-                .filter(|m| m.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")))
-                .cloned()
-                .collect(),
+            dds,
             members,
             albedo: albedo.map(|j| j.input.clone()),
             albedo_subtype: albedo.map(|j| j.profile.subtype),
-            normal_subtype: None,
-            // Note JS4 (N-8): on pbr and pbr_grass the `_n` role takes any tangent-space normal; prefer the
-            // `pbr_normal`, then `normal`, then `landscape_normal`, so a set that had a `pbr_normal` keeps its source.
-            // PBR Landscape keeps its first-in-order `_n`, as before.
-            normal: if matches!(pick.shader, Shader::Pbr | Shader::PbrGrass) {
-                [
-                    Subtype::PbrNormal,
-                    Subtype::Normal,
-                    Subtype::LandscapeNormal,
-                ]
-                .into_iter()
-                .find_map(|st| {
-                    plain
-                        .iter()
-                        .zip(&roles)
-                        .find(|(j, r)| {
-                            r.is_some_and(|r| r.label == "_n") && j.profile.subtype == st
-                        })
-                        .map(|(j, _)| j.input.clone())
-                })
-            } else {
-                role("_n").map(|j| j.input.clone())
-            },
+            normal_subtype: normal.map(|j| j.profile.subtype),
+            normal: normal.map(|j| j.input.clone()),
             rough: channel(Slot::Roughness, rough_default as f32),
             metal: channel(Slot::Metallic, 0.0),
             ao: channel(Slot::Ao, 1.0),
@@ -503,14 +564,6 @@ pub fn derive_sets(
                 .or_else(|| packed(RecipeKind::Parallax))
                 .map_or(GraySource::R, |pk| pk.gray),
         });
-        if let Some(set) = out.last_mut() {
-            set.normal_subtype = set.normal.as_ref().and_then(|n| {
-                plain
-                    .iter()
-                    .find(|j| &j.input == n)
-                    .map(|j| j.profile.subtype)
-            });
-        }
     }
     (out, drop, notes)
 }
@@ -1163,29 +1216,37 @@ fn run_phases(
     pbr_req.set_export(folders[0].clone());
     pbr_req.skip_root = Some(spec.location.clone());
     rebase_write_only(&mut pbr_req, &base_root);
-    let phase_req = |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf]| {
-        let mut r = pbr_req.clone();
-        r.target = Some(Target::Vanilla);
-        r.set_export(folders[i].clone());
-        r.skip_root = Some(spec.location.clone());
-        rebase_write_only(&mut r, &pbr_req.output_root);
-        // P10: the low-detail check runs once, in the PBR phase.
-        r.low_detail = LowDetailMode::Off;
-        r.derive = Some(DeriveRequest {
-            mode,
-            params: cfg.legacy,
-            sets: sets.to_vec(),
-            drop: drop.to_vec(),
-            scanned: spec.scanned,
-        });
-        r
-    };
+    let phase_req =
+        |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
+            let mut r = pbr_req.clone();
+            r.target = Some(Target::Vanilla);
+            r.set_export(folders[i].clone());
+            r.skip_root = Some(spec.location.clone());
+            rebase_write_only(&mut r, &pbr_req.output_root);
+            // P10: the low-detail check runs once, in the PBR phase.
+            r.low_detail = LowDetailMode::Off;
+            r.derive = Some(DeriveRequest {
+                mode,
+                params: cfg.legacy,
+                sets: sets.to_vec(),
+                drop: drop.to_vec(),
+                left_out: left_out.clone(),
+                scanned: spec.scanned,
+            });
+            r
+        };
     engine.preflight(&pbr_req)?;
     if want_vanilla {
-        engine.preflight(&phase_req(1, DeriveMode::Vanilla, &[], &[]))?;
+        engine.preflight(&phase_req(
+            1,
+            DeriveMode::Vanilla,
+            &[],
+            &[],
+            &LeftOut::default(),
+        ))?;
     }
     if want_cm {
-        engine.preflight(&phase_req(2, DeriveMode::Cm, &[], &[]))?;
+        engine.preflight(&phase_req(2, DeriveMode::Cm, &[], &[], &LeftOut::default()))?;
     }
 
     let mut s = AlsoSummary {
@@ -1213,7 +1274,13 @@ fn run_phases(
         ));
     }
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
-    let (sets, drop, set_notes) = derive_sets(&pbr_plan, &skip);
+    let mut left_out = LeftOut {
+        sets: vec![],
+        cm: want_cm,
+    };
+    let entries = !unmatched.keys.is_empty() || !unmatched.notices.is_empty();
+    let (sets, drop, set_notes) =
+        derive_sets_naming(&pbr_plan, &skip, entries.then_some(&mut left_out.sets));
     s.sets = set_notes;
     let pbr_jobs = pbr_plan.jobs.clone();
     // Review M1: a phase's error keeps its phase and exit code, and is reported as an event, which goes out unprefixed
@@ -1263,7 +1330,7 @@ fn run_phases(
         ),
         new_batch_id(),
     );
-    let vreq = phase_req(1, DeriveMode::Vanilla, &sets, &drop);
+    let vreq = phase_req(1, DeriveMode::Vanilla, &sets, &drop, &left_out);
     let mut vplan = match engine.plan_cached(vreq.clone(), &vrep, cancel, cache) {
         Ok(p) => p,
         Err(e) => {
@@ -1428,7 +1495,7 @@ fn run_phases(
     });
     let crep = Reporter::new(recorder(2, gate.clone()), new_batch_id());
     let mut cplan = match engine.plan_cached(
-        phase_req(2, DeriveMode::Cm, &sets, &drop),
+        phase_req(2, DeriveMode::Cm, &sets, &drop, &left_out),
         &crep,
         cancel,
         cache,

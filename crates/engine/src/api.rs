@@ -4602,10 +4602,14 @@ impl Engine {
                         real_rel: None,
                     }),
             );
-            let names: Vec<_> = (left_out.iter())
+            let names: std::collections::HashSet<String> = (left_out.iter())
                 .filter_map(|f| file_scopes.forms_of(f))
+                .flat_map(|n| {
+                    let KeyForms { full, stem } = n.into_owned();
+                    std::iter::once(full).chain(stem)
+                })
                 .collect();
-            unmatched_keys.retain(|k| !names.iter().any(|n| n.matches(k)));
+            unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
         // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {

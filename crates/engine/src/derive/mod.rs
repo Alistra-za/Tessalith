@@ -47,6 +47,22 @@ pub struct DeriveSet {
     pub dds: Vec<PathBuf>,
 }
 
+/// Note PT: the PBR sets the export leaves out on purpose or by rule. An entry for an output one of them would have had
+/// is right, so the plan must know those names. Empty when no entry is unmatched so far.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LeftOut {
+    pub sets: Vec<LeftOutSet>,
+    /// The export has a CM folder, which would hold the sets' `_m`.
+    pub cm: bool,
+}
+
+/// The files a left-out set's outputs would be named after, as `DeriveSet::albedo` and `DeriveSet::normal`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeftOutSet {
+    pub albedo: Option<PathBuf>,
+    pub normal: Option<PathBuf>,
+}
+
 /// `BatchRequest::derive`: replace each PBR set's jobs with derived jobs (Note CN).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeriveRequest {
@@ -55,6 +71,7 @@ pub struct DeriveRequest {
     pub sets: Vec<DeriveSet>,
     /// Members of PBR sets left out (C2 opt-out): their jobs are removed as a derived set's are.
     pub drop: Vec<PathBuf>,
+    pub left_out: LeftOut,
     /// The mesh votes were read (TA13): tells "no scan" from "no env-map mesh".
     pub scanned: bool,
 }

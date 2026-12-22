@@ -2934,6 +2934,7 @@ fn complex_m_gate_census() {
         params: spec.cfg.legacy,
         sets: derive_sets,
         drop,
+        left_out: Default::default(),
         scanned: false,
     });
     let derived = plan_of(req);

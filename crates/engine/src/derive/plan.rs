@@ -240,21 +240,25 @@ pub fn plan_derived(
             .collect(),
         ..DerivePlan::default()
     };
-    // Note PT: an entry for an output of a set left out on purpose or by rule is right, so its names count. Every derived
-    // output is named as a member or `<base>_m`, and each member gives the set's base.
-    let dds = d.sets.iter().filter(|s| !s.dds.is_empty());
-    for m in dds.flat_map(|s| &s.members).chain(&d.drop) {
-        let Some(&f) = by_path.get(m.as_path()) else {
-            continue;
-        };
-        let folded = |f: InputFile| InputFile {
-            game_path: vanilla_game_path(&f.game_path),
-            ..f
-        };
-        let own_m = folded(virtual_input_as(f, "m"));
-        ctx.files.note_globs(&folded(f.clone()));
-        ctx.files.note_globs(&own_m);
-        out.left_out.push(own_m);
+    let folded = |f: InputFile| InputFile {
+        game_path: vanilla_game_path(&f.game_path),
+        ..f
+    };
+    for set in &d.left_out.sets {
+        let file = |p: &Option<PathBuf>| p.as_deref().and_then(|p| by_path.get(p).copied());
+        let (albedo, normal) = (file(&set.albedo), file(&set.normal));
+        // A `[files]` key names these two by their own paths, so only the globs need the folded ones.
+        if ctx.files.globs.is_some() {
+            for f in albedo.into_iter().chain(normal) {
+                ctx.files.note_globs(&folded(f.clone()));
+            }
+        }
+        if let Some(anchor) = albedo.or(normal).filter(|_| d.left_out.cm) {
+            visit!(LeftOutNames, 1);
+            let m = folded(virtual_input_as(anchor, "m"));
+            ctx.files.note_globs(&m);
+            out.left_out.push(m);
+        }
     }
     let set_keys = keys.clone();
     for (set, key) in d.sets.iter().zip(keys) {

@@ -44,6 +44,8 @@ pub enum Row {
     CacheProbes,
     /// `AnalysisCache::file`: lookups that went on to the disk store.
     CacheDiskGets,
+    /// `derive::plan::plan_derived`: `_m` names built for sets left out.
+    LeftOutNames,
     /// `policy::ranked_overrides`: ranked override lists built.
     RankedLists,
     /// `policy::glob_match_input`: hashes of the compiled-glob cache's map, one per operation (`CountingHasher`).

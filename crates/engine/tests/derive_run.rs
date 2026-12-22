@@ -348,6 +348,7 @@ fn env_m_plan(dir: &Path) -> Plan {
         params: LegacyParams::default(),
         sets: engine::also::derive_sets(&cs, &BTreeSet::new()).0,
         drop: vec![],
+        left_out: Default::default(),
         scanned: true,
     });
     e.plan(r, &rep, &CancelToken::default()).unwrap()

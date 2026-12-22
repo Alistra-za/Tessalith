@@ -759,6 +759,7 @@ fn a_derive_request_needs_a_full_plan() {
         params: Default::default(),
         sets: vec![],
         drop: vec![],
+        left_out: Default::default(),
         scanned: false,
     });
     let (rep, _) = reporter();

@@ -501,9 +501,14 @@ fn also_export_reports_what_no_folder_has() {
     );
 }
 
-/// The keys the text says match no file: on stderr for `convert`, on stdout for `inspect`.
+/// The keys `convert`'s text says match no file. They are on stderr alone.
 fn unmatched_keys(o: &Output) -> Vec<String> {
-    (text(&o.stderr) + &text(&o.stdout))
+    assert_eq!(keys_in(&o.stdout), [""; 0], "on stdout");
+    keys_in(&o.stderr)
+}
+
+fn keys_in(stream: &[u8]) -> Vec<String> {
+    text(stream)
         .lines()
         .filter_map(|l| l.strip_prefix("info CFG-FILE-UNMATCHED [files] entry '"))
         .map(|l| l.strip_suffix("' matches no file").unwrap().to_string())
@@ -668,7 +673,13 @@ fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
         for cmd in [&["convert", "--dry-run", "-o", "out"][..], &["inspect"]] {
             let args = [cmd, &["in", "--recursive"]].concat();
             let o = run_in(d.path(), &args);
-            assert_eq!(unmatched_keys(&o), want, "{args:?}: {}", text(&o.stderr));
+            // `inspect`'s report is on stdout.
+            let (said, other) = match cmd[0] {
+                "inspect" => (&o.stdout, &o.stderr),
+                _ => (&o.stderr, &o.stdout),
+            };
+            assert_eq!(keys_in(said), want, "{args:?}: {}", text(&o.stderr));
+            assert_eq!(keys_in(other), [""; 0], "{args:?}: the other stream");
             let json = run_in(d.path(), &[&args[..], &["--json"]].concat());
             let n = text(&json.stdout).matches("CFG-FILE-UNMATCHED").count();
             assert_eq!(n, events, "{args:?}");
@@ -682,4 +693,85 @@ fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
     check(&["gone.png"], 2);
     std::fs::write(&rough, b"x").unwrap();
     check(&[], 2);
+}
+
+/// Only the names the outputs of a left-out set would have had count: its diffuse and `_n` without `pbr`, and one `_m`
+/// beside its albedo.
+#[test]
+fn a_left_out_set_does_not_hide_an_entry_no_output_would_have() {
+    let write = |dir: &Path, also: &str, keys: &[&str]| {
+        let mut c = also_cm(dir, 8);
+        let a = dir.join("in/textures/pbr/a");
+        // A TGA normal, so an `_m` named after it would be `iron_m.tga`: 8 x 8, 24 bits a pixel.
+        std::fs::remove_file(a.join("iron_n.png")).unwrap();
+        let mut tga = vec![0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 8, 0, 24, 0];
+        tga.extend([255, 128, 128].repeat(64));
+        std::fs::write(a.join("iron_n.tga"), tga).unwrap();
+        // Every map is a DDS: the set still has a name for its `_m`.
+        for f in ["lead", "lead_n", "lead_rmaos"] {
+            std::fs::write(a.join(f).with_extension("dds"), b"no dds").unwrap();
+        }
+        let entries: String = keys
+            .iter()
+            .map(|k| format!("[files.\"textures/pbr/a/{k}\"]\nalpha.threshold = 150\n"))
+            .collect();
+        std::fs::write(
+            dir.join("in/sdc.toml"),
+            format!("[export]\nalso = [\"{also}\"]\nskip = [\"textures/pbr/a/iron\"]\n{entries}"),
+        )
+        .unwrap();
+        for g in ["textures/a/iron_n.tga", "textures/a/iron_rmaos.png"] {
+            c.args(["--set", &format!("file:{g}.format=bc7")]);
+        }
+        c
+    };
+    let keys = ["iron_m", "iron_m.png", "iron_m.tga", "lead_m"];
+    let wrong = [
+        glob_line("**/nope.png"),
+        glob_line("textures/a/iron_rmaos.png"),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let o = write(d.path(), "cm", &keys).output().unwrap();
+    let e = text(&o.stderr);
+    assert!(e.contains("textures/pbr/a/iron: skipped"), "{e}");
+    assert!(e.contains("lead.dds, lead_n.dds"), "{e}");
+    assert_eq!(notices(&o), wrong, "{e}");
+    assert_eq!(unmatched_keys(&o), ["textures/pbr/a/iron_m.tga"], "{e}");
+
+    // The skipped set is the only one, so the export ends with the Vanilla folder.
+    let d = tempfile::tempdir().unwrap();
+    let mut c = write(d.path(), "cm", &keys[..3]);
+    for f in ["lead", "lead_n", "lead_rmaos"] {
+        std::fs::remove_file(d.path().join(format!("in/textures/pbr/a/{f}.dds"))).unwrap();
+    }
+    let o = c.output().unwrap();
+    let e = text(&o.stderr);
+    assert!(e.contains("no PBR sets"), "{e}");
+    assert_eq!(notices(&o), wrong, "{e}");
+    assert_eq!(unmatched_keys(&o), ["textures/pbr/a/iron_m.tga"], "{e}");
+
+    // Without a CM folder nothing makes an `_m`.
+    let d = tempfile::tempdir().unwrap();
+    let o = write(d.path(), "vanilla", &["iron_m"]).output().unwrap();
+    let e = text(&o.stderr);
+    assert_eq!(unmatched_keys(&o), ["textures/pbr/a/iron_m"], "{e}");
+}
+
+/// A set left out because its maps are undecided is named too.
+#[test]
+fn an_undecided_set_does_not_make_its_entries_wrong() {
+    let d = tempfile::tempdir().unwrap();
+    drop(also_cm(d.path(), 8));
+    let args = ["convert", "in", "--recursive", "-o", "out"];
+    let sets = [
+        "--set",
+        "file:textures/a/iron_m.png.format=bc3",
+        "--set",
+        "file:**/nope.png.format=bc7",
+    ];
+    let o = run_in(d.path(), &[&args[..], &sets].concat());
+    let e = text(&o.stderr);
+    assert!(e.contains("undecided in the PBR export"), "{e}");
+    assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
+    assert_eq!(unmatched_keys(&o), ["gone.png"], "{e}");
 }
