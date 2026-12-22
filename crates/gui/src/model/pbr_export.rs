@@ -10,7 +10,7 @@ use super::txst_map::{record_entries, slot_path_key};
 use super::{AppModel, SetTarget};
 use crate::pgp::prefix::{
     check_file_name, check_json_path, default_prefix, matches_nothing, output_rel, pitfalls,
-    rename_hits_elsewhere, subsurface_pitfalls,
+    subsurface_pitfalls,
 };
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
@@ -122,7 +122,7 @@ fn slots_of(
             _ => requested,
         };
         // PGPatcher finds the set's own texture at `<prefix>_<suffix>.dds` without a slot command, `prefix` being the
-        // one it fills from by default: a `Slots`-form rename moves the files away from it, so each is named (HJ3).
+        // one it fills from by default: a rename moves the files away from it, so each is named (HJ3, IZ1).
         // Its slot 3 default is not known to look for `_sk`, so a skin `_sk` is always named (final review M5): an
         // explicit slot is never wrong. An `_rfaos` is not at the RMAOS slot's own path, so slot 6 is named too.
         let at_own_path = *kind != SlotKind::SkinSk
@@ -714,8 +714,7 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
     set_asks(m).to_vec()
 }
 
-/// The PBR sets' pitfalls. Cached like `export_blocks`, plus `evidence_rev` (the known texture paths and the mesh
-/// tree flags it reads).
+/// The PBR sets' pitfalls. Cached like `export_blocks`, plus `evidence_rev` (the mesh tree flags it reads).
 fn set_asks(m: &AppModel) -> Arc<Vec<ExportIssue>> {
     let rev = m.evidence_rev;
     super::cached(
@@ -735,7 +734,6 @@ fn build_asks(m: &AppModel) -> Vec<ExportIssue> {
     if m.target != Target::Cs {
         return vec![];
     }
-    let known = m.known_textures(Some(0));
     set_views(m)
         .iter()
         .filter(|v| v.json && m.in_run(&v.key))
@@ -747,7 +745,6 @@ fn build_asks(m: &AppModel) -> Vec<ExportIssue> {
                     &v.settings,
                     crate::model::auto_flags::hint(m, v).tree_anim,
                 ))
-                .chain(rename_hits_elsewhere(&v.settings, derived, &known))
                 .map(move |w| issue(v, format!("{}: {w}", v.id)))
         })
         .collect()

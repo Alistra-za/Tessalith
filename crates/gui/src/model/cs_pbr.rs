@@ -681,13 +681,6 @@ pub fn set_key(v: &SetView) -> Option<TexKey> {
         entry
             .entry("match_diffuse")
             .or_insert_with(|| Json::String(d.clone()));
-        // AN1: a `Key`-form rename is written with its `match_diffuse` only; a `Slots`-form one keeps every match (HJ3).
-        if let Some((md, _)) = crate::pgp::prefix::json_rename(&v.settings, d) {
-            entry.retain(|k, _| {
-                k == "match_diffuse" || !(k.starts_with("match") || k == "path_contains")
-            });
-            entry.insert("match_diffuse".into(), Json::String(md));
-        }
     }
     crate::model::set_preview::tex_key(&Json::Object(entry), &Json::Null).map(|(k, _)| k)
 }

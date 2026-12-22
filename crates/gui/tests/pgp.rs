@@ -1347,20 +1347,18 @@ fn a_rename_is_a_file_name_in_the_matched_folder() {
         assert!(e.0.contains("rename"), "{bad:?}: {e:?}");
     }
     assert!(prefix_of(&s(&[("rename", json!(".dds"))]), r"landscape\rock01").is_err());
-    // The JSON carries the matched texture and the renamed path, both under textures\pbr\ (DECISIONS AA8).
+    // Note IZ1: the JSON keeps the exact match and carries neither `rename` nor the deprecated `match_diffuse`.
     let v = written(&entry(&[("rename", json!("boulder"))], r"landscape\rock01"));
-    assert_eq!(v["match_diffuse"], json!(r"landscape\rock01"));
-    assert_eq!(v["rename"], json!(r"landscape\boulder"));
-    // One match key per entry: no match slots next to a rename (owner, 2026-10-15; AN1).
-    assert!(v.get("match1").is_none(), "{v}");
-    assert!(written(&entry(&[], r"landscape\rock01"))
-        .get("match_diffuse")
-        .is_none());
+    assert_eq!(v["match1"], json!(r"landscape\rock01.dds"), "{v}");
+    assert!(
+        v.get("rename").is_none() && v.get("match_diffuse").is_none(),
+        "{v}"
+    );
 }
 
-/// The renamed entry lands on `default_prefix`, through pgpsim, with no leading `\` (DECISIONS AA8, HJ3). Without
-/// `match_diffuse`, PGPatcher swaps `\` + rename in for the whole path: real PGPatcher 1.2.0 then patched nothing (owner's
-/// robesf2 test, 2026-10-14).
+/// The renamed entry lands on `default_prefix`, the matched one, through pgpsim; its slot commands name the renamed
+/// files (Notes HJ3, IZ1). Why `rename` is never written: next to a `matchN`, PGPatcher swaps the rename in for the
+/// whole path, and real PGPatcher 1.2.0 then patched nothing (owner's robesf2 test, 2026-10-14).
 #[test]
 fn a_renamed_entry_lands_on_its_default_prefix_for_slot_matches_and_path_contains() {
     let default = document(&[]).to_value()["default"].clone();
@@ -1369,8 +1367,6 @@ fn a_renamed_entry_lands_on_its_default_prefix_for_slot_matches_and_path_contain
     mesh.set_slot_raw(1, r"textures\landscape\rock01_n.dds");
     let nif = r"meshes\landscape\rock01.nif";
     let derived = r"landscape\rock01";
-    // Key form lands on the renamed prefix; the path_contains cases are Slots form (HJ3): PGPatcher's prefix is the
-    // matched one, and the slot commands name the renamed files.
     let cases: [(&str, Vec<(&str, Value)>); 3] = [
         ("slot match", vec![("rename", json!("boulder"))]),
         (
@@ -1398,22 +1394,15 @@ fn a_renamed_entry_lands_on_its_default_prefix_for_slot_matches_and_path_contain
             "{label}"
         );
         let want = default_prefix(&e.settings, derived).unwrap();
-        let name = if label == "slot match" {
-            "boulder"
-        } else {
-            "rock01"
-        };
-        assert_eq!(want, format!(r"textures\pbr\landscape\{name}"), "{label}");
+        assert_eq!(want, r"textures\pbr\landscape\rock01", "{label}");
         assert_eq!(
             pgpsim::matched_path(&prepared, &mesh.slots),
             Some(want.to_ascii_lowercase()),
             "{label}"
         );
     }
-    // The old form, `match1` without `match_diffuse`: the whole path is replaced and starts with `\`.
+    // A `rename` next to `match1`: the whole path is replaced and starts with `\`.
     let mut old = written(&entry(&[("rename", json!("boulder"))], derived));
-    old.as_object_mut().unwrap().remove("match_diffuse");
-    old["match1"] = json!(r"landscape\rock01.dds");
     old["rename"] = json!(r"textures\pbr\landscape\boulder");
     assert_eq!(
         pgpsim::matched_path(&pgpsim::prepare(&old, &default), &mesh.slots),
@@ -1516,31 +1505,6 @@ fn the_grass_view_drops_hidden_keys_and_adds_none() {
     let mut v = kept.clone();
     grass_view(&mut v);
     assert_eq!(v, kept);
-}
-
-/// Audit 2026-10-13b G-I1 (DECISIONS AF8): PGPatcher matches `match_diffuse` by its last path components, so a
-/// renamed set whose match is short or has no folder also hits same-named textures in other folders (and PGPatcher
-/// skips those meshes: the renamed file does not exist there). A pitfall says so when a known texture shows it.
-#[test]
-fn a_short_renamed_match_warns_when_the_name_is_known_in_another_folder() {
-    use sdc_gui::pgp::prefix::rename_hits_elsewhere;
-    let renamed = s(&[("rename", json!("iron2"))]);
-    let known: Vec<String> = ["textures/armor/iron", "textures/iron", "textures/pbr/iron"]
-        .map(String::from)
-        .to_vec();
-    let w = rename_hits_elsewhere(&renamed, "iron", &known).expect("warns");
-    assert!(
-        w.contains("textures/armor/iron") && w.contains("skip"),
-        "{w}"
-    );
-    // Its own paths (vanilla and PBR) only: no warning.
-    assert_eq!(rename_hits_elsewhere(&renamed, "iron", &known[1..]), None);
-    // Not renamed: no match_diffuse, no warning.
-    assert_eq!(rename_hits_elsewhere(&s(&[]), "iron", &known), None);
-    // A folder in the match narrows it; a longer path ending with it is still hit.
-    assert_eq!(rename_hits_elsewhere(&renamed, r"armor\iron", &known), None);
-    let deeper = vec!["textures/dlc01/armor/iron".to_string()];
-    assert!(rename_hits_elsewhere(&renamed, r"armor\iron", &deeper).is_some());
 }
 
 /// AG133: Fuzz switched on writes the owner's defaults (fuzz.color 0.08: 231 of the mod JSONs).
