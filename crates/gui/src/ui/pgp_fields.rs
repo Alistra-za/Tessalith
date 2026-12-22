@@ -9,8 +9,8 @@ use crate::model::sets::{
 use crate::model::AppModel;
 use crate::pgp::alpha::{AlphaFlags, BLEND_MODES, DEFAULT_FLAGS, DEFAULT_THRESH, TEST_FUNCS};
 use crate::pgp::prefix::{
-    json_rename, match_toggle, match_value, matches_nothing, stored_set_match, strip_lead,
-    subsurface_pitfalls, EMPTY_ROW, NO_MATCH, RENAMED_MATCH_NOTE,
+    match_toggle, match_value, matches_nothing, stored_set_match, strip_lead, subsurface_pitfalls,
+    EMPTY_ROW, NO_MATCH,
 };
 use crate::pgp::schema::{grass_ignores, spec, Group, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{
@@ -156,8 +156,6 @@ pub(crate) struct Ctx<'a> {
     matches: Vec<SlotMatch>,
     addable: Vec<SlotMatch>,
     no_match: bool,
-    /// A `Key`-form renamed set's `match_diffuse` (AN1, HJ3): its one match.
-    renamed: Option<String>,
     /// The derived diffuse path (`match1` when the set has no key).
     derived: String,
     /// The set's locked slots: a locked slot command shows no remove button (DECISIONS AF6).
@@ -204,7 +202,6 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
     Ctx {
         locks: v.as_ref().map(|v| v.locks.clone()).unwrap_or_default(),
         no_match: matches_nothing(&own, derived.as_deref().unwrap_or("")),
-        renamed: json_rename(&own, derived.as_deref().unwrap_or("")).map(|(d, _)| d),
         derived: derived.clone().unwrap_or_default(),
         coat_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Coat)),
         fuzz_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Fuzz)),
@@ -371,6 +368,8 @@ pub(super) fn panel_advanced(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_
                     .iter()
                     .filter(|k| k.group == g && k.advanced)
                     .filter(|k| !(c.grass && grass_ignores(k.key)))
+                    // PGPatcher deprecates `path_contains`: only a set that has one keeps its box (Note IZ2).
+                    .filter(|k| k.key != "path_contains" || c.own.contains_key(k.key))
                     .collect();
                 group(ui, c, "pgp-adv", g, &keys, &mut edits);
             }
@@ -563,10 +562,6 @@ fn matching_body(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
             .small()
             .weak(),
     );
-    if let Some(d) = &c.renamed {
-        ui.label(egui::RichText::new(RENAMED_MATCH_NOTE).small())
-            .on_hover_text(format!("Written as match_diffuse = {d}"));
-    }
     let r = ui.add_enabled_ui(c.read_only.is_none(), |ui| {
         // An exact width: a TextEdit in a Grid takes the column's width from the last frame, so `desired_width`
         // alone stayed at the narrow first-frame column (final review 13). Room is left for the label and ×.

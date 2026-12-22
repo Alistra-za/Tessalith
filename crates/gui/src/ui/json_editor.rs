@@ -12,9 +12,7 @@ use crate::model::pbr_export::{json_issues, json_name, written_json_entries, Jso
 use crate::model::sections::{delete_hits, not_written_reason, DeleteHit};
 use crate::model::sets::{slot_matches, SetView};
 use crate::model::{AppModel, SetTarget};
-use crate::pgp::prefix::{
-    active_matches, json_rename, match_toggle, stored_set_match, RENAMED_MATCH_NOTE,
-};
+use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
 use crate::pgp::schema::{grass_ignores, spec, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{start_number, start_rgb, Settings};
 use crate::pgp::writer::{document, to_text, EntryInput, FIXED_NUMBERS};
@@ -457,7 +455,11 @@ fn match_pill(
         let r = egui::ComboBox::from_id_salt(("json-mode", owner.salt(), mode.key()))
             .selected_text(egui::RichText::new(mode.label()).small())
             .show_ui_036(ui, |ui| {
-                for m in (1..=8u8).map(Mode::Exact).chain([Mode::Contains]) {
+                // PGPatcher deprecates `path_contains`; a set keeps one it already has, and a delete section still
+                // needs it to catch a whole folder (Note IZ2).
+                let contains = (matches!(owner, Owner::Section(_)) || mode == Mode::Contains)
+                    .then_some(Mode::Contains);
+                for m in (1..=8u8).map(Mode::Exact).chain(contains) {
                     let free = m == mode || !taken.contains(&m);
                     ui.add_enabled_ui(free, |ui| {
                         ui.selectable_value(&mut picked_mode, m, m.label());
@@ -717,18 +719,12 @@ fn set_entry(
         let c = context_of(model, &v.id, Some(v));
         let derived = v.derived_match.clone().unwrap_or_default();
         let active = active_matches(&c.own, &derived);
-        let renamed_to = json_rename(&c.own, &derived);
         let mut taken: Vec<Mode> = active.iter().map(|(n, _)| Mode::Exact(*n)).collect();
         let contains = text_of(&c.own, "path_contains").map(str::to_string);
         if contains.is_some() {
             taken.push(Mode::Contains);
         }
         let waiting = pending(ui, &owner);
-        if let Some((d, _)) = &renamed_to {
-            ui.weak(RENAMED_MATCH_NOTE).on_hover_text(format!(
-                "Written as match_diffuse = {d}; a second match or path_contains writes slot commands instead"
-            ));
-        }
         ui.horizontal_wrapped(|ui| {
             for (n, path) in &active {
                 match_pill(
@@ -855,10 +851,6 @@ fn add_set_key_menu(
                     }
                     ui.close();
                 }
-            }
-            if !taken.contains(&Mode::Contains) && ui.button("path contains").clicked() {
-                add_pending(ui, owner, waiting, "path_contains");
-                ui.close();
             }
             if !c.own.contains_key("nif_filter")
                 && ui.button("mesh path contains (nif_filter)").clicked()

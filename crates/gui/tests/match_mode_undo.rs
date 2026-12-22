@@ -25,8 +25,8 @@ fn editor(m: AppModel) -> H {
     h
 }
 
-/// Open a slot 1 pill's mode drop-down (the last one when `last`, else the first) and pick "path contains".
-fn to_contains(h: &mut H, last: bool) {
+/// Open a slot 1 pill's mode drop-down (the last one when `last`, else the first).
+fn open_mode(h: &mut H, last: bool) {
     {
         let mut combos = h.query_all(
             egui_kittest::kittest::by()
@@ -37,6 +37,11 @@ fn to_contains(h: &mut H, last: bool) {
         c.expect("the mode drop-down").click();
     }
     h.run();
+}
+
+/// Open a slot 1 pill's mode drop-down and pick "path contains".
+fn to_contains(h: &mut H, last: bool) {
+    open_mode(h, last);
     h.query_all_by_label("path contains")
         .last()
         .expect("the option")
@@ -84,10 +89,54 @@ fn set_mode_switch_is_one_undo_step() {
     let (steps, before) = (m.history.undo.len(), rock(&m));
     let mut h = editor(m);
     h.run();
-    to_contains(&mut h, false);
+    open_mode(&mut h, false);
+    h.query_all_by_label("Match: exact, slot 2 (normal)")
+        .last()
+        .expect("the option")
+        .click();
+    h.run();
+    h.run();
     let after = rock(&h.state().0);
-    assert!(after.iter().any(|(k, _)| k == "path_contains"), "{after:?}");
+    assert!(after.iter().any(|(k, _)| k == "match2"), "{after:?}");
     assert_eq!(h.state().0.history.undo.len(), steps + 1);
     h.state_mut().0.undo();
     assert_eq!(rock(&h.state().0), before);
+}
+
+/// Note IZ2: PGPatcher deprecates `path_contains`, so a set's mode drop-down and + menu no longer offer it.
+#[test]
+fn a_set_offers_no_path_contains() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.open_json_editor();
+    let mut h = editor(m);
+    h.run();
+    open_mode(&mut h, false);
+    assert_eq!(h.query_all_by_label("path contains").count(), 0);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    h.get_by_label("+ key").click();
+    h.run();
+    h.get_by_label("Match").click();
+    h.run();
+    assert_eq!(h.query_all_by_label("path contains").count(), 0);
+}
+
+/// Note IZ2: a set that already has a `path_contains` keeps its pill, which can still be switched to an exact match.
+#[test]
+fn a_set_keeps_the_path_contains_it_has() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(ROCK_SET, "path_contains", Some(json!("rock01")));
+    m.open_json_editor();
+    let mut h = editor(m);
+    h.run();
+    assert!(h
+        .query_all(
+            egui_kittest::kittest::by()
+                .role(egui::accesskit::Role::ComboBox)
+                .value("path contains"),
+        )
+        .next()
+        .is_some());
 }

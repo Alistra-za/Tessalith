@@ -1188,9 +1188,10 @@ fn a_pbr_grass_set_drops_the_keys_grass_ignores() {
     assert_eq!(rock(&m).get("uv_scale"), Some(&json!(2.0)));
 }
 
-/// Audit 2026-10-13b G-I1 (DECISIONS AF8): the same-name pitfall reaches the export's questions.
+/// Note IZ1: a renamed set keeps its exact `match1`, so a same-named texture in another folder is no longer hit and
+/// the export asks nothing about it.
 #[test]
-fn a_renamed_set_whose_name_the_scan_knows_elsewhere_asks_before_export() {
+fn a_renamed_set_whose_name_the_scan_knows_elsewhere_asks_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     m.set_json_value("landscape/rock01", "rename", Some(json!("rock09")));
@@ -1207,7 +1208,7 @@ fn a_renamed_set_whose_name_the_scan_knows_elsewhere_asks_before_export() {
         mesh_dirs: vec![],
         ..Default::default()
     });
-    assert!(asks(&m), "{:?}", export_asks(&m));
+    assert!(!asks(&m), "{:?}", export_asks(&m));
 }
 
 /// DECISIONS AS8 (merge of main's auto flags): a pbr_grass set with a `_g` member (SHADER-EXTRA-MAP) exports no

@@ -1167,8 +1167,6 @@ fn problems_rebuild_after_partial_is_per_set() {
             .map(|v| (v.id.clone(), v.id.as_ptr()))
             .collect()
     };
-    // As a diffuse OTHER's output is `rock01`, the name the renamed rock asks about; as a normal it is `rock01_n`. So
-    // each partial changes what the asks would say if they were built again.
     for st in [Subtype::Diffuse, Subtype::Normal] {
         m.decide(OTHER, Answer::Subtype(st));
         let (partials, _full) = collect(&mut m, 1, 0);
@@ -1197,8 +1195,6 @@ fn problems_rebuild_after_partial_is_per_set() {
             "the export blocks were carried"
         );
         assert_eq!(export_asks(&m), asks, "the asks were carried");
-        m.invalidate_views();
-        assert_ne!(export_asks(&m), asks, "premise: built asks differ");
     }
 }
 

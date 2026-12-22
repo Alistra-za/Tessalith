@@ -1,5 +1,5 @@
-//! Note AN (owner, 2026-10-15): a PGPatcher entry carries one match key (a `Key`-form renamed set matches by
-//! `match_diffuse` only; any other rename writes slot commands, Note HJ3), and the slot menu's "Keep original texture" toggles the slot's PGPatcher `lock_<slot>` key.
+//! A renamed set keeps its `matchN` keys and names its files in slot commands (Notes HJ3, IZ1), and the slot menu's
+//! "Keep original texture" toggles the slot's PGPatcher `lock_<slot>` key (Note AN).
 use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -7,7 +7,7 @@ use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{set_views, SlotKind};
 use sdc_gui::model::AppModel;
-use sdc_gui::pgp::prefix::{default_prefix, lock_key, pitfalls, rename_form, RenameForm};
+use sdc_gui::pgp::prefix::{default_prefix, lock_key, pitfalls};
 use sdc_gui::pgp::settings::Settings;
 use sdc_gui::pgp::writer::{document, EntryInput};
 use serde_json::{json, Value};
@@ -41,11 +41,12 @@ fn written(pairs: &[(&str, Value)], slots: &[(u8, &str)]) -> Value {
     document(std::slice::from_ref(&e)).to_value()["entries"][0].clone()
 }
 
+/// Note IZ1: a rename never reaches PGPatcher as `rename` or `match_diffuse`; the entry keeps its exact match.
 #[test]
-fn a_renamed_entry_writes_only_match_diffuse_and_rename() {
+fn a_renamed_entry_keeps_match1_and_writes_no_rename() {
     assert_eq!(
         written(&[("rename", json!("boulder"))], &[]),
-        json!({ "match_diffuse": r"landscape\rock01", "rename": r"landscape\boulder" })
+        json!({ "match1": r"landscape\rock01.dds" })
     );
 }
 
@@ -75,47 +76,14 @@ fn an_old_renamed_project_with_stored_matches_writes_its_matches() {
     assert!(!w.iter().any(|m| m.contains("not written")), "{w:?}");
 }
 
-/// Note HJ3: `Key` form is a file-name rename with at most one match row and no `path_contains`; any other rename is
-/// `Slots` form.
+/// Note IZ1: every rename is written in slot form, so PGPatcher looks for unnamed slots at the matched prefix.
 #[test]
-fn the_rename_form_follows_the_match_rows() {
+fn the_default_prefix_is_the_matched_one() {
     let d = r"landscape\rock01";
-    let form = |pairs: &[(&str, Value)]| rename_form(&s(pairs), d);
     let r = ("rename", json!("boulder"));
-    assert_eq!(form(&[]), RenameForm::None);
-    assert_eq!(form(&[("match2", json!("x_n"))]), RenameForm::None);
-    assert_eq!(form(std::slice::from_ref(&r)), RenameForm::Key);
-    assert_eq!(
-        form(&[r.clone(), ("match1", json!(r"landscape\other"))]),
-        RenameForm::Key
-    );
-    // match1 off and match2 on: still one row.
-    assert_eq!(
-        form(&[r.clone(), ("match1", json!("")), ("match2", json!("x_n"))]),
-        RenameForm::Key
-    );
-    assert_eq!(
-        form(&[r.clone(), ("match2", json!("x_n"))]),
-        RenameForm::Slots
-    );
-    // A new empty + row is a match row too.
-    assert_eq!(form(&[r.clone(), ("match3", json!(""))]), RenameForm::Slots);
-    assert_eq!(
-        form(&[r.clone(), ("path_contains", json!("rock"))]),
-        RenameForm::Slots
-    );
-    assert_eq!(
-        form(&[
-            r.clone(),
-            ("match1", json!("")),
-            ("path_contains", json!("rock"))
-        ]),
-        RenameForm::Slots
-    );
-    // The default prefix follows: the renamed one in Key form, the matched one in Slots form.
     assert_eq!(
         default_prefix(&s(std::slice::from_ref(&r)), d).as_deref(),
-        Some(r"textures\pbr\landscape\boulder")
+        Some(r"textures\pbr\landscape\rock01")
     );
     assert_eq!(
         default_prefix(&s(&[r, ("match2", json!(r"landscape\rock01_n"))]), d).as_deref(),
