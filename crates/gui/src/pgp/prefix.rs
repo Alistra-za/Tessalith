@@ -264,52 +264,10 @@ pub const NO_MATCH: &str = "this entry matches nothing";
 /// The warning under a + row with no path yet (`matchN = ""`, owner 2026-10-12). It is not written to the JSON.
 pub const EMPTY_ROW: &str = "this row matches nothing until a path is entered";
 
-/// What the matching UI says on a set renamed in `Key` form (DECISIONS AN1, HJ3).
-pub const RENAMED_MATCH_NOTE: &str =
-    "renamed: matches by diffuse (PGPatcher rename needs match_diffuse)";
-
-/// The match rows of a set: its active matches plus the empty + rows (`matchN = ""`, N ≥ 2).
-fn match_rows(s: &Settings, derived: &str) -> usize {
-    let empty = (2..=8u8)
-        .filter(|n| text(s, &format!("match{n}")).is_none() && s.contains_key(&format!("match{n}")))
-        .count();
-    active_matches(s, derived).len() + empty
-}
-
-/// How a set's `rename` reaches PGPatcher (DECISIONS HJ3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenameForm {
-    /// No rename.
-    None,
-    /// A file name on a set with at most one match row and no `path_contains`: `match_diffuse` + `rename` (AN1).
-    Key,
-    /// Any other rename: the entry keeps its matches and names every filled slot at the renamed files.
-    Slots,
-}
-
-/// The form of set `s`'s rename (DECISIONS HJ3).
-pub fn rename_form(s: &Settings, derived: &str) -> RenameForm {
-    match text(s, "rename") {
-        None => RenameForm::None,
-        Some(r)
-            if !r.contains(['\\', '/'])
-                && match_rows(s, derived) <= 1
-                && text(s, "path_contains").is_none() =>
-        {
-            RenameForm::Key
-        }
-        Some(_) => RenameForm::Slots,
-    }
-}
-
-/// The prefix PGPatcher fills the set's slots from when the entry names none: the renamed one in `Key` form, else the
-/// matched one (DECISIONS HJ3). `None` on a bad path.
+/// The prefix PGPatcher fills the set's slots from when the entry names none: the matched one, since a rename is
+/// written as slot commands, never as PGPatcher's `rename` (Notes HJ3, IZ1). `None` on a bad path.
 pub fn default_prefix(s: &Settings, derived: &str) -> Option<String> {
-    match rename_form(s, derived) {
-        RenameForm::Key => prefix_of(s, derived),
-        _ => matched_prefix(s, derived),
-    }
-    .ok()
+    matched_prefix(s, derived).ok()
 }
 
 /// The PGPatcher lock key of slot `n` (DECISIONS AN5). Slot 5 has none: PGPatcher always clears it unless `slot5` sets
@@ -387,22 +345,6 @@ fn matched_prefix(s: &Settings, derived: &str) -> Result<String, PrefixError> {
     })
 }
 
-/// The `match_diffuse` and `rename` a renamed set's entry carries, both relative to `textures\pbr\` (owner,
-/// 2026-10-14; DECISIONS AA8). PGPatcher renames "the matching part (from match_diffuse or match_normal)": with
-/// `match_diffuse` it keeps `textures\pbr` in front of the match and appends the rename. Without it, it substitutes
-/// `\` + rename for the whole path and finds no file, so the entry patches nothing (PGPatcher 1.2.0 log). A hit
-/// lands on the renamed files only when its texture is that `match_diffuse` (PGPatcher cuts the matched path by its
-/// length); AF8 warns otherwise. `None` without a rename, with a bad one, or in `Slots` form (HJ3).
-pub fn json_rename(s: &Settings, derived: &str) -> Option<(String, String)> {
-    if rename_form(s, derived) != RenameForm::Key {
-        return None;
-    }
-    let full = prefix_of(s, derived).ok()?;
-    let base = matched_prefix(s, derived).ok()?;
-    let rel = |p: &str| strip_ci(p, "textures\\pbr\\").to_string();
-    Some((rel(&base), rel(&full)))
-}
-
 /// The prefix PGPatcher derives when `matchN = v` is the match that hits.
 fn match_prefix(n: u8, v: &str) -> String {
     let full = match_value(v);
@@ -426,8 +368,8 @@ pub fn malformed_colours(s: &Settings) -> impl Iterator<Item = &'static str> + '
 /// Warnings that are never "corrected" (owner, 2026-10-09; F1 DECISIONS V4).
 pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
     let mut out = vec![];
-    // PGPatcher takes the prefix from whichever match hits, so matches that disagree split the outputs. A `Slots`-form
-    // rename names the set's own files, but a slot it leaves empty still comes from that prefix (HJ3).
+    // PGPatcher takes the prefix from whichever match hits, so matches that disagree split the outputs. A rename
+    // names the set's own files, but a slot it leaves empty still comes from that prefix (HJ3).
     let mut prefixes: Vec<String> = active_matches(s, derived)
         .iter()
         .map(|(n, v)| match_prefix(*n, v).to_ascii_lowercase())
@@ -477,26 +419,6 @@ pub fn pitfalls(s: &Settings, derived: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// DECISIONS AF8: PGPatcher matches a renamed entry's `match_diffuse` by its last path components, so a short or
-/// folderless one also hits a same-named texture in another folder; those meshes get the rename in their own folder,
-/// where no such file exists, and PGPatcher skips them. The warning names the first such path in `known` (texture
-/// paths, `/` or `\`, any case, with or without `textures/` and `.dds`), the set's own paths aside.
-pub fn rename_hits_elsewhere(s: &Settings, derived: &str, known: &[String]) -> Option<String> {
-    let (md, _) = json_rename(s, derived)?;
-    let md = md.replace('/', "\\").to_lowercase();
-    let other = known.iter().find(|k| {
-        let k = k.replace('/', "\\").to_lowercase();
-        let k = strip_ext(&k);
-        let rel = strip_ci(strip_ci(k, "textures\\"), "pbr\\");
-        rel != md && rel.ends_with(&format!("\\{md}"))
-    })?;
-    Some(format!(
-        "PGPatcher matches the renamed entry's match_diffuse \"{md}\" by its end, so it also hits {other} in another \
-         folder; meshes using that texture get the rename there, where the renamed file does not exist, and \
-         PGPatcher skips them; give the set a match path with more of its folder"
-    ))
 }
 
 /// The output path, relative to the export folder, of the file with canonical `suffix` (`""` for the diffuse).

@@ -924,8 +924,9 @@ fn the_header_has_the_json_editor_and_the_also_export_tab_has_no_pgpatcher_keys(
     h.get_by_label("Advanced TruePBR settings");
 }
 
-/// F1 spec §4, §6 "Layout": path_contains, nif_filter, rename and the locks are under "Advanced TruePBR settings",
-/// collapsed by default; match1–match8 are only in the Matching header.
+/// F1 spec §4, §6 "Layout": nif_filter, rename and the locks are under "Advanced TruePBR settings", collapsed by
+/// default; match1–match8 are only in the Matching header. PGPatcher deprecates `path_contains`, so it is offered
+/// only on a set that already has one (Note IZ2).
 #[test]
 fn advanced_truepbr_settings_are_collapsed_and_hold_the_advanced_keys() {
     let d = tempfile::tempdir().unwrap();
@@ -945,11 +946,33 @@ fn advanced_truepbr_settings_are_collapsed_and_hold_the_advanced_keys() {
     h.get_by_label("Advanced TruePBR settings").click();
     h.run();
     // egui 0.37: a text key's Label and its box share the name; the box is the field.
-    for l in ["Path contains", "Mesh path contains", "Rename"] {
+    for l in ["Mesh path contains", "Rename"] {
         widget(&h, eframe::egui::accesskit::Role::TextInput, l);
     }
+    assert!(h.query_by_label("Path contains").is_none());
     h.get_by_label("Lock diffuse");
     assert!(h.query_by_label_contains("Match slot").is_none());
+}
+
+/// Note IZ2: a set that already has a `path_contains` still shows its box, so it can be edited or cleared.
+#[test]
+fn a_set_with_a_path_contains_still_shows_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "path_contains",
+        Some(serde_json::json!("rock01")),
+    );
+    let mut h = panel_harness(m);
+    h.run();
+    h.get_by_label("Advanced TruePBR settings").click();
+    h.run();
+    widget(
+        &h,
+        eframe::egui::accesskit::Role::TextInput,
+        "Path contains",
+    );
 }
 
 /// Final review Minor 2 (parked Task 14): the slot cards' Format and the alpha type write `sdc.toml`; while it is read-only

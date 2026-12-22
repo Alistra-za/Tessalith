@@ -1,5 +1,5 @@
-//! Note HJ3 (owner, 2026-11-09): a rename on a set with more than one match row or a `path_contains` writes slot
-//! commands naming the renamed files; a plain rename keeps `match_diffuse` + `rename` (HJ4).
+//! Notes HJ3 and IZ1: every rename writes slot commands naming the renamed files and keeps the set's `matchN` rows;
+//! no entry carries `rename` or the deprecated `match_diffuse`.
 use crate::support;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
@@ -50,13 +50,13 @@ fn assert_slot_form(e: &Value) {
     assert_eq!(e["slot6"], json!(STEEL_RMAOS), "{e}");
 }
 
-/// HJ4: one match row and a file name: the entry PGPatcher sees is the one 2.x wrote, byte for byte.
+/// IZ1: one match row and a file name: the entry keeps its exact `match1` and names the renamed files in slots.
 #[test]
-fn a_plain_rename_keeps_its_json() {
+fn a_plain_rename_writes_match1_and_slots() {
     let d = tempfile::tempdir().unwrap();
     let m = renamed(d.path(), &[]);
     let text = to_text(&entry_node(&input(&m, SET)));
-    let want = "{\n  \"match_diffuse\": \"landscape\\\\rock01\",\n  \"rename\": \"landscape\\\\steel\"\n}\n";
+    let want = "{\n  \"match1\": \"landscape\\\\rock01.dds\",\n  \"slot1\": \"textures\\\\pbr\\\\landscape\\\\steel.dds\",\n  \"slot2\": \"textures\\\\pbr\\\\landscape\\\\steel_n.dds\",\n  \"slot6\": \"textures\\\\pbr\\\\landscape\\\\steel_rmaos.dds\"\n}\n";
     assert_eq!(text, want);
 }
 
@@ -558,9 +558,10 @@ fn an_empty_folder_in_a_path_is_refused() {
     }
 }
 
-/// HJ4 over a Case change: Whole path + UPPER CASE with the folder unchanged keeps the `Key` form (final review 3).
+/// A Case change over the whole path with the folder unchanged stores only the file name (HJ6). The renamed files are
+/// the same files to Windows and PGPatcher, so no slot names them and the entry is its `match1` alone (IZ1).
 #[test]
-fn a_case_change_over_the_whole_path_keeps_the_key_form() {
+fn a_case_change_over_the_whole_path_stores_the_file_name() {
     use sdc_gui::model::rename::Case;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
@@ -572,11 +573,7 @@ fn a_case_change_over_the_whole_path_keeps_the_key_form() {
     assert!(m.apply_rename());
     idle(&mut m);
     assert_eq!(settings(&m).get("rename"), Some(&json!("ROCK01")));
-    let e = entry(&m, SET);
-    assert!(
-        e.get("match_diffuse").is_some() && e.get("slot1").is_none(),
-        "{e}"
-    );
+    assert_eq!(entry(&m, SET), json!({ "match1": r"landscape\rock01.dds" }));
 }
 
 /// A set whose stored `rename` is refused now shows why, and a new name repairs it (final review 4).
@@ -621,22 +618,6 @@ fn a_path_to_the_same_prefix_is_no_change() {
         assert_eq!(r.new, "textures/pbr/landscape/rock01", "{same}");
         assert!(!r.writes(), "{same}: {r:?}");
     }
-}
-
-/// HJ3: in `Slots` form the entry names its files, so the AF8 "rename hits elsewhere" warning is silent.
-#[test]
-fn rename_hits_elsewhere_is_silent_in_slot_form() {
-    use sdc_gui::pgp::prefix::rename_hits_elsewhere;
-    let derived = r"landscape\rock01";
-    let known = [r"textures\other\landscape\rock01.dds".to_string()];
-    let mut s = sdc_gui::pgp::settings::Settings::new();
-    s.insert("rename".into(), json!("steel"));
-    assert!(
-        rename_hits_elsewhere(&s, derived, &known).is_some(),
-        "Key form warns"
-    );
-    s.insert("match2".into(), json!(r"landscape\rock01_n"));
-    assert_eq!(rename_hits_elsewhere(&s, derived, &known), None);
 }
 
 /// `textures/armor/wall` (colour and `_n`) as a PBR set: its prefix is `textures\pbr\armor\wall`.

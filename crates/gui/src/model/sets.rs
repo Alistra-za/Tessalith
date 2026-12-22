@@ -2675,7 +2675,7 @@ pub fn renamed_prefix(v: &SetView, rename: &str) -> Result<String, String> {
 }
 
 /// The `rename` PBR set `v` stores for `typed` (Note HJ5, HJ6): its last component alone when that gives the same
-/// prefix, so a set whose folder stays keeps the `Key` form (HJ4); else the whole path, with `\`. The folder is
+/// prefix, so a set whose folder stays stores the shorter form; else the whole path, with `\`. The folder is
 /// compared ignoring ASCII case, as Windows and PGPatcher do (a Case change over a whole path keeps it).
 pub fn rename_value(v: &SetView, typed: &str) -> Result<String, String> {
     let full = renamed_prefix(v, typed)?;

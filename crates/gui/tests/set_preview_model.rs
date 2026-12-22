@@ -2599,9 +2599,9 @@ fn an_input_name_moves_the_match_key_and_the_meshes_follow() {
     assert_eq!(list.len(), 1, "the mesh that uses the input name");
 }
 
-/// A Key-form rename (HJ3, HJ4) keeps `match_diffuse` + `rename`; the `match_diffuse` is the input name's.
+/// A renamed input-named set matches the input name exactly in `match1` (IZ1).
 #[test]
-fn a_key_form_rename_of_an_input_named_set_matches_the_input_name() {
+fn a_rename_of_an_input_named_set_matches_the_input_name() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(dir.path());
     m.set_input_name("landscape/rock01", "textures/landscape/rock02")
@@ -2615,11 +2615,14 @@ fn a_key_form_rename_of_an_input_named_set_matches_the_input_name() {
     idle_for(&mut m);
     let (_, e) = entry_of(&m, "landscape/rock02");
     assert_eq!(
-        e["match_diffuse"],
-        serde_json::json!(r"landscape\rock02"),
+        e["match1"],
+        serde_json::json!(r"landscape\rock02.dds"),
         "{e}"
     );
-    assert_eq!(e["rename"], serde_json::json!(r"landscape\boulder"), "{e}");
+    assert!(
+        e.get("rename").is_none() && e.get("match_diffuse").is_none(),
+        "{e}"
+    );
 }
 
 /// A renamed set keeps its id when its albedo gets an input name, so no key of the views changes: the view must

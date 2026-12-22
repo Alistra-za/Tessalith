@@ -1,6 +1,6 @@
 //! The PGPatcher JSON document (M3b spec §5.2–5.3, §5.6): `{ "$schema", "default", "entries" }`, keys in schema
 //! order. serde_json's map sorts keys, so the document is an ordered tree (`Node`) printed by `to_text`.
-use super::prefix::{active_matches, json_rename, match_value, pgp_locked};
+use super::prefix::{active_matches, match_value, pgp_locked};
 use super::schema::{Group, KeyKind, NumRange, KEYS, SCHEMA_URL};
 use super::settings::{
     feature_on, number_default, rgb_default, rgb_malformed, subsurface_group_open, Feature,
@@ -162,14 +162,8 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
     let own = &entry.settings;
     let derived = &entry.derived_match;
     let mut out = vec![];
-    // One match key per entry (DECISIONS AN1): a `Key`-form rename matches by its `match_diffuse` only; a `Slots`-form
-    // one has no `json_rename` and keeps its matches, its slots naming the renamed files (HJ3).
-    let renamed = json_rename(own, derived);
-    let matches = if renamed.is_some() {
-        vec![]
-    } else {
-        active_matches(own, derived)
-    };
+    // A renamed set keeps its matches; its slots name the renamed files (Notes HJ3, IZ1).
+    let matches = active_matches(own, derived);
     for k in KEYS.iter().filter(|k| !k.key.contains('.')) {
         if k.group == Group::Subsurface {
             // Standard and Foliage share the group (AG101); hair and multilayer rule both out (`blocked_by`).
@@ -220,14 +214,10 @@ fn object(entry: &EntryInput) -> Vec<(String, Node)> {
                     .iter()
                     .find(|(m, _)| *m == n)
                     .map(|(_, v)| Node::Scalar(json!(match_value(v)))),
-                // The typed file name becomes the renamed path, with the `match_diffuse` PGPatcher renames from
-                // (owner, 2026-10-14; DECISIONS V3, AA8); it replaces the match slots (AN1). `Key` form only (HJ3).
-                None if k.key == "rename" => renamed.clone().map(|(diffuse, r)| {
-                    out.push(("match_diffuse".to_string(), Node::Scalar(json!(diffuse))));
-                    Node::Scalar(json!(r))
-                }),
+                // Never written: with a `matchN` key PGPatcher's `rename` replaces the whole path, so the renamed
+                // files are named in slot commands instead (Note IZ1).
+                None if k.key == "rename" => None,
                 // Wave 2 #9: PGPatcher never converts `/`, so these path texts are written with `\` (as in a section).
-                // A blank one is none, as `rename_form` reads it, so a `Key`-form entry never writes one (HJ3).
                 None if matches!(k.key, "path_contains" | "nif_filter") => v
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
