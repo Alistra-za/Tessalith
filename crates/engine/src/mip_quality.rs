@@ -2133,6 +2133,7 @@ fn rough_rows(
         }
         RoughVariance::Normal(_) => normal,
     };
+    let kind = ref_kind(prep, &job.profile);
     let mut rows = vec![];
     for (i, &(w, h)) in prep.dims.iter().enumerate() {
         let n = w as usize * h as usize;
@@ -2177,7 +2178,6 @@ fn rough_rows(
             let (rmse, max) = code_errors(v, &reference);
             json!({"rmse":rmse,"max":max,"mean":mean(v)})
         };
-        let kind = ref_kind(prep, &job.profile);
         let plain = stored_reference(base, (w, h), kind, prep.domain, false);
         let others = |v: &[[f64; 4]]| {
             let of = |v: &[[f64; 4]]| -> Vec<f64> {
@@ -2232,6 +2232,16 @@ fn roughness_channels_follow_the_alpha_reference() {
                 case.name
             ),
         }
+        // The coat cases' base mode, and the authored length only Keep leaves in mip 0.
+        let kept = case.name.starts_with("coat_k");
+        if case.channel == 3 {
+            let want = if kept {
+                NormalBase::Keep
+            } else {
+                NormalBase::Renormalize
+            };
+            assert_eq!(job.profile.mips.normal_base, want, "{}", case.name);
+        }
         let normal = match case.variance {
             RoughVariance::Normal(n) => {
                 let png = image::open(dir.path().join(format!("in/textures/t4/{n}.png")))
@@ -2246,6 +2256,14 @@ fn roughness_channels_follow_the_alpha_reference() {
         let key = output_key(&out, &job.output);
         let record = output_record(&records, &out, &job.output).unwrap();
         let score = score_record_with(job, &key, &record.raw, prepare_job, |prep, dds, score| {
+            for px in prep.chain[0].px.iter().filter(|_| kept) {
+                let len = length([px[0], px[1], px[2]].map(f64::from));
+                assert!(
+                    (len - 0.7).abs() < 0.01,
+                    "{}: mip 0 length {len}",
+                    case.name
+                );
+            }
             score.row["roughness"] = rough_rows(job, prep, dds, *case, normal.as_deref())?;
             Ok(())
         });

@@ -644,7 +644,10 @@ pub(crate) fn build_chain_for_output(
         let next = match &acc {
             Some(prev) => downsample(prev, weighted),
             // A vector chain accumulates from mip 0 as written (unit length unless `normal_base = keep`).
-            None if matches!(work.domain, Domain::Normal | Domain::Msn) => {
+            // Packed roughness reduces the authored values in any domain.
+            None if work.squared_roughness.is_none()
+                && matches!(work.domain, Domain::Normal | Domain::Msn) =>
+            {
                 downsample_base(&out[0], weighted, square)
             }
             None => downsample_base(&work.img, weighted, square),
@@ -1007,6 +1010,69 @@ pub(crate) mod tests {
                 if w == 2 {
                     assert_eq!(crate::quantize::unorm8(chain[1].px[0][3]), 65, "{base:?}");
                 }
+            }
+        }
+    }
+
+    /// A packed roughness reduces the authored values even when an API caller's profile puts it in the vector domain
+    /// (the planner resets the category). R 1 and 0.5 store x = 1 and 0, so mip 1 is √0.5 beside z = 0.25, normalised.
+    /// Reducing the renormalised mip 0 instead gives z = 0.5 and x = 0.8165.
+    #[test]
+    fn packed_roughness_in_a_vector_domain_reduces_the_authored_values() {
+        use crate::quantize::{stored_rgb, unorm8};
+        for st in [Subtype::Rmaos, Subtype::SkinRfaos] {
+            let mut p = profile(st);
+            p.category = Category::Normal;
+            p.channels.reconstruct_z = false;
+            let mut img = Rgba32F::new(2, 1, [1.0, 0.5, 0.5, 1.0]);
+            img.px[1] = [0.5, 0.5, 0.75, 1.0];
+            let w = preprocess(img, &p);
+            assert_eq!(w.domain, Domain::Normal);
+            let px = build_chain(&w, &p)[1].px[0];
+            assert!((px[0] - 0.942_809).abs() < 1e-5, "{st:?}: {px:?}");
+            assert_eq!(
+                stored_rgb(&px, w.domain).map(unorm8),
+                [248, 128, 170],
+                "{st:?}"
+            );
+        }
+    }
+
+    /// Roughness of a float source is squared as it is, outside [0, 1] too: (1.5² + 0) / 4 = 0.5625 = 0.75², and
+    /// ((-0.6)² + 0.2²) / 4 = 0.1. Clamped first, they would store 0.5 and 0.1.
+    #[test]
+    fn float_roughness_outside_the_unit_range_is_squared_unclamped() {
+        for (rough, want) in [
+            ([1.5, 0.0, 0.0, 0.0], 0.75),
+            ([-0.6, 0.2, 0.0, 0.0], 0.316_228),
+        ] {
+            let image = |texel: fn(f32) -> [f32; 4]| Rgba32F {
+                width: 2,
+                height: 2,
+                px: rough.map(texel).to_vec(),
+            };
+            let check = |st: Subtype, base: NormalBase, img: Rgba32F, c: usize| {
+                let mut p = profile(st);
+                p.mips.normal = NormalMips::Renormalize;
+                p.mips.normal_base = base;
+                let chain = build_chain(&preprocess(img, &p), &p);
+                assert_eq!(chain[0].px[0][c], rough[0], "{st:?}: mip 0 as authored");
+                let got = chain[1].px[0][c];
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{st:?} {base:?} {rough:?}: {got}"
+                );
+            };
+            for st in [Subtype::Rmaos, Subtype::SkinRfaos] {
+                check(
+                    st,
+                    NormalBase::Renormalize,
+                    image(|r| [r, 0.5, 0.5, 1.0]),
+                    0,
+                );
+            }
+            for base in [NormalBase::Renormalize, NormalBase::Keep] {
+                check(Subtype::CoatNormal, base, image(|r| [0.5, 0.5, 1.0, r]), 3);
             }
         }
     }
