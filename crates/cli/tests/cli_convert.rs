@@ -895,7 +895,10 @@ fn a_float_format_for_the_whole_batch_under_vanilla_exits_2_before_work() {
     for format in ["bc6h_uf16", "rgba16f"] {
         let o = fx.convert(&["--target", "vanilla", "--set", &format!("format={format}")]);
         assert_eq!(code(&o), 2, "{format}: {}", text(&o.stderr));
-        assert!(o.stdout.is_empty(), "{format}: work began");
+        // The error object alone: any event before it means work began.
+        let ev = events(&o);
+        assert_eq!(ev.len(), 1, "{format}: work began");
+        assert_eq!(ev[0]["kind"], "error", "{format}");
         assert!(
             text(&o.stderr).contains(&format!(
                 "--set format=\"{format}\" is unavailable for the whole batch under Vanilla"
@@ -1328,7 +1331,9 @@ fn invalid_configs_are_exit_2_and_valid_ones_are_really_read() {
     fx.user_config("no_such_key = 1\n");
     let o = fx.convert(&args);
     assert_eq!(code(&o), 2, "{}", text(&o.stderr));
-    assert!(o.stdout.is_empty());
+    let ev = events(&o);
+    assert_eq!(ev.len(), 1, "{}", text(&o.stdout));
+    assert_eq!(ev[0]["kind"], "error");
     fx.user_config("[defaults\n"); // not TOML
     assert_eq!(code(&fx.convert(&args)), 2);
     std::fs::remove_file(fx.p("appdata/sdc/config.toml")).unwrap();

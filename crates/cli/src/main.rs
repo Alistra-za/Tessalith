@@ -30,6 +30,7 @@ mod args;
 mod bsa;
 mod cancel;
 mod dilate;
+mod errors;
 mod human;
 mod not_written;
 mod pack;
@@ -190,25 +191,35 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
     }
 }
 
+/// The error that ends the command: on stderr, and with `--json` as the last line of stdout (Note PT).
+fn fail(json: bool, code: i32, message: &str) -> ExitCode {
+    err!("sdc: {message}");
+    if json {
+        errors::object(code, message);
+    }
+    ExitCode::from(code as u8)
+}
+
 fn main() -> ExitCode {
+    let json = errors::wants_json(std::env::args_os());
     let cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(e) => {
-            let code = if e.use_stderr() { 2 } else { 0 };
             let _ = e.print();
-            return ExitCode::from(code);
+            // Help and version arrive here too; they are no errors.
+            if !e.use_stderr() {
+                return ExitCode::SUCCESS;
+            }
+            if json {
+                errors::object(2, e.render().to_string().trim_end());
+            }
+            return ExitCode::from(2);
         }
     };
     // An internal error (panic) is a fatal exit 3, not Rust's 101 (spec §8).
     match std::panic::catch_unwind(|| run(cli)) {
         Ok(Ok(code)) => ExitCode::from(code as u8),
-        Ok(Err(e)) => {
-            err!("sdc: {e}");
-            ExitCode::from(e.exit_code() as u8)
-        }
-        Err(_) => {
-            err!("sdc: internal error");
-            ExitCode::from(3)
-        }
+        Ok(Err(e)) => fail(json, e.exit_code(), &errors::explain(&e.to_string())),
+        Err(_) => fail(json, 3, "internal error"),
     }
 }

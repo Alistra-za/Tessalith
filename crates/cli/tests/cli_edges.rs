@@ -218,7 +218,9 @@ fn zero_mem_budget_is_a_usage_error() {
         assert_eq!(code(&o), 2, "{zero}: {}", stderr(&o));
         assert!(stderr(&o).contains("--mem-budget"), "{}", stderr(&o));
         assert!(stderr(&o).contains("greater than 0"), "{}", stderr(&o));
-        assert!(o.stdout.is_empty(), "no events before the batch starts");
+        let ev = events(&o);
+        assert_eq!(ev.len(), 1, "no events before the batch starts");
+        assert_eq!(ev[0]["kind"], "error");
         assert!(!out.exists());
     }
     // A real budget still works.
