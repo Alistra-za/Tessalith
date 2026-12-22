@@ -1331,6 +1331,7 @@ fn a_third_group_of_reaches_reads_others_vary() {
         applies: 4,
         edited: 0,
         skipped: vec![],
+        hover: String::new(),
         total: 4,
         formats_differ: false,
         option_reach: ["A", "B", "C", "D"]

@@ -965,6 +965,9 @@ pub struct BulkField {
     pub edited: usize,
     /// (reason, count) of the textures a write skips, in first-seen order.
     pub skipped: Vec<(String, usize)>,
+    /// The note, with `skipped_text` under it: its tooltip and accessible description, built with the row since every
+    /// frame reads it.
+    pub hover: String,
     pub total: usize,
     /// Note JI4 (spec 4.6): the Effort row over textures whose formats read different search fields (BC1 and BC3
     /// count as different). Note NS9: it offers `EFFORT_RUNGS` in `option_reach`, and a pick goes through
@@ -1016,7 +1019,7 @@ impl BulkField {
         parts.join(" · ")
     }
 
-    /// The note's hover: one "locked on M of N: <reason>" line per reason.
+    /// The reasons in `hover`: one "locked on M of N: <reason>" line per reason.
     pub fn skipped_text(&self) -> String {
         skipped_lines(&self.skipped, self.total)
     }
@@ -1045,6 +1048,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             applies: 0,
             edited: 0,
             skipped: vec![],
+            hover: String::new(),
             total: keys.len(),
             formats_differ: false,
             option_reach: vec![],
@@ -1186,6 +1190,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         // One shared Custom pair shows as the row's Custom entry.
         if row.field == BC3_SEARCH && row.value.as_ref().is_some_and(|v| v[0] == BC3_CUSTOM) {
             row.value = Some(Value::from(BC3_CUSTOM));
+        }
+        row.hover = row.note();
+        if !row.skipped.is_empty() {
+            row.hover.push('\n');
+            row.hover.push_str(&row.skipped_text());
         }
     }
     // Note PS4: no Bake limit row over textures no bake can write; a receiver in a locked slot keeps it.

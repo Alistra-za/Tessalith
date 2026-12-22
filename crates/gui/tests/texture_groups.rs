@@ -2971,6 +2971,7 @@ fn bulk_row(
         applies: 0,
         edited: 0,
         skipped: why.iter().map(|(r, n)| (r.to_string(), *n)).collect(),
+        hover: String::new(),
         total: 2,
         formats_differ: false,
         option_reach: vec![],

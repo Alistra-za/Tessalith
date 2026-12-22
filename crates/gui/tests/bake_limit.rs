@@ -581,6 +581,44 @@ fn bulk_writes_the_limit_and_skips_the_rest() {
     assert!(!copy_offers(h.state_mut()), "no own value");
 }
 
+/// Every bulk row's note carries its reach and skip reasons as its accessible description, with nothing hovered.
+/// Catches reasons that only a tooltip holds, which a screen reader never reads.
+#[test]
+fn every_bulk_note_describes_its_skip_reasons_without_a_hover() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_limits(d.path());
+    for g in PanelGroup::ALL {
+        sdc_gui::model::panel_groups::set_open(&mut m.settings, g, true);
+    }
+    let mut h = harness(m);
+    let limit = "— mixed · applies to 2 of 3\nlocked on 1 of 3: roughness, coat and complex material textures only";
+    let mut want: Vec<String> = vec![];
+    for r in &h.state_mut().bulk_view().rows {
+        let mut full = r.note();
+        for (why, n) in &r.skipped {
+            write!(full, "\nlocked on {n} of 3: {why}").unwrap();
+        }
+        if r.field == LIMIT {
+            assert_eq!(full, limit);
+        }
+        want.push(full);
+    }
+    let skipping = want.iter().filter(|w| w.contains('\n')).count();
+    assert!(skipping > 1, "premise: other rows skip too: {want:#?}");
+    let mut got: Vec<String> = h
+        .query_all_by_role(Role::Label)
+        .filter_map(|n| {
+            let n = n.accesskit_node();
+            let (value, text) = (n.value()?, n.description()?);
+            (text.lines().next() == Some(value.as_str())).then_some(text)
+        })
+        .filter(|t| want.contains(t))
+        .collect();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+}
+
 /// Catches a mixed box that stands on 0: zero typed or set there is then no change and writes nothing.
 #[test]
 fn zero_on_a_mixed_row_writes_the_lowest_limit_to_every_receiver() {

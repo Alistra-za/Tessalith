@@ -452,16 +452,8 @@ fn row(
             .show_tooltip_when_elided(false),
     );
     if !text.is_empty() {
-        // Built only while the tooltip shows: a selection can skip textures for many reasons, on every row.
-        let full = |ui: &mut egui::Ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            if r.skipped.is_empty() {
-                ui.label(text.as_str());
-            } else {
-                ui.label(format!("{text}\n{}", r.skipped_text()));
-            }
-        };
-        note.on_hover_ui(full).on_disabled_hover_ui(full);
+        note.on_hover_text(r.hover.as_str())
+            .on_disabled_hover_text(r.hover.as_str());
     }
     if r.edited > 0
         && ui
